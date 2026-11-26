@@ -1,0 +1,557 @@
+//! Properties of the event fold: every PC converges on the same state, a refused event
+//! changes nothing, and the tender invariants hold after any sequence of events.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+
+use std::collections::BTreeSet;
+
+use kotev_domain::DomainError;
+use kotev_domain::event::{
+    ApprovalReleased, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish,
+    KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested,
+    MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded, RecordedEvent, RequirementOverridden,
+    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed, SectionVersionPublished, ShredReason,
+    Superseded, TenderCreated, TenderShredRequested, TenderSubmitted, WrappedKey,
+};
+use kotev_domain::ids::{
+    ApprovalId, DeadlineChangeId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7, VersionId,
+};
+use kotev_domain::org::{Actor, Department, Role};
+use kotev_domain::state::{Fold, TenderState};
+use kotev_domain::tender::{
+    Confidence, DocKind, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport, RequirementKind,
+    RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
+};
+use kotev_domain::time::{Deadline, UtcMillis};
+use kotev_testkit::fixtures::{evidence, id, sha, text, ts, tz};
+use kotev_testkit::{ReqSpec, World};
+use proptest::prelude::*;
+use proptest::sample::subsequence;
+
+/// A realistic history: two owners answer, the Authority polishes, a review sends it back.
+fn history() -> World {
+    let (mut w, reqs) =
+        World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section), ReqSpec::weighted(w.finance_section, 2_000)]);
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(reqs[0], RequirementStatus::Met, vec![evidence(1, None)])])
+        .unwrap();
+    w.answer(w.finance_lead, w.finance_section, vec![World::entry(reqs[1], RequirementStatus::PartlyMet, vec![])])
+        .unwrap();
+    w.import_for_polish();
+    let approval = w.approval_body(BTreeSet::new());
+    let approval_id = approval.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    let review = ReviewDecided { approval_id, section_id: w.hse_section, decision: ReviewDecision::Corrected };
+    w.write(w.hse_lead, EventBody::ReviewDecided(review));
+    w.publish(w.hse_lead, w.hse_section);
+    w
+}
+
+#[test]
+fn two_owners_writing_offline_converge_whichever_arrives_first() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let hse = w.version_body(w.hse_section);
+    let fin = w.version_body(w.finance_section);
+    let a = w.draft(w.hse_lead, EventBody::SectionVersionPublished(hse)).unwrap();
+    let b = w.draft(w.finance_lead, EventBody::SectionVersionPublished(fin)).unwrap();
+    assert_eq!(a.payload.prev_event_ids, b.payload.prev_event_ids, "neither had seen the other");
+
+    let base = w.events.clone();
+    let hse_first = Fold::of(&w.roster, base.iter().chain([&a, &b]));
+    let fin_first = Fold::of(&w.roster, base.iter().chain([&b, &a]));
+    assert_eq!(hse_first, fin_first);
+    assert_eq!(hse_first.heads, BTreeSet::from([a.meta.event_id, b.meta.event_id]));
+    assert_eq!(hse_first.rejected, [] as [kotev_domain::state::Rejection; 0]);
+    assert_eq!(hse_first.state.sections.values().filter(|s| s.versions.len() == 1).count(), 2);
+}
+
+#[test]
+fn an_event_waits_until_its_parents_arrive() {
+    let w = history();
+    let (last, earlier) = w.events.split_last().unwrap();
+    let (parent, rest) = earlier.split_last().unwrap();
+
+    let without_parent = Fold::of(&w.roster, rest.iter().chain([last]));
+    assert_eq!(without_parent.pending, [last.meta.event_id]);
+    assert!(!without_parent.applied.contains(&last.meta.event_id));
+    assert_eq!(without_parent.state, Fold::of(&w.roster, rest).state);
+    assert!(without_parent.clock >= last.meta.hlc, "the local clock still moves past a pending event");
+
+    let complete = Fold::of(&w.roster, rest.iter().chain([last, parent]));
+    assert_eq!(complete.pending, [] as [kotev_domain::ids::EventId; 0]);
+    assert_eq!(complete, w.fold());
+}
+
+#[test]
+fn c_08_a_device_cannot_reuse_a_clock_value() {
+    let w = history();
+    let original = w.events.last().unwrap();
+    let mut replay: RecordedEvent = original.clone();
+    replay.meta.event_id = id(9_999_999);
+    replay.payload.body = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
+
+    let fold = Fold::of(&w.roster, w.events.iter().chain([&replay]));
+    let refused: Vec<_> = fold.rejected.iter().map(|r| r.reason.clone()).collect();
+    assert_eq!(refused, [DomainError::ClockNotIncreasing]);
+    assert_eq!(fold.applied.len(), w.events.len());
+}
+
+#[test]
+fn an_event_from_an_unregistered_pc_is_refused() {
+    let mut w = history();
+    let mut forged = w.draft(w.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })).unwrap();
+    forged.meta.device_id = w.device(w.hse_lead);
+
+    let fold = Fold::of(&w.roster, w.events.iter().chain([&forged]));
+    let refused: Vec<_> = fold.rejected.iter().map(|r| (r.event_id, r.reason.clone())).collect();
+    assert_eq!(refused, [(forged.meta.event_id, DomainError::UnknownAuthor)]);
+    assert!(!fold.state.tender.unwrap().critical);
+}
+
+#[test]
+fn a_locally_written_event_sorts_after_everything_its_author_had_seen() {
+    let w = history();
+    for (earlier, later) in w.events.iter().zip(w.events.iter().skip(1)) {
+        assert!(later.meta.hlc > earlier.meta.hlc);
+    }
+}
+
+const ACTORS: [(u64, Role); 4] =
+    [(1, Role::Authority), (2, Role::BidManager), (3, Role::DepartmentLead), (4, Role::DepartmentLead)];
+
+fn actor() -> impl Strategy<Value = Actor> {
+    (0usize..ACTORS.len()).prop_map(|i| Actor { key_id: id(ACTORS[i].0), role: ACTORS[i].1 })
+}
+
+/// Picks one of the identifiers the scripted history uses, or one of two it has never seen,
+/// so random events hit both real records and unknown ones.
+fn pick<T: From<Uuid7> + Copy + std::fmt::Debug + 'static>(known: Vec<T>, unknown_base: u64) -> BoxedStrategy<T> {
+    let mut pool = known;
+    pool.extend([id::<T>(unknown_base), id::<T>(unknown_base + 1)]);
+    proptest::sample::select(pool).boxed()
+}
+
+/// A longer history than `history()`, with a missing item, so later rules have something to act on.
+fn seeded() -> World {
+    let mut w = history();
+    let req_id = *w.state().requirements.keys().next().unwrap();
+    let opened = MissingItemOpened {
+        item_id: w.fresh(),
+        req_id,
+        brief: text("Tax clearance certificate"),
+        required_format: None,
+        standard_ref: None,
+        source_hint: None,
+        owner_key_id: w.hse_lead,
+        due_date: None,
+    };
+    w.write(w.hse_lead, EventBody::MissingItemOpened(opened));
+    w
+}
+
+fn section() -> BoxedStrategy<SectionId> {
+    pick(vec![id(60), id(61)], 62)
+}
+
+fn req() -> BoxedStrategy<ReqId> {
+    pick(seeded().state().requirements.keys().copied().collect(), 200)
+}
+
+fn doc() -> BoxedStrategy<DocId> {
+    pick(seeded().state().documents.keys().copied().collect(), 300)
+}
+
+fn version() -> BoxedStrategy<VersionId> {
+    pick(seeded().state().sections.values().flat_map(|s| &s.versions).map(|v| v.version_id).collect(), 400)
+}
+
+fn item() -> BoxedStrategy<MissingItemId> {
+    pick(seeded().state().missing_items.keys().copied().collect(), 500)
+}
+
+fn approval() -> BoxedStrategy<ApprovalId> {
+    pick(seeded().state().approvals.iter().map(|a| a.approval_id).collect(), 600)
+}
+
+fn key() -> BoxedStrategy<KeyId> {
+    pick(vec![id(3), id(4)], 5)
+}
+
+fn status() -> impl Strategy<Value = RequirementStatus> {
+    prop_oneof![
+        Just(RequirementStatus::Assigned),
+        Just(RequirementStatus::InProgress),
+        Just(RequirementStatus::Met),
+        Just(RequirementStatus::PartlyMet),
+        Just(RequirementStatus::NotMet),
+        Just(RequirementStatus::NotFound),
+    ]
+}
+
+fn deadline() -> impl Strategy<Value = Deadline> {
+    (0u32..40).prop_map(|days| Deadline { at: ts("2027-03-01T15:00:00Z").plus_days(days), tz: tz("Africa/Lagos") })
+}
+
+fn new_requirement() -> impl Strategy<Value = NewRequirement> {
+    (pick::<ReqId>(vec![], 200), section(), any::<bool>(), any::<bool>(), 1u32..5_000, 1u32..150, any::<bool>())
+        .prop_map(|(req_id, section_id, mandatory, pass_fail, weight, page, sure)| NewRequirement {
+            req_id,
+            section_id,
+            shared_with: BTreeSet::new(),
+            clause_ref: None,
+            page: PageNo::new(page).unwrap(),
+            quote: text("The bidder shall comply."),
+            kind: RequirementKind::Requirement,
+            mandatory,
+            pass_fail,
+            condition: None,
+            weight: Weight::from_thousandths(weight).unwrap(),
+            confidence: Some(if sure { Confidence::High } else { Confidence::Low }),
+        })
+}
+
+fn supersession() -> impl Strategy<Value = Superseded> {
+    (req(), proptest::option::of(req())).prop_map(|(req_id, by)| Superseded {
+        req_id,
+        by: by.map_or(Supersession::Withdrawn, Supersession::ReplacedBy),
+    })
+}
+
+fn manifest_entry() -> impl Strategy<Value = ManifestEntry> {
+    let expiry = prop_oneof![Just(None), Just(Some("2027-01-05")), Just(Some("2028-01-01"))];
+    (req(), status(), proptest::option::of(expiry)).prop_map(|(req_id, status, ev)| ManifestEntry {
+        req_id,
+        status,
+        evidence: ev.map(|expires| evidence(1, expires)).into_iter().collect(),
+    })
+}
+
+fn set_up() -> impl Strategy<Value = EventBody> {
+    prop_oneof![
+        Just(EventBody::TenderCreated(TenderCreated {
+            tender_id: id(70),
+            org_id: id(71),
+            title: text("Tender"),
+            buyer: None,
+            reference_no: None,
+            jurisdiction: None,
+            sections: vec![
+                SectionSeed { section_id: id(60), department: Department::Hse, owner_key_id: id(3) },
+                SectionSeed { section_id: id(61), department: Department::Finance, owner_key_id: id(4) },
+            ],
+        })),
+        (pick::<DocId>(vec![], 300), 200u8..203, any::<bool>()).prop_map(|(doc_id, n, addendum)| {
+            EventBody::DocumentAdded(DocumentAdded {
+                doc_id,
+                file_name: text("ITT.pdf"),
+                sha256: sha(n),
+                pages: Some(100),
+                kind: if addendum { DocKind::Addendum { addendum_no: 1 } } else { DocKind::Main },
+                readability: ReadabilityReport::default(),
+            })
+        }),
+        (doc(), prop::collection::vec(new_requirement(), 0..3), prop::collection::vec(supersession(), 0..2)).prop_map(
+            |(doc_id, requirements, superseded)| {
+                EventBody::RequirementsExtracted(RequirementsExtracted { doc_id, requirements, superseded })
+            }
+        ),
+        (req(), section()).prop_map(|(req_id, to_section_id)| {
+            EventBody::RequirementReassigned(RequirementReassigned { req_id, to_section_id })
+        }),
+        deadline().prop_map(|deadline| {
+            EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: text("written") })
+        }),
+        (pick::<DeadlineChangeId>(vec![], 700), deadline(), proptest::option::of(doc())).prop_map(
+            |(change_id, deadline, source_doc_id)| {
+                EventBody::DeadlineChanged(DeadlineChanged { change_id, deadline, source_doc_id })
+            }
+        ),
+        (pick::<MilestoneId>(vec![], 800), 0u32..80).prop_map(|(milestone_id, days)| {
+            EventBody::MilestoneSet(MilestoneSet {
+                milestone_id,
+                name: text("Draft ready"),
+                due_at: ts("2027-02-01T09:00:00Z").plus_days(days),
+                channels: BTreeSet::new(),
+            })
+        }),
+        any::<bool>().prop_map(|critical| EventBody::CriticalFlagSet(CriticalFlagSet { critical })),
+    ]
+}
+
+fn section_work() -> impl Strategy<Value = EventBody> {
+    prop_oneof![
+        (pick::<VersionId>(vec![], 400), section(), 1u32..4, proptest::option::of(version())).prop_map(
+            |(version_id, section_id, seq, parent_version_id)| {
+                EventBody::SectionVersionPublished(SectionVersionPublished {
+                    version_id,
+                    section_id,
+                    seq,
+                    sha256: sha(1),
+                    parent_version_id,
+                })
+            }
+        ),
+        (version(), prop::collection::vec(manifest_entry(), 0..3))
+            .prop_map(|(version_id, entries)| EventBody::ManifestPublished(ManifestPublished { version_id, entries })),
+        (req(), status()).prop_map(|(req_id, status)| {
+            EventBody::RequirementOverridden(RequirementOverridden { req_id, status, reason: text("Logged reason") })
+        }),
+        (pick::<MissingItemId>(vec![], 500), req(), key()).prop_map(|(item_id, req_id, owner_key_id)| {
+            EventBody::MissingItemOpened(MissingItemOpened {
+                item_id,
+                req_id,
+                brief: text("Tax clearance certificate"),
+                required_format: None,
+                standard_ref: None,
+                source_hint: None,
+                owner_key_id,
+                due_date: None,
+            })
+        }),
+        item().prop_map(|item_id| EventBody::MissingItemRequested(MissingItemRequested { item_id })),
+        item().prop_map(|item_id| {
+            EventBody::MissingItemResolved(MissingItemResolved { item_id, evidence: evidence(2, None) })
+        }),
+        item().prop_map(|item_id| {
+            EventBody::MissingItemWaived(MissingItemWaived { item_id, reason: text("Accepted") })
+        }),
+    ]
+}
+
+fn rounds_and_close() -> impl Strategy<Value = EventBody> {
+    prop_oneof![
+        (1u32..4).prop_map(|round| EventBody::ImportedForPolish(ImportedForPolish { round })),
+        (pick::<ApprovalId>(vec![], 600), 1u32..4, prop::collection::btree_set(req(), 0..4)).prop_map(
+            |(approval_id, round, acknowledged_gaps)| {
+                EventBody::ApprovalReleased(ApprovalReleased {
+                    approval_id,
+                    round,
+                    change_count: 1,
+                    acknowledged_gaps,
+                    outputs: vec![OutputFile { kind: OutputKind::Pdf, sha256: sha(3) }],
+                })
+            }
+        ),
+        (approval(), section(), any::<bool>()).prop_map(|(approval_id, section_id, accept)| {
+            let decision = if accept { ReviewDecision::Accepted } else { ReviewDecision::Rejected };
+            EventBody::ReviewDecided(ReviewDecided { approval_id, section_id, decision })
+        }),
+        Just(EventBody::TenderSubmitted(TenderSubmitted {})),
+        (any::<bool>(), 0u32..3).prop_map(|(withdrawn, retention_days)| {
+            let outcome = if withdrawn { Outcome::Withdrawn } else { Outcome::Lost };
+            EventBody::OutcomeRecorded(OutcomeRecorded { outcome, retention_days })
+        }),
+        (1u32..4, prop::collection::btree_set(key(), 0..2)).prop_map(|(new_epoch, removed_key_ids)| {
+            let wrapped_keys = vec![WrappedKey { device_id: id(103), sealed: "c2VhbGVk".into() }];
+            EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, removed_key_ids, wrapped_keys })
+        }),
+        any::<bool>().prop_map(|retention| {
+            let reason = if retention { ShredReason::RetentionReached } else { ShredReason::ClientRequested };
+            EventBody::TenderShredRequested(TenderShredRequested { reason })
+        }),
+    ]
+}
+
+fn body() -> impl Strategy<Value = EventBody> {
+    prop_oneof![4 => set_up(), 5 => section_work(), 2 => rounds_and_close()]
+}
+
+/// A state part-way through the seeded history, so random steps start from every stage of a bid.
+fn starting_state() -> impl Strategy<Value = TenderState> {
+    let w = seeded();
+    (0..=w.events.len()).prop_map(move |prefix| Fold::of(&w.roster, &w.events[..prefix]).state)
+}
+
+fn any_subset() -> impl Strategy<Value = Vec<RecordedEvent>> {
+    let events = history().events;
+    let len = events.len();
+    subsequence(events, 0..=len)
+}
+
+fn step_time(step: usize) -> UtcMillis {
+    UtcMillis::new(ts("2027-01-11T08:00:00Z").get() + i64::try_from(step).unwrap() * 6 * 3_600_000).unwrap()
+}
+
+fn assert_invariants(state: &TenderState) -> Result<(), TestCaseError> {
+    let Some(tender) = &state.tender else {
+        prop_assert!(state.requirements.is_empty() && state.sections.is_empty());
+        return Ok(());
+    };
+    let needs_deadline = matches!(
+        tender.status,
+        TenderStatus::Open | TenderStatus::WithAuthority | TenderStatus::Approved | TenderStatus::Submitted
+    );
+    prop_assert!(!needs_deadline || tender.confirmed.is_some(), "C-06: {:?} without a deadline", tender.status);
+    prop_assert_eq!(tender.status == TenderStatus::Shredded, tender.shredded_at.is_some());
+    prop_assert!(tender.status < TenderStatus::Closed || tender.closed_at.is_some(), "C-15");
+    prop_assert_eq!(tender.status == TenderStatus::WithAuthority, state.round_in_progress.is_some());
+
+    for req in state.requirements.values() {
+        let supported = req.override_reason.is_some() || !req.evidence.is_empty();
+        prop_assert!(req.status != RequirementStatus::Met || supported, "C-04: met with nothing behind it");
+        prop_assert!(state.sections.contains_key(&req.section_id));
+        prop_assert!(state.documents.contains_key(&req.doc_id));
+    }
+    for section in state.sections.values() {
+        for (index, version) in section.versions.iter().enumerate() {
+            prop_assert_eq!(version.seq as usize, index + 1, "C-08: seq is not strictly increasing");
+            let parent = index.checked_sub(1).map(|i| section.versions[i].version_id);
+            prop_assert_eq!(version.parent_version_id, parent);
+            prop_assert_eq!(version.author_key_id, section.owner_key_id, "C-11");
+        }
+    }
+    let departments: BTreeSet<_> = state.sections.values().map(|s| s.department).collect();
+    prop_assert_eq!(departments.len(), state.sections.len());
+    for req_id in state.requirements.keys() {
+        let open = state.missing_items.values().filter(|i| i.req_id == *req_id && i.status.is_open()).count();
+        prop_assert!(open <= 1, "C-17: {} open missing items for one requirement", open);
+    }
+    for (index, approval) in state.approvals.iter().enumerate() {
+        prop_assert_eq!(approval.round as usize, index + 1);
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_fold_does_not_depend_on_arrival_order_or_duplicates(
+        shuffled in Just(history().events).prop_shuffle(),
+        duplicates in subsequence(history().events, 0..6),
+    ) {
+        let w = history();
+        let delivered: Vec<&RecordedEvent> = shuffled.iter().chain(&duplicates).collect();
+        prop_assert_eq!(Fold::of(&w.roster, delivered), w.fold());
+    }
+
+    #[test]
+    fn any_subset_of_events_folds_without_inventing_state(subset in any_subset()) {
+        let w = history();
+        let fold = Fold::of(&w.roster, &subset);
+        prop_assert_eq!(fold.applied.len() + fold.rejected.len() + fold.pending.len(), subset.len());
+        assert_invariants(&fold.state)?;
+    }
+
+    #[test]
+    fn a_refused_event_changes_nothing_and_invariants_always_hold(
+        start in starting_state(),
+        steps in prop::collection::vec((actor(), body()), 1..60),
+    ) {
+        let mut state = start;
+        let mut key_epoch = state.tender.as_ref().map_or(0, |t| t.key_epoch);
+        let mut shredded = false;
+        for (step, (author, body)) in steps.iter().enumerate() {
+            let before = state.clone();
+            let verdict = state.apply(author, step_time(step), body);
+            if verdict.is_err() {
+                prop_assert_eq!(&state, &before, "{} was refused but changed the state", body.type_name());
+            }
+            prop_assert!(!shredded || verdict.is_err(), "a shredded tender accepted {}", body.type_name());
+            prop_assert_eq!(before.check(author, step_time(step), body), verdict);
+            assert_invariants(&state)?;
+
+            let epoch = state.tender.as_ref().map_or(0, |t| t.key_epoch);
+            prop_assert!(epoch >= key_epoch, "the key epoch never goes back");
+            key_epoch = epoch;
+            shredded = state.tender.as_ref().is_some_and(|t| t.status == TenderStatus::Shredded);
+        }
+    }
+}
+
+/// Guards the generator: if random sequences stopped reaching an event type, the
+/// invariant property above would pass while checking nothing about it.
+#[test]
+fn the_random_sequences_get_every_event_type_accepted() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let mut runner = TestRunner::deterministic();
+    let sequences = (starting_state(), prop::collection::vec((actor(), body()), 60));
+    let mut accepted = BTreeSet::new();
+    for _ in 0..600 {
+        let (start, steps) = sequences.new_tree(&mut runner).unwrap().current();
+        let mut state = start;
+        for (step, (author, body)) in steps.iter().enumerate() {
+            if state.apply(author, step_time(step), body).is_ok() {
+                accepted.insert(body.type_name());
+            }
+        }
+    }
+    let all = [
+        "TenderCreated",
+        "DocumentAdded",
+        "RequirementsExtracted",
+        "RequirementReassigned",
+        "DeadlineConfirmed",
+        "DeadlineChanged",
+        "MilestoneSet",
+        "CriticalFlagSet",
+        "SectionVersionPublished",
+        "ManifestPublished",
+        "RequirementOverridden",
+        "MissingItemOpened",
+        "MissingItemRequested",
+        "MissingItemResolved",
+        "MissingItemWaived",
+        "ImportedForPolish",
+        "ApprovalReleased",
+        "ReviewDecided",
+        "TenderSubmitted",
+        "OutcomeRecorded",
+        "KeyEpochRotated",
+        "TenderShredRequested",
+    ];
+    let never: Vec<_> = all.iter().filter(|name| !accepted.contains(*name)).collect();
+    assert!(never.is_empty(), "never accepted in 600 random sequences: {never:?}");
+}
+
+fn field_paths(prefix: &str, value: &serde_json::Value, out: &mut BTreeSet<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                let path = format!("{prefix}.{key}");
+                out.insert(path.clone());
+                field_paths(&path, child, out);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| field_paths(prefix, item, out)),
+        _ => {}
+    }
+}
+
+/// Every field any Work Pack event can carry, as `EventType.field.subfield`.
+fn all_event_fields() -> BTreeSet<String> {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let mut runner = TestRunner::deterministic();
+    let bodies = prop::collection::vec(body(), 4_000);
+    let mut fields = BTreeSet::new();
+    for body in bodies.new_tree(&mut runner).unwrap().current() {
+        let json = serde_json::to_value(&body).unwrap();
+        field_paths(body.type_name(), &json["body"], &mut fields);
+    }
+    fields
+}
+
+/// The schema test for rule C-19. This list is every field a synced event can carry. Adding
+/// a field fails the test until someone has read the new name here and confirmed it cannot
+/// hold a path, the name of a file from a key holder's PC, or chunk text.
+#[test]
+fn c_19_the_sync_event_schema_is_exactly_this_reviewed_field_list() {
+    let expected: BTreeSet<String> = include_str!("event_fields.txt").lines().map(str::to_owned).collect();
+    let actual = all_event_fields();
+    let added: Vec<_> = actual.difference(&expected).collect();
+    let removed: Vec<_> = expected.difference(&actual).collect();
+    assert!(added.is_empty() && removed.is_empty(), "new fields: {added:?}\nmissing fields: {removed:?}");
+}
+
+#[test]
+fn c_19_no_event_field_is_named_for_a_path_a_source_file_or_chunk_text() {
+    let forbidden = ["path", "file_path", "source_path", "folder", "chunk", "chunk_text", "excerpt", "text"];
+    for field in all_event_fields() {
+        let name = field.rsplit('.').next().unwrap();
+        assert!(!forbidden.contains(&name), "{field} looks like local file content");
+        // The one file name a Work Pack carries is the tender pack's own document, shared by design.
+        assert!(name != "file_name" || field == "DocumentAdded.file_name", "{field}");
+    }
+}

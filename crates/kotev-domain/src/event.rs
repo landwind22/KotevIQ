@@ -1,0 +1,331 @@
+//! Work Pack events. A Work Pack is a log of signed, encrypted events, one stream per tender.
+//!
+//! An event never changes meaning. A new field means a new schema version and an upcaster
+//! that reads the old one. No event carries a path, a file name from a key holder's PC or
+//! chunk text (rule C-19); `scripts` and the schema test in `kotev-app` enforce that.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::hlc::Hlc;
+use crate::ids::{
+    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, SectionId,
+    TenderId, VersionId, WorkpackId,
+};
+use crate::org::Department;
+use crate::tender::{
+    Channel, Confidence, DocKind, EvidenceRef, NonEmptyText, Outcome, OutputFile, PageNo, ReadabilityReport,
+    RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
+};
+use crate::time::{Deadline, PlainDate, UtcMillis};
+
+/// The fields of the sync envelope that travel in the clear, outside the ciphertext.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EventMeta {
+    pub event_id: EventId,
+    pub workpack_id: WorkpackId,
+    pub key_epoch: u32,
+    pub device_id: DeviceId,
+    pub hlc: Hlc,
+}
+
+/// What the ciphertext decrypts to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventPayload {
+    /// Schema version of the body.
+    pub v: u16,
+    pub author_key_id: KeyId,
+    /// The author's own clock when the event was written.
+    pub created_at: UtcMillis,
+    /// The newest events the author had seen. An event is applied only after these.
+    pub prev_event_ids: Vec<EventId>,
+    #[serde(flatten)]
+    pub body: EventBody,
+}
+
+/// One event as a PC stores it after verifying the signature and decrypting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedEvent {
+    pub meta: EventMeta,
+    pub payload: EventPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "body")]
+pub enum EventBody {
+    // Tender set-up
+    TenderCreated(TenderCreated),
+    DocumentAdded(DocumentAdded),
+    RequirementsExtracted(RequirementsExtracted),
+    RequirementReassigned(RequirementReassigned),
+    DeadlineConfirmed(DeadlineConfirmed),
+    DeadlineChanged(DeadlineChanged),
+    MilestoneSet(MilestoneSet),
+    CriticalFlagSet(CriticalFlagSet),
+    // Section work
+    SectionVersionPublished(SectionVersionPublished),
+    ManifestPublished(ManifestPublished),
+    RequirementOverridden(RequirementOverridden),
+    MissingItemOpened(MissingItemOpened),
+    MissingItemRequested(MissingItemRequested),
+    MissingItemResolved(MissingItemResolved),
+    MissingItemWaived(MissingItemWaived),
+    // Authority rounds
+    ImportedForPolish(ImportedForPolish),
+    ApprovalReleased(ApprovalReleased),
+    ReviewDecided(ReviewDecided),
+    // Close-out and keys
+    TenderSubmitted(TenderSubmitted),
+    OutcomeRecorded(OutcomeRecorded),
+    KeyEpochRotated(KeyEpochRotated),
+    TenderShredRequested(TenderShredRequested),
+}
+
+impl EventBody {
+    /// The schema version this build writes for the body.
+    pub const fn schema_version(&self) -> u16 {
+        1
+    }
+
+    /// The event type as it appears in the payload and the audit log.
+    pub const fn type_name(&self) -> &'static str {
+        match self {
+            Self::TenderCreated(_) => "TenderCreated",
+            Self::DocumentAdded(_) => "DocumentAdded",
+            Self::RequirementsExtracted(_) => "RequirementsExtracted",
+            Self::RequirementReassigned(_) => "RequirementReassigned",
+            Self::DeadlineConfirmed(_) => "DeadlineConfirmed",
+            Self::DeadlineChanged(_) => "DeadlineChanged",
+            Self::MilestoneSet(_) => "MilestoneSet",
+            Self::CriticalFlagSet(_) => "CriticalFlagSet",
+            Self::SectionVersionPublished(_) => "SectionVersionPublished",
+            Self::ManifestPublished(_) => "ManifestPublished",
+            Self::RequirementOverridden(_) => "RequirementOverridden",
+            Self::MissingItemOpened(_) => "MissingItemOpened",
+            Self::MissingItemRequested(_) => "MissingItemRequested",
+            Self::MissingItemResolved(_) => "MissingItemResolved",
+            Self::MissingItemWaived(_) => "MissingItemWaived",
+            Self::ImportedForPolish(_) => "ImportedForPolish",
+            Self::ApprovalReleased(_) => "ApprovalReleased",
+            Self::ReviewDecided(_) => "ReviewDecided",
+            Self::TenderSubmitted(_) => "TenderSubmitted",
+            Self::OutcomeRecorded(_) => "OutcomeRecorded",
+            Self::KeyEpochRotated(_) => "KeyEpochRotated",
+            Self::TenderShredRequested(_) => "TenderShredRequested",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionSeed {
+    pub section_id: SectionId,
+    pub department: Department,
+    pub owner_key_id: KeyId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenderCreated {
+    pub tender_id: TenderId,
+    pub org_id: OrgId,
+    pub title: NonEmptyText,
+    pub buyer: Option<String>,
+    pub reference_no: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub sections: Vec<SectionSeed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentAdded {
+    pub doc_id: DocId,
+    pub file_name: NonEmptyText,
+    pub sha256: Sha256Hex,
+    pub pages: Option<u32>,
+    #[serde(flatten)]
+    pub kind: DocKind,
+    pub readability: ReadabilityReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewRequirement {
+    pub req_id: ReqId,
+    pub section_id: SectionId,
+    pub shared_with: BTreeSet<SectionId>,
+    pub clause_ref: Option<String>,
+    pub page: PageNo,
+    pub quote: NonEmptyText,
+    pub kind: RequirementKind,
+    pub mandatory: bool,
+    pub pass_fail: bool,
+    pub condition: Option<String>,
+    pub weight: Weight,
+    pub confidence: Option<Confidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Superseded {
+    pub req_id: ReqId,
+    pub by: Supersession,
+}
+
+/// The sectionaliser ran over one document. An addendum run also retires the rows it replaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementsExtracted {
+    pub doc_id: DocId,
+    pub requirements: Vec<NewRequirement>,
+    pub superseded: Vec<Superseded>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementReassigned {
+    pub req_id: ReqId,
+    pub to_section_id: SectionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadlineConfirmed {
+    pub deadline: Deadline,
+    pub submission_method: NonEmptyText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadlineChanged {
+    pub change_id: DeadlineChangeId,
+    pub deadline: Deadline,
+    /// The addendum that moved the deadline, when one did.
+    pub source_doc_id: Option<DocId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneSet {
+    pub milestone_id: MilestoneId,
+    pub name: NonEmptyText,
+    pub due_at: UtcMillis,
+    pub channels: BTreeSet<Channel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CriticalFlagSet {
+    pub critical: bool,
+}
+
+/// A new immutable version of a section. The encrypted draft travels as a separate object,
+/// addressed by `version_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionVersionPublished {
+    pub version_id: VersionId,
+    pub section_id: SectionId,
+    pub seq: u32,
+    pub sha256: Sha256Hex,
+    pub parent_version_id: Option<VersionId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestEntry {
+    pub req_id: ReqId,
+    pub status: RequirementStatus,
+    pub evidence: Vec<EvidenceRef>,
+}
+
+/// The small manifest that drives readiness: which requirements a version covers and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestPublished {
+    pub version_id: VersionId,
+    pub entries: Vec<ManifestEntry>,
+}
+
+/// The Authority sets a status that evidence alone does not support, with a logged reason (C-04).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementOverridden {
+    pub req_id: ReqId,
+    pub status: RequirementStatus,
+    pub reason: NonEmptyText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingItemOpened {
+    pub item_id: MissingItemId,
+    pub req_id: ReqId,
+    pub brief: NonEmptyText,
+    pub required_format: Option<String>,
+    pub standard_ref: Option<String>,
+    pub source_hint: Option<String>,
+    pub owner_key_id: KeyId,
+    pub due_date: Option<PlainDate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingItemRequested {
+    pub item_id: MissingItemId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingItemResolved {
+    pub item_id: MissingItemId,
+    pub evidence: EvidenceRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingItemWaived {
+    pub item_id: MissingItemId,
+    pub reason: NonEmptyText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedForPolish {
+    pub round: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalReleased {
+    pub approval_id: ApprovalId,
+    pub round: u32,
+    pub change_count: u32,
+    pub acknowledged_gaps: BTreeSet<ReqId>,
+    pub outputs: Vec<OutputFile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDecided {
+    pub approval_id: ApprovalId,
+    pub section_id: SectionId,
+    pub decision: ReviewDecision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenderSubmitted {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeRecorded {
+    pub outcome: Outcome,
+    /// Days to keep the Work Pack after close, from the organisation's policy (C-15).
+    pub retention_days: u32,
+}
+
+/// The tender key, sealed to one device's public key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrappedKey {
+    pub device_id: DeviceId,
+    /// Base64 of the sealed key. Only that device's private key opens it.
+    pub sealed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyEpochRotated {
+    pub new_epoch: u32,
+    pub removed_key_ids: BTreeSet<KeyId>,
+    pub wrapped_keys: Vec<WrappedKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShredReason {
+    RetentionReached,
+    /// The client deleted the Work Pack early with the organisation's key (FR-88).
+    ClientRequested,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenderShredRequested {
+    pub reason: ShredReason,
+}

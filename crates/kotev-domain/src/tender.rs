@@ -1,0 +1,640 @@
+//! The entities a Work Pack shares between key holders, and the value objects they are made of.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::num::NonZeroU32;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::DomainError;
+use crate::ids::{
+    ApprovalId, DeadlineChangeId, DocId, EvidenceId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, SectionId,
+    TenderId, VersionId,
+};
+use crate::org::Department;
+use crate::time::{Deadline, PlainDate, UtcMillis};
+
+/// A page number. Pages start at 1 (rule C-03).
+pub type PageNo = NonZeroU32;
+
+/// Text that is not empty once trimmed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct NonEmptyText(String);
+
+impl NonEmptyText {
+    pub fn new(text: &str) -> Result<Self, DomainError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() { Err(DomainError::EmptyText) } else { Ok(Self(trimmed.to_owned())) }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for NonEmptyText {
+    type Error = DomainError;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}
+
+impl From<NonEmptyText> for String {
+    fn from(text: NonEmptyText) -> Self {
+        text.0
+    }
+}
+
+impl fmt::Display for NonEmptyText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A SHA-256 content fingerprint, as 64 lowercase hex characters.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Sha256Hex(String);
+
+impl Sha256Hex {
+    pub fn parse(hex: &str) -> Result<Self, DomainError> {
+        let well_formed = hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if well_formed { Ok(Self(hex.to_owned())) } else { Err(DomainError::MalformedDigest) }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Sha256Hex {
+    type Error = DomainError;
+    fn try_from(hex: String) -> Result<Self, Self::Error> {
+        Self::parse(&hex)
+    }
+}
+
+impl From<Sha256Hex> for String {
+    fn from(digest: Sha256Hex) -> Self {
+        digest.0
+    }
+}
+
+/// How much a requirement counts in the readiness score, in thousandths. Always above zero (C-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct Weight(NonZeroU32);
+
+impl Weight {
+    pub const ONE: Self = Self(NonZeroU32::new(1000).unwrap());
+
+    pub fn from_thousandths(thousandths: u32) -> Result<Self, DomainError> {
+        NonZeroU32::new(thousandths).map(Self).ok_or(DomainError::WeightNotPositive)
+    }
+
+    pub const fn thousandths(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl Default for Weight {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+impl TryFrom<u32> for Weight {
+    type Error = DomainError;
+    fn try_from(thousandths: u32) -> Result<Self, Self::Error> {
+        Self::from_thousandths(thousandths)
+    }
+}
+
+impl From<Weight> for u32 {
+    fn from(weight: Weight) -> Self {
+        weight.thousandths()
+    }
+}
+
+/// What one requirement contributes: exactly 0, 0.5 or 1 (C-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Score {
+    Zero,
+    Half,
+    Full,
+}
+
+impl Score {
+    /// The score in half points, so sums stay in whole numbers.
+    pub const fn half_points(self) -> u64 {
+        match self {
+            Self::Zero => 0,
+            Self::Half => 1,
+            Self::Full => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TenderStatus {
+    Draft,
+    Open,
+    WithAuthority,
+    Approved,
+    Submitted,
+    Closed,
+    /// Final. The tender key is destroyed and the Work Pack is unreadable.
+    Shredded,
+}
+
+/// The deadline as the Authority confirmed it. A tender cannot be open without one (C-06).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmedDeadline {
+    pub deadline: Deadline,
+    pub submission_method: NonEmptyText,
+    pub confirmed_by: KeyId,
+    pub confirmed_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Won,
+    Lost,
+    Withdrawn,
+    NoDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tender {
+    pub tender_id: TenderId,
+    pub org_id: OrgId,
+    pub title: NonEmptyText,
+    pub buyer: Option<String>,
+    pub reference_no: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub status: TenderStatus,
+    /// A critical tender gets SMS reminders throughout, not only in the last 72 hours (FR-90).
+    pub critical: bool,
+    pub confirmed: Option<ConfirmedDeadline>,
+    pub outcome: Option<Outcome>,
+    pub submitted_at: Option<UtcMillis>,
+    pub closed_at: Option<UtcMillis>,
+    pub retention_until: Option<UtcMillis>,
+    pub shredded_at: Option<UtcMillis>,
+    pub key_epoch: u32,
+    pub created_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DocKind {
+    Main,
+    Annex,
+    Addendum { addendum_no: u32 },
+}
+
+/// The pre-flight check of one file (FR-80).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReadabilityReport {
+    pub pages_scanned: u32,
+    pub pages_unreadable: u32,
+    pub password_protected: bool,
+    /// Mean OCR confidence in percent, when OCR ran.
+    pub ocr_confidence: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenderDocument {
+    pub doc_id: DocId,
+    /// The name of a file in the tender pack. Never the name of a file from a key holder's own PC.
+    pub file_name: NonEmptyText,
+    pub sha256: Sha256Hex,
+    pub pages: Option<u32>,
+    #[serde(flatten)]
+    pub kind: DocKind,
+    pub readability: ReadabilityReport,
+    pub received_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionStatus {
+    NotStarted,
+    /// Set only on the owner's own PC. Unpublished work is never synced (FR-86).
+    Drafting,
+    Published,
+    WithAuthority,
+    Reviewed,
+}
+
+/// One immutable published version of a section (C-07).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionVersion {
+    pub version_id: VersionId,
+    pub seq: u32,
+    pub author_key_id: KeyId,
+    pub sha256: Sha256Hex,
+    pub parent_version_id: Option<VersionId>,
+    pub created_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    pub section_id: SectionId,
+    pub department: Department,
+    pub owner_key_id: KeyId,
+    pub status: SectionStatus,
+    pub versions: Vec<SectionVersion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequirementKind {
+    Requirement,
+    ReturnableDocument,
+    FormatRule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequirementStatus {
+    Extracted,
+    Assigned,
+    InProgress,
+    Met,
+    PartlyMet,
+    NotMet,
+    NotFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceForm {
+    /// Paragraphs, tables and strings assembled into one answer.
+    Extract,
+    /// A reference file attached unchanged, such as a certificate.
+    WholeFile,
+}
+
+/// A pointer to evidence. It carries a fingerprint and dates, never a path, file name or text (C-19).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRef {
+    pub evidence_id: EvidenceId,
+    pub form: EvidenceForm,
+    pub content_hash: Sha256Hex,
+    pub doc_date: Option<PlainDate>,
+    pub expires_on: Option<PlainDate>,
+}
+
+impl EvidenceRef {
+    /// A document is valid through its expiry date and expired from the next day.
+    pub fn is_expired(&self, today: PlainDate) -> bool {
+        self.expires_on.is_some_and(|expires_on| expires_on < today)
+    }
+}
+
+/// Why a requirement no longer applies. Superseded rows are kept, never deleted (C-16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Supersession {
+    ReplacedBy(ReqId),
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Requirement {
+    pub req_id: ReqId,
+    pub doc_id: DocId,
+    /// The section that owns the requirement.
+    pub section_id: SectionId,
+    /// Other sections that can read it when it fits two departments (UC-01).
+    pub shared_with: BTreeSet<SectionId>,
+    pub clause_ref: Option<String>,
+    pub page: PageNo,
+    /// The requirement as the tender words it, verbatim.
+    pub quote: NonEmptyText,
+    pub kind: RequirementKind,
+    pub mandatory: bool,
+    /// A pass/fail requirement can disqualify the bid on its own (FR-41).
+    pub pass_fail: bool,
+    pub condition: Option<String>,
+    pub weight: Weight,
+    pub confidence: Option<Confidence>,
+    pub status: RequirementStatus,
+    /// The Authority's logged reason for a status that evidence does not support (C-04).
+    pub override_reason: Option<NonEmptyText>,
+    pub evidence: Vec<EvidenceRef>,
+    pub superseded: Option<Supersession>,
+    pub extracted_at: UtcMillis,
+}
+
+impl Requirement {
+    pub fn is_live(&self) -> bool {
+        self.superseded.is_none()
+    }
+
+    pub fn has_valid_evidence(&self, today: PlainDate) -> bool {
+        self.evidence.iter().any(|e| !e.is_expired(today))
+    }
+
+    /// The readiness score of this requirement on a given day (C-04, C-05).
+    /// "Met" counts only with unexpired evidence or the Authority's logged reason.
+    pub fn score(&self, today: PlainDate) -> Score {
+        match self.status {
+            RequirementStatus::Met if self.override_reason.is_some() || self.has_valid_evidence(today) => Score::Full,
+            RequirementStatus::PartlyMet => Score::Half,
+            _ => Score::Zero,
+        }
+    }
+
+    /// An unmet pass/fail requirement blocks the tender whatever the percentage (FR-41).
+    pub fn blocks_gate(&self, today: PlainDate) -> bool {
+        self.is_live() && self.pass_fail && self.score(today) != Score::Full
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MissingItemStatus {
+    Open,
+    Requested,
+    /// The real file is in hand and attached.
+    Resolved {
+        resolved_at: UtcMillis,
+        evidence: EvidenceRef,
+    },
+    /// The Authority accepted the gap, with a logged reason.
+    Waived {
+        reason: NonEmptyText,
+        waived_by: KeyId,
+    },
+}
+
+impl MissingItemStatus {
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Open | Self::Requested)
+    }
+}
+
+/// One entry on the missing-document list. It stays missing until the real file is attached (FR-15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingItem {
+    pub item_id: MissingItemId,
+    pub req_id: ReqId,
+    pub brief: NonEmptyText,
+    pub required_format: Option<String>,
+    pub standard_ref: Option<String>,
+    pub source_hint: Option<String>,
+    pub owner_key_id: KeyId,
+    pub due_date: Option<PlainDate>,
+    #[serde(flatten)]
+    pub status: MissingItemStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    InApp,
+    Os,
+    Ics,
+    Email,
+    Push,
+    Sms,
+}
+
+impl Channel {
+    /// Channels that leave the app carry only the three allowed fields (C-12).
+    pub fn is_external(self) -> bool {
+        !matches!(self, Self::InApp | Self::Os)
+    }
+}
+
+/// An internal milestone the Authority sets, such as "draft ready 7 days before".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Milestone {
+    pub milestone_id: MilestoneId,
+    pub name: NonEmptyText,
+    pub due_at: UtcMillis,
+    pub channels: BTreeSet<Channel>,
+}
+
+/// Every deadline change is logged (C-18).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadlineChange {
+    pub change_id: DeadlineChangeId,
+    pub old: Deadline,
+    pub new: Deadline,
+    pub source_doc_id: Option<DocId>,
+    pub changed_by: KeyId,
+    pub changed_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    TrackedDocx,
+    Pdf,
+    ChangeLog,
+    ComplianceMatrix,
+    AssemblyChecklist,
+    Attachment,
+}
+
+/// One file of the output pack produced on Approve (FR-36).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputFile {
+    pub kind: OutputKind,
+    pub sha256: Sha256Hex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    Accepted,
+    Rejected,
+    Corrected,
+}
+
+/// One release round. The Authority imports the combined draft, polishes it and approves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub approval_id: ApprovalId,
+    pub round: u32,
+    pub approved_by: KeyId,
+    pub imported_at: UtcMillis,
+    pub approved_at: UtcMillis,
+    pub change_count: u32,
+    /// Blocking gaps the Authority knowingly released with (UC-09).
+    pub acknowledged_gaps: BTreeSet<ReqId>,
+    pub outputs: Vec<OutputFile>,
+    pub reviews: std::collections::BTreeMap<SectionId, ReviewDecision>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::Uuid7;
+
+    fn date(text: &str) -> PlainDate {
+        text.parse().unwrap()
+    }
+
+    fn evidence(expires_on: Option<&str>) -> EvidenceRef {
+        EvidenceRef {
+            evidence_id: Uuid7::from_parts(1, &[1; 10]).into(),
+            form: EvidenceForm::WholeFile,
+            content_hash: Sha256Hex::parse(&"ab".repeat(32)).unwrap(),
+            doc_date: None,
+            expires_on: expires_on.map(date),
+        }
+    }
+
+    fn requirement(status: RequirementStatus, evidence: Vec<EvidenceRef>) -> Requirement {
+        Requirement {
+            req_id: Uuid7::from_parts(2, &[2; 10]).into(),
+            doc_id: Uuid7::from_parts(3, &[3; 10]).into(),
+            section_id: Uuid7::from_parts(4, &[4; 10]).into(),
+            shared_with: BTreeSet::new(),
+            clause_ref: Some("4.2.1".into()),
+            page: PageNo::MIN,
+            quote: NonEmptyText::new("The bidder shall hold ISO 14001.").unwrap(),
+            kind: RequirementKind::Requirement,
+            mandatory: true,
+            pass_fail: true,
+            condition: None,
+            weight: Weight::ONE,
+            confidence: Some(Confidence::High),
+            status,
+            override_reason: None,
+            evidence,
+            superseded: None,
+            extracted_at: UtcMillis::new(0).unwrap(),
+        }
+    }
+
+    #[test]
+    fn c_03_a_page_number_cannot_be_zero() {
+        assert!(serde_json::from_str::<PageNo>("0").is_err());
+        assert_eq!(serde_json::from_str::<PageNo>("1").unwrap(), PageNo::MIN);
+    }
+
+    #[test]
+    fn c_05_a_weight_must_be_above_zero() {
+        assert_eq!(Weight::from_thousandths(0), Err(DomainError::WeightNotPositive));
+        assert!(serde_json::from_str::<Weight>("0").is_err());
+        assert_eq!(serde_json::from_str::<Weight>("2500").unwrap().thousandths(), 2500);
+    }
+
+    #[test]
+    fn text_fields_are_trimmed_and_never_empty() {
+        assert_eq!(NonEmptyText::new("   "), Err(DomainError::EmptyText));
+        assert_eq!(NonEmptyText::new("  HSE plan ").unwrap().as_str(), "HSE plan");
+        assert!(serde_json::from_str::<NonEmptyText>("\"\"").is_err());
+    }
+
+    #[test]
+    fn a_fingerprint_is_64_lowercase_hex_characters() {
+        assert!(Sha256Hex::parse(&"0f".repeat(32)).is_ok());
+        assert_eq!(Sha256Hex::parse(&"0F".repeat(32)), Err(DomainError::MalformedDigest));
+        assert_eq!(Sha256Hex::parse("abc"), Err(DomainError::MalformedDigest));
+    }
+
+    #[test]
+    fn c_04_met_without_evidence_scores_zero() {
+        let claimed = requirement(RequirementStatus::Met, vec![]);
+        assert_eq!(claimed.score(date("2027-01-10")), Score::Zero);
+    }
+
+    #[test]
+    fn c_04_met_with_only_expired_evidence_scores_zero() {
+        let req = requirement(RequirementStatus::Met, vec![evidence(Some("2027-01-09"))]);
+        assert_eq!(req.score(date("2027-01-09")), Score::Full);
+        assert_eq!(req.score(date("2027-01-10")), Score::Zero);
+    }
+
+    #[test]
+    fn c_04_one_unexpired_document_is_enough() {
+        let req = requirement(RequirementStatus::Met, vec![evidence(Some("2020-01-01")), evidence(None)]);
+        assert_eq!(req.score(date("2027-01-10")), Score::Full);
+    }
+
+    #[test]
+    fn c_04_the_authority_reason_stands_in_for_evidence() {
+        let mut req = requirement(RequirementStatus::Met, vec![]);
+        req.override_reason = Some(NonEmptyText::new("Certificate renewal confirmed by the registrar").unwrap());
+        assert_eq!(req.score(date("2027-01-10")), Score::Full);
+    }
+
+    #[test]
+    fn c_05_partly_met_scores_half_and_everything_else_zero() {
+        let today = date("2027-01-10");
+        assert_eq!(requirement(RequirementStatus::PartlyMet, vec![]).score(today), Score::Half);
+        for status in [
+            RequirementStatus::Extracted,
+            RequirementStatus::Assigned,
+            RequirementStatus::InProgress,
+            RequirementStatus::NotMet,
+            RequirementStatus::NotFound,
+        ] {
+            assert_eq!(requirement(status, vec![evidence(None)]).score(today), Score::Zero);
+        }
+    }
+
+    #[test]
+    fn fr_41_an_unmet_pass_fail_requirement_blocks_the_gate() {
+        let today = date("2027-01-10");
+        assert!(requirement(RequirementStatus::PartlyMet, vec![evidence(None)]).blocks_gate(today));
+        assert!(requirement(RequirementStatus::Met, vec![]).blocks_gate(today));
+        assert!(!requirement(RequirementStatus::Met, vec![evidence(None)]).blocks_gate(today));
+    }
+
+    #[test]
+    fn fr_41_only_live_pass_fail_requirements_can_block() {
+        let today = date("2027-01-10");
+        let mut weighted_only = requirement(RequirementStatus::NotMet, vec![]);
+        weighted_only.pass_fail = false;
+        assert!(!weighted_only.blocks_gate(today));
+
+        let mut withdrawn = requirement(RequirementStatus::NotMet, vec![]);
+        withdrawn.superseded = Some(Supersession::Withdrawn);
+        assert!(!withdrawn.blocks_gate(today));
+    }
+
+    #[test]
+    fn c_12_only_in_app_and_desktop_channels_stay_inside_the_app() {
+        let external: Vec<_> = [Channel::InApp, Channel::Os, Channel::Ics, Channel::Email, Channel::Push, Channel::Sms]
+            .into_iter()
+            .filter(|c| c.is_external())
+            .collect();
+        assert_eq!(external, [Channel::Ics, Channel::Email, Channel::Push, Channel::Sms]);
+    }
+
+    #[test]
+    fn a_tender_document_serialises_its_kind_inline() {
+        let doc = TenderDocument {
+            doc_id: Uuid7::from_parts(9, &[9; 10]).into(),
+            file_name: NonEmptyText::new("Addendum 2.pdf").unwrap(),
+            sha256: Sha256Hex::parse(&"cd".repeat(32)).unwrap(),
+            pages: Some(4),
+            kind: DocKind::Addendum { addendum_no: 2 },
+            readability: ReadabilityReport::default(),
+            received_at: UtcMillis::new(5).unwrap(),
+        };
+        let json = serde_json::to_value(&doc).unwrap();
+        assert_eq!(json["kind"], "addendum");
+        assert_eq!(json["addendum_no"], 2);
+        assert_eq!(serde_json::from_value::<TenderDocument>(json).unwrap(), doc);
+    }
+}

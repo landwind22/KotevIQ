@@ -1,0 +1,520 @@
+//! The tender rules, exercised the way a bid runs: key holders write events, and the
+//! domain allows or refuses each one.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+
+use std::collections::BTreeSet;
+
+use kotev_domain::DomainError;
+use kotev_domain::event::{
+    CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, ImportedForPolish, KeyEpochRotated,
+    ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived,
+    OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, ShredReason,
+    Superseded, TenderShredRequested, TenderSubmitted,
+};
+use kotev_domain::ids::{MissingItemId, ReqId};
+use kotev_domain::tender::{
+    DocKind, MissingItemStatus, Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession,
+    TenderStatus,
+};
+use kotev_domain::time::Deadline;
+use kotev_testkit::fixtures::{date, evidence, text, ts, tz};
+use kotev_testkit::{ReqSpec, World};
+
+use RequirementStatus::{Met, NotMet, PartlyMet};
+
+fn status(world: &World) -> TenderStatus {
+    world.state().tender.unwrap().status
+}
+
+/// An open tender with one weighted HSE requirement and one weighted Finance requirement.
+fn two_section_tender() -> (World, ReqId, ReqId) {
+    let (world, reqs) = World::open_tender(|w| {
+        vec![ReqSpec::weighted(w.hse_section, 1_000), ReqSpec::weighted(w.finance_section, 1_000)]
+    });
+    (world, reqs[0], reqs[1])
+}
+
+fn missing_item(world: &mut World, req_id: ReqId) -> (MissingItemId, EventBody) {
+    let item_id: MissingItemId = world.fresh();
+    let body = EventBody::MissingItemOpened(MissingItemOpened {
+        item_id,
+        req_id,
+        brief: text("ISO 14001 certificate, current year"),
+        required_format: Some("PDF, certified copy".into()),
+        standard_ref: Some("ISO 14001".into()),
+        source_hint: Some("Certification body".into()),
+        owner_key_id: world.hse_lead,
+        due_date: Some(date("2027-02-01")),
+    });
+    (item_id, body)
+}
+
+fn outcome(outcome: Outcome) -> EventBody {
+    EventBody::OutcomeRecorded(OutcomeRecorded { outcome, retention_days: 90 })
+}
+
+fn shred(reason: ShredReason) -> EventBody {
+    EventBody::TenderShredRequested(TenderShredRequested { reason })
+}
+
+#[test]
+fn a_tender_runs_from_load_to_shred() {
+    let (mut w, hse_req, fin_req) = two_section_tender();
+    assert_eq!(status(&w), TenderStatus::Open);
+
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![evidence(1, None)])]).unwrap();
+    w.answer(w.finance_lead, w.finance_section, vec![World::entry(fin_req, PartlyMet, vec![])]).unwrap();
+    assert_eq!(w.state().sections[&w.hse_section].status, SectionStatus::Published);
+
+    w.import_for_polish();
+    assert_eq!(status(&w), TenderStatus::WithAuthority);
+    assert_eq!(w.state().sections[&w.finance_section].status, SectionStatus::WithAuthority);
+
+    let approval = w.approval_body(BTreeSet::new());
+    let approval_id = approval.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    assert_eq!(status(&w), TenderStatus::Approved);
+
+    for (owner, section) in [(w.hse_lead, w.hse_section), (w.finance_lead, w.finance_section)] {
+        let review = ReviewDecided { approval_id, section_id: section, decision: ReviewDecision::Accepted };
+        w.write(owner, EventBody::ReviewDecided(review));
+    }
+    assert_eq!(status(&w), TenderStatus::Approved);
+
+    w.write(w.authority, EventBody::TenderSubmitted(TenderSubmitted {}));
+    w.write(w.authority, outcome(Outcome::Won));
+    let closed = w.state().tender.unwrap();
+    assert_eq!(closed.status, TenderStatus::Closed);
+    assert_eq!(closed.retention_until, closed.closed_at.map(|at| at.plus_days(90)));
+
+    w.write(w.authority, shred(ShredReason::ClientRequested));
+    assert_eq!(status(&w), TenderStatus::Shredded);
+    assert_eq!(w.fold().rejected, [] as [kotev_domain::state::Rejection; 0]);
+}
+
+#[test]
+fn c_06_a_tender_is_not_open_until_the_authority_confirms_the_deadline() {
+    let mut w = World::new();
+    w.create_tender();
+    assert_eq!(status(&w), TenderStatus::Draft);
+
+    let version = w.version_body(w.hse_section);
+    let refused = w.try_write(w.hse_lead, EventBody::SectionVersionPublished(version));
+    assert_eq!(refused, Err(DomainError::WrongTenderState));
+
+    w.confirm_deadline();
+    let tender = w.state().tender.unwrap();
+    assert_eq!(tender.status, TenderStatus::Open);
+    assert_eq!(tender.confirmed.unwrap().confirmed_by, w.authority);
+}
+
+#[test]
+fn c_10_only_the_authority_key_takes_authority_decisions() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (_, open_item) = missing_item(&mut w, hse_req);
+    let item_id = match &open_item {
+        EventBody::MissingItemOpened(e) => e.item_id,
+        _ => unreachable!(),
+    };
+    w.write(w.hse_lead, open_item);
+
+    let approval = w.approval_body(BTreeSet::new());
+    let authority_only = [
+        EventBody::DeadlineChanged(DeadlineChanged {
+            change_id: w.fresh(),
+            deadline: Deadline { at: ts("2027-03-20T15:00:00Z"), tz: tz("Africa/Lagos") },
+            source_doc_id: None,
+        }),
+        EventBody::MilestoneSet(MilestoneSet {
+            milestone_id: w.fresh(),
+            name: text("Draft ready"),
+            due_at: ts("2027-03-03T15:00:00Z"),
+            channels: BTreeSet::new(),
+        }),
+        EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }),
+        EventBody::RequirementOverridden(RequirementOverridden {
+            req_id: hse_req,
+            status: Met,
+            reason: text("Confirmed by the registrar"),
+        }),
+        EventBody::MissingItemWaived(MissingItemWaived { item_id, reason: text("Accepted risk") }),
+        EventBody::ImportedForPolish(ImportedForPolish { round: 1 }),
+        EventBody::ApprovalReleased(approval),
+        EventBody::TenderSubmitted(TenderSubmitted {}),
+        outcome(Outcome::Withdrawn),
+        EventBody::KeyEpochRotated(KeyEpochRotated {
+            new_epoch: 2,
+            removed_key_ids: BTreeSet::new(),
+            wrapped_keys: Vec::new(),
+        }),
+        shred(ShredReason::ClientRequested),
+    ];
+    for body in authority_only {
+        for key in [w.bid_manager, w.hse_lead] {
+            assert_eq!(w.try_write(key, body.clone()), Err(DomainError::NotAllowed), "{}", body.type_name());
+        }
+    }
+
+    let mut draft = World::new();
+    draft.create_tender();
+    let confirm = EventBody::DeadlineConfirmed(DeadlineConfirmed {
+        deadline: World::deadline(),
+        submission_method: text("electronicSubmission"),
+    });
+    assert_eq!(draft.try_write(draft.bid_manager, confirm), Err(DomainError::NotAllowed));
+}
+
+#[test]
+fn c_11_a_team_key_publishes_only_into_its_own_section() {
+    let (mut w, hse_req, _) = two_section_tender();
+    for intruder in [w.finance_lead, w.bid_manager, w.authority] {
+        let version = w.version_body(w.hse_section);
+        assert_eq!(w.try_write(intruder, EventBody::SectionVersionPublished(version)), Err(DomainError::NotAllowed));
+    }
+
+    let version_id = w.publish(w.hse_lead, w.hse_section);
+    let manifest = ManifestPublished { version_id, entries: vec![World::entry(hse_req, NotMet, vec![])] };
+    assert_eq!(w.try_write(w.finance_lead, EventBody::ManifestPublished(manifest)), Err(DomainError::NotAllowed));
+}
+
+#[test]
+fn c_11_an_owner_cannot_answer_another_sections_requirement() {
+    let (mut w, _, fin_req) = two_section_tender();
+    let refused = w.answer(w.hse_lead, w.hse_section, vec![World::entry(fin_req, NotMet, vec![])]);
+    assert_eq!(refused, Err(DomainError::NotAllowed));
+    assert_eq!(w.state().requirements[&fin_req].status, RequirementStatus::Assigned);
+}
+
+#[test]
+fn c_08_section_versions_are_numbered_strictly_in_order() {
+    let (mut w, _, _) = two_section_tender();
+    let mut skipped = w.version_body(w.hse_section);
+    skipped.seq = 2;
+    assert_eq!(
+        w.try_write(w.hse_lead, EventBody::SectionVersionPublished(skipped)),
+        Err(DomainError::VersionOutOfOrder)
+    );
+
+    let first = w.publish(w.hse_lead, w.hse_section);
+    let mut repeated = w.version_body(w.hse_section);
+    repeated.seq = 1;
+    assert_eq!(
+        w.try_write(w.hse_lead, EventBody::SectionVersionPublished(repeated)),
+        Err(DomainError::VersionOutOfOrder)
+    );
+
+    let mut orphan = w.version_body(w.hse_section);
+    orphan.parent_version_id = None;
+    assert_eq!(
+        w.try_write(w.hse_lead, EventBody::SectionVersionPublished(orphan)),
+        Err(DomainError::VersionOutOfOrder)
+    );
+
+    let mut reused = w.version_body(w.hse_section);
+    reused.version_id = first;
+    assert_eq!(w.try_write(w.hse_lead, EventBody::SectionVersionPublished(reused)), Err(DomainError::DuplicateId));
+
+    w.publish(w.hse_lead, w.hse_section);
+    let seqs: Vec<u32> = w.state().sections[&w.hse_section].versions.iter().map(|v| v.seq).collect();
+    assert_eq!(seqs, [1, 2]);
+}
+
+#[test]
+fn c_08_a_manifest_must_describe_the_latest_version() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let stale = w.publish(w.hse_lead, w.hse_section);
+    w.publish(w.hse_lead, w.hse_section);
+    let manifest = ManifestPublished { version_id: stale, entries: vec![World::entry(hse_req, NotMet, vec![])] };
+    assert_eq!(w.try_write(w.hse_lead, EventBody::ManifestPublished(manifest)), Err(DomainError::VersionOutOfOrder));
+}
+
+#[test]
+fn c_04_a_manifest_cannot_claim_met_without_unexpired_evidence() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let bare = w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![])]);
+    assert_eq!(bare, Err(DomainError::MetWithoutEvidence));
+
+    let expired = vec![evidence(1, Some("2027-01-09"))];
+    let stale = w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, expired)]);
+    assert_eq!(stale, Err(DomainError::MetWithoutEvidence));
+    assert_eq!(w.state().requirements[&hse_req].status, RequirementStatus::Assigned);
+
+    let valid = vec![evidence(2, Some("2027-02-01"))];
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, valid)]).unwrap();
+    let req = w.state().requirements[&hse_req].clone();
+    assert_eq!(req.status, Met);
+    assert_eq!(req.score(date("2027-02-01")), Score::Full);
+    assert_eq!(req.score(date("2027-02-02")), Score::Zero, "the certificate has expired since");
+}
+
+#[test]
+fn c_04_the_authority_reason_stands_and_the_owner_cannot_overwrite_it() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let overridden =
+        RequirementOverridden { req_id: hse_req, status: Met, reason: text("Renewal confirmed by the registrar") };
+    w.write(w.authority, EventBody::RequirementOverridden(overridden));
+
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, NotMet, vec![])]).unwrap();
+    let req = w.state().requirements[&hse_req].clone();
+    assert_eq!(req.status, Met);
+    assert_eq!(req.score(date("2027-01-10")), Score::Full);
+
+    let working = RequirementOverridden { req_id: hse_req, status: RequirementStatus::InProgress, reason: text("x") };
+    assert_eq!(w.try_write(w.authority, EventBody::RequirementOverridden(working)), Err(DomainError::StatusNotAllowed));
+}
+
+#[test]
+fn c_16_a_superseded_requirement_is_read_only() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let addendum = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    let replacement = w.new_requirement(ReqSpec::weighted(w.hse_section, 2_000));
+    let new_id = replacement.req_id;
+    let rerun = RequirementsExtracted {
+        doc_id: addendum,
+        requirements: vec![replacement],
+        superseded: vec![Superseded { req_id: hse_req, by: Supersession::ReplacedBy(new_id) }],
+    };
+    w.write(w.bid_manager, EventBody::RequirementsExtracted(rerun));
+
+    let state = w.state();
+    assert_eq!(state.requirements[&hse_req].superseded, Some(Supersession::ReplacedBy(new_id)));
+    assert!(state.requirements.contains_key(&hse_req), "superseded rows are kept, never deleted");
+
+    let answer = w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, NotMet, vec![])]);
+    assert_eq!(answer, Err(DomainError::Superseded));
+    let reassign = RequirementReassigned { req_id: hse_req, to_section_id: w.finance_section };
+    assert_eq!(w.try_write(w.bid_manager, EventBody::RequirementReassigned(reassign)), Err(DomainError::Superseded));
+    let (_, item) = missing_item(&mut w, hse_req);
+    assert_eq!(w.try_write(w.hse_lead, item), Err(DomainError::Superseded));
+    let again = RequirementsExtracted {
+        doc_id: addendum,
+        requirements: vec![],
+        superseded: vec![Superseded { req_id: hse_req, by: Supersession::Withdrawn }],
+    };
+    assert_eq!(w.try_write(w.bid_manager, EventBody::RequirementsExtracted(again)), Err(DomainError::Superseded));
+}
+
+#[test]
+fn c_03_a_requirement_cannot_cite_a_page_beyond_its_document() {
+    let mut w = World::new();
+    w.create_tender();
+    let doc_id = w.add_document(DocKind::Main, 3);
+    let mut beyond = w.new_requirement(ReqSpec::weighted(w.hse_section, 1_000));
+    beyond.page = 4.try_into().unwrap();
+    let body = RequirementsExtracted { doc_id, requirements: vec![beyond], superseded: vec![] };
+    assert_eq!(w.try_write(w.bid_manager, EventBody::RequirementsExtracted(body)), Err(DomainError::PageOutOfRange));
+}
+
+#[test]
+fn fr_03_reassigning_a_requirement_drops_the_previous_owners_claim() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![evidence(1, None)])]).unwrap();
+
+    let reassign = RequirementReassigned { req_id: hse_req, to_section_id: w.finance_section };
+    assert_eq!(
+        w.try_write(w.hse_lead, EventBody::RequirementReassigned(reassign)),
+        Err(DomainError::NotAllowed),
+        "a department lead cannot reroute requirements"
+    );
+    w.write(w.bid_manager, EventBody::RequirementReassigned(reassign));
+
+    let req = w.state().requirements[&hse_req].clone();
+    assert_eq!(req.section_id, w.finance_section);
+    assert_eq!(req.status, RequirementStatus::Assigned);
+    assert_eq!(req.evidence, [] as [kotev_domain::tender::EvidenceRef; 0]);
+}
+
+#[test]
+fn c_17_at_most_one_open_missing_item_per_requirement() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (item_id, first) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, first);
+    let (_, second) = missing_item(&mut w, hse_req);
+    assert_eq!(w.try_write(w.hse_lead, second.clone()), Err(DomainError::MissingItemAlreadyOpen));
+
+    w.write(w.hse_lead, EventBody::MissingItemRequested(MissingItemRequested { item_id }));
+    assert_eq!(w.try_write(w.hse_lead, second.clone()), Err(DomainError::MissingItemAlreadyOpen));
+
+    let resolved = MissingItemResolved { item_id, evidence: evidence(5, None) };
+    w.write(w.hse_lead, EventBody::MissingItemResolved(resolved));
+    assert_eq!(w.try_write(w.hse_lead, second), Ok(w.events.last().unwrap().meta.event_id));
+}
+
+#[test]
+fn fr_15_a_gap_stays_missing_until_the_real_file_is_attached() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (item_id, open) = missing_item(&mut w, hse_req);
+    assert_eq!(w.try_write(w.finance_lead, open.clone()), Err(DomainError::NotAllowed));
+    w.write(w.hse_lead, open);
+    assert!(w.state().missing_items[&item_id].status.is_open());
+
+    let attached = evidence(5, None);
+    let resolved = MissingItemResolved { item_id, evidence: attached.clone() };
+    w.write(w.hse_lead, EventBody::MissingItemResolved(resolved.clone()));
+    let state = w.state();
+    assert!(matches!(state.missing_items[&item_id].status, MissingItemStatus::Resolved { .. }));
+    assert_eq!(state.requirements[&hse_req].evidence, [attached]);
+    assert_eq!(w.try_write(w.hse_lead, EventBody::MissingItemResolved(resolved)), Err(DomainError::MissingItemClosed));
+}
+
+#[test]
+fn a_waived_gap_records_who_accepted_it_and_why() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (item_id, open) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, open);
+    let waive = MissingItemWaived { item_id, reason: text("Buyer confirmed it is optional") };
+    w.write(w.authority, EventBody::MissingItemWaived(waive));
+    let expected = MissingItemStatus::Waived { reason: text("Buyer confirmed it is optional"), waived_by: w.authority };
+    assert_eq!(w.state().missing_items[&item_id].status, expected);
+}
+
+#[test]
+fn c_18_a_deadline_changes_only_through_a_logged_change() {
+    let (mut w, _, _) = two_section_tender();
+    let again = DeadlineConfirmed {
+        deadline: Deadline { at: ts("2027-04-01T15:00:00Z"), tz: tz("Africa/Lagos") },
+        submission_method: text("electronicSubmission"),
+    };
+    assert_eq!(
+        w.try_write(w.authority, EventBody::DeadlineConfirmed(again)),
+        Err(DomainError::DeadlineAlreadyConfirmed)
+    );
+
+    let same = DeadlineChanged { change_id: w.fresh(), deadline: World::deadline(), source_doc_id: None };
+    assert_eq!(w.try_write(w.authority, EventBody::DeadlineChanged(same)), Err(DomainError::DeadlineUnchanged));
+
+    let main_doc = *w.state().documents.keys().next().unwrap();
+    let moved = Deadline { at: ts("2027-03-24T15:00:00Z"), tz: tz("Africa/Lagos") };
+    let not_addendum = DeadlineChanged { change_id: w.fresh(), deadline: moved.clone(), source_doc_id: Some(main_doc) };
+    assert_eq!(w.try_write(w.authority, EventBody::DeadlineChanged(not_addendum)), Err(DomainError::UnknownReference));
+
+    let addendum = w.add_document(DocKind::Addendum { addendum_no: 1 }, 2);
+    let change = DeadlineChanged { change_id: w.fresh(), deadline: moved.clone(), source_doc_id: Some(addendum) };
+    w.write(w.authority, EventBody::DeadlineChanged(change));
+
+    let state = w.state();
+    assert_eq!(state.tender.unwrap().confirmed.unwrap().deadline, moved);
+    let logged = &state.deadline_changes[0];
+    assert_eq!((&logged.old, &logged.new), (&World::deadline(), &moved));
+    assert_eq!((logged.changed_by, logged.source_doc_id), (w.authority, Some(addendum)));
+}
+
+#[test]
+fn an_internal_milestone_must_fall_before_the_deadline() {
+    let (mut w, _, _) = two_section_tender();
+    let late = MilestoneSet {
+        milestone_id: w.fresh(),
+        name: text("Polish done"),
+        due_at: World::deadline().at,
+        channels: BTreeSet::new(),
+    };
+    assert_eq!(w.try_write(w.authority, EventBody::MilestoneSet(late)), Err(DomainError::MilestoneAfterDeadline));
+}
+
+#[test]
+fn fr_41_approve_needs_every_blocking_gap_acknowledged() {
+    let (mut w, reqs) =
+        World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section), ReqSpec::weighted(w.finance_section, 1_000)]);
+    let gate_req = reqs[0];
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(gate_req, PartlyMet, vec![])]).unwrap();
+    assert_eq!(w.state().blocking_gaps(date("2027-01-10")), BTreeSet::from([gate_req]));
+    w.import_for_polish();
+
+    let silent = w.approval_body(BTreeSet::new());
+    assert_eq!(w.try_write(w.authority, EventBody::ApprovalReleased(silent)), Err(DomainError::GapsNotAcknowledged));
+    assert_eq!(status(&w), TenderStatus::WithAuthority);
+
+    let acknowledged = w.approval_body(BTreeSet::from([gate_req]));
+    w.write(w.authority, EventBody::ApprovalReleased(acknowledged));
+    let state = w.state();
+    assert_eq!(state.tender.unwrap().status, TenderStatus::Approved);
+    assert_eq!(state.approvals[0].acknowledged_gaps, BTreeSet::from([gate_req]));
+}
+
+#[test]
+fn uc_10_a_rejected_review_reopens_the_tender_for_a_new_round() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, NotMet, vec![])]).unwrap();
+    w.import_for_polish();
+    let approval = w.approval_body(BTreeSet::new());
+    let approval_id = approval.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+
+    let stranger = ReviewDecided { approval_id, section_id: w.hse_section, decision: ReviewDecision::Accepted };
+    assert_eq!(w.try_write(w.finance_lead, EventBody::ReviewDecided(stranger)), Err(DomainError::NotAllowed));
+
+    let sent_back = ReviewDecided { approval_id, section_id: w.hse_section, decision: ReviewDecision::Corrected };
+    w.write(w.hse_lead, EventBody::ReviewDecided(sent_back));
+    assert_eq!(status(&w), TenderStatus::Open);
+    assert_eq!(w.state().sections[&w.hse_section].status, SectionStatus::Published);
+
+    let wrong_round = EventBody::ImportedForPolish(ImportedForPolish { round: 1 });
+    assert_eq!(w.try_write(w.authority, wrong_round), Err(DomainError::WrongRound));
+    w.import_for_polish();
+    assert_eq!(w.state().round_in_progress.unwrap().round, 2);
+}
+
+#[test]
+fn c_15_a_tender_is_shredded_only_after_close_and_retention() {
+    let (mut w, _, _) = two_section_tender();
+    assert_eq!(w.try_write(w.authority, shred(ShredReason::ClientRequested)), Err(DomainError::WrongTenderState));
+
+    assert_eq!(w.try_write(w.authority, outcome(Outcome::Won)), Err(DomainError::WrongTenderState));
+    w.write(w.authority, outcome(Outcome::Withdrawn));
+    assert_eq!(w.try_write(w.authority, shred(ShredReason::RetentionReached)), Err(DomainError::RetentionNotReached));
+
+    w.now = w.state().tender.unwrap().retention_until.unwrap();
+    w.write(w.authority, shred(ShredReason::RetentionReached));
+    let tender = w.state().tender.unwrap();
+    assert_eq!(tender.status, TenderStatus::Shredded);
+    assert!(tender.shredded_at.is_some());
+}
+
+#[test]
+fn a_shredded_tender_accepts_nothing_more() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.write(w.authority, outcome(Outcome::Withdrawn));
+    w.write(w.authority, shred(ShredReason::ClientRequested));
+    let (_, item) = missing_item(&mut w, hse_req);
+    for (key, body) in [
+        (w.hse_lead, item),
+        (w.authority, outcome(Outcome::Lost)),
+        (w.authority, shred(ShredReason::ClientRequested)),
+        (w.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })),
+    ] {
+        assert_eq!(w.try_write(key, body), Err(DomainError::Shredded));
+    }
+}
+
+#[test]
+fn e_07_a_key_rotated_out_can_no_longer_write() {
+    let (mut w, _, _) = two_section_tender();
+    let skip = KeyEpochRotated { new_epoch: 3, removed_key_ids: BTreeSet::new(), wrapped_keys: vec![] };
+    assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(skip)), Err(DomainError::WrongKeyEpoch));
+
+    let oust_self =
+        KeyEpochRotated { new_epoch: 2, removed_key_ids: BTreeSet::from([w.authority]), wrapped_keys: vec![] };
+    assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(oust_self)), Err(DomainError::NotAllowed));
+
+    let rotation =
+        KeyEpochRotated { new_epoch: 2, removed_key_ids: BTreeSet::from([w.finance_lead]), wrapped_keys: vec![] };
+    w.write(w.authority, EventBody::KeyEpochRotated(rotation));
+    assert_eq!(w.state().tender.unwrap().key_epoch, 2);
+
+    let version = w.version_body(w.finance_section);
+    assert_eq!(w.try_write(w.finance_lead, EventBody::SectionVersionPublished(version)), Err(DomainError::NotAllowed));
+    let next = w.draft(w.hse_lead, EventBody::SectionVersionPublished(w.clone().version_body(w.hse_section))).unwrap();
+    assert_eq!(next.meta.key_epoch, 2, "new events are written under the new epoch");
+}
+
+#[test]
+fn only_one_tender_lives_in_a_work_pack() {
+    let mut w = World::new();
+    w.create_tender();
+    let first = w.events[0].payload.body.clone();
+    assert_eq!(w.try_write(w.bid_manager, first), Err(DomainError::TenderExists));
+
+    let mut empty = World::new();
+    let orphan = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
+    assert_eq!(empty.try_write(empty.authority, orphan), Err(DomainError::NoTender));
+}

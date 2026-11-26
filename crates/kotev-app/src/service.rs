@@ -1,0 +1,198 @@
+//! The Work Pack use cases: write a local event, take in synced events, rebuild read models.
+//!
+//! Every path ends in one `WorkPackStore::commit`, so the event, its outbox row, the read
+//! models and the audit entry are written together or not at all. Retries are safe because
+//! the store skips an `event_id` it already holds.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use kotev_domain::DomainError;
+use kotev_domain::audit::AuditEntry;
+use kotev_domain::event::{EventBody, RecordedEvent};
+use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
+use kotev_domain::org::Actor;
+use kotev_domain::readiness::TenderReadiness;
+use kotev_domain::state::{Authoring, Fold, Rejection};
+use kotev_domain::tender::NonEmptyText;
+use thiserror::Error;
+
+use crate::bus::{Bus, Notice};
+use crate::ports::{
+    Clock, Commit, Digest, IdGenerator, LocalPolicy, PortError, ReadinessCalculator, RosterSource, WorkPackStore,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AppError {
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+    #[error(transparent)]
+    Port(#[from] PortError),
+    #[error("this section is marked private, so nothing is published from it (FR-86)")]
+    SectionPrivate,
+    #[error("an event could not be encoded")]
+    Encoding,
+}
+
+/// The adapters a `WorkPackService` is wired to at the composition root.
+#[derive(Clone)]
+#[expect(missing_debug_implementations, reason = "every field is a trait object with nothing useful to print")]
+pub struct Deps {
+    pub store: Arc<dyn WorkPackStore>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdGenerator>,
+    pub digest: Arc<dyn Digest>,
+    pub readiness: Arc<dyn ReadinessCalculator>,
+    pub rosters: Arc<dyn RosterSource>,
+    pub policy: Arc<dyn LocalPolicy>,
+}
+
+/// What happened to a batch of synced events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReceiveReport {
+    /// Events this PC had not seen before.
+    pub stored: Vec<EventId>,
+    pub rejected: Vec<Rejection>,
+    pub pending: Vec<EventId>,
+}
+
+#[derive(Clone)]
+pub struct WorkPackService {
+    deps: Deps,
+    bus: Bus,
+    device_id: DeviceId,
+}
+
+impl std::fmt::Debug for WorkPackService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkPackService").field("device_id", &self.device_id).finish_non_exhaustive()
+    }
+}
+
+impl WorkPackService {
+    pub fn new(deps: Deps, bus: Bus, device_id: DeviceId) -> Self {
+        Self { deps, bus, device_id }
+    }
+
+    /// The current state of a Work Pack, for queries.
+    pub fn view(&self, workpack_id: WorkpackId) -> Result<Fold, AppError> {
+        let roster = self.deps.rosters.roster(workpack_id)?;
+        Ok(Fold::of(&roster, &self.deps.store.events(workpack_id)?))
+    }
+
+    /// Runs one local command: the domain allows or refuses the event, and an allowed event
+    /// is committed with its outbox row, the read models and an audit entry.
+    pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
+        if let EventBody::SectionVersionPublished(version) = &body
+            && !self.deps.policy.section_publishable(version.section_id)?
+        {
+            return Err(AppError::SectionPrivate);
+        }
+        let roster = self.deps.rosters.roster(workpack_id)?;
+        let mut events = self.deps.store.events(workpack_id)?;
+        let before = Fold::of(&roster, &events);
+        let now = self.deps.clock.now();
+        let local_clock =
+            events.iter().filter(|e| e.meta.device_id == self.device_id).map(|e| e.meta.hlc).max().unwrap_or_default();
+        let ctx = Authoring { workpack_id, device_id: self.device_id, actor, now, local_clock };
+        let event = before.author(&ctx, self.deps.ids.next().into(), body)?;
+        let event_id = event.meta.event_id;
+
+        let payload = serde_json::to_vec(&event.payload).map_err(|_| AppError::Encoding)?;
+        let audit = AuditEntry {
+            ts: now,
+            actor_key_id: actor.key_id,
+            event_type: NonEmptyText::new(event.payload.body.type_name())?,
+            object_id: Some(event_id.to_string()),
+            payload_hash: self.deps.digest.sha256(&payload),
+        };
+
+        events.push(event);
+        let after = Fold::of(&roster, &events);
+        let new_events = &events[events.len() - 1..];
+        self.commit(workpack_id, new_events, true, &before, &after, &[audit])?;
+        Ok(event_id)
+    }
+
+    /// Takes in events the sync adapter has already verified and decrypted.
+    /// Receiving the same event twice changes nothing.
+    pub fn receive(&self, workpack_id: WorkpackId, incoming: Vec<RecordedEvent>) -> Result<ReceiveReport, AppError> {
+        let roster = self.deps.rosters.roster(workpack_id)?;
+        let mut events = self.deps.store.events(workpack_id)?;
+        let mut known: BTreeSet<EventId> = events.iter().map(|e| e.meta.event_id).collect();
+        let fresh: Vec<RecordedEvent> = incoming
+            .into_iter()
+            .filter(|e| e.meta.workpack_id == workpack_id && known.insert(e.meta.event_id))
+            .collect();
+        if fresh.is_empty() {
+            return Ok(ReceiveReport::default());
+        }
+        let before = Fold::of(&roster, &events);
+        let first_new = events.len();
+        events.extend(fresh);
+        let after = Fold::of(&roster, &events);
+        self.commit(workpack_id, &events[first_new..], false, &before, &after, &[])?;
+
+        let stored: Vec<EventId> = events[first_new..].iter().map(|e| e.meta.event_id).collect();
+        let is_new = |id: &EventId| stored.contains(id);
+        let rejected: Vec<Rejection> = after.rejected.iter().filter(|r| is_new(&r.event_id)).cloned().collect();
+        if !rejected.is_empty() {
+            let event_ids = rejected.iter().map(|r| r.event_id).collect();
+            self.bus.publish(Notice::EventsRejected { workpack_id, event_ids });
+        }
+        Ok(ReceiveReport { pending: after.pending.iter().copied().filter(is_new).collect(), stored, rejected })
+    }
+
+    /// Rewrites the read models from the stored events alone. Any projection can be dropped
+    /// and rebuilt this way, and the result must equal the live state.
+    pub fn rebuild(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
+        let fold = self.view(workpack_id)?;
+        let readiness = self.readiness_of(&fold)?;
+        self.deps.store.commit(Commit {
+            workpack_id,
+            new_events: &[],
+            upload: false,
+            fold: &fold,
+            readiness: &readiness,
+            audit: &[],
+        })?;
+        Ok(())
+    }
+
+    fn readiness_of(&self, fold: &Fold) -> Result<TenderReadiness, AppError> {
+        let bands = self.deps.policy.org_policy()?.bands;
+        Ok(self.deps.readiness.compute(&fold.state, bands, self.deps.clock.now()))
+    }
+
+    fn commit(
+        &self,
+        workpack_id: WorkpackId,
+        new_events: &[RecordedEvent],
+        local: bool,
+        before: &Fold,
+        after: &Fold,
+        audit: &[AuditEntry],
+    ) -> Result<(), AppError> {
+        let was = self.readiness_of(before)?;
+        let readiness = self.readiness_of(after)?;
+        self.deps.store.commit(Commit {
+            workpack_id,
+            new_events,
+            upload: local,
+            fold: after,
+            readiness: &readiness,
+            audit,
+        })?;
+
+        let event_ids = new_events.iter().map(|e| e.meta.event_id).collect();
+        self.bus.publish(Notice::EventsCommitted { workpack_id, event_ids, local });
+        if (was.band, was.blocked) != (readiness.band, readiness.blocked) {
+            self.bus.publish(Notice::ReadinessChanged {
+                workpack_id,
+                band: readiness.band,
+                blocked: readiness.blocked,
+            });
+        }
+        Ok(())
+    }
+}
