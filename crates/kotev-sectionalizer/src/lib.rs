@@ -1,0 +1,1 @@
+//! Feature crate: sectionalizer.

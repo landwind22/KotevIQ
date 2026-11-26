@@ -1,0 +1,80 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+# A desktop app must not crash on a malformed tender, licence or sync envelope.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+# Tender content must never reach stdout or stderr; use tracing with redaction.
+print_stdout = "deny"
+print_stderr = "deny"
+
+[workspace.dependencies]
+kotev-domain = { path = "crates/kotev-domain" }
+kotev-app = { path = "crates/kotev-app" }
+kotev-crypto = { path = "crates/kotev-crypto" }
+kotev-testkit = { path = "crates/kotev-testkit" }
+kotev-store = { path = "crates/kotev-store" }
+kotev-sync = { path = "crates/kotev-sync" }
+kotev-audit = { path = "crates/kotev-audit" }
+kotev-notify = { path = "crates/kotev-notify" }
+kotev-ai = { path = "crates/kotev-ai" }
+kotev-worker-client = { path = "crates/kotev-worker-client" }
+kotev-licensing = { path = "crates/kotev-licensing" }
+kotev-readiness = { path = "crates/kotev-readiness" }
+kotev-sectionalizer = { path = "crates/kotev-sectionalizer" }
+kotev-heritage = { path = "crates/kotev-heritage" }
+kotev-polish = { path = "crates/kotev-polish" }
+kotev-deadline = { path = "crates/kotev-deadline" }
+
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+uuid = { version = "1", features = ["serde"] }
+jiff = { version = "1.0.3", features = ["serde"] }
+thiserror = "2.0.21"
+tokio = { version = "1", default-features = false }
+tracing = "0.1.44"
+sha2 = "0.11.2"
+hex = "0.4.3"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+x25519-dalek = "3.0.0"
+ed25519-dalek = "3.0.0"
+zeroize = "1.9.2"
+getrandom = "0.4.3"
+rusqlite = "0.43"
+# sqlite-vec is pre-1.0: exact pin, per the specification.
+sqlite-vec = "=0.1.9"
+icalendar = "0.17.17"
+proptest = "1.12.0"
+schemars = "1.2.3"
+tempfile = "3.27.0"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+overflow-checks = true

@@ -1,0 +1,20 @@
+[package]
+name = "kotev-readiness"
+description = "Feature crate: readiness."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kotev-domain.workspace = true
+kotev-app.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+kotev-testkit.workspace = true
+proptest.workspace = true

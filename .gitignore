@@ -1,0 +1,37 @@
+# Build output
+/target/
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+*.profraw
+
+# Agent working files (decision trail, checklist)
+/.audit/
+
+# The business plan and the specification hold pricing and equity detail.
+# Move them under docs/ on purpose if they should be versioned.
+/*.pdf
+
+# Local secrets and machine state
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+cosign.key
+
+# Sidecar binaries are built in CI, never committed
+/apps/desktop/src-tauri/binaries/*
+!/apps/desktop/src-tauri/binaries/.gitkeep
+
+# Editors
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
