@@ -64,7 +64,11 @@ What works today, and what does not:
   reminder knows which deadline it belongs to
   ([ADR-0028](docs/adr/ADR-0028-one-reminder-tick-and-a-mode-b-send-bound-to-its-provider.md)).
   Nobody independent has reviewed the fix. A PC that is off across the deadline still sends
-  nothing.
+  nothing. The store now keeps each reminder row, claims each send so two runs never both send
+  it, and logs every attempt
+  ([ADR-0029](docs/adr/ADR-0029-store-reminder-rows-and-claim-each-send.md)). No route
+  settings or addresses are stored yet, so no reminder reaches a phone or a mailbox: each due
+  one is escalated to the Authority Desk instead.
 - **Rules with known limits.** Read the Consequences of
   [ADR-0024](docs/adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md) and
   [ADR-0025](docs/adr/ADR-0025-rules-decided-while-fixing-the-second-review.md) before trusting

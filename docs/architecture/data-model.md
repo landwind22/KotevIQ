@@ -114,7 +114,9 @@ Nothing in these tables is synced.
 |---|---|---|
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
 | `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09) |
-| `notification`, `reminder_log`, `staged_trigger` | as in the specification | Reminders and the copies placed outside the app |
+| `notification` | `notification_id`; unique `dedupe_key` | One reminder row per slot and generation: the deadline it was planned for, its status, and `claimed_at` exactly when it is being sent or `retry_at` exactly when it failed. No message text: the message is built from the tender at send time (C-12, ADR-0029) |
+| `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route and a provider reference or a fixed error text. Never the message or the address |
+| `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app |
 | `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). The row is written before the request leaves. No adapter writes this table yet: the store does not implement the `ExternalSendLog` port |
 | `org_policy` | `id` = 1 | The organisation policy as JSON |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |

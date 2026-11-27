@@ -583,7 +583,7 @@ fn opt_at(value: Option<UtcMillis>) -> Value {
 }
 
 /// A unit variant as the name serde gives it, so the stored vocabulary is the event vocabulary.
-fn name<T: Serialize>(value: &T) -> PortResult<Value> {
+pub(crate) fn name<T: Serialize>(value: &T) -> PortResult<Value> {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => Ok(Value::Text(name)),
         _ => Err(encoding_error()),

@@ -3,7 +3,8 @@
 //! It holds every Work Pack's event log and upload outbox, the read models rebuilt from the
 //! events, the hash-chained audit log, the keyword and vector index over this PC's own files,
 //! the resumable job queue, the local policy, the tender content keys this PC holds and the
-//! Authority key it has pinned, and this PC's copies of section files. Shredding a tender
+//! Authority key it has pinned, this PC's copies of section files, and the reminder rows with
+//! the log of every attempt to send one (`reminders.rs`). Shredding a tender
 //! deletes all of it for that Work Pack and leaves a tombstone (`shred.rs`).
 //! `docs/architecture/data-model.md` lists the
 //! tables, which of them are rebuilt from events, and the triggers that guard them.
@@ -18,6 +19,7 @@ mod keys;
 mod migrate;
 mod policy;
 mod project;
+mod reminders;
 mod shred;
 mod vec;
 mod work_pack;
@@ -33,6 +35,7 @@ use zeroize::Zeroizing;
 pub use index::{EMBEDDING_DIM, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
+pub use reminders::{Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
 
 /// The local store. It implements `WorkPackStore`, `SectionFiles`, `AuditLog`, `ChunkIndex`,
 /// `LocalPolicy`, and from `kotev-crypto` the `KeyVault` and the `PinStore`.

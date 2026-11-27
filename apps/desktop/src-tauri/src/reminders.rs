@@ -1,19 +1,21 @@
 //! Reminder layer 3: the headless `--deliver-due` run that a per-user scheduled task starts
-//! while the app is closed. It opens the store with the user's own keys, sends what is due
-//! through the configured routes, and exits.
+//! while the app is closed. It opens the store with the user's own keys, ticks each Work Pack,
+//! sends what is due through the configured routes, records each attempt, and exits.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kotev_app::ports::{LocalPolicy as _, NotificationRoute, PortError, PortErrorKind};
-use kotev_deadline::plan::{Audience, NotificationRow, Recipient};
-use kotev_deadline::schedule::tick;
-use kotev_domain::ids::{KeyId, NotificationId};
-use kotev_domain::notification::ExternalPayload;
+use kotev_app::ports::{LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult};
+use kotev_deadline::delivery::{Attempt, Route, after_failure, next_route};
+use kotev_deadline::plan::{Audience, NotificationRow, Recipient, Reminder, Slot};
+use kotev_deadline::schedule::{Tick, tick};
+use kotev_domain::ids::{KeyId, NotificationId, WorkpackId};
+use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::Role;
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
+use kotev_store::{LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::error::CommandError;
@@ -28,7 +30,7 @@ pub const NO_ROUTE: PortError = PortError::new(PortErrorKind::NotFound, "no rout
 /// never synced.
 pub type Addresses = BTreeMap<(KeyId, Channel), String>;
 
-/// One send attempt, for the caller to record in the reminder log.
+/// One send attempt, as the reminder log records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
     pub notification_id: NotificationId,
@@ -40,55 +42,178 @@ pub struct Delivery {
 }
 
 impl App {
-    /// Sends every external reminder row due at `now` through the route for its channel.
+    /// Ticks every Work Pack at `now` and sends each external reminder that is due.
     ///
-    /// Which rows are due is `kotev_deadline::schedule::tick`: only for a confirmed deadline
-    /// that has not passed, only to a recipient the audience still includes, and never an SMS
-    /// in quiet hours. Each message carries only the three fields C-12 allows. Nothing is
-    /// recorded here; the caller writes each [`Delivery`] to the reminder log.
+    /// `kotev_deadline::schedule::tick` reads one Work Pack's rows and decides: only for a
+    /// confirmed deadline that has not passed, only to a recipient the audience still includes,
+    /// and never an SMS in quiet hours. Its cancel, escalate and create lists are stored in one
+    /// transaction, and it ticks again at once when it created rows, because a created row
+    /// whose time has passed is due on the next tick. Each due row is claimed before it is sent,
+    /// so two runs never both send it, and the attempt is recorded after: sent, failed with the
+    /// engine's retry time, or escalated once no route is left. Each message carries only the
+    /// three fields C-12 allows.
+    ///
+    /// A Work Pack that fails does not stop the others' reminders. The run still returns the
+    /// first failure, so the scheduled task reports it. Every send is already in the store's log.
     pub fn deliver_due(
         &self,
-        rows: &[NotificationRow],
-        routes: &[&dyn NotificationRoute],
+        routes: &[(Route, &dyn NotificationRoute)],
         addresses: &Addresses,
         now: UtcMillis,
     ) -> Result<Vec<Delivery>, CommandError> {
         let directory = self.org.current()?;
         let sms_enabled = self.store.org_policy()?.sms_enabled;
+        let authority = directory.entries().iter().find(|e| e.role == Role::Authority).map(|e| e.key_id);
         let mut deliveries = Vec::new();
+        let mut first_failure = None;
         for workpack_id in self.workpacks()? {
-            let state = self.service.view(workpack_id)?.state;
-            let (Some(tender), Some(authority)) = (
-                state.tender.as_ref(),
-                directory.entries().iter().find(|e| e.role == Role::Authority).map(|e| e.key_id),
-            ) else {
-                continue;
-            };
-            let Some(payload) = ExternalPayload::for_tender(tender, now) else { continue };
-            // shortcut: recipients' own zones and the Bid Manager's opt-in are not stored yet, so
-            // the Authority alone receives reminders in the deadline's zone; read both from the
-            // organisation's settings once they exist.
-            let audience = Audience {
-                authority: Recipient { key_id: authority, tz: payload.deadline.tz.clone() },
-                bid_manager: None,
-            };
-            // shortcut: the tick's cancel, escalate and create lists are dropped, because kotev-store
-            // has no notification API yet; apply them in one transaction before sending once it has.
-            for row in tick(rows, &state, &audience, sms_enabled, now).send {
-                let Some(stored) = rows.iter().find(|r| r.notification_id == row.notification_id) else { continue };
-                let channel = stored.slot.channel;
-                if !channel.is_external() {
-                    continue;
+            match self.deliver_due_in(workpack_id, authority, sms_enabled, routes, addresses, now) {
+                Ok(mut sent) => deliveries.append(&mut sent),
+                Err(failure) => {
+                    first_failure.get_or_insert(failure);
                 }
-                let route = routes.iter().find(|route| route.channel() == channel);
-                let outcome = match (route, addresses.get(&(stored.slot.recipient, channel))) {
-                    (Some(route), Some(address)) => route.send(address, &payload),
-                    _ => Err(NO_ROUTE),
-                };
-                deliveries.push(Delivery { notification_id: row.notification_id, channel, late: row.late, outcome });
             }
         }
+        first_failure.map_or(Ok(deliveries), Err)
+    }
+
+    fn deliver_due_in(
+        &self,
+        workpack_id: WorkpackId,
+        authority: Option<KeyId>,
+        sms_enabled: bool,
+        routes: &[(Route, &dyn NotificationRoute)],
+        addresses: &Addresses,
+        now: UtcMillis,
+    ) -> Result<Vec<Delivery>, CommandError> {
+        let state = self.service.view(workpack_id)?.state;
+        let (Some(tender), Some(authority)) = (state.tender.as_ref(), authority) else { return Ok(Vec::new()) };
+        let Some(payload) = ExternalPayload::for_tender(tender, now) else { return Ok(Vec::new()) };
+        // shortcut: recipients' own zones and the Bid Manager's opt-in are not stored yet, so
+        // the Authority alone receives reminders in the deadline's zone; read both from the
+        // organisation's settings once they exist.
+        let audience =
+            Audience { authority: Recipient { key_id: authority, tz: payload.deadline.tz.clone() }, bid_manager: None };
+        let mut deliveries = Vec::new();
+        let mut rows = self.reminders(workpack_id)?;
+        let mut decided = tick(&rows, &state, &audience, sms_enabled, now);
+        self.apply(&decided, now)?;
+        if !decided.create.is_empty() {
+            rows = self.reminders(workpack_id)?;
+            decided = tick(&rows, &state, &audience, sms_enabled, now);
+            self.apply(&decided, now)?;
+        }
+        for due in decided.send {
+            let Some(row) = rows.iter().find(|r| r.notification_id == due.notification_id) else { continue };
+            let channel = row.slot.channel;
+            if !channel.is_external() {
+                continue;
+            }
+            let Some(claim) = self.store.claim_reminder(row.notification_id, now)? else { continue };
+            let mut attempts = self.attempts(row.notification_id)?;
+            let order: Vec<Route> =
+                routes.iter().filter(|(_, sender)| sender.channel() == channel).map(|(route, _)| *route).collect();
+            let target = next_route(channel, &order, &attempts)
+                .and_then(|next| routes.iter().find(|(route, _)| *route == next))
+                .zip(addresses.get(&(row.slot.recipient, channel)));
+            let (route, outcome) = match target {
+                Some(((route, sender), address)) => (Some(*route), sender.send(address, &payload)),
+                None => (None, Err(NO_ROUTE)),
+            };
+            // shortcut: an escalation does not email the Authority (`NextStep::Escalate`), because
+            // no route for that email is configured; send it once the routes' settings exist.
+            let status = match (&outcome, route) {
+                (Ok(_), _) => NotificationStatus::Sent,
+                (Err(_), Some(route)) => {
+                    attempts.push(Attempt { device_id: self.device_id(), route, at: now });
+                    after_failure(NotificationStatus::Sending { claimed_at: now }, channel, &order, &attempts)?.status
+                }
+                // Nothing can carry it, so the Authority Desk has to show it now.
+                (Err(_), None) => NotificationStatus::Escalated,
+            };
+            let route = route.and_then(route_name);
+            let outcome_ref = outcome.as_deref().map_err(|error| *error);
+            let attempt = ReminderAttempt { route: route.as_deref(), late: due.late, outcome: outcome_ref };
+            self.store.record_reminder_attempt(claim, &attempt, status)?;
+            deliveries.push(Delivery { notification_id: row.notification_id, channel, late: due.late, outcome });
+        }
         Ok(deliveries)
+    }
+
+    /// The reminder rows of one Work Pack, cancelled ones included, as the engine reads them.
+    pub fn reminders(&self, workpack_id: WorkpackId) -> PortResult<Vec<NotificationRow>> {
+        Ok(self.store.reminders(workpack_id)?.iter().map(engine_row).collect())
+    }
+
+    /// The attempts logged for one reminder, oldest first.
+    pub fn reminder_log(&self, notification_id: NotificationId) -> PortResult<Vec<LoggedAttempt>> {
+        self.store.reminder_log(notification_id)
+    }
+
+    fn apply(&self, decided: &Tick, now: UtcMillis) -> PortResult<()> {
+        let create: Vec<NewReminder> = decided
+            .create
+            .iter()
+            .map(|new| NewReminder {
+                slot: store_slot(&new.slot),
+                generation: new.generation,
+                dedupe_key: new.dedupe_key(),
+            })
+            .collect();
+        self.store.apply_reminder_tick(&decided.cancel, &decided.escalate, &create, now)
+    }
+
+    /// The row's attempts, oldest first, as the engine's retry rules read them. The log never
+    /// leaves this PC, so each attempt was this PC's.
+    fn attempts(&self, notification_id: NotificationId) -> PortResult<Vec<Attempt>> {
+        let device_id = self.device_id();
+        let logged = self.store.reminder_log(notification_id)?;
+        Ok(logged
+            .into_iter()
+            .filter_map(|attempt| {
+                let route = serde_json::from_value(serde_json::Value::String(attempt.route?)).ok()?;
+                Some(Attempt { device_id, route, at: attempt.at })
+            })
+            .collect())
+    }
+}
+
+/// A route as `reminder_log.route` spells it: the name serde gives it.
+fn route_name(route: Route) -> Option<String> {
+    match serde_json::to_value(route) {
+        Ok(serde_json::Value::String(name)) => Some(name),
+        _ => None,
+    }
+}
+
+fn engine_row(row: &ReminderRow) -> NotificationRow {
+    let slot = row.slot;
+    NotificationRow {
+        notification_id: row.notification_id,
+        slot: Slot {
+            scheduled_at: slot.scheduled_at,
+            tender_id: slot.tender_id,
+            deadline_at: slot.deadline_at,
+            reminder: slot.milestone_id.map_or(Reminder::Deadline, Reminder::Milestone),
+            channel: slot.channel,
+            recipient: slot.recipient,
+        },
+        generation: row.generation,
+        status: row.status,
+    }
+}
+
+fn store_slot(slot: &Slot) -> ReminderSlot {
+    ReminderSlot {
+        scheduled_at: slot.scheduled_at,
+        tender_id: slot.tender_id,
+        deadline_at: slot.deadline_at,
+        milestone_id: match slot.reminder {
+            Reminder::Deadline => None,
+            Reminder::Milestone(milestone_id) => Some(milestone_id),
+        },
+        channel: slot.channel,
+        recipient: slot.recipient,
     }
 }
 
@@ -112,10 +237,10 @@ pub(crate) fn run_headless() -> ExitCode {
         .and_then(|dir| Config::load(&dir).map_err(StartError::from))
         .and_then(|config| App::start(&config));
     let Ok(app) = started else { return ExitCode::FAILURE };
-    // shortcut: kotev-store has no API for the notification table and the routes' settings are
-    // not stored yet, so this run has no rows and no routes. Read the rows, build the routes
-    // from kotev-notify, and record each Delivery once the store can list and log them.
-    match app.deliver_due(&[], &[], &Addresses::new(), app.clock.now()) {
+    // shortcut: the routes' settings and the key holders' addresses are not stored yet, so this
+    // run has no route, and each due external reminder is escalated to the Authority Desk. Build
+    // the routes from kotev-notify and read the addresses once the organisation's settings hold them.
+    match app.deliver_due(&[], &Addresses::new(), app.clock.now()) {
         Ok(_) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
