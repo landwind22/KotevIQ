@@ -1,0 +1,177 @@
+//! `ChunkIndex`: the keyword (FTS5) and vector (sqlite-vec) indexes over this PC's own files.
+//! Local only. Paths and chunk text never leave this file.
+
+use std::path::Path;
+
+use kotev_app::ports::{ChunkIndex, IndexHit, PortError, PortErrorKind, PortResult};
+use kotev_domain::ids::Uuid7;
+use kotev_domain::tender::{PageNo, Sha256Hex};
+use kotev_domain::time::UtcMillis;
+use rusqlite::TransactionBehavior;
+
+use crate::{Store, db, encoding_error};
+
+/// The embedding width `chunk_vec` stores: the model's vectors truncated to 256 (MRL).
+pub const EMBEDDING_DIM: usize = 256;
+/// sqlite-vec refuses a k-nearest query for more rows than this.
+const MAX_VECTOR_HITS: u32 = 4096;
+/// A longer query adds little recall and costs a full index scan per term.
+const MAX_KEYWORD_TERMS: usize = 32;
+
+/// One file of this PC's own records, as the indexer found it.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceFile<'a> {
+    pub file_id: Uuid7,
+    pub folder_id: Uuid7,
+    /// Stays in this file. It is never logged and never synced.
+    pub path: &'a Path,
+    pub sha256: &'a Sha256Hex,
+    pub size: u64,
+    pub modified_at: UtcMillis,
+}
+
+/// One searchable piece of a file.
+#[derive(Debug, Clone, Copy)]
+pub struct NewChunk<'a> {
+    pub page: Option<PageNo>,
+    /// The headings above the chunk, outermost first.
+    pub heading_path: &'a [String],
+    pub text: &'a str,
+    /// `EMBEDDING_DIM` finite values, or `None` to index the chunk for keywords only.
+    pub embedding: Option<&'a [f32]>,
+}
+
+impl Store {
+    /// Indexes a file, replacing whatever was indexed for the same file ID or path before.
+    /// Returns the chunk row IDs in the order given.
+    pub fn index_file(&self, file: &SourceFile<'_>, chunks: &[NewChunk<'_>]) -> PortResult<Vec<i64>> {
+        let path = file.path.to_str().ok_or(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"))?;
+        for chunk in chunks {
+            if let Some(embedding) = chunk.embedding {
+                check_embedding(embedding)?;
+            }
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin indexing"))?;
+        let file_id = file.file_id.to_string();
+        // The chunks go with the file, and T-05 removes their keyword and vector rows.
+        tx.execute("DELETE FROM source_file WHERE file_id = ?1 OR path = ?2", [&file_id, path])
+            .map_err(db("replace an indexed file"))?;
+        tx.execute(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                file_id,
+                file.folder_id.to_string(),
+                path,
+                file.sha256.as_str(),
+                i64::try_from(file.size).map_err(|_| encoding_error())?,
+                file.modified_at.get(),
+            ],
+        )
+        .map_err(db("record an indexed file"))?;
+        let mut rowids = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let headings = serde_json::to_string(chunk.heading_path).map_err(|_| encoding_error())?;
+            tx.execute(
+                "INSERT INTO chunk (file_id, page, heading_path, text) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![file_id, chunk.page.map(PageNo::get), headings, chunk.text],
+            )
+            .map_err(db("index a chunk"))?;
+            let rowid = tx.last_insert_rowid();
+            if let Some(embedding) = chunk.embedding {
+                tx.execute(
+                    "INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)",
+                    rusqlite::params![rowid, vector_blob(embedding)],
+                )
+                .map_err(db("index an embedding"))?;
+            }
+            rowids.push(rowid);
+        }
+        tx.commit().map_err(db("commit indexing"))?;
+        Ok(rowids)
+    }
+
+    /// Drops a file from the index, as when its folder leaves the whitelist.
+    pub fn remove_file(&self, file_id: Uuid7) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM source_file WHERE file_id = ?1", [file_id.to_string()])
+            .map_err(db("remove an indexed file"))?;
+        Ok(())
+    }
+}
+
+impl ChunkIndex for Store {
+    /// Matches any word of `query`, best first. Each word is quoted, so FTS5 operators,
+    /// column filters and prefixes in user text are searched for as plain words.
+    fn keyword_search(&self, query: &str, limit: u32) -> PortResult<Vec<IndexHit>> {
+        let Some(expression) = fts_expression(query) else { return Ok(Vec::new()) };
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?1 ORDER BY rank LIMIT ?2")
+            .map_err(db("search keywords"))?;
+        let rows =
+            stmt.query_map(rusqlite::params![expression, limit], |row| row.get(0)).map_err(db("search keywords"))?;
+        Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search keywords"))?))
+    }
+
+    fn vector_search(&self, embedding: &[f32], limit: u32) -> PortResult<Vec<IndexHit>> {
+        check_embedding(embedding)?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance")
+            .map_err(db("search vectors"))?;
+        let k = limit.min(MAX_VECTOR_HITS);
+        let rows = stmt
+            .query_map(rusqlite::params![vector_blob(embedding), k], |row| row.get(0))
+            .map_err(db("search vectors"))?;
+        Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search vectors"))?))
+    }
+}
+
+fn ranked(rowids: Vec<i64>) -> Vec<IndexHit> {
+    rowids.into_iter().zip(1u32..).map(|(chunk_rowid, rank)| IndexHit { chunk_rowid, rank }).collect()
+}
+
+/// `"word1" OR "word2"`, built from the alphanumeric runs of `query` only.
+fn fts_expression(query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .take(MAX_KEYWORD_TERMS)
+        .map(|term| format!("\"{term}\""))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+fn check_embedding(embedding: &[f32]) -> PortResult<()> {
+    if embedding.len() != EMBEDDING_DIM {
+        return Err(PortError::new(PortErrorKind::Invalid, "an embedding has the wrong width"));
+    }
+    if !embedding.iter().all(|x| x.is_finite()) {
+        return Err(PortError::new(PortErrorKind::Invalid, "an embedding holds a value that is not finite"));
+    }
+    Ok(())
+}
+
+/// The little-endian `float32` blob sqlite-vec reads.
+fn vector_blob(embedding: &[f32]) -> Vec<u8> {
+    embedding.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_text_becomes_quoted_words_only() {
+        assert_eq!(fts_expression("ISO 14001"), Some("\"ISO\" OR \"14001\"".to_owned()));
+        assert_eq!(
+            fts_expression("text:secret* NEAR(a b) \"x\" -y AND"),
+            Some("\"text\" OR \"secret\" OR \"NEAR\" OR \"a\" OR \"b\" OR \"x\" OR \"y\" OR \"AND\"".to_owned())
+        );
+        assert_eq!(fts_expression("  ***  "), None);
+    }
+}

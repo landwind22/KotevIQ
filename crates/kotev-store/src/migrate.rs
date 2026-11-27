@@ -1,0 +1,122 @@
+//! Forward-only schema migrations. `PRAGMA user_version` counts the migrations applied.
+//!
+//! A released migration is never edited. A change to the schema is a new file at the end.
+
+use kotev_app::ports::{PortError, PortErrorKind, PortResult};
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::db;
+
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_work_pack.sql"),
+    include_str!("../migrations/0002_local.sql"),
+    include_str!("../migrations/0003_index.sql"),
+    include_str!("../migrations/0004_keys.sql"),
+];
+
+pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
+    to_version(conn, MIGRATIONS.len())
+}
+
+/// Applies the migrations after the file's current version up to `target`, each in its own
+/// transaction with the version bump, so a crash leaves the file at a whole version.
+fn to_version(conn: &mut Connection, target: usize) -> PortResult<()> {
+    let current: i64 =
+        conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db("read the schema version"))?;
+    let current =
+        usize::try_from(current).map_err(|_| PortError::new(PortErrorKind::Corrupt, "negative schema version"))?;
+    if current > MIGRATIONS.len() {
+        return Err(PortError::new(PortErrorKind::Invalid, "the store was written by a newer version of the app"));
+    }
+    for (done, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a migration"))?;
+        tx.execute_batch(sql).map_err(db("apply a migration"))?;
+        let version =
+            i64::try_from(done + 1).map_err(|_| PortError::new(PortErrorKind::Invalid, "too many migrations"))?;
+        tx.pragma_update(None, "user_version", version).map_err(db("record the schema version"))?;
+        tx.commit().map_err(db("commit a migration"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+mod tests {
+    use super::*;
+
+    fn connection() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        crate::vec::register(&conn).unwrap();
+        conn
+    }
+
+    fn schema(conn: &Connection) -> Vec<(String, String)> {
+        let mut stmt = conn.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name").unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn version(conn: &Connection) -> i64 {
+        conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn every_earlier_version_migrates_to_the_latest_schema() {
+        let mut fresh = connection();
+        to_latest(&mut fresh).unwrap();
+        let latest = schema(&fresh);
+
+        for start in 0..=MIGRATIONS.len() {
+            let mut conn = connection();
+            to_version(&mut conn, start).unwrap();
+            assert_eq!(version(&conn), i64::try_from(start).unwrap());
+            if start >= 1 {
+                conn.execute(
+                    "INSERT INTO sync_event (event_id, workpack_id, device_id, hlc, event_type, event)
+                     VALUES ('e1', 'w1', 'd1', '1:0000', 'TenderCreated', '{}')",
+                    [],
+                )
+                .unwrap();
+            }
+            to_latest(&mut conn).unwrap();
+            assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap(), "from version {start}");
+            assert_eq!(schema(&conn), latest, "from version {start}");
+            if start >= 1 {
+                let kept: i64 = conn.query_row("SELECT count(*) FROM sync_event", [], |row| row.get(0)).unwrap();
+                assert_eq!(kept, 1, "rows written at version {start} survive the upgrade");
+            }
+        }
+    }
+
+    #[test]
+    fn migrating_twice_changes_nothing() {
+        let mut conn = connection();
+        to_latest(&mut conn).unwrap();
+        let before = schema(&conn);
+        to_latest(&mut conn).unwrap();
+        assert_eq!(schema(&conn), before);
+    }
+
+    #[test]
+    fn a_store_from_a_newer_app_is_refused() {
+        let mut conn = connection();
+        conn.pragma_update(None, "user_version", i64::try_from(MIGRATIONS.len()).unwrap() + 1).unwrap();
+        let err = to_latest(&mut conn).unwrap_err();
+        assert_eq!(err, PortError::new(PortErrorKind::Invalid, "the store was written by a newer version of the app"));
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_the_file_at_the_last_whole_version() {
+        let mut conn = connection();
+        to_version(&mut conn, 1).unwrap();
+        // The second migration creates `suggestion` and then `audit_event`, which already exists here.
+        conn.execute_batch("CREATE TABLE audit_event (x INTEGER)").unwrap();
+        let err = to_latest(&mut conn).unwrap_err();
+        assert_eq!(err.kind, PortErrorKind::Unavailable);
+        assert_eq!(version(&conn), 1);
+        let half_applied: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_schema WHERE name = 'suggestion'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(half_applied, 0);
+    }
+}

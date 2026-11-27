@@ -1,0 +1,80 @@
+[project]
+name = "kotev-worker"
+version = "0.1.0"
+description = "KotevIQ parsing worker: JSON-RPC 2.0 over stdin and stdout, no network port."
+requires-python = ">=3.12"
+# The built-in backend (plain text, Markdown, .docx) and the Word writer use the standard library only.
+dependencies = []
+
+[project.optional-dependencies]
+# None of these is installed in the development environment, so the code paths that use them are
+# unverified there. Each pulls in a large tree: Docling brings torch, Presidio brings spaCy.
+docling = ["docling>=2.153.0", "docling-core>=2.0"]
+ocr = ["rapidocr>=3.0", "onnxruntime>=1.20"]
+pii = ["presidio-analyzer>=2.2"]
+
+[dependency-groups]
+dev = [
+    "bandit>=1.8",
+    "deptry>=0.23",
+    "jsonschema>=4.23",
+    "mypy>=1.15",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+]
+
+[tool.uv]
+# The worker ships as a PyInstaller folder, not a wheel, so the project itself is not installed.
+package = false
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "S", "C4", "C90", "SIM", "RUF", "PL", "PT", "TRY", "BLE"]
+ignore = [
+    # A fixed error code, not a message built from data, is what the worker raises.
+    "TRY003",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, spawn the worker they test, and read back XML the writer under test produced.
+"tests/**" = ["S101", "S603", "S314", "S405", "PLR2004", "PLR0913"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["kotev_worker", "tests", "main.py"]
+
+[[tool.mypy.overrides]]
+# Optional backends, not installed in the development environment.
+module = ["docling.*", "docling_core.*", "presidio_analyzer.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["jsonschema.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = ["--cov=kotev_worker", "--cov-branch", "--cov-report=term-missing:skip-covered"]
+
+[tool.coverage.run]
+# The RPC tests drive a real worker process; measure it too.
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]
+
+[tool.deptry.per_rule_ignores]
+# Docling imports the OCR engine itself; the worker only checks that it is installed.
+DEP002 = ["rapidocr", "onnxruntime"]

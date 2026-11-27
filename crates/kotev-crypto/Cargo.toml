@@ -1,6 +1,6 @@
 [package]
 name = "kotev-crypto"
-description = "Adapter crate: crypto."
+description = "Adapter crate: envelopes, signatures, key epochs, key wrapping and the recovery kit."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,12 +9,26 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A repeatable entropy source for tests. Enable it only from a dev-dependency.
+test-util = []
+
 [dependencies]
 kotev-domain.workspace = true
 kotev-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
+sha2.workspace = true
+base64.workspace = true
+chacha20poly1305 = { workspace = true, features = ["zeroize"] }
+ed25519-dalek = { workspace = true, features = ["zeroize"] }
+zeroize = { workspace = true, features = ["derive"] }
+getrandom.workspace = true
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "x25519", "chacha"] }
+vsss-rs = { version = "6.0.1", default-features = false, features = ["std", "zeroize"] }
 
 [dev-dependencies]
+hex.workspace = true
+kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
+proptest.workspace = true

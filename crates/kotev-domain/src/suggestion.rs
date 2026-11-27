@@ -175,7 +175,7 @@ mod tests {
     const PASSED: Checks = Checks { freshness: true, confidentiality: true, consistency: true, coverage: true };
 
     fn actor(role: Role) -> Actor {
-        Actor { key_id: Uuid7::from_parts(1, &[1; 10]).into(), role }
+        Actor { key_id: Uuid7::from_parts(1, &[1; 10]).into(), device_id: Uuid7::from_parts(2, &[2; 10]).into(), role }
     }
 
     fn at() -> UtcMillis {

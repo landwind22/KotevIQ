@@ -1,0 +1,263 @@
+# Local store data model
+
+This page describes the local store that `crates/kotev-store` implements: the file, its
+tables, the triggers that guard them, and where the schema differs from the DDL in the
+specification (section "Physical schema"). The schema itself is in
+`crates/kotev-store/migrations/`.
+
+## The file
+
+Each OS user on each PC has one store file. It is a SQLCipher 4.20 database (SQLite 3.54.1),
+built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feature.
+
+| Setting | Value | Why |
+|---|---|---|
+| Key | 32 raw bytes, passed as `PRAGMA key = "x'<64 hex>'"` | The caller holds key material, not a passphrase, so no key derivation runs. The hex text lives in a buffer that is wiped on drop. |
+| Cipher check | `PRAGMA cipher_version` must return a version | A build without SQLCipher would write plaintext. `Store::open` refuses with `Denied`. |
+| Wrong key | The first schema read fails | `Store::open` returns `Denied`, "the store key does not open the file". |
+| `cipher_log_level` | `NONE` | SQLCipher otherwise writes failed page checks to stderr. |
+| `foreign_keys` | `ON` | |
+| `journal_mode` | `WAL` | |
+| `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. |
+| Extensions | sqlite-vec, registered on the store's own connection only | `vec.rs` holds the crate's only `unsafe` call. |
+
+`Store::open_in_memory` gives the same schema in memory for tests. Nothing reaches a disk, so
+nothing is encrypted.
+
+The store keeps one connection behind a mutex. Every write runs in a `BEGIN IMMEDIATE`
+transaction.
+
+## Migrations
+
+`PRAGMA user_version` holds the number of migrations applied. Migrations only move forward.
+Each one runs in its own transaction together with its version bump, so a crash leaves the
+file at a whole version. A file with a higher version than the app knows is refused with
+`Invalid`.
+
+| Version | File | Creates |
+|---|---|---|
+| 1 | `0001_work_pack.sql` | The event store, the outbox, the read models and their triggers |
+| 2 | `0002_local.sql` | The audit log, suggestions, notifications, policy and the job queue |
+| 3 | `0003_index.sql` | The keyword and vector index over the PC's own files |
+| 4 | `0004_keys.sql` | The content-key vault and the pinned device directory |
+
+A released migration is never edited. A schema change is a new file at the end of the list.
+Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
+when removal moved from keys to devices (ADR-0013).
+The unit test `every_earlier_version_migrates_to_the_latest_schema` starts from every version
+and checks that the result matches a fresh schema and keeps existing rows.
+
+## Tables
+
+### Event store
+
+These two tables hold the local copy of each Work Pack's log. Every PC holds the same events.
+
+| Table | Key | Holds |
+|---|---|---|
+| `sync_event` | `event_id` (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `workpack_id`, `device_id`, `hlc` and `event_type` for queries. Immutable (T-01). |
+| `outbox` | `event_id` (`seq` gives age) | Events written on this PC and not yet confirmed uploaded. `mark_uploaded` deletes the row. |
+
+### Read models
+
+These tables are rebuilt from the events. Each one is a projection of `TenderState`. Dropping
+them and calling `WorkPackService::rebuild` restores the same rows.
+
+| Table | Key | Projection of |
+|---|---|---|
+| `tender` | `tender_id` (unique `workpack_id`) | `Tender`, the confirmed deadline and `round_in_progress` |
+| `removed_device` | `tender_id`, `device_id` | `removed_devices`: the PCs a key rotation removed |
+| `tender_document` | `doc_id` | `documents` |
+| `deadline_change` | `change_id` | `deadline_changes` (C-18) |
+| `section` | `section_id` | `sections` |
+| `section_version` | `version_id` | `Section::versions` (C-07, C-08) |
+| `requirement` | `req_id` | `requirements` |
+| `requirement_share` | `req_id`, `section_id` | `Requirement::shared_with` |
+| `evidence_link` | `req_id`, `ord` | `Requirement::evidence` |
+| `missing_item` | `item_id` | `missing_items` (C-17) |
+| `milestone` | `milestone_id` | `milestones` |
+| `approval` | `approval_id` | `approvals` |
+| `review_decision` | `approval_id`, `section_id` | `Approval::reviews` |
+| `readiness_line` | `section_id`, `req_id` | The score lines of the readiness passed to the commit (FR-42) |
+
+### Computed on this PC
+
+| Table | Key | Holds |
+|---|---|---|
+| `readiness_snapshot` | `snapshot_id` | The readiness trend. A commit appends a row for a section only when its score, band or open gate count differs from that section's latest row. Sections with nothing to score are skipped. A rebuild does not recreate past rows, because they record when the score changed on this PC. |
+
+### Local only
+
+Nothing in these tables is synced.
+
+| Table | Key | Holds |
+|---|---|---|
+| `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
+| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09) |
+| `notification`, `reminder_log`, `staged_trigger` | as in the specification | Reminders and the copies placed outside the app |
+| `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13) |
+| `org_policy` | `id` = 1 | The organisation policy as JSON |
+| `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
+| `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |
+| `pinned_directory` | `id` = 1 | The one Authority key this PC trusts, the organisation ID, the highest directory serial accepted and that signed directory (ADR-0015, ADR-0016). `Store` implements `kotev_crypto::enrolment::PinStore` over it. |
+| `job` | `job_id` | The resumable job queue |
+| `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. |
+| `chunk_fts` | rowid = `chunk_rowid` | FTS5 over `chunk.text` and `chunk.heading_path`, external content |
+| `chunk_vec` | rowid = `chunk_rowid` | sqlite-vec `vec0`, `float[256]` |
+| `match` | `match_id` | Requirement matches and their ratings |
+
+## How a commit writes
+
+`WorkPackStore::commit` runs these steps in one transaction. Any error rolls back all of them.
+
+1. Set `defer_foreign_keys`, so foreign keys are checked once, at `COMMIT`.
+2. Refuse an event whose `workpack_id` differs from the commit's, with `Invalid`.
+3. Insert each event unless its `event_id` is held. An `event_id` held for another Work Pack
+   fails with `Conflict`. A new event gets an outbox row when `upload` is true.
+4. Bring the read models in line with `fold.state` and the readiness (see below).
+5. Append a readiness snapshot for each section that changed.
+6. Seal each audit entry after the current last record and append it.
+
+The projection compares the rows of the tender with the rows the state gives. It deletes rows
+the state no longer has, updates rows that differ, and inserts new rows. Deletes run first and
+inserts last, so a unique key that one row gives up is free before another row takes it. An
+unchanged row is not written at all.
+
+Two kinds of row are never updated in place: a `section_version` row, and a `requirement` row
+that is already superseded. When one of them must change, the projection deletes it and
+inserts the new row. That happens only when a late event with an earlier clock makes the fold
+refuse an event it had applied before. For example, the Authority imports a draft offline
+while a section owner publishes offline. The import sorts first, so every PC refuses the
+publish, and the PC that applied the publish must drop its version row.
+
+`evidence_link` is written before `requirement`, so evidence exists before a requirement turns
+"met" (T-03). It is written again after `requirement` to restore the links of a superseded
+requirement that was deleted and inserted again.
+
+An identifier that another tender's rows already use makes the insert fail with `Conflict`.
+A row never moves from one tender to another.
+
+## Triggers
+
+| ID | Name | Fires on | Does |
+|---|---|---|---|
+| T-01 | `t01_version_no_update` | `UPDATE` on `section_version` | Aborts. |
+| T-01 | `t01_event_no_update` | `UPDATE` on `sync_event` | Aborts. |
+| T-01 | `t01_event_no_delete` | `DELETE` on `sync_event` | Aborts unless the event's tender is shredded. |
+| T-02 | `t02_audit_chain` | `INSERT` on `audit_event` | Aborts unless `seq` is the last `seq` plus 1 and `prev_hash` is the last row's `hash`. |
+| C-07 | `c07_audit_no_update`, `c07_audit_no_delete` | `UPDATE` or `DELETE` on `audit_event` | Aborts. |
+| T-03 | `t03_met_needs_evidence` | `UPDATE OF status` on `requirement` | Aborts if the new status is `met`, `override_reason` is null and the requirement has no `evidence_link` row. |
+| T-04 | `t04_open_needs_deadline` | `UPDATE OF status` on `tender` | Aborts if the new status is `open` and `deadline_at`, `tz_name`, `submission_method` or `confirmed_at` is null. |
+| T-05 | `t05_chunk_ai`, `t05_chunk_au`, `t05_chunk_ad` | `INSERT`, `UPDATE` or `DELETE` on `chunk` | Keeps `chunk_fts` in step. The delete trigger also deletes the `chunk_vec` row. |
+| T-07 | `t07_superseded_readonly` | `UPDATE` on `requirement` | Aborts if the old row is superseded, whether `replaced` or `withdrawn`. |
+| T-08 | `t08_accept_needs_source` | `UPDATE OF decision` on `suggestion` | Aborts if the new decision is `accepted` and the checks failed or no source row exists. |
+| ADR-0016 | `adr16_directory_serial_only_grows` | `UPDATE` on `pinned_directory` | Aborts if the Authority key is unchanged and the new serial is below the stored one. |
+
+The store does not build T-06, the pending row for a readiness recompute. The service computes
+readiness from the fold before every commit and passes it in, so a recompute queue would never
+have work to do.
+
+The triggers guard against writes that bypass the fold, such as a bug or a hand edit. They
+accept every state the fold can reach, so a synced event the domain accepts can always be
+stored.
+
+## Constraints
+
+| Rule | Where |
+|---|---|
+| C-03, pages start at 1 | `CHECK (page >= 1)` on `requirement` and `chunk` |
+| C-05, weight above zero | `CHECK (weight_thousandths > 0)` on `requirement` and `readiness_line` |
+| C-05, a score is 0, 0.5 or 1 | `CHECK (score IN (0, 0.5, 1))` on `readiness_line` |
+| C-06, an open tender has a confirmed deadline | Table `CHECK` on `tender`, and T-04 |
+| C-08, one version per sequence number | `UNIQUE (section_id, seq)` on `section_version` |
+| C-16, a superseded requirement says how | `CHECK ((superseded IS 'replaced') = (superseded_by IS NOT NULL))` |
+| C-17, one open missing item per requirement | Partial unique index `one_open_missing` |
+| A missing item's status carries its details | `CHECK` that `resolved` has `resolved_at` and `resolved_evidence`, and `waived` has `waived_reason` and `waived_by` |
+
+The stored names of statuses, kinds and reasons are the names serde gives the domain enums, so
+the database uses the same words as the events.
+
+## Differences from the specification's DDL
+
+| Change | Reason |
+|---|---|
+| Added `sync_event` and `outbox` | The specification names both tables but gives no DDL. |
+| `requirement.superseded` (`replaced` or `withdrawn`) beside `superseded_by` | The domain can withdraw a requirement with no successor (`Supersession::Withdrawn`). `superseded_by` alone cannot say that. T-07 checks `superseded`, so it covers both. |
+| The C-06 check exempts `closed` as well as `draft` and `shredded`, and also requires `submission_method` | The Authority can withdraw a tender that never opened, so it closes without a deadline. C-06 lists `submission_method` among the required fields. |
+| `section_version.object_uri` is `ObjectName::section_version(version_id)` | The event carries no URI. The object name is built from the ID alone (C-19). |
+| `section_version.device_signature` and `published_at` dropped | `RecordedEvent` does not carry the envelope signature. `kotev-sync` checks the signature before an event reaches the store, and the signed envelope stays in the Work Pack as `events/<event_id>.json`. The domain has one time per version, `created_at`. |
+| `evidence_link` belongs to a requirement: no `version_id`, key `(req_id, ord)` | In the domain, evidence belongs to a requirement. One evidence ID can support several requirements, so `evidence_id` cannot be the key. `ord` keeps the order the manifest gave. |
+| `evidence_link.expired` dropped, and T-03 checks that evidence exists, not that it is unexpired | The domain judges expiry at the event's own time. The store sees the event later, sometimes days later. Checking expiry against today would refuse a synced "met" that was valid when it was written. Readiness still scores expired evidence as zero (`MetButEvidenceExpired`). |
+| T-01 does not forbid `DELETE` on `section_version` | A late event can make the fold refuse a version it had applied, and the row must go. A shredded tender's rows must also be removable. The immutable record of every version is its event in `sync_event`, which forbids both `UPDATE` and `DELETE`. |
+| T-01 allows `DELETE` on `sync_event` once the tender is shredded | The specification keeps versions and events "until shred". |
+| Added T-05 `t05_chunk_au` for `UPDATE` | The specification lists T-05 for insert, update and delete but shows two triggers. |
+| T-06 not built | See [Triggers](#triggers). |
+| Added `c07_audit_no_update` and `c07_audit_no_delete` | C-07 makes audit events immutable. T-02 alone guards only inserts. |
+| `weight` is `weight_thousandths INTEGER` | `Weight` is whole thousandths. A `REAL` column would round. |
+| `readiness_snapshot`: `score_bp INTEGER` instead of `score REAL`, integer `snapshot_id` | `Tally::basis_points` is exact. The store has no ID generator, and the snapshot never leaves the PC. |
+| Added `readiness_line` | C-05's score check needs a column, and FR-42 shows why each requirement scored what it did. |
+| Added `removed_device`, `requirement_share`, `approval`, `review_decision` | They hold parts of `TenderState` the DDL does not show. `requirement_share` and the review decisions appear in the specification's relationship table. |
+| `tender`: added `workpack_id`, `outcome`, `round_in_progress` and `round_imported_at`; dropped `blocked_since` | The commit names a Work Pack, not a tender. The other added columns hold `Tender::outcome` and `TenderState::round_in_progress`. The domain has no `blocked_since`. |
+| `deadline_change`: added `old_tz_name` and `new_tz_name`; `old_deadline_at` is `NOT NULL` | A domain `Deadline` keeps its zone. Every change has an old deadline, because a change needs a confirmed one. |
+| `milestone`: dropped `kind`, the `one_submission` index and `last_sent_at` | The domain's milestones are internal. The submission deadline is on the `tender` row. Send times belong to `reminder_log`. |
+| `missing_item`: added `resolved_evidence` and `waived_by` | `MissingItemStatus::Resolved` and `Waived` carry them. |
+| `tender_document.readability` is `NOT NULL` JSON, and `addendum_no` is set exactly when `kind` is `addendum` | Every `DocumentAdded` event carries a readability report. `DocKind::Addendum` alone has a number. |
+| No `version_requirement` table | `TenderState` does not keep which version set each status, so nothing could fill it. |
+| Added `org_policy`, `section_publish` and `job` | `LocalPolicy` and the job queue need somewhere to live. |
+
+## Keyword and vector index
+
+`Store::index_file` writes a file and its chunks in one transaction. It first deletes any file
+with the same `file_id` or `path`, and T-05 removes the old chunks from both indexes.
+`Store::remove_file` drops a file and its chunks.
+
+`keyword_search` keeps only the runs of letters and digits in the query, at most 32 of them.
+It quotes each run and joins them with `OR`, so FTS5 operators, column filters, prefixes and
+quotes in user text are searched as plain words. Results come in `bm25` order. A query with no
+letters or digits returns no hits.
+
+`vector_search` and `index_file` refuse an embedding that is not `EMBEDDING_DIM` (256) values
+or holds a value that is not finite, with `Invalid`. A vector search returns at most 4096
+hits, the limit of sqlite-vec.
+
+## Job queue
+
+A job is `queued`, `running`, `done` or `failed`. `claim_job` takes the oldest queued job of a
+kind, marks it running and counts the attempt. `report_job_progress` stores units done and
+units in total, so a resumed job can continue. `complete_job` and `fail_job` act only on a
+running job and return `NotFound` otherwise. `Store::open` puts every job still marked running
+back in the queue, because the run that held it has ended.
+
+## Local policy
+
+`org_policy` returns `OrgPolicy::default()` until a policy is saved. `section_publishable`
+returns `false` for a section with no saved choice: FR-86 keeps work private until its owner
+marks it publishable. The in-memory `MemoryPolicy` in `kotev-testkit` treats such a section as
+publishable.
+
+## Shredding a tender's keys
+
+`KeyVault::shred` on the store deletes every `content_key` row of a Work Pack, then runs
+`PRAGMA wal_checkpoint(TRUNCATE)`. `KeyVault::delete` does the same for one row.
+
+After either returns, no page of the store file and no frame of its write-ahead log holds the
+key. `secure_delete` zeroed the row in its page. The checkpoint copied that page into the store
+file and cut the log, which still held the page as it was, to zero bytes. A test stores keys,
+reads every decrypted page of the file, finds them, shreds, and reads every page again.
+
+If the checkpoint cannot run, the call returns `SHRED_INCOMPLETE`. The rows are gone and the
+call is safe to run again.
+
+What can remain is outside the file: disk blocks the file system freed without overwriting,
+such as the truncated log's old blocks or blocks an SSD remapped, and any earlier copy or backup
+of the store file. Those are ciphertext under the store key.
+
+## Known limits
+
+- Each commit compares every read-model row of the tender with the state. The cost grows with
+  the size of the tender. It has not been measured beyond the 30 events of the test tender.
+- Deleting and inserting a superseded requirement again also deletes the local suggestions for
+  it, through `ON DELETE CASCADE`. This happens only when a late event undoes a supersession.
+- An event that reuses an identifier of another Work Pack's tender fails the whole commit with
+  `Conflict`. Its batch is not stored, so the same receive fails again until the event is
+  removed from the batch.

@@ -63,6 +63,17 @@ impl Sha256Hex {
         if well_formed { Ok(Self(hex.to_owned())) } else { Err(DomainError::MalformedDigest) }
     }
 
+    /// The text form of a raw 32-byte digest. It cannot fail, so hashing code needs no error path.
+    pub fn from_digest(digest: [u8; 32]) -> Self {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            hex.push(char::from(HEX[usize::from(byte >> 4)]));
+            hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        Self(hex)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -542,6 +553,16 @@ mod tests {
         assert_eq!(NonEmptyText::new("   "), Err(DomainError::EmptyText));
         assert_eq!(NonEmptyText::new("  HSE plan ").unwrap().as_str(), "HSE plan");
         assert!(serde_json::from_str::<NonEmptyText>("\"\"").is_err());
+    }
+
+    #[test]
+    fn a_fingerprint_built_from_a_digest_is_well_formed() {
+        let mut digest = [0u8; 32];
+        digest[0] = 0xab;
+        digest[31] = 0x0f;
+        let fingerprint = Sha256Hex::from_digest(digest);
+        assert_eq!(Sha256Hex::parse(fingerprint.as_str()), Ok(fingerprint.clone()));
+        assert!(fingerprint.as_str().starts_with("ab00") && fingerprint.as_str().ends_with("000f"));
     }
 
     #[test]

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4a1773a8fccfa84eb7e76d40f164eca1b600ada830bc7a61c6f4920936478b4f # shrinks to tender_zone = 3, recipient_zone = 0, deadline_local = 2025-05-01T10:00:00, hours_before = 421
+cc 852c9e27a5fee391ed17b6e1460c3d6848bdc01cb5fb3cc0d885ccff82113feb # shrinks to tender_zone = 4, recipient_zone = 0, deadline_local = 2025-01-01T08:30:00, hours_before = 1
+cc 16f4e215b7ddcfb7f186e3a6963cf242912412eba7f7e0cfcd3ade131153a1a2 # shrinks to zone = 0, when = 2025-04-01T08:00:00

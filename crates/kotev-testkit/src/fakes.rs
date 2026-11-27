@@ -186,19 +186,20 @@ impl RosterSource for FixedRoster {
 }
 
 /// Organisation policy and per-section publish settings held in memory.
+/// A section is private until its owner marks it publishable (FR-86), as in the real store.
 #[derive(Debug, Default)]
 pub struct MemoryPolicy {
     pub policy: Mutex<OrgPolicy>,
-    private_sections: Mutex<BTreeSet<SectionId>>,
+    publishable_sections: Mutex<BTreeSet<SectionId>>,
 }
 
 impl MemoryPolicy {
     pub fn mark_private(&self, section_id: SectionId) {
-        self.private_sections.lock().expect("policy lock").insert(section_id);
+        self.publishable_sections.lock().expect("policy lock").remove(&section_id);
     }
 
     pub fn mark_publishable(&self, section_id: SectionId) {
-        self.private_sections.lock().expect("policy lock").remove(&section_id);
+        self.publishable_sections.lock().expect("policy lock").insert(section_id);
     }
 }
 
@@ -208,7 +209,7 @@ impl LocalPolicy for MemoryPolicy {
     }
 
     fn section_publishable(&self, section_id: SectionId) -> PortResult<bool> {
-        Ok(!self.private_sections.lock().expect("policy lock").contains(&section_id))
+        Ok(self.publishable_sections.lock().expect("policy lock").contains(&section_id))
     }
 }
 
@@ -301,6 +302,6 @@ impl Pc {
             rosters: Arc::new(FixedRoster(roster)),
             policy: policy.clone(),
         };
-        Self { service: WorkPackService::new(deps, bus.clone(), device_id), store, clock, policy, bus, device_id }
+        Self { service: WorkPackService::new(deps, bus.clone()), store, clock, policy, bus, device_id }
     }
 }

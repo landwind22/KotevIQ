@@ -10,6 +10,7 @@ use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
 use kotev_domain::event::{CriticalFlagSet, EventBody, RecordedEvent};
 use kotev_domain::ids::KeyId;
+use kotev_domain::org::{Actor, Role};
 use kotev_domain::readiness::Band;
 use kotev_domain::tender::RequirementStatus;
 use kotev_readiness::Rail;
@@ -17,14 +18,18 @@ use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{evidence, id};
 use kotev_testkit::{Pc, ReqSpec, World};
 
-/// One simulated PC per key holder of the scripted organisation.
+/// One simulated PC per key holder of the scripted organisation. Each owner has marked
+/// the sections publishable, as they would before their first publish.
 fn pcs(world: &World) -> BTreeMap<KeyId, Pc> {
     [world.authority, world.bid_manager, world.hse_lead, world.finance_lead]
         .into_iter()
         .enumerate()
         .map(|(n, key)| {
             let base = 5_000_000 + 100_000 * u64::try_from(n).unwrap();
-            (key, Pc::new(world.device(key), world.roster.clone(), world.now, base, Arc::new(Rail)))
+            let pc = Pc::new(world.device(key), world.roster.clone(), world.now, base, Arc::new(Rail));
+            pc.policy.mark_publishable(world.hse_section);
+            pc.policy.mark_publishable(world.finance_section);
+            (key, pc)
         })
         .collect()
 }
@@ -111,6 +116,26 @@ fn a_refused_command_writes_nothing() {
     assert_eq!(lead.store.outbox(10).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
     assert_eq!(lead.store.records().unwrap(), [] as [kotev_domain::audit::AuditRecord; 0]);
     assert!(lead.store.read_model(world.workpack_id).is_none());
+}
+
+#[test]
+fn a_command_from_an_actor_the_roster_does_not_name_is_refused_before_anything_is_written() {
+    let world = scripted();
+    let pcs = pcs(&world);
+    let lead = &pcs[&world.hse_lead];
+    let create = world.events[0].payload.body.clone();
+    let real = world.actor(world.bid_manager);
+    let impostors = [
+        Actor { device_id: world.device(world.hse_lead), ..real },
+        Actor { role: Role::Authority, ..real },
+        Actor { key_id: id(999), ..real },
+    ];
+    for impostor in impostors {
+        let refused = lead.service.execute(world.workpack_id, &impostor, create.clone());
+        assert_eq!(refused, Err(AppError::Domain(DomainError::UnknownAuthor)), "{impostor:?}");
+    }
+    assert_eq!(lead.store.events(world.workpack_id).unwrap(), [] as [RecordedEvent; 0]);
+    assert_eq!(lead.store.outbox(10).unwrap(), [] as [RecordedEvent; 0]);
 }
 
 #[test]
@@ -282,4 +307,16 @@ fn a_synced_event_whose_parents_have_not_arrived_waits_as_pending() {
     let rest = authority.service.receive(world.workpack_id, earlier.to_vec()).unwrap();
     assert_eq!(rest.pending, []);
     assert_eq!(authority.service.view(world.workpack_id).unwrap().state, world.state());
+}
+
+#[test]
+fn fr_86_a_section_is_private_until_its_owner_marks_it_publishable() {
+    let (mut world, _) = World::open_tender(|_| vec![]);
+    let lead = Pc::new(world.device(world.hse_lead), world.roster.clone(), world.now, 9_000_000, Arc::new(Rail));
+    lead.service.receive(world.workpack_id, world.events.clone()).unwrap();
+
+    let version = EventBody::SectionVersionPublished(world.version_body(world.hse_section));
+    let refused = lead.service.execute(world.workpack_id, &world.actor(world.hse_lead), version);
+    assert_eq!(refused, Err(AppError::SectionPrivate));
+    assert_eq!(lead.store.outbox(10).unwrap(), []);
 }

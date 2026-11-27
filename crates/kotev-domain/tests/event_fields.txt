@@ -28,10 +28,7 @@ DocumentAdded.readability.password_protected
 DocumentAdded.sha256
 ImportedForPolish.round
 KeyEpochRotated.new_epoch
-KeyEpochRotated.removed_key_ids
-KeyEpochRotated.wrapped_keys
-KeyEpochRotated.wrapped_keys.device_id
-KeyEpochRotated.wrapped_keys.sealed
+KeyEpochRotated.removed_device_ids
 ManifestPublished.entries
 ManifestPublished.entries.evidence
 ManifestPublished.entries.evidence.content_hash

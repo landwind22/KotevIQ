@@ -1,0 +1,152 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+//! Privacy flags and ownership (FR-16, FR-106) and the folder policy (FR-10).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use kotev_heritage::{
+    DocType, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason, decide, ownership,
+    privacy_flags,
+};
+
+const ORG: &[&str] = &["Delta Pipeline Services", "DPS Ltd"];
+
+fn flags(text: &str, doc_type: DocType) -> Vec<PrivacyFlag> {
+    privacy_flags(text, doc_type, ORG).into_iter().collect()
+}
+
+#[test]
+fn fr_16_identity_documents_are_flagged() {
+    assert_eq!(flags("Passport No.: A01234567, issued 2022", DocType::Other), [PrivacyFlag::IdentityDocument]);
+    assert_eq!(flags("NIN 12345678901", DocType::Other), [PrivacyFlag::IdentityDocument]);
+    assert_eq!(flags("P<NGAOKAFOR<<CHIDI<<<<<<<<\nA012345678NGA", DocType::Other), [PrivacyFlag::IdentityDocument]);
+    assert_eq!(flags("Pipeline inspection passport of the pig launcher", DocType::Other), []);
+}
+
+#[test]
+fn fr_16_directors_personal_details_need_both_a_director_and_a_personal_detail() {
+    assert_eq!(
+        flags("Board of Directors: Mr A. Bello, date of birth 1970-02-01, home address 4 Marina", DocType::Other),
+        [PrivacyFlag::DirectorPersonalDetails]
+    );
+    assert_eq!(flags("The Managing Director approved the HSE plan.", DocType::Other), []);
+    assert_eq!(flags("Engineer CV. Nationality: Nigerian.", DocType::Cv), []);
+}
+
+#[test]
+fn fr_16_nda_and_marked_confidential_material_is_flagged_but_a_plain_footer_is_not() {
+    assert_eq!(flags("This Non-Disclosure Agreement is made between", DocType::Other), [PrivacyFlag::Confidential]);
+    assert_eq!(flags("STRICTLY CONFIDENTIAL - board pack", DocType::Other), [PrivacyFlag::Confidential]);
+    assert_eq!(flags("Confidential | Page 3", DocType::Other), []);
+}
+
+#[test]
+fn fr_16_past_client_material_is_flagged_by_type_and_by_a_notice_that_is_not_ours() {
+    assert_eq!(flags("Scope of work for the Okpai pipeline", DocType::Contract), [PrivacyFlag::PastClientMaterial]);
+    assert_eq!(flags("Technical proposal", DocType::WinningBid), [PrivacyFlag::PastClientMaterial]);
+    assert_eq!(
+        flags("© 2021 Shell Petroleum. All rights reserved.", DocType::Other),
+        [PrivacyFlag::PastClientMaterial]
+    );
+    assert_eq!(flags("© 2024 Delta Pipeline Services. All rights reserved.", DocType::MethodStatement), []);
+}
+
+#[test]
+fn fr_106_a_document_naming_the_organisation_is_ours() {
+    assert_eq!(ownership("Prepared by DPS Ltd for NNPC", ORG), Ownership::Ours);
+    assert_eq!(ownership("delta pipeline services - method statement", ORG), Ownership::Ours);
+    assert_eq!(ownership("Saipem method statement", ORG), Ownership::NotOurs);
+    assert_eq!(
+        ownership("Prepared by DPS Ltd", &[]),
+        Ownership::NotOurs,
+        "no names configured, nothing is shown to be ours"
+    );
+}
+
+fn choices(selected: &[&str], excluded: &[&str]) -> FolderChoices {
+    let mut choices = FolderChoices::default();
+    for folder in selected {
+        choices.select(*folder);
+    }
+    for folder in excluded {
+        choices.exclude(*folder);
+    }
+    choices
+}
+
+fn decision(path: &str, choices: &FolderChoices) -> FolderDecision {
+    decide(Path::new(path), choices)
+}
+
+#[test]
+fn fr_10_nothing_is_scanned_until_the_user_selects_a_folder() {
+    let none = FolderChoices::default();
+    assert_eq!(decision("/home/ada/Documents/bid.pdf", &none), FolderDecision::Skip(SkipReason::NotSelected));
+    assert_eq!(decision("/", &none), FolderDecision::Skip(SkipReason::NotSelected));
+}
+
+#[test]
+fn fr_10_selected_folders_are_scanned_and_nothing_outside_them() {
+    let picked = choices(&["/home/ada/Documents/Tenders"], &[]);
+    assert_eq!(decision("/home/ada/Documents/Tenders/2024/bid.pdf", &picked), FolderDecision::Scan);
+    assert_eq!(decision("/home/ada/Documents/Other/bid.pdf", &picked), FolderDecision::Skip(SkipReason::NotSelected));
+    assert_eq!(
+        decision("/home/ada/Documents/TendersOld/bid.pdf", &picked),
+        FolderDecision::Skip(SkipReason::NotSelected)
+    );
+}
+
+#[test]
+fn fr_10_personal_family_and_banking_folders_are_skipped_by_default() {
+    let picked = choices(&["/home/ada"], &[]);
+    for (path, kind) in [
+        ("/home/ada/Personal/cv.pdf", PrivateFolder::Personal),
+        ("/home/ada/Documents/my_banking_2024/statement.pdf", PrivateFolder::Banking),
+        ("/home/ada/Bank Statements", PrivateFolder::Banking),
+        ("/home/ada/Pictures/Family-Photos/x.jpg", PrivateFolder::Family),
+    ] {
+        assert_eq!(decision(path, &picked), FolderDecision::Skip(SkipReason::DefaultExcluded(kind)), "{path}");
+    }
+    for kept in ["/home/ada/HSE/Personal Protective Equipment/ppe.pdf", "/home/ada/Finance/Bank Guarantees/bond.pdf"] {
+        assert_eq!(decision(kept, &picked), FolderDecision::Scan, "{kept}");
+    }
+}
+
+#[test]
+fn fr_10_the_deepest_choice_decides_and_an_exclusion_wins_a_tie() {
+    let picked =
+        choices(&["/home/ada", "/home/ada/Personal/Old Tenders"], &["/home/ada/Downloads", "/home/ada/Shared"]);
+    assert_eq!(decision("/home/ada/Personal/Old Tenders/bid.pdf", &picked), FolderDecision::Scan);
+    assert_eq!(decision("/home/ada/Downloads/bid.pdf", &picked), FolderDecision::Skip(SkipReason::UserExcluded));
+    let tie = choices(&["/home/ada/Shared"], &["/home/ada/Shared"]);
+    assert_eq!(decision("/home/ada/Shared/x.pdf", &tie), FolderDecision::Skip(SkipReason::UserExcluded));
+}
+
+#[test]
+fn fr_10_a_path_that_is_relative_or_climbs_out_is_refused() {
+    let picked = choices(&["/home/ada/Tenders"], &[]);
+    assert_eq!(decision("/home/ada/Tenders/../Banking/x.pdf", &picked), FolderDecision::Skip(SkipReason::NotCanonical));
+    assert_eq!(decision("Tenders/x.pdf", &picked), FolderDecision::Skip(SkipReason::NotCanonical));
+}
+
+#[test]
+fn c_19_folder_choices_never_print_a_path() {
+    let picked = choices(&["/home/ada/Tenders"], &["/home/ada/Banking"]);
+    let shown = format!("{picked:?} {:?}", decision("/home/ada/Banking/x", &picked));
+    assert!(!shown.contains("ada") && !shown.contains('/'), "{shown}");
+    assert_eq!(shown, "FolderChoices { selected: 1, excluded: 1 } Skip(UserExcluded)");
+}
+
+#[test]
+fn fr_16_flags_combine() {
+    let all = privacy_flags("NDA. Directors: date of birth 1970. Passport number 1", DocType::Contract, ORG);
+    assert_eq!(
+        all,
+        BTreeSet::from([
+            PrivacyFlag::IdentityDocument,
+            PrivacyFlag::DirectorPersonalDetails,
+            PrivacyFlag::Confidential,
+            PrivacyFlag::PastClientMaterial
+        ])
+    );
+}

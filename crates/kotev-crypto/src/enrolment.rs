@@ -1,0 +1,327 @@
+//! Enrolment: how a PC comes to trust one Authority key, and how it keeps its directory current.
+//!
+//! Every tender key is sealed to the devices of a directory the Authority signed. So the one
+//! thing a PC must not take from the Work Pack host is the Authority's public key. A PC pins
+//! that key once: the Authority's PC shows the key's short code
+//! ([`VerifyingKey::fingerprint_code`]), the two people compare it in person or by phone, and
+//! the key holder types it into their own PC with the signed directory. From then on the PC
+//! accepts a directory only under the pinned key, and never an older one than it has seen.
+//!
+//! When the Authority's PC is replaced the same ceremony runs again on each PC. Replacing a
+//! pinned key needs the key holder's explicit confirmation ([`RePin::Confirmed`]).
+//!
+//! The rules here are pure functions. Where the pin is kept is a [`PinStore`]: the encrypted
+//! local store in the product.
+
+use std::sync::Mutex;
+
+use kotev_app::ports::{PortError, PortErrorKind, PortResult};
+use kotev_domain::ids::{DeviceId, KeyId, OrgId};
+
+use crate::directory::{self, VerifiedDirectory};
+use crate::signature::VerifyingKey;
+
+/// The directory's Authority key is not the key whose code the key holder confirmed.
+pub const CODE_MISMATCH: PortError =
+    PortError::new(PortErrorKind::Denied, "directory authority key does not match the confirmed code");
+/// Another Authority key is already pinned, and replacing it was not confirmed.
+pub const ALREADY_PINNED: PortError = PortError::new(PortErrorKind::Denied, "another authority key is already pinned");
+/// The directory does not list this PC as an active device, so it is not this PC's directory.
+pub const NOT_LISTED: PortError =
+    PortError::new(PortErrorKind::Denied, "directory does not list this device as active");
+/// The directory verifies under the pinned key and belongs to another organisation.
+pub const WRONG_ORGANISATION: PortError = PortError::new(PortErrorKind::Denied, "directory of another organisation");
+/// This PC has not pinned an Authority key yet.
+pub const NOT_ENROLLED: PortError = PortError::new(PortErrorKind::Denied, "no authority key is pinned on this device");
+/// The pin cannot be read or written now.
+pub const PIN_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "pinned directory");
+
+/// What a PC remembers about its organisation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pinned {
+    /// The Authority key every directory must verify under.
+    pub authority: VerifyingKey,
+    /// The organisation the pin belongs to.
+    pub org_id: OrgId,
+    /// The highest directory serial accepted so far.
+    pub serial: u64,
+    /// The signed bytes of the directory with that serial.
+    pub directory: Vec<u8>,
+}
+
+/// Where a PC keeps its one pin.
+pub trait PinStore: Send + Sync {
+    /// `None` before the PC is enrolled.
+    fn pinned(&self) -> PortResult<Option<Pinned>>;
+    /// Replaces the pin. Call it only with a value [`enrol`] or [`adopt`] returned.
+    fn pin(&self, pinned: &Pinned) -> PortResult<()>;
+}
+
+/// A pin in memory, for tests.
+#[derive(Debug, Default)]
+pub struct MemoryPinStore(Mutex<Option<Pinned>>);
+
+impl PinStore for MemoryPinStore {
+    fn pinned(&self) -> PortResult<Option<Pinned>> {
+        Ok(self.0.lock().map_err(|_| PIN_UNAVAILABLE)?.clone())
+    }
+
+    fn pin(&self, pinned: &Pinned) -> PortResult<()> {
+        *self.0.lock().map_err(|_| PIN_UNAVAILABLE)? = Some(pinned.clone());
+        Ok(())
+    }
+}
+
+/// Whether the key holder has confirmed that a pinned Authority key is to be replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RePin {
+    /// Enrol only if no other key is pinned.
+    Refuse,
+    /// The key holder has confirmed the replacement, after the Authority's PC was replaced.
+    Confirmed,
+}
+
+/// The result of an enrolment, for the caller to store and to audit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled {
+    /// The pin to store.
+    pub pinned: Pinned,
+    /// The directory, verified under the pinned key.
+    pub directory: VerifiedDirectory,
+    /// The key this PC is bound to in that directory.
+    pub key_id: KeyId,
+    /// The Authority key this enrolment replaces. `Some` only after [`RePin::Confirmed`].
+    pub replaced: Option<VerifyingKey>,
+}
+
+/// Decides one enrolment.
+///
+/// `current` is what the PC has pinned, `directory_bytes` the signed directory the key
+/// holder imported, `fingerprint_code` the code they confirmed with the Authority, and `me`
+/// this PC. In order: the directory's Authority key must have exactly that code, no other
+/// key may be pinned unless `re_pin` confirms it, the directory must verify under that key
+/// and not be older than one already accepted under it, and it must list this PC as active.
+pub fn enrol(
+    current: Option<&Pinned>,
+    directory_bytes: &[u8],
+    fingerprint_code: &str,
+    me: DeviceId,
+    re_pin: RePin,
+) -> PortResult<Enrolled> {
+    let authority = directory::claimed_authority(directory_bytes)?;
+    if !authority.has_fingerprint_code(fingerprint_code)? {
+        return Err(CODE_MISMATCH);
+    }
+    let same_key = current.filter(|pinned| pinned.authority == authority);
+    let replaced = current.filter(|_| same_key.is_none()).map(|pinned| pinned.authority);
+    if replaced.is_some() && re_pin != RePin::Confirmed {
+        return Err(ALREADY_PINNED);
+    }
+    let verified = directory::verify(directory_bytes, &authority, same_key.map_or(0, |pinned| pinned.serial))?;
+    if same_key.is_some_and(|pinned| pinned.org_id != verified.org_id()) {
+        return Err(WRONG_ORGANISATION);
+    }
+    let key_id = listed_key(&verified, me)?;
+    let pinned =
+        Pinned { authority, org_id: verified.org_id(), serial: verified.serial(), directory: directory_bytes.to_vec() };
+    Ok(Enrolled { pinned, directory: verified, key_id, replaced })
+}
+
+/// Decides whether an enrolled PC takes a directory it was sent: only when it verifies under
+/// the pinned key, for the same organisation, with a serial not below the one stored.
+pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, VerifiedDirectory)> {
+    let verified = directory::verify(directory_bytes, &pinned.authority, pinned.serial)?;
+    if verified.org_id() != pinned.org_id {
+        return Err(WRONG_ORGANISATION);
+    }
+    let next = Pinned { serial: verified.serial(), directory: directory_bytes.to_vec(), ..pinned.clone() };
+    Ok((next, verified))
+}
+
+/// The directory a PC has stored, checked again under its pin before use.
+pub fn current(pinned: &Pinned) -> PortResult<VerifiedDirectory> {
+    adopt(pinned, &pinned.directory).map(|(_, verified)| verified)
+}
+
+fn listed_key(directory: &VerifiedDirectory, me: DeviceId) -> PortResult<KeyId> {
+    let entry = directory.entries().iter().find(|entry| entry.device.device_id == me);
+    entry.filter(|_| directory.is_active(me)).map(|entry| entry.key_id).ok_or(NOT_LISTED)
+}
+
+#[cfg(test)]
+mod tests {
+    use kotev_domain::org::Role;
+    use kotev_testkit::fixtures::id;
+
+    use super::*;
+    use crate::device::DeviceIdentity;
+    use crate::directory::{DeviceStatus, Directory, DirectoryEntry};
+    use crate::entropy::SeededEntropy;
+    use crate::readable;
+    use crate::recovery::RecoveryKey;
+
+    const LEAD_PC: u64 = 103;
+
+    fn entry(device: &DeviceIdentity, key: u64, role: Role) -> DirectoryEntry {
+        DirectoryEntry { device: device.public().unwrap(), key_id: id(key), role, status: DeviceStatus::Active }
+    }
+
+    /// An Authority with its own PC and a lead's PC, and the directory it signs.
+    struct Org {
+        authority: DeviceIdentity,
+        directory: Directory,
+    }
+
+    fn org(seed: u64) -> Org {
+        let entropy = SeededEntropy::new(seed);
+        let authority = DeviceIdentity::generate(id(101), &entropy).unwrap();
+        let lead = DeviceIdentity::generate(id(LEAD_PC), &entropy).unwrap();
+        let directory = Directory {
+            org_id: id(71),
+            serial: 1,
+            recovery_public: RecoveryKey::generate(&entropy).unwrap().agreement_public().unwrap(),
+            devices: vec![entry(&authority, 1, Role::Authority), entry(&lead, 3, Role::DepartmentLead)],
+        };
+        Org { authority, directory }
+    }
+
+    impl Org {
+        fn key(&self) -> VerifyingKey {
+            self.authority.public().unwrap().ed25519_public
+        }
+
+        fn code(&self) -> String {
+            self.key().fingerprint_code()
+        }
+
+        fn signed(&self, serial: u64) -> Vec<u8> {
+            directory::sign(&Directory { serial, ..self.directory.clone() }, &self.authority).unwrap()
+        }
+
+        fn pinned(&self, serial: u64) -> Pinned {
+            enrol(None, &self.signed(serial), &self.code(), id(LEAD_PC), RePin::Refuse).unwrap().pinned
+        }
+    }
+
+    #[test]
+    fn adr_0015_a_pc_pins_the_authority_key_whose_code_its_key_holder_confirmed() {
+        let org = org(110);
+        let signed = org.signed(1);
+        let enrolled = enrol(None, &signed, &org.code(), id(LEAD_PC), RePin::Refuse).unwrap();
+
+        assert_eq!(enrolled.pinned, Pinned { authority: org.key(), org_id: id(71), serial: 1, directory: signed });
+        assert_eq!((enrolled.key_id, enrolled.replaced), (id(3), None));
+        assert_eq!(enrolled.directory.active_devices().len(), 2);
+        assert_eq!(current(&enrolled.pinned), Ok(enrolled.directory));
+    }
+
+    #[test]
+    fn adr_0015_the_code_is_read_as_a_person_types_it_and_a_slip_is_refused_as_a_typing_error() {
+        let org = org(111);
+        let (signed, code) = (org.signed(1), org.code());
+        let attempt = |typed: &str| enrol(None, &signed, typed, id(LEAD_PC), RePin::Refuse).map(|_| ());
+
+        assert_eq!(attempt(&code.to_lowercase().replace('-', " ")), Ok(()), "case and spacing");
+        assert_eq!(attempt(&code.replace('0', "O").replace('1', "l")), Ok(()), "look-alike letters");
+        let last = code.chars().last().unwrap();
+        let slip = format!("{}{}", &code[..code.len() - 1], if last == '7' { '8' } else { '7' });
+        assert!(matches!(attempt(&slip), Err(e) if e == readable::CODE_CHECKSUM || e == readable::CODE_MALFORMED));
+        assert_eq!(attempt(&code[..code.len() - 6]), Err(readable::CODE_MALFORMED), "half a code");
+        assert_eq!(attempt(""), Err(readable::CODE_MALFORMED));
+    }
+
+    #[test]
+    fn adr_0015_a_directory_whose_authority_key_has_another_code_is_refused() {
+        let org = org(112);
+        // A host swaps in its own list, signed with its own key, and shows it to the key
+        // holder, who types the code the real Authority read out.
+        let host = self::org(113);
+        let refused = enrol(None, &host.signed(1), &org.code(), id(LEAD_PC), RePin::Refuse);
+        assert_eq!(refused, Err(CODE_MISMATCH));
+        // The real list with the host's code is refused the same way.
+        assert_eq!(enrol(None, &org.signed(1), &host.code(), id(LEAD_PC), RePin::Refuse), Err(CODE_MISMATCH));
+    }
+
+    #[test]
+    fn adr_0015_a_second_authority_key_is_pinned_only_with_the_key_holders_confirmation() {
+        let (old, new) = (org(114), org(115));
+        let pinned = old.pinned(4);
+        let attempt = |re_pin| enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), re_pin);
+
+        assert_eq!(attempt(RePin::Refuse), Err(ALREADY_PINNED));
+        let replaced = attempt(RePin::Confirmed).unwrap();
+        assert_eq!(replaced.replaced, Some(old.key()));
+        assert_eq!(
+            (replaced.pinned.authority, replaced.pinned.serial),
+            (new.key(), 1),
+            "the new key starts its own count"
+        );
+        // Confirmation does not stand in for the code.
+        let wrong_code = enrol(Some(&pinned), &new.signed(1), &old.code(), id(LEAD_PC), RePin::Confirmed);
+        assert_eq!(wrong_code, Err(CODE_MISMATCH));
+    }
+
+    #[test]
+    fn adr_0015_enrolling_again_under_the_same_key_never_goes_back_to_an_older_directory() {
+        let org = org(116);
+        let pinned = org.pinned(4);
+        let again = |serial| enrol(Some(&pinned), &org.signed(serial), &org.code(), id(LEAD_PC), RePin::Confirmed);
+
+        assert_eq!(again(3).map(|_| ()), Err(directory::ROLLED_BACK), "confirmation does not allow a rollback");
+        assert_eq!(again(4).map(|enrolled| enrolled.replaced), Ok(None));
+        assert_eq!(again(5).map(|enrolled| enrolled.pinned.serial), Ok(5));
+    }
+
+    #[test]
+    fn adr_0015_a_pc_enrols_only_into_a_directory_that_lists_it_as_active() {
+        let mut org = org(117);
+        let signed = org.signed(1);
+        assert_eq!(enrol(None, &signed, &org.code(), id(999), RePin::Refuse), Err(NOT_LISTED));
+        org.directory.devices[1].status = DeviceStatus::Inactive;
+        assert_eq!(enrol(None, &org.signed(2), &org.code(), id(LEAD_PC), RePin::Refuse), Err(NOT_LISTED));
+    }
+
+    #[test]
+    fn adr_0016_a_newer_directory_is_adopted_only_under_the_pinned_key_and_never_an_older_one() {
+        let org = org(118);
+        let pinned = org.pinned(4);
+
+        let (next, verified) = adopt(&pinned, &org.signed(7)).unwrap();
+        assert_eq!((next.serial, verified.serial(), next.authority), (7, 7, org.key()));
+        assert_eq!(adopt(&pinned, &org.signed(3)), Err(directory::ROLLED_BACK));
+        assert_eq!(adopt(&next, &org.signed(4)), Err(directory::ROLLED_BACK), "the one it held before");
+
+        // A host signs a higher serial with a key of its own, and names itself the Authority.
+        let host = self::org(119);
+        assert_eq!(adopt(&pinned, &host.signed(99)), Err(directory::BAD_SIGNATURE));
+        // The pinned Authority's key over another organisation's list.
+        let mut elsewhere = org.directory.clone();
+        elsewhere.org_id = id(72);
+        elsewhere.serial = 9;
+        let foreign = directory::sign(&elsewhere, &org.authority).unwrap();
+        assert_eq!(adopt(&pinned, &foreign), Err(WRONG_ORGANISATION));
+    }
+
+    #[test]
+    fn a_stored_directory_is_checked_again_under_the_pin_before_use() {
+        let org = org(120);
+        let pinned = org.pinned(4);
+        let host = self::org(121);
+        // Someone with the database key swaps the stored bytes, or lowers the directory.
+        let swapped = Pinned { directory: host.signed(9), ..pinned.clone() };
+        assert_eq!(current(&swapped), Err(directory::BAD_SIGNATURE));
+        let lowered = Pinned { directory: org.signed(3), ..pinned.clone() };
+        assert_eq!(current(&lowered), Err(directory::ROLLED_BACK));
+        assert_eq!(current(&pinned).map(|d| d.serial()), Ok(4));
+    }
+
+    #[test]
+    fn a_memory_pin_store_keeps_the_last_pin() {
+        let org = org(122);
+        let store = MemoryPinStore::default();
+        assert_eq!(store.pinned(), Ok(None));
+        store.pin(&org.pinned(1)).unwrap();
+        store.pin(&org.pinned(2)).unwrap();
+        assert_eq!(store.pinned().map(|pinned| pinned.map(|p| p.serial)), Ok(Some(2)));
+    }
+}

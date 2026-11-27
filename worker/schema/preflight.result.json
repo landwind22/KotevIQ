@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Result of preflight: is the file scanned, unreadable or password-protected (FR-80)",
+  "description": "A file that cannot be opened at all counts as one unreadable page.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pages_scanned", "pages_unreadable", "password_protected", "ocr_confidence"],
+  "properties": {
+    "pages_scanned": { "type": "integer", "minimum": 0, "maximum": 20000 },
+    "pages_unreadable": { "type": "integer", "minimum": 0, "maximum": 20000 },
+    "password_protected": { "type": "boolean" },
+    "ocr_confidence": {
+      "description": "Mean OCR confidence in percent, or null when OCR did not run.",
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 100
+    }
+  }
+}

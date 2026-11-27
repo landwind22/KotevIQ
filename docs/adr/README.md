@@ -1,0 +1,38 @@
+# Architecture decision records
+
+Each file records one decision in MADR 4.0.0 format: the problem, the options, the choice, its
+consequences and the check that keeps it true. [ADR-0001](ADR-0001-record-decisions-in-madr-4.md)
+sets the rules. Accepted records are never edited. A later record supersedes them.
+
+| Number | Decision | Status |
+|---|---|---|
+| [ADR-0001](ADR-0001-record-decisions-in-madr-4.md) | Record architecture decisions as MADR 4.0 files | accepted |
+| [ADR-0002](ADR-0002-technology-stack-and-versions.md) | Use the specification's stack, with versions resolved on 2026-11-26 | accepted |
+| [ADR-0003](ADR-0003-enforce-layers-with-a-tested-script.md) | Enforce the layers and the network rule with a tested script over `cargo metadata` | accepted |
+| [ADR-0004](ADR-0004-tender-state-is-a-fold-of-its-events.md) | Make tender state a pure function of its event set | accepted |
+| [ADR-0005](ADR-0005-synchronous-ports-and-use-cases.md) | Keep ports and use cases synchronous | accepted |
+| [ADR-0006](ADR-0006-readiness-in-whole-numbers.md) | Compute readiness in whole numbers, and keep the mandatory gate separate | accepted |
+| [ADR-0007](ADR-0007-rules-held-by-types.md) | Hold the privacy and integrity rules in types where a type can hold them | accepted |
+| [ADR-0008](ADR-0008-defaults-for-the-nine-founder-decisions.md) | Build the specification's recommendation as the default for each of the nine founder decisions | superseded by ADR-0022 |
+| [ADR-0009](ADR-0009-specification-inconsistencies.md) | Resolve six places where the specification contradicts itself | accepted |
+| [ADR-0010](ADR-0010-supply-chain-and-release-signing.md) | Sign release provenance with cosign v3, ship CycloneDX 1.7 SBOMs, and pin every action | accepted |
+| [ADR-0011](ADR-0011-model-and-data-licences.md) | Record each model's and dataset's licence before it ships | accepted |
+| [ADR-0012](ADR-0012-standards-baseline-november-2026.md) | Measure the repository against the standards current in November 2026 | accepted |
+| [ADR-0013](ADR-0013-key-hierarchy-and-key-delivery.md) | Use one content key per tender and epoch, deliver it in signed grants, and remove a PC in the event stream | accepted |
+| [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted |
+| [ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md) | Pin the Authority's key on each PC by a code two people compare | accepted |
+| [ADR-0016](ADR-0016-distribute-the-device-directory-through-the-work-pack.md) | Send the signed device directory through the Work Pack, one immutable object per serial | accepted |
+| [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted |
+| [ADR-0018](ADR-0018-code-ownership-until-a-founders-team-exists.md) | Name the repository owner as code owner until a second reviewer's account is added | accepted |
+| [ADR-0019](ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md) | Ship keyword search only until a permissively licensed embedding model is benchmarked and pinned | accepted |
+| [ADR-0020](ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md) | Protect the database key and the device identity with the operating system's own APIs | accepted |
+| [ADR-0021](ADR-0021-licence-exceptions-accepted.md) | Accept five licences outside the specification's allow-list, each for a named reason | accepted |
+| [ADR-0022](ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md) | Adopt the specification's recommendation for each of the nine founder decisions | accepted |
+
+## Write a new record
+
+1. Copy the front matter and the section headings of an existing record.
+2. Take the next free number. Never reuse a number, including a reserved one.
+3. Add a row to the table above in the same pull request.
+4. To replace an accepted record, write a new one and change only the old record's `status` line
+   to `superseded by ADR-NNNN`.

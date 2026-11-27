@@ -1,0 +1,96 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+//! The model manifest and the hash check before a model is used (OWASP LLM03, supply chain).
+
+use std::ffi::OsString;
+use std::io::Write;
+
+use kotev_ai::{AiError, MANIFEST, ModelEntry, ModelRole, Pin, Tier, llama_server_args, model_for, verify_model};
+use sha2::{Digest, Sha256};
+
+const MODEL_BYTES: &[u8] = b"GGUF\x03\x00\x00\x00 a stand-in for model weights";
+
+fn model_file() -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(MODEL_BYTES).unwrap();
+    file
+}
+
+fn pinned(role: ModelRole, hex: &'static str, size_bytes: u64) -> ModelEntry {
+    ModelEntry { file_name: "test.gguf", role, licence: "Apache-2.0", pin: Pin::Sha256 { hex, size_bytes } }
+}
+
+fn true_hash() -> &'static str {
+    Box::leak(hex::encode(Sha256::digest(MODEL_BYTES)).into_boxed_str())
+}
+
+#[test]
+fn owasp_llm03_a_model_whose_hash_matches_is_verified() {
+    let file = model_file();
+    let entry = pinned(ModelRole::Generation(Tier::Ram16Gb), true_hash(), MODEL_BYTES.len() as u64);
+    let model = verify_model(&entry, file.path()).unwrap();
+    assert_eq!(model.path(), file.path());
+    assert_eq!(model.entry(), &entry);
+}
+
+#[test]
+fn owasp_llm03_a_tampered_model_is_refused() {
+    let file = model_file();
+    let wrong = "0".repeat(64);
+    let entry = pinned(ModelRole::Embedding, Box::leak(wrong.into_boxed_str()), MODEL_BYTES.len() as u64);
+    assert_eq!(verify_model(&entry, file.path()), Err(AiError::ModelHashMismatch));
+}
+
+#[test]
+fn owasp_llm03_a_model_of_the_wrong_size_is_refused_before_hashing() {
+    let file = model_file();
+    let entry = pinned(ModelRole::Embedding, true_hash(), MODEL_BYTES.len() as u64 + 1);
+    assert_eq!(verify_model(&entry, file.path()), Err(AiError::ModelSizeMismatch));
+}
+
+#[test]
+fn owasp_llm03_an_unset_hash_refuses_to_load_instead_of_skipping_the_check() {
+    let file = model_file();
+    for entry in MANIFEST.iter().filter(|entry| entry.pin == Pin::Unset) {
+        assert_eq!(verify_model(entry, file.path()), Err(AiError::ModelHashUnset), "{}", entry.file_name);
+    }
+}
+
+#[test]
+fn a_missing_model_file_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = pinned(ModelRole::Embedding, true_hash(), 1);
+    assert_eq!(verify_model(&entry, &dir.path().join("absent.gguf")), Err(AiError::ModelUnreadable));
+}
+
+#[test]
+fn the_manifest_covers_each_tier_and_the_embedding_model_with_a_licence() {
+    for role in [
+        ModelRole::Generation(Tier::Ram8Gb),
+        ModelRole::Generation(Tier::Ram16Gb),
+        ModelRole::Generation(Tier::Ram32Gb),
+        ModelRole::Embedding,
+    ] {
+        let entry = model_for(role).unwrap();
+        assert!(!entry.licence.is_empty() && entry.file_name.to_ascii_lowercase().ends_with(".gguf"), "{role:?}");
+    }
+    assert_eq!(model_for(ModelRole::Generation(Tier::Ram16Gb)).unwrap().licence, "Apache-2.0");
+    assert_eq!(model_for(ModelRole::Embedding).unwrap().licence, "LicenseRef-Gemma-Terms-of-Use");
+}
+
+#[test]
+fn the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_model() {
+    let file = model_file();
+    let generation = pinned(ModelRole::Generation(Tier::Ram16Gb), true_hash(), MODEL_BYTES.len() as u64);
+    let model = verify_model(&generation, file.path()).unwrap();
+    let expected: Vec<OsString> = ["--host", "127.0.0.1", "--port", "49731", "--model"]
+        .into_iter()
+        .map(OsString::from)
+        .chain([file.path().as_os_str().to_owned()])
+        .collect();
+    assert_eq!(llama_server_args(&model, 49731), expected);
+
+    let embedding = pinned(ModelRole::Embedding, true_hash(), MODEL_BYTES.len() as u64);
+    let args = llama_server_args(&verify_model(&embedding, file.path()).unwrap(), 49732);
+    assert_eq!(args.last(), Some(&OsString::from("--embeddings")));
+    assert!(!args.iter().any(|arg| arg.to_string_lossy().contains("key")), "the key travels in the environment");
+}

@@ -53,8 +53,9 @@ pub struct World {
     pub finance_lead: KeyId,
     pub hse_section: SectionId,
     pub finance_section: SectionId,
+    /// The PC each key is on now. A replaced PC stays on the roster.
     devices: BTreeMap<KeyId, DeviceId>,
-    clocks: BTreeMap<KeyId, Hlc>,
+    clocks: BTreeMap<DeviceId, Hlc>,
     next_id: u64,
 }
 
@@ -110,34 +111,52 @@ impl World {
     }
 
     pub fn actor(&self, key: KeyId) -> Actor {
-        let device = self.devices.get(&key).copied().expect("a key of this world");
-        self.roster.author(key, device).expect("a key on the roster")
+        self.roster.author(key, self.device(key)).expect("a key on the roster")
     }
 
+    /// The PC `key` is on now.
     pub fn device(&self, key: KeyId) -> DeviceId {
         self.devices.get(&key).copied().expect("a key of this world")
     }
 
+    /// Hands `key` to a successor's PC (UC-16) and returns the actor on the old PC, which
+    /// stays on the roster as it stays in the signed directory.
+    pub fn replace_device(&mut self, key: KeyId, successor: DeviceId) -> Actor {
+        let old = self.actor(key);
+        let entry = RosterEntry { key_id: key, role: old.role, device_id: successor };
+        self.roster = Roster::new(self.roster.entries().copied().chain([entry]));
+        self.devices.insert(key, successor);
+        old
+    }
+
     /// Builds the next event for `key` without recording it, as its PC would while offline.
     pub fn draft(&mut self, key: KeyId, body: EventBody) -> Result<RecordedEvent, DomainError> {
-        let actor = self.actor(key);
+        self.draft_as(self.actor(key), body)
+    }
+
+    /// Builds the next event for an actor on a named PC, which may be one that was replaced.
+    pub fn draft_as(&mut self, actor: Actor, body: EventBody) -> Result<RecordedEvent, DomainError> {
         let event_id: EventId = self.fresh();
         let ctx = Authoring {
             workpack_id: self.workpack_id,
-            device_id: self.device(key),
             actor: &actor,
             now: self.now,
-            local_clock: self.clocks.get(&key).copied().unwrap_or_default(),
+            local_clock: self.clocks.get(&actor.device_id).copied().unwrap_or_default(),
         };
         let event = self.fold().author(&ctx, event_id, body)?;
-        self.clocks.insert(key, event.meta.hlc);
+        self.clocks.insert(actor.device_id, event.meta.hlc);
         self.now = UtcMillis::new(self.now.get() + 1_000).expect("a timestamp in range");
         Ok(event)
     }
 
     /// `key` writes an event, or the domain refuses it.
     pub fn try_write(&mut self, key: KeyId, body: EventBody) -> Result<EventId, DomainError> {
-        let event = self.draft(key, body)?;
+        self.try_write_as(self.actor(key), body)
+    }
+
+    /// An actor on a named PC writes an event, or the domain refuses it.
+    pub fn try_write_as(&mut self, actor: Actor, body: EventBody) -> Result<EventId, DomainError> {
+        let event = self.draft_as(actor, body)?;
         let event_id = event.meta.event_id;
         self.events.push(event);
         Ok(event_id)

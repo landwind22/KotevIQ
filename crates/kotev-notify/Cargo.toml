@@ -1,6 +1,6 @@
 [package]
 name = "kotev-notify"
-description = "Adapter crate: notify."
+description = "Adapter crate: reminders out of the PC by calendar file, email, push and SMS."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,20 @@ kotev-domain.workspace = true
 kotev-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
+jiff.workspace = true
+# One TLS stack for HTTP and SMTP: rustls on `ring`, with the OS certificate store. reqwest's
+# default provider would add a second one (aws-lc-rs, a large C build), and webpki-roots carries
+# the CDLA-Permissive-2.0 licence, which is not on the allow-list.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+lettre = { version = "0.11.24", default-features = false, features = [
+    "smtp-transport",
+    "builder",
+    "rustls",
+    "ring",
+    "rustls-platform-verifier",
+] }
 
 [dev-dependencies]
 kotev-testkit.workspace = true
+proptest.workspace = true

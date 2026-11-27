@@ -1,6 +1,6 @@
 [package]
 name = "kotev-sectionalizer"
-description = "Feature crate: sectionalizer."
+description = "Feature crate: splits a tender into verbatim, page-cited requirements and routes them."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ workspace = true
 kotev-domain.workspace = true
 kotev-app.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

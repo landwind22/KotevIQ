@@ -1,0 +1,281 @@
+//! Encryption at rest, the audit chain, the hybrid index, the job queue and the local policy.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use common::{KEY, raw, scripted_tender, service, temp_store};
+use kotev_app::ports::{
+    AuditLog, ChunkIndex, LocalPolicy, PortError, PortErrorKind, ReadinessCalculator, WorkPackStore,
+};
+use kotev_domain::audit::{AuditEntry, ChainBreak, verify_chain};
+use kotev_domain::ids::Uuid7;
+use kotev_domain::policy::OrgPolicy;
+use kotev_domain::readiness::BandThresholds;
+use kotev_domain::tender::PageNo;
+use kotev_store::{EMBEDDING_DIM, NewChunk, SourceFile, Store};
+use kotev_testkit::fakes::FakeDigest;
+use kotev_testkit::fixtures::{id, sha, text, ts, uuid7};
+
+const MARKER: &str = "Quillfeather-Zanzibar-7731";
+
+fn entry(n: u32) -> AuditEntry {
+    AuditEntry {
+        ts: ts("2027-01-10T09:00:00Z"),
+        actor_key_id: id(1),
+        event_type: text("search"),
+        object_id: Some(format!("object-{n}")),
+        payload_hash: sha(u8::try_from(n % 250).unwrap()),
+    }
+}
+
+/// A unit vector along `axis`, the simplest embedding whose nearest neighbour is obvious.
+fn axis(axis: usize) -> Vec<f32> {
+    let mut v = vec![0.0; EMBEDDING_DIM];
+    v[axis] = 1.0;
+    v
+}
+
+fn index(store: &Store, file_id: Uuid7, path: &str, texts: &[&str]) -> Vec<i64> {
+    let embeddings: Vec<Vec<f32>> = (0..texts.len()).map(axis).collect();
+    let headings = vec!["Section 4".to_owned(), "Certificates".to_owned()];
+    let chunks: Vec<NewChunk<'_>> = texts
+        .iter()
+        .zip(&embeddings)
+        .map(|(text, embedding)| NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &headings,
+            text,
+            embedding: Some(embedding),
+        })
+        .collect();
+    let file = SourceFile {
+        file_id,
+        folder_id: uuid7(900),
+        path: Path::new(path),
+        sha256: &sha(1),
+        size: 2_048,
+        modified_at: ts("2026-11-01T09:00:00Z"),
+    };
+    store.index_file(&file, &chunks).unwrap()
+}
+
+fn rowids(hits: &[kotev_app::ports::IndexHit]) -> Vec<i64> {
+    hits.iter().map(|hit| hit.chunk_rowid).collect()
+}
+
+#[test]
+fn the_file_on_disk_is_unreadable_without_the_key() {
+    let world = scripted_tender();
+    let t = temp_store();
+    service(t.store.clone(), &world, ts("2027-02-01T12:00:00Z"))
+        .receive(world.workpack_id, world.events.clone())
+        .unwrap();
+    index(&t.store, uuid7(800), "C:/Records/iso.pdf", &[MARKER]);
+    let common::TempStore { dir, path, store } = t;
+    drop(store);
+
+    let mut files = 0;
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        for plaintext in [MARKER, "Gas Pipeline EPC", "The bidder shall provide", "SQLite format 3"] {
+            assert!(!bytes.windows(plaintext.len()).any(|w| w == plaintext.as_bytes()), "{plaintext} is on disk");
+        }
+        files += 1;
+    }
+    assert!(files >= 1);
+
+    let err = Store::open(&path, &[0x11; 32], Arc::new(FakeDigest)).unwrap_err();
+    assert_eq!(err, PortError::new(PortErrorKind::Denied, "the store key does not open the file"));
+    let reopened = Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap();
+    assert_eq!(reopened.events(world.workpack_id).unwrap(), world.events);
+}
+
+#[test]
+fn c_14_the_audit_chain_verifies_after_many_appends_and_commits() {
+    let world = scripted_tender();
+    let t = temp_store();
+    for n in 0..300 {
+        let record = t.store.append(entry(n)).unwrap();
+        assert_eq!(record.seq, u64::from(n) + 1);
+    }
+    let fold = world.fold();
+    let readiness = common::Rail.compute(&fold.state, BandThresholds::default(), ts("2027-02-01T12:00:00Z"));
+    t.store
+        .commit(kotev_app::ports::Commit {
+            workpack_id: world.workpack_id,
+            new_events: &world.events,
+            upload: true,
+            fold: &fold,
+            readiness: &readiness,
+            audit: &[entry(300), entry(301)],
+        })
+        .unwrap();
+    let records = t.store.records().unwrap();
+    assert_eq!(records.len(), 302);
+    assert_eq!(verify_chain(&records, FakeDigest::hash), Ok(()));
+}
+
+#[test]
+fn c_14_a_direct_edit_is_refused_and_a_forced_one_is_caught() {
+    let t = temp_store();
+    for n in 0..10 {
+        t.store.append(entry(n)).unwrap();
+    }
+    let conn = raw(&t.path);
+    for sql in ["UPDATE audit_event SET event_type = 'export' WHERE seq = 4", "DELETE FROM audit_event WHERE seq = 10"]
+    {
+        let message = conn.execute_batch(sql).unwrap_err().to_string();
+        assert!(message.contains("C-07: audit_event is append-only"), "{sql}: {message}");
+    }
+    conn.execute_batch("DROP TRIGGER c07_audit_no_update; UPDATE audit_event SET event_type = 'export' WHERE seq = 4")
+        .unwrap();
+    assert_eq!(verify_chain(&t.store.records().unwrap(), FakeDigest::hash), Err(ChainBreak { seq: 4 }));
+}
+
+#[test]
+fn hybrid_index_finds_chunks_by_keyword_and_by_vector() {
+    let t = temp_store();
+    let ids = index(
+        &t.store,
+        uuid7(800),
+        "C:/Records/certificates.pdf",
+        &["ISO 14001 environmental certificate", "Audited financial statements 2025", "HSE plan for pipeline works"],
+    );
+
+    let hits = t.store.keyword_search("certificate", 10).unwrap();
+    assert_eq!(hits, [kotev_app::ports::IndexHit { chunk_rowid: ids[0], rank: 1 }]);
+    assert_eq!(rowids(&t.store.keyword_search("audited statements", 10).unwrap()), [ids[1]]);
+    assert_eq!(rowids(&t.store.keyword_search("Certificates", 10).unwrap()).len(), 3, "headings are searched too");
+
+    let nearest = t.store.vector_search(&axis(1), 10).unwrap();
+    assert_eq!(nearest[0], kotev_app::ports::IndexHit { chunk_rowid: ids[1], rank: 1 });
+    assert_eq!(nearest.len(), 3);
+    let mut near_two = axis(2);
+    near_two[0] = 0.2;
+    assert_eq!(rowids(&t.store.vector_search(&near_two, 2).unwrap()), [ids[2], ids[0]]);
+    assert_eq!(t.store.vector_search(&axis(0), 0).unwrap().len(), 0);
+}
+
+#[test]
+fn keyword_search_reads_fts5_syntax_in_user_text_as_plain_words() {
+    let t = temp_store();
+    let ids = index(&t.store, uuid7(800), "C:/Records/iso.pdf", &["ISO 14001 environmental certificate"]);
+    for query in [
+        "certificate\"",
+        "\"certificate",
+        "NEAR(certificate",
+        "text:certificate",
+        "certificate*",
+        "-certificate",
+        "certificate AND",
+        "^certificate",
+        "{text heading_path}: certificate",
+    ] {
+        assert_eq!(rowids(&t.store.keyword_search(query, 10).unwrap()), [ids[0]], "{query}");
+    }
+    for query in ["", "   ", "\"", "*", "AND OR NOT", "()"] {
+        assert!(t.store.keyword_search(query, 10).is_ok(), "{query}");
+    }
+}
+
+#[test]
+fn t_05_the_keyword_and_vector_tables_follow_every_chunk_change() {
+    let t = temp_store();
+    let first = index(&t.store, uuid7(800), "C:/Records/iso.pdf", &["ISO certificate", "bank guarantee"]);
+    let other = index(&t.store, uuid7(801), "C:/Records/hse.pdf", &["pipeline method statement"]);
+
+    let conn = raw(&t.path);
+    conn.execute("UPDATE chunk SET text = 'performance bond' WHERE chunk_rowid = ?1", [first[0]]).unwrap();
+    assert_eq!(t.store.keyword_search("certificate", 10).unwrap().len(), 0, "the old words are gone");
+    assert_eq!(rowids(&t.store.keyword_search("bond", 10).unwrap()), [first[0]]);
+
+    t.store.remove_file(uuid7(800)).unwrap();
+    assert_eq!(t.store.keyword_search("bond guarantee", 10).unwrap().len(), 0);
+    assert_eq!(rowids(&t.store.vector_search(&axis(0), 10).unwrap()), other, "only the other file's vector is left");
+
+    let again = index(&t.store, uuid7(801), "C:/Records/hse.pdf", &["revised method statement"]);
+    assert_eq!(rowids(&t.store.keyword_search("method", 10).unwrap()), again, "re-indexing replaces the chunks");
+}
+
+#[test]
+fn an_embedding_of_the_wrong_width_or_not_finite_is_refused() {
+    let t = temp_store();
+    let short = vec![0.5; EMBEDDING_DIM - 1];
+    let mut nan = axis(0);
+    nan[3] = f32::NAN;
+    for embedding in [&short, &nan] {
+        let err = t.store.vector_search(embedding, 5).unwrap_err();
+        assert_eq!(err.kind, PortErrorKind::Invalid);
+    }
+    let file = SourceFile {
+        file_id: uuid7(800),
+        folder_id: uuid7(900),
+        path: Path::new("C:/Records/a.pdf"),
+        sha256: &sha(1),
+        size: 1,
+        modified_at: ts("2026-11-01T09:00:00Z"),
+    };
+    let chunk = NewChunk { page: None, heading_path: &[], text: "a", embedding: Some(&short) };
+    assert_eq!(
+        t.store.index_file(&file, &[chunk]).unwrap_err(),
+        PortError::new(PortErrorKind::Invalid, "an embedding has the wrong width")
+    );
+}
+
+#[test]
+fn a_job_runs_once_and_resumes_after_a_restart() {
+    let t = temp_store();
+    let first = t.store.enqueue_job("index", r#"{"folder":1}"#).unwrap();
+    let second = t.store.enqueue_job("index", r#"{"folder":2}"#).unwrap();
+    let parse = t.store.enqueue_job("parse", r#"{"doc":3}"#).unwrap();
+
+    let job = t.store.claim_job("index").unwrap().unwrap();
+    assert_eq!((job.id, job.attempts, job.progress), (first, 1, (0, 0)));
+    t.store.report_job_progress(first, 40, 100).unwrap();
+
+    let common::TempStore { dir: _dir, path, store } = t;
+    drop(store);
+    let store = Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap();
+    let resumed = store.claim_job("index").unwrap().unwrap();
+    assert_eq!((resumed.id, resumed.attempts, resumed.progress), (first, 2, (40, 100)));
+    assert_eq!(resumed.payload, r#"{"folder":1}"#);
+
+    store.complete_job(first).unwrap();
+    assert_eq!(
+        store.complete_job(first).unwrap_err(),
+        PortError::new(PortErrorKind::NotFound, "no running job with this ID")
+    );
+    assert_eq!(store.claim_job("index").unwrap().map(|j| j.id), Some(second));
+    store.fail_job(second, "the parser stopped").unwrap();
+    assert_eq!(store.claim_job("index").unwrap(), None);
+    assert_eq!(store.claim_job("parse").unwrap().map(|j| j.id), Some(parse));
+}
+
+#[test]
+fn fr_86_a_section_is_private_until_its_owner_marks_it_publishable() {
+    let t = temp_store();
+    let section = id(60);
+    assert!(!t.store.section_publishable(section).unwrap());
+    t.store.set_section_publishable(section, true).unwrap();
+    assert!(t.store.section_publishable(section).unwrap());
+    t.store.set_section_publishable(section, false).unwrap();
+    assert!(!t.store.section_publishable(section).unwrap());
+    assert!(!t.store.section_publishable(id(61)).unwrap());
+}
+
+#[test]
+fn the_org_policy_is_the_default_until_one_is_saved() {
+    let t = temp_store();
+    assert_eq!(t.store.org_policy().unwrap(), OrgPolicy::default());
+    let policy = OrgPolicy {
+        mode_a_lock: true,
+        sms_enabled: true,
+        bands: BandThresholds::new(9_500, 5_000).unwrap(),
+        ..OrgPolicy::default()
+    };
+    t.store.set_org_policy(&policy).unwrap();
+    assert_eq!(t.store.org_policy().unwrap(), policy);
+}

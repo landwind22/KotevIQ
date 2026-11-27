@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc deb800c39c321b3a4f88190110008c7115c525647b4aca679626263d5eb526f3 # shrinks to title = "AAA€A{A{A{A{{{A€AA{€AAAAA{AAA{{{AAA{AAAAAAAA{{{A{AA{", days = 10000000, zone = 0, at = 1731193200000

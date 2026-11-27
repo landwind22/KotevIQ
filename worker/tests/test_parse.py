@@ -1,0 +1,270 @@
+"""The built-in backend and the bounds `parse` puts on every backend's result."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import zipfile
+from pathlib import Path
+
+import pytest
+from support import W_NS, deflate_spaces, one_entry_zip, parse_pages, preflight, word_document, zip_bytes
+
+from kotev_worker import builtin, parse
+from kotev_worker.parse import Document, Page, Refusal
+
+
+def write(tmp_path: Path, name: str, data: bytes) -> Path:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return path
+
+
+def texts(result: parse.ParseResult) -> list[str]:
+    return [page["text"] for page in result["pages"]]
+
+
+def test_fr_80_a_form_feed_starts_a_page_and_the_hash_covers_the_exact_bytes(tmp_path: Path) -> None:
+    data = "﻿one\r\ntwo\fthree\f".encode()
+    result = parse_pages(write(tmp_path, "pack.txt", data))
+    assert texts(result) == ["one\ntwo", "three"]
+    assert [page["number"] for page in result["pages"]] == [1, 2]
+    assert result["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+def test_fr_80_a_page_that_is_not_utf8_is_unreadable_and_left_out(tmp_path: Path) -> None:
+    path = write(tmp_path, "mixed.txt", b"first\f\xff\xfe bad\fthird")
+    assert preflight(path)["pages_unreadable"] == 1
+    assert [(page["number"], page["text"]) for page in parse_pages(path)["pages"]] == [
+        (1, "first"),
+        (3, "third"),
+    ]
+
+
+def test_fr_80_a_file_with_no_readable_page_is_refused_as_unreadable(tmp_path: Path) -> None:
+    with pytest.raises(Refusal) as refused:
+        parse_pages(write(tmp_path, "binary.txt", b"\xff\xfe\x00\x01"))
+    assert refused.value.reason == "unreadable"
+
+
+def test_markdown_pages_carry_the_heading_path_above_their_content(tmp_path: Path) -> None:
+    markdown = b"# 4 Scope\n## 4.2 Works ##\nThe works include\f"
+    markdown += b"more works\n```\n# a comment, not a heading\n```\n#hashtag\n####### seven\f"
+    markdown += b"# 5 Pricing\nRates"
+    pages = parse_pages(write(tmp_path, "itt.md", markdown))["pages"]
+    assert [page["heading_path"] for page in pages] == [
+        ["4 Scope", "4.2 Works"],
+        ["4 Scope", "4.2 Works"],
+        ["5 Pricing"],
+    ]
+    assert "# a comment, not a heading" in pages[1]["text"]
+
+
+def test_plain_text_has_no_heading_path(tmp_path: Path) -> None:
+    assert (
+        parse_pages(write(tmp_path, "notes.txt", b"# not markdown\nbody"))["pages"][0]["heading_path"] == []
+    )
+
+
+def test_docx_text_headings_and_explicit_page_breaks(tmp_path: Path) -> None:
+    body = (
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>4 Scope</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>4.2 Works</w:t></w:r></w:p>'
+        "<w:p><w:r><w:t>Supply</w:t><w:tab/><w:t>and fit</w:t>"
+        '<w:br w:type="page"/><w:t>continued</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pageBreakBefore/><w:pStyle w:val="heading1"/></w:pPr>'
+        "<w:r><w:t>5 Pricing</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>Rates</w:t></w:r></w:p>"
+    )
+    pages = parse_pages(write(tmp_path, "itt.docx", word_document(body)))["pages"]
+    assert [page["text"] for page in pages] == [
+        "4 Scope\n4.2 Works\nSupply\tand fit",
+        "continued",
+        "5 Pricing\nRates",
+    ]
+    assert [page["heading_path"] for page in pages] == [
+        ["4 Scope", "4.2 Works"],
+        ["4 Scope", "4.2 Works"],
+        ["5 Pricing"],
+    ]
+
+
+REVISION = 'w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"'
+
+
+def test_docx_deleted_and_moved_away_text_is_not_read(tmp_path: Path) -> None:
+    body = (
+        "<w:p><w:r><w:t>kept </w:t></w:r>"
+        f"<w:del {REVISION}><w:r><w:delText>deleted</w:delText></w:r></w:del>"
+        f"<w:moveFrom {REVISION}><w:r><w:t>moved</w:t></w:r></w:moveFrom>"
+        f"<w:ins {REVISION}><w:r><w:t>inserted</w:t></w:r></w:ins></w:p>"
+    )
+    assert texts(parse_pages(write(tmp_path, "tracked.docx", word_document(body)))) == ["kept inserted"]
+
+
+def test_fr_80_a_password_protected_docx_is_reported_not_failed(tmp_path: Path) -> None:
+    ole = (
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(500) + "EncryptedPackage".encode("utf-16-le") + bytes(500)
+    )
+    path = write(tmp_path, "locked.docx", ole)
+    assert preflight(path) == {
+        "pages_scanned": 0,
+        "pages_unreadable": 0,
+        "password_protected": True,
+        "ocr_confidence": None,
+    }
+    with pytest.raises(Refusal) as refused:
+        parse.parse_file(str(path), (builtin.BuiltinBackend(),))
+    assert refused.value.reason == "password_protected"
+
+
+def test_fr_80_a_zip_member_with_the_encryption_flag_is_password_protected(tmp_path: Path) -> None:
+    data = bytearray(word_document("<w:p/>"))
+    for signature, flag_offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        start = 0
+        while (start := data.find(signature, start)) >= 0:
+            data[start + flag_offset] |= 0x1
+            start += 4
+    assert preflight(write(tmp_path, "zipcrypto.docx", bytes(data)))["password_protected"] is True
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(100),
+        b"PK\x03\x04 not really a zip",
+        b"",
+        zip_bytes({"word/other.xml": b"<a/>"}),
+        zip_bytes({"word/document.xml": b"<w:document><unclosed>"}),
+    ],
+    ids=["legacy-doc", "truncated-zip", "empty", "no-main-part", "malformed-xml"],
+)
+def test_fr_80_an_unreadable_docx_counts_as_one_unreadable_page(tmp_path: Path, data: bytes) -> None:
+    path = write(tmp_path, "broken.docx", data)
+    assert preflight(path)["pages_unreadable"] == 1
+    with pytest.raises(Refusal) as refused:
+        parse_pages(path)
+    assert refused.value.reason == "unreadable"
+
+
+def test_an_entity_expansion_bomb_is_refused_before_it_expands(tmp_path: Path) -> None:
+    entities = "".join(f'<!ENTITY e{n} "&e{n - 1};&e{n - 1};&e{n - 1};&e{n - 1};">' for n in range(1, 30))
+    xml = f'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY e0 "boom">{entities}]><d>&e29;</d>'
+    assert (
+        preflight(write(tmp_path, "laughs.docx", zip_bytes({"word/document.xml": xml.encode()})))[
+            "pages_unreadable"
+        ]
+        == 1
+    )
+
+
+def test_an_external_entity_is_never_resolved(tmp_path: Path) -> None:
+    secret = write(tmp_path, "secret.txt", b"the secret")
+    xml = (
+        f'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY x SYSTEM "file://{secret}">]>'
+        f'<w:document xmlns:w="{W_NS}"><w:body><w:p><w:r><w:t>&x;</w:t></w:r></w:p></w:body></w:document>'
+    )
+    path = write(tmp_path, "xxe.docx", zip_bytes({"word/document.xml": xml.encode()}))
+    with pytest.raises(Refusal) as refused:
+        parse_pages(path)
+    assert refused.value.reason == "unreadable"
+
+
+def test_a_docx_whose_part_declares_more_than_the_limit_is_refused_without_inflating(tmp_path: Path) -> None:
+    bomb = one_entry_zip("word/document.xml", deflate_spaces(96), 96 << 20)
+    assert len(bomb) < 200_000
+    assert preflight(write(tmp_path, "bomb.docx", bomb))["pages_unreadable"] == 1
+
+
+def test_zipfile_never_inflates_past_the_declared_size() -> None:
+    # read_docx relies on this: a part that lies about its size fails its CRC check instead.
+    lying = one_entry_zip("word/document.xml", deflate_spaces(8), 1000)
+    with zipfile.ZipFile(io.BytesIO(lying)) as archive, pytest.raises(zipfile.BadZipFile):
+        archive.read("word/document.xml")
+
+
+def test_an_archive_declaring_too_many_entries_is_refused_before_zipfile_reads_it() -> None:
+    data = bytearray(zip_bytes({"word/document.xml": b"<a/>"}))
+    end = data.rfind(b"PK\x05\x06")
+    data[end + 10 : end + 12] = (builtin.MAX_ZIP_ENTRIES + 1).to_bytes(2, "little")
+    assert builtin.read_docx(bytes(data)) == Document.unreadable()
+
+
+def test_an_archive_with_too_many_entries_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(builtin, "MAX_ZIP_ENTRIES", 3)
+    many = zip_bytes({f"word/media/{n}.bin": b"" for n in range(3)} | {"word/document.xml": b"<a/>"})
+    assert builtin.read_docx(many) == Document.unreadable()
+
+
+def test_a_file_type_no_backend_reads_is_unsupported(tmp_path: Path) -> None:
+    with pytest.raises(Refusal) as refused:
+        preflight(write(tmp_path, "drawing.dwg", b"AC1032"))
+    assert refused.value.reason == "unsupported_format"
+
+
+def test_a_missing_file_a_directory_and_an_oversized_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "folder.txt").mkdir()
+    monkeypatch.setattr(parse, "MAX_FILE_BYTES", 8)
+    cases = {"gone.txt": "file_not_found", "folder.txt": "unreadable"}
+    write(tmp_path, "big.txt", b"123456789")
+    cases["big.txt"] = "too_large"
+    for name, reason in cases.items():
+        with pytest.raises(Refusal) as refused:
+            preflight(tmp_path / name)
+        assert refused.value.reason == reason, name
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX only")
+def test_a_fifo_is_refused_instead_of_blocking(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe.txt")
+    with pytest.raises(Refusal) as refused:
+        preflight(tmp_path / "pipe.txt")
+    assert refused.value.reason == "unreadable"
+
+
+def test_too_many_pages_is_refused_while_building(tmp_path: Path) -> None:
+    with pytest.raises(Refusal) as refused:
+        preflight(write(tmp_path, "feeds.txt", b"\f" * parse.MAX_PAGES + b"x"))
+    assert refused.value.reason == "too_large"
+    builder = parse.PageBuilder()
+    for _ in range(parse.MAX_PAGES):
+        builder.end_page()
+    with pytest.raises(Refusal):
+        builder.end_page()
+
+
+class FakeBackend:
+    def __init__(self, document: Document) -> None:
+        self.document = document
+
+    @property
+    def suffixes(self) -> frozenset[str]:
+        return frozenset({".fake"})
+
+    def read(self, data: bytes, suffix: str) -> Document:
+        return self.document
+
+
+def test_a_page_longer_than_the_schema_allows_is_refused(tmp_path: Path) -> None:
+    backend = FakeBackend(Document((Page(1, "x" * (parse.MAX_PAGE_CHARS + 1)),)))
+    with pytest.raises(Refusal) as refused:
+        parse.parse_file(str(write(tmp_path, "a.fake", b"")), (backend,))
+    assert refused.value.reason == "too_large"
+
+
+def test_heading_paths_are_cut_to_the_schema_bounds_keeping_the_outermost(tmp_path: Path) -> None:
+    path_in = tuple(f"{n}" + "h" * 2000 for n in range(40))
+    backend = FakeBackend(Document((Page(1, "body", path_in),)))
+    page = parse.parse_file(str(write(tmp_path, "a.fake", b"")), (backend,))["pages"][0]
+    assert len(page["heading_path"]) == parse.MAX_HEADING_DEPTH
+    assert page["heading_path"][0] == path_in[0][: parse.MAX_HEADING_CHARS]
+
+
+def test_the_first_backend_that_reads_a_type_wins(tmp_path: Path) -> None:
+    path = write(tmp_path, "a.fake", b"")
+    first = FakeBackend(Document((Page(1, "first"),)))
+    second = FakeBackend(Document((Page(1, "second"),)))
+    assert parse.parse_file(str(path), (first, second))["pages"][0]["text"] == "first"

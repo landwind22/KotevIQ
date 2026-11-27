@@ -1,6 +1,6 @@
 [package]
 name = "kotev-worker-client"
-description = "Adapter crate: worker-client."
+description = "Adapter crate: the client for the Python parsing worker, over JSON-RPC on stdio."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,10 @@ kotev-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+# Validates each worker reply against the same schema files the worker is tested against.
+# No default features: they add HTTP and file resolution of remote `$ref`s.
+jsonschema = { version = "0.63.2", default-features = false }
 
 [dev-dependencies]
-kotev-testkit.workspace = true
+tempfile.workspace = true

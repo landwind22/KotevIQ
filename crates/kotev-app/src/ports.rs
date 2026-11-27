@@ -8,7 +8,7 @@ use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
 use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{EventId, SectionId, Uuid7, WorkpackId};
+use kotev_domain::ids::{DeviceId, EventId, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::org::Roster;
 use kotev_domain::policy::{OrgPolicy, SendPermit};
@@ -111,7 +111,8 @@ pub trait ReadinessCalculator: Send + Sync {
     fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness;
 }
 
-/// Who may write to a Work Pack. The licensing adapter keeps this from the organisation's key ring.
+/// Every PC registered to the organisation, with its key. The sync adapter serves this from the
+/// Authority's signed device directory.
 pub trait RosterSource: Send + Sync {
     fn roster(&self, workpack_id: WorkpackId) -> PortResult<Roster>;
 }
@@ -123,28 +124,92 @@ pub trait LocalPolicy: Send + Sync {
     fn section_publishable(&self, section_id: SectionId) -> PortResult<bool>;
 }
 
+/// What a Work Pack object is, read back from its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectKind {
+    /// One signed, encrypted event.
+    Event(EventId),
+    /// The encrypted draft of one section version.
+    SectionVersion(VersionId),
+    /// A content key sealed to one device. It travels beside the event stream, because a
+    /// device cannot decrypt any event of an epoch before it holds that epoch's key.
+    KeyGrant { epoch: u32, device_id: DeviceId },
+    /// A content key sealed to the organisation's recovery key, so the recovery kit can
+    /// restore access when the Authority's PC is lost (UC-13).
+    RecoveryGrant { epoch: u32 },
+    /// One serial of the Authority's signed device directory. It travels with the Work Pack,
+    /// so a PC learns of a new or removed PC on its next pull.
+    Directory { serial: u64 },
+}
+
 /// A name inside a Work Pack folder or bucket. Built only from identifiers, never from user text.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectName(String);
 
 impl ObjectName {
+    pub fn of(kind: ObjectKind) -> Self {
+        Self(match kind {
+            ObjectKind::Event(event_id) => format!("events/{event_id}.json"),
+            ObjectKind::SectionVersion(version_id) => format!("objects/{version_id}.bin"),
+            ObjectKind::KeyGrant { epoch, device_id } => format!("keys/{epoch}-{device_id}.json"),
+            ObjectKind::RecoveryGrant { epoch } => format!("keys/{epoch}-recovery.json"),
+            ObjectKind::Directory { serial } => format!("directory/{serial}.json"),
+        })
+    }
+
     pub fn event(event_id: EventId) -> Self {
-        Self(format!("events/{event_id}.json"))
+        Self::of(ObjectKind::Event(event_id))
     }
 
-    pub fn section_version(version_id: kotev_domain::ids::VersionId) -> Self {
-        Self(format!("objects/{version_id}.bin"))
+    pub fn section_version(version_id: VersionId) -> Self {
+        Self::of(ObjectKind::SectionVersion(version_id))
     }
 
-    /// Accepts a listed name only if it has one of the two shapes above.
+    pub fn key_grant(epoch: u32, device_id: DeviceId) -> Self {
+        Self::of(ObjectKind::KeyGrant { epoch, device_id })
+    }
+
+    pub fn recovery_grant(epoch: u32) -> Self {
+        Self::of(ObjectKind::RecoveryGrant { epoch })
+    }
+
+    pub fn directory(serial: u64) -> Self {
+        Self::of(ObjectKind::Directory { serial })
+    }
+
+    /// Accepts a listed name only if it is exactly what `of` writes for some kind.
+    /// Anything else in the folder is not ours and is ignored.
     pub fn parse(name: &str) -> Option<Self> {
-        let (stem, is_event) = match (name.strip_prefix("events/"), name.strip_prefix("objects/")) {
-            (Some(rest), _) => (rest.strip_suffix(".json")?, true),
-            (_, Some(rest)) => (rest.strip_suffix(".bin")?, false),
-            _ => return None,
-        };
-        let id: Uuid7 = stem.parse().ok()?;
-        Some(if is_event { Self::event(id.into()) } else { Self::section_version(id.into()) })
+        let kind = Self::read_kind(name)?;
+        // Rebuilding and comparing admits one spelling per object: no leading zeros, no case variants.
+        Some(Self::of(kind)).filter(|canonical| canonical.0 == name)
+    }
+
+    fn read_kind(name: &str) -> Option<ObjectKind> {
+        let id = |stem: &str| stem.parse::<Uuid7>().ok();
+        if let Some(stem) = name.strip_prefix("events/").and_then(|rest| rest.strip_suffix(".json")) {
+            return Some(ObjectKind::Event(id(stem)?.into()));
+        }
+        if let Some(stem) = name.strip_prefix("objects/").and_then(|rest| rest.strip_suffix(".bin")) {
+            return Some(ObjectKind::SectionVersion(id(stem)?.into()));
+        }
+        if let Some(stem) = name.strip_prefix("directory/").and_then(|rest| rest.strip_suffix(".json")) {
+            return Some(ObjectKind::Directory { serial: stem.parse().ok()? });
+        }
+        let (epoch, recipient) =
+            name.strip_prefix("keys/").and_then(|rest| rest.strip_suffix(".json"))?.split_once('-')?;
+        let epoch = epoch.parse().ok()?;
+        Some(if recipient == "recovery" {
+            ObjectKind::RecoveryGrant { epoch }
+        } else {
+            ObjectKind::KeyGrant { epoch, device_id: id(recipient)?.into() }
+        })
+    }
+
+    /// What this object is. `None` cannot happen for a name built here; it is an `Option`
+    /// so that no caller needs a panic path.
+    pub fn kind(&self) -> Option<ObjectKind> {
+        Self::read_kind(&self.0)
     }
 
     pub fn as_str(&self) -> &str {
@@ -234,29 +299,57 @@ pub trait NotificationRoute: Send + Sync {
 mod tests {
     use super::*;
 
+    const ID: &str = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11";
+
     #[test]
-    fn c_19_an_object_name_is_built_only_from_an_identifier() {
-        let id: Uuid7 = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11".parse().unwrap();
-        let name = ObjectName::event(id.into());
-        assert_eq!(name.as_str(), "events/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.json");
-        assert_eq!(ObjectName::parse(name.as_str()), Some(name));
-        assert_eq!(
-            ObjectName::parse("objects/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.bin").map(|n| n.as_str().to_owned()),
-            Some("objects/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.bin".to_owned())
-        );
+    fn c_19_an_object_name_is_built_only_from_identifiers() {
+        let id: Uuid7 = ID.parse().unwrap();
+        let kinds = [
+            (ObjectKind::Event(id.into()), format!("events/{ID}.json")),
+            (ObjectKind::SectionVersion(id.into()), format!("objects/{ID}.bin")),
+            (ObjectKind::KeyGrant { epoch: 3, device_id: id.into() }, format!("keys/3-{ID}.json")),
+            (ObjectKind::RecoveryGrant { epoch: 3 }, "keys/3-recovery.json".to_owned()),
+            (ObjectKind::Directory { serial: 7 }, "directory/7.json".to_owned()),
+            (ObjectKind::Directory { serial: u64::MAX }, "directory/18446744073709551615.json".to_owned()),
+        ];
+        for (kind, text) in kinds {
+            let name = ObjectName::of(kind);
+            assert_eq!(name.as_str(), text);
+            assert_eq!(ObjectName::parse(&text), Some(name.clone()));
+            assert_eq!(name.kind(), Some(kind));
+        }
     }
 
     #[test]
     fn a_listed_name_with_any_other_shape_is_ignored() {
-        for hostile in [
-            "events/../../secrets.json",
-            "events/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.json.tmp",
-            "events/not-a-uuid.json",
-            "objects/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.json",
-            "desktop.ini",
-            "",
-        ] {
-            assert_eq!(ObjectName::parse(hostile), None, "{hostile}");
+        let hostile = [
+            "events/../../secrets.json".to_owned(),
+            format!("events/{ID}.json.tmp"),
+            "events/not-a-uuid.json".to_owned(),
+            format!("objects/{ID}.json"),
+            format!("events/{}.json", ID.to_uppercase()),
+            format!("keys/03-{ID}.json"),
+            format!("keys/+3-{ID}.json"),
+            format!("keys/-3-{ID}.json"),
+            format!("keys/4294967296-{ID}.json"),
+            "keys/3-Recovery.json".to_owned(),
+            "keys/recovery.json".to_owned(),
+            format!("keys/3-{ID}.bin"),
+            format!("keys/3/{ID}.json"),
+            "directory/07.json".to_owned(),
+            "directory/+7.json".to_owned(),
+            "directory/-7.json".to_owned(),
+            "directory/18446744073709551616.json".to_owned(),
+            "directory/7.bin".to_owned(),
+            "directory/latest.json".to_owned(),
+            "directory/.json".to_owned(),
+            format!("directory/{ID}.json"),
+            "directories/7.json".to_owned(),
+            "desktop.ini".to_owned(),
+            String::new(),
+        ];
+        for name in hostile {
+            assert_eq!(ObjectName::parse(&name), None, "{name}");
         }
     }
 

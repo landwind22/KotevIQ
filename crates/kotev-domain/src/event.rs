@@ -30,6 +30,10 @@ pub struct EventMeta {
     pub hlc: Hlc,
 }
 
+/// The payload schema version this build writes and reads. A build refuses a payload with any
+/// other version, so an old app never misreads an event from a newer one.
+pub const PAYLOAD_SCHEMA_VERSION: u16 = 1;
+
 /// What the ciphertext decrypts to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventPayload {
@@ -85,7 +89,7 @@ pub enum EventBody {
 impl EventBody {
     /// The schema version this build writes for the body.
     pub const fn schema_version(&self) -> u16 {
-        1
+        PAYLOAD_SCHEMA_VERSION
     }
 
     /// The event type as it appears in the payload and the audit log.
@@ -216,6 +220,7 @@ pub struct SectionVersionPublished {
     pub version_id: VersionId,
     pub section_id: SectionId,
     pub seq: u32,
+    /// SHA-256 of the stored, encrypted object, so any holder can check it before decrypting.
     pub sha256: Sha256Hex,
     pub parent_version_id: Option<VersionId>,
 }
@@ -302,19 +307,14 @@ pub struct OutcomeRecorded {
     pub retention_days: u32,
 }
 
-/// The tender key, sealed to one device's public key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WrappedKey {
-    pub device_id: DeviceId,
-    /// Base64 of the sealed key. Only that device's private key opens it.
-    pub sealed: String,
-}
-
+/// The Authority moves the tender to a new content key. The key itself travels in key grants
+/// beside the event stream, never inside an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEpochRotated {
     pub new_epoch: u32,
-    pub removed_key_ids: BTreeSet<KeyId>,
-    pub wrapped_keys: Vec<WrappedKey>,
+    /// PCs that leave the tender here. Whatever they wrote before this event stays applied,
+    /// and every later event from them is refused.
+    pub removed_device_ids: BTreeSet<DeviceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

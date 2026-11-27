@@ -1,0 +1,167 @@
+"""JSON-RPC 2.0 over stdin and stdout, one JSON object per line.
+
+The worker opens no network port. Logs go to stderr and carry the request id, the method and the
+outcome code, never a path or document text. Every failure becomes an error reply with a fixed
+code and message, and the loop ends only when stdin closes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import time
+import warnings
+from collections.abc import Callable, Mapping, Sequence
+from enum import IntEnum
+from typing import IO, Final
+
+from kotev_worker import docling_backend, parse
+from kotev_worker.builtin import BuiltinBackend
+
+MAX_REQUEST_BYTES: Final = 1 << 20
+MAX_REPLY_BYTES: Final = 64 << 20
+MAX_PATH_CHARS: Final = 4096
+MAX_ID: Final = (1 << 53) - 1
+_DISCARD_CHUNK: Final = 1 << 16
+
+log = logging.getLogger("kotev_worker")
+
+
+class Code(IntEnum):
+    """Error codes. `worker/schema/reply.json` lists the same codes, titled with these names."""
+
+    PARSE_ERROR = -32700
+    INVALID_REQUEST = -32600
+    METHOD_NOT_FOUND = -32601
+    INVALID_PARAMS = -32602
+    INTERNAL_ERROR = -32603
+    UNSUPPORTED_FORMAT = -32001
+    UNREADABLE = -32002
+    PASSWORD_PROTECTED = -32003
+    TOO_LARGE = -32004
+    FILE_NOT_FOUND = -32005
+
+
+Handler = Callable[[str], Mapping[str, object]]
+Reply = dict[str, object]
+
+
+def methods(backends: Sequence[parse.Backend]) -> dict[str, Handler]:
+    return {
+        "preflight": lambda path: parse.preflight_file(path, backends),
+        "parse": lambda path: parse.parse_file(path, backends),
+    }
+
+
+def handle(line: bytes, handlers: Mapping[str, Handler]) -> Reply | None:
+    """Answers one request line. Returns None for a notification, which gets no reply."""
+    try:
+        request = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return _error(None, Code.PARSE_ERROR)
+    if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
+        return _error(None, Code.INVALID_REQUEST)
+    if "id" not in request:
+        return None  # a notification: no reply, and nothing runs
+    request_id = request["id"]
+    if type(request_id) is not int or not 0 <= request_id <= MAX_ID:
+        return _error(None, Code.INVALID_REQUEST)
+    return _dispatch(request_id, request, handlers)
+
+
+def _dispatch(request_id: int, request: dict[str, object], handlers: Mapping[str, Handler]) -> Reply:
+    method = request.get("method")
+    handler = handlers.get(method) if isinstance(method, str) else None
+    if handler is None:
+        return _error(request_id, Code.METHOD_NOT_FOUND)
+    path = _path_param(request.get("params"))
+    if path is None:
+        return _error(request_id, Code.INVALID_PARAMS)
+    return _call(request_id, str(method), handler, path)
+
+
+def _path_param(params: object) -> str | None:
+    if not isinstance(params, dict) or params.keys() != {"path"}:
+        return None
+    path = params["path"]
+    if not isinstance(path, str) or not 0 < len(path) <= MAX_PATH_CHARS or "\0" in path:
+        return None
+    # The worker's working directory is not the app's, so a relative path would name another file.
+    return path if os.path.isabs(path) else None
+
+
+def _call(request_id: int, method: str, handler: Handler, path: str) -> Reply:
+    started = time.monotonic()
+    try:
+        result = dict(handler(path))
+    except parse.Refusal as refusal:
+        code = Code[refusal.reason.upper()]
+    except Exception as error:  # noqa: BLE001 - a parser bug must cost one reply, not the worker
+        # The exception's type only: its message and traceback may hold the path or document text.
+        log.error("id=%d method=%s internal error %s", request_id, method, type(error).__name__)  # noqa: TRY400
+        code = Code.INTERNAL_ERROR
+    else:
+        log.info("id=%d method=%s ok in %d ms", request_id, method, (time.monotonic() - started) * 1000)
+        return {"jsonrpc": "2.0", "id": request_id, "result": result}
+    log.info("id=%d method=%s refused %s", request_id, method, code.name.lower())
+    return _error(request_id, code)
+
+
+def _error(request_id: int | None, code: Code) -> Reply:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": int(code), "message": code.name.lower()}}
+
+
+def encode(reply: Reply) -> bytes:
+    """One reply line. A reply that cannot be encoded, or would be too long, becomes an error."""
+    request_id = reply.get("id")
+    try:
+        line = json.dumps(reply, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (ValueError, TypeError):
+        line = json.dumps(_error(_as_id(request_id), Code.INTERNAL_ERROR)).encode("utf-8")
+    if len(line) + 1 > MAX_REPLY_BYTES:
+        line = json.dumps(_error(_as_id(request_id), Code.TOO_LARGE)).encode("utf-8")
+    return line + b"\n"
+
+
+def _as_id(value: object) -> int | None:
+    return value if type(value) is int else None
+
+
+def serve(stdin: IO[bytes], stdout: IO[bytes], handlers: Mapping[str, Handler]) -> None:
+    while line := stdin.readline(MAX_REQUEST_BYTES + 1):
+        if len(line) > MAX_REQUEST_BYTES and not line.endswith(b"\n"):
+            _discard_rest_of_line(stdin)
+            log.warning("request line over %d bytes refused", MAX_REQUEST_BYTES)
+            reply: Reply | None = _error(None, Code.INVALID_REQUEST)
+        else:
+            reply = handle(line, handlers)
+        if reply is None:
+            continue
+        try:
+            stdout.write(encode(reply))
+            stdout.flush()
+        except BrokenPipeError:
+            return
+
+
+def _discard_rest_of_line(stdin: IO[bytes]) -> None:
+    while chunk := stdin.readline(_DISCARD_CHUNK):
+        if chunk.endswith(b"\n"):
+            return
+
+
+def main() -> None:
+    # Library warnings can quote names from inside a hostile file, so none reach stderr.
+    warnings.simplefilter("ignore")
+    logging.basicConfig(
+        stream=sys.stderr, level=logging.INFO, format="kotev_worker %(levelname)s %(message)s"
+    )
+    # Replies get their own copy of fd 1, and fd 1 becomes stderr: a stray print() or a native
+    # library writing to stdout would otherwise corrupt the reply stream.
+    sys.stdout.flush()
+    replies = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    backends: tuple[parse.Backend, ...] = (BuiltinBackend(), *docling_backend.available())
+    serve(sys.stdin.buffer, replies, methods(backends))

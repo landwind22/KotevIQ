@@ -17,7 +17,7 @@ use kotev_domain::tender::{
     TenderStatus,
 };
 use kotev_domain::time::Deadline;
-use kotev_testkit::fixtures::{date, evidence, text, ts, tz};
+use kotev_testkit::fixtures::{date, evidence, id, text, ts, tz};
 use kotev_testkit::{ReqSpec, World};
 
 use RequirementStatus::{Met, NotMet, PartlyMet};
@@ -142,11 +142,7 @@ fn c_10_only_the_authority_key_takes_authority_decisions() {
         EventBody::ApprovalReleased(approval),
         EventBody::TenderSubmitted(TenderSubmitted {}),
         outcome(Outcome::Withdrawn),
-        EventBody::KeyEpochRotated(KeyEpochRotated {
-            new_epoch: 2,
-            removed_key_ids: BTreeSet::new(),
-            wrapped_keys: Vec::new(),
-        }),
+        EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, removed_device_ids: BTreeSet::new() }),
         shred(ShredReason::ClientRequested),
     ];
     for body in authority_only {
@@ -487,17 +483,15 @@ fn a_shredded_tender_accepts_nothing_more() {
 }
 
 #[test]
-fn e_07_a_key_rotated_out_can_no_longer_write() {
+fn e_07_a_device_rotated_out_can_no_longer_write() {
     let (mut w, _, _) = two_section_tender();
-    let skip = KeyEpochRotated { new_epoch: 3, removed_key_ids: BTreeSet::new(), wrapped_keys: vec![] };
+    let skip = KeyEpochRotated { new_epoch: 3, removed_device_ids: BTreeSet::new() };
     assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(skip)), Err(DomainError::WrongKeyEpoch));
 
-    let oust_self =
-        KeyEpochRotated { new_epoch: 2, removed_key_ids: BTreeSet::from([w.authority]), wrapped_keys: vec![] };
+    let oust_self = KeyEpochRotated { new_epoch: 2, removed_device_ids: BTreeSet::from([w.device(w.authority)]) };
     assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(oust_self)), Err(DomainError::NotAllowed));
 
-    let rotation =
-        KeyEpochRotated { new_epoch: 2, removed_key_ids: BTreeSet::from([w.finance_lead]), wrapped_keys: vec![] };
+    let rotation = KeyEpochRotated { new_epoch: 2, removed_device_ids: BTreeSet::from([w.device(w.finance_lead)]) };
     w.write(w.authority, EventBody::KeyEpochRotated(rotation));
     assert_eq!(w.state().tender.unwrap().key_epoch, 2);
 
@@ -505,6 +499,29 @@ fn e_07_a_key_rotated_out_can_no_longer_write() {
     assert_eq!(w.try_write(w.finance_lead, EventBody::SectionVersionPublished(version)), Err(DomainError::NotAllowed));
     let next = w.draft(w.hse_lead, EventBody::SectionVersionPublished(w.clone().version_body(w.hse_section))).unwrap();
     assert_eq!(next.meta.key_epoch, 2, "new events are written under the new epoch");
+}
+
+#[test]
+fn uc_16_a_successor_pc_writes_on_the_key_whose_old_pc_was_removed() {
+    let (mut w, _, _) = two_section_tender();
+    let first = w.publish(w.finance_lead, w.finance_section);
+    let old_pc = w.replace_device(w.finance_lead, id(204));
+    let rotation = KeyEpochRotated { new_epoch: 2, removed_device_ids: BTreeSet::from([old_pc.device_id]) };
+    w.write(w.authority, EventBody::KeyEpochRotated(rotation));
+
+    let from_old_pc = w.version_body(w.finance_section);
+    assert_eq!(
+        w.try_write_as(old_pc, EventBody::SectionVersionPublished(from_old_pc)),
+        Err(DomainError::NotAllowed),
+        "the removed PC"
+    );
+    let second = w.publish(w.finance_lead, w.finance_section);
+
+    let fold = w.fold();
+    assert!(fold.rejected.is_empty(), "the old PC's earlier version still replays: {:?}", fold.rejected);
+    let versions: Vec<_> = fold.state.sections[&w.finance_section].versions.iter().map(|v| v.version_id).collect();
+    assert_eq!(versions, [first, second], "one section, written from the old PC and then from its successor");
+    assert_eq!(fold.state.removed_devices, BTreeSet::from([old_pc.device_id]));
 }
 
 #[test]

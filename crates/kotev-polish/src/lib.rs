@@ -1,1 +1,18 @@
-//! Feature crate: polish.
+//! Final Polish: enriches the Authority's imported draft from the organisation's own record,
+//! one tracked suggestion per requirement (FR-34, FR-60, FR-92, UC-08).
+//!
+//! The rules are the product. The model drafts; [`verify`] decides, with four checks over the
+//! suggestion and the sources it cites. A suggestion that fails, or that cites no source or a
+//! source it was not given, becomes a flagged gap and inserts nothing (C-09). The model never
+//! decides that a requirement is met, and any `TextGenerator` serves, local or Mode B.
+//!
+//! The crate performs no I/O. Passages arrive from the caller, and the model and identifiers
+//! through the ports in `kotev_app::ports`.
+
+pub mod facts;
+pub mod pipeline;
+pub mod verify;
+
+pub use facts::{Fact, FactKey, facts};
+pub use pipeline::{Candidate, Gap, GapReason, PolishError, PolishRequest, Polished, polish};
+pub use verify::{Cited, Finding, Verdict, is_stale, verify};

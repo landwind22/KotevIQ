@@ -10,7 +10,7 @@ use std::sync::Arc;
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{EventBody, RecordedEvent};
-use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
+use kotev_domain::ids::{EventId, WorkpackId};
 use kotev_domain::org::Actor;
 use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::state::{Authoring, Fold, Rejection};
@@ -60,18 +60,17 @@ pub struct ReceiveReport {
 pub struct WorkPackService {
     deps: Deps,
     bus: Bus,
-    device_id: DeviceId,
 }
 
 impl std::fmt::Debug for WorkPackService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkPackService").field("device_id", &self.device_id).finish_non_exhaustive()
+        f.debug_struct("WorkPackService").finish_non_exhaustive()
     }
 }
 
 impl WorkPackService {
-    pub fn new(deps: Deps, bus: Bus, device_id: DeviceId) -> Self {
-        Self { deps, bus, device_id }
+    pub fn new(deps: Deps, bus: Bus) -> Self {
+        Self { deps, bus }
     }
 
     /// The current state of a Work Pack, for queries.
@@ -81,7 +80,8 @@ impl WorkPackService {
     }
 
     /// Runs one local command: the domain allows or refuses the event, and an allowed event
-    /// is committed with its outbox row, the read models and an audit entry.
+    /// is committed with its outbox row, the read models and an audit entry. The actor must
+    /// be on the roster as given, because every peer refuses an event whose author is not.
     pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
         if let EventBody::SectionVersionPublished(version) = &body
             && !self.deps.policy.section_publishable(version.section_id)?
@@ -89,12 +89,15 @@ impl WorkPackService {
             return Err(AppError::SectionPrivate);
         }
         let roster = self.deps.rosters.roster(workpack_id)?;
+        if roster.author(actor.key_id, actor.device_id) != Some(*actor) {
+            return Err(DomainError::UnknownAuthor.into());
+        }
         let mut events = self.deps.store.events(workpack_id)?;
         let before = Fold::of(&roster, &events);
         let now = self.deps.clock.now();
         let local_clock =
-            events.iter().filter(|e| e.meta.device_id == self.device_id).map(|e| e.meta.hlc).max().unwrap_or_default();
-        let ctx = Authoring { workpack_id, device_id: self.device_id, actor, now, local_clock };
+            events.iter().filter(|e| e.meta.device_id == actor.device_id).map(|e| e.meta.hlc).max().unwrap_or_default();
+        let ctx = Authoring { workpack_id, actor, now, local_clock };
         let event = before.author(&ctx, self.deps.ids.next().into(), body)?;
         let event_id = event.meta.event_id;
 

@@ -1,0 +1,193 @@
+"""Turns one file into pages of text through the first backend that reads its type.
+
+Every file is untrusted. The worker reads at most `MAX_FILE_BYTES`, hashes exactly the bytes it
+parses, and bounds every result to the limits in `worker/schema/parse.result.json`. A backend
+reports an unreadable or password-protected file in the `Document` it returns instead of raising.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import PurePath
+from typing import Final, Literal, Protocol, TypedDict
+
+MAX_FILE_BYTES: Final = 256 << 20
+MAX_PAGES: Final = 20_000
+MAX_PAGE_CHARS: Final = 2_000_000
+MAX_HEADING_DEPTH: Final = 32
+MAX_HEADING_CHARS: Final = 1_000
+
+Reason = Literal["unsupported_format", "unreadable", "password_protected", "too_large", "file_not_found"]
+
+
+class Refusal(Exception):
+    """Why the worker returns no result. The reason is a fixed word, never file content."""
+
+    def __init__(self, reason: Reason) -> None:
+        super().__init__(reason)
+        self.reason: Reason = reason
+
+
+@dataclass(frozen=True)
+class Page:
+    number: int
+    text: str | None  # None: the page could not be read
+    heading_path: tuple[str, ...] = ()
+    scanned: bool = False
+    ocr_used: bool = False
+
+
+@dataclass(frozen=True)
+class Document:
+    pages: tuple[Page, ...]
+    password_protected: bool = False
+    ocr_confidence: int | None = None
+
+    @classmethod
+    def unreadable(cls) -> Document:
+        """A file that cannot be opened at all counts as one unreadable page."""
+        return cls(pages=(Page(1, None),))
+
+    @classmethod
+    def locked(cls) -> Document:
+        return cls(pages=(), password_protected=True)
+
+
+class Backend(Protocol):
+    @property
+    def suffixes(self) -> frozenset[str]: ...
+
+    def read(self, data: bytes, suffix: str) -> Document: ...
+
+
+class PageBuilder:
+    """Collects pages, and the heading path in effect where each page's body text starts."""
+
+    def __init__(self) -> None:
+        self._pages: list[Page] = []
+        self._parts: list[str] = []
+        self._headings: list[tuple[int, str]] = []
+        self._path: tuple[str, ...] | None = None
+
+    def heading(self, level: int, title: str, raw: str) -> None:
+        while self._headings and self._headings[-1][0] >= level:
+            self._headings.pop()
+        self._headings.append((level, title))
+        self._parts.append(raw)
+
+    def body(self, text: str) -> None:
+        if self._path is None and text.strip():
+            self._path = self._current_path()
+        self._parts.append(text)
+
+    def has_content(self) -> bool:
+        return bool(self._pages or self._parts)
+
+    def end_page(self, *, readable: bool = True, scanned: bool = False, ocr_used: bool = False) -> None:
+        if len(self._pages) >= MAX_PAGES:
+            raise Refusal("too_large")  # refused while building, before a hostile file fills memory
+        path = self._path if self._path is not None else self._current_path()
+        text = "\n".join(self._parts) if readable else None
+        self._pages.append(Page(len(self._pages) + 1, text, path, scanned, ocr_used))
+        self._parts = []
+        self._path = None
+
+    def pages(self) -> tuple[Page, ...]:
+        return tuple(self._pages)
+
+    def _current_path(self) -> tuple[str, ...]:
+        return tuple(title for _, title in self._headings)
+
+
+class PreflightResult(TypedDict):
+    pages_scanned: int
+    pages_unreadable: int
+    password_protected: bool
+    ocr_confidence: int | None
+
+
+class PageResult(TypedDict):
+    number: int
+    text: str
+    heading_path: list[str]
+    ocr_used: bool
+
+
+class ParseResult(TypedDict):
+    sha256: str
+    pages: list[PageResult]
+
+
+def preflight_file(path: str, backends: Sequence[Backend]) -> PreflightResult:
+    _, document = _read_document(path, backends)
+    return {
+        "pages_scanned": sum(page.scanned for page in document.pages),
+        "pages_unreadable": sum(page.text is None for page in document.pages),
+        "password_protected": document.password_protected,
+        "ocr_confidence": document.ocr_confidence,
+    }
+
+
+def parse_file(path: str, backends: Sequence[Backend]) -> ParseResult:
+    data, document = _read_document(path, backends)
+    if document.password_protected:
+        raise Refusal("password_protected")
+    readable = [(page, page.text) for page in document.pages if page.text is not None]
+    if document.pages and not readable:
+        raise Refusal("unreadable")
+    return {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "pages": [_page_result(page, text) for page, text in readable],
+    }
+
+
+def _read_document(path: str, backends: Sequence[Backend]) -> tuple[bytes, Document]:
+    suffix = PurePath(path).suffix.lower()
+    backend = next((b for b in backends if suffix in b.suffixes), None)
+    if backend is None:
+        raise Refusal("unsupported_format")
+    data = _read_bounded(path)
+    document = backend.read(data, suffix)
+    if len(document.pages) > MAX_PAGES:
+        raise Refusal("too_large")
+    return data, document
+
+
+def _read_bounded(path: str) -> bytes:
+    try:
+        is_file = stat.S_ISREG(os.stat(path).st_mode)
+        # A FIFO or a device would block or never end; only a regular file is read.
+        data = _read_regular(path) if is_file else None
+    except FileNotFoundError:
+        raise Refusal("file_not_found") from None
+    except OSError:
+        raise Refusal("unreadable") from None
+    if data is None:
+        raise Refusal("unreadable")
+    if len(data) > MAX_FILE_BYTES:
+        raise Refusal("too_large")
+    return data
+
+
+def _read_regular(path: str) -> bytes:
+    with open(path, "rb") as file:
+        if os.fstat(file.fileno()).st_size > MAX_FILE_BYTES:
+            raise Refusal("too_large")
+        # One byte over the limit tells a file that grew after the size check from one that fits.
+        return file.read(MAX_FILE_BYTES + 1)
+
+
+def _page_result(page: Page, text: str) -> PageResult:
+    if len(text) > MAX_PAGE_CHARS:
+        raise Refusal("too_large")
+    return {
+        "number": page.number,
+        "text": text,
+        # Keep the outermost headings; a longer label is cut, never invented.
+        "heading_path": [title[:MAX_HEADING_CHARS] for title in page.heading_path[:MAX_HEADING_DEPTH]],
+        "ocr_used": page.ocr_used,
+    }

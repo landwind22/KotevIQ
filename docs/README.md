@@ -1,0 +1,42 @@
+# KotevIQ documentation
+
+The documents are grouped by what you need from them. There is no tutorial yet, because the
+product cannot be installed and run end to end.
+
+## Explanation: how the system works and why
+
+- [Architecture overview](architecture/overview.md): the layers, the event fold, how a command
+  runs, and the conventions.
+- [Threat model](architecture/threat-model.md): STRIDE by trust boundary and the OWASP LLM and
+  agentic risks, each mapped to a control and a test.
+- [Decision records](adr/README.md): one MADR 4.0 record per decision, with its options and the
+  check that keeps it true.
+
+## Reference: facts to look up
+
+- [Local store data model](architecture/data-model.md): the encrypted SQLite file, its tables,
+  triggers and migrations.
+- [Security specification](security/security-specification.md): the encryption standard, where
+  keys live, what leaves the PC, processors and data residency.
+- [Model card](MODEL_CARD.md): each model role, its licence, its hard limits and its evaluation
+  plan.
+- [AI risk register and AI bill of materials](../governance/ai_risk_manifest.yaml), with
+  [how to keep it current](../governance/README.md).
+- [Requirement IDs](reference/requirement-ids.txt): every ID from the specification, read by
+  `scripts/requirements-report.mjs`.
+- [Coordinated disclosure policy](security/disclosure-policy.md) and the
+  [VEX statements](security/vex/README.md) for accepted vulnerabilities.
+
+## How-to guides: runbooks
+
+- [How to verify a release](runbooks/verify-a-release.md) before you approve it.
+- [How to enrol a PC](runbooks/enrol-a-pc.md), so that it trusts the Authority's key.
+- [How to respond when a laptop is lost or a key holder leaves](runbooks/lost-or-departed-laptop.md).
+- [How to replace the Authority's PC](runbooks/replace-the-authority-pc.md).
+- [How to recover with the recovery kit](runbooks/recover-with-the-recovery-kit.md).
+- [How to pin a model](runbooks/pin-a-model.md) so the app will load it.
+
+## For contributors
+
+- [CONTRIBUTING.md](../CONTRIBUTING.md): commits, the merge gate, test names, dependencies and
+  keeping these documents current.

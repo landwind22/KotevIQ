@@ -1,0 +1,254 @@
+//! The Phase 3 Work Pack: the hosted API, which stores ciphertext and object IDs only.
+//!
+//! Every request is signed by this device over `kotev_crypto::request::request_message`,
+//! the one implementation the server checks against. [`HostedTransport`] needs the `hosted`
+//! feature.
+//!
+//! # The contract
+//!
+//! | Request | Path under the base URL |
+//! |---|---|
+//! | an event | `/v1/workpacks/{workpack_id}/events/{event_id}` |
+//! | a section file | `/v1/workpacks/{workpack_id}/objects/{version_id}` |
+//! | a key grant | `/v1/workpacks/{workpack_id}/keys/{epoch}/{device_id}` or `.../keys/{epoch}/recovery` |
+//! | a device directory | `/v1/workpacks/{workpack_id}/directory/{serial}` |
+//! | the index | `/v1/workpacks/{workpack_id}/index`, then `?after={cursor}` while `next` is not null |
+//!
+//! `PUT` answers 201 when stored, 200 when the same bytes were already there, 409 when other
+//! bytes are, 413 when too large, 400 when malformed and 401 or 403 when not authorised. `GET`
+//! answers 200 with the bytes, or 404.
+
+#[cfg(feature = "hosted")]
+pub use client::HostedTransport;
+
+/// The device that signs the request, as a hyphenated lowercase UUID.
+pub const DEVICE_HEADER: &str = "X-Kotev-Device";
+/// The signing time in UTC epoch milliseconds, in decimal.
+pub const TIMESTAMP_HEADER: &str = "X-Kotev-Timestamp";
+/// Base64 (standard alphabet, padded) of the 64-byte Ed25519 signature over the request message.
+pub const SIGNATURE_HEADER: &str = "X-Kotev-Signature";
+
+/// The blocking HTTP client and the refusals it maps the contract's status codes to.
+#[cfg(feature = "hosted")]
+pub mod client {
+    use std::io::Read as _;
+    use std::net::IpAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use kotev_app::ports::{Clock, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, Transport};
+    use kotev_crypto::DeviceIdentity;
+    use kotev_crypto::request::request_message;
+    use kotev_domain::ids::WorkpackId;
+    use reqwest::blocking::{Client, Response};
+    use reqwest::redirect::Policy;
+    use reqwest::{Method, StatusCode, Url};
+    use serde::Deserialize;
+
+    use super::{DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
+    use crate::max_bytes;
+
+    /// The largest index page this client reads.
+    const MAX_INDEX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+    /// The most index pages one listing follows. A server that keeps answering with a cursor
+    /// would otherwise hold the client for ever.
+    const MAX_INDEX_PAGES: usize = 10_000;
+
+    /// The base URL is not https, or http on a loopback address, or it carries credentials, a
+    /// query or a fragment.
+    pub const BAD_BASE_URL: PortError = PortError::new(PortErrorKind::Invalid, "work pack server address");
+    /// The HTTP client could not be built.
+    pub const CLIENT_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Invalid, "http client could not be built");
+    /// The server did not answer, answered with a server error, or redirected.
+    pub const SERVER_UNAVAILABLE: PortError =
+        PortError::new(PortErrorKind::Unavailable, "work pack server unavailable");
+    /// The server holds other bytes under this name (409).
+    pub const SERVER_CONFLICT: PortError =
+        PortError::new(PortErrorKind::Conflict, "work pack server holds other bytes");
+    /// The server refused the upload as too large (413), or its reply is larger than this client reads.
+    pub const TOO_LARGE: PortError = PortError::new(PortErrorKind::Invalid, "work pack object too large");
+    /// The server refused the request as malformed (400) or with another client error.
+    pub const REFUSED: PortError = PortError::new(PortErrorKind::Invalid, "work pack server refused the request");
+    /// The server does not accept this device's signature (401 or 403).
+    pub const NOT_AUTHORISED: PortError = PortError::new(PortErrorKind::Denied, "work pack server refused this device");
+    /// The server holds nothing under this name (404).
+    pub const NOT_ON_SERVER: PortError = PortError::new(PortErrorKind::NotFound, "object not on the work pack server");
+    /// The index is not the JSON the contract describes, or it never ends.
+    pub const BAD_INDEX: PortError = PortError::new(PortErrorKind::Corrupt, "work pack index");
+
+    /// A Work Pack on the hosted API. Every request is signed by this device's Ed25519 key.
+    pub struct HostedTransport {
+        base: Url,
+        client: Client,
+        identity: Arc<DeviceIdentity>,
+        clock: Arc<dyn Clock>,
+    }
+
+    impl std::fmt::Debug for HostedTransport {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("HostedTransport").field("device_id", &self.identity.device_id()).finish_non_exhaustive()
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct IndexPage {
+        items: Vec<IndexItem>,
+        next: Option<String>,
+    }
+
+    /// Only the name is used. Size and storage time are the server's business.
+    #[derive(Deserialize)]
+    struct IndexItem {
+        name: String,
+    }
+
+    impl HostedTransport {
+        /// `base_url` is the API root, such as `https://workpack.example.org`. It must be
+        /// https, except on a loopback address. `identity` is this PC, whose public part the
+        /// server has registered. `timeout` bounds the connection and each whole request, so it
+        /// must allow for the largest section file on the slowest link.
+        pub fn new(
+            base_url: &str,
+            identity: Arc<DeviceIdentity>,
+            clock: Arc<dyn Clock>,
+            timeout: Duration,
+        ) -> PortResult<Self> {
+            // reqwest is built without a crypto provider so the whole graph uses `ring`.
+            // An error here only means a provider was already installed.
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let client = Client::builder()
+                .timeout(timeout)
+                .connect_timeout(timeout)
+                // A redirect would send a signed request to an address nobody configured.
+                .redirect(Policy::none())
+                .build()
+                .map_err(|_| CLIENT_UNAVAILABLE)?;
+            Ok(Self { base: base_url_of(base_url)?, client, identity, clock })
+        }
+
+        fn url(&self, workpack_id: WorkpackId, tail: &[&str]) -> PortResult<Url> {
+            let mut url = self.base.clone();
+            let workpack = workpack_id.to_string();
+            url.path_segments_mut()
+                .map_err(|()| BAD_BASE_URL)?
+                .pop_if_empty()
+                .extend(["v1", "workpacks", workpack.as_str()])
+                .extend(tail);
+            Ok(url)
+        }
+
+        fn object_url(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Url> {
+            match name.kind().ok_or(REFUSED)? {
+                ObjectKind::Event(event_id) => self.url(workpack_id, &["events", &event_id.to_string()]),
+                ObjectKind::SectionVersion(version_id) => self.url(workpack_id, &["objects", &version_id.to_string()]),
+                ObjectKind::KeyGrant { epoch, device_id } => {
+                    self.url(workpack_id, &["keys", &epoch.to_string(), &device_id.to_string()])
+                }
+                ObjectKind::RecoveryGrant { epoch } => self.url(workpack_id, &["keys", &epoch.to_string(), "recovery"]),
+                ObjectKind::Directory { serial } => self.url(workpack_id, &["directory", &serial.to_string()]),
+            }
+        }
+
+        fn send(&self, method: Method, url: Url, body: Option<&[u8]>) -> PortResult<Response> {
+            let path_and_query = match url.query() {
+                Some(query) => format!("{}?{query}", url.path()),
+                None => url.path().to_owned(),
+            };
+            let (timestamp, device_id) = (self.clock.now(), self.identity.device_id());
+            let message =
+                request_message(method.as_str(), &path_and_query, body.unwrap_or_default(), timestamp, device_id);
+            let request = self
+                .client
+                .request(method, url)
+                .header(DEVICE_HEADER, device_id.to_string())
+                .header(TIMESTAMP_HEADER, timestamp.get().to_string())
+                .header(SIGNATURE_HEADER, String::from(self.identity.sign(&message)));
+            let request = match body {
+                Some(bytes) => request.header("Content-Type", "application/octet-stream").body(bytes.to_vec()),
+                None => request,
+            };
+            // A reqwest error's text names the URL, so it is mapped and never formatted.
+            request.send().map_err(|_| SERVER_UNAVAILABLE)
+        }
+
+        fn get_bounded(&self, url: Url, limit: usize) -> PortResult<Vec<u8>> {
+            let response = self.send(Method::GET, url, None)?;
+            if response.status() != StatusCode::OK {
+                return Err(status_error(response.status()));
+            }
+            let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
+            if response.content_length().is_some_and(|length| length > limit_u64) {
+                return Err(TOO_LARGE);
+            }
+            let mut bytes = Vec::new();
+            response.take(limit_u64.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| SERVER_UNAVAILABLE)?;
+            if bytes.len() > limit { Err(TOO_LARGE) } else { Ok(bytes) }
+        }
+    }
+
+    impl Transport for HostedTransport {
+        fn put(&self, workpack_id: WorkpackId, name: &ObjectName, bytes: &[u8]) -> PortResult<()> {
+            let response = self.send(Method::PUT, self.object_url(workpack_id, name)?, Some(bytes))?;
+            match response.status() {
+                StatusCode::CREATED | StatusCode::OK => Ok(()),
+                status => Err(status_error(status)),
+            }
+        }
+
+        fn list(&self, workpack_id: WorkpackId) -> PortResult<Vec<ObjectName>> {
+            let mut names = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..MAX_INDEX_PAGES {
+                let mut url = self.url(workpack_id, &["index"])?;
+                if let Some(after) = &cursor {
+                    url.query_pairs_mut().append_pair("after", after);
+                }
+                let page: IndexPage =
+                    serde_json::from_slice(&self.get_bounded(url, MAX_INDEX_PAGE_BYTES)?).map_err(|_| BAD_INDEX)?;
+                // A name of any other shape is not ours and is ignored, as in a shared folder.
+                names.extend(page.items.iter().filter_map(|item| ObjectName::parse(&item.name)));
+                cursor = page.next;
+                if cursor.is_none() {
+                    names.sort();
+                    names.dedup();
+                    return Ok(names);
+                }
+            }
+            Err(BAD_INDEX)
+        }
+
+        fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
+            self.get_bounded(self.object_url(workpack_id, name)?, max_bytes(name))
+        }
+    }
+
+    fn status_error(status: StatusCode) -> PortError {
+        match status {
+            StatusCode::CONFLICT => SERVER_CONFLICT,
+            StatusCode::PAYLOAD_TOO_LARGE => TOO_LARGE,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => NOT_AUTHORISED,
+            StatusCode::NOT_FOUND => NOT_ON_SERVER,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT => SERVER_UNAVAILABLE,
+            status if status.is_client_error() => REFUSED,
+            _ => SERVER_UNAVAILABLE,
+        }
+    }
+
+    /// https, or plain http only to a loopback IP address. A host name such as `localhost`
+    /// can resolve anywhere, so it does not count as loopback.
+    fn base_url_of(text: &str) -> PortResult<Url> {
+        let url = Url::parse(text).map_err(|_| BAD_BASE_URL)?;
+        let loopback = url
+            .host_str()
+            .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+            .and_then(|host| host.parse::<IpAddr>().ok())
+            .is_some_and(|ip| ip.is_loopback());
+        let secure = url.scheme() == "https" || (url.scheme() == "http" && loopback);
+        let clean = url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none();
+        if secure && clean { Ok(url) } else { Err(BAD_BASE_URL) }
+    }
+}

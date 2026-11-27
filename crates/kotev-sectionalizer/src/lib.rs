@@ -1,1 +1,38 @@
-//! Feature crate: sectionalizer.
+//! The sectionaliser: splits a tender into clause-level requirements and routes each one to a
+//! department (FR-02 to FR-06, FR-97).
+//!
+//! Nothing here is fabricated. Every requirement quotes its tender word for word with its page
+//! (rule C-03). Rules find the candidates and the obligation words. The local model only
+//! classifies, through a fixed JSON schema, one candidate per request, and its reply is checked
+//! against the rules. The sectionaliser never sets a requirement's status: the event it builds has
+//! no status field, and answers about status read tender state.
+//!
+//! The steps, in pipeline order:
+//! 1. [`scan`] finds candidates and lists the boilerplate it stripped (FR-04).
+//! 2. [`extract`] checks each quote with [`verify_quote`], classifies it with [`classify`] and
+//!    assembles the `RequirementsExtracted` event body.
+//! 3. [`draft_tender_record`] proposes deadlines and the submission method for the Authority (FR-05).
+//! 4. [`diff_addendum`] compares a re-run over an addendum with the live requirements (FR-06).
+//! 5. [`answer`] answers "how did you address this requirement?" (FR-97).
+//!
+//! The crate performs no I/O. Parsed pages, the model and identifiers arrive through the ports in
+//! `kotev_app::ports`.
+
+pub mod addendum;
+pub mod candidates;
+pub mod classify;
+pub mod extract;
+pub mod interrogate;
+pub mod record;
+pub mod routing;
+pub mod text;
+
+pub use addendum::{AddendumDiff, AddendumScope, Change, diff_addendum};
+pub use candidates::{Candidate, Scan, Strength, StripReason, Stripped, scan};
+pub use classify::{Basis, Classification, ReviewReason, classify};
+pub use extract::{DropReason, Dropped, ExtractError, Extraction, extract, verify_quote};
+pub use interrogate::{Answer, AnswerStatus, Question, Source, answer};
+pub use record::{
+    ClockTime, DeadlineCandidate, MethodCandidate, SubmissionMethod, TenderRecordDraft, draft_tender_record,
+};
+pub use text::{appears_verbatim, canonical};

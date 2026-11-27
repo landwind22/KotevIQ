@@ -1,0 +1,320 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+//! Sync rounds between simulated PCs through a real shared folder in a temporary directory.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use common::{CRASHED, Flaky, Team, content, scripted, shared_folder, team_on};
+use kotev_app::ports::{ObjectName, PortErrorKind, Transport};
+use kotev_crypto::{envelope, object};
+use kotev_domain::event::RecordedEvent;
+use kotev_domain::ids::{EventId, VersionId};
+use kotev_domain::tender::DocKind;
+use kotev_sync::folder::{FolderTransport, OBJECT_EXISTS};
+use kotev_sync::round::{NAME_MISMATCH, NAME_TAKEN, SECTION_FILE_MISSING, SECTION_FILE_NOT_LISTED};
+use kotev_sync::{PullReport, PushReport, SectionFiles as _};
+use kotev_testkit::World;
+use kotev_testkit::fixtures::id;
+use tempfile::TempDir;
+
+/// Every file under `dir`, by path, with its bytes.
+fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+fn event_file(dir: &TempDir, team: &Team, event_id: EventId) -> PathBuf {
+    dir.path().join(team.workpack_id().to_string()).join(ObjectName::event(event_id).as_str())
+}
+
+/// Runs one scripted event on its author's PC without syncing.
+fn write(team: &Team, event: &RecordedEvent) -> EventId {
+    team.set_clocks(event.payload.created_at);
+    team.write(event.payload.author_key_id, event.payload.body.clone())
+}
+
+fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
+    items.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+#[test]
+fn uc_06_pcs_exchange_a_scripted_tender_through_a_shared_folder_and_reach_the_same_state() {
+    let (dir, transport) = shared_folder();
+    let world = scripted();
+    let team = team_on(world.clone(), &transport);
+
+    team.replay(&world.events);
+
+    let folds: Vec<_> = team.peers.keys().map(|key| team.fold(*key)).collect();
+    for fold in &folds {
+        assert_eq!(fold.state, folds[0].state);
+        assert_eq!(fold.applied.len(), world.events.len());
+        assert!(fold.rejected.is_empty() && fold.pending.is_empty());
+    }
+    let version_id: VersionId = folds[0].state.sections[&world.hse_section].versions.last().unwrap().version_id;
+    let draft = team.peer(world.hse_lead).files.draft(version_id).unwrap();
+    for peer in team.peers.values() {
+        assert_eq!(peer.files.draft(version_id).as_ref(), Some(&draft), "every PC holds the decrypted section");
+        assert_eq!(peer.queued(), Vec::new());
+    }
+    for (path, bytes) in files_under(dir.path()) {
+        let text = String::from_utf8_lossy(&bytes);
+        for readable in ["HSE plan", "Gas Pipeline", "ITT Volume 1", "valid certificate", "TenderCreated"] {
+            assert!(!text.contains(readable), "{readable} readable in {}", path.display());
+        }
+    }
+}
+
+#[test]
+fn uc_06_events_written_offline_upload_later_in_order() {
+    let (_dir, folder) = shared_folder();
+    let transport = Arc::new(Flaky::new(FolderTransport::clone(&folder)));
+    let mut script = World::new();
+    script.create_tender();
+    for pages in [10, 20, 30] {
+        script.add_document(DocKind::Main, pages);
+    }
+    let shared: Arc<dyn Transport> = transport.clone();
+    let team = Team::new(script.clone(), move |_| shared.clone());
+    let (bid_manager, hse) = (script.bid_manager, script.hse_lead);
+    write(&team, &script.events[0]);
+    team.round(bid_manager);
+
+    transport.allow_puts(0);
+    let written: Vec<EventId> = script.events[1..].iter().map(|event| write(&team, event)).collect();
+    let offline = team.peer(bid_manager).sync.push();
+    assert_eq!(offline.uploaded, Vec::<EventId>::new());
+    assert_eq!(offline.stopped.map(|e| e.kind), Some(PortErrorKind::Unavailable));
+
+    transport.allow_puts(1);
+    let partial = team.peer(bid_manager).sync.push();
+    assert_eq!(partial.uploaded, written[..1], "the oldest leaves first");
+    assert!(partial.stopped.is_some());
+    assert_eq!(team.peer(bid_manager).queued(), written[1..], "the rest stays queued in order");
+
+    transport.allow_puts(usize::MAX);
+    let resumed = team.peer(bid_manager).sync.push();
+    assert_eq!(resumed.uploaded, written[1..]);
+    assert_eq!(resumed.stopped, None);
+
+    let pulled = team.peer(hse).sync.pull(team.workpack_id()).unwrap();
+    assert_eq!(sorted(&pulled.stored), sorted(&written));
+    assert_eq!(team.fold(hse).state, team.fold(bid_manager).state);
+}
+
+#[test]
+fn n_17_a_tampered_envelope_is_refused_and_reported_while_the_others_still_apply() {
+    let (dir, transport) = shared_folder();
+    let mut script = World::new();
+    script.create_tender();
+    for pages in [10, 20, 30] {
+        script.add_document(DocKind::Main, pages);
+    }
+    let team = team_on(script.clone(), &transport);
+    let (bid_manager, hse) = (script.bid_manager, script.hse_lead);
+    write(&team, &script.events[0]);
+    team.round(bid_manager);
+    let docs: Vec<EventId> = script.events[1..].iter().map(|event| write(&team, event)).collect();
+    assert_eq!(team.peer(bid_manager).sync.push().stopped, None);
+
+    // One byte of the middle envelope's ciphertext changed in the folder.
+    let tampered = event_file(&dir, &team, docs[1]);
+    let mut bytes = fs::read(&tampered).unwrap();
+    let at = bytes.windows(14).position(|w| w == b"\"ciphertext\":\"").unwrap() + 14;
+    bytes[at] = if bytes[at] == b'A' { b'B' } else { b'A' };
+    fs::write(&tampered, bytes).unwrap();
+    // A valid envelope copied under another event's name.
+    let renamed = id::<EventId>(9_999_999);
+    fs::copy(event_file(&dir, &team, docs[0]), event_file(&dir, &team, renamed)).unwrap();
+
+    let report = team.peer(hse).sync.pull(team.workpack_id()).unwrap();
+
+    assert_eq!(
+        report.refused,
+        vec![(ObjectName::event(docs[1]), envelope::BAD_SIGNATURE), (ObjectName::event(renamed), NAME_MISMATCH)]
+    );
+    assert_eq!(sorted(&report.stored), sorted(&[docs[0], docs[2]]));
+    assert_eq!(report.pending, vec![docs[2]], "the last document waits for the refused one, its parent");
+    assert!(team.fold(hse).applied.contains(&docs[0]));
+}
+
+#[test]
+fn ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypting() {
+    let (dir, transport) = shared_folder();
+    let world = scripted();
+    let team = team_on(world.clone(), &transport);
+    let (publish, manifest) = (&world.events[world.events.len() - 2], &world.events[world.events.len() - 1]);
+    team.replay(&world.events[..world.events.len() - 2]);
+    write(&team, publish);
+    write(&team, manifest);
+    assert_eq!(team.peer(world.hse_lead).sync.push().stopped, None);
+
+    let state = team.fold(world.hse_lead).state;
+    let version_id = state.sections[&world.hse_section].versions.last().unwrap().version_id;
+    let name = ObjectName::section_version(version_id);
+    let file = dir.path().join(team.workpack_id().to_string()).join(name.as_str());
+    let original = fs::read(&file).unwrap();
+    fs::write(&file, vec![0x5a; original.len()]).unwrap();
+
+    let bid_manager = team.peer(world.bid_manager);
+    let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
+    assert_eq!(report.refused, vec![(name.clone(), object::OBJECT_FINGERPRINT)]);
+    assert_eq!(report.stored.len(), 2, "the events themselves still arrive");
+    assert_eq!(bid_manager.files.draft(version_id), None);
+    assert_eq!(
+        transport.put(team.workpack_id(), &name, &original),
+        Err(OBJECT_EXISTS),
+        "the overwrite cannot be hidden"
+    );
+
+    // The malware deletes it; the author restores it from the copy its PC keeps.
+    fs::remove_file(&file).unwrap();
+    let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
+    assert_eq!(report.waiting, vec![(name.clone(), SECTION_FILE_NOT_LISTED)]);
+    transport.put(team.workpack_id(), &name, &original).unwrap();
+    let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
+    assert_eq!(report.section_files, vec![version_id]);
+    assert_eq!(bid_manager.files.draft(version_id), team.peer(world.hse_lead).files.draft(version_id));
+}
+
+#[test]
+fn a_foreign_file_in_the_folder_is_ignored() {
+    let (dir, transport) = shared_folder();
+    let mut script = World::new();
+    script.create_tender();
+    let team = team_on(script.clone(), &transport);
+    let created = write(&team, &script.events[0]);
+    team.round(script.bid_manager);
+
+    let pack = dir.path().join(team.workpack_id().to_string());
+    let real = ObjectName::event(created).as_str().trim_start_matches("events/").trim_end_matches(".json").to_owned();
+    let foreign = [
+        dir.path().join("desktop.ini"),
+        pack.join("desktop.ini"),
+        pack.join("events/Thumbs.db"),
+        pack.join(format!("events/{real} (conflicted copy 2026-11-26).json")),
+        pack.join(format!("events/{real}.sync-conflict-20261126-120000-ABCDEFG.json")),
+        pack.join(format!("events/.syncthing.{real}.json.tmp")),
+        pack.join(format!("events/{}.json", real.to_uppercase())),
+        pack.join(format!("objects/{real}.json")),
+        pack.join("keys/1-everyone.json"),
+        pack.join("directory/latest.json"),
+        pack.join("directory/01.json"),
+    ];
+    for path in &foreign {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"not ours").unwrap();
+    }
+    fs::create_dir_all(pack.join("events/archive")).unwrap();
+    fs::create_dir_all(pack.join(format!("events/{}.json", id::<EventId>(9_999_998)))).unwrap();
+
+    assert_eq!(content(&transport.list(team.workpack_id()).unwrap()), vec![ObjectName::event(created)]);
+    for key in [script.hse_lead, script.finance_lead] {
+        assert_eq!(team.peer(key).sync.pull(team.workpack_id()).unwrap(), PullReport::default());
+    }
+}
+
+#[test]
+fn pushing_twice_and_pulling_twice_change_nothing() {
+    let (dir, transport) = shared_folder();
+    let world = scripted();
+    let team = team_on(world.clone(), &transport);
+    team.replay(&world.events);
+    let folder_before = files_under(dir.path());
+    let folds_before: Vec<_> = team.peers.keys().map(|key| team.fold(*key)).collect();
+
+    for _ in 0..2 {
+        for peer in team.peers.values() {
+            let pushed = peer.sync.push();
+            assert!(pushed.uploaded.is_empty() && pushed.stopped.is_none());
+            assert_eq!(peer.sync.pull(team.workpack_id()).unwrap(), PullReport::default());
+        }
+    }
+
+    assert_eq!(files_under(dir.path()), folder_before);
+    let folds_after: Vec<_> = team.peers.keys().map(|key| team.fold(*key)).collect();
+    assert_eq!(folds_after, folds_before);
+}
+
+#[test]
+fn a_push_retried_after_a_crash_finds_its_own_upload_although_sealing_draws_a_new_nonce() {
+    let (dir, transport) = shared_folder();
+    let mut script = World::new();
+    script.create_tender();
+    script.add_document(DocKind::Main, 10);
+    let team = team_on(script.clone(), &transport);
+    let bid_manager = team.peer(script.bid_manager);
+    let created = write(&team, &script.events[0]);
+    let crashing = &bid_manager.sync;
+    bid_manager.events.lose_marks.store(1, Ordering::SeqCst);
+
+    let crashed = crashing.push();
+    assert_eq!((crashed.uploaded.len(), crashed.stopped), (0, Some(CRASHED)));
+    let first_upload = fs::read(event_file(&dir, &team, created)).unwrap();
+
+    let retried = crashing.push();
+    assert_eq!((retried.uploaded, retried.stopped), (vec![created], None));
+    assert_eq!(fs::read(event_file(&dir, &team, created)).unwrap(), first_upload, "the stored envelope is untouched");
+
+    // Another envelope already sits under the next event's name: the drain stops there.
+    let added = write(&team, &script.events[1]);
+    fs::copy(event_file(&dir, &team, created), event_file(&dir, &team, added)).unwrap();
+    let blocked = bid_manager.sync.push();
+    assert_eq!((blocked.uploaded.len(), blocked.stopped), (0, Some(NAME_TAKEN)));
+    assert_eq!(bid_manager.queued().len(), 1, "the event stays queued");
+}
+
+#[test]
+fn delivery_a_batch_the_store_refuses_is_retried_one_event_at_a_time() {
+    let (_dir, transport) = shared_folder();
+    let mut script = World::new();
+    script.create_tender();
+    script.add_document(DocKind::Main, 10);
+    script.add_document(DocKind::Main, 20);
+    let team = team_on(script.clone(), &transport);
+    let written: Vec<EventId> = script.events.iter().map(|event| write(&team, event)).collect();
+    assert_eq!(team.peer(script.bid_manager).sync.push().stopped, None);
+
+    let hse = team.peer(script.hse_lead);
+    hse.events.fail_commits.store(1, Ordering::SeqCst);
+    let report = hse.sync.pull(team.workpack_id()).unwrap();
+
+    assert_eq!(sorted(&report.stored), sorted(&written));
+    assert_eq!(report.failed, Vec::new());
+    assert_eq!(team.fold(script.hse_lead).applied.len(), written.len());
+}
+
+#[test]
+fn uc_06_a_version_whose_local_file_is_altered_or_missing_does_not_leave() {
+    let (_dir, transport) = shared_folder();
+    let world = scripted();
+    let team = team_on(world.clone(), &transport);
+    team.replay(&world.events[..world.events.len() - 2]);
+    write(&team, &world.events[world.events.len() - 2]);
+    let hse = team.peer(world.hse_lead);
+    let version_id = team.fold(world.hse_lead).state.sections[&world.hse_section].versions.last().unwrap().version_id;
+
+    hse.files.keep(version_id, b"not what the event fingerprints", b"").unwrap();
+    assert_eq!(hse.sync.push(), PushReport { uploaded: Vec::new(), stopped: Some(object::OBJECT_FINGERPRINT) });
+    hse.files.forget(version_id);
+    assert_eq!(hse.sync.push(), PushReport { uploaded: Vec::new(), stopped: Some(SECTION_FILE_MISSING) });
+    let stored = content(&transport.list(team.workpack_id()).unwrap());
+    assert_eq!(stored.len(), world.events.len() - 2, "nothing of it left");
+    assert_eq!(hse.queued().len(), 1, "it stays queued");
+}

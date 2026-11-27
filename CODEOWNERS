@@ -1,0 +1,31 @@
+# Code owners. The specification (section 9) requires both technical founders to review crypto,
+# sync, capabilities, licensing and the updater, so no security-critical change has one reviewer.
+#
+# Today only the repository owner's account is known, so every path names that account
+# (docs/adr/ADR-0018-code-ownership-until-a-founders-team-exists.md). The two-reviewer rule is
+# NOT met yet. When the second technical founder has access, add them to the security-critical
+# paths below and raise the required approving reviews to two in branch protection.
+#
+# The last matching pattern wins, so the general rule comes first.
+
+*                                                   @mpairwe7
+
+# Security-critical paths: two approvals from code owners.
+/crates/kotev-crypto/                               @mpairwe7
+/crates/kotev-sync/                                 @mpairwe7
+/crates/kotev-licensing/                            @mpairwe7
+/crates/kotev-audit/                                @mpairwe7
+/apps/desktop/src-tauri/capabilities/               @mpairwe7
+/apps/desktop/src-tauri/permissions/                @mpairwe7
+/apps/desktop/src-tauri/tauri.conf.json             @mpairwe7
+/services/workpack-api/                             @mpairwe7
+
+# The gates themselves. Weakening a gate is a security change.
+/.github/                                           @mpairwe7
+/scripts/                                           @mpairwe7
+/.opengrep/                                         @mpairwe7
+/deny.toml                                          @mpairwe7
+/.gitleaks.toml                                     @mpairwe7
+/CODEOWNERS                                         @mpairwe7
+/governance/                                        @mpairwe7
+/docs/security/                                     @mpairwe7

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Result of parse: the readable pages of one file",
+  "description": "Page text comes from the file or from OCR, never from a model. Unreadable pages are left out, so numbers may skip but always rise.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sha256", "pages"],
+  "properties": {
+    "sha256": {
+      "description": "SHA-256 of the exact bytes the worker parsed.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "pages": {
+      "type": "array",
+      "maxItems": 20000,
+      "items": { "$ref": "#/$defs/page" }
+    }
+  },
+  "$defs": {
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "text", "heading_path", "ocr_used"],
+      "properties": {
+        "number": { "type": "integer", "minimum": 1, "maximum": 20000 },
+        "text": { "type": "string", "maxLength": 2000000 },
+        "heading_path": {
+          "description": "The headings above this page's content, outermost first.",
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 1000 }
+        },
+        "ocr_used": { "type": "boolean" }
+      }
+    }
+  }
+}

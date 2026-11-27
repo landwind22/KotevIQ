@@ -1,21 +1,45 @@
 [package]
 name = "kotev-store"
-description = "Adapter crate: store."
+description = "Adapter crate: the encrypted local SQLite store (events, outbox, read models, audit, index, jobs)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# The workspace lints, with one change: `unsafe_code` is denied instead of forbidden, so the
+# single function that registers sqlite-vec on a connection can allow it (see `vec.rs`).
+[lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+undocumented_unsafe_blocks = "deny"
 
 [dependencies]
 kotev-domain.workspace = true
 kotev-app.workspace = true
 kotev-crypto.workspace = true
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
+sqlite-vec.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
+kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
+# `serialize` gives the tests every page of the file as the store key decrypts it.
+rusqlite = { workspace = true, features = ["serialize"] }
+tempfile.workspace = true

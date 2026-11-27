@@ -1,6 +1,6 @@
 [package]
 name = "kotev-licensing"
-description = "Adapter crate: licensing."
+description = "Adapter crate: signed licence files, offline activation and the roster from the key ring."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,10 @@ kotev-crypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
+kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
+proptest.workspace = true

@@ -48,8 +48,8 @@ pub struct TenderState {
     pub deadline_changes: Vec<DeadlineChange>,
     pub approvals: Vec<Approval>,
     pub round_in_progress: Option<RoundInProgress>,
-    /// Keys rotated out of the Work Pack. Their later events are refused.
-    pub removed_keys: BTreeSet<KeyId>,
+    /// PCs a key rotation removed. Their later events are refused; their earlier ones stand.
+    pub removed_devices: BTreeSet<DeviceId>,
 }
 
 impl TenderState {
@@ -60,7 +60,7 @@ impl TenderState {
 
     /// Applies one event, or refuses it and leaves the state untouched.
     pub fn apply(&mut self, author: &Actor, at: UtcMillis, body: &EventBody) -> Result<(), DomainError> {
-        if self.removed_keys.contains(&author.key_id) {
+        if self.removed_devices.contains(&author.device_id) {
             return Err(DomainError::NotAllowed);
         }
         if let EventBody::TenderCreated(e) = body {
@@ -645,11 +645,12 @@ impl TenderState {
         if e.new_epoch != self.tender()?.key_epoch.saturating_add(1) {
             return Err(DomainError::WrongKeyEpoch);
         }
-        if e.removed_key_ids.contains(&author.key_id) {
+        // The Authority's own PC is replaced with the recovery kit, never by its own rotation (UC-13).
+        if e.removed_device_ids.contains(&author.device_id) {
             return Err(DomainError::NotAllowed);
         }
         self.tender_mut()?.key_epoch = e.new_epoch;
-        self.removed_keys.extend(&e.removed_key_ids);
+        self.removed_devices.extend(&e.removed_device_ids);
         Ok(())
     }
 
@@ -694,11 +695,10 @@ pub struct Fold {
     pub heads: BTreeSet<EventId>,
 }
 
-/// Who is writing the next local event, from where and when.
+/// Who is writing the next local event, and when. The actor names the PC.
 #[derive(Debug, Clone, Copy)]
 pub struct Authoring<'a> {
     pub workpack_id: WorkpackId,
-    pub device_id: DeviceId,
     pub actor: &'a Actor,
     pub now: UtcMillis,
     /// The last clock value this device wrote.
@@ -763,7 +763,7 @@ impl Fold {
                 event_id,
                 workpack_id: ctx.workpack_id,
                 key_epoch: self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
-                device_id: ctx.device_id,
+                device_id: ctx.actor.device_id,
                 hlc: ctx.local_clock.merge(self.clock, ctx.now),
             },
             payload: EventPayload {

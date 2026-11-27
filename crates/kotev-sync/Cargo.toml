@@ -1,6 +1,6 @@
 [package]
 name = "kotev-sync"
-description = "Adapter crate: sync."
+description = "Adapter crate: moves a Work Pack's sealed events and section files through a shared folder or the hosted API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,13 +9,24 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The Phase 3 hosted Work Pack client. Off by default, so a Phase 2 build links no HTTP client.
+hosted = ["dep:reqwest", "dep:rustls", "dep:serde", "dep:serde_json"]
+
 [dependencies]
 kotev-domain.workspace = true
 kotev-app.workspace = true
 kotev-crypto.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+# The same TLS stack as kotev-notify: rustls on `ring` with the OS certificate store.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls-no-provider"], optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 
 [dev-dependencies]
+kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
+kotev-readiness.workspace = true
+kotev-store.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

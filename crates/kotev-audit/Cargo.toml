@@ -1,6 +1,6 @@
 [package]
 name = "kotev-audit"
-description = "Adapter crate: audit."
+description = "Adapter crate: checks this PC's hash-chained audit log and exports it as a signed report (C-14)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,3 +19,5 @@ thiserror.workspace = true
 
 [dev-dependencies]
 kotev-testkit.workspace = true
+kotev-store.workspace = true
+kotev-readiness.workspace = true
