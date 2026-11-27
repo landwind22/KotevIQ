@@ -8,9 +8,7 @@ use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
 use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
-use kotev_sync::folder::{
-    FOLDER_UNAVAILABLE, FolderTransport, NOT_PLAIN, OBJECT_EXISTS, OBJECT_MISSING, OBJECT_TOO_LARGE,
-};
+use kotev_sync::folder::{FOLDER_UNAVAILABLE, FolderTransport, OBJECT_EXISTS, OBJECT_MISSING, OBJECT_TOO_LARGE};
 use kotev_testkit::fixtures::id;
 
 fn every_kind() -> [ObjectName; 5] {
@@ -93,6 +91,8 @@ fn reads_and_writes_are_bounded_by_the_largest_object_of_the_kind() {
 #[test]
 fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     use std::os::unix::fs::symlink;
+
+    use kotev_sync::folder::NOT_PLAIN;
 
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

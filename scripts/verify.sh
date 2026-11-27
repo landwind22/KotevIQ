@@ -18,7 +18,8 @@ step "rust lint (warnings are errors)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
 step "rust tests"
-cargo test --workspace --locked
+# Every failing test binary is reported, not only the first.
+cargo test --workspace --locked --no-fail-fast
 
 # The privacy claim as a test: the end-to-end walk across four PCs must pass with no network
 # interface except loopback. The control inside the suite fails if an outside address answers.

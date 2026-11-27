@@ -9,7 +9,7 @@ use std::sync::Arc;
 use common::Pc;
 use kotev_app::ports::{PortError, PortErrorKind};
 use kotev_desktop::secrets::{MemorySecretStore, SecretName};
-use kotev_desktop::{App, Config, Platform, StartError};
+use kotev_desktop::{App, Platform, StartError};
 use kotev_domain::org::Role;
 use kotev_testkit::fixtures::id;
 
@@ -17,7 +17,7 @@ use kotev_testkit::fixtures::id;
 #[test]
 fn adr_0020_without_an_os_secret_store_the_app_refuses_to_start_and_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config { data_dir: root.path().join("data"), workpack_dir: root.path().to_path_buf() };
+    let config = kotev_desktop::Config { data_dir: root.path().join("data"), workpack_dir: root.path().to_path_buf() };
     assert_eq!(App::start(&config).err(), Some(StartError::NoSecretStore));
     assert_eq!(Platform::os(&config.data_dir).err(), Some(StartError::NoSecretStore));
     assert!(!config.data_dir.exists(), "no key, store or file was written as a fallback");
