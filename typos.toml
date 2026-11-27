@@ -1,0 +1,39 @@
+# typos configuration. CI runs `typos` on every pull request. lefthook runs it before each commit.
+# Add a word here only when it is correct in its context, and say why.
+
+[files]
+extend-exclude = [
+  # Lockfiles hold package names and hashes, not prose.
+  "*.lock",
+  "pnpm-lock.yaml",
+  # Translations into languages other than English.
+  "apps/desktop/src/shared/i18n/fr.json",
+  # Opengrep fixtures are deliberately wrong code.
+  ".opengrep/fixtures/",
+  # Synthetic tender text: invented place names, and words a PDF hyphenated across lines.
+  "eval/golden/",
+]
+
+[default.extend-words]
+# "require-\nment": the sectionaliser joins words a PDF hyphenated across lines.
+ment = "ment"
+# Ordinal suffixes in dates such as "2nd March".
+nd = "nd"
+# "eTender", a word tenders use for portal submission.
+etender = "etender"
+# Nigeria's National Identification Number.
+nin = "nin"
+# "certi-\nfication": the same line-end hyphenation, in the evaluation harness's own tests.
+certi = "certi"
+# "look-alikes".
+alikes = "alikes"
+# "Groupe Électrique Lyonnais", an invented French client name in the other-client test.
+groupe = "groupe"
+# French words in the test that rejects the retired privacy claims in both interface languages.
+copie = "copie"
+transferts = "transferts"
+
+[default.extend-identifiers]
+# India Standard Time, in the list of ambiguous zone abbreviations.
+IST = "IST"
+NIN = "NIN"

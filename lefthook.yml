@@ -1,0 +1,37 @@
+# lefthook 2.x. Run `lefthook install` once after cloning.
+# The same checks run in CI, so skipping a hook only moves the failure to the pull request.
+pre-commit:
+  parallel: true
+  jobs:
+    - name: rustfmt
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
+
+    - name: clippy
+      glob: "*.rs"
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+    - name: biome
+      root: "apps/desktop/"
+      glob: "*.{ts,tsx,js,mjs,json,css}"
+      run: pnpm exec biome check --no-errors-on-unmatched {staged_files}
+
+    - name: ruff
+      root: "worker/"
+      glob: "*.py"
+      run: uv run --frozen ruff format --check {staged_files} && uv run --frozen ruff check {staged_files}
+
+    - name: gitleaks
+      run: gitleaks git --pre-commit --staged --redact --no-banner
+
+    - name: typos
+      run: typos --force-exclude {staged_files}
+
+commit-msg:
+  jobs:
+    # Conventional Commits: type(optional scope)!: subject
+    - name: conventional commit
+      run: >-
+        head -n1 {1} | grep -Eq
+        '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9-]+\))?!?: .+'
+        || { echo "The first line must follow Conventional Commits, for example 'fix(store): ...'"; exit 1; }

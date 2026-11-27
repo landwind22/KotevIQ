@@ -2567,11 +2567,9 @@ dependencies = [
  "kotev-domain",
  "kotev-readiness",
  "kotev-testkit",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -2747,7 +2745,6 @@ dependencies = [
  "kotev-testkit",
  "proptest",
  "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2804,7 +2801,6 @@ dependencies = [
  "jiff 1.0.3",
  "kotev-app",
  "kotev-domain",
- "uuid",
 ]
 
 [[package]]
@@ -2817,7 +2813,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tracing",
 ]
 

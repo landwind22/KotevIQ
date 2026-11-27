@@ -1,0 +1,47 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Monthly, grouped dependency updates (ADR-0010). Each update merges only after the merge gate passes.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommits",
+    "schedule:monthly"
+  ],
+  "timezone": "UTC",
+  "labels": ["dependencies"],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "extends": ["schedule:monthly"]
+  },
+  "packageRules": [
+    {
+      "description": "One pull request per ecosystem each month.",
+      "matchManagers": ["cargo"],
+      "groupName": "Rust crates"
+    },
+    {
+      "matchManagers": ["npm"],
+      "groupName": "interface packages"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "groupName": "worker packages"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Pre-1.0 or release-candidate crates on the security path wait for a founder's approval on the dependency dashboard (ADR-0002).",
+      "matchPackageNames": ["sqlite-vec", "tauri-specta", "hpke", "vsss-rs"],
+      "dependencyDashboardApproval": true,
+      "groupName": null
+    },
+    {
+      "description": "A major version needs its own pull request and an ADR note.",
+      "matchUpdateTypes": ["major"],
+      "groupName": null,
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

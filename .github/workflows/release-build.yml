@@ -1,0 +1,142 @@
+# Reusable build for a release. Only release.yml calls it, on a version tag.
+# This workflow has never run: the desktop shell (apps/desktop/src-tauri), the worker's
+# PyInstaller build and the signing certificates do not exist yet. The first step fails with a
+# list of what is missing, so a tag can never produce a partial release.
+# Release jobs use no caches, so a pull request cannot poison what a release is built from.
+name: release-build
+
+on:
+  workflow_call:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  installers:
+    runs-on: windows-2025
+    # The updater signing key is an environment secret, so the build runs in the protected
+    # environment too (ADR-0010).
+    environment: release
+    permissions:
+      contents: read
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that every part of a release exists
+        run: |
+          missing=0
+          need() { [ -e "$1" ] || { echo "::error::Missing $1: $2"; missing=1; }; }
+          need apps/desktop/src-tauri/tauri.conf.json "the Tauri shell and its bundle settings"
+          need package.json "a workspace root package.json, which pnpm sbom needs"
+          grep -q '"@tauri-apps/cli"' apps/desktop/package.json \
+            || { echo "::error::Missing @tauri-apps/cli in apps/desktop/package.json"; missing=1; }
+          exit "$missing"
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.20.0"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - name: Install interface dependencies
+        run: pnpm install --frozen-lockfile
+      # The specification: PyInstaller one-folder mode, a Windows version resource stamped on the
+      # executable, the version in the file name, and the target-triple suffix Tauri expects
+      # (apps/desktop/src-tauri/binaries/kotev-worker-x86_64-pc-windows-msvc.exe).
+      - name: Build the worker sidecar
+        run: |
+          echo "::error::The worker sidecar build is not defined yet. Add it here."
+          exit 1
+      # Authenticode signing runs inside the Tauri build through bundle.windows.signCommand in
+      # tauri.conf.json, with the key in the certificate authority's cloud HSM.
+      - name: Build the NSIS and MSI installers
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm --dir apps/desktop exec tauri build --bundles nsis,msi
+      # Every installer needs its updater signature (.sig). A missing one fails the release.
+      - name: Collect the installers and their updater signatures
+        run: |
+          mkdir -p dist
+          find . -path '*/target/release/bundle/*' \( -name '*.exe' -o -name '*.msi' -o -name '*.sig' \) \
+            -exec cp {} dist/ \;
+          shopt -s nullglob
+          installers=(dist/*.exe dist/*.msi)
+          [ "${#installers[@]}" -ge 2 ] || { echo "::error::Expected an NSIS and an MSI installer"; exit 1; }
+          for installer in "${installers[@]}"; do
+            [ -f "$installer.sig" ] || { echo "::error::No updater signature for $installer"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  sboms:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.20.0"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      # One CycloneDX 1.7 file per Cargo package, resolved for the Windows target.
+      - name: SBOM for the Cargo tree
+        run: |
+          mkdir -p dist/sbom
+          cargo cyclonedx --format json --spec-version 1.7 --all-features --target x86_64-pc-windows-msvc
+          find . -name '*.cdx.json' -not -path './target/*' -not -path '*/node_modules/*' -not -path './dist/*' \
+            -exec cp {} dist/sbom/ \;
+      - name: SBOM for the Python worker
+        run: |
+          uv export --directory worker --frozen --no-dev --all-extras --no-emit-project \
+            --format requirements-txt -o "$RUNNER_TEMP/worker-requirements.txt"
+          uvx --from cyclonedx-bom==9.0.0 cyclonedx-py requirements "$RUNNER_TEMP/worker-requirements.txt" \
+            --pyproject worker/pyproject.toml --sv 1.7 --of JSON -o dist/sbom/kotev-worker.cdx.json
+      - name: SBOM for the interface
+        run: >-
+          pnpm sbom --sbom-format cyclonedx --sbom-spec-version 1.7 --prod --lockfile-only
+          --filter @kotev/desktop --out dist/sbom/kotev-desktop-ui.cdx.json
+      - name: Add the VEX statements
+        run: |
+          shopt -s nullglob
+          vex=(docs/security/vex/*.cdx.json)
+          [ "${#vex[@]}" -eq 0 ] || cp "${vex[@]}" dist/sbom/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms
+          path: dist/sbom/
+          if-no-files-found: error
+          retention-days: 7

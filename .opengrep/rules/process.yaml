@@ -1,0 +1,17 @@
+# KotevIQ's own rule: no process is started through a shell. The two sidecars start with fixed
+# arguments (spec section 9, "Security by design"), so a file name can never become a command.
+rules:
+  - id: kotev-no-shell-command
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Do not start a shell. Start the program itself with fixed arguments, and pass any value
+      as a separate argument, never as part of a command line.
+    patterns:
+      - pattern-either:
+          - pattern: Command::new($PROGRAM)
+          - pattern: std::process::Command::new($PROGRAM)
+          - pattern: tokio::process::Command::new($PROGRAM)
+      - metavariable-regex:
+          metavariable: $PROGRAM
+          regex: (?i)^"(?:.*[/\\])?(?:sh|bash|zsh|dash|ksh|fish|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe|wsl|wsl\.exe)"$

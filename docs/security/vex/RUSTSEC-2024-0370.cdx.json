@@ -1,0 +1,28 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-27T00:00:00Z"
+  },
+  "vulnerabilities": [
+    {
+      "id": "RUSTSEC-2024-0370",
+      "source": {
+        "name": "RustSec Advisory Database",
+        "url": "https://rustsec.org/advisories/RUSTSEC-2024-0370"
+      },
+      "description": "The crate proc-macro-error is no longer maintained. The advisory reports no vulnerability.",
+      "analysis": {
+        "state": "not_affected",
+        "justification": "code_not_present",
+        "detail": "proc-macro-error is a build-time helper of glib-macros 0.18.5, which is compiled only for a Linux desktop build of the Tauri shell. KotevIQ ships the desktop app for Windows and macOS only. Check with `cargo tree -i proc-macro-error --all-features --target x86_64-pc-windows-msvc`: it prints nothing."
+      },
+      "affects": [
+        {
+          "ref": "pkg:cargo/proc-macro-error@1.0.4"
+        }
+      ]
+    }
+  ]
+}

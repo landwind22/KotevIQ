@@ -12,5 +12,4 @@ workspace = true
 [dependencies]
 kotev-domain.workspace = true
 kotev-app.workspace = true
-uuid = { workspace = true, features = ["v7"] }
 jiff.workspace = true

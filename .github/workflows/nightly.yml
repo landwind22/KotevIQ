@@ -1,0 +1,71 @@
+# Nightly checks that are too slow for every pull request (specification section 9).
+# A red run here does not block merging. It means someone reviews the report the next morning.
+name: nightly
+
+# Started by hand for now (ADR-0026). The specification runs this nightly on self-hosted
+# runners. On GitHub-hosted runners a nightly mutation run would spend the private repository's
+# minutes every night, so the schedule returns when self-hosted runners exist:
+#   schedule:
+#     - cron: "17 2 * * *"
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  mutants:
+    name: mutation tests (${{ matrix.package }})
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [kotev-domain, kotev-readiness]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-mutants@27.1.0
+      # cargo-mutants exits non-zero when a mutant survives. Each survivor is either a missing
+      # test or an equivalent mutant. Exclude an equivalent mutant with `exclude_re` in
+      # .cargo/mutants.toml and say why in the same line.
+      - name: cargo mutants
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: cargo mutants --package "$PACKAGE" --timeout-multiplier 3 --output target/mutants
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants-${{ matrix.package }}
+          path: target/mutants/
+          retention-days: 30
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      # The specification fuzzes four untrusted inputs with cargo-fuzz: sync envelopes, licence
+      # files, worker replies, and tender text sent to the Word writer. None of the fuzz targets
+      # exists yet. Replace this step with `cargo +nightly fuzz run <target> -- -max_total_time=600`
+      # for each target once fuzz/ is added.
+      - name: Report that no fuzz targets exist
+        run: |
+          echo "::warning title=Fuzzing not built::No fuzz targets exist. Needed: sync envelope, licence file, worker reply, Word writer input."

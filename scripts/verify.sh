@@ -26,6 +26,9 @@ step "end to end with no network"
 if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
   cargo test -p kotev-desktop --locked --no-run
   unshare -rn cargo test -p kotev-desktop --locked --offline -- --include-ignored
+elif [ "${KOTEV_REQUIRE_NETNS:-0}" = "1" ]; then
+  printf 'FAILED: the no-network run is required here and no network namespace is available\n'
+  exit 1
 else
   printf 'SKIPPED: this machine does not allow an unprivileged network namespace\n'
 fi

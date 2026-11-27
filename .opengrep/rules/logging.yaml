@@ -1,0 +1,23 @@
+# KotevIQ's own rule: tender content, file names and paths never go to a log (overview,
+# "Conventions"). Log identifiers instead: doc_id, section_id, event_id.
+rules:
+  - id: kotev-no-content-in-log-fields
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This log call records a field named quote, text, path, file_name or title, or reads one
+      from a value. Tender content, file names and paths never go to a log. Log the identifier
+      (doc_id, requirement_id, section_id) instead.
+    # The macro name, then its arguments with string literals skipped whole, then an argument
+    # that names or reads a forbidden field: `path = ..`, `?path`, `%doc.file_name`, `entry.path()`.
+    pattern-regex: >-
+      (?<![\w])(?:tracing::|log::)?(?:trace|debug|info|warn|error|event|span|trace_span|debug_span|info_span|warn_span|error_span)!\s*(?:[^;"]|"(?:[^"\\]|\\.)*")*?[(,]\s*(?:[\w.]+\s*=\s*)?[?%]?\s*(?:[\w.]+\.)?(?:quote|text|path|file_name|title)\b
+
+  - id: kotev-instrument-must-skip-all
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      `#[instrument]` records every argument by default, so a path or document text passed to
+      the function reaches the log. Write `#[instrument(skip_all, fields(...))]` and name the
+      identifiers to record.
+    pattern-regex: '#\[(?:tracing::)?instrument(?!\s*\([^\]]*\bskip_all\b)'

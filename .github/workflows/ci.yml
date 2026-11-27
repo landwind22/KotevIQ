@@ -1,0 +1,228 @@
+# The merge gate (specification section 9). A pull request merges only when every job passes
+# and, on a CODEOWNERS path, two reviewers approve (a branch-protection setting).
+#
+# The evaluation smoke set runs inside the workspace tests (`eval/tests/smoke.rs`): it pins every
+# known miss by ID, so a new miss or a silent fix fails the gate. `kotev-eval --set smoke` itself
+# exits non-zero today, because the rule-based engine misses two of the four targets.
+#
+# Not in the gate yet: the bindings drift check. It needs the Tauri layer to build, which first
+# happens on a Windows runner with `--features shell`.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    # The first build compiles SQLCipher and a vendored OpenSSL from source. That took about
+    # 3 minutes on 4 cores on a Linux PC. Windows is not measured yet, and OpenSSL's build needs the
+    # runner's Perl. The Rust cache below skips that build on later runs.
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      # Only main saves the cache, so a pull request can read it but never write it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "11.20.0"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      # Format, clippy with warnings as errors, workspace tests, the module-boundary script and
+      # its self-test, the worker's ruff, mypy and pytest, and the interface's strict TypeScript,
+      # Biome, dependency-cruiser, knip and Vitest with axe.
+      # The no-network end-to-end run needs a network namespace. Ubuntu runners refuse an
+      # unprivileged one unless this switch is off.
+      - name: Allow an unprivileged network namespace
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: scripts/verify.sh
+        env:
+          # On Linux a skipped no-network run fails the gate. Windows has no namespaces.
+          KOTEV_REQUIRE_NETNS: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: bash scripts/verify.sh
+
+  coverage:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-llvm-cov@0.9.2
+      # The specification asks for 90% branch coverage in kotev-domain and kotev-readiness.
+      # Branch coverage needs a nightly compiler (-Z coverage-options=branch). On the pinned stable
+      # toolchain this job gates line and region coverage at 90% instead. Measured on 2026-11-27:
+      # 95.51% of lines and 95.69% of regions. Thresholds only tighten (CONTRIBUTING.md).
+      - name: Line and region coverage, domain and readiness
+        run: >-
+          mkdir -p target/coverage &&
+          cargo llvm-cov --locked -p kotev-domain -p kotev-readiness
+          --fail-under-lines 90 --fail-under-regions 90
+          --lcov --output-path target/coverage/lcov.info
+      - name: Coverage summary
+        run: cargo llvm-cov report -p kotev-domain -p kotev-readiness --summary-only | tee target/coverage/summary.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: target/coverage/
+          retention-days: 30
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # gitleaks reads every commit, not only the last one.
+          fetch-depth: 0
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-deny@0.22.1,cargo-machete@0.10.1,osv-scanner@2.7.1
+      - name: Install gitleaks 8.30.1
+        run: >-
+          bash .github/scripts/fetch-pinned.sh
+          https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gitleaks
+      # The shell never ships on Linux, so its Linux-only GTK tree is left out (deny.toml).
+      - name: cargo-deny, desktop targets with every feature
+        run: >-
+          cargo deny --locked --all-features
+          --target x86_64-pc-windows-msvc --target aarch64-apple-darwin --target x86_64-apple-darwin
+          check
+      - name: cargo-deny, Linux host with default features
+        run: cargo deny --locked --target x86_64-unknown-linux-gnu check
+      - name: cargo-machete (unused dependencies)
+        run: cargo machete
+      # An accepted vulnerability needs a VEX statement in docs/security/vex/ (ADR-0010).
+      - name: OSV-Scanner over the three lockfiles
+        run: >-
+          osv-scanner scan source
+          --lockfile Cargo.lock --lockfile worker/uv.lock --lockfile pnpm-lock.yaml
+      - name: gitleaks over the whole history
+        run: gitleaks git --redact --no-banner .
+
+  static-analysis:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: typos@1.52.2,zizmor@1.33.1
+      - name: Install actionlint 1.7.12
+        run: >-
+          bash .github/scripts/fetch-pinned.sh
+          https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 actionlint
+      - name: Install Opengrep 2.1.0
+        run: >-
+          bash .github/scripts/fetch-pinned.sh
+          https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86
+          d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974 opengrep
+      - name: typos
+        run: typos
+      - name: actionlint
+        run: actionlint
+      # The read-only job token lets zizmor check that each pinned SHA belongs to its action's
+      # repository. It is not a repository secret.
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --min-severity low .github/workflows
+      - name: Opengrep rule tests
+        run: opengrep test --config .opengrep/rules .opengrep/fixtures
+      # Results stay on the runner as an artifact. No source code goes to a hosted scanner.
+      - name: Opengrep with KotevIQ's rules
+        run: >-
+          mkdir -p target &&
+          opengrep scan --config .opengrep/rules --error --exclude .opengrep/fixtures
+          --sarif-output target/opengrep.sarif .
+      - name: Duplication under 3% (jscpd)
+        run: >-
+          npx --yes jscpd@5.4.3 --threshold 3 --reporters console,json --output target/jscpd
+          --ignore "**/target/**,**/node_modules/**,**/dist/**"
+          crates apps/desktop/src worker/kotev_worker scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: static-analysis
+          path: |
+            target/opengrep.sarif
+            target/jscpd/
+          retention-days: 30
+
+  requirements-report:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Fails when a test cites an ID the specification lacks, or a verified_by entry in
+      # governance/ai_risk_manifest.yaml names no test. Untested IDs are listed, not failed.
+      - name: Requirement-to-test report
+        run: node scripts/requirements-report.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: requirements-report
+          path: target/requirements-report/
+          retention-days: 90

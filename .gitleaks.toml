@@ -1,0 +1,28 @@
+# gitleaks 8.x configuration: the default rules plus KotevIQ's own.
+# CI runs `gitleaks git` over the whole history. lefthook runs it on staged changes.
+
+[extend]
+useDefault = true
+
+# The Tauri updater signing key (`tauri signer generate`) is a minisign secret key, stored as
+# base64. Its decoded text starts with "untrusted comment: rsign encrypted secret key".
+[[rules]]
+id = "tauri-updater-private-key"
+description = "Tauri updater (minisign or rsign) secret key"
+regex = '''(?:untrusted comment: (?:rsign|minisign) encrypted secret key|dW50cnVzdGVkIGNvbW1lbnQ6IHJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5|dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5)'''
+keywords = ["untrusted comment", "dW50cnVzdGVkIGNvbW1lbnQ6IH"]
+
+# A cosign private key file. The default private-key rule may also match it. This rule names it.
+[[rules]]
+id = "cosign-private-key"
+description = "cosign or Sigstore private key"
+regex = '''-----BEGIN (?:ENCRYPTED )?(?:SIGSTORE|COSIGN) PRIVATE KEY-----'''
+keywords = ["private key-----"]
+
+[allowlist]
+description = "Build output and installed dependencies are never committed."
+paths = [
+  '''(^|/)target/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)\.venv/''',
+]

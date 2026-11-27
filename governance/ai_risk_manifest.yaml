@@ -7,7 +7,7 @@
 # `verified_by` lists test function names, or the literal `none-yet`.
 # `node scripts/requirements-report.mjs` fails if a listed name is not a test in the repository.
 
-as_of: 2026-11-26
+as_of: 2026-11-27
 system: KotevIQ desktop app, local-first, with an optional cloud generation mode (Mode B)
 owners: the two technical founders (CODEOWNERS)
 references:
@@ -41,9 +41,11 @@ risks:
     severity: high
     control: >-
       "Met" needs at least one attached, unexpired piece of evidence or a logged Authority
-      reason (C-04). Decoy questions must answer "not found". The release evaluation targets
-      zero confident wrong "met" answers.
+      reason (C-04). Decoy questions must answer "not found". A question gets a status only
+      from a clause about the same kind of document. The release evaluation targets zero
+      confident wrong "met" answers.
     verified_by:
+      - t_wrong_met_a_question_about_another_kind_of_the_same_document_is_not_found
       - c_04_met_without_evidence_scores_zero
       - c_04_met_with_only_expired_evidence_scores_zero
       - t_wrong_met_met_with_only_expired_evidence_answers_not_met
@@ -56,14 +58,21 @@ risks:
     owasp_llm_2025: LLM09
     severity: high
     control: >-
-      Every suggestion cites sources it was given, every figure must appear in a cited source,
-      and only a suggestion that passed every check can be accepted (C-09).
+      Every suggestion cites sources it was given. Every figure with its unit, every named
+      body or client, and at least half the key words of every claim must appear in a cited
+      source. A dated fact from an old or undated source is flagged as stale. Only a suggestion
+      that passed every check can be accepted (C-09). The check is rule-based and cannot read
+      meaning (ADR-0025).
     verified_by:
+      - fr_34_a_body_or_client_named_in_no_cited_source_fails_coverage
+      - fr_34_a_claim_whose_key_words_are_in_no_cited_source_fails_coverage
+      - fr_34_a_figure_keeps_its_multiplier
+      - fr_92_by_default_a_dated_fact_from_an_old_or_undated_source_is_stale
       - c_09_a_suggestion_with_no_source_is_never_accepted
       - c_09_a_suggestion_that_failed_a_check_is_never_accepted
       - c_09_a_suggestion_with_no_source_or_a_source_it_was_not_given_is_discarded
       - fr_34_a_suggestion_whose_figure_is_not_in_its_source_fails_coverage
-    status: mitigated in code
+    status: mitigated in code for figures, names and key words; meaning is checked by the approver
 
   - id: AIR-04
     title: An extracted requirement or quote that is not in the tender
@@ -87,7 +96,8 @@ risks:
     control: >-
       Mode B is off by default and can be locked off for the organisation. A send needs a
       verified no-retention, no-training provider, no "never send" item, passed redaction and a
-      confirmed preview (C-13). Only the excerpt hash is logged. Counsel must approve each
+      confirmed preview (C-13). A permit covers only the confirmed excerpt and is spent by one
+      send. Only the excerpt hash is logged. Counsel must approve each
       provider and region before Mode B is offered (ADR-0022, decision 6).
     verified_by:
       - c_13_mode_b_is_off_by_default
@@ -95,6 +105,7 @@ risks:
       - fr_71_the_mode_a_lock_overrides_everything
       - fr_102_a_provider_without_a_verified_contract_is_refused
       - c_13_a_permit_for_another_provider_sends_nothing
+      - c_13_a_permit_covers_only_the_excerpt_the_user_confirmed
       - c_13_the_send_log_record_holds_the_excerpt_hash_and_never_the_excerpt
     status: mitigated in code; no provider is approved
 

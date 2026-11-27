@@ -14,7 +14,6 @@ kotev-domain.workspace = true
 kotev-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 # Validates each worker reply against the same schema files the worker is tested against.
 # No default features: they add HTTP and file resolution of remote `$ref`s.

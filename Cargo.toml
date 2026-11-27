@@ -58,16 +58,13 @@ sha2 = "0.11.2"
 hex = "0.4.3"
 base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
-x25519-dalek = "3.0.0"
 ed25519-dalek = "3.0.0"
 zeroize = "1.9.2"
 getrandom = "0.4.3"
 rusqlite = "0.43"
 # sqlite-vec is pre-1.0: exact pin, per the specification.
 sqlite-vec = "=0.1.9"
-icalendar = "0.17.17"
 proptest = "1.12.0"
-schemars = "1.2.3"
 tempfile = "3.27.0"
 
 [profile.dev]

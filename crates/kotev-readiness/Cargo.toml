@@ -13,7 +13,6 @@ workspace = true
 kotev-domain.workspace = true
 kotev-app.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 kotev-testkit.workspace = true

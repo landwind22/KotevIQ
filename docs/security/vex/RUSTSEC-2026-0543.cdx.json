@@ -1,0 +1,28 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-27T00:00:00Z"
+  },
+  "vulnerabilities": [
+    {
+      "id": "RUSTSEC-2026-0543",
+      "source": {
+        "name": "RustSec Advisory Database",
+        "url": "https://rustsec.org/advisories/RUSTSEC-2026-0543"
+      },
+      "description": "The crate chrono is no longer maintained. The advisory reports no vulnerability.",
+      "analysis": {
+        "state": "not_affected",
+        "justification": "code_not_present",
+        "detail": "chrono is in Cargo.lock only as an optional dependency of serde_with 3.25.0, under tauri-utils. No feature turns it on, so it is never compiled for any target. Check with `cargo tree -i chrono --all-features --target all`: it prints nothing. KotevIQ's own code uses jiff."
+      },
+      "affects": [
+        {
+          "ref": "pkg:cargo/chrono@0.4.45"
+        }
+      ]
+    }
+  ]
+}

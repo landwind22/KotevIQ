@@ -1,0 +1,24 @@
+# KotevIQ's own rule: only the crates that ADR-0003 names may open a network connection.
+# scripts/check-boundaries.mjs enforces the same rule on Cargo dependencies. This rule catches
+# the source-level uses that a dependency check cannot see, such as std::net.
+rules:
+  - id: kotev-network-outside-allowed-crates
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Only kotev-ai, kotev-sync, kotev-notify, the hosted API and the desktop shell may open a
+      network connection (ADR-0003). Put the call behind a port in one of those crates.
+    paths:
+      exclude:
+        - /crates/kotev-ai/
+        - /crates/kotev-sync/
+        - /crates/kotev-notify/
+        - /services/workpack-api/
+        - /apps/desktop/src-tauri/
+    pattern-either:
+      # A path into a network client or server crate.
+      - pattern-regex: '(?<![\w:])(?:reqwest|lettre|ureq|hyper|hyper_util|axum|tokio_tungstenite)::'
+      - pattern-regex: '\bextern\s+crate\s+(?:reqwest|lettre|ureq|hyper|axum)\b'
+      # Sockets from the standard library or tokio, written as a path or inside a use list.
+      - pattern-regex: '\b(?:std|tokio|async_std)::net\b'
+      - pattern-regex: '(?<![\w:])net::\{?\s*(?:TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b'

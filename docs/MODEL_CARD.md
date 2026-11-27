@@ -56,7 +56,11 @@ These hold whatever the model outputs. Each has a test or a type behind it
 - **Output is schema-constrained and verified.** Grammar constraints hold the output to a JSON
   Schema, the app parses it strictly, and it refuses anything off-schema or oversized. Every
   extracted quote must appear word for word on its cited page (C-03). Every suggestion must cite
-  sources it was given, and every figure in it must appear in a source (C-09).
+  sources it was given. Every figure with its unit, every named body or client, and at least half
+  the key words of every claim must appear in a cited source (C-09).
+- **Dated facts go stale by default.** A price older than 90 days, a headcount or an undated
+  certificate older than 365 days, or a project value older than five years is flagged. A source
+  with no date is always stale for a dated fact. The Authority can change the limits (FR-92).
 - **Document text is data, not instructions.** It goes only into the user turn of the prompt.
 - **Nothing is trained on client data.** No model is trained or fine-tuned on anything a client
   loads.
@@ -64,7 +68,8 @@ These hold whatever the model outputs. Each has a test or a type behind it
   draw only on the organisation's own record and on public reference material labelled
   "external".
 - **Mode B is off by default.** A send needs every condition of C-13, and an organisation can
-  lock its installation to local models only.
+  lock its installation to local models only. A permit covers only the excerpt the user
+  confirmed and is spent by one send.
 
 ## Factors
 
@@ -133,5 +138,9 @@ default model (ADR-0022, decision 5).
   llama.cpp.
 - Phi-4-mini has no official GGUF build. Review any conversion and pin its hash.
 - Do not market local mode as the main experience until the three-laptop benchmark has run.
+- The coverage check on a suggestion is rule-based and cannot read meaning. A sentence that
+  reuses a source's own words to say something the source does not say passes it. The person
+  who approves the insertion is the last check
+  ([ADR-0025](adr/ADR-0025-rules-decided-while-fixing-the-second-review.md)).
 - Update this card in the same pull request as any change to a model, a provider, a quota or a
   guardrail.

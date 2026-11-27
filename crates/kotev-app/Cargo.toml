@@ -11,9 +11,7 @@ workspace = true
 
 [dependencies]
 kotev-domain.workspace = true
-serde.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 serde_json.workspace = true
 

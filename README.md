@@ -23,7 +23,7 @@ run end to end. The work lands in phases, one commit each.
 | 1 | Domain rules, the application layer and the Compliance Rail | yes |
 | 2 | Adapters, feature crates and the Python parsing worker | yes |
 | 3 | The interface, the desktop shell, the hosted Work Pack API and the evaluation harness | yes |
-| 4 | End-to-end tests, CI workflows and supply-chain tooling | not yet |
+| 4 | End-to-end tests, CI workflows and supply-chain tooling | yes |
 
 What works today, and what does not:
 
