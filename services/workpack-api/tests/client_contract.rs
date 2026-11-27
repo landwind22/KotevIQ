@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Device, NOW, Org, workpack};
+use common::{Device, NOW, Org, team_workpack};
 use kotev_app::ports::{ObjectName, Transport};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::hosted::client::{HostedTransport, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT};
@@ -28,7 +28,7 @@ async fn fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contrac
     tokio::spawn(axum::serve(listener, org.router.clone()).into_future());
 
     tokio::task::spawn_blocking(move || {
-        let wp = workpack(50);
+        let wp = team_workpack();
         let bid_manager = client(&base_url, &org.bid_manager);
         let event = org.first_event();
         let (sealed, resealed) = (org.seal(&event), org.seal(&event));

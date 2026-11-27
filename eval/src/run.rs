@@ -183,6 +183,7 @@ fn create_tender(world: &mut World) -> Result<BTreeMap<Department, SectionId>, D
     world.try_write(
         world.bid_manager,
         EventBody::TenderCreated(TenderCreated {
+            nonce: World::creation_nonce(),
             tender_id,
             org_id,
             title: text("Golden tender"),

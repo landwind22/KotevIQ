@@ -1,0 +1,131 @@
+//! Shredding removes the tender from this PC (FR-23, FR-88).
+//!
+//! The purge runs inside the commit that applies the shred, or the first commit after the
+//! Work Pack's last event has been uploaded. In that one transaction it deletes the Work
+//! Pack's events and outbox rows, its read models, its content keys and its section files,
+//! and writes the tombstone. `secure_delete` zeroes every deleted row in its page, and the
+//! commit then empties the write-ahead log, which still held the pages as they were. A test
+//! reads every decrypted page back and looks for the tender's title, a requirement quote
+//! and a section draft.
+//!
+//! What can remain is what [`crate::keys`] lists for a shredded key: disk blocks outside the
+//! file, and earlier copies of it.
+
+use kotev_app::ports::{PortError, PortErrorKind, PortResult, SectionFiles, Tombstone};
+use kotev_domain::ids::{VersionId, WorkpackId};
+use kotev_domain::time::UtcMillis;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{Store, db};
+
+/// Whether an event of the Work Pack still waits to be uploaded.
+fn waits_in_the_outbox(conn: &Connection, workpack: &str) -> PortResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox o JOIN sync_event e ON e.event_id = o.event_id WHERE e.workpack_id = ?1)",
+        [workpack],
+        |row| row.get(0),
+    )
+    .map_err(db("read the outbox of a shredded work pack"))
+}
+
+/// Deletes everything held for a shredded Work Pack and leaves its tombstone, unless events
+/// of it still wait to be uploaded. Returns whether it purged.
+///
+/// The events go first: the trigger that guards them lets an event go only while its tender
+/// row says shredded, and that row is deleted next, with every read model below it.
+pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, tombstone: Tombstone) -> PortResult<bool> {
+    let workpack = workpack_id.to_string();
+    if waits_in_the_outbox(conn, &workpack)? {
+        return Ok(false);
+    }
+    for (step, sql) in [
+        ("delete a shredded work pack's events", "DELETE FROM sync_event WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's read models", "DELETE FROM tender WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's keys", "DELETE FROM content_key WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's section files", "DELETE FROM section_file WHERE workpack_id = ?1"),
+    ] {
+        conn.execute(sql, [&workpack]).map_err(db(step))?;
+    }
+    conn.execute(
+        "INSERT INTO shredded_work_pack (workpack_id, tender_id, shredded_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (workpack_id) DO NOTHING",
+        params![workpack, tombstone.tender_id.to_string(), tombstone.shredded_at.get()],
+    )
+    .map_err(db("write a tombstone"))?;
+    Ok(true)
+}
+
+pub(crate) fn tombstone(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT tender_id, shredded_at FROM shredded_work_pack WHERE workpack_id = ?1",
+            [workpack_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db("read a tombstone"))?;
+    row.map(|(tender_id, shredded_at)| {
+        let corrupt = || PortError::new(PortErrorKind::Corrupt, "tombstone row");
+        Ok(Tombstone {
+            tender_id: tender_id.parse().map_err(|_| corrupt())?,
+            shredded_at: UtcMillis::new(shredded_at).map_err(|_| corrupt())?,
+        })
+    })
+    .transpose()
+}
+
+impl Store {
+    /// The decrypted draft of a section version this PC holds.
+    pub fn section_draft(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+        self.section_column("draft", version_id)
+    }
+
+    /// Deletes this PC's copy of a version whose event was never written. Deleting a version
+    /// that is not here succeeds.
+    pub fn forget_section(&self, version_id: VersionId) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM section_file WHERE version_id = ?1", [version_id.to_string()])
+            .map_err(db("delete a section file"))?;
+        Ok(())
+    }
+
+    fn section_column(&self, column: &'static str, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+        let conn = self.conn()?;
+        conn.query_row(
+            &format!("SELECT {column} FROM section_file WHERE version_id = ?1"),
+            [version_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read a section file"))
+    }
+}
+
+impl SectionFiles for Store {
+    fn sealed(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+        self.section_column("sealed", version_id)
+    }
+
+    fn holds(&self, version_id: VersionId) -> PortResult<bool> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM section_file WHERE version_id = ?1)",
+            [version_id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(db("look for a section file"))
+    }
+
+    /// A Work Pack this PC has shredded keeps nothing: the write is skipped.
+    fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO section_file (version_id, workpack_id, sealed, draft)
+             SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
+             ON CONFLICT (version_id) DO NOTHING",
+            params![version_id.to_string(), workpack_id.to_string(), sealed, draft],
+        )
+        .map_err(db("keep a section file"))?;
+        Ok(())
+    }
+}

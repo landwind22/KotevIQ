@@ -13,20 +13,22 @@
 //! and the key grants before the event that needs them, and a pull takes directories first,
 //! then grants, then events, then section files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kotev_app::ports::{
-    Digest as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, Transport, WorkPackStore,
+    Digest as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
 };
 use kotev_app::{AppError, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::VerifiedDirectory;
 use kotev_crypto::recovery::RecoveryKey;
-use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, Sha256Digest, envelope, grant, object, rotation};
+use kotev_crypto::{
+    ContentKey, DeviceIdentity, Entropy, KeyVault, Sha256Digest, creation, envelope, grant, object, rotation,
+};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, TenderCreated};
-use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
+use kotev_domain::ids::{CreationNonce, DeviceId, EventId, VersionId, WorkpackId};
 use kotev_domain::org::Actor;
 use kotev_domain::state::{Fold, Rejection};
 use kotev_domain::tender::TenderStatus;
@@ -63,17 +65,6 @@ pub fn work_pack_unreachable(last_success_at: UtcMillis, now: UtcMillis) -> bool
     now.get().saturating_sub(last_success_at.get()) > UNREACHABLE_AFTER_MS
 }
 
-/// This PC's copies of section version files, kept by the shell.
-pub trait SectionFiles: Send + Sync {
-    /// The stored bytes `seal_object` returned for a version written on this PC.
-    fn sealed(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>>;
-    /// Whether this PC already holds the version.
-    fn holds(&self, version_id: VersionId) -> PortResult<bool>;
-    /// Keeps a fetched version: the stored bytes, already checked against the signed event,
-    /// and the draft they decrypt to.
-    fn keep(&self, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()>;
-}
-
 /// What a push did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PushReport {
@@ -93,10 +84,10 @@ pub struct Recovered {
     pub refused: Vec<(ObjectName, PortError)>,
 }
 
-/// What became of a tender's keys on this PC.
+/// What became of a tender on this PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Destroyed {
-    /// The tender is shredded and its keys are gone from the vault.
+    /// The tender is shredded. Its keys are gone from the vault and the store has purged it.
     Yes,
     /// The tender is shredded, and events of it still wait in the outbox.
     WaitsForPush,
@@ -111,8 +102,11 @@ pub struct PullReport {
     pub stored: Vec<EventId>,
     /// Stored events the tender rules refuse. Every PC refuses them for the same reason.
     pub rejected: Vec<Rejection>,
-    /// Stored events still waiting for a parent event.
+    /// Stored events still waiting for a parent event, or for an earlier event of their PC.
     pub pending: Vec<EventId>,
+    /// Events not stored, because their clock value is more than ten minutes ahead of this
+    /// PC's clock (`kotev_app::MAX_CLOCK_AHEAD_MS`). A later pull takes them.
+    pub held: Vec<EventId>,
     /// Section versions fetched, checked against their event and kept.
     pub section_files: Vec<VersionId>,
     /// Objects not taken this round for a reason that clears later: the epoch key or the
@@ -163,18 +157,28 @@ impl WorkPackSync {
     ///
     /// The next push grants the key to every active device and to the recovery slot before
     /// it uploads that event, so this works offline.
+    ///
+    /// `workpack_id` must be the ID this PC derives from the tender's nonce
+    /// (`kotev_crypto::creation::workpack_id`). Any other is refused here, before a key is
+    /// made, because no peer would open the creation event.
     pub fn open_work_pack(
         &self,
         workpack_id: WorkpackId,
         actor: &Actor,
         tender: TenderCreated,
     ) -> Result<EventId, AppError> {
+        if !creation::created_by(workpack_id, self.identity.device_id(), &tender.nonce) {
+            return Err(envelope::NOT_THE_CREATOR.into());
+        }
         let key = ContentKey::first(workpack_id, self.entropy.as_ref())?;
         self.execute_with_key(workpack_id, actor, &key, EventBody::TenderCreated(tender))
     }
 
     /// Moves the tender to a new content key that the removed PCs are not granted, and
     /// writes the `KeyEpochRotated` event that removes them (UC-13, UC-16, handler E-07).
+    /// The event cuts each removed PC off at the last of its events this PC holds in
+    /// sequence. Whatever that PC numbers higher is refused on every PC, whatever clock
+    /// value it carries, so pull before rotating to keep what the PC wrote last.
     ///
     /// Sign and adopt a directory that lists each removed PC as inactive first. The grants of
     /// the new key go to the active devices of that directory, with the next push, before the
@@ -191,7 +195,10 @@ impl WorkPackSync {
         let fold = self.service.view(workpack_id)?;
         let epoch = fold.state.tender.as_ref().map(|tender| tender.key_epoch).ok_or(DomainError::NoTender)?;
         let current = self.vault.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
-        let rotation = rotation::rotate(&current, &self.directory.current()?, removed, self.entropy.as_ref())?;
+        // Each removed PC is cut off at the last of its events this PC has settled in order.
+        let last_seq = |device_id| fold.seqs.get(&device_id).copied().unwrap_or(0);
+        let removed: BTreeMap<DeviceId, u64> = removed.into_iter().map(|d| (d, last_seq(d))).collect();
+        let rotation = rotation::rotate(&current, &self.directory.current()?, &removed, self.entropy.as_ref())?;
         self.execute_with_key(workpack_id, actor, &rotation.next_key, EventBody::KeyEpochRotated(rotation.event))
     }
 
@@ -217,21 +224,27 @@ impl WorkPackSync {
         written
     }
 
-    /// Destroys this PC's keys for a tender the Authority has shredded (FR-23, FR-88). The
+    /// Removes from this PC a tender the Authority has shredded (FR-23, FR-88): its keys, its
+    /// events, its read models and its section files. Only the store's tombstone stays. The
     /// ciphertext may stay in the Work Pack for ever. Without a key nobody reads it.
     ///
     /// Push first: the shred event is sealed under the tender's key. A pull does the same on
     /// every other PC once it has applied that event.
     pub fn shred(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
-        let fold = self.service.view(workpack_id)?;
-        match self.destroy_keys(workpack_id, &fold)? {
+        match self.purge_if_shredded(workpack_id)? {
             Destroyed::Yes => Ok(()),
             Destroyed::NotShredded => Err(SHRED_NOT_REQUESTED.into()),
             Destroyed::WaitsForPush => Err(SHRED_WAITS_FOR_PUSH.into()),
         }
     }
 
-    fn destroy_keys(&self, workpack_id: WorkpackId, fold: &Fold) -> PortResult<Destroyed> {
+    /// Finishes a shred this PC has applied and not yet carried out, because events of the
+    /// tender were still waiting to be uploaded.
+    fn purge_if_shredded(&self, workpack_id: WorkpackId) -> Result<Destroyed, AppError> {
+        if self.store.shredded(workpack_id)?.is_some() {
+            return Ok(Destroyed::Yes);
+        }
+        let fold = self.service.view(workpack_id)?;
         let Some(tender) = fold.state.tender.as_ref().filter(|tender| tender.status == TenderStatus::Shredded) else {
             return Ok(Destroyed::NotShredded);
         };
@@ -239,6 +252,8 @@ impl WorkPackSync {
             return Ok(Destroyed::WaitsForPush);
         }
         self.vault.shred(workpack_id, tender.key_epoch)?;
+        // With nothing left to upload, this commit is the one in which the store purges the tender.
+        self.service.rebuild(workpack_id)?;
         Ok(Destroyed::Yes)
     }
 
@@ -273,8 +288,8 @@ impl WorkPackSync {
                 .transport
                 .get(workpack_id, &name)
                 .and_then(|bytes| grant::accept_with_recovery(&bytes, &name, workpack_id, granted_under, recovery))
-                .and_then(|(key, granter)| {
-                    if grant::may_grant(granted_under, epoch, granter) {
+                .and_then(|(key, signed)| {
+                    if grant::may_grant(granted_under, &signed) {
                         self.vault.store(&key)
                     } else {
                         Err(grant::GRANTER_NOT_ALLOWED)
@@ -294,22 +309,41 @@ impl WorkPackSync {
     /// A push calls this before it uploads a `TenderCreated` or a `KeyEpochRotated` event.
     /// The Authority's PC also calls it after it adds a PC without a rotation. The recipients
     /// come from the directory this PC verified, never from a list the host supplies. A PC
-    /// grants only the epochs [`grant::may_grant`] allows it.
+    /// grants only the epochs [`grant::may_grant`] allows it: the PC that created the Work
+    /// Pack its first key, with the creation nonce that proves it, and the Authority's PC
+    /// every epoch.
     pub fn deliver_keys(&self, workpack_id: WorkpackId, latest_epoch: u32) -> PortResult<()> {
         let directory = self.directory.current()?;
         let me = self.identity.device_id();
         let listed: BTreeSet<ObjectName> = self.transport.list(workpack_id)?.into_iter().collect();
         self.publish_directory(workpack_id, &listed, &directory)?;
+        let is_authority = directory.authority_device() == Some(me);
+        let creation_nonce = self.creation_nonce(workpack_id)?;
         for epoch in 1..=latest_epoch {
-            if !grant::may_grant(&directory, epoch, me) {
+            let nonce = creation_nonce.filter(|_| epoch == ContentKeyId::FIRST_EPOCH);
+            if !is_authority && nonce.is_none() {
                 continue;
             }
             let Some(key) = self.vault.load(ContentKeyId { workpack_id, epoch })? else { continue };
-            for grant in grant::issue_to_all(&key, &directory, &self.identity, self.entropy.as_ref())? {
+            for grant in grant::issue_to_all(&key, &directory, &self.identity, nonce, self.entropy.as_ref())? {
                 self.put_once(workpack_id, &listed, &grant.name, &grant.bytes)?;
             }
         }
         Ok(())
+    }
+
+    /// The nonce of the Work Pack's creation event, when this PC wrote that event.
+    fn creation_nonce(&self, workpack_id: WorkpackId) -> PortResult<Option<CreationNonce>> {
+        let me = self.identity.device_id();
+        let events = self.store.events(workpack_id)?;
+        Ok(events.iter().find_map(|event| match &event.payload.body {
+            EventBody::TenderCreated(created)
+                if event.meta.device_id == me && creation::created_by(workpack_id, me, &created.nonce) =>
+            {
+                Some(created.nonce)
+            }
+            _ => None,
+        }))
     }
 
     /// The Authority's PC keeps a copy of the directory in force in every Work Pack, so the
@@ -413,18 +447,20 @@ impl WorkPackSync {
     ///
     /// Fails only when this PC is not enrolled, the Work Pack cannot be listed or this PC's
     /// own store cannot be read. A bad or missing object never blocks the others; it is
-    /// listed in the report. A tender that has been shredded takes nothing: a grant read
-    /// again would undo the shredding.
+    /// listed in the report. A tender that has been shredded takes nothing: the store's
+    /// tombstone stops the pull before it lists the Work Pack, so no grant, key or event of
+    /// it is read again.
     pub fn pull(&self, workpack_id: WorkpackId) -> Result<PullReport, AppError> {
         let mut report = PullReport::default();
-        if self.destroy_keys(workpack_id, &self.service.view(workpack_id)?)? != Destroyed::NotShredded {
+        if self.purge_if_shredded(workpack_id)? != Destroyed::NotShredded {
             return Ok(report);
         }
         let listed = self.transport.list(workpack_id)?;
         let directory = self.take_directories(workpack_id, &listed, &mut report)?;
         self.take_key_grants(workpack_id, &listed, &directory, &mut report)?;
 
-        let held: BTreeSet<EventId> = self.store.events(workpack_id)?.iter().map(|e| e.meta.event_id).collect();
+        let stored = self.store.events(workpack_id)?;
+        let held: BTreeSet<EventId> = stored.iter().map(|e| e.meta.event_id).collect();
         let mut opened = Vec::new();
         for name in &listed {
             if let Some(ObjectKind::Event(event_id)) = name.kind()
@@ -440,14 +476,21 @@ impl WorkPackSync {
                 }
             }
         }
+        // Every stored event opened under a key this PC holds, so this bounds the epochs in its vault.
+        let latest_epoch = stored.iter().chain(&opened).map(|e| e.meta.key_epoch).max().unwrap_or(0).saturating_add(1);
         self.receive(workpack_id, opened, &mut report);
+        if self.store.shredded(workpack_id)?.is_some() {
+            // The batch carried the shred, and the store purged the tender in that commit.
+            self.vault.shred(workpack_id, latest_epoch)?;
+            return Ok(report);
+        }
 
         let fold = self.service.view(workpack_id)?;
         let stored: BTreeSet<EventId> = report.stored.iter().copied().collect();
         report.rejected = fold.rejected.iter().filter(|r| stored.contains(&r.event_id)).cloned().collect();
         report.pending = fold.pending.iter().copied().filter(|id| stored.contains(id)).collect();
 
-        if self.destroy_keys(workpack_id, &fold)? == Destroyed::NotShredded {
+        if self.purge_if_shredded(workpack_id)? == Destroyed::NotShredded {
             self.fetch_section_files(workpack_id, &listed, &fold, &mut report)?;
         }
         Ok(report)
@@ -510,8 +553,8 @@ impl WorkPackSync {
                 .transport
                 .get(workpack_id, name)
                 .and_then(|bytes| grant::accept(&bytes, name, workpack_id, directory, &self.identity))
-                .and_then(|(key, granter)| {
-                    if grant::may_grant(directory, key.id().epoch, granter) {
+                .and_then(|(key, signed)| {
+                    if grant::may_grant(directory, &signed) {
                         self.vault.store(&key)
                     } else {
                         Err(grant::GRANTER_NOT_ALLOWED)
@@ -543,12 +586,16 @@ impl WorkPackSync {
         }
         if let Ok(received) = self.service.receive(workpack_id, events.clone()) {
             report.stored.extend(received.stored);
+            report.held.extend(received.held);
             return;
         }
         for event in events {
             let event_id = event.meta.event_id;
             match self.service.receive(workpack_id, vec![event]) {
-                Ok(received) => report.stored.extend(received.stored),
+                Ok(received) => {
+                    report.stored.extend(received.stored);
+                    report.held.extend(received.held);
+                }
                 Err(error) => report.failed.push((event_id, error)),
             }
         }
@@ -577,7 +624,7 @@ impl WorkPackSync {
             }
             let kept = self.transport.get(workpack_id, &name).and_then(|sealed| {
                 let draft = object::open_object(&sealed, workpack_id, version, self.vault.as_ref())?;
-                self.files.keep(version.version_id, &sealed, &draft)
+                self.files.keep(workpack_id, version.version_id, &sealed, &draft)
             });
             match kept {
                 Ok(()) => report.section_files.push(version.version_id),

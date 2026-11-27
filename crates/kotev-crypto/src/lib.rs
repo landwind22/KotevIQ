@@ -13,6 +13,8 @@
 //!   stored beside the events ([`grant`]). Grants are the only way a key travels. Removing a
 //!   PC means a new epoch whose key is not granted to it, and an event in the tender's
 //!   stream that names the PC removed ([`rotation`]).
+//! - A Work Pack's ID is derived from the PC that creates it ([`creation`]), so only that PC
+//!   can write the creation event and grant the first key.
 //! - A PC keeps its content keys in a [`vault::KeyVault`]. Deleting a tender's keys is how
 //!   the tender is destroyed.
 //! - The organisation's recovery key is split two-of-three into a printed kit ([`recovery`]).
@@ -32,6 +34,7 @@
 
 mod b64;
 pub mod content_key;
+pub mod creation;
 pub mod device;
 pub mod digest;
 pub mod directory;

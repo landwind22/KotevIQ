@@ -15,7 +15,7 @@ use kotev_desktop::{App, Config, Platform};
 use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
 };
-use kotev_domain::ids::{DocId, KeyId, ReqId, SectionId, TenderId, VersionId, WorkpackId};
+use kotev_domain::ids::{CreationNonce, DocId, KeyId, ReqId, SectionId, TenderId, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Requirement, RequirementStatus};
 use kotev_domain::time::{Deadline, UtcMillis};
@@ -147,7 +147,7 @@ impl Team {
                 })
                 .collect(),
         };
-        let directory = authority.app().sign_directory(&listed).unwrap();
+        let directory = authority.app().sign_directory(&listed, kotev_domain::org::Package::Core).unwrap();
         let code = authority.app().fingerprint_code().unwrap();
         for pc in [&bid_manager, &hse_lead, &finance_lead] {
             pc.app().enrol(&directory, &code).unwrap();
@@ -210,6 +210,7 @@ pub fn itt_pages() -> ParsedDocument {
 
 pub fn tender() -> TenderCreated {
     TenderCreated {
+        nonce: CreationNonce::from_bytes([7; 16]),
         tender_id: tender_id(),
         org_id: id(5),
         title: text("Gas Pipeline EPC, Lot 2"),

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
-use common::{Org, bytes, workpack};
+use common::{Org, bytes, team_workpack};
 use kotev_crypto::object::seal_object;
 use kotev_domain::event::EventBody;
 use kotev_domain::ids::VersionId;
@@ -55,7 +55,7 @@ async fn nothing_the_server_writes_or_logs_holds_a_byte_of_plaintext() {
 
     let data = tempfile::tempdir().unwrap();
     let org = Org::new(Arc::new(FsStore::open(data.path()).unwrap()));
-    let wp = workpack(50);
+    let wp = team_workpack();
 
     let mut event = org.first_event();
     let EventBody::TenderCreated(created) = &mut event.payload.body else {

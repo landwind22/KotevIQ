@@ -8,7 +8,7 @@ use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
 use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{DeviceId, EventId, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, EventId, SectionId, TenderId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::org::Roster;
 use kotev_domain::policy::{OrgPolicy, SendPermit};
@@ -83,21 +83,54 @@ pub struct Commit<'a> {
     pub new_events: &'a [RecordedEvent],
     /// True for events written on this PC: each also gets an outbox row for upload.
     pub upload: bool,
-    /// The fold after these events. The store rewrites the tender's read models from it.
+    /// The fold after these events. The store rewrites the tender's read models from it. When
+    /// it is shredded, see [`WorkPackStore::commit`].
     pub fold: &'a Fold,
     pub readiness: &'a TenderReadiness,
     pub audit: &'a [AuditEntry],
+}
+
+/// What stays of a Work Pack once its tender was shredded on this PC: identifiers and a
+/// time, so the app can say the tender was shredded. Nothing of the tender's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tombstone {
+    pub tender_id: TenderId,
+    pub shredded_at: UtcMillis,
 }
 
 /// The local event store, its outbox and the read models, in one encrypted file.
 pub trait WorkPackStore: Send + Sync {
     /// Every event held for a Work Pack, in any order.
     fn events(&self, workpack_id: WorkpackId) -> PortResult<Vec<RecordedEvent>>;
+    /// Writes one command's events, outbox rows, read models and audit entries together.
+    ///
+    /// Shredding removes the tender from the PC (FR-23, FR-88). When the committed fold is
+    /// shredded and none of the Work Pack's events waits in the outbox, the same transaction
+    /// deletes everything held for the Work Pack: its events, its read models, and in the
+    /// encrypted store its content keys and section files too. Only a tombstone stays. While
+    /// events still wait to be uploaded the purge waits with them, because the shred event
+    /// itself has to leave first. Any later commit of the Work Pack then carries it out.
     fn commit(&self, commit: Commit<'_>) -> PortResult<()>;
+    /// The tombstone, if this PC has purged the Work Pack. A purged Work Pack takes no event,
+    /// key or file again.
+    fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>>;
     /// Events written here and not yet confirmed uploaded, oldest first.
     fn outbox(&self, limit: usize) -> PortResult<Vec<RecordedEvent>>;
     /// Marks an event uploaded. Marking it twice is not an error.
     fn mark_uploaded(&self, event_id: EventId) -> PortResult<()>;
+}
+
+/// This PC's copies of section versions: the sealed bytes as they travel through the Work
+/// Pack, and the draft they decrypt to. The draft is tender content, so an implementation
+/// keeps both inside the encrypted store, where shredding the tender deletes them.
+pub trait SectionFiles: Send + Sync {
+    /// The stored bytes `seal_object` returned for a version written on this PC.
+    fn sealed(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>>;
+    /// Whether this PC already holds the version.
+    fn holds(&self, version_id: VersionId) -> PortResult<bool>;
+    /// Keeps a version of a Work Pack: the stored bytes, already checked against the signed
+    /// event, and the draft they decrypt to. Keeping the same version again changes nothing.
+    fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()>;
 }
 
 /// The hash-chained audit log on this PC (C-14).

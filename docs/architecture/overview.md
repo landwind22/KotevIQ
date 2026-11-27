@@ -38,13 +38,39 @@ Two more rules are checked by the same script:
 
 The state of a tender is a pure function of its set of events
 (`kotev_domain::state::Fold::of`). Events are sorted by hybrid logical clock, then device,
-then event ID. Duplicates are ignored. An event waits as pending until the events it names
-as parents have arrived.
+then event ID. Duplicates are ignored. The order alone does not decide what an event does,
+because a key holder with a modified client can give an event any clock value. Four rules
+decide it, and none of them trusts a clock value
+([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)):
+
+1. **Removal.** The fold reads every `KeyEpochRotated` event before it applies any event. From a
+   PC that a rotation removed, only the events that rotation was written after, and numbered up
+   to its cut-off, apply. Every other event of that PC is refused, whatever clock value it
+   carries.
+2. **Sequence.** Each event carries `seq`, its author device's count of its own events in the
+   Work Pack, from 1. A PC's events apply in that order. A higher number waits as pending. A
+   lower or repeated number is refused. Of two events with one device and number, the one
+   another PC has built on keeps the number.
+3. **Parents.** An event waits as pending until every parent it names is settled.
+4. **Tender rules.** A settled event is applied or refused by `TenderState::apply`.
+
+A refused event counts as settled, so events that name it are not held up. A refused or pending
+event does not move the fold's clock and is not a head, so no later event has to sort after it
+or name it.
 
 The fold reads each author from a roster: every PC the organisation has ever registered, with
 its key. A PC that was revoked or replaced stays on the roster, so what it wrote while it was a
 member still replays. A PC stops writing when a `KeyEpochRotated` event in the tender's own
-stream names it as removed. Events from it that sort after that event are refused by every PC.
+stream cuts it off. The cut-off is the last sequence number of that PC the Authority's PC had
+settled when it rotated. Every PC refuses each event that PC numbers higher, wherever its clock
+value sorts it. Marking a PC inactive in the directory does not stop it writing. The rotation
+does, tender by tender.
+
+One check on clock values sits outside the fold. `WorkPackService::receive` does not store an
+event whose clock value is more than ten minutes ahead of this PC's clock
+(`MAX_CLOCK_AHEAD_MS`). It reports the event as held, and a later pull takes it. The check
+reads the local clock, so it stands at the receiving boundary. The fold stays a pure function
+of the stored events.
 
 One function, `TenderState::apply`, holds every tender rule. A local command is checked by
 applying it to a copy of the state. A synced event from another PC is applied or refused by
@@ -77,17 +103,34 @@ C-08, C-11, C-15, C-17) hold after any sequence of events.
 ## Keys, devices and trust
 
 `WorkPackSync` in `kotev-sync` holds the operations that have to reach the other PCs in a fixed
-order. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md) records the design.
+order. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md) records the design, and
+ADR-0024 records the rules that hold it against a modified client.
 
 - A PC pins the Authority's key once (`OrgDirectory::enrol`). It then takes each newer device
   directory from the Work Pack, under that key only.
+- `directory::sign` takes the organisation's licence package and refuses a list with more
+  active devices than the package has keys (C-01). A directory does not name its package, so
+  `directory::verify` holds every directory to the largest package.
+- Any key holder may create a tender. The Work Pack ID is derived from the creating device's
+  ID, a random nonce in `TenderCreated` and the creation time (`kotev_crypto::creation`).
+  `envelope::open` refuses a `TenderCreated` from any other device, so no second key holder can
+  write a creation event for a Work Pack that exists. The fold applies only the first
+  `TenderCreated` it meets.
 - `open_work_pack` makes a tender's first content key. `rotate_key` makes the next one and
-  writes the event that removes a PC. The keys travel in signed grants, to the active devices
-  of the directory and to the recovery slot.
+  writes the event that removes a PC. That event cuts each removed PC off at the last of its
+  events this PC has settled, so pull before rotating. The keys travel in signed grants, to the
+  active devices of the directory and to the recovery slot. A PC accepts the key of epoch 1
+  only from the creator's device or the Authority's device, and a later key only from the
+  Authority's device.
 - A pull takes directories first, then grants, then events, then section files.
-- `recover_keys` takes every key back with two shares of the recovery kit. `shred` destroys a
-  tender's keys on this PC, and a pull does the same on every other PC.
-- The content keys and the pinned Authority key live in the encrypted local store.
+- `recover_keys` takes every key back with two shares of the recovery kit. `shred` removes a
+  shredded tender from this PC once none of its events waits in the outbox. In one store
+  transaction it deletes the tender's events, outbox rows, read models, content keys and
+  section files, and leaves a tombstone of the Work Pack ID, the tender ID and the shred time.
+  A pull does the same on every other PC once it has applied the shred. A tombstoned Work Pack
+  takes no event, key or file again.
+- The content keys, the pinned Authority key and the section files live in the encrypted local
+  store.
 
 Read models are projections. `WorkPackService::rebuild` rewrites them from the stored events
 alone, and a test checks the rebuilt models equal the live ones.
@@ -99,9 +142,11 @@ alone, and a test checks the rebuilt models equal the live ones.
 records. Everything in it is plain Rust except one module behind the `shell` feature, so the whole
 product builds and runs in tests on a machine that cannot build a web view.
 
-- `App` owns the encrypted store, the device identity, the `OrgDirectory`, the Work Pack service,
-  the sync adapter and the section files. The `OrgDirectory` is both the roster the service folds
-  with and the directory the sync adapter trusts.
+- `App` owns the encrypted store, the device identity, the `OrgDirectory`, the Work Pack service
+  and the sync adapter. The `OrgDirectory` is both the roster the service folds with and the
+  directory the sync adapter trusts. The store is also the sync adapter's `SectionFiles`: each
+  section version, sealed and decrypted, is a row of its `section_file` table, under the store
+  key. No section draft is kept in a plain file.
 - The store key and the device identity come from the operating system's secret store: DPAPI on
   Windows, the login Keychain on macOS. Where there is none, the app does not start.
 - The five commands the interface calls (`session`, `sync_status`, `authority_desk`,
@@ -146,6 +191,10 @@ behind the bus.
 - Tender content, file names and paths never go to a log. Use `tracing` with identifiers.
 - Timestamps end in `_at` and are UTC epoch milliseconds. Dates inside documents are plain
   dates.
+- The workspace builds `jiff` with its default features off and `tzdb-bundle-always` on. A zone
+  name parses, and a date is computed, from the zone database bundled with the app, so every PC
+  judges an event alike. Only the desktop crate enables `tz-system`, to ask the operating
+  system which zone the key holder is in.
 - A threshold in a quality gate is lowered only through an ADR.
 
 ## Where to read next

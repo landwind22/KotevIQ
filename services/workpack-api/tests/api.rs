@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
-use common::{NOW, Org, bytes, json, signed, workpack};
+use common::{NOW, Org, bytes, json, signed, team_workpack, workpack};
 use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
 use kotev_domain::ids::{EventId, VersionId, WorkpackId};
@@ -32,7 +32,7 @@ async fn fr_103_a_member_device_stores_and_fetches_an_event() {
     let org = org();
     let event = org.first_event();
     let sealed = org.seal(&event);
-    let path = event_path(workpack(50), event.meta.event_id);
+    let path = event_path(team_workpack(), event.meta.event_id);
 
     let put = org.call(&org.bid_manager, Method::PUT, &path, sealed.clone()).await;
     assert_eq!(put.status(), StatusCode::CREATED);
@@ -43,7 +43,7 @@ async fn fr_103_a_member_device_stores_and_fetches_an_event() {
     assert_eq!(get.headers()[header::CONTENT_TYPE], "application/octet-stream");
     assert_eq!(bytes(get).await, sealed);
 
-    let index = json(org.call(&org.hse_lead, Method::GET, &index_path(workpack(50)), Vec::new()).await).await;
+    let index = json(org.call(&org.hse_lead, Method::GET, &index_path(team_workpack()), Vec::new()).await).await;
     assert_eq!(
         index,
         serde_json::json!({
@@ -56,7 +56,7 @@ async fn fr_103_a_member_device_stores_and_fetches_an_event() {
 #[tokio::test]
 async fn a_missing_object_is_404_for_a_member() {
     let org = org();
-    let path = event_path(workpack(50), id(9_999));
+    let path = event_path(team_workpack(), id(9_999));
     assert_eq!(org.call(&org.hse_lead, Method::GET, &path, Vec::new()).await.status(), StatusCode::NOT_FOUND);
 }
 
@@ -66,7 +66,7 @@ async fn objects_are_immutable_an_identical_upload_is_200_and_different_bytes_ar
     let event = org.first_event();
     let (first, resealed) = (org.seal(&event), org.seal(&event));
     assert_ne!(first, resealed, "a second sealing draws a new nonce, so the bytes differ");
-    let wp = workpack(50);
+    let wp = team_workpack();
     // Sealing a grant draws fresh randomness too, so a second grant for a slot has other bytes.
     let device_grant = |()| org.grant(wp, 3, &org.bid_manager, Some(&org.hse_lead));
     let recovery_grant = |()| org.grant(wp, 3, &org.bid_manager, None);
@@ -91,7 +91,7 @@ async fn objects_are_immutable_an_identical_upload_is_200_and_different_bytes_ar
 #[tokio::test]
 async fn key_grants_are_listed_under_the_names_the_client_uses() {
     let org = org();
-    let wp = workpack(50);
+    let wp = team_workpack();
     let device = org.world.device(org.world.hse_lead);
     for (path, grant) in [org.grant(wp, 3, &org.authority, Some(&org.hse_lead)), org.grant(wp, 3, &org.authority, None)]
     {
@@ -107,7 +107,7 @@ async fn key_grants_are_listed_under_the_names_the_client_uses() {
 async fn a_non_member_gets_the_same_refusal_whether_or_not_the_workpack_exists() {
     let org = org();
     let event = org.first_event();
-    let path = event_path(workpack(50), event.meta.event_id);
+    let path = event_path(team_workpack(), event.meta.event_id);
     assert_eq!(org.call(&org.bid_manager, Method::PUT, &path, org.seal(&event)).await.status(), StatusCode::CREATED);
 
     // The outsider is a registered device: it is served in its own Work Pack.
@@ -115,7 +115,7 @@ async fn a_non_member_gets_the_same_refusal_whether_or_not_the_workpack_exists()
     assert_eq!(own.status(), StatusCode::OK);
 
     let mut refusals = Vec::new();
-    for wp in [workpack(50), workpack(52)] {
+    for wp in [team_workpack(), workpack(52)] {
         for (method, path) in [
             (Method::GET, index_path(wp)),
             (Method::GET, event_path(wp, event.meta.event_id)),
@@ -138,7 +138,7 @@ async fn a_non_member_gets_the_same_refusal_whether_or_not_the_workpack_exists()
 #[tokio::test]
 async fn a_request_without_valid_credentials_is_refused() {
     let org = org();
-    let path = index_path(workpack(50));
+    let path = index_path(team_workpack());
     let good = || signed(&org.hse_lead, Method::GET, &path, Vec::new(), NOW);
     assert_eq!(org.send(good()).await.status(), StatusCode::OK);
 
@@ -174,7 +174,7 @@ async fn a_request_without_valid_credentials_is_refused() {
 #[tokio::test]
 async fn a_timestamp_more_than_five_minutes_from_the_server_clock_is_refused() {
     let org = org();
-    let path = index_path(workpack(50));
+    let path = index_path(team_workpack());
     for (timestamp, expected) in [
         (NOW - MAX_CLOCK_SKEW_MS, StatusCode::OK),
         (NOW + MAX_CLOCK_SKEW_MS, StatusCode::OK),
@@ -189,7 +189,7 @@ async fn a_timestamp_more_than_five_minutes_from_the_server_clock_is_refused() {
 #[tokio::test]
 async fn a_replayed_request_with_an_altered_body_is_refused() {
     let org = org();
-    let path = format!("/v1/workpacks/{}/objects/{}", workpack(50), id::<VersionId>(77));
+    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), id::<VersionId>(77));
     let original = signed(&org.hse_lead, Method::PUT, &path, b"sealed v1".to_vec(), NOW);
     let (parts, _) = original.into_parts();
     let altered = Request::from_parts(parts, Body::from("sealed v2"));
@@ -202,7 +202,7 @@ async fn a_replayed_request_with_an_altered_body_is_refused() {
 #[tokio::test]
 async fn a_request_signed_for_another_path_query_or_method_is_refused() {
     let org = org();
-    let wp = workpack(50);
+    let wp = team_workpack();
     let event = org.first_event();
     let sealed = org.seal(&event);
     let stored = event_path(wp, event.meta.event_id);
@@ -237,7 +237,7 @@ async fn an_envelope_is_refused_unless_the_uploading_device_signed_it_for_this_w
         (
             "written by another device",
             &org.hse_lead,
-            event_path(workpack(50), event_id),
+            event_path(team_workpack(), event_id),
             sealed.clone(),
             StatusCode::FORBIDDEN,
         ),
@@ -251,14 +251,14 @@ async fn an_envelope_is_refused_unless_the_uploading_device_signed_it_for_this_w
         (
             "under another event ID",
             &org.bid_manager,
-            event_path(workpack(50), id(9_999)),
+            event_path(team_workpack(), id(9_999)),
             sealed.clone(),
             StatusCode::BAD_REQUEST,
         ),
         (
             "not an envelope",
             &org.bid_manager,
-            event_path(workpack(50), event_id),
+            event_path(team_workpack(), event_id),
             b"{}".to_vec(),
             StatusCode::BAD_REQUEST,
         ),
@@ -269,12 +269,12 @@ async fn an_envelope_is_refused_unless_the_uploading_device_signed_it_for_this_w
     let mut forged: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
     forged["ciphertext"] = "AAAAAAAAAAAAAAAAAAAAAA==".into();
     let forged = serde_json::to_vec(&forged).unwrap();
-    let response = org.call(&org.bid_manager, Method::PUT, &event_path(workpack(50), event_id), forged).await;
+    let response = org.call(&org.bid_manager, Method::PUT, &event_path(team_workpack(), event_id), forged).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST, "a ciphertext the author did not sign");
 
-    let index = json(org.call(&org.bid_manager, Method::GET, &index_path(workpack(50)), Vec::new()).await).await;
+    let index = json(org.call(&org.bid_manager, Method::GET, &index_path(team_workpack()), Vec::new()).await).await;
     assert_eq!(index["items"], serde_json::json!([]), "nothing refused was stored");
-    let response = org.call(&org.bid_manager, Method::PUT, &event_path(workpack(50), event_id), sealed).await;
+    let response = org.call(&org.bid_manager, Method::PUT, &event_path(team_workpack(), event_id), sealed).await;
     assert_eq!(response.status(), StatusCode::CREATED, "the author's own upload is accepted");
 }
 
@@ -286,7 +286,7 @@ async fn index_names(org: &Org, wp: WorkpackId) -> Vec<String> {
 #[tokio::test]
 async fn a_key_grant_is_refused_unless_a_device_of_the_workpack_signed_it_for_exactly_that_path() {
     let org = org();
-    let wp = workpack(50);
+    let wp = team_workpack();
     let (path, genuine) = org.grant(wp, 2, &org.bid_manager, Some(&org.hse_lead));
     let (recovery_path, for_recovery) = org.grant(wp, 2, &org.bid_manager, None);
     let (next_epoch_path, _) = org.grant(wp, 3, &org.bid_manager, Some(&org.hse_lead));
@@ -323,7 +323,7 @@ async fn a_key_grant_is_refused_unless_a_device_of_the_workpack_signed_it_for_ex
 #[tokio::test]
 async fn adr_0016_only_the_authority_device_stores_a_directory_it_signed_under_the_serial_it_signed() {
     let org = org();
-    let wp = workpack(50);
+    let wp = team_workpack();
     let path = |serial: u64| format!("/v1/workpacks/{wp}/directory/{serial}");
     let genuine = org.directory(4, &org.authority);
     // A team PC lists itself as the Authority and signs that list with its own key.
@@ -364,7 +364,7 @@ async fn adr_0016_only_the_authority_device_stores_a_directory_it_signed_under_t
 async fn an_oversized_body_is_cut_off_while_it_streams() {
     let org = org();
     let device = org.world.device(org.world.hse_lead);
-    let path = format!("/v1/workpacks/{}/keys/1/{device}", workpack(50));
+    let path = format!("/v1/workpacks/{}/keys/1/{device}", team_workpack());
 
     // A grant may be 2 KiB. Sixteen-KiB chunks keep coming until the server stops reading.
     let pulled = Arc::new(AtomicUsize::new(0));
@@ -393,7 +393,7 @@ async fn an_oversized_body_is_cut_off_while_it_streams() {
 #[tokio::test]
 async fn fr_88_only_the_authority_device_deletes_a_workpack_and_then_nothing_can_be_fetched() {
     let org = org();
-    let wp = workpack(50);
+    let wp = team_workpack();
     let event = org.first_event();
     let path = event_path(wp, event.meta.event_id);
     assert_eq!(org.call(&org.bid_manager, Method::PUT, &path, org.seal(&event)).await.status(), StatusCode::CREATED);
@@ -420,7 +420,7 @@ async fn fr_88_only_the_authority_device_deletes_a_workpack_and_then_nothing_can
 async fn the_index_pages_oldest_first_and_never_repeats_or_skips_an_entry() {
     let store = Arc::new(MemoryStore::new());
     let org = Org::new(store.clone());
-    let wp = workpack(50);
+    let wp = team_workpack();
     // Clock values that stand still and go backwards: the order of storing still wins.
     let mut stored = Vec::new();
     for n in 0..2_001u64 {
@@ -483,7 +483,7 @@ impl Store for CountingStore {
 async fn a_path_with_dot_dot_or_a_non_uuid_segment_never_reaches_storage() {
     let store = Arc::new(CountingStore::default());
     let org = Org::new(store.clone());
-    let wp = workpack(50);
+    let wp = team_workpack();
     let uuid = id::<EventId>(5);
     let upper = uuid.to_string().to_uppercase();
     let version_4 = "6f1c8e0a-1b2c-4d3e-8f40-5a6b7c8d9e0f";
@@ -530,7 +530,7 @@ async fn a_path_with_dot_dot_or_a_non_uuid_segment_never_reaches_storage() {
 #[tokio::test]
 async fn every_response_carries_the_security_headers() {
     let org = org();
-    let wp = workpack(50);
+    let wp = team_workpack();
     let responses = [
         org.send(Request::builder().uri("/healthz").body(Body::empty()).unwrap()).await,
         org.send(Request::builder().uri("/nowhere").body(Body::empty()).unwrap()).await,
@@ -564,7 +564,7 @@ async fn healthz_needs_no_credentials_and_says_nothing_but_alive() {
 #[tokio::test]
 async fn a_device_over_its_rate_is_told_to_slow_down() {
     let org = org();
-    let path = index_path(workpack(50));
+    let path = index_path(team_workpack());
     for n in 0..1_000 {
         let response = org.call(&org.hse_lead, Method::GET, &path, Vec::new()).await;
         assert_eq!(response.status(), StatusCode::OK, "request {n}");
@@ -578,7 +578,7 @@ async fn a_device_over_its_rate_is_told_to_slow_down() {
 
 /// A signed upload whose body never arrives.
 fn stalled_upload(org: &Org, n: u64) -> Request<Body> {
-    let path = format!("/v1/workpacks/{}/objects/{}", workpack(50), id::<VersionId>(n));
+    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), id::<VersionId>(n));
     let (parts, _) = signed(&org.bid_manager, Method::PUT, &path, Vec::new(), NOW).into_parts();
     Request::from_parts(
         parts,
@@ -606,12 +606,12 @@ async fn requests_beyond_the_concurrency_limit_are_refused_at_once() {
         .collect();
     tokio::task::yield_now().await;
 
-    let busy = org.call(&org.hse_lead, Method::GET, &index_path(workpack(50)), Vec::new()).await;
+    let busy = org.call(&org.hse_lead, Method::GET, &index_path(team_workpack()), Vec::new()).await;
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(busy.headers()[header::RETRY_AFTER], "1");
     for request in stalled {
         assert_eq!(request.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
     }
-    let served = org.call(&org.hse_lead, Method::GET, &index_path(workpack(50)), Vec::new()).await;
+    let served = org.call(&org.hse_lead, Method::GET, &index_path(team_workpack()), Vec::new()).await;
     assert_eq!(served.status(), StatusCode::OK, "each permit comes back when its request ends");
 }

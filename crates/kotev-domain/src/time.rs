@@ -64,7 +64,10 @@ impl From<UtcMillis> for i64 {
     }
 }
 
-/// An IANA time-zone name that the bundled or system zone database knows.
+/// An IANA time-zone name that the zone database bundled with the app knows.
+///
+/// The operating system's zone files are never read. Whether a name parses, and which date
+/// an instant falls on, are part of how an event is judged, and every PC must judge alike.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TzName(String);
@@ -147,6 +150,12 @@ mod tests {
         assert_eq!(TzName::parse("+01:00"), Err(DomainError::UnknownTimeZone));
         assert_eq!(TzName::parse("Mars/Olympus"), Err(DomainError::UnknownTimeZone));
         assert_eq!(TzName::parse(""), Err(DomainError::UnknownTimeZone));
+    }
+
+    #[test]
+    fn g_zone_rules_come_from_the_database_bundled_with_the_app_not_from_the_operating_system() {
+        let database = format!("{:?}", jiff::tz::db());
+        assert_eq!(database, "TimeZoneDatabase(Bundled(available))", "two PCs could disagree about an event's date");
     }
 
     #[test]

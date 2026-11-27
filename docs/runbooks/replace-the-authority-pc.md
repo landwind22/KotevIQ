@@ -1,13 +1,21 @@
 # How to replace the Authority's PC
 
 Use this guide when the Authority's PC is lost, stolen or broken, or the Authority moves to a
-new PC. At the end the new PC holds every tender key, each team PC trusts the new PC's key, and
-the old PC can read nothing published afterwards.
+new PC. At the end the new PC holds every tender key, each team PC trusts the new PC's key, the
+old PC can read nothing published afterwards, and nothing it writes afterwards counts.
 
 The Authority's PC cannot be removed like any other PC, because it is the PC that removes the
 others. The organisation gets its keys back with the recovery kit, and every key holder confirms
-the new Authority key. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md) and
-[ADR-0015](../adr/ADR-0015-enrol-a-pc-by-fingerprint.md) explain the design.
+the new Authority key. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md),
+[ADR-0015](../adr/ADR-0015-enrol-a-pc-by-fingerprint.md) and
+[ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md) explain the
+design.
+
+Until the new PC has rotated a tender, the old PC can still write and rotate in that tender as
+the Authority. Every PC accepts the old PC's events as the Authority's until a rotation by the
+new PC is in that tender. That rotation closes the window for everything written after it.
+What the old PC wrote before it, and the new PC had pulled, stays in the tender. So rotate
+every open tender immediately after the team has re-pinned.
 
 **Status.** The operations are built and tested end to end. The screens are not. A step that
 needs a screen says **not available in the app yet** and names the function that does the work.
@@ -17,10 +25,14 @@ needs a screen says **not available in the app yet** and names the function that
 You need:
 
 - two of the three people who hold a share of the recovery kit, each with their share;
-- the new PC, with OS disk encryption on, KotevIQ installed and the Authority key activated
-  with a licence for that PC;
+- the new PC, with OS disk encryption on, KotevIQ installed, the Authority key activated
+  with a licence for that PC, and its clock set right;
 - one team PC that is still enrolled;
 - a phone call or a meeting with each key holder.
+
+The new PC's clock matters. A PC holds an event whose clock value is more than ten minutes ahead
+of its own clock until its clock catches up, and that includes the rotation that cuts the old PC
+off.
 
 If the old PC is lost or stolen, tell your IT team first and ask them to lock or wipe it.
 
@@ -38,7 +50,8 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 1. Rebuild the recovery key from two shares. Follow
    [how to recover with the recovery kit](recover-with-the-recovery-kit.md).
 2. On the new PC, write a new device list: the old Authority PC inactive, the new PC active
-   under the Authority key, and a serial above the last one. Sign it with the new PC.
+   under the Authority key, and a serial above the last one. Sign it with the new PC. The
+   signing refuses a list with more active devices than your package has keys (C-01).
    **Not available in the app yet:** the operation exists as `kotev_crypto::directory::sign`.
 3. On the new PC, pin its own key with that directory. **Not available in the app yet:** the
    operation exists as `OrgDirectory::enrol(directory_bytes, fingerprint_code, RePin::Refuse)`.
@@ -50,7 +63,7 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 ## Re-pin the new key on each team PC
 
 Until a team PC is re-pinned, it reports the new directory as refused on every sync. That is
-expected. It keeps working with the old directory.
+expected. It keeps working with the old directory, in which the old PC is still the Authority.
 
 1. On the new PC, read the code of the new Authority key aloud to the key holder.
 2. On the team PC, import the new directory, type the code and confirm that the Authority key
@@ -61,16 +74,27 @@ expected. It keeps working with the old directory.
 
 ## Cut the old PC off
 
-1. On the new PC, rotate each open tender and name the old Authority PC as removed. **Not
-   available in the app yet:** the operation exists as
-   `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
-2. Sync the new PC, then each team PC.
-3. If a share of the kit was exposed or a share holder has left, print a new kit. **Not
+Do these steps as soon as the last team PC is re-pinned.
+
+1. On the new PC, pull each open tender, so the new PC holds the old PC's last events. The
+   rotation cuts the old PC off at the last of its events the new PC has settled. Anything the
+   old PC numbers higher is refused on every PC. **Not available in the app yet:** the
+   operation exists as `WorkPackSync::pull`.
+2. On the new PC, rotate every open tender at once and name the old Authority PC as removed.
+   The directory you signed already lists the old PC as inactive. **Not available in the app
+   yet:** the operation exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
+3. Sync the new PC, then each team PC.
+4. If a share of the kit was exposed or a share holder has left, print a new kit. **Not
    available in the app yet.** A new kit covers only the keys granted after it. Keep the old
    shares until every tender opened before the change is closed.
 
 ## Check that it worked
 
 - On a team PC, each tender's key epoch went up by one after the sync.
-- The sync report on each team PC lists nothing as refused.
+- The sync report on each team PC lists no object as refused. If the old PC writes after the
+  rotation, the report lists those events as rejected by the tender rules. That is the
+  rotation working.
 - The audit log on each team PC has one `AuthorityKeyRePinned` entry.
+- If a sync report lists events as held, their clock values are more than ten minutes ahead of
+  that PC's clock. Either the PC that wrote them runs ahead or that PC runs behind. It takes
+  them on a later pull, once its clock has caught up.

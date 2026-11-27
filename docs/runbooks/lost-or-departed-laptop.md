@@ -13,11 +13,19 @@ needs a screen says **not available in the app yet** and names the function that
 
 ## What removal does and does not do
 
-- The Authority marks the PC inactive in the signed device directory and rotates each tender.
-  The new key is granted only to the active PCs, so the old PC cannot open anything published
-  after the rotation.
-- The rotation event names the removed PC. Every PC refuses an event that PC writes after the
-  rotation. Everything it wrote before stays in the tender.
+- The Authority marks the PC inactive in the signed device directory and rotates every open
+  tender. The new key is granted only to the active PCs, so the old PC cannot open anything
+  published after the rotation.
+- The removal takes effect through the rotation, tender by tender. Until you rotate a tender,
+  the old PC can still write to it, even though the directory lists it as inactive.
+- The rotation cuts the old PC off at the last of its events that the Authority's PC has
+  settled when it rotates. Every PC refuses each event the old PC numbers higher, whatever date
+  or clock value it carries. Everything up to the cut-off stays in the tender. So pull before
+  you rotate. An event of the old PC that has not reached your PC when you rotate is refused
+  everywhere.
+- What the old PC wrote before your rotation, and your PC had pulled, stays in the tender. That
+  includes anything written after the laptop was lost, so rotate as soon as the directory is
+  signed ([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)).
 - The other PCs take the new directory from the Work Pack on their next sync. Nobody imports
   anything by hand.
 - Removal cannot reach into the lost PC. Whatever that PC synced before stays on its disk, with
@@ -32,15 +40,19 @@ needs a screen says **not available in the app yet** and names the function that
 2. Revoke the key that was bound to that PC. The key's slot in your package becomes free
    (C-01). **Not available in the app yet:** the operation exists as `KeyRing::revoke`, which
    returns the PC to remove.
-3. Mark that PC inactive in the device list, sign the list with the next serial and take it up.
+3. On your PC, pull each open tender, so your PC holds the last events the lost PC wrote. The
+   cut-off is the last event of that PC your PC has settled. **Not available in the app yet:**
+   the operation exists as `WorkPackSync::pull`.
+4. Mark that PC inactive in the device list, sign the list with the next serial and take it up.
+   The signing refuses a list with more active devices than your package has keys (C-01).
    **Not available in the app yet:** the operations exist as `kotev_crypto::directory::sign`
    and `OrgDirectory::adopt`.
-4. Rotate each open tender and name the PC as removed. **Not available in the app yet:** the
-   operation exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`. The app refuses
-   the rotation while the directory still lists the PC as active.
-5. Sync. **Not available in the app yet:** the operation exists as `WorkPackSync::push`.
-6. To give the person a replacement PC, follow [how to enrol a PC](enrol-a-pc.md).
-7. If the lost PC held personal data, ask your data protection officer whether the loss must be
+5. Rotate every open tender at once and name the PC as removed. **Not available in the app
+   yet:** the operation exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`. The
+   app refuses the rotation while the directory still lists the PC as active.
+6. Sync. **Not available in the app yet:** the operation exists as `WorkPackSync::push`.
+7. To give the person a replacement PC, follow [how to enrol a PC](enrol-a-pc.md).
+8. If the lost PC held personal data, ask your data protection officer whether the loss must be
    reported under your country's law.
 
 ## If a key holder leaves
@@ -49,10 +61,13 @@ needs a screen says **not available in the app yet** and names the function that
    archive (UC-16).
 2. Reassign the key to the successor. **Not available in the app yet:** the operation exists
    as `KeyRing::reassign`, which returns the PC to remove.
-3. Enrol the successor's PC. Follow [how to enrol a PC](enrol-a-pc.md). Its steps mark the old
-   PC inactive and rotate each tender.
-4. On the successor's PC, import the Proven Set list.
-5. On the old PC, uninstall KotevIQ and choose to destroy local data (**not available in the
+3. On your PC, pull each open tender, so your PC holds the last events the old PC wrote.
+   Anything the old PC numbers above the last event your PC has settled is refused on every PC
+   after the rotation.
+4. Enrol the successor's PC. Follow [how to enrol a PC](enrol-a-pc.md). Its steps mark the old
+   PC inactive and rotate each tender. Rotate every open tender at once.
+5. On the successor's PC, import the Proven Set list.
+6. On the old PC, uninstall KotevIQ and choose to destroy local data (**not available in the
    app yet**). If the old PC is not available, the organisation's offboarding policy must wipe
    it.
 
@@ -61,3 +76,6 @@ needs a screen says **not available in the app yet** and names the function that
 - On a remaining PC, the tender's key epoch went up by one after the sync.
 - The successor's PC opens the tender with what the old PC wrote.
 - If the old PC syncs again, the remaining PCs list its new events as refused.
+- If a sync report lists events as held, their clock values are more than ten minutes ahead of
+  this PC's clock. Either the PC that wrote them runs ahead or this PC runs behind. This PC
+  takes them on a later pull, once its clock has caught up.

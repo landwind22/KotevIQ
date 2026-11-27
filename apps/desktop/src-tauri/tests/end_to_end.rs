@@ -116,6 +116,10 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     assert_eq!(section(hse_section()).gate_open, 0, "fr_41_the_gate_closes_once_met_with_evidence");
     assert!(desk.readiness.blocked && section(finance_section()).gate_open == 1, "only Finance still blocks");
     assert_eq!(team.authority.app().section_draft(v2).unwrap().as_deref(), Some(&b"HSE plan, version 2"[..]));
+    assert!(
+        !any_file_holds(team.root.path(), b"HSE plan, version 2"),
+        "adr_0024_a_decrypted_draft_is_kept_only_inside_the_encrypted_store"
+    );
 
     // 5. UC-06: the lead's share drops; they keep working, and their versions arrive in order later.
     let unmounted = team.root.path().join("share-not-mounted");
@@ -131,6 +135,9 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     assert_eq!(versions(&team.authority).len(), 2, "nothing left the offline PC");
     let workpack_dir = team.workpack_dir.clone();
     team.hse_lead.restart_with_workpack_dir(&workpack_dir);
+    // A day has passed for everyone. A peer whose clock still said yesterday would hold these
+    // events back, because their clock values would be a day ahead of its own.
+    team.set_clocks("2027-02-03T09:10:00Z");
     team.sync_all();
     assert_eq!(
         versions(&team.authority),
@@ -214,6 +221,17 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
         pc.restart();
         assert_eq!(views(pc), before, "{:?} after a restart", pc.role);
     }
+}
+
+/// Whether any file under `dir`, at any depth, contains `needle` in the clear.
+fn any_file_holds(dir: &std::path::Path, needle: &[u8]) -> bool {
+    std::fs::read_dir(dir).unwrap().map(Result::unwrap).any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return any_file_holds(&path, needle);
+        }
+        std::fs::read(&path).unwrap().windows(needle.len()).any(|window| window == needle)
+    })
 }
 
 #[test]

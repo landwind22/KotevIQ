@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::hlc::Hlc;
 use crate::ids::{
-    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, SectionId,
-    TenderId, VersionId, WorkpackId,
+    ApprovalId, CreationNonce, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId,
+    ReqId, SectionId, TenderId, VersionId, WorkpackId,
 };
 use crate::org::Department;
 use crate::tender::{
@@ -27,6 +27,9 @@ pub struct EventMeta {
     pub workpack_id: WorkpackId,
     pub key_epoch: u32,
     pub device_id: DeviceId,
+    /// The author device's count of its own events in this Work Pack, starting at 1. A PC's
+    /// events apply only in this order, and a removal names the last number accepted.
+    pub seq: u64,
     pub hlc: Hlc,
 }
 
@@ -130,6 +133,9 @@ pub struct SectionSeed {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenderCreated {
+    /// Binds the Work Pack ID to the creating PC. An envelope with this body opens only when
+    /// the Work Pack ID is the one derived from this value and the signing device.
+    pub nonce: CreationNonce,
     pub tender_id: TenderId,
     pub org_id: OrgId,
     pub title: NonEmptyText,
@@ -307,14 +313,23 @@ pub struct OutcomeRecorded {
     pub retention_days: u32,
 }
 
+/// The last event the Authority accepts from a PC it removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutOff {
+    pub device_id: DeviceId,
+    /// The highest sequence number the Authority's PC had settled from that PC when it
+    /// rotated. Zero when it held none.
+    pub last_seq: u64,
+}
+
 /// The Authority moves the tender to a new content key. The key itself travels in key grants
 /// beside the event stream, never inside an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEpochRotated {
     pub new_epoch: u32,
-    /// PCs that leave the tender here. Whatever they wrote before this event stays applied,
-    /// and every later event from them is refused.
-    pub removed_device_ids: BTreeSet<DeviceId>,
+    /// PCs that leave the tender here. Whatever each wrote up to its `last_seq` stays applied.
+    /// Every event it numbers higher is refused, whatever clock value that event carries.
+    pub cut_offs: Vec<CutOff>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

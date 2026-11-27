@@ -3,10 +3,10 @@
 #![allow(dead_code, unreachable_pub, reason = "each test file uses a different part of this scaffolding")]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
-use kotev_app::ports::{Commit, ObjectName, PortError, PortErrorKind, PortResult, Transport, WorkPackStore};
+use kotev_app::ports::{Commit, ObjectName, PortError, PortErrorKind, PortResult, Tombstone, Transport, WorkPackStore};
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, Directory, DirectoryEntry};
@@ -29,35 +29,22 @@ use kotev_testkit::fixtures::{evidence, id};
 use kotev_testkit::{ReqSpec, World};
 use tempfile::TempDir;
 
-/// Stored bytes and the draft they decrypt to, by version.
-type Copies = BTreeMap<VersionId, (Vec<u8>, Vec<u8>)>;
+/// One PC's section files: the real encrypted store, with the reads and writes the tests make.
+pub struct Files(Arc<Store>);
 
-/// One PC's section files.
-#[derive(Debug, Default)]
-pub struct MemoryFiles(Mutex<Copies>);
-
-impl MemoryFiles {
+impl Files {
     pub fn forget(&self, version_id: VersionId) {
-        self.0.lock().unwrap().remove(&version_id);
+        self.0.forget_section(version_id).unwrap();
     }
 
     pub fn draft(&self, version_id: VersionId) -> Option<Vec<u8>> {
-        self.0.lock().unwrap().get(&version_id).map(|(_, draft)| draft.clone())
-    }
-}
-
-impl SectionFiles for MemoryFiles {
-    fn sealed(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
-        Ok(self.0.lock().unwrap().get(&version_id).map(|(sealed, _)| sealed.clone()))
+        self.0.section_draft(version_id).unwrap()
     }
 
-    fn holds(&self, version_id: VersionId) -> PortResult<bool> {
-        Ok(self.0.lock().unwrap().contains_key(&version_id))
-    }
-
-    fn keep(&self, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()> {
-        self.0.lock().unwrap().insert(version_id, (sealed.to_vec(), draft.to_vec()));
-        Ok(())
+    /// Keeps these bytes for the version, replacing a copy already held.
+    pub fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) {
+        self.forget(version_id);
+        self.0.keep(workpack_id, version_id, sealed, draft).unwrap();
     }
 }
 
@@ -127,6 +114,10 @@ impl WorkPackStore for Faulty {
     fn mark_uploaded(&self, event_id: EventId) -> PortResult<()> {
         if take_one(&self.lose_marks) { Err(CRASHED) } else { self.inner.mark_uploaded(event_id) }
     }
+
+    fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
+        self.inner.shredded(workpack_id)
+    }
 }
 
 /// One key holder's PC: its encrypted store, its keys and its section files.
@@ -140,7 +131,7 @@ pub struct Peer {
     pub sync: WorkPackSync,
     pub identity: Arc<DeviceIdentity>,
     pub org: Arc<OrgDirectory>,
-    pub files: Arc<MemoryFiles>,
+    pub files: Files,
     pub clock: Arc<ManualClock>,
 }
 
@@ -225,7 +216,7 @@ impl Team {
             team.listed.devices.push(entry(pc, role, DeviceStatus::Active));
         }
         team.listed.serial = 1;
-        team.signed = directory::sign(&team.listed, &pcs[0].identity).unwrap();
+        team.signed = directory::sign(&team.listed, &pcs[0].identity, kotev_domain::org::Package::Core).unwrap();
         for pc in pcs {
             team.enrol(&pc);
             team.peers.insert(pc.key_id, pc);
@@ -254,18 +245,17 @@ impl Team {
             policy: store.clone(),
         };
         let service = WorkPackService::new(deps, Bus::default());
-        let files = Arc::new(MemoryFiles::default());
         let sync = WorkPackSync {
             service: service.clone(),
             store: events.clone(),
             transport: (self.transport_for)(&identity),
-            files: files.clone(),
+            files: store.clone(),
             identity: identity.clone(),
             directory: org.clone(),
             vault: store.clone(),
             entropy: self.entropy.clone(),
         };
-        Peer { key_id, store, events, service, sync, identity, org, files, clock }
+        Peer { key_id, files: Files(store.clone()), store, events, service, sync, identity, org, clock }
     }
 
     /// The key holder confirms the Authority's code and imports the directory in force.
@@ -283,7 +273,7 @@ impl Team {
     pub fn sign_directory(&mut self) -> Vec<u8> {
         self.listed.serial += 1;
         let authority = self.peer(self.world.authority);
-        let signed = directory::sign(&self.listed, &authority.identity).unwrap();
+        let signed = directory::sign(&self.listed, &authority.identity, kotev_domain::org::Package::Core).unwrap();
         authority.org.adopt(&signed).unwrap();
         self.signed.clone_from(&signed);
         signed
@@ -339,7 +329,7 @@ impl Team {
                 let draft = format!("HSE plan, version {}", version.version_id);
                 let sealed =
                     seal_object(version.version_id, draft.as_bytes(), &content_key, self.entropy.as_ref()).unwrap();
-                peer.files.keep(version.version_id, &sealed.bytes, draft.as_bytes()).unwrap();
+                peer.files.keep(workpack_id, version.version_id, &sealed.bytes, draft.as_bytes());
                 EventBody::SectionVersionPublished(SectionVersionPublished { sha256: sealed.sha256, ..version })
             }
             other => other,

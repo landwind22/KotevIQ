@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kotev_app::ports::{LocalPolicy as _, ReadinessCalculator as _};
+use kotev_app::ports::{LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_domain::ids::{DocId, KeyId, SectionId, TenderId, WorkpackId};
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
@@ -191,10 +191,13 @@ impl App {
         Err(NOT_FOUND)
     }
 
-    /// The tender with this ID among the Work Packs this PC holds. A shredded tender is not
-    /// shown, even though its events are still in the store.
+    /// The tender with this ID among the Work Packs this PC holds. Of a shredded tender the
+    /// store keeps only a tombstone, which is how the interface can say what happened to it.
     fn tender(&self, tender_id: TenderId) -> Result<(WorkpackId, TenderState), CommandError> {
         for workpack_id in self.workpacks()? {
+            if self.store.shredded(workpack_id)?.is_some_and(|gone| gone.tender_id == tender_id) {
+                return Err(CommandError::new(ErrorCode::Shredded));
+            }
             let state = self.service.view(workpack_id)?.state;
             if state.tender.as_ref().is_some_and(|t| t.tender_id == tender_id) {
                 live(&state).ok_or(CommandError::new(ErrorCode::Shredded))?;

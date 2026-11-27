@@ -71,7 +71,8 @@ impl Org {
                 })
                 .collect(),
         };
-        let signed_directory = directory::sign(&directory, &pcs[&world.authority]).unwrap();
+        let signed_directory =
+            directory::sign(&directory, &pcs[&world.authority], kotev_domain::org::Package::Core).unwrap();
         let pinned_authority = pcs[&world.authority].public().unwrap().ed25519_public;
         Self {
             world,
@@ -101,9 +102,11 @@ impl Org {
         self.vaults[&holder].load(id).unwrap().expect("this PC holds the key")
     }
 
-    /// `granter` grants a key to every active device and the recovery slot, and uploads the grants.
+    /// `granter` grants a key to every active device and the recovery slot, and uploads the
+    /// grants. The first key goes out with the creation nonce, as its creator sends it.
     fn publish_grants(&mut self, key: &ContentKey, granter: KeyId) {
-        let grants = grant::issue_to_all(key, &self.directory(0), &self.pcs[&granter], &self.entropy).unwrap();
+        let nonce = (key.id().epoch == 1).then(World::creation_nonce);
+        let grants = grant::issue_to_all(key, &self.directory(0), &self.pcs[&granter], nonce, &self.entropy).unwrap();
         self.host.extend(grants.into_iter().map(|grant| (grant.name, grant.bytes)));
     }
 
@@ -144,10 +147,13 @@ impl Org {
     fn take_grant(&self, reader: KeyId, epoch: u32) -> PortResult<DeviceId> {
         let name = ObjectName::key_grant(epoch, self.device(reader));
         let bytes = self.host.get(&name).map_or(&[][..], Vec::as_slice);
-        let (key, granted_by) =
-            grant::accept(bytes, &name, self.world.workpack_id, &self.directory(0), &self.pcs[&reader])?;
+        let directory = self.directory(0);
+        let (key, signed) = grant::accept(bytes, &name, self.world.workpack_id, &directory, &self.pcs[&reader])?;
+        if !grant::may_grant(&directory, &signed) {
+            return Err(grant::GRANTER_NOT_ALLOWED);
+        }
         self.vaults[&reader].store(&key)?;
-        Ok(granted_by)
+        Ok(signed.granted_by)
     }
 
     fn read(&self, reader: KeyId, name: &ObjectName) -> PortResult<RecordedEvent> {
@@ -158,7 +164,7 @@ impl Org {
     fn rotate(&mut self) -> ObjectName {
         let authority = self.world.authority;
         let current = self.held_key(authority, self.world.state().tender.unwrap().key_epoch);
-        let rotation = rotate(&current, &self.directory(0), [].into(), &self.entropy).unwrap();
+        let rotation = rotate(&current, &self.directory(0), &BTreeMap::new(), &self.entropy).unwrap();
         self.world.write(authority, EventBody::KeyEpochRotated(rotation.event));
         let rotated = self.upload_latest_event();
         self.vaults[&authority].store(&rotation.next_key).unwrap();
@@ -218,7 +224,7 @@ fn a_host_cannot_get_a_tender_key_by_listing_a_device_of_its_own() {
         role: Role::Authority,
         status: DeviceStatus::Active,
     });
-    let forged = directory::sign(&forged, &host_device).unwrap();
+    let forged = directory::sign(&forged, &host_device, kotev_domain::org::Package::Core).unwrap();
 
     // A PC that pinned the real Authority key refuses it, so no key is ever sealed to the host.
     assert_eq!(directory::verify(&forged, &org.pinned_authority, 1).map(|_| ()), Err(directory::BAD_SIGNATURE));
@@ -267,10 +273,11 @@ fn uc_13_two_shares_of_the_kit_restore_every_tender_key_after_the_authority_pc_i
     let (directory, new_vault) = (org.directory(1), MemoryKeyVault::new());
     for (epoch, expected_granter) in [(1, creator), (2, authority)] {
         let name = ObjectName::recovery_grant(epoch);
-        let (key, granted_by) =
+        let (key, signed) =
             grant::accept_with_recovery(&org.host[&name], &name, org.world.workpack_id, &directory, &recovered)
                 .unwrap();
-        assert_eq!((key.id().epoch, granted_by), (epoch, expected_granter));
+        assert_eq!((key.id().epoch, signed.granted_by), (epoch, expected_granter));
+        assert!(grant::may_grant(&directory, &signed), "epoch {epoch}");
         new_vault.store(&key).unwrap();
     }
 
@@ -344,7 +351,8 @@ fn uc_16_a_successor_pc_reads_the_history_through_grants_and_the_old_pc_gets_no_
         role: Role::DepartmentLead,
         status: DeviceStatus::Active,
     });
-    org.signed_directory = directory::sign(&org.directory, &org.pcs[&authority]).unwrap();
+    org.signed_directory =
+        directory::sign(&org.directory, &org.pcs[&authority], kotev_domain::org::Package::Core).unwrap();
     assert_eq!(
         directory::verify(&old_directory, &org.pinned_authority, 2).map(|_| ()),
         Err(directory::ROLLED_BACK),
@@ -361,6 +369,7 @@ fn uc_16_a_successor_pc_reads_the_history_through_grants_and_the_old_pc_gets_no_
         &epoch_one,
         GrantTo::Device(&org.pcs[&finance].public().unwrap()),
         &org.pcs[&authority],
+        None,
         &org.entropy,
     )
     .unwrap();

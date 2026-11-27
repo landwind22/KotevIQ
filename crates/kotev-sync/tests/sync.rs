@@ -17,7 +17,7 @@ use kotev_domain::ids::{EventId, VersionId};
 use kotev_domain::tender::DocKind;
 use kotev_sync::folder::{FolderTransport, OBJECT_EXISTS};
 use kotev_sync::round::{NAME_MISMATCH, NAME_TAKEN, SECTION_FILE_MISSING, SECTION_FILE_NOT_LISTED};
-use kotev_sync::{PullReport, PushReport, SectionFiles as _};
+use kotev_sync::{PullReport, PushReport};
 use kotev_testkit::World;
 use kotev_testkit::fixtures::id;
 use tempfile::TempDir;
@@ -310,7 +310,7 @@ fn uc_06_a_version_whose_local_file_is_altered_or_missing_does_not_leave() {
     let hse = team.peer(world.hse_lead);
     let version_id = team.fold(world.hse_lead).state.sections[&world.hse_section].versions.last().unwrap().version_id;
 
-    hse.files.keep(version_id, b"not what the event fingerprints", b"").unwrap();
+    hse.files.keep(team.workpack_id(), version_id, b"not what the event fingerprints", b"");
     assert_eq!(hse.sync.push(), PushReport { uploaded: Vec::new(), stopped: Some(object::OBJECT_FINGERPRINT) });
     hse.files.forget(version_id);
     assert_eq!(hse.sync.push(), PushReport { uploaded: Vec::new(), stopped: Some(SECTION_FILE_MISSING) });

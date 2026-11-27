@@ -6,6 +6,7 @@
 //!   "workpack_id": "0193c5e2-6f00-7aa0-8b3c-1d2e3f405162",
 //!   "key_epoch": 3,
 //!   "device_id": "0193c4aa-1234-7f00-9abc-def012345678",
+//!   "seq": 42,
 //!   "hlc": "1795262190981:0003",
 //!   "nonce": "base64(24 bytes)",
 //!   "ciphertext": "base64(XChaCha20-Poly1305(payload))",
@@ -16,23 +17,28 @@
 //! The event type and all content are inside the ciphertext, so a host learns only sizes,
 //! times and identifiers. Three things hold the clear fields in place:
 //!
-//! - the signature covers all seven fields above it, as a [`Framed`] message and not as JSON;
-//! - the five identifying fields are also the AEAD associated data, so a ciphertext does not
-//!   decrypt under any other event ID, Work Pack, epoch, device or clock value;
+//! - the signature covers all eight fields above it, as a [`Framed`] message and not as JSON;
+//! - the six identifying fields are also the AEAD associated data, so a ciphertext does not
+//!   decrypt under any other event ID, Work Pack, epoch, device, sequence number or clock value;
 //! - an envelope has exactly one byte form. [`verify`] and [`open`] refuse any other spelling
 //!   of the same JSON.
+//!
+//! One body is bound to its envelope as well. A `TenderCreated` opens only when the Work Pack
+//! ID is the one its signing device derives from the body's nonce ([`crate::creation`]), so
+//! no second key holder can write a creation event for a Work Pack that exists.
 //!
 //! A host that holds no content key checks an upload with [`verify`]. A PC reads an event
 //! with [`open`], which runs the same checks first and then decrypts.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::event::{EventMeta, EventPayload, PAYLOAD_SCHEMA_VERSION, RecordedEvent};
+use kotev_domain::event::{EventBody, EventMeta, EventPayload, PAYLOAD_SCHEMA_VERSION, RecordedEvent};
 use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use serde::{Deserialize, Serialize};
 
 use crate::b64;
 use crate::content_key::{ContentKey, ContentKeyId, NONCE_LEN, TAG_LEN};
+use crate::creation;
 use crate::device::{DeviceDirectory, DeviceIdentity};
 use crate::entropy::Entropy;
 use crate::framing::Framed;
@@ -70,6 +76,10 @@ pub const BAD_PAYLOAD: PortError = PortError::new(PortErrorKind::Corrupt, "envel
 pub const WRONG_AUTHOR_DEVICE: PortError = PortError::new(PortErrorKind::Invalid, "envelope author device");
 /// The content key is not the key of the event's Work Pack and epoch.
 pub const WRONG_KEY: PortError = PortError::new(PortErrorKind::Invalid, "envelope content key");
+/// The event creates a tender, and the Work Pack ID is not the one its signing device derives
+/// from the event's nonce. Only the PC that opened a Work Pack writes its creation event.
+pub const NOT_THE_CREATOR: PortError =
+    PortError::new(PortErrorKind::Denied, "creation event from a device that did not open the work pack");
 
 /// The envelope exactly as the specification writes it. The field order is the byte order.
 #[derive(Serialize, Deserialize)]
@@ -79,6 +89,7 @@ struct Wire {
     workpack_id: WorkpackId,
     key_epoch: u32,
     device_id: DeviceId,
+    seq: u64,
     hlc: Hlc,
     nonce: String,
     ciphertext: String,
@@ -92,6 +103,7 @@ impl Wire {
             workpack_id: self.workpack_id,
             key_epoch: self.key_epoch,
             device_id: self.device_id,
+            seq: self.seq,
             hlc: self.hlc,
         }
     }
@@ -103,26 +115,33 @@ struct PayloadVersion {
     v: u16,
 }
 
-/// The five clear fields that say which event this is. The clock goes in by its text form,
-/// which is the only form the domain gives it.
-fn identifying_fields(meta: &EventMeta) -> ([u8; 16], [u8; 16], [u8; 4], [u8; 16], String) {
-    (
-        meta.event_id.get().get().into_bytes(),
-        meta.workpack_id.get().get().into_bytes(),
-        meta.key_epoch.to_be_bytes(),
-        meta.device_id.get().get().into_bytes(),
-        meta.hlc.to_string(),
-    )
+/// The six clear fields that say which event this is, framed under `domain` and followed by
+/// `rest`. The clock goes in by its text form, which is the only form the domain gives it.
+fn framed(domain: &'static str, meta: &EventMeta, rest: &[&[u8]]) -> Framed {
+    let event = meta.event_id.get().get().into_bytes();
+    let workpack = meta.workpack_id.get().get().into_bytes();
+    let device = meta.device_id.get().get().into_bytes();
+    let (epoch, seq, hlc) = (meta.key_epoch.to_be_bytes(), meta.seq.to_be_bytes(), meta.hlc.to_string());
+    let mut fields: Vec<&[u8]> = vec![&event, &workpack, &epoch, &device, &seq, hlc.as_bytes()];
+    fields.extend_from_slice(rest);
+    Framed::new(domain, &fields)
 }
 
 fn associated_data(meta: &EventMeta) -> Framed {
-    let (event, workpack, epoch, device, hlc) = identifying_fields(meta);
-    Framed::new(AEAD_DOMAIN, &[&event, &workpack, &epoch, &device, hlc.as_bytes()])
+    framed(AEAD_DOMAIN, meta, &[])
 }
 
 fn signed_message(meta: &EventMeta, nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -> Framed {
-    let (event, workpack, epoch, device, hlc) = identifying_fields(meta);
-    Framed::new(SIGNATURE_DOMAIN, &[&event, &workpack, &epoch, &device, hlc.as_bytes(), nonce, ciphertext])
+    framed(SIGNATURE_DOMAIN, meta, &[nonce, ciphertext])
+}
+
+/// Whether the event may stand under its envelope's clear fields: a creation event only in
+/// the Work Pack its signing device opened.
+fn body_fits_envelope(meta: &EventMeta, payload: &EventPayload) -> bool {
+    match &payload.body {
+        EventBody::TenderCreated(created) => creation::created_by(meta.workpack_id, meta.device_id, &created.nonce),
+        _ => true,
+    }
 }
 
 fn schema_is_known(payload: &EventPayload) -> bool {
@@ -151,6 +170,9 @@ pub fn seal(
     if !schema_is_known(&event.payload) {
         return Err(UNKNOWN_SCHEMA);
     }
+    if !body_fits_envelope(&meta, &event.payload) {
+        return Err(NOT_THE_CREATOR);
+    }
     let payload = serde_json::to_vec(&event.payload).map_err(|_| BAD_PAYLOAD)?;
     let (nonce, ciphertext) = key.encrypt(&associated_data(&meta), &payload, entropy)?;
     let signature = device.sign(&signed_message(&meta, &nonce, &ciphertext));
@@ -159,6 +181,7 @@ pub fn seal(
         workpack_id: meta.workpack_id,
         key_epoch: meta.key_epoch,
         device_id: meta.device_id,
+        seq: meta.seq,
         hlc: meta.hlc,
         nonce: b64::encode(&nonce),
         ciphertext: b64::encode(&ciphertext),
@@ -223,7 +246,8 @@ where
 /// Everything [`verify`] checks comes first, so no key is touched for bytes a registered
 /// device did not sign. Each failure has its own constant in this module.
 /// [`UNKNOWN_DEVICE`] and [`UNKNOWN_EPOCH`] can clear up after more of the log has synced.
-/// Every other refusal is final for these bytes.
+/// Every other refusal is final for these bytes. The last check is [`NOT_THE_CREATOR`]: a
+/// `TenderCreated` body opens only in the Work Pack its signing device opened.
 ///
 /// The caller still checks that `meta.event_id` matches the object's name, and the domain
 /// checks that the payload's author key is bound to the signing device.
@@ -246,6 +270,9 @@ where
     let payload: EventPayload = serde_json::from_slice(&payload).map_err(|_| BAD_PAYLOAD)?;
     if !schema_is_known(&payload) {
         return Err(UNKNOWN_SCHEMA);
+    }
+    if !body_fits_envelope(&meta, &payload) {
+        return Err(NOT_THE_CREATOR);
     }
     Ok(RecordedEvent { meta, payload })
 }
@@ -304,6 +331,57 @@ mod tests {
         }
     }
 
+    impl Scene {
+        /// An envelope a modified client makes: correctly encrypted and signed by a registered
+        /// device, with none of the checks `seal` runs first.
+        fn sealed_unchecked(&self, event: &RecordedEvent, signer: &DeviceIdentity) -> Wire {
+            let payload = serde_json::to_vec(&event.payload).unwrap();
+            let (nonce, ciphertext) = self.key.encrypt(&associated_data(&event.meta), &payload, &self.entropy).unwrap();
+            let mut wire = Wire {
+                event_id: event.meta.event_id,
+                workpack_id: event.meta.workpack_id,
+                key_epoch: event.meta.key_epoch,
+                device_id: event.meta.device_id,
+                seq: event.meta.seq,
+                hlc: event.meta.hlc,
+                nonce: b64::encode(&nonce),
+                ciphertext: b64::encode(&ciphertext),
+                signature: String::new(),
+            };
+            Self::resign(&mut wire, signer);
+            wire
+        }
+    }
+
+    #[test]
+    fn c_a_second_key_holder_cannot_write_a_creation_event_for_a_work_pack_that_exists() {
+        use kotev_domain::ids::CreationNonce;
+
+        let scene = scene();
+        assert_eq!(scene.open(&scene.sealed()), Ok(scene.event.clone()), "the creator's own event opens");
+
+        // The Authority's PC holds the tender key like every member. It signs a creation event
+        // of its own for the Bid Manager's Work Pack and dates it before the real one.
+        let mut forged = scene.event.clone();
+        forged.meta.event_id = id(9_001);
+        forged.meta.device_id = scene.other.device_id();
+        forged.payload.author_key_id = id(1);
+        for clock in [Hlc::new(1, 0), scene.event.meta.hlc, Hlc::new(u64::MAX, 0)] {
+            forged.meta.hlc = clock;
+            assert_eq!(seal(&forged, &scene.key, &scene.other, &scene.entropy), Err(NOT_THE_CREATOR), "at {clock}");
+            let wire = scene.sealed_unchecked(&forged, &scene.other);
+            assert_eq!(scene.open(&wire), Err(NOT_THE_CREATOR), "at {clock}");
+        }
+        // A nonce of its own choosing does not make the Work Pack ID its own either.
+        if let EventBody::TenderCreated(created) = &mut forged.payload.body {
+            created.nonce = CreationNonce::from_bytes([9; 16]);
+        }
+        assert_eq!(scene.open(&scene.sealed_unchecked(&forged, &scene.other)), Err(NOT_THE_CREATOR));
+        // Any other event from that PC opens as before.
+        forged.payload.body = EventBody::TenderSubmitted(kotev_domain::event::TenderSubmitted {});
+        assert_eq!(scene.open(&scene.sealed_unchecked(&forged, &scene.other)), Ok(forged));
+    }
+
     /// A named change to one envelope field.
     type Alteration = (&'static str, fn(&mut Wire));
 
@@ -313,13 +391,14 @@ mod tests {
         b64::encode(&bytes)
     }
 
-    /// One change to each of the eight envelope fields, made without the signing key.
-    fn every_field_altered() -> [Alteration; 8] {
+    /// One change to each of the nine envelope fields, made without the signing key.
+    fn every_field_altered() -> [Alteration; 9] {
         [
             ("event_id", |w| w.event_id = id(9_001)),
             ("workpack_id", |w| w.workpack_id = id(9_002)),
             ("key_epoch", |w| w.key_epoch += 1),
             ("device_id", |w| w.device_id = id(101)),
+            ("seq", |w| w.seq += 1),
             ("hlc", |w| w.hlc = Hlc::new(1, 0)),
             ("nonce", |w| w.nonce = flip_first_byte(&w.nonce)),
             ("ciphertext", |w| w.ciphertext = flip_first_byte(&w.ciphertext)),
@@ -369,11 +448,12 @@ mod tests {
         {
             scene.vault.store(&ContentKey::from_secret(pointed_at, scene.key.secret())).unwrap();
         }
-        let alterations: [Alteration; 5] = [
+        let alterations: [Alteration; 6] = [
             ("event_id", |w| w.event_id = id(9_001)),
             ("workpack_id", |w| w.workpack_id = id(9_002)),
             ("key_epoch", |w| w.key_epoch += 1),
             ("device_id", |w| w.device_id = id(101)),
+            ("seq", |w| w.seq += 1),
             ("hlc", |w| w.hlc = Hlc::new(1, 0)),
         ];
         for (field, alter) in alterations {

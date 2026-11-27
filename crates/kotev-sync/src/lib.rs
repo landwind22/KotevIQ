@@ -24,7 +24,8 @@ use kotev_crypto::object::MAX_OBJECT_BYTES;
 
 pub use directory::OrgDirectory;
 pub use folder::FolderTransport;
-pub use round::{PullReport, PushReport, Recovered, SectionFiles, WorkPackSync, work_pack_unreachable};
+pub use kotev_app::ports::SectionFiles;
+pub use round::{PullReport, PushReport, Recovered, WorkPackSync, work_pack_unreachable};
 
 /// The most bytes a transport reads or writes for one object, by what its name says it is.
 pub(crate) fn max_bytes(name: &ObjectName) -> usize {

@@ -47,6 +47,9 @@ pub struct Deps {
     pub policy: Arc<dyn LocalPolicy>,
 }
 
+/// How far ahead of this PC's clock a synced event's clock value may be and still be stored.
+pub const MAX_CLOCK_AHEAD_MS: i64 = 10 * 60 * 1000;
+
 /// What happened to a batch of synced events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiveReport {
@@ -54,6 +57,9 @@ pub struct ReceiveReport {
     pub stored: Vec<EventId>,
     pub rejected: Vec<Rejection>,
     pub pending: Vec<EventId>,
+    /// Events not stored, because their clock value is more than [`MAX_CLOCK_AHEAD_MS`] ahead
+    /// of this PC's clock. Offer them again later.
+    pub held: Vec<EventId>,
 }
 
 #[derive(Clone)]
@@ -73,7 +79,8 @@ impl WorkPackService {
         Self { deps, bus }
     }
 
-    /// The current state of a Work Pack, for queries.
+    /// The current state of a Work Pack, for queries. A Work Pack this PC has shredded has
+    /// no events left and folds to nothing. `shredded` tells the two apart.
     pub fn view(&self, workpack_id: WorkpackId) -> Result<Fold, AppError> {
         let roster = self.deps.rosters.roster(workpack_id)?;
         Ok(Fold::of(&roster, &self.deps.store.events(workpack_id)?))
@@ -87,6 +94,9 @@ impl WorkPackService {
             && !self.deps.policy.section_publishable(version.section_id)?
         {
             return Err(AppError::SectionPrivate);
+        }
+        if self.deps.store.shredded(workpack_id)?.is_some() {
+            return Err(DomainError::Shredded.into());
         }
         let roster = self.deps.rosters.roster(workpack_id)?;
         if roster.author(actor.key_id, actor.device_id) != Some(*actor) {
@@ -119,16 +129,32 @@ impl WorkPackService {
 
     /// Takes in events the sync adapter has already verified and decrypted.
     /// Receiving the same event twice changes nothing.
+    ///
+    /// An event whose clock value is more than [`MAX_CLOCK_AHEAD_MS`] ahead of this PC's
+    /// clock is not stored. It is reported as held, and the next pull offers it again. Once
+    /// stored, an applied event's clock value is one every later event must sort after, so
+    /// one far in the future would drag the whole tender's clock there. This check reads the
+    /// local clock, which is why it stands here at the boundary and not in the fold: the
+    /// fold stays a pure function of the stored events. The cost is that a PC whose own
+    /// clock runs far ahead has its events held by its peers until their clocks catch up.
+    /// Alert N-19 warns that key holder about the clock.
+    ///
+    /// A Work Pack this PC has shredded takes nothing.
     pub fn receive(&self, workpack_id: WorkpackId, incoming: Vec<RecordedEvent>) -> Result<ReceiveReport, AppError> {
+        if self.deps.store.shredded(workpack_id)?.is_some() {
+            return Ok(ReceiveReport::default());
+        }
         let roster = self.deps.rosters.roster(workpack_id)?;
         let mut events = self.deps.store.events(workpack_id)?;
         let mut known: BTreeSet<EventId> = events.iter().map(|e| e.meta.event_id).collect();
-        let fresh: Vec<RecordedEvent> = incoming
+        let latest_clock = u64::try_from(self.deps.clock.now().get().saturating_add(MAX_CLOCK_AHEAD_MS)).unwrap_or(0);
+        let (fresh, ahead): (Vec<RecordedEvent>, Vec<RecordedEvent>) = incoming
             .into_iter()
             .filter(|e| e.meta.workpack_id == workpack_id && known.insert(e.meta.event_id))
-            .collect();
+            .partition(|e| e.meta.hlc.wall_ms() <= latest_clock);
+        let held: Vec<EventId> = ahead.iter().map(|e| e.meta.event_id).collect();
         if fresh.is_empty() {
-            return Ok(ReceiveReport::default());
+            return Ok(ReceiveReport { held, ..ReceiveReport::default() });
         }
         let before = Fold::of(&roster, &events);
         let first_new = events.len();
@@ -143,7 +169,7 @@ impl WorkPackService {
             let event_ids = rejected.iter().map(|r| r.event_id).collect();
             self.bus.publish(Notice::EventsRejected { workpack_id, event_ids });
         }
-        Ok(ReceiveReport { pending: after.pending.iter().copied().filter(is_new).collect(), stored, rejected })
+        Ok(ReceiveReport { pending: after.pending.iter().copied().filter(is_new).collect(), stored, rejected, held })
     }
 
     /// Rewrites the read models from the stored events alone. Any projection can be dropped

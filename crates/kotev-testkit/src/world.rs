@@ -6,11 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish, ManifestEntry, ManifestPublished,
-    NewRequirement, RecordedEvent, RequirementsExtracted, SectionSeed, SectionVersionPublished, TenderCreated,
+    ApprovalReleased, CutOff, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish, KeyEpochRotated,
+    ManifestEntry, ManifestPublished, NewRequirement, RecordedEvent, RequirementsExtracted, SectionSeed,
+    SectionVersionPublished, TenderCreated,
 };
 use kotev_domain::hlc::Hlc;
-use kotev_domain::ids::{ApprovalId, DeviceId, DocId, EventId, KeyId, ReqId, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{
+    ApprovalId, CreationNonce, DeviceId, DocId, EventId, KeyId, ReqId, SectionId, Uuid7, VersionId, WorkpackId,
+};
 use kotev_domain::org::{Actor, Department, Role, Roster, RosterEntry};
 use kotev_domain::state::{Authoring, Fold, TenderState};
 use kotev_domain::tender::{
@@ -38,6 +41,11 @@ impl ReqSpec {
         Self { section, mandatory: true, pass_fail: true, weight_thousandths: 1_000 }
     }
 }
+
+/// The Work Pack the Bid Manager's PC creates at the start time with [`World::creation_nonce`].
+/// A Work Pack ID is derived from its creator, and this crate links no hash, so the value is
+/// written out here and `kotev-crypto` tests that it is the derivation.
+const WORKPACK_ID: &str = "01a2fed3-7280-71f3-88a8-dbebdbc307b9";
 
 #[derive(Debug, Clone)]
 pub struct World {
@@ -75,9 +83,10 @@ impl World {
             key_id: id(*n),
             role: *role,
             device_id: id(100 + n),
+            active: true,
         }));
         Self {
-            workpack_id: id(50),
+            workpack_id: WORKPACK_ID.parse().expect("a UUIDv7"),
             roster,
             events: Vec::new(),
             now: ts("2027-01-10T09:00:00Z"),
@@ -123,8 +132,10 @@ impl World {
     /// stays on the roster as it stays in the signed directory.
     pub fn replace_device(&mut self, key: KeyId, successor: DeviceId) -> Actor {
         let old = self.actor(key);
-        let entry = RosterEntry { key_id: key, role: old.role, device_id: successor };
-        self.roster = Roster::new(self.roster.entries().copied().chain([entry]));
+        let entry = RosterEntry { key_id: key, role: old.role, device_id: successor, active: true };
+        let kept =
+            self.roster.entries().map(|e| RosterEntry { active: e.active && e.device_id != old.device_id, ..*e });
+        self.roster = Roster::new(kept.chain([entry]));
         self.devices.insert(key, successor);
         old
     }
@@ -167,8 +178,23 @@ impl World {
         self.try_write(key, body).expect("the domain allows this event")
     }
 
+    /// The nonce of the scripted tender. With the Bid Manager's PC and the start time it
+    /// gives this world's Work Pack ID.
+    pub const fn creation_nonce() -> CreationNonce {
+        CreationNonce::from_bytes([7; 16])
+    }
+
+    /// A rotation to `new_epoch` that removes these PCs, each cut off at the last event of
+    /// it this world has settled, as the Authority's PC does.
+    pub fn rotation(&self, new_epoch: u32, removed: impl IntoIterator<Item = DeviceId>) -> KeyEpochRotated {
+        let seqs = self.fold().seqs;
+        let cut_off = |device_id| CutOff { device_id, last_seq: seqs.get(&device_id).copied().unwrap_or(0) };
+        KeyEpochRotated { new_epoch, cut_offs: removed.into_iter().map(cut_off).collect() }
+    }
+
     pub fn create_tender(&mut self) -> &mut Self {
         let body = EventBody::TenderCreated(TenderCreated {
+            nonce: Self::creation_nonce(),
             tender_id: id(70),
             org_id: id(71),
             title: text("Gas Pipeline EPC, Lot 2"),

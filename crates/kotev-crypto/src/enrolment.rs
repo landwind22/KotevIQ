@@ -195,7 +195,12 @@ mod tests {
         }
 
         fn signed(&self, serial: u64) -> Vec<u8> {
-            directory::sign(&Directory { serial, ..self.directory.clone() }, &self.authority).unwrap()
+            directory::sign(
+                &Directory { serial, ..self.directory.clone() },
+                &self.authority,
+                kotev_domain::org::Package::Core,
+            )
+            .unwrap()
         }
 
         fn pinned(&self, serial: u64) -> Pinned {
@@ -298,7 +303,7 @@ mod tests {
         let mut elsewhere = org.directory.clone();
         elsewhere.org_id = id(72);
         elsewhere.serial = 9;
-        let foreign = directory::sign(&elsewhere, &org.authority).unwrap();
+        let foreign = directory::sign(&elsewhere, &org.authority, kotev_domain::org::Package::Core).unwrap();
         assert_eq!(adopt(&pinned, &foreign), Err(WRONG_ORGANISATION));
     }
 

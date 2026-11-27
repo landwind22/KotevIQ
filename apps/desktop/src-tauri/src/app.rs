@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use kotev_app::ports::{
-    Clock, IdGenerator, ObjectName, ParsedDocument, PortError, PortErrorKind, PortResult, Transport,
+    Clock, IdGenerator, ObjectName, ParsedDocument, PortError, PortErrorKind, PortResult, SectionFiles as _, Transport,
+    WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, WorkPackService};
 use kotev_audit::AuditError;
@@ -20,23 +21,22 @@ use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::object::seal_object;
-use kotev_crypto::{DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, envelope};
+use kotev_crypto::{DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, creation, envelope};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested};
 use kotev_domain::ids::{DeviceId, DocId, EventId, SectionId, Uuid7, VersionId, WorkpackId};
-use kotev_domain::org::Actor;
-use kotev_domain::state::TenderState;
+use kotev_domain::org::{Actor, Package};
 use kotev_domain::tender::TenderStatus;
 use kotev_domain::time::{TzName, UtcMillis};
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{Extraction, extract, scan};
 use kotev_store::Store;
 use kotev_sync::round::UNREACHABLE_AFTER_MS;
-use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, SectionFiles as _, WorkPackSync};
+use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, WorkPackSync};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::files::{DiskSectionFiles, write_atomically};
+use crate::files::write_atomically;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
 
 /// The data folder cannot be created, read or written.
@@ -61,7 +61,7 @@ const MAX_LOCAL_FILE_BYTES: u64 = 1024 * 1024;
 /// Where one PC keeps its data, and where its organisation keeps the Work Packs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// This PC's own folder: the encrypted store and the section files. It is under Local
+    /// This PC's own folder: the encrypted store, which also holds the section files. It is under Local
     /// app data, never Roaming, so no profile sync carries it off the PC.
     pub data_dir: PathBuf,
     /// The shared Work Pack folder the organisation chose.
@@ -234,7 +234,6 @@ pub struct App {
     pub(crate) org: Arc<OrgDirectory>,
     pub(crate) service: WorkPackService,
     sync: WorkPackSync,
-    files: Arc<DiskSectionFiles>,
     pub(crate) clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
     entropy: Arc<dyn Entropy>,
@@ -272,12 +271,11 @@ impl App {
             policy: store.clone(),
         };
         let service = WorkPackService::new(deps, Bus::default());
-        let files = Arc::new(DiskSectionFiles::new(&config.data_dir)?);
         let sync = WorkPackSync {
             service: service.clone(),
             store: store.clone(),
             transport: Arc::new(SharedFolder(config.workpack_dir.clone())),
-            files: files.clone(),
+            files: store.clone(),
             identity: identity.clone(),
             directory: org.clone(),
             vault: store.clone(),
@@ -292,7 +290,6 @@ impl App {
             org,
             service,
             sync,
-            files,
             clock: platform.clock,
             ids: platform.ids,
             entropy: platform.entropy,
@@ -313,9 +310,10 @@ impl App {
     }
 
     /// The Authority's PC signs the next device directory and takes it up itself. The bytes
-    /// go to each team PC once, and through the Work Pack after that (ADR-0016).
-    pub fn sign_directory(&self, listed: &Directory) -> PortResult<Vec<u8>> {
-        let signed = directory::sign(listed, &self.identity)?;
+    /// go to each team PC once, and through the Work Pack after that (ADR-0016). A list with
+    /// more active PCs than the organisation's licence `package` has keys is refused (C-01).
+    pub fn sign_directory(&self, listed: &Directory, package: Package) -> PortResult<Vec<u8>> {
+        let signed = directory::sign(listed, &self.identity, package)?;
         if self.org.pinned().is_ok() {
             self.org.adopt(&signed)?;
         } else {
@@ -344,8 +342,11 @@ impl App {
 
     /// Opens a new Work Pack for a tender and makes its first content key. Works offline: the
     /// next sync grants the key to every active PC before it uploads the tender.
+    ///
+    /// The Work Pack ID is derived from this PC, the tender's nonce and the time, so no other
+    /// PC can write a creation event for it. Draw the nonce with `creation::new_nonce`.
     pub fn open_work_pack(&self, tender: TenderCreated) -> Result<WorkpackId, AppError> {
-        let workpack_id: WorkpackId = self.ids.next().into();
+        let workpack_id = creation::workpack_id(self.identity.device_id(), &tender.nonce, self.clock.now());
         self.sync.open_work_pack(workpack_id, &self.actor()?, tender)?;
         self.remember(workpack_id)?;
         Ok(workpack_id)
@@ -404,19 +405,20 @@ impl App {
             parent_version_id: last.map(|v| v.version_id),
         };
         // The push refuses a version whose sealed file is missing, so the file comes first.
-        self.files.keep(version_id, &sealed.bytes, draft)?;
+        self.store.keep(workpack_id, version_id, &sealed.bytes, draft)?;
         match self.service.execute(workpack_id, &self.actor()?, EventBody::SectionVersionPublished(body)) {
             Ok(_) => Ok(version_id),
             Err(error) => {
-                self.files.forget(version_id)?;
+                self.store.forget_section(version_id)?;
                 Err(error)
             }
         }
     }
 
-    /// The decrypted draft of a section version this PC holds.
+    /// The decrypted draft of a section version this PC holds. It is read from the encrypted
+    /// store, the only place a draft is kept.
     pub fn section_draft(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
-        self.files.draft(version_id)
+        self.store.section_draft(version_id)
     }
 
     /// Pushes this PC's outbox, then pulls every Work Pack it takes part in and every one in
@@ -435,12 +437,8 @@ impl App {
                 Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => report.offline = true,
                 Err(error) => return Err(error),
             }
-            let state = self.service.view(workpack_id)?.state;
-            if state.tender.is_some() {
+            if self.service.view(workpack_id)?.state.tender.is_some() {
                 self.remember(workpack_id)?;
-            }
-            if state.tender.as_ref().is_some_and(|t| t.status == TenderStatus::Shredded) {
-                self.forget_section_files(&state)?;
             }
         }
         let mut local = self.lock_local()?;
@@ -455,9 +453,13 @@ impl App {
     }
 
     /// The Authority destroys a closed tender (FR-23, FR-88): writes the shred event if it is
-    /// not written yet, uploads it, destroys this PC's keys and deletes its section copies.
-    /// Every other PC does the same on its next sync. Safe to run again after a failure.
+    /// not written yet, uploads it, and then removes the tender from this PC: its keys, its
+    /// events, its read models and its section copies. Every other PC does the same on its
+    /// next sync. Safe to run again after a failure.
     pub fn shred(&self, workpack_id: WorkpackId, reason: ShredReason) -> Result<(), AppError> {
+        if self.store.shredded(workpack_id)?.is_some() {
+            return Ok(());
+        }
         let state = self.service.view(workpack_id)?.state;
         if state.tender.as_ref().is_none_or(|t| t.status != TenderStatus::Shredded) {
             self.execute(workpack_id, EventBody::TenderShredRequested(TenderShredRequested { reason }))?;
@@ -465,13 +467,7 @@ impl App {
         if let Some(error) = self.sync.push().stopped {
             return Err(error.into());
         }
-        self.sync.shred(workpack_id)?;
-        self.forget_section_files(&self.service.view(workpack_id)?.state)?;
-        Ok(())
-    }
-
-    fn forget_section_files(&self, state: &TenderState) -> PortResult<()> {
-        state.sections.values().flat_map(|s| &s.versions).try_for_each(|v| self.files.forget(v.version_id))
+        self.sync.shred(workpack_id)
     }
 
     /// Whether this PC still holds a tender's key of one epoch.

@@ -175,7 +175,7 @@ pub(crate) fn write(
     };
     sync(conn, &TENDER, &workpack, vec![tender_row(&workpack, tender, state.round_in_progress)?])?;
     let tid = tender.tender_id.to_string();
-    sync(conn, &REMOVED_DEVICE, &tid, state.removed_devices.iter().map(|d| vec![text(&tid), text(d)]).collect())?;
+    sync(conn, &REMOVED_DEVICE, &tid, state.removed_devices.keys().map(|d| vec![text(&tid), text(d)]).collect())?;
     sync(conn, &DOCUMENT, &tid, document_rows(&tid, state)?)?;
     sync(conn, &DEADLINE_CHANGE, &tid, deadline_change_rows(&tid, state))?;
     sync(conn, &SECTION, &tid, section_rows(&tid, state)?)?;

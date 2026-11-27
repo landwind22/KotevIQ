@@ -27,19 +27,25 @@ use kotev_domain::ids::WorkpackId;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
-use crate::{Store, db};
+use crate::{Store, db, shred};
 
 /// The write-ahead log could not be emptied, so an earlier page image may still hold the key.
 /// The delete itself is done. Running it again is safe.
 pub const SHRED_INCOMPLETE: PortError =
     PortError::new(PortErrorKind::Unavailable, "the write-ahead log could not be emptied after a key delete");
+/// The Work Pack was shredded on this PC, so no key of it is kept.
+pub const SHREDDED: PortError = PortError::new(PortErrorKind::Denied, "the work pack was shredded on this PC");
 /// The stored pin is not a public key, an organisation ID and a serial.
 pub const PIN_CORRUPT: PortError = PortError::new(PortErrorKind::Corrupt, "pinned directory row");
 
 impl KeyVault for Store {
+    /// A Work Pack this PC has shredded holds no key again.
     fn store(&self, key: &ContentKey) -> PortResult<()> {
         let conn = self.conn()?;
         let (id, bytes) = (key.id(), key.to_keystore_bytes());
+        if shred::tombstone(&conn, id.workpack_id)?.is_some() {
+            return Err(SHREDDED);
+        }
         match read_key(&conn, id)? {
             Some(held) if *held == *bytes => Ok(()),
             Some(_) => Err(KEY_CONFLICT),
@@ -92,7 +98,7 @@ fn read_key(conn: &Connection, id: ContentKeyId) -> PortResult<Option<Zeroizing<
 
 /// Copies every changed page into the database file and cuts the log to zero bytes. Until
 /// then the log holds the page as it was before the delete, key included.
-fn empty_the_log(conn: &Connection) -> PortResult<()> {
+pub(crate) fn empty_the_log(conn: &Connection) -> PortResult<()> {
     let blocked: i64 =
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).map_err(|_| SHRED_INCOMPLETE)?;
     if blocked == 0 { Ok(()) } else { Err(SHRED_INCOMPLETE) }

@@ -260,7 +260,9 @@ impl KeyRing {
         let bound = self.holders.values().filter_map(|h| Some((h.device_id?, h.key_id)));
         let retired = self.retired.iter().map(|(device_id, key_id)| (*device_id, *key_id));
         Roster::new(bound.chain(retired).filter_map(|(device_id, key_id)| {
-            Some(RosterEntry { key_id, role: self.holders.get(&key_id)?.role, device_id })
+            let holder = self.holders.get(&key_id)?;
+            let active = holder.status == KeyStatus::Active && holder.device_id == Some(device_id);
+            Some(RosterEntry { key_id, role: holder.role, device_id, active })
         }))
     }
 }
@@ -271,6 +273,9 @@ pub struct RosterEntry {
     pub key_id: KeyId,
     pub role: Role,
     pub device_id: DeviceId,
+    /// Whether the PC takes part now, as the signed device directory lists it. Only the
+    /// Authority's entry is read for this: it says whose removals of other PCs are final.
+    pub active: bool,
 }
 
 /// Every PC the organisation has ever registered, with the key each was bound to.
@@ -296,6 +301,12 @@ impl Roster {
 
     pub fn entries(&self) -> impl Iterator<Item = &RosterEntry> {
         self.entries.values()
+    }
+
+    /// The PC the Authority key is on now. A PC it replaced keeps the Authority role on the
+    /// roster and is not active.
+    pub fn active_authority(&self) -> Option<DeviceId> {
+        self.entries.values().find(|e| e.active && e.role == Role::Authority).map(|e| e.device_id)
     }
 }
 
@@ -405,6 +416,21 @@ mod tests {
         assert_eq!(roster.author(key(3), device(4)).map(|a| a.device_id), Some(device(4)), "its successor");
         assert_eq!(roster.author(key(4), device(5)).map(|a| a.role), Some(Role::DepartmentLead), "a revoked key's PC");
         assert_eq!(roster.entries().count(), 3);
+        let active: Vec<_> = roster.entries().filter(|e| e.active).map(|e| e.device_id).collect();
+        assert_eq!(active, [device(4)], "only the PC a live key is bound to now");
+    }
+
+    #[test]
+    fn the_roster_names_the_pc_the_authority_key_is_on_now() {
+        let mut ring = ring_with(Package::Core, 0);
+        assert_eq!(ring.roster().active_authority(), None, "issued, never activated");
+        ring.activate(key(1), device(1), at(1)).unwrap();
+        ring.activate(key(2), device(2), at(1)).unwrap();
+        assert_eq!(ring.roster().active_authority(), Some(device(1)));
+        let _ = ring.reassign(key(1), "next authority").unwrap();
+        assert_eq!(ring.roster().active_authority(), None, "the old PC keeps the role and is not active");
+        ring.activate(key(1), device(9), at(2)).unwrap();
+        assert_eq!(ring.roster().active_authority(), Some(device(9)));
     }
 
     #[test]

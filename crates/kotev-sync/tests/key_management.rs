@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::{Peer, Team, scripted, shared_folder, team_on};
 use kotev_app::AppError;
-use kotev_app::ports::{AuditLog as _, ObjectKind, ObjectName, Transport as _};
+use kotev_app::ports::{AuditLog as _, ObjectKind, ObjectName, Transport as _, WorkPackStore as _};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::{self, PinStore as _, RePin};
@@ -24,6 +24,7 @@ use kotev_domain::event::{
 };
 use kotev_domain::ids::{DeviceId, EventId, VersionId};
 use kotev_domain::org::Role;
+use kotev_domain::state::TenderState;
 use kotev_domain::tender::{DocKind, Outcome, TenderStatus};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::directory::RE_PINNED;
@@ -224,6 +225,7 @@ fn e_07_a_revoked_pc_gets_no_key_of_the_new_epoch_and_a_later_key_from_anyone_bu
         &forged_key,
         GrantTo::Device(&hse_public),
         &team.peer(bid_manager).identity,
+        None,
         team.entropy.as_ref(),
     );
     let forged = forged.unwrap();
@@ -257,14 +259,15 @@ fn c_10_a_rotation_event_from_anyone_but_the_authority_is_stored_refused_and_mov
             workpack_id: wp,
             key_epoch: 1,
             device_id: bid_manager.device_id(),
-            hlc: fold.clock.tick(now),
+            seq: fold.seqs[&bid_manager.device_id()] + 1,
+            hlc: fold.clock.tick(now).unwrap(),
         },
         payload: EventPayload {
             v: 1,
             author_key_id: bid_manager.key_id,
             created_at: now,
             prev_event_ids: fold.heads.iter().copied().collect(),
-            body: EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, removed_device_ids: BTreeSet::new() }),
+            body: EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, cut_offs: Vec::new() }),
         },
     };
     let key = bid_manager.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
@@ -316,7 +319,7 @@ fn host_directory(team: &Team, serial: u64) -> (DeviceIdentity, Vec<u8>) {
         role: Role::Authority,
         status: DeviceStatus::Active,
     });
-    let signed = directory::sign(&listed, &host).unwrap();
+    let signed = directory::sign(&listed, &host, kotev_domain::org::Package::Core).unwrap();
     (host, signed)
 }
 
@@ -330,7 +333,7 @@ fn adr_0016_a_directory_signed_by_any_other_key_is_refused_and_reported_while_th
     transport.put(wp, &ObjectName::directory(9), &forged).unwrap();
     let host_key = ContentKey::from_keystore_bytes(ContentKeyId { workpack_id: wp, epoch: 5 }, &[9; 32]);
     let hse_public = team.peer(hse).identity.public().unwrap();
-    let host_grant = grant::issue(&host_key, GrantTo::Device(&hse_public), &host, team.entropy.as_ref()).unwrap();
+    let host_grant = grant::issue(&host_key, GrantTo::Device(&hse_public), &host, None, team.entropy.as_ref()).unwrap();
     transport.put(wp, &host_grant.name, &host_grant.bytes).unwrap();
     team.set_clocks(later(&team, 60));
     let genuine = team.write(authority, flag(true));
@@ -479,7 +482,7 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
         status: DeviceStatus::Active,
     });
     team.listed.serial += 1;
-    team.signed = directory::sign(&team.listed, &new_pc.identity).unwrap();
+    team.signed = directory::sign(&team.listed, &new_pc.identity, kotev_domain::org::Package::Core).unwrap();
     team.enrol(&new_pc);
     assert_eq!(new_pc.pull(wp).stored, Vec::new(), "without a key nothing opens");
 
@@ -491,7 +494,7 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
     let made_up = ContentKey::from_keystore_bytes(ContentKeyId { workpack_id: wp, epoch: 9 }, &[9; 32]);
     let slot = recovery.agreement_public().unwrap();
     let forged =
-        grant::issue(&made_up, GrantTo::Recovery(&slot), &team.peer(bid_manager).identity, team.entropy.as_ref())
+        grant::issue(&made_up, GrantTo::Recovery(&slot), &team.peer(bid_manager).identity, None, team.entropy.as_ref())
             .unwrap();
     transport.put(wp, &forged.name, &forged.bytes).unwrap();
 
@@ -537,7 +540,8 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
     assert!(taken.refused.is_empty() && taken.waiting.is_empty(), "{taken:?}");
     assert!(team_pc.holds_key(wp, 3) && !lost.holds_key(wp, 3));
     assert_eq!(team_pc.fold(wp).state.tender.unwrap().key_epoch, 3);
-    assert_eq!(team_pc.fold(wp).state.removed_devices, BTreeSet::from([finance_pc, lost.device_id()]));
+    let removed: BTreeSet<DeviceId> = team_pc.fold(wp).state.removed_devices.keys().copied().collect();
+    assert_eq!(removed, BTreeSet::from([finance_pc, lost.device_id()]));
 }
 
 fn document() -> kotev_domain::event::DocumentAdded {
@@ -552,10 +556,19 @@ fn document() -> kotev_domain::event::DocumentAdded {
 }
 
 #[test]
-fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_vault_holds_no_key() {
+fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_holds_no_key_event_or_draft_of_it() {
     let (dir, _transport, team) = team_with_the_scripted_tender();
     let (wp, authority, hse) = (team.workpack_id(), team.peer(team.world.authority), team.peer(team.world.hse_lead));
     assert_eq!(authority.sync.shred(wp), Err(AppError::Port(SHRED_NOT_REQUESTED)), "an open tender keeps its key");
+    let version = hse_version(&team);
+    let tender_id = hse.fold(wp).state.tender.unwrap().tender_id;
+    let holds_nothing = |pc: &Peer| {
+        assert_eq!(pc.store.events(wp).unwrap(), Vec::new(), "no event of the tender is left to fold");
+        assert_eq!(pc.fold(wp).state, TenderState::default(), "so no title and no requirement can be read back");
+        assert_eq!(pc.files.draft(version), None, "nor a section draft");
+        assert!(!pc.holds_key(wp, 1), "the vault holds no key for the tender");
+        assert_eq!(pc.store.shredded(wp).unwrap().map(|gone| gone.tender_id), Some(tender_id), "only the tombstone");
+    };
 
     team.set_clocks(later(&team, 60));
     let withdrawn = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
@@ -566,15 +579,18 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_vault_h
 
     // The shred event is sealed under the tender's key, so it has to leave first.
     assert_eq!(authority.sync.shred(wp), Err(AppError::Port(SHRED_WAITS_FOR_PUSH)));
-    assert!(authority.holds_key(wp, 1));
+    assert!(authority.holds_key(wp, 1) && authority.files.draft(version).is_some());
     assert_eq!(authority.sync.push().stopped, None);
     assert_eq!(authority.sync.shred(wp), Ok(()));
     assert_eq!(authority.sync.shred(wp), Ok(()), "running it again is safe");
+    holds_nothing(authority);
 
     // The grants are still in the folder. A pull does not take the key back.
     assert!(stored_file(&dir, &team, &ObjectName::key_grant(1, authority.device_id())).is_file());
     assert_eq!(authority.pull(wp), PullReport::default());
-    assert!(!authority.holds_key(wp, 1), "the vault holds no key for the tender");
+    holds_nothing(authority);
+    let written_after = authority.service.execute(wp, &authority.actor(), flag(true));
+    assert_eq!(written_after, Err(AppError::Domain(DomainError::Shredded)), "and nothing is written to it again");
     let envelope_bytes = fs::read(stored_file(&dir, &team, &ObjectName::event(shredded))).unwrap();
     let directory = authority.org.current().unwrap();
     assert_eq!(
@@ -583,14 +599,14 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_vault_h
         "nothing of the Work Pack decrypts on this PC"
     );
 
-    // Every other PC destroys its key when it applies the shred event.
-    assert!(hse.holds_key(wp, 1));
+    // Every other PC removes the tender in the commit that applies the shred event.
+    assert!(hse.holds_key(wp, 1) && hse.files.draft(version).is_some());
+    assert!(!hse.fold(wp).state.requirements.is_empty());
     let report = hse.pull(wp);
     assert!(report.stored.contains(&shredded));
-    assert_eq!(hse.fold(wp).state.tender.unwrap().status, TenderStatus::Shredded);
-    assert!(!hse.holds_key(wp, 1));
+    holds_nothing(hse);
     assert_eq!(hse.pull(wp), PullReport::default());
-    assert!(!hse.holds_key(wp, 1));
+    holds_nothing(hse);
 
     // A shredded tender is never fetched again, so no grant can be read back even for a
     // moment: with the Work Pack gone, a pull still returns at once.

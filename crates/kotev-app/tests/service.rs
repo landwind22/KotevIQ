@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kotev_app::ports::{AuditLog, WorkPackStore};
-use kotev_app::{AppError, Notice};
+use kotev_app::{AppError, MAX_CLOCK_AHEAD_MS, Notice, ReceiveReport};
 use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
 use kotev_domain::event::{CriticalFlagSet, EventBody, RecordedEvent};
+use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::KeyId;
 use kotev_domain::org::{Actor, Role};
 use kotev_domain::readiness::Band;
 use kotev_domain::tender::RequirementStatus;
+use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{evidence, id};
@@ -249,6 +251,59 @@ fn e_01_a_band_or_gate_change_raises_a_readiness_notice() {
     assert_eq!(seen.iter().filter(|n| matches!(n, Notice::EventsCommitted { local: true, .. })).count(), 2);
 }
 
+fn at(millis: i64) -> UtcMillis {
+    UtcMillis::new(millis).unwrap()
+}
+
+#[test]
+fn d_an_event_whose_clock_is_more_than_ten_minutes_ahead_is_held_until_this_pcs_clock_catches_up() {
+    let mut world = scripted();
+    let pcs = pcs(&world);
+    let hse = &pcs[&world.hse_lead];
+    hse.service.receive(world.workpack_id, world.events.clone()).unwrap();
+    let held_before = hse.store.events(world.workpack_id).unwrap().len();
+
+    // The Authority's PC clock runs an hour ahead of this one.
+    let here = world.now;
+    world.now = at(here.get() + 3_600_000);
+    let ahead = world.write(world.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
+    let event = world.events.last().unwrap().clone();
+    let event_time = i64::try_from(event.meta.hlc.wall_ms()).unwrap();
+
+    for clock in [here, at(event_time - MAX_CLOCK_AHEAD_MS - 1)] {
+        hse.clock.set(clock);
+        let report = hse.service.receive(world.workpack_id, vec![event.clone()]).unwrap();
+        assert_eq!(report, ReceiveReport { held: vec![ahead], ..ReceiveReport::default() });
+        assert_eq!(hse.store.events(world.workpack_id).unwrap().len(), held_before, "a held event is not stored");
+        assert!(!hse.service.view(world.workpack_id).unwrap().state.tender.unwrap().critical);
+    }
+
+    hse.clock.set(at(event_time - MAX_CLOCK_AHEAD_MS));
+    let report = hse.service.receive(world.workpack_id, vec![event]).unwrap();
+    assert_eq!(report, ReceiveReport { stored: vec![ahead], ..ReceiveReport::default() }, "ten minutes is in reach");
+    assert!(hse.service.view(world.workpack_id).unwrap().state.tender.unwrap().critical);
+}
+
+#[test]
+fn d_an_event_with_the_largest_clock_value_is_never_stored_so_writing_goes_on() {
+    let mut world = scripted();
+    let pcs = pcs(&world);
+    let authority = &pcs[&world.authority];
+    authority.service.receive(world.workpack_id, world.events.clone()).unwrap();
+
+    // A member's modified client signs an event the rules allow, with the last clock value there is.
+    let version = world.version_body(world.finance_section);
+    let mut poison = world.draft(world.finance_lead, EventBody::SectionVersionPublished(version)).unwrap();
+    poison.meta.hlc = Hlc::new(u64::MAX, u16::MAX);
+    let report = authority.service.receive(world.workpack_id, vec![poison.clone()]).unwrap();
+    assert_eq!(report.held, [poison.meta.event_id]);
+
+    let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
+    let written = authority.service.execute(world.workpack_id, &world.actor(world.authority), flag);
+    assert!(written.is_ok(), "{written:?}");
+    assert!(authority.service.view(world.workpack_id).unwrap().state.tender.unwrap().critical);
+}
+
 #[test]
 fn a_synced_event_that_breaks_a_rule_is_stored_reported_and_not_applied() {
     let mut world = scripted();
@@ -260,6 +315,7 @@ fn a_synced_event_that_breaks_a_rule_is_stored_reported_and_not_applied() {
     let mut forged =
         world.draft(world.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })).unwrap();
     forged.meta.device_id = world.device(world.hse_lead);
+    forged.meta.seq = world.fold().seqs[&forged.meta.device_id] + 1;
     let report = authority.service.receive(world.workpack_id, vec![forged.clone()]).unwrap();
 
     assert_eq!(report.stored, [forged.meta.event_id]);

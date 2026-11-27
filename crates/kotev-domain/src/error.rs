@@ -14,6 +14,8 @@ pub enum DomainError {
     MalformedHlc,
     #[error("a SHA-256 fingerprint must be 64 lowercase hex characters")]
     MalformedDigest,
+    #[error("a creation nonce must be 32 lowercase hex characters")]
+    MalformedNonce,
     #[error("a required text field is empty")]
     EmptyText,
     #[error("a weight must be greater than zero (C-05)")]
@@ -53,8 +55,14 @@ pub enum DomainError {
     DuplicateDepartment,
     #[error("a device's clock value must increase with every event (C-08)")]
     ClockNotIncreasing,
+    #[error("a device numbers its events in order and uses each number once (C-08)")]
+    SequenceReused,
+    #[error("the hybrid logical clock has no later value")]
+    ClockExhausted,
     #[error("a superseded requirement is read-only (C-16)")]
     Superseded,
+    #[error("only an addendum supersedes or withdraws a requirement (C-16)")]
+    AddendumRequired,
     #[error("a requirement is met only with unexpired evidence or a logged Authority reason (C-04)")]
     MetWithoutEvidence,
     #[error("a manifest may set only a working status")]

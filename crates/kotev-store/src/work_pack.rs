@@ -1,12 +1,14 @@
 //! `WorkPackStore`: the event log, the outbox and the commit that writes them with the read
-//! models and the audit entries in one transaction.
+//! models and the audit entries in one transaction. A commit whose fold is shredded also
+//! purges the Work Pack ([`crate::shred`]).
 
-use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, WorkPackStore};
+use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, Tombstone, WorkPackStore};
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{EventId, WorkpackId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
-use crate::{Store, audit, db, encoding_error, project};
+use crate::keys::{self, SHREDDED};
+use crate::{Store, audit, db, encoding_error, project, shred};
 
 impl WorkPackStore for Store {
     fn events(&self, workpack_id: WorkpackId) -> PortResult<Vec<RecordedEvent>> {
@@ -25,6 +27,9 @@ impl WorkPackStore for Store {
         // The projection writes parents and children in whatever order the triggers need; the
         // foreign keys are checked once, at COMMIT.
         tx.pragma_update(None, "defer_foreign_keys", true).map_err(db("defer foreign keys"))?;
+        if !commit.new_events.is_empty() && shred::tombstone(&tx, commit.workpack_id)?.is_some() {
+            return Err(SHREDDED);
+        }
         for event in commit.new_events {
             if event.meta.workpack_id != commit.workpack_id {
                 return Err(PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));
@@ -38,7 +43,23 @@ impl WorkPackStore for Store {
         for entry in commit.audit {
             audit::append(&tx, self.digest.as_ref(), entry.clone())?;
         }
-        tx.commit().map_err(db("commit"))
+        let tombstone = commit
+            .fold
+            .state
+            .tender
+            .as_ref()
+            .and_then(|tender| Some(Tombstone { tender_id: tender.tender_id, shredded_at: tender.shredded_at? }));
+        let purged = match tombstone {
+            Some(tombstone) => shred::purge(&tx, commit.workpack_id, tombstone)?,
+            None => false,
+        };
+        tx.commit().map_err(db("commit"))?;
+        // The log still holds the purged pages as they were before this commit.
+        if purged { keys::empty_the_log(&conn) } else { Ok(()) }
+    }
+
+    fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
+        shred::tombstone(&*self.conn()?, workpack_id)
     }
 
     fn outbox(&self, limit: usize) -> PortResult<Vec<RecordedEvent>> {

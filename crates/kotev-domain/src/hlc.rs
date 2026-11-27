@@ -25,24 +25,30 @@ impl Hlc {
         Self { wall_ms, counter }
     }
 
+    /// The wall-clock part, in milliseconds since the Unix epoch.
+    pub const fn wall_ms(self) -> u64 {
+        self.wall_ms
+    }
+
     /// The next clock value for an event written on this device.
-    #[must_use]
-    pub fn tick(self, now: UtcMillis) -> Self {
+    ///
+    /// Fails only at the largest value there is. A clock that stood still there would give a
+    /// new event a value that sorts at or below what exists, so the author is told instead.
+    pub fn tick(self, now: UtcMillis) -> Result<Self, DomainError> {
         let now_ms = u64::try_from(now.get()).unwrap_or(0);
-        if now_ms > self.wall_ms { Self::new(now_ms, 0) } else { self.successor() }
+        if now_ms > self.wall_ms { Ok(Self::new(now_ms, 0)) } else { self.successor() }
     }
 
     /// The next clock value after this device has seen `remote`.
     /// The result is greater than both, so an event always sorts after what its author had seen.
-    #[must_use]
-    pub fn merge(self, remote: Self, now: UtcMillis) -> Self {
+    pub fn merge(self, remote: Self, now: UtcMillis) -> Result<Self, DomainError> {
         self.max(remote).tick(now)
     }
 
-    fn successor(self) -> Self {
+    fn successor(self) -> Result<Self, DomainError> {
         match self.counter.checked_add(1) {
-            Some(counter) => Self::new(self.wall_ms, counter),
-            None => Self::new(self.wall_ms.saturating_add(1), 0),
+            Some(counter) => Ok(Self::new(self.wall_ms, counter)),
+            None => self.wall_ms.checked_add(1).map(|wall_ms| Self::new(wall_ms, 0)).ok_or(DomainError::ClockExhausted),
         }
     }
 }
@@ -98,8 +104,8 @@ mod tests {
 
     #[test]
     fn c_08_tick_moves_forward_even_when_the_wall_clock_goes_back() {
-        let first = Hlc::ZERO.tick(at(5_000));
-        let second = first.tick(at(4_000));
+        let first = Hlc::ZERO.tick(at(5_000)).unwrap();
+        let second = first.tick(at(4_000)).unwrap();
         assert_eq!(first, Hlc::new(5_000, 0));
         assert_eq!(second, Hlc::new(5_000, 1));
     }
@@ -107,20 +113,28 @@ mod tests {
     #[test]
     fn the_counter_rolls_into_the_wall_time_instead_of_wrapping() {
         let full = Hlc::new(5_000, u16::MAX);
-        assert_eq!(full.tick(at(5_000)), Hlc::new(5_001, 0));
+        assert_eq!(full.tick(at(5_000)), Ok(Hlc::new(5_001, 0)));
+    }
+
+    #[test]
+    fn d_the_largest_clock_value_has_no_successor_and_the_author_is_told() {
+        let last = Hlc::new(u64::MAX, u16::MAX);
+        assert_eq!(last.tick(at(5_000)), Err(DomainError::ClockExhausted));
+        assert_eq!(Hlc::ZERO.merge(last, at(5_000)), Err(DomainError::ClockExhausted));
+        assert_eq!(Hlc::new(u64::MAX, u16::MAX - 1).tick(at(5_000)), Ok(last), "the last value is still reached");
     }
 
     proptest! {
         #[test]
         fn c_08_tick_is_strictly_increasing(wall in 0u64..u64::MAX / 2, counter: u16, now in 0i64..4_000_000_000_000) {
             let before = Hlc::new(wall, counter);
-            prop_assert!(before.tick(at(now)) > before);
+            prop_assert!(before.tick(at(now)).unwrap() > before);
         }
 
         #[test]
         fn merge_is_greater_than_both_inputs(a in 0u64..1 << 50, b in 0u64..1 << 50, ca: u16, cb: u16, now in 0i64..4_000_000_000_000) {
             let (local, remote) = (Hlc::new(a, ca), Hlc::new(b, cb));
-            let merged = local.merge(remote, at(now));
+            let merged = local.merge(remote, at(now)).unwrap();
             prop_assert!(merged > local && merged > remote);
         }
 

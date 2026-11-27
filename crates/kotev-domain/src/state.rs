@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::event::{
-    ApprovalReleased, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, EventMeta, EventPayload,
+    ApprovalReleased, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, EventMeta, EventPayload,
     ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved,
     MissingItemWaived, OutcomeRecorded, RecordedEvent, RequirementOverridden, RequirementReassigned,
     RequirementsExtracted, ReviewDecided, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
@@ -48,8 +48,10 @@ pub struct TenderState {
     pub deadline_changes: Vec<DeadlineChange>,
     pub approvals: Vec<Approval>,
     pub round_in_progress: Option<RoundInProgress>,
-    /// PCs a key rotation removed. Their later events are refused; their earlier ones stand.
-    pub removed_devices: BTreeSet<DeviceId>,
+    /// PCs a key rotation removed, each with the last sequence number accepted from it. The
+    /// fold fills this in before it applies any event (see [`Fold::of`]). `apply` never
+    /// changes it.
+    pub removed_devices: BTreeMap<DeviceId, u64>,
 }
 
 impl TenderState {
@@ -60,9 +62,6 @@ impl TenderState {
 
     /// Applies one event, or refuses it and leaves the state untouched.
     pub fn apply(&mut self, author: &Actor, at: UtcMillis, body: &EventBody) -> Result<(), DomainError> {
-        if self.removed_devices.contains(&author.device_id) {
-            return Err(DomainError::NotAllowed);
-        }
         if let EventBody::TenderCreated(e) = body {
             return self.create(at, e);
         }
@@ -72,7 +71,7 @@ impl TenderState {
         match body {
             EventBody::TenderCreated(_) => Err(DomainError::TenderExists),
             EventBody::DocumentAdded(e) => self.add_document(at, e),
-            EventBody::RequirementsExtracted(e) => self.extract_requirements(at, e),
+            EventBody::RequirementsExtracted(e) => self.extract_requirements(author, at, e),
             EventBody::RequirementReassigned(e) => self.reassign_requirement(author, e),
             EventBody::DeadlineConfirmed(e) => self.confirm_deadline(author, at, e),
             EventBody::DeadlineChanged(e) => self.change_deadline(author, at, e),
@@ -220,9 +219,24 @@ impl TenderState {
         Ok(())
     }
 
-    fn extract_requirements(&mut self, at: UtcMillis, e: &RequirementsExtracted) -> Result<(), DomainError> {
+    fn extract_requirements(
+        &mut self,
+        author: &Actor,
+        at: UtcMillis,
+        e: &RequirementsExtracted,
+    ) -> Result<(), DomainError> {
         self.require_status(BEFORE_SUBMISSION)?;
         let doc = self.documents.get(&e.doc_id).ok_or(DomainError::UnknownReference)?;
+        // Any key holder may add requirements (FR-01). Taking one off the list changes what
+        // every section answers, so only those who run the bid may, and only for an addendum.
+        if !e.superseded.is_empty() {
+            if !author.runs_the_bid() {
+                return Err(DomainError::NotAllowed);
+            }
+            if !matches!(doc.kind, DocKind::Addendum { .. }) {
+                return Err(DomainError::AddendumRequired);
+            }
+        }
         let mut new_ids = BTreeSet::new();
         for new in &e.requirements {
             if self.requirements.contains_key(&new.req_id) || !new_ids.insert(new.req_id) {
@@ -646,11 +660,10 @@ impl TenderState {
             return Err(DomainError::WrongKeyEpoch);
         }
         // The Authority's own PC is replaced with the recovery kit, never by its own rotation (UC-13).
-        if e.removed_device_ids.contains(&author.device_id) {
+        if e.cut_offs.iter().any(|cut| cut.device_id == author.device_id) {
             return Err(DomainError::NotAllowed);
         }
         self.tender_mut()?.key_epoch = e.new_epoch;
-        self.removed_devices.extend(&e.removed_device_ids);
         Ok(())
     }
 
@@ -687,12 +700,16 @@ pub struct Fold {
     pub applied: Vec<EventId>,
     /// Events every PC refuses for the same reason, kept so the user can be told (N-17).
     pub rejected: Vec<Rejection>,
-    /// Events that name a parent this PC has not received yet.
+    /// Events that wait for a parent, or for an earlier event of their own PC, that this PC
+    /// has not received yet.
     pub pending: Vec<EventId>,
-    /// The newest clock value seen, so the next local event sorts after it.
+    /// The newest clock value among the applied events, so the next local event sorts after
+    /// everything its author has seen. A refused or pending event does not move it.
     pub clock: Hlc,
-    /// Known events that no other known event names as a parent.
+    /// Applied events that no other applied event names as a parent.
     pub heads: BTreeSet<EventId>,
+    /// The last sequence number settled for each PC. Its next event carries the number after.
+    pub seqs: BTreeMap<DeviceId, u64>,
 }
 
 /// Who is writing the next local event, and when. The actor names the PC.
@@ -708,30 +725,63 @@ pub struct Authoring<'a> {
 impl Fold {
     /// Folds a set of events into state. The result does not depend on the order given,
     /// and a duplicate event changes nothing.
+    ///
+    /// Events are taken in the order of their clock value, then device, then event ID. Four
+    /// rules decide what each one does, and none of them trusts a clock value:
+    ///
+    /// 1. **Removal.** `cut_offs`, below in this module, reads every rotation first. From a removed PC, only the
+    ///    events its removal had seen apply: those numbered up to the cut-off that the
+    ///    rotation names, directly or through its parents, as events it was written after.
+    ///    Every other event of that PC is refused. So a removed PC can write nothing new, and
+    ///    can replace nothing it wrote, wherever a clock value would sort the event.
+    /// 2. **Sequence.** A PC's events apply in the order of `EventMeta::seq`, from 1. The
+    ///    next number is settled. A higher one waits as pending until the numbers before it
+    ///    are settled earlier in the order. A lower or repeated one is refused, so of two
+    ///    events with one device and number only one can apply: the one another PC has built
+    ///    on (`displaced`, below), and failing that the first in the order.
+    /// 3. **Parents.** An event waits as pending until every parent it names is settled.
+    /// 4. **The tender rules.** A settled event is applied by [`TenderState::apply`] or
+    ///    refused by it.
+    ///
+    /// A refused event counts as settled, so events that name it are not held up. It does not
+    /// move the fold's clock and is not a head, so no later event has to sort after it or
+    /// name it. A pending event does neither as well.
     pub fn of<'a>(roster: &Roster, events: impl IntoIterator<Item = &'a RecordedEvent>) -> Self {
         let mut ordered: Vec<&RecordedEvent> = events.into_iter().collect();
         ordered.sort_by_key(|e| (e.meta.hlc, e.meta.device_id, e.meta.event_id));
+        let mut known = BTreeSet::new();
+        ordered.retain(|e| known.insert(e.meta.event_id));
 
         let mut fold = Self::default();
-        let mut known = BTreeSet::new();
+        let removals = cut_offs(roster, &ordered);
+        let displaced = displaced(&ordered, &removals);
+        fold.state.removed_devices =
+            removals.iter().map(|(device_id, removal)| (*device_id, removal.last_seq)).collect();
         let mut settled = BTreeSet::new();
         let mut device_clock: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
 
         for event in ordered {
-            let EventMeta { event_id, device_id, hlc, .. } = event.meta;
-            if !known.insert(event_id) {
+            let EventMeta { event_id, device_id, seq, hlc, .. } = event.meta;
+            let last_seq = fold.seqs.get(&device_id).copied().unwrap_or(0);
+            let refusal = if removals.get(&device_id).is_some_and(|removal| !removal.admits(event)) {
+                Some(DomainError::NotAllowed)
+            } else if seq <= last_seq || displaced.contains(&event_id) {
+                Some(DomainError::SequenceReused)
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
+                settled.insert(event_id);
+                fold.rejected.push(Rejection { event_id, reason });
                 continue;
             }
-            fold.clock = fold.clock.max(hlc);
-            if !event.payload.prev_event_ids.iter().all(|parent| settled.contains(parent)) {
+            let next_in_sequence = last_seq.checked_add(1) == Some(seq);
+            if !next_in_sequence || !event.payload.prev_event_ids.iter().all(|parent| settled.contains(parent)) {
                 fold.pending.push(event_id);
                 continue;
             }
             settled.insert(event_id);
-            for parent in &event.payload.prev_event_ids {
-                fold.heads.remove(parent);
-            }
-            fold.heads.insert(event_id);
+            fold.seqs.insert(device_id, seq);
 
             let in_order = device_clock.insert(device_id, hlc).is_none_or(|last| hlc > last);
             let verdict = if in_order {
@@ -743,7 +793,14 @@ impl Fold {
                 Err(DomainError::ClockNotIncreasing)
             };
             match verdict {
-                Ok(()) => fold.applied.push(event_id),
+                Ok(()) => {
+                    fold.applied.push(event_id);
+                    fold.clock = fold.clock.max(hlc);
+                    for parent in &event.payload.prev_event_ids {
+                        fold.heads.remove(parent);
+                    }
+                    fold.heads.insert(event_id);
+                }
                 Err(reason) => fold.rejected.push(Rejection { event_id, reason }),
             }
         }
@@ -757,14 +814,20 @@ impl Fold {
         event_id: EventId,
         body: EventBody,
     ) -> Result<RecordedEvent, DomainError> {
+        let device_id = ctx.actor.device_id;
+        let seq = self.seqs.get(&device_id).copied().unwrap_or(0).checked_add(1).ok_or(DomainError::SequenceReused)?;
+        if self.state.removed_devices.get(&device_id).is_some_and(|cut_off| seq > *cut_off) {
+            return Err(DomainError::NotAllowed);
+        }
         self.state.check(ctx.actor, ctx.now, &body)?;
         Ok(RecordedEvent {
             meta: EventMeta {
                 event_id,
                 workpack_id: ctx.workpack_id,
                 key_epoch: self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
-                device_id: ctx.actor.device_id,
-                hlc: ctx.local_clock.merge(self.clock, ctx.now),
+                device_id,
+                seq,
+                hlc: ctx.local_clock.merge(self.clock, ctx.now)?,
             },
             payload: EventPayload {
                 v: body.schema_version(),
@@ -775,4 +838,164 @@ impl Fold {
             },
         })
     }
+}
+
+/// What a removal leaves standing of a removed PC's events.
+#[derive(Debug, Default)]
+struct Removal {
+    /// The last sequence number accepted from the PC.
+    last_seq: u64,
+    /// Every event the rotations that removed the PC were written after.
+    seen: BTreeSet<EventId>,
+}
+
+impl Removal {
+    fn admits(&self, event: &RecordedEvent) -> bool {
+        event.meta.seq <= self.last_seq && self.seen.contains(&event.meta.event_id)
+    }
+}
+
+/// What stands of each removed PC's events: the one place that says whose removal counts.
+///
+/// A removal is a [`CutOff`] in a `KeyEpochRotated` event. It is read here, before any event
+/// is applied, because a removed PC can give a new event any clock value, including one
+/// that sorts before the rotation that removes it. Only a rotation whose author the roster
+/// lists with the Authority role is read at all. The cut-offs are then settled outward from
+/// the PC the Authority key is on now:
+///
+/// 1. Every cut-off the active Authority's PC declared counts, without condition.
+/// 2. A PC that held the Authority key earlier and was itself cut off in a step before
+///    this one: its rotations count when its own removal admits them, and no others. So
+///    what a lost Authority PC rotated while it was the Authority still stands in a replay,
+///    and what a thief rotates with it afterwards does not.
+/// 3. A cut-off, once settled, is not changed by a PC settled in a later step. Within one
+///    step the lowest number declared for a PC wins. The active Authority's PC is never cut
+///    off, and no PC cuts itself off.
+/// 4. An earlier Authority PC that no step has cut off still counts in full. This is the
+///    time between losing the Authority's PC and the successor's first rotation: until
+///    that rotation is folded, the lost PC writes and rotates as the Authority.
+///
+/// A sequence number alone would not pin what the removed PC wrote: it could sign a number
+/// again, with an earlier clock value, and the copy would apply in place of the original.
+/// So each removal also carries the events its rotation was written after, which are the
+/// rotation's parents and theirs in turn. Those are signed by the Authority's PC inside the
+/// rotation, and they are exactly the removed PC's events that had applied on that PC.
+///
+/// The result depends only on the roster and the set of events, never on the order they
+/// arrived in, and not on whether a rotation went on to move the key epoch.
+fn cut_offs(roster: &Roster, events: &[&RecordedEvent]) -> BTreeMap<DeviceId, Removal> {
+    let by_id: BTreeMap<EventId, &RecordedEvent> = events.iter().map(|e| (e.meta.event_id, *e)).collect();
+    let mut declared: BTreeMap<DeviceId, Vec<(&RecordedEvent, &[CutOff])>> = BTreeMap::new();
+    for event in events {
+        if let EventBody::KeyEpochRotated(rotation) = &event.payload.body
+            && roster.author(event.payload.author_key_id, event.meta.device_id).is_some_and(|a| a.is_authority())
+        {
+            declared.entry(event.meta.device_id).or_default().push((event, &rotation.cut_offs));
+        }
+    }
+    let active = roster.active_authority();
+    let mut unheard: BTreeSet<DeviceId> = declared.keys().copied().collect();
+    let mut settled: BTreeMap<DeviceId, Removal> = BTreeMap::new();
+    let mut step: Vec<DeviceId> = active.into_iter().collect();
+    loop {
+        if step.is_empty() {
+            step = std::mem::take(&mut unheard).into_iter().collect();
+            if step.is_empty() {
+                return settled;
+            }
+        }
+        let mut found: BTreeMap<DeviceId, Removal> = BTreeMap::new();
+        for declarer in &step {
+            unheard.remove(declarer);
+            let own = settled.get(declarer);
+            let counted = declared
+                .get(declarer)
+                .into_iter()
+                .flatten()
+                .filter(|(rotation, _)| own.is_none_or(|removal| removal.admits(rotation)));
+            for (rotation, cuts) in counted {
+                let seen = ancestors(rotation, &by_id);
+                for cut in *cuts {
+                    let open = Some(cut.device_id) != active
+                        && cut.device_id != *declarer
+                        && !settled.contains_key(&cut.device_id);
+                    if open {
+                        let removal =
+                            found.entry(cut.device_id).or_insert(Removal { last_seq: u64::MAX, seen: BTreeSet::new() });
+                        removal.last_seq = removal.last_seq.min(cut.last_seq);
+                        removal.seen.extend(&seen);
+                    }
+                }
+            }
+        }
+        step = found.keys().filter(|device_id| unheard.contains(device_id)).copied().collect();
+        settled.extend(found);
+    }
+}
+
+/// Every event `event` was written after: its parents, and theirs in turn.
+fn ancestors(event: &RecordedEvent, by_id: &BTreeMap<EventId, &RecordedEvent>) -> BTreeSet<EventId> {
+    let mut seen = BTreeSet::new();
+    let mut open = event.payload.prev_event_ids.clone();
+    while let Some(event_id) = open.pop() {
+        if seen.insert(event_id)
+            && let Some(parent) = by_id.get(&event_id)
+        {
+            open.extend(&parent.payload.prev_event_ids);
+        }
+    }
+    seen
+}
+
+/// The events that lose their sequence number to another event of the same PC.
+///
+/// A PC's modified client can sign one number twice and give the second event an earlier
+/// clock value, to put it in the place of the first. Where exactly one of the events with a
+/// number has been built on by another PC, that one keeps the number and the others are
+/// refused wherever they sort. "Built on" means that an event signed by a different PC,
+/// and one its own removal admits, names it as a parent directly or through its parents.
+/// Its author cannot make that true after the fact, so what the team has seen and worked on
+/// top of cannot be exchanged underneath it.
+///
+/// Where none or several have been built on, nothing is settled here and the first in the
+/// fold's order takes the number. That leaves two cases open: an event no other PC has
+/// built on yet, and two key holders who sign for each other.
+fn displaced(events: &[&RecordedEvent], removals: &BTreeMap<DeviceId, Removal>) -> BTreeSet<EventId> {
+    let mut numbered: BTreeMap<(DeviceId, u64), Vec<&RecordedEvent>> = BTreeMap::new();
+    for event in events {
+        numbered.entry((event.meta.device_id, event.meta.seq)).or_default().push(event);
+    }
+    numbered.retain(|_, sharing| sharing.len() > 1);
+    if numbered.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut children: BTreeMap<EventId, Vec<&RecordedEvent>> = BTreeMap::new();
+    for event in events {
+        for parent in &event.payload.prev_event_ids {
+            children.entry(*parent).or_default().push(event);
+        }
+    }
+    let counts = |event: &RecordedEvent| removals.get(&event.meta.device_id).is_none_or(|r| r.admits(event));
+    let built_on = |event: &RecordedEvent| {
+        let (mut seen, mut open) = (BTreeSet::new(), vec![event.meta.event_id]);
+        while let Some(event_id) = open.pop() {
+            for child in children.get(&event_id).into_iter().flatten() {
+                if child.meta.device_id != event.meta.device_id && counts(child) {
+                    return true;
+                }
+                if seen.insert(child.meta.event_id) {
+                    open.push(child.meta.event_id);
+                }
+            }
+        }
+        false
+    };
+    let mut displaced = BTreeSet::new();
+    for sharing in numbered.values() {
+        let kept: Vec<EventId> = sharing.iter().filter(|e| built_on(e)).map(|e| e.meta.event_id).collect();
+        if let [kept] = kept[..] {
+            displaced.extend(sharing.iter().map(|e| e.meta.event_id).filter(|event_id| *event_id != kept));
+        }
+    }
+    displaced
 }

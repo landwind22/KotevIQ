@@ -36,7 +36,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v7"] }
-jiff.workspace = true
+# Only the shell asks the operating system which zone the key holder is in. Zone rules still
+# come from the bundled database.
+jiff = { workspace = true, features = ["tz-system"] }
 zeroize.workspace = true
 # 2.11.6 or later: GHSA-7gmj-67g7-phm9 is fixed in 2.11.1 and GHSA-w28w-mhc8-qvjv in 2.11.6.
 tauri = { version = "2.12.7", features = ["isolation"], optional = true }

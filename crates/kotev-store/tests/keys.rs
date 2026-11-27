@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use common::{KEY, raw, temp_store};
+use common::{KEY, decrypted_pages, raw, temp_store, wal_len};
 use kotev_app::ports::PortErrorKind;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::enrolment::{PinStore, Pinned};
@@ -30,19 +30,6 @@ fn key(workpack: u64, epoch: u32, entropy: &SeededEntropy) -> ContentKey {
 
 fn holds(haystack: &[u8], key: &ContentKey) -> bool {
     haystack.windows(32).any(|window| window == &key.to_keystore_bytes()[..])
-}
-
-/// Every page of the database as someone who holds the store key reads it, free pages and
-/// the free space inside used pages included.
-fn decrypted_pages(path: &Path) -> Vec<u8> {
-    let image = raw(path).serialize(rusqlite::MAIN_DB).unwrap().to_vec();
-    assert!(image.starts_with(b"SQLite format 3\0") && image.len() > 40 * 1024, "the whole file, decrypted");
-    image
-}
-
-fn wal_len(path: &Path) -> u64 {
-    let wal = path.with_file_name(format!("{}-wal", path.file_name().unwrap().to_str().unwrap()));
-    fs::metadata(wal).map_or(0, |meta| meta.len())
 }
 
 #[test]

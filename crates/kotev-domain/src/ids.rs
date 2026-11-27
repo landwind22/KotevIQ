@@ -126,9 +126,80 @@ id_type!(
     EventId,
 );
 
+/// The random value a creating PC puts into `TenderCreated`.
+///
+/// A Work Pack ID is derived from this value and the creating device (`kotev_crypto::creation`),
+/// so no other PC can write a creation event for the same Work Pack. Written as 32 lowercase
+/// hex characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CreationNonce([u8; 16]);
+
+impl CreationNonce {
+    /// The caller supplies the randomness, so the domain reads no random source.
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn to_bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
+impl fmt::Display for CreationNonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl FromStr for CreationNonce {
+    type Err = DomainError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let nibble = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        let mut bytes = [0u8; 16];
+        let pairs = s.as_bytes().as_chunks::<2>();
+        if s.len() != 32 || !pairs.1.is_empty() {
+            return Err(DomainError::MalformedNonce);
+        }
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs.0) {
+            *byte = nibble(*high).zip(nibble(*low)).map(|(h, l)| h << 4 | l).ok_or(DomainError::MalformedNonce)?;
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl TryFrom<String> for CreationNonce {
+    type Error = DomainError;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<CreationNonce> for String {
+    fn from(nonce: CreationNonce) -> Self {
+        nonce.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_creation_nonce_has_one_text_form() {
+        let nonce = CreationNonce::from_bytes([0x0f, 0xa0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0xff]);
+        assert_eq!(nonce.to_string(), "0fa00102030405060708090a0b0c0dff");
+        assert_eq!(nonce.to_string().parse::<CreationNonce>(), Ok(nonce));
+        for malformed in
+            ["", "0FA00102030405060708090A0B0C0DFF", "0fa00102030405060708090a0b0c0df", "zz".repeat(16).as_str()]
+        {
+            assert_eq!(malformed.parse::<CreationNonce>(), Err(DomainError::MalformedNonce), "{malformed}");
+        }
+    }
 
     #[test]
     fn c_20_rejects_a_uuid_that_is_not_version_7() {

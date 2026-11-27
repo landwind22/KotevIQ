@@ -18,7 +18,7 @@ built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feat
 | `cipher_log_level` | `NONE` | SQLCipher otherwise writes failed page checks to stderr. |
 | `foreign_keys` | `ON` | |
 | `journal_mode` | `WAL` | |
-| `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. |
+| `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key, or a row the purge deletes, would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. |
 | Extensions | sqlite-vec, registered on the store's own connection only | `vec.rs` holds the crate's only `unsafe` call. |
 
 `Store::open_in_memory` gives the same schema in memory for tests. Nothing reaches a disk, so
@@ -40,6 +40,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 2 | `0002_local.sql` | The audit log, suggestions, notifications, policy and the job queue |
 | 3 | `0003_index.sql` | The keyword and vector index over the PC's own files |
 | 4 | `0004_keys.sql` | The content-key vault and the pinned device directory |
+| 5 | `0005_shred.sql` | The tombstones of shredded Work Packs and this PC's section files (ADR-0024) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -55,8 +56,27 @@ These two tables hold the local copy of each Work Pack's log. Every PC holds the
 
 | Table | Key | Holds |
 |---|---|---|
-| `sync_event` | `event_id` (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `workpack_id`, `device_id`, `hlc` and `event_type` for queries. Immutable (T-01). |
+| `sync_event` | `event_id` (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `workpack_id`, `device_id`, `hlc` and `event_type` for queries. Immutable (T-01) until the purge on shred deletes it. |
 | `outbox` | `event_id` (`seq` gives age) | Events written on this PC and not yet confirmed uploaded. `mark_uploaded` deletes the row. |
+
+The `seq` column of `sync_event` is this PC's arrival order. It is not `EventMeta.seq`. Three
+fields that ADR-0024 added travel inside the event JSON and have no column of their own:
+
+- `EventMeta.seq`, the author device's count of its own events in the Work Pack, from 1. A PC's
+  events apply only in this order.
+- `TenderCreated.nonce`, the random value the Work Pack ID is derived from, with the creating
+  device's ID and the creation time.
+- `KeyEpochRotated.cut_offs`, one `CutOff` for each PC the rotation removes: its `device_id`
+  and `last_seq`, the highest sequence number the Authority's PC had settled from it.
+
+### Section files and shredded Work Packs
+
+Migration 5 adds these two tables. Neither is a projection of the events.
+
+| Table | Key | Holds |
+|---|---|---|
+| `section_file` | `version_id` (indexed by `workpack_id`) | This PC's copy of each section version: `sealed`, the bytes as they travel through the Work Pack, and `draft`, what they decrypt to. `Store` implements the `SectionFiles` port over it. The purge deletes these rows with the events, and `secure_delete` zeroes them. |
+| `shredded_work_pack` | `workpack_id` | A tombstone: `workpack_id`, `tender_id` and `shredded_at`, and nothing of the tender's content. A Work Pack with a tombstone takes no event, key or section file again. No rowid. |
 
 ### Read models
 
@@ -66,7 +86,7 @@ them and calling `WorkPackService::rebuild` restores the same rows.
 | Table | Key | Projection of |
 |---|---|---|
 | `tender` | `tender_id` (unique `workpack_id`) | `Tender`, the confirmed deadline and `round_in_progress` |
-| `removed_device` | `tender_id`, `device_id` | `removed_devices`: the PCs a key rotation removed |
+| `removed_device` | `tender_id`, `device_id` | The keys of `removed_devices`, the cut-off map the fold settles from every rotation before it applies an event. The cut-off numbers are not stored. |
 | `tender_document` | `doc_id` | `documents` |
 | `deadline_change` | `change_id` | `deadline_changes` (C-18) |
 | `section` | `section_id` | `sections` |
@@ -111,12 +131,17 @@ Nothing in these tables is synced.
 `WorkPackStore::commit` runs these steps in one transaction. Any error rolls back all of them.
 
 1. Set `defer_foreign_keys`, so foreign keys are checked once, at `COMMIT`.
-2. Refuse an event whose `workpack_id` differs from the commit's, with `Invalid`.
-3. Insert each event unless its `event_id` is held. An `event_id` held for another Work Pack
+2. Refuse new events for a Work Pack that has a tombstone, with `SHREDDED`.
+3. Refuse an event whose `workpack_id` differs from the commit's, with `Invalid`.
+4. Insert each event unless its `event_id` is held. An `event_id` held for another Work Pack
    fails with `Conflict`. A new event gets an outbox row when `upload` is true.
-4. Bring the read models in line with `fold.state` and the readiness (see below).
-5. Append a readiness snapshot for each section that changed.
-6. Seal each audit entry after the current last record and append it.
+5. Bring the read models in line with `fold.state` and the readiness (see below).
+6. Append a readiness snapshot for each section that changed.
+7. Seal each audit entry after the current last record and append it.
+8. If `fold.state` is shredded and no event of the Work Pack waits in the outbox, purge the
+   Work Pack (see [Shredding a tender](#shredding-a-tender)).
+
+After a commit that purged, the store empties its write-ahead log.
 
 The projection compares the rows of the tender with the rows the state gives. It deletes rows
 the state no longer has, updates rows that differ, and inserts new rows. Deletes run first and
@@ -125,10 +150,12 @@ unchanged row is not written at all.
 
 Two kinds of row are never updated in place: a `section_version` row, and a `requirement` row
 that is already superseded. When one of them must change, the projection deletes it and
-inserts the new row. That happens only when a late event with an earlier clock makes the fold
-refuse an event it had applied before. For example, the Authority imports a draft offline
-while a section owner publishes offline. The import sorts first, so every PC refuses the
-publish, and the PC that applied the publish must drop its version row.
+inserts the new row. That happens only when a late event makes the fold refuse an event it had
+applied before. The late event may be one that sorts earlier, a rotation that cuts the author
+off before that event, or an event with the same device and sequence number that another PC
+has built on (ADR-0024). For example, the Authority imports a draft offline while a
+section owner publishes offline. The import sorts first, so every PC refuses the publish, and
+the PC that applied the publish must drop its version row.
 
 `evidence_link` is written before `requirement`, so evidence exists before a requirement turns
 "met" (T-03). It is written again after `requirement` to restore the links of a superseded
@@ -189,7 +216,8 @@ the database uses the same words as the events.
 | `evidence_link` belongs to a requirement: no `version_id`, key `(req_id, ord)` | In the domain, evidence belongs to a requirement. One evidence ID can support several requirements, so `evidence_id` cannot be the key. `ord` keeps the order the manifest gave. |
 | `evidence_link.expired` dropped, and T-03 checks that evidence exists, not that it is unexpired | The domain judges expiry at the event's own time. The store sees the event later, sometimes days later. Checking expiry against today would refuse a synced "met" that was valid when it was written. Readiness still scores expired evidence as zero (`MetButEvidenceExpired`). |
 | T-01 does not forbid `DELETE` on `section_version` | A late event can make the fold refuse a version it had applied, and the row must go. A shredded tender's rows must also be removable. The immutable record of every version is its event in `sync_event`, which forbids both `UPDATE` and `DELETE`. |
-| T-01 allows `DELETE` on `sync_event` once the tender is shredded | The specification keeps versions and events "until shred". |
+| T-01 allows `DELETE` on `sync_event` once the tender is shredded | The specification keeps versions and events "until shred". The purge deletes them (ADR-0024). |
+| Added `section_file` and `shredded_work_pack` | Section files live under the store key, so the purge deletes them with the events. The tombstone keeps a shredded Work Pack from taking anything again (ADR-0024). |
 | Added T-05 `t05_chunk_au` for `UPDATE` | The specification lists T-05 for insert, update and delete but shows two triggers. |
 | T-06 not built | See [Triggers](#triggers). |
 | Added `c07_audit_no_update` and `c07_audit_no_delete` | C-07 makes audit events immutable. T-02 alone guards only inserts. |
@@ -235,7 +263,32 @@ returns `false` for a section with no saved choice: FR-86 keeps work private unt
 marks it publishable. The in-memory `MemoryPolicy` in `kotev-testkit` treats such a section as
 publishable.
 
-## Shredding a tender's keys
+## Shredding a tender
+
+A shred removes the tender from this PC (FR-23, FR-88,
+[ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)). The purge
+runs in the commit that applies the shred, or in the first commit after the Work Pack's last
+event has left the outbox. The PC that writes the shred keeps the tender until the shred event
+is uploaded, because that event is sealed under the tender's key. `shred::purge` takes these
+steps in that one transaction:
+
+1. Delete the Work Pack's `sync_event` rows, and with them its `outbox` rows through
+   `ON DELETE CASCADE`. This step comes first because T-01 lets an event go only while its
+   `tender` row says shredded.
+2. Delete the `tender` row, which takes every read model below it through `ON DELETE CASCADE`.
+3. Delete the Work Pack's `content_key` rows.
+4. Delete the Work Pack's `section_file` rows.
+5. Write the `shredded_work_pack` tombstone.
+
+After the commit the store empties its write-ahead log, which still held the pages as they
+were. A test reads every decrypted page of the store file after a shred and finds no title, no
+requirement quote, no draft and no key of the tender.
+
+A tombstoned Work Pack takes nothing again. A commit with new events for it fails with
+`SHREDDED`, `KeyVault::store` refuses its keys with `SHREDDED`, and `SectionFiles::keep` skips
+its section files.
+
+### The keys
 
 `KeyVault::shred` on the store deletes every `content_key` row of a Work Pack, then runs
 `PRAGMA wal_checkpoint(TRUNCATE)`. `KeyVault::delete` does the same for one row.

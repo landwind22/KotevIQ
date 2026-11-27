@@ -9,9 +9,9 @@ use std::sync::Arc;
 use kotev_app::ports::ReadinessCalculator;
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_domain::event::{
-    CriticalFlagSet, EventBody, KeyEpochRotated, MilestoneSet, MissingItemOpened, MissingItemRequested,
-    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned,
-    RequirementsExtracted, ReviewDecided, Superseded, TenderSubmitted,
+    CriticalFlagSet, EventBody, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved,
+    MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted,
+    ReviewDecided, Superseded, TenderSubmitted,
 };
 use kotev_domain::ids::MissingItemId;
 use kotev_domain::readiness::{BandThresholds, ScoreLine, ScoreReason, SectionReadiness, Tally, TenderReadiness};
@@ -93,6 +93,19 @@ pub(crate) fn dump(conn: &Connection) -> BTreeMap<&'static str, Vec<String>> {
             (*table, rows)
         })
         .collect()
+}
+
+/// Every page of the database as someone who holds the store key reads it, free pages and
+/// the free space inside used pages included.
+pub(crate) fn decrypted_pages(path: &Path) -> Vec<u8> {
+    let image = raw(path).serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+    assert!(image.starts_with(b"SQLite format 3\0") && image.len() > 40 * 1024, "the whole file, decrypted");
+    image
+}
+
+pub(crate) fn wal_len(path: &Path) -> u64 {
+    let wal = path.with_file_name(format!("{}-wal", path.file_name().unwrap().to_str().unwrap()));
+    std::fs::metadata(wal).map_or(0, |meta| meta.len())
 }
 
 pub(crate) fn count(conn: &Connection, sql: &str) -> i64 {
@@ -297,13 +310,8 @@ pub(crate) fn scripted_tender() -> World {
     }
     w.write(authority, EventBody::TenderSubmitted(TenderSubmitted {}));
     w.write(authority, EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Won, retention_days: 90 }));
-    w.write(
-        authority,
-        EventBody::KeyEpochRotated(KeyEpochRotated {
-            new_epoch: 2,
-            removed_device_ids: BTreeSet::from([w.device(finance)]),
-        }),
-    );
+    let rotation = w.rotation(2, [w.device(finance)]);
+    w.write(authority, EventBody::KeyEpochRotated(rotation));
     w
 }
 

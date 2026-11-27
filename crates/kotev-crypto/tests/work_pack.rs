@@ -89,7 +89,8 @@ fn the_envelope_is_the_json_the_specification_shows() {
     let sealed = org.first_sealed();
     let json: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
 
-    let fields = ["event_id", "workpack_id", "key_epoch", "device_id", "hlc", "nonce", "ciphertext", "signature"];
+    let fields =
+        ["event_id", "workpack_id", "key_epoch", "device_id", "seq", "hlc", "nonce", "ciphertext", "signature"];
     let positions: Vec<_> = fields.iter().map(|f| text(&sealed).find(&format!("\"{f}\":")).unwrap()).collect();
     assert!(positions.is_sorted(), "fields are written in the specification's order");
     assert_eq!(json.as_object().unwrap().len(), fields.len());
@@ -98,6 +99,7 @@ fn the_envelope_is_the_json_the_specification_shows() {
     assert_eq!(json["workpack_id"], event.meta.workpack_id.to_string());
     assert_eq!(json["key_epoch"], 1);
     assert_eq!(json["device_id"], event.meta.device_id.to_string());
+    assert_eq!(json["seq"], 1, "the Bid Manager PC's first event in this Work Pack");
     assert_eq!(json["hlc"], event.meta.hlc.to_string());
     assert_eq!(json["nonce"].as_str().unwrap().len(), 32, "base64 of 24 bytes");
     assert_eq!(json["signature"].as_str().unwrap().len(), 88, "base64 of 64 bytes");
@@ -351,7 +353,7 @@ fn directory_without_the_finance_lead(org: &Org) -> VerifiedDirectory {
         ],
     };
     let authority = &org.pc(world.authority).0;
-    let signed = directory::sign(&listed, authority).unwrap();
+    let signed = directory::sign(&listed, authority, kotev_domain::org::Package::Core).unwrap();
     directory::verify(&signed, &authority.public().unwrap().ed25519_public, 0).unwrap()
 }
 
@@ -359,19 +361,20 @@ fn directory_without_the_finance_lead(org: &Org) -> VerifiedDirectory {
 /// remaining PC takes the new key from its grant. Returns the event, the directory and the grants.
 fn rotate_out_the_finance_lead(org: &mut Org) -> (RecordedEvent, VerifiedDirectory, Vec<Grant>) {
     let directory = directory_without_the_finance_lead(org);
-    let removed = BTreeSet::from([org.world.device(org.world.finance_lead)]);
-    let rotation = rotate(&org.key(1), &directory, removed, &org.entropy).unwrap();
+    let finance_pc = org.world.device(org.world.finance_lead);
+    let removed = BTreeMap::from([(finance_pc, org.world.fold().seqs.get(&finance_pc).copied().unwrap_or(0))]);
+    let rotation = rotate(&org.key(1), &directory, &removed, &org.entropy).unwrap();
     let authority = &org.pc(org.world.authority).0;
-    let grants = grant::issue_to_all(&rotation.next_key, &directory, authority, &org.entropy).unwrap();
+    let grants = grant::issue_to_all(&rotation.next_key, &directory, authority, None, &org.entropy).unwrap();
 
     let event_id = org.world.write(org.world.authority, EventBody::KeyEpochRotated(rotation.event));
     let event = org.world.events.iter().find(|e| e.meta.event_id == event_id).unwrap().clone();
     for key in [org.world.authority, org.world.bid_manager, org.world.hse_lead] {
         let (identity, vault) = org.pc(key);
         let mine = grants.iter().find(|g| g.name == ObjectName::key_grant(2, identity.device_id())).unwrap();
-        let (new_key, granter) =
+        let (new_key, signed) =
             grant::accept(&mine.bytes, &mine.name, org.world.workpack_id, &directory, identity).unwrap();
-        assert!(grant::may_grant(&directory, 2, granter));
+        assert!(grant::may_grant(&directory, &signed));
         vault.store(&new_key).unwrap();
     }
     (event, directory, grants)

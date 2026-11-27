@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use kotev_app::ports::{
     AuditLog, Clock, Commit, Digest, IdGenerator, LocalPolicy, ObjectName, PortError, PortErrorKind, PortResult,
-    ReadinessCalculator, RosterSource, Transport, WorkPackStore,
+    ReadinessCalculator, RosterSource, Tombstone, Transport, WorkPackStore,
 };
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_domain::audit::{AuditEntry, AuditRecord, seal};
@@ -98,6 +98,7 @@ struct StoreInner {
     uploaded: BTreeSet<EventId>,
     read_models: BTreeMap<WorkpackId, (TenderState, TenderReadiness)>,
     audit: Vec<AuditRecord>,
+    shredded: BTreeMap<WorkpackId, Tombstone>,
 }
 
 /// An in-memory `WorkPackStore` and `AuditLog`. A commit is all or nothing, as in `SQLite`.
@@ -147,7 +148,27 @@ impl WorkPackStore for MemoryStore {
             let record = seal(inner.audit.last(), entry.clone(), FakeDigest::hash);
             inner.audit.push(record);
         }
+        let held: BTreeSet<EventId> =
+            inner.events.get(&commit.workpack_id).into_iter().flatten().map(|e| e.meta.event_id).collect();
+        let waiting = inner.outbox.iter().any(|id| held.contains(id) && !inner.uploaded.contains(id));
+        let tombstone = commit
+            .fold
+            .state
+            .tender
+            .as_ref()
+            .and_then(|tender| Some(Tombstone { tender_id: tender.tender_id, shredded_at: tender.shredded_at? }));
+        if let Some(tombstone) = tombstone
+            && !waiting
+        {
+            inner.events.remove(&commit.workpack_id);
+            inner.read_models.remove(&commit.workpack_id);
+            inner.shredded.insert(commit.workpack_id, tombstone);
+        }
         Ok(())
+    }
+
+    fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
+        Ok(self.inner.lock().expect("store lock").shredded.get(&workpack_id).copied())
     }
 
     fn outbox(&self, limit: usize) -> PortResult<Vec<RecordedEvent>> {

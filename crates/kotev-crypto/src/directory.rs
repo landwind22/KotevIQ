@@ -21,6 +21,9 @@
 //!   it as `min_serial`, so an old list that still names a revoked device as active is refused.
 //! - No device ID, signing key or agreement key is listed twice, and no key ID has two active
 //!   devices (C-02).
+//! - The active devices are no more than the licence package has keys (C-01). The Authority's
+//!   PC checks its own package before it signs. A directory does not name its package, so
+//!   every other PC holds it to the largest package there is.
 //! - Exactly one active entry has the Authority role, and its signing key is the key the
 //!   directory was verified with. A list in which the Authority is someone else is refused.
 //! - Devices are listed in order of device ID and the file has one byte form.
@@ -42,7 +45,7 @@ use std::collections::BTreeSet;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{DeviceId, KeyId, OrgId};
-use kotev_domain::org::{Role, Roster, RosterEntry};
+use kotev_domain::org::{Package, Role, Roster, RosterEntry};
 use serde::{Deserialize, Serialize};
 
 use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic};
@@ -70,6 +73,9 @@ pub const BAD_SIGNATURE: PortError = PortError::new(PortErrorKind::Corrupt, "dir
 pub const ROLLED_BACK: PortError = PortError::new(PortErrorKind::Denied, "directory older than the one already seen");
 /// A device ID or a public key is listed twice, or one key ID has two active devices.
 pub const DUPLICATE: PortError = PortError::new(PortErrorKind::Corrupt, "directory lists a device or key twice");
+/// The list has more active devices than the licence package has keys (C-01).
+pub const OVER_PACKAGE: PortError =
+    PortError::new(PortErrorKind::Denied, "directory lists more active devices than the licence package has keys");
 /// The list does not name exactly one active Authority whose signing key is the one that signed it.
 pub const AUTHORITY_MISMATCH: PortError = PortError::new(PortErrorKind::Corrupt, "directory authority entry");
 
@@ -165,6 +171,9 @@ fn check(directory: &Directory, authority: &VerifyingKey) -> PortResult<()> {
     if !all_distinct {
         return Err(DUPLICATE);
     }
+    if active().count() > Package::Extended.key_limit() {
+        return Err(OVER_PACKAGE);
+    }
     let mut authorities = active().filter(|entry| entry.role == Role::Authority);
     match (authorities.next(), authorities.next()) {
         (Some(entry), None) if entry.device.ed25519_public == *authority => Ok(()),
@@ -177,10 +186,18 @@ fn check(directory: &Directory, authority: &VerifyingKey) -> PortResult<()> {
 /// The devices are put in order of device ID. A list that breaks a rule of this module is
 /// refused here with the constant [`verify`] would give, so the Authority cannot publish a
 /// directory its own team would reject.
-pub fn sign(directory: &Directory, authority: &DeviceIdentity) -> PortResult<Vec<u8>> {
+///
+/// `package` is the organisation's licence package. A list with more active devices than
+/// that package has keys is refused with [`OVER_PACKAGE`]: each active device is one key
+/// (C-02), so this is where the key limit (C-01) reaches the PCs that receive tender keys.
+pub fn sign(directory: &Directory, authority: &DeviceIdentity, package: Package) -> PortResult<Vec<u8>> {
     let mut directory = directory.clone();
     directory.devices.sort_by_key(|entry| entry.device.device_id);
     check(&directory, &authority.signing().verifying_key())?;
+    let active = directory.devices.iter().filter(|entry| entry.status == DeviceStatus::Active).count();
+    if active > package.key_limit() {
+        return Err(OVER_PACKAGE);
+    }
     let signature = authority.sign(&signed_message(&directory));
     let bytes = serde_json::to_vec(&Wire { v: FORMAT_VERSION, directory, signature }).map_err(|_| MALFORMED)?;
     if bytes.len() > MAX_DIRECTORY_BYTES {
@@ -276,12 +293,15 @@ impl VerifiedDirectory {
     }
 
     /// Every listed device with its key, active or not, as the domain's roster. A replay
-    /// needs the inactive ones too: what a PC wrote while it was a member stays applied.
+    /// needs the inactive ones too: what a PC wrote while it was a member stays applied. Each
+    /// entry says whether the PC is active, because the fold takes a removal as final only
+    /// from the Authority's active PC.
     pub fn roster(&self) -> Roster {
         Roster::new(self.0.devices.iter().map(|entry| RosterEntry {
             key_id: entry.key_id,
             role: entry.role,
             device_id: entry.device.device_id,
+            active: entry.status == DeviceStatus::Active,
         }))
     }
 
@@ -346,7 +366,7 @@ mod tests {
         }
 
         fn signed(&self) -> Vec<u8> {
-            sign(&self.directory, &self.authority).unwrap()
+            sign(&self.directory, &self.authority, Package::Core).unwrap()
         }
 
         /// What a faulty or hostile signer could publish: any list, signed as it stands.
@@ -446,7 +466,7 @@ mod tests {
         for (case, change) in cases {
             let mut directory = org.directory.clone();
             change(&mut directory);
-            assert_eq!(sign(&directory, &org.authority).map(|_| ()), Err(DUPLICATE), "{case}");
+            assert_eq!(sign(&directory, &org.authority, Package::Core).map(|_| ()), Err(DUPLICATE), "{case}");
             assert_eq!(org.verify(&Org::signed_unchecked(&directory, &org.authority)), Err(DUPLICATE), "{case}");
         }
     }
@@ -502,7 +522,7 @@ mod tests {
         for (case, change) in cases {
             let mut directory = org.directory.clone();
             change(&mut directory);
-            assert_eq!(sign(&directory, &org.authority).map(|_| ()), Err(AUTHORITY_MISMATCH), "{case}");
+            assert_eq!(sign(&directory, &org.authority, Package::Core).map(|_| ()), Err(AUTHORITY_MISMATCH), "{case}");
             assert_eq!(
                 org.verify(&Org::signed_unchecked(&directory, &org.authority)),
                 Err(AUTHORITY_MISMATCH),
@@ -552,7 +572,7 @@ mod tests {
         reordered.devices.reverse();
         assert_eq!(org.verify(&Org::signed_unchecked(&reordered, &org.authority)), Err(NOT_CANONICAL));
         // `sign` puts them in order itself.
-        assert_eq!(sign(&reordered, &org.authority).unwrap(), signed);
+        assert_eq!(sign(&reordered, &org.authority, Package::Core).unwrap(), signed);
     }
 
     #[test]
@@ -592,6 +612,31 @@ mod tests {
             changed[position] ^= 0x01;
             assert!(org.verify(&changed).is_err(), "byte {position}");
         }
+    }
+
+    #[test]
+    fn c_01_a_directory_with_more_active_devices_than_the_package_has_keys_cannot_be_signed() {
+        let entropy = SeededEntropy::new(101);
+        let mut org = org();
+        let lead = |n: u64, status| DirectoryEntry {
+            status,
+            ..entry(&DeviceIdentity::generate(id(110 + n), &entropy).unwrap(), 10 + n, Role::DepartmentLead)
+        };
+        // Five active keys, and PCs that were replaced: the inactive ones take no key slot.
+        org.directory.devices.extend([lead(1, DeviceStatus::Active), lead(2, DeviceStatus::Active)]);
+        org.directory.devices.extend([lead(3, DeviceStatus::Inactive), lead(4, DeviceStatus::Inactive)]);
+        assert!(sign(&org.directory, &org.authority, Package::Core).is_ok(), "five active devices");
+
+        org.directory.devices.push(lead(5, DeviceStatus::Active));
+        assert_eq!(sign(&org.directory, &org.authority, Package::Core), Err(OVER_PACKAGE), "a sixth key");
+        assert!(sign(&org.directory, &org.authority, Package::Extended).is_ok());
+
+        org.directory.devices.extend([lead(6, DeviceStatus::Active), lead(7, DeviceStatus::Active)]);
+        assert_eq!(sign(&org.directory, &org.authority, Package::Extended), Err(OVER_PACKAGE), "an eighth key");
+        // A modified Authority client signs it anyway. No PC takes it up.
+        org.directory.devices.sort_by_key(|entry| entry.device.device_id);
+        let signed = Org::signed_unchecked(&org.directory, &org.authority);
+        assert_eq!(verify(&signed, &org.authority_key(), 0), Err(OVER_PACKAGE));
     }
 
     proptest! {

@@ -61,6 +61,11 @@ pub(crate) fn workpack(n: u64) -> WorkpackId {
     id(n)
 }
 
+/// The team's Work Pack: the one the scripted world's Bid Manager PC creates.
+pub(crate) fn team_workpack() -> WorkpackId {
+    World::new().workpack_id
+}
+
 impl Org {
     pub(crate) fn new(store: Arc<dyn Store>) -> Self {
         let mut world = World::new();
@@ -75,7 +80,7 @@ impl Org {
             "devices": devices,
             "workpacks": [
                 {
-                    "workpack_id": workpack(50),
+                    "workpack_id": team_workpack(),
                     "authority_device_id": authority.id(),
                     "team_device_ids": [bid_manager.id(), hse_lead.id(), finance_lead.id()],
                 },
@@ -110,7 +115,7 @@ impl Org {
         let key = ContentKey::from_keystore_bytes(ContentKeyId { workpack_id, epoch }, &[0x42; 32]);
         let public = recipient.map(|device| device.identity.public().unwrap());
         let to = public.as_ref().map_or(GrantTo::Recovery(&self.recovery_slot), GrantTo::Device);
-        let grant = grant::issue(&key, to, &granter.identity, &self.entropy).unwrap();
+        let grant = grant::issue(&key, to, &granter.identity, None, &self.entropy).unwrap();
         let slot = recipient.map_or("recovery".to_owned(), |device| device.id().to_string());
         (format!("/v1/workpacks/{workpack_id}/keys/{epoch}/{slot}"), grant.bytes)
     }
@@ -130,7 +135,7 @@ impl Org {
             })
             .collect();
         let listed = Directory { org_id: id(71), serial, recovery_public: self.recovery_slot, devices };
-        directory::sign(&listed, &authority.identity).unwrap()
+        directory::sign(&listed, &authority.identity, kotev_domain::org::Package::Core).unwrap()
     }
 
     pub(crate) async fn send(&self, request: Request<Body>) -> Response<Body> {

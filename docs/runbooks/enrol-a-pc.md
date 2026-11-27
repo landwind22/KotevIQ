@@ -52,9 +52,13 @@ You need:
 
 ## Give the PC the tender keys
 
-1. If the PC replaces another, rotate each open tender on the Authority's PC and name the old
-   PC as removed. The rotation grants the new PC every epoch. **Not available in the app yet:**
-   the operation exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
+1. If the PC replaces another, sync the Authority's PC first, then rotate every open tender
+   on it at once and name the old PC as removed. The rotation cuts the old PC off at the last
+   of its events the Authority's PC holds. Whatever the old PC numbers higher is refused on
+   every PC, so what was not pulled before the rotation is lost
+   ([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)). The
+   rotation grants the new PC every epoch. **Not available in the app yet:** the operation
+   exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
 2. If the PC is an addition and no PC leaves, grant it the keys in use on the Authority's PC.
    **Not available in the app yet:** the operation exists as
    `WorkPackSync::deliver_keys(workpack_id, latest_epoch)`.

@@ -5,7 +5,7 @@ and shares with clients' IT auditors on request. It states the encryption standa
 are generated and stored, what leaves the PC, which third parties process data, and where data
 resides.
 
-**Status: draft of 2026-11-26.** It describes the system as designed and, where noted, as built.
+**Status: draft of 2026-11-27.** It describes the system as designed and, where noted, as built.
 No release has shipped. The [open items](#open-items) at the end are not decided and must be
 settled before this document goes into an agreement.
 
@@ -25,7 +25,7 @@ test fails if either phrase appears in the app's text.
 |---|---|---|
 | The key holder's own files | Nowhere. The app reads only folders the user selects, read-only. | The OS user |
 | The search index (text chunks, embeddings) | Nowhere. It is never synced. | The OS user, through the app |
-| Unpublished section drafts | Nowhere. A section is private until its owner marks it publishable (FR-86). | The section owner |
+| Unpublished section drafts | Nowhere. A section is private until its owner marks it publishable (FR-86). This PC keeps each version, sealed and decrypted, in its encrypted local store, never in a plain file. | The section owner |
 | Published section versions and Work Pack events | The organisation's Work Pack host, encrypted on the PC first | Key holders whose devices hold the tender key. Not the host, not KotevIQ. |
 | Deadline reminders | The organisation's email account, its ntfy push server, and an SMS gateway if enabled | Those processors. The message holds only the tender title, the deadline and the days remaining (C-12). |
 | Mode B excerpts | A cloud model provider, only if Mode B is enabled | That provider. Off by default. See [Mode B](#mode-b). |
@@ -36,9 +36,12 @@ test fails if either phrase appears in the app's text.
 
 The host stores immutable files. Each event file's name is built from its event ID, and each
 section file's name from its version ID. In the clear, outside the encryption, an event carries
-only its event ID, Work Pack ID, key epoch, device ID and hybrid logical clock (`EventMeta`).
-The host can also see each file's size and the time it was written. It cannot see tender names,
-document text, file names from key holders' PCs, prices or people.
+only its event ID, Work Pack ID, key epoch, device ID, sequence number and hybrid logical clock
+(`EventMeta`). The sequence number is the device's count of its own events in the Work Pack.
+The signature covers all six fields, and they are also the associated data of the encryption,
+so a ciphertext does not decrypt under any other value of them. The host can also see each
+file's size and the time it was written. It cannot see tender names, document text, file names
+from key holders' PCs, prices or people.
 
 ## Encryption standard
 
@@ -66,7 +69,7 @@ status of each: no open RustSec advisories on 2026-11-26, and the audit coverage
 | Key | Generated | Stored | Who can use it |
 |---|---|---|---|
 | Device signing key (Ed25519) and key-agreement key (X25519) | On the PC, from the operating system's random source | The OS keystore of that user on that PC (Windows Credential Manager with DPAPI; macOS Keychain) | That PC only |
-| Tender content key | On the PC of the key holder who creates the tender, or on the Authority's PC when it rotates the epoch | Granted to each active device and to the recovery slot. Each PC keeps its copy in the `content_key` table of its encrypted local store. | Devices that were active in the signed directory when that epoch's key was granted |
+| Tender content key | On the PC of the key holder who creates the tender, or on the Authority's PC when it rotates the epoch | Granted to each active device and to the recovery slot. The creator's PC or the Authority's PC grants the key of epoch 1. Only the Authority's PC grants a later epoch's key. A PC refuses a key from anyone else and reports it. Each PC keeps its copy in the `content_key` table of its encrypted local store. | Devices that were active in the signed directory when that epoch's key was granted |
 | Local store key | On the PC | The OS keystore | That OS user on that PC |
 | Organisation recovery key | On the Authority's PC during set-up | Split into three printed shares. Not stored whole anywhere. Its public half is listed in the signed directory, so any PC can grant a tender key to it. | Any two share holders together |
 | Licence signing key | By KotevIQ | KotevIQ's signing service | KotevIQ. It signs licences, and it cannot decrypt anything. |
@@ -78,24 +81,71 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
 ## Devices, keys and revocation
 
 - An organisation has at most 5 keys (Core package) or 7 keys (Extended package) at once (C-01).
+  The Authority's client refuses to sign a device directory with more active devices than the
+  package has keys. A directory does not name its package, so every other PC refuses a
+  directory with more than seven active devices
+  ([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)).
 - Each key belongs to one person and is active on one PC (C-02).
 - Only the Authority key confirms deadlines, decides suggestions, approves, waives missing items,
   and revokes or reassigns keys (C-10).
+- Only the Bid Manager or the Authority may supersede or withdraw a requirement, and only for an
+  addendum document. Any key holder may add a document and extract new requirements (FR-01).
+- Any key holder may create a tender. Its Work Pack ID is a UUIDv7 whose timestamp is the
+  creation time and whose other 74 bits come from a SHA-256 over the creating device's ID, a
+  random nonce in `TenderCreated` and that timestamp. Every PC refuses a `TenderCreated` unless
+  its signing device derives the Work Pack ID, so no second key holder can write a creation
+  event for a tender that exists.
 - A PC trusts one Authority key. Its key holder pins that key by comparing a short code with
   the Authority, and replacing a pinned key is written to the audit log
   ([runbook](../runbooks/enrol-a-pc.md)).
 - Revoking or reassigning a key rotates the tender keys. The removed PC is granted no key for
-  the new epoch, so it cannot read anything published after the next sync. The rotation names
-  the PC, and every PC refuses what it writes afterwards. What it wrote before stays in the
-  tender ([runbook](../runbooks/lost-or-departed-laptop.md)).
+  the new epoch, so it cannot read anything published after the next sync. The rotation cuts
+  the PC off at the last of its events the Authority's PC has settled. Every PC refuses each
+  event that PC numbers higher, whatever clock value it carries. What it wrote up to the cut-off
+  stays in the tender. Until a tender is rotated, the removed PC can still write to it
+  ([runbook](../runbooks/lost-or-departed-laptop.md)).
 - A PC that leaves keeps the keys it was granted. There is no forward secrecy
   ([ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md)).
 - If the Authority's PC is lost, two shares of the recovery kit give back every tender key on a
-  new PC ([runbook](../runbooks/replace-the-authority-pc.md)).
+  new PC ([runbook](../runbooks/replace-the-authority-pc.md)). Until the new PC has rotated a
+  tender, the lost PC can still write and rotate in it as the Authority. That rotation closes
+  the window for everything written after it.
 - Destroying a tender's content keys makes its Work Pack unreadable (crypto-shredding, C-15).
-  After a shred no page of the store file and no frame of its write-ahead log holds the key.
-  Disk blocks the file system freed, and earlier backups of the store file, are outside that
-  guarantee.
+  Each PC also removes the tender. Once none of its events waits in the outbox, one store
+  transaction deletes its events, outbox rows, read models, content keys and section files,
+  and leaves a tombstone of the Work Pack ID, the tender ID and the shred time. The PC that
+  writes the shred keeps the tender until that event is uploaded, because it is sealed under
+  the tender's key. After a shred no page of the store file holds the tender's title, a
+  requirement quote, a draft or a key, and the store empties its write-ahead log. Disk blocks
+  the file system freed, and earlier backups of the store file, are outside that guarantee.
+
+## How every PC reaches the same tender
+
+Each PC folds a tender's events into its state with one function (`Fold::of`). The events are
+sorted by hybrid logical clock, then device, then event ID. A key holder with a modified client
+can sign any clock value, so four rules decide what an event does, and none of them trusts a
+clock value (ADR-0024):
+
+1. **Removal.** The fold reads every key rotation before it applies any event. From a removed
+   PC, only the events the rotation was written after, numbered up to its cut-off, apply.
+   Every other event of that PC is refused.
+2. **Sequence.** A PC's events apply in the order of their sequence number. A higher number
+   waits as pending. A lower or repeated number is refused. Of two events with one device and
+   number, the one another PC has built on keeps the number.
+3. **Parents.** An event waits as pending until every event it names as a parent is settled.
+4. **Tender rules.** A settled event is applied or refused by the rules that judge a local
+   command, so a PC cannot accept locally what its peers would refuse.
+
+A refused or pending event does not move the fold's clock, so a clock value cannot freeze a
+tender. A PC does not store a synced event whose clock value is more than ten minutes ahead of
+its own clock. It holds the event, and a later pull takes it. That check reads the PC's clock,
+so it runs where events are received and not in the fold. The fold stays a function of the
+stored events alone. A PC whose clock runs more than ten minutes ahead has its events held by
+its peers until their clocks catch up. Alert N-19 warns its key holder.
+
+Deadlines and dates depend on time zones. Every PC parses a zone name, and computes a date, from
+the zone database bundled with the app, never from the operating system's. So two PCs judge one
+event alike.
 
 ## Third-party processors
 
@@ -134,7 +184,8 @@ listed in the client's copy of this document.
 | Personal | CVs, IDs, directors' details | Blocks Mode B, triggers redaction |
 
 - The Work Pack is destroyed a set number of days after the tender closes, by destroying its
-  content keys. The number is an [open item](#open-items).
+  content keys. Each PC then removes the tender and keeps only a tombstone of its identifiers
+  and the shred time. The number of days is an [open item](#open-items).
 - The Success Log is kept at least 5 years. The audit log is kept as long as the Success Log.
 - The local index lasts until its folder is removed from the app.
 

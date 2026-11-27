@@ -2,22 +2,23 @@
 //! changes nothing, and the tender invariants hold after any sequence of events.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish,
-    KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested,
-    MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded, RecordedEvent, RequirementOverridden,
-    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed, SectionVersionPublished, ShredReason,
-    Superseded, TenderCreated, TenderShredRequested, TenderSubmitted,
+    ApprovalReleased, CriticalFlagSet, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, EventMeta,
+    EventPayload, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet,
+    MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded,
+    RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed,
+    SectionVersionPublished, ShredReason, Superseded, TenderCreated, TenderShredRequested, TenderSubmitted,
 };
+use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::{
     ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
     VersionId,
 };
 use kotev_domain::org::{Actor, Department, Role};
-use kotev_domain::state::{Fold, TenderState};
+use kotev_domain::state::{Fold, Rejection, TenderState};
 use kotev_domain::tender::{
     Confidence, DocKind, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport, RequirementKind,
     RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
@@ -74,7 +75,7 @@ fn an_event_waits_until_its_parents_arrive() {
     assert_eq!(without_parent.pending, [last.meta.event_id]);
     assert!(!without_parent.applied.contains(&last.meta.event_id));
     assert_eq!(without_parent.state, Fold::of(&w.roster, rest).state);
-    assert!(without_parent.clock >= last.meta.hlc, "the local clock still moves past a pending event");
+    assert_eq!(without_parent.clock, Fold::of(&w.roster, rest).clock, "a pending event does not move the clock");
 
     let complete = Fold::of(&w.roster, rest.iter().chain([last, parent]));
     assert_eq!(complete.pending, [] as [kotev_domain::ids::EventId; 0]);
@@ -87,6 +88,7 @@ fn c_08_a_device_cannot_reuse_a_clock_value() {
     let original = w.events.last().unwrap();
     let mut replay: RecordedEvent = original.clone();
     replay.meta.event_id = id(9_999_999);
+    replay.meta.seq += 1;
     replay.payload.body = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
 
     let fold = Fold::of(&w.roster, w.events.iter().chain([&replay]));
@@ -100,6 +102,7 @@ fn an_event_from_an_unregistered_pc_is_refused() {
     let mut w = history();
     let mut forged = w.draft(w.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })).unwrap();
     forged.meta.device_id = w.device(w.hse_lead);
+    forged.meta.seq = w.fold().seqs[&forged.meta.device_id] + 1;
 
     let fold = Fold::of(&w.roster, w.events.iter().chain([&forged]));
     let refused: Vec<_> = fold.rejected.iter().map(|r| (r.event_id, r.reason.clone())).collect();
@@ -141,7 +144,7 @@ fn handover() -> (World, EventId, [VersionId; 2]) {
     let from_old_pc = w.publish(w.finance_lead, w.finance_section);
     let mut offline = w.clone();
     let old_pc = w.replace_device(w.finance_lead, id(204));
-    let rotation = KeyEpochRotated { new_epoch: 2, removed_device_ids: BTreeSet::from([old_pc.device_id]) };
+    let rotation = w.rotation(2, [old_pc.device_id]);
     w.write(w.authority, EventBody::KeyEpochRotated(rotation));
 
     let body = EventBody::SectionVersionPublished(w.version_body(w.finance_section));
@@ -168,7 +171,7 @@ fn uc_16_everything_a_pc_wrote_before_its_removal_stays_applied_and_its_later_ev
     let section = &fold.state.sections[&w.finance_section];
     assert_eq!(section.versions.iter().map(|v| v.version_id).collect::<Vec<_>>(), versions);
     assert!(section.versions.iter().all(|v| v.author_key_id == w.finance_lead), "one key, two PCs");
-    assert_eq!(fold.state.removed_devices, BTreeSet::from([id::<DeviceId>(104)]));
+    assert_eq!(fold.state.removed_devices, BTreeMap::from([(id::<DeviceId>(104), 1)]));
     assert_eq!(fold.state.tender.unwrap().key_epoch, 2);
 }
 
@@ -282,6 +285,7 @@ fn manifest_entry() -> impl Strategy<Value = ManifestEntry> {
 fn set_up() -> impl Strategy<Value = EventBody> {
     prop_oneof![
         Just(EventBody::TenderCreated(TenderCreated {
+            nonce: World::creation_nonce(),
             tender_id: id(70),
             org_id: id(71),
             title: text("Tender"),
@@ -394,8 +398,9 @@ fn rounds_and_close() -> impl Strategy<Value = EventBody> {
             let outcome = if withdrawn { Outcome::Withdrawn } else { Outcome::Lost };
             EventBody::OutcomeRecorded(OutcomeRecorded { outcome, retention_days })
         }),
-        (1u32..4, prop::collection::btree_set(device(), 0..2)).prop_map(|(new_epoch, removed_device_ids)| {
-            EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, removed_device_ids })
+        (1u32..4, prop::collection::vec((device(), 0u64..4), 0..2)).prop_map(|(new_epoch, removed)| {
+            let cut_offs = removed.into_iter().map(|(device_id, last_seq)| CutOff { device_id, last_seq }).collect();
+            EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, cut_offs })
         }),
         any::<bool>().prop_map(|retention| {
             let reason = if retention { ShredReason::RetentionReached } else { ShredReason::ClientRequested };
@@ -418,6 +423,41 @@ fn any_subset() -> impl Strategy<Value = Vec<RecordedEvent>> {
     let events = history().events;
     let len = events.len();
     subsequence(events, 0..=len)
+}
+
+/// Any clock value a modified client might sign: the smallest, one among the real events,
+/// and the largest.
+fn any_clock() -> impl Strategy<Value = Hlc> {
+    let start = World::new().now.get().unsigned_abs();
+    prop_oneof![
+        (0u64..10, any::<u16>()).prop_map(|(wall, counter)| Hlc::new(wall, counter)),
+        (0u64..30_000, any::<u16>()).prop_map(move |(ms, counter)| Hlc::new(start + ms, counter)),
+        any::<u16>().prop_map(|counter| Hlc::new(u64::MAX, counter)),
+    ]
+}
+
+/// Events signed by a modified client on one of `devices` (a key and its PC): any sequence
+/// number in `seqs`, any clock value, any body, and any of the real events as parents.
+fn forged(
+    base: &World,
+    devices: &'static [(u64, u64)],
+    seqs: std::ops::Range<u64>,
+) -> impl Strategy<Value = Vec<RecordedEvent>> + use<> {
+    let known: Vec<EventId> = base.events.iter().map(|e| e.meta.event_id).collect();
+    let (workpack_id, now) = (base.workpack_id, base.now);
+    let one = (proptest::sample::select(devices), seqs, any_clock(), subsequence(known, 0..=3), body());
+    prop::collection::vec(one, 1..6).prop_map(move |events| {
+        let signed = (8_000_000u64..).zip(events).map(|(n, ((key, device), seq, hlc, parents, body))| RecordedEvent {
+            meta: EventMeta { event_id: id(n), workpack_id, key_epoch: 1, device_id: id(device), seq, hlc },
+            payload: EventPayload { v: 1, author_key_id: id(key), created_at: now, prev_event_ids: parents, body },
+        });
+        signed.collect()
+    })
+}
+
+/// The events of `base` with the forged ones, in a random arrival order.
+fn delivered(base: &World, forged: Vec<RecordedEvent>) -> impl Strategy<Value = Vec<RecordedEvent>> + use<> {
+    Just(base.events.iter().cloned().chain(forged).collect::<Vec<_>>()).prop_shuffle()
 }
 
 fn step_time(step: usize) -> UtcMillis {
@@ -489,6 +529,43 @@ proptest! {
         prop_assert_eq!(refused, vec![late]);
         let standing: Vec<_> = fold.state.sections[&w.finance_section].versions.iter().map(|v| v.version_id).collect();
         prop_assert_eq!(standing, versions.to_vec());
+    }
+
+    #[test]
+    fn b_no_number_clock_value_or_arrival_order_lets_a_removed_pc_apply_an_event_its_removal_had_not_seen(
+        (forged, delivered) in forged(&handover().0, &[(4, 104)], 1..9)
+            .prop_flat_map(|forged| (Just(forged.clone()), delivered(&handover().0, forged))),
+    ) {
+        let (w, _, _) = handover();
+        let honest = w.fold();
+        let fold = Fold::of(&w.roster, &delivered);
+        for event in &forged {
+            let refusal = Rejection { event_id: event.meta.event_id, reason: DomainError::NotAllowed };
+            prop_assert!(fold.rejected.contains(&refusal), "seq {} at {}", event.meta.seq, event.meta.hlc);
+        }
+        // Nothing else moves: not the state, the clock, the heads or any PC's place in its sequence.
+        prop_assert_eq!(Fold { rejected: honest.rejected.clone(), ..fold }, honest);
+    }
+
+    #[test]
+    fn a_each_pc_applies_its_events_in_sequence_whatever_a_modified_client_signs_and_in_any_arrival_order(
+        (forged, delivered) in forged(&history(), &[(1, 101), (2, 102), (3, 103), (4, 104)], 1..12)
+            .prop_flat_map(|forged| (Just(forged.clone()), delivered(&history(), forged))),
+    ) {
+        let w = history();
+        let fold = Fold::of(&w.roster, &delivered);
+        prop_assert_eq!(&fold, &Fold::of(&w.roster, w.events.iter().chain(&forged)), "the arrival order changed the fold");
+        prop_assert_eq!(fold.applied.len() + fold.rejected.len() + fold.pending.len(), delivered.len());
+
+        let author: BTreeMap<EventId, (DeviceId, u64)> =
+            delivered.iter().map(|e| (e.meta.event_id, (e.meta.device_id, e.meta.seq))).collect();
+        let mut last: BTreeMap<DeviceId, u64> = BTreeMap::new();
+        for event_id in &fold.applied {
+            let (device_id, seq) = author[event_id];
+            let earlier = last.insert(device_id, seq);
+            prop_assert!(earlier.is_none_or(|earlier| seq > earlier), "{} applied seq {} after {:?}", device_id, seq, earlier);
+        }
+        assert_invariants(&fold.state)?;
     }
 
     #[test]
