@@ -42,6 +42,11 @@ What works today, and what does not:
   has been opened, and no installer exists.
 - **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority
   Desk and the section workspace on a fictional tender. The other screens are placeholders.
+- **Six finished crates are not wired into the desktop program yet.** Local and cloud generation
+  (`kotev-ai`), Heritage Search (`kotev-heritage`), Final Polish (`kotev-polish`), reminder
+  delivery (`kotev-notify`), licensing (`kotev-licensing`) and the worker client
+  (`kotev-worker-client`) pass their own tests as libraries. `apps/desktop/src-tauri` does not
+  depend on them, so the end-to-end test does not exercise them.
 - **The evaluation harness misses two of its four targets.** On three synthetic tenders the
   rule-based engine answers 58% of questions correctly (the target is 90%) and recalls 88% of
   mandatory requirements (the target is 95%). Every decoy is answered "not found" and no wrong

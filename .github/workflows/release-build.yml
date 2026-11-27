@@ -41,6 +41,11 @@ jobs:
           exit "$missing"
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
+      # The same Perl as the merge gate uses, for the vendored OpenSSL build (see ci.yml).
+      - name: Use Strawberry Perl for the vendored OpenSSL build
+        run: |
+          test -x /c/Strawberry/perl/bin/perl.exe
+          echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"

@@ -9,6 +9,9 @@ reasons behind it are in [`docs/adr/`](docs/adr/README.md).
 1. Install the Rust toolchain that `rust-toolchain.toml` pins. In the repository, run
    `rustup toolchain install`.
 2. Install Node 24, pnpm 11 and uv for the interface and the worker.
+   On Windows, also install Strawberry Perl and NASM. The store builds SQLCipher with a vendored
+   OpenSSL, and OpenSSL's build needs a full Perl. In Git Bash, `perl` is Git's own and fails,
+   so set `OPENSSL_SRC_PERL` to Strawberry's `perl.exe`.
 3. Install lefthook 2, gitleaks 8 and typos, then run `lefthook install`. The pre-commit hook runs
    rustfmt, clippy, Biome, ruff, gitleaks and typos on what you stage. The commit-msg hook
    checks the Conventional Commits format.

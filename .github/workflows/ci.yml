@@ -38,8 +38,8 @@ jobs:
     permissions:
       contents: read
     # The first build compiles SQLCipher and a vendored OpenSSL from source. That took about
-    # 3 minutes on 4 cores on a Linux PC. Windows is not measured yet, and OpenSSL's build needs the
-    # runner's Perl. The Rust cache below skips that build on later runs.
+    # 3 minutes on 4 cores on a Linux PC. Windows is not measured yet. The Rust cache below skips
+    # that build on later runs.
     timeout-minutes: 90
     defaults:
       run:
@@ -68,6 +68,14 @@ jobs:
       # Format, clippy with warnings as errors, workspace tests, the module-boundary script and
       # its self-test, the worker's ruff, mypy and pytest, and the interface's strict TypeScript,
       # Biome, dependency-cruiser, knip and Vitest with axe.
+      # OpenSSL's Configure script needs a full Perl. In Git Bash, `perl` is Git's own, which lacks
+      # Locale::Maketext::Simple, so the vendored OpenSSL build is pointed at the runner's
+      # Strawberry Perl.
+      - name: Use Strawberry Perl for the vendored OpenSSL build
+        if: runner.os == 'Windows'
+        run: |
+          test -x /c/Strawberry/perl/bin/perl.exe
+          echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       # The no-network end-to-end run needs a network namespace. Ubuntu runners refuse an
       # unprivileged one unless this switch is off.
       - name: Allow an unprivileged network namespace
