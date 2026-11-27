@@ -25,7 +25,8 @@ fn fake(mode: &str, record: Option<&Path>, timeout: Duration) -> Option<WorkerCl
     Some(WorkerClient::new(WorkerCommand { program: python()?, args }, timeout))
 }
 
-const FILE: &str = "/tmp/Client X/itt.pdf";
+/// Absolute on the host, so the client sends it unchanged.
+const FILE: &str = if cfg!(windows) { r"C:\tmp\Client X\itt.pdf" } else { "/tmp/Client X/itt.pdf" };
 
 fn corrupt(context: &'static str) -> PortError {
     PortError::new(PortErrorKind::Corrupt, context)
@@ -134,7 +135,7 @@ fn the_path_travels_only_inside_a_schema_valid_request() {
         assert!(validator.is_valid(request), "{request}");
     }
     let relative = requests[0]["params"]["path"].as_str().unwrap();
-    assert!(Path::new(relative).is_absolute() && relative.ends_with("relative/itt.pdf"));
+    assert!(Path::new(relative).is_absolute() && Path::new(relative).ends_with("relative/itt.pdf"));
     assert_eq!(requests[1]["params"]["path"], FILE);
     assert_ne!(requests[0]["id"], requests[1]["id"]);
 }

@@ -17,7 +17,9 @@
 //! desktop shell. They call [`decide`] for every folder and file before they read it, and hand
 //! each parsed file to [`crate::chunking::chunk_document`]. These rules see only the path they
 //! are given, so the walker must:
-//! - pass absolute paths it has resolved, with long names, never an 8.3 short name (`PERSON~1`);
+//! - pass absolute paths it has resolved, with long names, never an 8.3 short name (`PERSON~1`).
+//!   A resolved Windows path may start `\\?\`: that form and the plain one name the same drive
+//!   or share here;
 //! - never follow a symbolic link, junction or shortcut, because a link inside a selected folder
 //!   that points into an excluded or personal one would be read under the link's name.
 //!
@@ -27,7 +29,7 @@
 //! folders that happen to use those words ("Private Sector Clients"); the user selects those.
 
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::text::fold;
 
@@ -143,9 +145,23 @@ fn private_folder(name: &str) -> Option<PrivateFolder> {
 }
 
 /// A path as the file system compares it: one folded name per component, without the trailing
-/// dots and spaces that Windows drops.
+/// dots and spaces that Windows drops. A Windows drive or share is one key however the path
+/// spells it, so `\\?\C:\` and `c:\` are the same drive.
 fn compared(path: &Path) -> Vec<String> {
-    path.components().map(|c| fold(&c.as_os_str().to_string_lossy()).trim_end_matches(['.', ' ']).to_owned()).collect()
+    path.components()
+        .map(|component| match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                    format!("{}:", char::from(drive).to_ascii_lowercase())
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    format!("//{}/{}", fold(&server.to_string_lossy()), fold(&share.to_string_lossy()))
+                }
+                _ => fold(&prefix.as_os_str().to_string_lossy()),
+            },
+            other => fold(&other.as_os_str().to_string_lossy()).trim_end_matches(['.', ' ']).to_owned(),
+        })
+        .collect()
 }
 
 fn is_canonical(path: &Path) -> bool {

@@ -2,7 +2,7 @@
 //! Privacy flags and ownership (FR-16, FR-106) and the folder policy (FR-10).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::PathBuf;
 
 use kotev_heritage::{
     DocType, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason, decide, ownership,
@@ -63,19 +63,60 @@ fn fr_106_a_document_naming_the_organisation_is_ours() {
     );
 }
 
+/// These tests spell paths the Unix way. On Windows a path is absolute only with a drive.
+fn host(path: &str) -> PathBuf {
+    if cfg!(windows) && path.starts_with('/') { PathBuf::from(format!("C:{path}")) } else { PathBuf::from(path) }
+}
+
 fn choices(selected: &[&str], excluded: &[&str]) -> FolderChoices {
     let mut choices = FolderChoices::default();
     for folder in selected {
-        choices.select(*folder);
+        choices.select(host(folder));
     }
     for folder in excluded {
-        choices.exclude(*folder);
+        choices.exclude(host(folder));
     }
     choices
 }
 
 fn decision(path: &str, choices: &FolderChoices) -> FolderDecision {
-    decide(Path::new(path), choices)
+    decide(&host(path), choices)
+}
+
+#[cfg(windows)]
+#[test]
+fn fr_10_on_windows_a_drive_or_share_is_the_same_however_the_path_spells_it() {
+    use std::path::Path;
+
+    let excluded = FolderDecision::Skip(SkipReason::UserExcluded);
+    let picked = choices(&[r"C:\Users\Ada\Documents"], &[r"C:\Users\Ada\Documents\HR"]);
+    for path in [
+        r"C:\Users\Ada\Documents\HR\salaries.xlsx",
+        r"c:\users\ada\documents\hr\salaries.xlsx",
+        r"C:/Users/Ada/Documents/HR/salaries.xlsx",
+        r"\\?\C:\Users\Ada\Documents\HR\salaries.xlsx",
+        r"\\?\C:\Users\Ada\Documents\HR.\salaries.xlsx",
+    ] {
+        assert_eq!(decide(Path::new(path), &picked), excluded, "{path}");
+    }
+    assert_eq!(decide(Path::new(r"\\?\C:\Users\Ada\Documents\Tenders\bid.pdf"), &picked), FolderDecision::Scan);
+    assert_eq!(
+        decide(Path::new(r"D:\Users\Ada\Documents\HR\salaries.xlsx"), &picked),
+        FolderDecision::Skip(SkipReason::NotSelected)
+    );
+    assert_eq!(
+        decide(Path::new(r"C:Users\Ada\Documents\bid.pdf"), &picked),
+        FolderDecision::Skip(SkipReason::NotCanonical),
+        "a drive with no root is relative to that drive's current folder"
+    );
+
+    let share = choices(&[r"\\fileserver\bids"], &[r"\\fileserver\bids\HR"]);
+    assert_eq!(decide(Path::new(r"\\?\UNC\FileServer\Bids\hr\salaries.xlsx"), &share), excluded);
+    assert_eq!(decide(Path::new(r"\\fileserver\bids\2027\bid.pdf"), &share), FolderDecision::Scan);
+    assert_eq!(
+        decide(Path::new(r"\\otherserver\bids\2027\bid.pdf"), &share),
+        FolderDecision::Skip(SkipReason::NotSelected)
+    );
 }
 
 #[test]

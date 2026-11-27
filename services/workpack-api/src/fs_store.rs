@@ -190,8 +190,16 @@ fn millis(time: SystemTime) -> u64 {
 }
 
 /// Flushes a folder's entries, so a file created or linked in it survives a power cut.
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
+}
+
+/// Windows cannot open a folder as a file. The service is hosted on Linux, so elsewhere this
+/// only checks that the folder is there, and the flush is lost.
+#[cfg(not(unix))]
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::metadata(dir).map(drop)
 }
 
 /// Creates `dir` and any missing parents, flushing each parent that gained an entry.

@@ -23,7 +23,7 @@ run end to end. The work lands in phases, one commit each.
 | 1 | Domain rules, the application layer and the Compliance Rail | yes |
 | 2 | Adapters, feature crates and the Python parsing worker | yes |
 | 3 | The interface, the desktop shell, the hosted Work Pack API and the evaluation harness | yes |
-| 4 | End-to-end tests, CI workflows and supply-chain tooling | yes |
+| 4 | End-to-end tests, CI workflows and supply-chain tooling | yes. The merge gate runs on GitHub. The release workflows have never run |
 
 What works today, and what does not:
 
@@ -49,17 +49,40 @@ What works today, and what does not:
   depend on them, so the end-to-end test does not exercise them.
 - **The evaluation harness misses two of its four targets.** On three synthetic tenders the
   rule-based engine answers 58% of questions correctly (the target is 90%) and recalls 88% of
-  mandatory requirements (the target is 95%). Every decoy is answered "not found" and no wrong
-  "met" is confident. `eval/README.md` lists each miss. No real tender and no model has run.
+  mandatory requirements (the target is 95%). Every decoy is answered "not found". No wrong
+  "met" is confident, but only because every one of the 81 answers is low confidence. The
+  engine was also corrected against these same three tenders, so the figures are not a held-out
+  measurement. `eval/README.md` lists each miss. No real tender and no model has run.
+- **The reminder engine has a proven defect that is being fixed.** An independent review showed
+  that a deadline moved to later the same day gets no reminder at all, and that one tick with
+  a wrong clock can expire every pending reminder. Until the fix lands, do not rely on
+  `kotev-deadline` for a real deadline.
+- **Rules with known limits.** Read the Consequences of
+  [ADR-0024](docs/adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md) and
+  [ADR-0025](docs/adr/ADR-0025-rules-decided-while-fixing-the-second-review.md) before trusting
+  them. A lost Authority PC keeps its powers until its successor rotates the key. A missed
+  reminder is not marked "late" in what the recipient sees. A failed attempt from the
+  Authority's PC stops the standby PC from sending. Evidence with no expiry date counts as
+  valid for as long as it is attached. The Final Polish check cannot read meaning.
+- **57 of the specification's 138 requirement IDs have no test.** That includes 18 of the 20
+  alert types (N-01 to N-20), six of the eleven event handlers, the Mode B settings screens
+  (FR-72 to FR-74) and FR-81 to FR-85. `node scripts/requirements-report.mjs` lists them.
 - **The hosted Work Pack API** stores ciphertext only and passes its tests, including the real
   client against the real server. It is off in pilot builds.
 - **Not built:** the file walker that indexes a PC, Windows scheduled toasts and tasks, the
   Docling, OCR and Presidio back ends of the worker, the app lock, the disk-encryption check,
   and the fuzz targets.
-- **Not verified anywhere:** a Windows or macOS build, TLS paths, a real llama-server, a real
-  phone or modem for SMS.
+- **Windows is built and linted in CI, and its tests do not all pass yet.** The first complete
+  Windows run passed 843 tests and failed 15, in the folder rules, the hosted store and two
+  fixtures, all from Unix assumptions in paths, line endings and one directory flush.
+- **Not verified anywhere:** a macOS build, the Tauri window, TLS paths, a real llama-server, a
+  real phone or modem for SMS.
+- **Who decided.** An AI agent acting as engineering lead made most of the recorded decisions,
+  and the repository owner has not reviewed them. The index in `docs/adr/` says who decided each
+  one ([ADR-0027](docs/adr/ADR-0027-say-who-made-each-recorded-decision.md)).
 - **Decided:** the repository owner adopted the specification's recommendation for each of the
-  nine founder decisions on 2026-11-26
+  nine founder decisions on 2026-11-26. One person gave that instruction, and the specification
+  assigns four of the nine to both technical founders or to the CEO with counsel
   ([ADR-0022](docs/adr/ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md)). Three of
   them are gated: the default model on the three-laptop benchmark, Mode B on counsel's opinion,
   and the pilot countries on the start of Phase 3.
