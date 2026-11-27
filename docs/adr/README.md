@@ -30,6 +30,7 @@ sets the rules. Accepted records are never edited. A later record supersedes the
 | [ADR-0022](ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md) | Adopt the specification's recommendation for each of the nine founder decisions | accepted |
 | [ADR-0023](ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md) | Build the desktop composition root as plain Rust, with the Tauri shell behind a feature | accepted |
 | [ADR-0024](ADR-0024-harden-the-event-fold-against-a-modified-client.md) | Harden the event fold against a modified client: sequence cut-offs, a creator-bound Work Pack ID, bounded clocks and a purge on shred | accepted |
+| [ADR-0025](ADR-0025-rules-decided-while-fixing-the-second-review.md) | Decide the open rules the second independent review exposed | accepted |
 
 ## Write a new record
 

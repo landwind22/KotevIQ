@@ -1,14 +1,24 @@
 //! What an addendum changed (FR-06, UC-11): requirements added, changed and removed, and any
 //! deadline it moves.
 //!
-//! Requirements are matched by clause reference, then by quote. A clause the addendum restates is
-//! replaced as a whole: its old sentences pair with the new ones in order, extra new sentences are
-//! added, and old sentences left over are withdrawn. A clause the addendum deletes is withdrawn.
-//! A partial addendum leaves every clause it does not mention alone; a reissue withdraws them.
+//! Requirements are matched by quote first, then by clause. An unchanged quote keeps its row
+//! wherever the addendum now numbers it, so a reissue that renumbers its clauses changes nothing
+//! that did not change. A clause the addendum restates is replaced as a whole: its old sentences
+//! pair with the new ones in order, extra new sentences are added, and old sentences left over
+//! are withdrawn. A clause the addendum deletes is withdrawn.
+//!
+//! A reissue restates every clause it contains and withdraws whatever it no longer contains. A
+//! partial addendum restates only the clauses its instructions name ("Clause 4.2 is amended to
+//! read", "Clause 4.3 is deleted"). Any other numbered paragraph is added, because an addendum
+//! numbers its own paragraphs and those numbers collide with the tender's. When a live
+//! requirement holds the same number, the new row is listed in `to_check` for the Bid Manager.
+//! Withdrawing a live mandatory requirement by mistake removes it from the score and the gate, so
+//! in doubt the diff adds.
+//!
 //! Clause numbers are only unique within one document, so the caller passes the live
 //! requirements of the document the addendum amends.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -42,6 +52,9 @@ pub struct AddendumDiff {
     pub added: Vec<ReqId>,
     pub changed: Vec<Change>,
     pub removed: Vec<ReqId>,
+    /// Added rows that carry the clause number of a live requirement they did not replace. The
+    /// addendum may mean to replace it without saying so; the Bid Manager decides (UC-11).
+    pub to_check: Vec<ReqId>,
     /// Deadline candidates in the addendum that differ from the confirmed deadline, or that
     /// cannot be compared with it. The Authority confirms any change (C-18).
     pub deadlines: Vec<DeadlineCandidate>,
@@ -56,58 +69,57 @@ pub fn diff_addendum<'a>(
     confirmed: Option<&Deadline>,
 ) -> AddendumDiff {
     let live: Vec<&Requirement> = live.into_iter().filter(|r| r.is_live()).collect();
-    let mut old_by_clause: BTreeMap<&str, Vec<&Requirement>> = BTreeMap::new();
-    for old in &live {
-        if let Some(clause) = old.clause_ref.as_deref() {
-            old_by_clause.entry(clause).or_default().push(old);
-        }
+    let mut by_quote: BTreeMap<String, Vec<ReqId>> = BTreeMap::new();
+    for old in live.iter().rev() {
+        by_quote.entry(canonical(old.quote.as_str())).or_default().push(old.req_id);
     }
     let mut kept: BTreeSet<ReqId> = BTreeSet::new();
-    let mut event_rows: Vec<NewRequirement> = Vec::new();
-    let (mut added, mut changed, mut removed) = (Vec::new(), Vec::new(), Vec::new());
-
-    let mut new_by_clause: BTreeMap<&str, Vec<&NewRequirement>> = BTreeMap::new();
+    let mut fresh: Vec<&NewRequirement> = Vec::new();
     for new in &rerun.event.requirements {
-        match new.clause_ref.as_deref() {
-            Some(clause) => new_by_clause.entry(clause).or_default().push(new),
-            None if live.iter().any(|old| same_quote(old, new)) => {}
-            None => {
-                added.push(new.req_id);
-                event_rows.push(new.clone());
+        match by_quote.get_mut(&canonical(new.quote.as_str())).and_then(Vec::pop) {
+            Some(old) => {
+                kept.insert(old);
             }
+            None => fresh.push(new),
         }
     }
 
-    for (clause, news) in new_by_clause {
-        let olds = old_by_clause.get(clause).map(Vec::as_slice).unwrap_or_default();
-        let mut olds_left: Vec<&Requirement> = Vec::new();
-        for old in olds {
-            if news.iter().any(|new| same_quote(old, new)) {
-                kept.insert(old.req_id);
-            } else {
-                olds_left.push(old);
-            }
+    let named: Vec<&str> =
+        rerun.deletions.iter().chain(&rerun.amendments).map(|instruction| instruction.clause_ref.as_str()).collect();
+    let restated = |clause: &str| scope == AddendumScope::Reissue || named.iter().any(|n| within(clause, n));
+    let live_clauses: BTreeSet<&str> = live.iter().filter_map(|old| old.clause_ref.as_deref()).collect();
+    let mut olds_by_clause: BTreeMap<&str, VecDeque<&Requirement>> = BTreeMap::new();
+    for old in live.iter().filter(|old| !kept.contains(&old.req_id)) {
+        if let Some(clause) = old.clause_ref.as_deref() {
+            olds_by_clause.entry(clause).or_default().push_back(old);
         }
-        let mut news_left = news.into_iter().filter(|new| !olds.iter().any(|old| same_quote(old, new)));
-        for old in olds_left {
-            match news_left.next() {
-                Some(new) => {
-                    // A person may have rerouted the old row: the replacement keeps that choice.
-                    let mut replacement = new.clone();
-                    replacement.section_id = old.section_id;
-                    replacement.shared_with.clone_from(&old.shared_with);
-                    replacement.shared_with.remove(&old.section_id);
-                    replacement.weight = old.weight;
-                    changed.push(Change { old: old.req_id, new: new.req_id });
-                    event_rows.push(replacement);
-                }
-                None => removed.push(old.req_id),
+    }
+
+    let mut event_rows: Vec<NewRequirement> = Vec::new();
+    let (mut added, mut changed, mut removed, mut to_check) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut restated_clauses: BTreeSet<&str> = BTreeSet::new();
+    for new in fresh {
+        let clause = new.clause_ref.as_deref().filter(|clause| restated(clause));
+        restated_clauses.extend(clause);
+        if let Some(old) = clause.and_then(|clause| olds_by_clause.get_mut(clause)).and_then(VecDeque::pop_front) {
+            // A person may have rerouted the old row: the replacement keeps that choice.
+            let mut replacement = new.clone();
+            replacement.section_id = old.section_id;
+            replacement.shared_with.clone_from(&old.shared_with);
+            replacement.shared_with.remove(&old.section_id);
+            replacement.weight = old.weight;
+            changed.push(Change { old: old.req_id, new: new.req_id });
+            event_rows.push(replacement);
+        } else {
+            if clause.is_none() && new.clause_ref.as_deref().is_some_and(|number| live_clauses.contains(number)) {
+                to_check.push(new.req_id);
             }
-        }
-        for new in news_left {
             added.push(new.req_id);
             event_rows.push(new.clone());
         }
+    }
+    for clause in restated_clauses {
+        removed.extend(olds_by_clause.remove(clause).into_iter().flatten().map(|old| old.req_id));
     }
 
     let touched: BTreeSet<ReqId> = changed.iter().map(|c| c.old).chain(removed.iter().copied()).collect();
@@ -117,8 +129,7 @@ pub fn diff_addendum<'a>(
         }
         let deleted =
             rerun.deletions.iter().any(|d| old.clause_ref.as_deref().is_some_and(|c| within(c, &d.clause_ref)));
-        let dropped_by_reissue = scope == AddendumScope::Reissue && !live_in_rerun(old, &rerun.event.requirements);
-        if deleted || dropped_by_reissue {
+        if deleted || scope == AddendumScope::Reissue {
             removed.push(old.req_id);
         }
     }
@@ -133,16 +144,9 @@ pub fn diff_addendum<'a>(
         added,
         changed,
         removed,
+        to_check,
         deadlines: record.deadlines.iter().filter(|c| differs(c, confirmed)).cloned().collect(),
     }
-}
-
-fn same_quote(old: &Requirement, new: &NewRequirement) -> bool {
-    canonical(old.quote.as_str()) == canonical(new.quote.as_str())
-}
-
-fn live_in_rerun(old: &Requirement, rerun: &[NewRequirement]) -> bool {
-    rerun.iter().any(|new| same_quote(old, new))
 }
 
 /// Whether `clause` is `parent` or one of its sub-clauses, such as 4.2.1(a) or 4.2.1.3 under 4.2.1.

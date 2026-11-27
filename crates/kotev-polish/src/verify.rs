@@ -1,22 +1,31 @@
 //! The verify step of Final Polish (FR-34, UC-08 step 4): four checks as pure rules over a drafted
 //! suggestion and the sources it cites. The model's own claims play no part.
 //!
-//! - Coverage: every fact in the suggestion (see [`crate::facts`]) appears in a cited source, and
-//!   there is at least one cited source (C-09).
+//! - Coverage: there is at least one cited source (C-09), and every fact in the suggestion
+//!   appears in one. A figure, date, amount or standard (see [`crate::facts`]) appears as the same
+//!   value; a figure with a unit ("250 staff") appears in a source sentence that names the same
+//!   unit, so a year or a count of something else does not support it. Every name appears, and
+//!   every claim is made of words the sources use (see [`crate::prose`]).
 //! - Consistency: a figure or date the draft states for the same thing, by the same label, agrees.
 //!   "250 staff" conflicts with a draft that only ever says "300 staff". Unlabelled figures, and
 //!   figures the draft never labels the same way, are not compared.
-//! - Confidentiality: no name from the caller's list of other clients appears, matched on whole
-//!   words without regard to case, and no e-mail address appears. Other personal data, such as a
+//! - Confidentiality: no name from the caller's list of other clients appears, and no e-mail
+//!   address appears. Names match as whole words, ignoring case, accents, spacing, hyphens and
+//!   other punctuation, "and", "of", "the" and a trailing legal suffix: "Total Energies",
+//!   "TOTALENERGIES" and "Total-Energies" all match `TotalEnergies`, and "Kestrel Marine" matches
+//!   "Kestrel Marine Ltd". An abbreviation or former name matches only when the caller lists it
+//!   ("NNPC" beside "Nigerian National Petroleum Corporation"). Other personal data, such as a
 //!   phone number or a home address without an e-mail, is not caught here.
 //! - Freshness: a price, project value, headcount or certificate stated in the suggestion rests on
-//!   at least one covering source that is fresh under `OrgPolicy::freshness_days` (FR-92).
+//!   at least one covering source that is fresh under `OrgPolicy::freshness_days` (FR-92). A
+//!   source with no date is never fresh.
 
 use kotev_domain::policy::{DatedFact, OrgPolicy};
 use kotev_domain::suggestion::Checks;
 use kotev_domain::time::PlainDate;
 
-use crate::facts::{Fact, FactKey, Micros, facts, numbers};
+use crate::facts::{Fact, FactKey, Sentence, facts, sentences};
+use crate::prose::{Vocabulary, mentions, name_key, name_words, read};
 
 /// One cited source: its text as the model was given it, and the date of its document.
 #[derive(Debug, Clone, Copy)]
@@ -60,37 +69,30 @@ fn dated_kind(fact: &Fact) -> Option<DatedFact> {
     }
 }
 
-/// Whether a dated fact is too old to reuse. With no limit set, nothing is stale; with a limit,
-/// a document of unknown date is stale because its age cannot be shown.
-// shortcut: kotev-heritage holds the same rule; move it to `OrgPolicy` in kotev-domain once
-// core accepts it, so one definition serves both features.
-pub fn is_stale(kind: DatedFact, doc_date: Option<PlainDate>, policy: &OrgPolicy, today: PlainDate) -> bool {
-    let Some(limit) = policy.freshness_days.get(&kind) else {
-        return false;
-    };
-    let Some(doc_date) = doc_date else {
-        return true;
-    };
-    let limit = i32::try_from(*limit).unwrap_or(i32::MAX);
-    doc_date.until(today).map_or(true, |age| age.get_days() > limit)
-}
-
 struct SourceFacts {
     facts: Vec<FactKey>,
-    numbers: std::collections::BTreeSet<Micros>,
+    sentences: Vec<Sentence>,
+    vocabulary: Vocabulary,
     text: String,
 }
 
 impl SourceFacts {
     fn of(text: &str) -> Self {
-        Self { facts: facts(text).into_iter().map(|f| f.key).collect(), numbers: numbers(text), text: text.to_owned() }
+        Self {
+            facts: facts(text).into_iter().map(|f| f.key).collect(),
+            sentences: sentences(text),
+            vocabulary: Vocabulary::of(text),
+            text: text.to_owned(),
+        }
     }
 
-    fn covers(&self, want: &FactKey) -> bool {
-        match want {
-            FactKey::Number(value) => self.numbers.contains(value),
+    fn covers(&self, want: &Fact) -> bool {
+        match &want.key {
+            FactKey::Number(value) => self.sentences.iter().any(|sentence| {
+                sentence.numbers.contains(value) && want.unit.as_ref().is_none_or(|unit| sentence.words.contains(unit))
+            }),
             FactKey::Code(raw) | FactKey::NumericDate(raw) => self.text.contains(raw.as_str()),
-            _ => self.facts.iter().any(|have| supports(have, want)),
+            key => self.facts.iter().any(|have| supports(have, key)),
         }
     }
 }
@@ -133,15 +135,6 @@ fn conflicts_with_draft(fact: &Fact, draft: &[Fact]) -> bool {
     !verdicts.is_empty() && !verdicts.contains(&true)
 }
 
-fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
-}
-
-fn names(text_words: &[String], name: &str) -> bool {
-    let target = words(name);
-    !target.is_empty() && text_words.windows(target.len()).any(|window| window == target.as_slice())
-}
-
 fn has_email(text: &str) -> bool {
     text.match_indices('@').any(|(at, _)| {
         let before = text[..at].chars().next_back().is_some_and(char::is_alphanumeric);
@@ -168,19 +161,21 @@ pub fn verify(
     let draft_facts = facts(draft);
     let mut findings = Vec::new();
     let mut stale_sources = vec![false; cited.len()];
+    // With no source at all, `NoSource` stands for every unsupported fact.
     if cited.is_empty() {
         findings.push(Finding::NoSource);
     }
     for fact in facts(suggestion) {
-        let covering: Vec<usize> = (0..sources.len()).filter(|i| sources[*i].covers(&fact.key)).collect();
-        if covering.is_empty() {
+        let covering: Vec<usize> = (0..sources.len()).filter(|i| sources[*i].covers(&fact)).collect();
+        if covering.is_empty() && !cited.is_empty() {
             findings.push(Finding::NotInSource { fact: fact.text.clone() });
         }
         if conflicts_with_draft(&fact, &draft_facts) {
             findings.push(Finding::ConflictsWithDraft { fact: fact.text.clone() });
         }
         if let Some(kind) = dated_kind(&fact) {
-            let stale: Vec<bool> = covering.iter().map(|i| is_stale(kind, cited[*i].doc_date, policy, today)).collect();
+            let stale: Vec<bool> =
+                covering.iter().map(|i| policy.freshness_days.is_stale(kind, cited[*i].doc_date, today)).collect();
             for (i, is_old) in covering.iter().zip(&stale) {
                 stale_sources[*i] |= *is_old;
             }
@@ -189,8 +184,18 @@ pub fn verify(
             }
         }
     }
-    let suggestion_words = words(suggestion);
-    for name in other_clients.iter().filter(|name| names(&suggestion_words, name)) {
+    if !cited.is_empty() {
+        let (names, claims) = read(suggestion);
+        for name in names.iter().filter(|name| !sources.iter().any(|s| name.appears_in(&s.vocabulary))) {
+            findings.push(Finding::NotInSource { fact: name.text.clone() });
+        }
+        let vocabularies: Vec<&Vocabulary> = sources.iter().map(|s| &s.vocabulary).collect();
+        for claim in claims.iter().filter(|claim| !claim.supported_by(&vocabularies)) {
+            findings.push(Finding::NotInSource { fact: claim.text.clone() });
+        }
+    }
+    let suggestion_words = name_words(suggestion);
+    for name in other_clients.iter().filter(|name| mentions(&suggestion_words, &name_key(name))) {
         findings.push(Finding::NamesOtherClient { name: name.clone() });
     }
     if has_email(suggestion) {

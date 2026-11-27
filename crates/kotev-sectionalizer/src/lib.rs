@@ -8,7 +8,8 @@
 //! no status field, and answers about status read tender state.
 //!
 //! The steps, in pipeline order:
-//! 1. [`scan`] finds candidates and lists the boilerplate it stripped (FR-04).
+//! 1. [`scan`] finds candidates and lists the boilerplate it stripped (FR-04). [`scan_addendum`]
+//!    does the same for an addendum and also reads its deletion and amendment instructions.
 //! 2. [`extract`] checks each quote with [`verify_quote`], classifies it with [`classify`] and
 //!    assembles the `RequirementsExtracted` event body.
 //! 3. [`draft_tender_record`] proposes deadlines and the submission method for the Authority (FR-05).
@@ -28,11 +29,11 @@ pub mod routing;
 pub mod text;
 
 pub use addendum::{AddendumDiff, AddendumScope, Change, diff_addendum};
-pub use candidates::{Candidate, Scan, Strength, StripReason, Stripped, scan};
+pub use candidates::{Candidate, Instruction, Scan, Strength, StripReason, Stripped, scan, scan_addendum};
 pub use classify::{Basis, Classification, ReviewReason, classify};
 pub use extract::{DropReason, Dropped, ExtractError, Extraction, extract, verify_quote};
 pub use interrogate::{Answer, AnswerStatus, Question, Source, answer};
 pub use record::{
     ClockTime, DeadlineCandidate, MethodCandidate, SubmissionMethod, TenderRecordDraft, draft_tender_record,
 };
-pub use text::{appears_verbatim, canonical};
+pub use text::{PageText, appears_verbatim, canonical};

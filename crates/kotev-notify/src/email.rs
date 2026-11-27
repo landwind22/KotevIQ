@@ -39,8 +39,9 @@ pub enum SmtpSecurity {
     ImplicitTls,
     /// STARTTLS, required before authentication, usually port 587.
     StartTls,
-    /// No encryption. Accepted only for a server on this PC's loopback address, such as a
-    /// local relay, because the password would otherwise cross the network in the clear.
+    /// No encryption. Accepted only for a server on this PC's loopback address, given as an IP
+    /// literal such as `127.0.0.1`, because the password would otherwise cross the network in
+    /// the clear.
     LoopbackPlaintext,
 }
 
@@ -87,8 +88,8 @@ impl SmtpRoute {
                 SmtpTransport::builder_dangerous(&config.host).tls(Tls::Required(tls(&config.host)?))
             }
             SmtpSecurity::LoopbackPlaintext => {
-                let loopback = config.host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-                    || config.host.eq_ignore_ascii_case("localhost");
+                // An IP literal only: a hosts file decides where the name `localhost` points.
+                let loopback = config.host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
                 if !loopback {
                     return Err(PortError::new(PortErrorKind::Denied, "plaintext SMTP is allowed only on loopback"));
                 }

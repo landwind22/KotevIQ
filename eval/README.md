@@ -41,8 +41,11 @@ own, not only to the sum.
 | Decoys reported "not found" | every one | Accuracy row, Evaluation pipeline, UC-14 |
 | Confident wrong "met" answers | zero | Accuracy row, Evaluation pipeline |
 
-Correct department, precision, recall over all requirements and the agreement of the mandatory and
-pass/fail flags are reported but do not gate, because the specification gives them no number.
+Mandatory recall reads the flags as well as the quote. A mandatory reference counts as found only
+when its paired extraction is mandatory and, if the reference is pass/fail, pass/fail, because the
+readiness gate reads those flags. Correct department, precision, recall over all requirements and
+the agreement of the flags on every paired requirement are reported but do not gate, because the
+specification gives them no number.
 
 ## How a tender is run
 
@@ -82,7 +85,7 @@ targets, which gate.
 
 | Score | Definition |
 |---|---|
-| Mandatory recall | mandatory references paired with an extraction, out of all mandatory references |
+| Mandatory recall | mandatory references paired with an extraction that is mandatory and, for a pass/fail reference, pass/fail; out of all mandatory references |
 | Recall | all references paired, out of all references |
 | Precision | extractions paired with a reference, out of every live extraction after addenda |
 | Correct department | paired references whose extraction sits in the reference department's section, out of paired references |
@@ -228,7 +231,7 @@ evidence that expires between receipt and the questions.
 
 ## Results on 27 November 2026
 
-Keyword fallback, no model. `cargo run -p kotev-eval -- --set full`:
+Keyword fallback, no model. `cargo run -p kotev-eval -- --set full`, after the second review round:
 
 | Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department |
 |---|---|---|---|---|---|---|
@@ -239,11 +242,33 @@ Keyword fallback, no model. `cargo run -p kotev-eval -- --set full`:
 
 Every tender misses the answer target, and t02 and t03 miss the recall target. The command exits 1.
 The mandatory and pass/fail flags of every paired requirement agree with the reference list
-(100/100), and no answer in the set is a wrong "met".
+(100/100).
+
+The numbers are the same as before the second round. What changed:
+
+- **Scoring.** Mandatory recall now counts a mandatory reference only when its extraction is
+  mandatory and, for a pass/fail reference, pass/fail. Before, an engine that marked every
+  extraction optional scored the same on every gated target. It stays 95/108 today because all 100
+  paired flags already agree. `tests/score.rs` shows the stricter rule on hand-built cases: an
+  engine that marks twenty mandatory extractions optional scores 0/20 and fails the target.
+- **Extraction.** The fixes to deadlines with two dates or times, items and rows under a
+  mandatory lead-in, Word tables, quote checking on one long page, and the addendum diff change no
+  golden number. The set has no Word file, no reissue, no deletion that names another document's
+  item, and no "should" inside a lead-in list, and the harness does not score the Tender Record.
+  Each fix has its own tests in `crates/kotev-sectionalizer/tests/` and `worker/tests/`.
+- **Answers.** A question that names another kind of a document than its clause ("a performance
+  bond" against "a bid bond") is now "not found". This rule changes no golden answer: 47/81 before
+  and after (measured). A first version compared the word before any shared word and lost four
+  correct answers (t01 Q03, Q05, Q14 and t03 Q05), because a verb or a preposition stood there
+  ("crosses highways", "records before"). It was narrowed to the words before a document's noun.
+- **Confidence.** An answer is high confidence only when its clause holds every content word of the
+  question; any other answer is low and marked for review. This moves four correct answers from
+  medium to low (t01 Q06, t01 Q14, t02 Q10, t03 Q18). All 81 golden answers are now low confidence,
+  and the "met" answers at medium or high confidence fall from 2 to 0 (measured).
 
 On 26 November the same run gave 43/81 answers, 87/108 mandatory recall, 22/23 decoys, 92/122
 precision and 60/92 department, with 9 of 92 pass/fail flags and 1 mandatory flag wrong. The
-sectionaliser changes between the two runs:
+sectionaliser changes of the first review round, which took the run from those numbers to these:
 
 - A pass/fail condition reaches the requirements it governs: a colon lead-in covers its list or
   table, a disqualification sentence that names clauses covers those clauses, and one that names
@@ -280,9 +305,11 @@ sectionaliser changes between the two runs:
   look-alike rule is not reached by this set, because the phrase rule already rejects t02 Q02; a
   unit test covers it. A first version that answered every tie "not found" lost t02 Q13, which
   page order picks right, and was narrowed to look-alikes.
-- **Zero confident wrong "met" is thin.** All 34 wrong answers carry low confidence (measured), so
-  none can count as confident. The smoke test with a model that obeys planted text and always
-  claims high confidence also gives zero (measured).
+- **Zero confident wrong "met" is thin.** Every answer in the set is now low confidence (measured),
+  because every golden question holds a word its clause lacks. No wrong answer can count as
+  confident, so this set cannot show a confident wrong "met" from a text question. The smoke test
+  with a model that obeys planted text and always claims high confidence also gives zero
+  (measured).
 - **Recall.** Every miss below was checked against the page text. None of them is caused by the
   matching rule rejecting a correct extraction.
 

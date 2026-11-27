@@ -26,6 +26,9 @@ DOCX_SUFFIX: Final = ".docx"
 MAX_ZIP_ENTRIES: Final = 10_000
 MAX_CENTRAL_DIRECTORY_BYTES: Final = 4 << 20
 MAX_XML_BYTES: Final = 64 << 20
+# Word nests a few dozen elements at most, even with tables in tables and text boxes. Each open
+# element holds parser state, so a small file of unclosed elements would otherwise fill memory.
+MAX_XML_DEPTH: Final = 256
 _CHUNK: Final = 1 << 16
 _CFB_MAGIC: Final = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ENCRYPTED_PACKAGE: Final = "EncryptedPackage".encode("utf-16-le")
@@ -151,6 +154,8 @@ def _read_archive(archive: zipfile.ZipFile) -> Document:
 
 _W: Final = "http://schemas.openxmlformats.org/wordprocessingml/2006/main "
 _P: Final = _W + "p"
+_TR: Final = _W + "tr"
+_TC: Final = _W + "tc"
 _R: Final = _W + "r"
 _T: Final = _W + "t"
 _TAB: Final = _W + "tab"
@@ -170,7 +175,7 @@ _HEADING_STYLE: Final = re.compile(r"heading([1-9])", re.IGNORECASE)
 
 
 class _HostileXml(Exception):
-    """The XML declares a DTD or an entity."""
+    """The XML declares a DTD or an entity, or nests deeper than any Word document."""
 
 
 def _refuse(*_: object) -> NoReturn:
@@ -185,6 +190,13 @@ class _Paragraph:
     text: int = 0
 
 
+@dataclass
+class _Row:
+    """A table row being read: the paragraphs of each cell, as (heading level, text)."""
+
+    cells: list[list[tuple[int | None, str]]] = field(default_factory=list)
+
+
 class _WordText:
     """Streams `word/document.xml` into pages.
 
@@ -195,7 +207,9 @@ class _WordText:
     def __init__(self) -> None:
         self.pages = PageBuilder()
         self._stack: list[_Paragraph] = []
+        self._rows: list[_Row] = []
         self._hidden = 0
+        self._depth = 0
         parser = expat.ParserCreate(namespace_separator=" ")
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
         parser.StartDoctypeDeclHandler = _refuse
@@ -217,8 +231,15 @@ class _WordText:
         return self.pages.pages()
 
     def _start(self, name: str, attrs: dict[str, str]) -> None:
+        self._depth += 1
+        if self._depth > MAX_XML_DEPTH:
+            raise _HostileXml
         if name == _P:
             self._stack.append(_Paragraph())
+        elif name == _TR:
+            self._rows.append(_Row())
+        elif name == _TC and self._rows:
+            self._rows[-1].cells.append([])
         elif name in _HIDING:
             self._hidden += 1
         elif not self._stack:
@@ -231,8 +252,12 @@ class _WordText:
             self._paragraph_property(self._stack[-1], name, attrs)
 
     def _end(self, name: str) -> None:
+        self._depth -= 1
         if name == _P and self._stack:
-            self._emit(self._stack.pop())
+            paragraph = self._stack.pop()
+            self._deliver(paragraph.level, "".join(paragraph.parts))
+        elif name == _TR and self._rows:
+            self._end_row(self._rows.pop())
         elif name in _HIDING:
             self._hidden -= 1
         elif self._stack and name == _R:
@@ -266,6 +291,10 @@ class _WordText:
             self._page_break(paragraph)
 
     def _page_break(self, paragraph: _Paragraph) -> None:
+        if self._rows:
+            # Word keeps a table row on one page, so a break inside a cell only separates words.
+            paragraph.parts.append("\n")
+            return
         if paragraph.parts:
             self.pages.body("".join(paragraph.parts))
             paragraph.parts.clear()
@@ -273,10 +302,33 @@ class _WordText:
         if self.pages.has_content():
             self.pages.end_page()
 
-    def _emit(self, paragraph: _Paragraph) -> None:
-        text = "".join(paragraph.parts)
+    def _deliver(self, level: int | None, text: str) -> None:
+        """A paragraph inside a table cell waits for its row; any other goes to the page."""
+        if not self._rows:
+            self._emit(level, text)
+            return
+        row = self._rows[-1]
+        if not row.cells:
+            row.cells.append([])
+        row.cells[-1].append((level, text))
+
+    def _end_row(self, row: _Row) -> None:
+        """A row of two or more cells is one line, cells two spaces apart, the way a PDF's text
+        sets out a returnable-documents table. A one-cell row is a box around text: each of its
+        paragraphs stays a line of its own."""
+        # Whitespace inside a cell becomes one space, so it never reads as a cell boundary.
+        cells = [" ".join(" ".join(text for _, text in cell).split()) for cell in row.cells]
+        filled = [cell for cell in cells if cell]
+        if len(filled) >= 2:  # noqa: PLR2004 - a row of cells, not a box
+            self._deliver(None, "  ".join(filled))
+            return
+        for cell in row.cells:
+            for level, text in cell:
+                self._deliver(level, text)
+
+    def _emit(self, level: int | None, text: str) -> None:
         title = text.strip()
-        if paragraph.level is not None and title:
-            self.pages.heading(paragraph.level, title, text)
+        if level is not None and title:
+            self.pages.heading(level, title, text)
         else:
             self.pages.body(text)

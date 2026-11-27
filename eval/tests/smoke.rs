@@ -18,7 +18,9 @@ use kotev_eval::{Report, evaluate};
 struct Known {
     tender: &'static str,
     targets: &'static [Target],
-    mandatory_not_extracted: &'static [&'static str],
+    /// Mandatory requirements the scores count as missed: not extracted, or extracted without
+    /// the mandatory or pass/fail flag the readiness gate reads.
+    mandatory_missed: &'static [&'static str],
     wrong_answers: &'static [&'static str],
 }
 
@@ -28,13 +30,13 @@ const KNOWN: &[Known] = &[
     Known {
         tender: "t01-gas-pipeline-2027",
         targets: &[Target::CorrectAnswers],
-        mandatory_not_extracted: &[],
+        mandatory_missed: &[],
         wrong_answers: &["Q01", "Q02", "Q04", "Q08", "Q11", "Q12", "Q13", "Q15", "Q18", "Q19"],
     },
     Known {
         tender: "t02-offshore-maintenance-2027",
         targets: &[Target::CorrectAnswers, Target::MandatoryRecall],
-        mandatory_not_extracted: &["R09", "R16", "R25", "R27", "R28", "R29", "R30", "R31"],
+        mandatory_missed: &["R09", "R16", "R25", "R27", "R28", "R29", "R30", "R31"],
         wrong_answers: &["Q01", "Q02", "Q08", "Q09", "Q11", "Q12", "Q14", "Q16", "Q17", "Q19", "Q20"],
     },
 ];
@@ -64,7 +66,7 @@ fn blind_protocol_the_smoke_set_meets_every_target_but_the_known_misses() {
             tender.missed.iter().filter(|m| m.mandatory).map(|m| m.requirement.as_str()).collect();
         let wrong: Vec<&str> = tender.wrong_answers.iter().map(|a| a.question.as_str()).collect();
         assert_eq!(tender.failed, known.map_or(&[][..], |k| k.targets), "{}: targets missed", tender.tender);
-        assert_eq!(mandatory, known.map_or(&[][..], |k| k.mandatory_not_extracted), "{}: mandatory", tender.tender);
+        assert_eq!(mandatory, known.map_or(&[][..], |k| k.mandatory_missed), "{}: mandatory", tender.tender);
         assert_eq!(wrong, known.map_or(&[][..], |k| k.wrong_answers), "{}: wrong answers", tender.tender);
     }
 }

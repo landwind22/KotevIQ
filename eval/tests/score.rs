@@ -8,7 +8,7 @@ use kotev_domain::tender::{Confidence, PageNo};
 use kotev_eval::golden::{
     Expect, ExpectedStatus, GoldenDocKind, GoldenDocument, GoldenQuestion, GoldenTender, Reference,
 };
-use kotev_eval::score::{Asked, Extracted, Observed, Status, Target, assign, matches, score};
+use kotev_eval::score::{Asked, Extracted, MissReason, Observed, Status, Target, assign, matches, score};
 use kotev_testkit::fixtures::date;
 
 fn page(n: u32) -> PageNo {
@@ -270,6 +270,63 @@ fn accuracy_targets_hold_at_their_exact_boundaries() {
     nine.remove(0);
     let observed = Observed { extracted: eighteen, answers: answers[1..].to_vec() };
     assert_eq!(score(&tender(short, nine), &observed).failed, [Target::CorrectAnswers, Target::MandatoryRecall]);
+}
+
+fn optional(mut e: Extracted) -> Extracted {
+    e.mandatory = false;
+    e
+}
+
+#[test]
+fn mandatory_recall_an_engine_that_marks_every_extraction_optional_misses_the_target() {
+    let refs = twenty();
+    let golden = tender(refs.clone(), vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let observed = Observed {
+        extracted: refs.iter().map(exact).map(optional).collect(),
+        answers: vec![said(Status::NotMet, Some(0), Confidence::Medium), said(Status::NotFound, None, Confidence::Low)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!((scored.scores.mandatory_recall.part, scored.scores.mandatory_recall.whole), (0, 20));
+    assert_eq!((scored.scores.recall.part, scored.scores.precision.part), (20, 20), "every quote was still found");
+    assert_eq!(scored.failed, [Target::MandatoryRecall]);
+    let missed: Vec<(&str, MissReason)> = scored.missed.iter().map(|m| (m.requirement.as_str(), m.reason)).collect();
+    assert_eq!(missed.len(), 20);
+    assert!(missed.iter().all(|(_, reason)| *reason == MissReason::ExtractedWithoutFlag));
+}
+
+#[test]
+fn fr_41_a_pass_fail_requirement_extracted_without_its_flag_is_not_recalled() {
+    let mut bid_bond = reference("R1", 1, "A bid without a bid bond of 2% of the tender price will be rejected.");
+    bid_bond.pass_fail = true;
+    let golden = tender(vec![bid_bond.clone()], vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let answers =
+        vec![said(Status::NotMet, Some(0), Confidence::Medium), said(Status::NotFound, None, Confidence::Low)];
+
+    let unflagged = Observed { extracted: vec![exact(&bid_bond)], answers: answers.clone() };
+    let scored = score(&golden, &unflagged);
+    assert_eq!((scored.scores.mandatory_recall.part, scored.scores.mandatory_recall.whole), (0, 1));
+    assert_eq!(scored.missed[0].reason, MissReason::ExtractedWithoutFlag);
+
+    let mut flagged = exact(&bid_bond);
+    flagged.pass_fail = true;
+    let scored = score(&golden, &Observed { extracted: vec![flagged], answers });
+    assert_eq!((scored.scores.mandatory_recall.part, scored.scores.mandatory_recall.whole), (1, 1));
+    assert_eq!(scored.missed, Vec::new());
+}
+
+#[test]
+fn mandatory_recall_an_optional_reference_extracted_as_mandatory_costs_no_recall() {
+    let mut should = reference("R1", 1, "The Contractor should describe its training programme for site staff.");
+    should.mandatory = false;
+    let golden = tender(vec![reference("R2", 1, ISO_14001), should.clone()], vec![decoy("D1")]);
+    let observed = Observed {
+        extracted: vec![extraction(1, ISO_14001), exact(&should)],
+        answers: vec![said(Status::NotFound, None, Confidence::Low)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!((scored.scores.mandatory_recall.part, scored.scores.mandatory_recall.whole), (1, 1));
+    assert_eq!(scored.missed, Vec::new());
+    assert_eq!(scored.wrong_flags.len(), 1, "the wrong flag is still listed");
 }
 
 #[test]

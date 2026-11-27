@@ -227,5 +227,46 @@ fn uc_14_a_loose_match_is_low_confidence() {
     assert_eq!(reply.status, AnswerStatus::NotFound);
     let loose = answer(&tender(), Question::Text("certificate submit drilling"), date(TODAY));
     assert_eq!(loose.req_id, Some(id(1)));
-    assert_eq!(loose.confidence, Confidence::Medium);
+    assert_eq!(loose.confidence, Confidence::Low, "the clause says nothing of drilling");
+}
+
+fn met(req: Requirement) -> Requirement {
+    with_status(req, RequirementStatus::Met, vec![evidence(1, Some("2027-12-31"))])
+}
+
+fn securities() -> TenderState {
+    state(vec![
+        met(requirement(1, "3.1", 4, "The Tenderer shall provide a bid bond of 2% of the tender sum.")),
+        met(requirement(2, "3.2", 4, "The Tenderer shall hold a valid quality management certificate.")),
+    ])
+}
+
+#[test]
+fn t_wrong_met_a_question_about_another_kind_of_the_same_document_is_not_found() {
+    for question in [
+        "Did we provide a performance bond?",
+        "Do we hold an environmental management certificate?",
+        "Do we hold a security management certificate?",
+    ] {
+        let reply = answer(&securities(), Question::Text(question), date(TODAY));
+        assert_eq!((reply.status, reply.req_id), (AnswerStatus::NotFound, None), "{question}");
+    }
+}
+
+#[test]
+fn uc_14_the_clause_a_question_names_still_answers_and_a_word_it_lacks_lowers_confidence() {
+    let asked = |question: &str| {
+        let reply = answer(&securities(), Question::Text(question), date(TODAY));
+        (reply.req_id, reply.status, reply.confidence)
+    };
+    assert_eq!(asked("Did we provide the bid bond?"), (Some(id(1)), AnswerStatus::Met, Confidence::High));
+    assert_eq!(
+        asked("Do we hold a quality management certificate?"),
+        (Some(id(2)), AnswerStatus::Met, Confidence::High)
+    );
+    assert_eq!(
+        asked("Did we provide a bid bond for the crossing?"),
+        (Some(id(1)), AnswerStatus::Met, Confidence::Low),
+        "the clause says nothing of a crossing"
+    );
 }

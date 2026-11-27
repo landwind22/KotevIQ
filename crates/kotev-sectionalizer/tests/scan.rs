@@ -3,7 +3,7 @@
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_domain::tender::{PageNo, RequirementKind};
-use kotev_sectionalizer::{Scan, Strength, StripReason, scan};
+use kotev_sectionalizer::{Scan, Strength, StripReason, scan, scan_addendum};
 use kotev_testkit::fixtures::sha;
 
 fn page(n: u32, text: &str) -> ParsedPage {
@@ -495,6 +495,165 @@ fn fr_41_non_compliance_named_as_the_outcome_is_a_disqualification() {
 }
 
 #[test]
+fn fr_02_an_item_is_never_weaker_than_the_lead_in_it_answers() {
+    let found = scanned(vec![page(
+        4,
+        "3.2 Each Tenderer shall enclose the following with its Technical Proposal:\n\
+         (a) a quality plan, which should follow the outline in Annex D;\n\
+         (b) evidence of three similar contracts completed in the last five years.\n\n\
+         7.1 A bid that omits any of the following will be rejected:\n\
+         (a) the Form of Tender, which should be signed by an authorised officer;\n\
+         (b) the bid security.",
+    )]);
+    assert_eq!(
+        strengths(&found),
+        [
+            (Some("3.2(a)"), Strength::Mandatory),
+            (Some("3.2(b)"), Strength::Mandatory),
+            (Some("7.1(a)"), Strength::Disqualifying),
+            (Some("7.1(b)"), Strength::Disqualifying),
+        ]
+    );
+}
+
+#[test]
+fn fr_41_a_row_is_optional_only_when_o_is_a_cell_of_its_own_and_never_when_marked_m() {
+    let found = scanned(vec![page(
+        6,
+        "SCHEDULE 3   DOCUMENTS TO BE SUBMITTED\n\
+         Omission of any document marked M below will make the Tender non-responsive:\n\
+         No.   Document                                         M/O\n\
+         1     Signed Form of Tender                            M\n\
+         2     Bill of Quantities, with the optional items priced   M\n\
+         3     Completed Contractor Questionnaire, Form O\n\
+         4     Company brochure                                 O",
+    )]);
+    let summary: Vec<(&str, Strength)> = found.candidates.iter().map(|c| (c.quote.as_str(), c.strength)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("1 Signed Form of Tender M", Strength::Disqualifying),
+            ("2 Bill of Quantities, with the optional items priced M", Strength::Disqualifying),
+            ("3 Completed Contractor Questionnaire, Form O", Strength::Disqualifying),
+            ("4 Company brochure O", Strength::Optional),
+        ]
+    );
+}
+
+#[test]
+fn fr_02_a_row_marked_m_is_mandatory_whatever_its_document_is_called() {
+    let annex = "\
+LIST OF DOCUMENTS
+Ref   Description                                   Mandatory
+A     Priced schedule including optional extras     M
+B     Optional site survey report                   O";
+    let found = scanned(vec![page(3, annex)]);
+    let summary: Vec<(&str, Strength)> = found.candidates.iter().map(|c| (c.quote.as_str(), c.strength)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("A Priced schedule including optional extras M", Strength::Mandatory),
+            ("B Optional site survey report O", Strength::Optional),
+        ]
+    );
+}
+
+/// The page text the worker's Word reader now gives for a returnable-documents table: one line
+/// per row, its cells set apart by two spaces (`worker/tests/test_parse.py` pins the same text).
+const WORD_TABLE: &str = "\
+Schedule of Returnable Documents
+Any Bid that omits one of the following documents will be rejected:
+Item  Document  Mandatory (M) / Optional (O)
+1  Certificate of incorporation of the Bidder  M
+2  Audited financial statements for 2024 and 2025  M
+3  Bid security in the form of a bank guarantee  M
+4  Company profile  O";
+
+#[test]
+fn fr_02_a_returnable_documents_table_read_from_word_gives_one_requirement_per_row() {
+    let mut schedule = page(12, WORD_TABLE);
+    schedule.heading_path = vec!["Schedule of Returnable Documents".to_owned()];
+    let found = scanned(vec![schedule]);
+    let summary: Vec<(&str, Strength, RequirementKind)> =
+        found.candidates.iter().map(|c| (c.quote.as_str(), c.strength, c.kind)).collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "1 Certificate of incorporation of the Bidder M",
+                Strength::Disqualifying,
+                RequirementKind::ReturnableDocument
+            ),
+            (
+                "2 Audited financial statements for 2024 and 2025 M",
+                Strength::Disqualifying,
+                RequirementKind::ReturnableDocument
+            ),
+            (
+                "3 Bid security in the form of a bank guarantee M",
+                Strength::Disqualifying,
+                RequirementKind::ReturnableDocument
+            ),
+            ("4 Company profile O", Strength::Optional, RequirementKind::ReturnableDocument),
+        ]
+    );
+}
+
+#[test]
+fn fr_02_withdrawal_and_removal_words_in_a_main_tender_are_requirements_not_instructions() {
+    let found = scanned(vec![page(
+        9,
+        "9.2 The Bidder shall confirm in writing that any bid it submitted earlier is withdrawn.\n\n\
+         9.3 The Contractor shall ensure that all temporary works are removed from site before handover.\n\n\
+         9.4 Clause 4.1 of the General Conditions no longer applies to this contract.",
+    )]);
+    assert_eq!(
+        rows(&found).iter().map(|r| (r.1, r.2, r.3)).collect::<Vec<_>>(),
+        [
+            (
+                Some("9.2"),
+                "The Bidder shall confirm in writing that any bid it submitted earlier is withdrawn.",
+                Strength::Mandatory
+            ),
+            (
+                Some("9.3"),
+                "The Contractor shall ensure that all temporary works are removed from site before handover.",
+                Strength::Mandatory
+            ),
+        ]
+    );
+    assert_eq!((found.deletions, found.stripped), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn fr_06_an_addendum_withdraws_only_what_an_instruction_names_by_clause() {
+    let found = scan_addendum(&ParsedDocument {
+        sha256: sha(1),
+        pages: vec![page(
+            1,
+            "2.1 Tenderers shall confirm that any bid they sent before this addendum is withdrawn.\n\n\
+             2.2 Item 4 of the Bill of Quantities in Volume 3 is deleted.\n\n\
+             2.3 Clause 6.2 is withdrawn.",
+        )],
+    });
+    let deleted: Vec<&str> = found.deletions.iter().map(|d| d.clause_ref.as_str()).collect();
+    assert_eq!(deleted, ["6.2"]);
+    assert_eq!(
+        rows(&found).iter().map(|r| r.2).collect::<Vec<_>>(),
+        ["Tenderers shall confirm that any bid they sent before this addendum is withdrawn."]
+    );
+    let stripped: Vec<(&str, StripReason)> = found.stripped.iter().map(|s| (s.text.as_str(), s.reason)).collect();
+    assert_eq!(
+        stripped,
+        [
+            ("Item 4 of the Bill of Quantities in Volume 3 is deleted.", StripReason::AmendmentInstruction),
+            ("Clause 6.2 is withdrawn.", StripReason::AmendmentInstruction),
+        ],
+        "an instruction about another document is listed, not applied"
+    );
+}
+
+#[test]
 fn an_addendum_deletion_and_amendment_are_read_as_instructions() {
     let addendum = "\
 Clause 4.2.1 is amended to read: The Contractor shall hold ISO 14001:2015.
@@ -502,7 +661,7 @@ Clause 4.2.1 is amended to read: The Contractor shall hold ISO 14001:2015.
 Clause 4.2.3 is deleted in its entirety.
 
 Clauses 7.1 and 7.2 are withdrawn.";
-    let found = scanned(vec![page(1, addendum)]);
+    let found = scan_addendum(&ParsedDocument { sha256: sha(1), pages: vec![page(1, addendum)] });
     assert_eq!(
         rows(&found),
         [(

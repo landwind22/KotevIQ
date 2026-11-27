@@ -12,6 +12,8 @@
 //! Nothing else is tolerated. Case, punctuation, digits, ligatures and curly quotes must match,
 //! and a quote must start and end on a word boundary. A candidate that fails is dropped.
 
+use std::collections::HashMap;
+
 const LINE_END_HYPHENS: [char; 3] = ['-', '\u{00AD}', '\u{2010}'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,26 +86,135 @@ pub fn canonical(text: &str) -> String {
 }
 
 /// Rule C-03: whether `quote` appears word for word in `page`, under the tolerances in the
-/// module documentation.
+/// module documentation. To check many quotes against one page, build a [`PageText`] once.
 pub fn appears_verbatim(quote: &str, page: &str) -> bool {
-    let quote: Vec<char> = canonical(quote).chars().collect();
-    let (Some(&first), Some(&last)) = (quote.first(), quote.last()) else {
-        return false;
-    };
-    let page = units(page);
-    let is_word = |unit: Option<&Unit>| match unit {
+    PageText::new(page).contains(quote)
+}
+
+/// A page prepared for rule C-03. Checking a quote costs about the quote's length, not the
+/// page's: a long tender with no page breaks arrives as one page of thousands of clauses.
+#[derive(Debug)]
+pub struct PageText {
+    units: Vec<Unit>,
+    /// Where each whole word starts, keyed by its letters with any line-end hyphen removed.
+    words: HashMap<String, Vec<usize>>,
+}
+
+fn is_word(unit: Option<&Unit>) -> bool {
+    match unit {
         Some(Unit::Char(c)) => c.is_alphanumeric(),
         Some(Unit::LineEndHyphen) => true,
         None => false,
-    };
-    (0..page.len()).any(|start| {
-        let Some(end) = match_at(&page, start, &quote) else {
+    }
+}
+
+impl PageText {
+    pub fn new(page: &str) -> Self {
+        let units = units(page);
+        let mut words: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut at = 0;
+        while at < units.len() {
+            if !is_word(units.get(at)) {
+                at += 1;
+                continue;
+            }
+            let start = at;
+            let mut word = String::new();
+            while let Some(unit) = units.get(at).filter(|u| is_word(Some(u))) {
+                if let Unit::Char(c) = unit {
+                    word.push(*c);
+                }
+                at += 1;
+            }
+            words.entry(word).or_default().push(start);
+        }
+        Self { units, words }
+    }
+
+    /// Rule C-03: whether `quote` appears word for word on this page.
+    pub fn contains(&self, quote: &str) -> bool {
+        let quote: Vec<char> = canonical(quote).chars().collect();
+        let (Some(&first), Some(&last)) = (quote.first(), quote.last()) else {
             return false;
         };
-        let starts_clean = !first.is_alphanumeric() || !is_word(start.checked_sub(1).and_then(|p| page.get(p)));
-        let ends_clean = !last.is_alphanumeric() || !is_word(page.get(end));
-        starts_clean && ends_clean
-    })
+        let matches_from = |start: usize| {
+            let Some(end) = match_at(&self.units, start, &quote) else {
+                return false;
+            };
+            let starts_clean =
+                !first.is_alphanumeric() || !is_word(start.checked_sub(1).and_then(|p| self.units.get(p)));
+            let ends_clean = !last.is_alphanumeric() || !is_word(self.units.get(end));
+            starts_clean && ends_clean
+        };
+        match self.anchor(&quote) {
+            Anchor::Absent => false,
+            Anchor::At { offset, starts } => {
+                starts.iter().filter_map(|&word| self.start_before(word, &quote[..offset])).any(matches_from)
+            }
+            Anchor::None => (0..self.units.len()).any(matches_from),
+        }
+    }
+
+    /// The quote's rarest word on this page, as an offset into the quote and the page positions
+    /// where it starts. Any match of the quote holds each of its words as a whole word of the
+    /// page, unless the word touches a hyphen in the quote: that hyphen may stand for a line-end
+    /// hyphen, which splits the word on the page.
+    fn anchor(&self, quote: &[char]) -> Anchor<'_> {
+        let mut best: Option<(usize, &[usize])> = None;
+        let mut at = 0;
+        while at < quote.len() {
+            if !quote[at].is_alphanumeric() {
+                at += 1;
+                continue;
+            }
+            let start = at;
+            while quote.get(at).is_some_and(|c| c.is_alphanumeric()) {
+                at += 1;
+            }
+            let touches_hyphen =
+                start.checked_sub(1).and_then(|p| quote.get(p)) == Some(&'-') || quote.get(at) == Some(&'-');
+            if touches_hyphen {
+                continue;
+            }
+            let word: String = quote[start..at].iter().collect();
+            let Some(starts) = self.words.get(&word) else {
+                return Anchor::Absent;
+            };
+            if best.is_none_or(|(_, fewest)| starts.len() < fewest.len()) {
+                best = Some((start, starts.as_slice()));
+            }
+        }
+        best.map_or(Anchor::None, |(offset, starts)| Anchor::At { offset, starts })
+    }
+
+    /// Where a match must start for `before`, the part of the quote ahead of its anchor, to end
+    /// at page position `anchor`. A line-end hyphen sits between two letters, so walking back
+    /// meets the same choice at each one as matching forward does.
+    fn start_before(&self, anchor: usize, before: &[char]) -> Option<usize> {
+        let mut at = anchor;
+        let mut left = before.len();
+        while let Some(&want) = left.checked_sub(1).and_then(|i| before.get(i)) {
+            at = at.checked_sub(1)?;
+            match *self.units.get(at)? {
+                Unit::Char(c) if c == want => left -= 1,
+                Unit::Char(_) => return None,
+                Unit::LineEndHyphen if want == '-' => left -= 1,
+                Unit::LineEndHyphen => {}
+            }
+        }
+        Some(at)
+    }
+}
+
+enum Anchor<'a> {
+    /// A word of the quote is nowhere on the page.
+    Absent,
+    /// Every word of the quote touches a hyphen: try every position.
+    None,
+    At {
+        offset: usize,
+        starts: &'a [usize],
+    },
 }
 
 /// Matches `quote` against `page` from `start`, and returns where the match ends.

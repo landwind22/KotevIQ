@@ -2,15 +2,18 @@
 //! text and type. A flag keeps the document out of reuse until the user allows it.
 //!
 //! What the rules catch, and what they miss:
-//! - Identity documents: the phrases in [`IDENTITY`] and a passport machine-readable line
-//!   (`P<` with `<<`). They miss a scan with no OCR text, an ID number with no label, and labels
-//!   in other languages.
+//! - Identity documents: the phrases in [`IDENTITY`], in British and American spelling, and a
+//!   passport machine-readable line (`P<` with `<<`). They miss a scan with no OCR text, an ID
+//!   number with no label, a misspelt label ("licsence"), and labels in other languages.
 //! - Directors' personal details: a director or shareholder word together with a personal-detail
-//!   phrase from [`PERSONAL_DETAILS`], anywhere in the same text. They miss details given without
-//!   those labels, and they also flag a director's CV, which is intended.
-//! - Confidential or NDA material: the phrases in [`CONFIDENTIAL`]. A bare "confidential" footer
-//!   is not enough, because most bid documents carry one. They miss an NDA referred to only by
-//!   its title or a confidentiality term without those words.
+//!   phrase from [`PERSONAL_DETAILS`] (including "DOB" and "D.O.B."), anywhere in the same text.
+//!   They miss details given without those labels, and they also flag a director's CV, which is
+//!   intended.
+//! - Confidential or NDA material: the phrases in [`CONFIDENTIAL`], such as "nondisclosure" in
+//!   one word or two and "private and confidential" or "private & confidential". Words match
+//!   without regard to case or punctuation. A bare "confidential" footer is not enough, because
+//!   most bid documents carry one. They miss an NDA referred to only by its title or a
+//!   confidentiality term without those words.
 //! - Past-client material: every contract and winning bid, since both name a client, and any line
 //!   with a copyright or reproduction notice that does not name the organisation. They miss a
 //!   client document with no notice that is filed under another type.
@@ -42,7 +45,11 @@ pub const IDENTITY: &[&str] = &[
     "driver s licence",
     "driver s license",
     "drivers licence",
+    "drivers license",
+    "driver licence",
+    "driver license",
     "driving licence",
+    "driving license",
     "voter s card",
     "bank verification number",
     "bvn",
@@ -53,6 +60,8 @@ pub const DIRECTORS: &[&str] = &["director", "directors", "shareholder", "shareh
 
 pub const PERSONAL_DETAILS: &[&str] = &[
     "date of birth",
+    "d o b",
+    "dob",
     "place of birth",
     "home address",
     "residential address",
@@ -67,9 +76,15 @@ pub const PERSONAL_DETAILS: &[&str] = &[
 pub const CONFIDENTIAL: &[&str] = &[
     "non disclosure agreement",
     "non disclosure",
+    "nondisclosure",
     "confidentiality agreement",
     "nda",
     "strictly confidential",
+    "private and confidential",
+    "private confidential",
+    "confidential and proprietary",
+    "confidentiality undertaking",
+    "in strict confidence",
     "commercial in confidence",
     "proprietary and confidential",
     "confidential information",

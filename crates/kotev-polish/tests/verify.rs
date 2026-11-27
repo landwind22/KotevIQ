@@ -1,9 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 //! The verify step of Final Polish (FR-34, FR-92, UC-08 step 4) and the facts it reads.
 
-use std::collections::BTreeMap;
-
-use kotev_domain::policy::{DatedFact, OrgPolicy};
+use kotev_domain::policy::{DatedFact, FreshnessLimits, OrgPolicy};
 use kotev_domain::suggestion::Checks;
 use kotev_polish::{Cited, FactKey, Finding, Verdict, facts, verify};
 use kotev_testkit::fixtures::date;
@@ -70,7 +68,7 @@ fn fr_34_every_kind_of_fact_must_come_from_a_cited_source() {
         "Certified to ISO 9001:2015 on 10 March 2024. Lost time injury rate 0.12%. Contract value USD 1,200,000.",
         "2026-06-01",
     );
-    let policy = OrgPolicy::default();
+    let policy = limit(DatedFact::Prices, u32::MAX);
     for supported in ["ISO 9001", "ISO 9001:2015", "March 2024", "0.12%", "USD 1.2 million", "since 2024"] {
         assert_eq!(check(supported, &[source], "", &policy).checks, PASSED, "{supported}");
     }
@@ -104,8 +102,16 @@ fn uc_08_an_email_address_is_personal_data() {
     assert!(check("Contact our HSE manager @ site.", &[source], "", &OrgPolicy::default()).checks.confidentiality);
 }
 
+/// A limit of `days` for one kind of dated fact, and no practical limit for the others.
 fn limit(fact: DatedFact, days: u32) -> OrgPolicy {
-    OrgPolicy { freshness_days: BTreeMap::from([(fact, days)]), ..OrgPolicy::default() }
+    let pick = |kind: DatedFact| if kind == fact { days } else { u32::MAX };
+    let freshness_days = FreshnessLimits {
+        prices: pick(DatedFact::Prices),
+        headcount: pick(DatedFact::Headcount),
+        certificates: pick(DatedFact::Certificates),
+        project_values: pick(DatedFact::ProjectValues),
+    };
+    OrgPolicy { freshness_days, ..OrgPolicy::default() }
 }
 
 #[test]
@@ -118,10 +124,9 @@ fn fr_92_a_stale_price_fails_freshness() {
 
     let fresh = cited("Day rate for a welding crew: USD 4,500.", "2026-12-01");
     assert_eq!(check("Our day rate is USD 4,500.", &[fresh], "", &limit(DatedFact::Prices, 180)).checks, PASSED);
-    assert_eq!(
-        check("Our day rate is USD 4,500.", &[old], "", &OrgPolicy::default()).checks,
-        PASSED,
-        "no limit, nothing stale"
+    assert!(
+        !check("Our day rate is USD 4,500.", &[old], "", &OrgPolicy::default()).checks.freshness,
+        "the default limit for prices is 90 days"
     );
 }
 
@@ -169,4 +174,135 @@ fn uc_08_a_figure_agrees_when_the_draft_states_it_among_others() {
         &OrgPolicy::default(),
     );
     assert_eq!(unlabelled.checks, PASSED, "figures with no label are not compared");
+}
+
+const YARD: &str = "Our quality manual was revised in 2023. We shipped 400 tonnes of line pipe to the Bonny yard.";
+
+fn yard() -> Cited<'static> {
+    cited(YARD, "2026-06-01")
+}
+
+#[test]
+fn fr_34_a_body_or_client_named_in_no_cited_source_fails_coverage() {
+    let verdict = check(
+        "We are registered with the Petroleum Technology Development Fund and hold a framework with Seplat Energy Plc.",
+        &[yard()],
+        "",
+        &OrgPolicy::default(),
+    );
+    assert!(!verdict.checks.coverage);
+    for name in ["Petroleum Technology Development Fund", "Seplat Energy Plc"] {
+        assert!(
+            verdict.findings.contains(&Finding::NotInSource { fact: name.into() }),
+            "{name}: {:?}",
+            verdict.findings
+        );
+    }
+    assert_eq!(check("The pipe went to the BONNY yard.", &[yard()], "", &OrgPolicy::default()).checks, PASSED);
+}
+
+#[test]
+fn fr_34_a_claim_whose_key_words_are_in_no_cited_source_fails_coverage() {
+    let alone =
+        check("We maintain an unbroken record of zero recordable injuries.", &[yard()], "", &OrgPolicy::default());
+    assert_eq!(
+        alone.findings,
+        [Finding::NotInSource { fact: "We maintain an unbroken record of zero recordable injuries".into() }]
+    );
+    let mixed = check(
+        "We shipped 400 tonnes of line pipe to the Bonny yard and maintain zero recordable injuries.",
+        &[yard()],
+        "",
+        &OrgPolicy::default(),
+    );
+    assert_eq!(mixed.findings, [Finding::NotInSource { fact: "maintain zero recordable injuries".into() }]);
+}
+
+#[test]
+fn fr_34_a_figure_keeps_its_multiplier() {
+    let inflated = check("We shipped 400 thousand tonnes of line pipe.", &[yard()], "", &OrgPolicy::default());
+    assert_eq!(inflated.findings, [Finding::NotInSource { fact: "400 thousand".into() }]);
+    let glued = check("We shipped 400k tonnes of line pipe.", &[yard()], "", &OrgPolicy::default());
+    assert_eq!(glued.findings, [Finding::NotInSource { fact: "400k".into() }]);
+
+    let hours = cited("The crews worked 1.5 million man-hours without a lost-time injury.", "2026-06-01");
+    for same in ["The crews worked 1,500,000 man-hours.", "The crews worked 1.5 million man-hours."] {
+        assert_eq!(check(same, &[hours], "", &OrgPolicy::default()).checks, PASSED, "{same}");
+    }
+    let shrunk = check("The crews worked 1.5 man-hours.", &[hours], "", &OrgPolicy::default());
+    assert_eq!(shrunk.findings, [Finding::NotInSource { fact: "1.5".into() }]);
+}
+
+#[test]
+fn fr_34_a_figure_is_supported_only_where_the_source_counts_the_same_thing() {
+    let year_as_count = check("We have 2023 welders on our books.", &[yard()], "", &OrgPolicy::default());
+    assert!(
+        year_as_count.findings.contains(&Finding::NotInSource { fact: "2023".into() }),
+        "{:?}",
+        year_as_count.findings
+    );
+    let tonnes_as_count = check("We shipped 400 welders to the Bonny yard.", &[yard()], "", &OrgPolicy::default());
+    assert!(tonnes_as_count.findings.contains(&Finding::NotInSource { fact: "400".into() }));
+    assert_eq!(check("We shipped 400 tonnes to the Bonny yard.", &[yard()], "", &OrgPolicy::default()).checks, PASSED);
+    assert_eq!(check("The quality manual was revised in 2023.", &[yard()], "", &OrgPolicy::default()).checks, PASSED);
+}
+
+#[test]
+fn fr_34_a_faithful_quote_or_close_paraphrase_still_passes() {
+    let record = "Delta Pipeline Services completed 42 km of 24-inch gas pipeline for the Okpai Phase II project \
+                  in 2024, with zero lost-time incidents across 1.2 million man-hours.";
+    let source = cited(record, "2026-06-01");
+    for faithful in [
+        record,
+        "We completed the Okpai Phase II project in 2024, laying 42 km of 24-inch gas pipeline.",
+        "Across 1,200,000 man-hours on Okpai Phase II, we recorded zero lost-time incidents.",
+        "DELTA PIPELINE SERVICES delivered 42 km of 24-inch pipeline with zero lost-time incidents.",
+        "The completion of the 24-inch Okpai pipeline by Delta Pipeline Services came in 2024.",
+    ] {
+        let verdict = check(faithful, &[source], "", &OrgPolicy::default());
+        assert_eq!(verdict.checks, PASSED, "{faithful}: {:?}", verdict.findings);
+    }
+}
+
+#[test]
+fn fr_34_another_clients_name_is_caught_whatever_its_spacing_hyphens_accents_or_legal_suffix() {
+    let clients = ["PetroNova".to_owned(), "Groupe Électrique Lyonnais".to_owned(), "Kestrel Marine Ltd".to_owned()];
+    let source = cited("We laid 42 km of pipeline.", "2026-06-01");
+    let named = |text: &str| {
+        verify(text, &[source], "", &clients, &OrgPolicy::default(), date(TODAY))
+            .findings
+            .into_iter()
+            .filter_map(|f| match f {
+                Finding::NamesOtherClient { name } => Some(name),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (text, client) in [
+        ("We laid 42 km of pipeline for Petro Nova.", "PetroNova"),
+        ("We laid 42 km of pipeline for Petro-Nova.", "PetroNova"),
+        ("We laid 42 km of pipeline for PETRONOVA's terminal.", "PetroNova"),
+        ("We laid 42 km of pipeline for Groupe Electrique Lyonnais.", "Groupe Électrique Lyonnais"),
+        ("We laid 42 km of pipeline for GROUPE ÉLECTRIQUE-LYONNAIS.", "Groupe Électrique Lyonnais"),
+        ("We laid 42 km of pipeline for Kestrel Marine Limited.", "Kestrel Marine Ltd"),
+        ("We laid 42 km of pipeline for Kestrel Marine.", "Kestrel Marine Ltd"),
+    ] {
+        assert_eq!(named(text), [client], "{text}");
+    }
+    for clean in ["We laid 42 km of pipeline for Nova.", "We laid 42 km of petrol pipeline.", "Kestrel Lyonnais"] {
+        assert_eq!(named(clean), Vec::<String>::new(), "{clean}");
+    }
+}
+
+#[test]
+fn fr_92_by_default_a_dated_fact_from_an_old_or_undated_source_is_stale() {
+    let text = "Our day rate is USD 1,200. We hold ISO 9001 certification.";
+    let suggestion = "Our day rate is USD 1,200 and we hold ISO 9001 certification.";
+    for source in [Cited { text, doc_date: None }, cited(text, "2016-03-01")] {
+        let verdict = check(suggestion, &[source], "", &OrgPolicy::default());
+        assert!(!verdict.checks.freshness, "{source:?}");
+        assert!(verdict.findings.contains(&Finding::Stale { fact: "USD 1,200".into(), kind: DatedFact::Prices }));
+        assert!(verdict.findings.contains(&Finding::Stale { fact: "ISO 9001".into(), kind: DatedFact::Certificates }));
+    }
+    assert_eq!(check(suggestion, &[cited(text, "2026-12-20")], "", &OrgPolicy::default()).checks, PASSED);
 }

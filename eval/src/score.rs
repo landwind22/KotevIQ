@@ -22,6 +22,10 @@
 //! lifted from elsewhere or from a look-alike clause. What remains, an engine that emits every
 //! sentence separately, scores full recall and poor precision, which is why precision is reported
 //! beside recall, and why the decoy and answer scores (which such an engine also fails) gate.
+//!
+//! Mandatory recall also reads the flags. A mandatory reference counts as found only when its
+//! paired extraction is mandatory and, for a pass/fail reference, pass/fail: the readiness gate
+//! and the score read those flags, so an engine that marks everything optional hides every gap.
 
 use std::collections::BTreeMap;
 
@@ -145,7 +149,8 @@ pub enum Target {
 pub struct Scores {
     /// Gated: questions answered with the expected status from the expected requirement.
     pub correct_answers: Ratio,
-    /// Gated: mandatory reference requirements paired with an extraction.
+    /// Gated: mandatory reference requirements paired with an extraction that is mandatory and,
+    /// when the reference is pass/fail, pass/fail.
     pub mandatory_recall: Ratio,
     /// Gated: decoy questions answered "not found".
     pub decoys_not_found: Ratio,
@@ -208,11 +213,22 @@ const fn at_most(count: usize, max: usize) -> bool {
     count <= max
 }
 
-/// A reference requirement no extraction paired with.
+/// A reference requirement the scores count as missed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Missed {
     pub requirement: String,
     pub mandatory: bool,
+    pub reason: MissReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissReason {
+    /// No extraction paired with it.
+    NotExtracted,
+    /// A mandatory reference paired with an extraction that is not mandatory, or a pass/fail one
+    /// paired with an extraction that is not pass/fail. It counts against mandatory recall.
+    ExtractedWithoutFlag,
 }
 
 /// A paired requirement whose department or flags disagree with the reference.
@@ -358,11 +374,26 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
     for (reference, extraction) in refs.iter().zip(&paired) {
         mandatory += usize::from(reference.mandatory);
         let Some(e) = extraction.and_then(|i| extracted.get(i)) else {
-            missed.push(Missed { requirement: reference.id.clone(), mandatory: reference.mandatory });
+            missed.push(Missed {
+                requirement: reference.id.clone(),
+                mandatory: reference.mandatory,
+                reason: MissReason::NotExtracted,
+            });
             continue;
         };
         found += 1;
-        mandatory_found += usize::from(reference.mandatory);
+        // The readiness gate reads the flags, not the quote: a mandatory requirement extracted as
+        // optional, or a pass/fail one extracted without the flag, is missing from the gate.
+        let gate_sees_it = e.mandatory && (e.pass_fail || !reference.pass_fail);
+        if reference.mandatory && gate_sees_it {
+            mandatory_found += 1;
+        } else if reference.mandatory {
+            missed.push(Missed {
+                requirement: reference.id.clone(),
+                mandatory: true,
+                reason: MissReason::ExtractedWithoutFlag,
+            });
+        }
         if e.department == reference.department {
             department_ok += 1;
         } else {

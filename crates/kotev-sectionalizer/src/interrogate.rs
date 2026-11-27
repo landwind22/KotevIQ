@@ -7,12 +7,21 @@
 //! a phrase. A question that matches nothing is a decoy and gets "not found". So does a question
 //! that two look-alike clauses, differing only in their numbers, match equally well: a status
 //! read from either would be a guess.
+//!
+//! A status comes only from the clause the question is about. A question that names another kind
+//! of a word it shares with the clause ("a performance bond" against "a bid bond", "an
+//! environmental management certificate" against "a quality management certificate") does not
+//! match that clause. A match is high confidence only when the clause holds every content word of
+//! the question; any other match is low and marked for review.
+
+use std::collections::BTreeSet;
 
 use kotev_domain::ids::{DocId, ReqId};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Confidence, EvidenceRef, PageNo, Requirement, RequirementStatus, Score};
 use kotev_domain::time::PlainDate;
 
+use crate::candidates::{DOCUMENT_NOUNS, SUBMIT_VERBS};
 use crate::text::words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,8 +161,8 @@ const STOPWORDS: &[&str] = &[
 
 /// A share is "at least `num`/`den`" when `part * den >= whole * num`.
 const MATCH_MIN: (usize, usize) = (1, 2);
-const MEDIUM_MIN: (usize, usize) = (2, 3);
-const HIGH_MIN: (usize, usize) = (4, 5);
+/// From this share a match needs no shared phrase.
+const STRONG_MIN: (usize, usize) = (2, 3);
 /// How far ahead in the clause the second word of a phrase may sit: right after the first, or
 /// one word later.
 const PHRASE_REACH: usize = 2;
@@ -203,6 +212,59 @@ fn content_sequence(text: &str) -> Vec<String> {
     words(text).into_iter().filter(|w| !STOPWORDS.contains(&w.as_str())).map(|w| stem(&w)).collect()
 }
 
+/// Every word of `text` in reading order, stemmed: a word that names a kind is read by position.
+fn word_sequence(text: &str) -> Vec<String> {
+    words(text).iter().map(|w| stem(w)).collect()
+}
+
+/// Tenders ask for documents by kind: "bid bond" or "performance bond", "quality management
+/// certificate" or "environmental management certificate". The words right before the
+/// document's noun name which one.
+fn is_document(word: &str) -> bool {
+    DOCUMENT_NOUNS.contains(&word) || matches!(word, "security" | "insurance")
+}
+
+/// Stopwords that still name a kind of document: "bid bond", "tender security".
+const KIND_WORDS: &[&str] = &["bid", "tender"];
+
+/// A count is not a kind: "ten copies" and "how many copies" ask about the same document.
+/// Numbers are anchors instead (see [`anchors`]).
+const COUNTS: &[&str] = &[
+    "many", "much", "few", "several", "more", "less", "least", "most", "one", "two", "three", "four", "five", "six",
+    "seven", "eight", "nine", "ten", "eleven", "twelve", "fifteen", "twenty", "thirty", "fifty", "hundred", "thousand",
+    "million",
+];
+
+fn names_a_kind(word: &str) -> bool {
+    (!STOPWORDS.contains(&word) || KIND_WORDS.contains(&word))
+        && !COUNTS.contains(&word)
+        && !SUBMIT_VERBS.contains(&word)
+        && !word.chars().any(|c| c.is_ascii_digit())
+}
+
+/// The words that name the kind of `document` wherever it stands in `text`: up to three right
+/// before it, back to the first stopword, count, number or verb such as "submit".
+fn kinds_of<'t>(text: &'t [String], document: &str) -> BTreeSet<&'t str> {
+    let mut kinds = BTreeSet::new();
+    for (at, _) in text.iter().enumerate().filter(|(_, word)| *word == document) {
+        let before = text.get(..at).unwrap_or_default();
+        kinds.extend(before.iter().rev().take(3).take_while(|word| names_a_kind(word)).map(String::as_str));
+    }
+    kinds
+}
+
+/// Whether the question and the clause name different kinds of a document they share: each names
+/// a kind the other does not. A clause that names no kind ("a bond") can still answer, and a
+/// question that names part of the clause's kind ("a traffic plan" for a "traffic management
+/// plan") agrees with it.
+fn other_kind(asked: &[String], clause: &[String], shared: &str) -> bool {
+    if !is_document(shared) {
+        return false;
+    }
+    let (asked, clause) = (kinds_of(asked, shared), kinds_of(clause, shared));
+    !asked.is_subset(&clause) && !clause.is_subset(&asked)
+}
+
 /// How many pairs of neighbouring question words the clause holds in the same order with at most
 /// one word between them, so "traffic plan" finds "traffic management plan". Words that occur
 /// only far apart in the clause are not a shared phrase.
@@ -250,6 +312,7 @@ fn look_alike(a: &Requirement, b: &Requirement) -> bool {
 /// The clause the question is about, if the rules can tell. A clause qualifies when it holds
 /// every anchor and at least half the question's content words, and, below two thirds, at least
 /// one shared phrase: a few scattered words such as "provide" and "guarantee" fit many clauses.
+/// It never qualifies when it names another kind of a word the question shares with it.
 /// Clauses rank by shared words, then by shared phrases. A tie with a look-alike is no match,
 /// because a status read from either clause would be a guess. Any other tie goes to the first
 /// clause at low confidence, so the answer is marked for review.
@@ -262,6 +325,7 @@ fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Require
     if wanted.is_empty() {
         return None;
     }
+    let asked_words = word_sequence(question);
     let mut scored: Vec<(&Requirement, (usize, usize))> = state
         .requirements
         .values()
@@ -272,9 +336,13 @@ fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Require
                 return None;
             }
             let clause = content_sequence(req.quote.as_str());
+            let clause_words = word_sequence(req.quote.as_str());
+            if wanted.iter().any(|w| clause.contains(w) && other_kind(&asked_words, &clause_words, w)) {
+                return None;
+            }
             let shared = wanted.iter().filter(|w| clause.contains(w)).count();
             let phrases = shared_phrases(&asked, &clause);
-            let strong = at_least(shared, wanted.len(), MEDIUM_MIN);
+            let strong = at_least(shared, wanted.len(), STRONG_MIN);
             (at_least(shared, wanted.len(), MATCH_MIN) && (strong || phrases > 0)).then_some((req, (shared, phrases)))
         })
         .collect();
@@ -286,14 +354,7 @@ fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Require
         return None;
     }
     let (shared, _) = score;
-    let confidence = if tied {
-        Confidence::Low
-    } else if at_least(shared, wanted.len(), HIGH_MIN) {
-        Confidence::High
-    } else if at_least(shared, wanted.len(), MEDIUM_MIN) {
-        Confidence::Medium
-    } else {
-        Confidence::Low
-    };
+    // A clause that lacks a word of the question may be about something else.
+    let confidence = if !tied && shared == wanted.len() { Confidence::High } else { Confidence::Low };
     Some((best, confidence))
 }

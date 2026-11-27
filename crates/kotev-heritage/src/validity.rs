@@ -1,6 +1,8 @@
 //! Validity flags (FR-13, UC-04): expired certificate, old price, superseded policy. They come
-//! from dates and the organisation's freshness thresholds (`OrgPolicy::freshness_days`, FR-92).
-//! A flagged match is shown, and blocked from automatic use until the user overrides it.
+//! from dates and the organisation's freshness thresholds (`OrgPolicy::freshness_days`, FR-92),
+//! which always set a limit for every kind of dated fact. A document of unknown date is stale for
+//! a dated fact whatever the limit. A flagged match is shown, and blocked from automatic use
+//! until the user overrides it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,19 +20,6 @@ pub enum ValidityFlag {
     OldPrice,
     /// A newer version of the same policy is on this PC.
     SupersededPolicy,
-}
-
-/// Whether a dated fact is too old to reuse. With no limit set for the kind of fact, nothing is
-/// stale. With a limit set, a document of unknown date is stale: its age cannot be shown.
-pub fn is_stale(fact: DatedFact, doc_date: Option<PlainDate>, policy: &OrgPolicy, today: PlainDate) -> bool {
-    let Some(limit) = policy.freshness_days.get(&fact) else {
-        return false;
-    };
-    let Some(doc_date) = doc_date else {
-        return true;
-    };
-    let limit = i32::try_from(*limit).unwrap_or(i32::MAX);
-    doc_date.until(today).map_or(true, |age| age.get_days() > limit)
 }
 
 const CURRENCY_SYMBOLS: &[char] = &['$', '€', '£', '₦', '¥'];
@@ -69,12 +58,12 @@ fn expired_certificate(f: &Facts<'_>) -> bool {
     let past_expiry = f.file.expires_on.is_some_and(|expires_on| expires_on < f.today);
     let undated_and_old = f.file.doc_type == DocType::Certificate
         && f.file.expires_on.is_none()
-        && is_stale(DatedFact::Certificates, f.file.doc_date, f.policy, f.today);
+        && f.policy.freshness_days.is_stale(DatedFact::Certificates, f.file.doc_date, f.today);
     past_expiry || undated_and_old
 }
 
 fn old_price(f: &Facts<'_>) -> bool {
-    mentions_price(f.text) && is_stale(DatedFact::Prices, f.file.doc_date, f.policy, f.today)
+    mentions_price(f.text) && f.policy.freshness_days.is_stale(DatedFact::Prices, f.file.doc_date, f.today)
 }
 
 fn superseded_policy(f: &Facts<'_>) -> bool {

@@ -1,12 +1,14 @@
 //! The facts a suggestion may only repeat from its sources: numbers, dates, percentages, money
 //! amounts and named standards. Each fact gets a canonical key, so "USD 1.2 million" and
-//! "USD 1,200,000" are the same fact, and a label, the word that says what the figure counts.
+//! "USD 1,200,000" are the same fact, and "250 million" is 250,000,000, never 250. It also gets a
+//! label, the word that says what the figure counts, and a unit when that word follows the figure
+//! ("250 staff", "24-inch").
 //!
 //! What is caught: digits in any of the forms above, including "15%", "15 per cent",
 //! "10 March 2027", "March 10, 2027", "2027-03-10", "ISO 9001:2015", "BS EN 1090", "$2.5m". What is
-//! missed: numbers written as words ("fifteen", "a dozen"), relative dates ("last year"),
-//! qualitative claims ("zero lost-time incidents" with no digit), and standards from bodies not
-//! in [`STANDARD_BODIES`].
+//! missed: numbers written as words ("fifteen", "a dozen"), relative dates ("last year"), and
+//! standards from bodies not in [`STANDARD_BODIES`]. Claims without digits are read by
+//! [`crate::prose`].
 
 use std::collections::BTreeSet;
 
@@ -138,23 +140,27 @@ pub struct Fact {
     pub key: FactKey,
     /// The fact as written.
     pub text: String,
-    /// The word that says what the figure counts, such as "staff" in "250 staff".
+    /// The word that says what the figure counts, such as "staff" in "250 staff" or "workforce"
+    /// in "a workforce of 250".
     pub label: Option<String>,
+    /// The label when it follows the figure, as in "250 staff" or "24-inch": the thing counted.
+    /// A source supports the figure only in a sentence that also names this unit.
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Word,
     Num(Option<Micros>),
     Sym(char),
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Token<'a> {
-    kind: Kind,
-    text: &'a str,
-    start: usize,
-    end: usize,
+pub(crate) struct Token<'a> {
+    pub(crate) kind: Kind,
+    pub(crate) text: &'a str,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 fn parse_number(raw: &str) -> Option<Micros> {
@@ -174,7 +180,7 @@ fn parse_number(raw: &str) -> Option<Micros> {
     whole.checked_mul(1_000_000)?.checked_add(fraction)
 }
 
-fn tokenize(text: &str) -> Vec<Token<'_>> {
+pub(crate) fn tokenize(text: &str) -> Vec<Token<'_>> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end_of = |i: usize| chars.get(i).map_or(text.len(), |(at, _)| *at);
     let mut out = Vec::new();
@@ -217,7 +223,8 @@ fn lower(token: &Token<'_>) -> String {
     token.text.to_lowercase()
 }
 
-fn stem(word: &str) -> String {
+/// A word without a plural "s": "staff" and "years" become "staff" and "year".
+pub(crate) fn stem(word: &str) -> String {
     match word.strip_suffix('s') {
         Some(stem) if word.len() > 3 && !word.ends_with("ss") => stem.to_owned(),
         _ => word.to_owned(),
@@ -326,12 +333,13 @@ impl<'a> Reader<'_, 'a> {
         CURRENCY_WORDS.iter().find(|(w, _)| *w == word).map(|(_, code)| (*code, i))
     }
 
-    /// A multiplier after a number at `i`, and the index of the last token used.
-    fn scaled(&self, i: usize, value: Micros) -> (Micros, usize) {
+    /// A multiplier after a number at `i`, and the index of the last token used. A glued "m"
+    /// means million only in money ("$2.5m"); elsewhere it is usually metres ("15m").
+    fn scaled(&self, i: usize, value: Micros, money: bool) -> (Micros, usize) {
         let multiplier = self.get(i + 1).filter(|t| t.kind == Kind::Word).and_then(|t| {
             let word = lower(t);
             let glued_only = matches!(word.as_str(), "k" | "m");
-            let ok = !glued_only || self.get(i).is_some_and(|n| adjacent(n, t));
+            let ok = (money || word != "m") && (!glued_only || self.get(i).is_some_and(|n| adjacent(n, t)));
             MULTIPLIERS.iter().find(|(w, _)| *w == word).filter(|_| ok).map(|(_, m)| *m)
         });
         match multiplier {
@@ -344,11 +352,11 @@ impl<'a> Reader<'_, 'a> {
         if let Some((currency, at)) = self.currency_at(i)
             && let Some(value) = self.number(at + 1)
         {
-            let (value, end) = self.scaled(at + 1, value);
+            let (value, end) = self.scaled(at + 1, value, true);
             return Some((FactKey::Amount { currency, value }, end));
         }
         let value = self.number(i)?;
-        let (value, end) = self.scaled(i, value);
+        let (value, end) = self.scaled(i, value, true);
         let (currency, end) = self.currency_at(end + 1).filter(|(_, at)| *at == end + 1)?;
         Some((FactKey::Amount { currency, value }, end))
     }
@@ -414,25 +422,36 @@ impl<'a> Reader<'_, 'a> {
     fn plain(&self, i: usize) -> Option<(FactKey, usize)> {
         let token = self.get(i)?;
         match token.kind {
-            Kind::Num(Some(value)) => Some((FactKey::Number(value), i)),
+            Kind::Num(Some(value)) => {
+                let (value, end) = self.scaled(i, value, false);
+                Some((FactKey::Number(value), end))
+            }
             Kind::Num(None) => Some((FactKey::Code(token.text.to_owned()), i)),
             _ => None,
         }
     }
 
-    fn label(&self, first: usize, last: usize) -> Option<String> {
-        let content = |t: &Token<'_>| {
-            t.kind == Kind::Word && t.text.chars().count() >= 2 && !LABEL_STOPWORDS.contains(&lower(t).as_str())
+    /// The content word right after the figure ending at `last`, or after a hyphen glued to it.
+    fn unit(&self, last: usize) -> Option<String> {
+        let glued = |a: usize, b: usize| self.get(a).zip(self.get(b)).is_some_and(|(a, b)| adjacent(a, b));
+        let at = if self.is_sym(last + 1, '-') && glued(last, last + 1) && glued(last + 1, last + 2) {
+            last + 2
+        } else {
+            last + 1
         };
-        if let Some(next) = self.get(last + 1).filter(|t| content(t)) {
-            return Some(stem(&lower(next)));
+        self.get(at).filter(|t| is_content(t)).map(|t| stem(&lower(t)))
+    }
+
+    fn label(&self, first: usize, last: usize) -> Option<String> {
+        if let Some(unit) = self.unit(last) {
+            return Some(unit);
         }
         let mut skipped = 0;
         for token in self.tokens[..first].iter().rev() {
             match token.kind {
                 Kind::Sym('.' | ';' | '!' | '?') | Kind::Num(_) => return None,
                 Kind::Sym(_) => {}
-                Kind::Word if content(token) => return Some(stem(&lower(token))),
+                Kind::Word if is_content(token) => return Some(stem(&lower(token))),
                 Kind::Word => {
                     skipped += 1;
                     if skipped > 2 {
@@ -445,10 +464,13 @@ impl<'a> Reader<'_, 'a> {
     }
 }
 
-/// Every fact in `text`, in order.
-pub fn facts(text: &str) -> Vec<Fact> {
-    let tokens = tokenize(text);
-    let reader = Reader { tokens: &tokens };
+fn is_content(t: &Token<'_>) -> bool {
+    t.kind == Kind::Word && t.text.chars().count() >= 2 && !LABEL_STOPWORDS.contains(&lower(t).as_str())
+}
+
+/// Every fact in the tokens of `text`, in order, with the indexes of its first and last token.
+pub(crate) fn scan(text: &str, tokens: &[Token<'_>]) -> Vec<(Fact, usize, usize)> {
+    let reader = Reader { tokens };
     // Order matters: a standard or a date holds numbers that would otherwise read as plain numbers.
     let readers = [Reader::standard, Reader::amount, Reader::percent, Reader::date, Reader::plain];
     let mut out = Vec::new();
@@ -458,25 +480,52 @@ pub fn facts(text: &str) -> Vec<Fact> {
             i += 1;
             continue;
         };
-        let label = match key {
-            FactKey::Standard { .. } | FactKey::Code(_) => None,
-            _ => reader.label(i, last),
+        let (label, unit) = match key {
+            FactKey::Standard { .. } | FactKey::Code(_) => (None, None),
+            _ => (reader.label(i, last), reader.unit(last)),
         };
         let span =
             tokens.get(i).zip(tokens.get(last)).map(|(a, b)| text[a.start..b.end].to_owned()).unwrap_or_default();
-        out.push(Fact { key, text: span, label });
+        out.push((Fact { key, text: span, label, unit }, i, last));
         i = last + 1;
     }
     out
 }
 
-/// Every number written in `text`, wherever it stands: alone, in a date, an amount or a standard.
-pub fn numbers(text: &str) -> BTreeSet<Micros> {
-    tokenize(text)
-        .iter()
-        .filter_map(|t| match t.kind {
-            Kind::Num(value) => value,
-            _ => None,
-        })
-        .collect()
+/// Every fact in `text`, in order.
+pub fn facts(text: &str) -> Vec<Fact> {
+    scan(text, &tokenize(text)).into_iter().map(|(fact, ..)| fact).collect()
+}
+
+/// One sentence of a source: the numbers it states, each with its multiplier applied, wherever
+/// it stands (alone, in a date, an amount or a standard), and its words without a plural "s".
+#[derive(Debug, Default)]
+pub(crate) struct Sentence {
+    pub(crate) numbers: BTreeSet<Micros>,
+    pub(crate) words: BTreeSet<String>,
+}
+
+/// The sentences of `text`, split at `.`, `!`, `?`, `;` and line breaks.
+pub(crate) fn sentences(text: &str) -> Vec<Sentence> {
+    let tokens = tokenize(text);
+    let reader = Reader { tokens: &tokens };
+    let mut out = vec![Sentence::default()];
+    for (i, token) in tokens.iter().enumerate() {
+        let line_break = i.checked_sub(1).is_some_and(|p| text[tokens[p].end..token.start].contains('\n'));
+        if line_break && out.last().is_some_and(|s| !s.numbers.is_empty() || !s.words.is_empty()) {
+            out.push(Sentence::default());
+        }
+        let Some(sentence) = out.last_mut() else { continue };
+        match token.kind {
+            Kind::Num(Some(value)) => {
+                sentence.numbers.insert(reader.scaled(i, value, false).0);
+            }
+            Kind::Word => {
+                sentence.words.insert(stem(&lower(token)));
+            }
+            Kind::Sym('.' | '!' | '?' | ';') => out.push(Sentence::default()),
+            Kind::Num(None) | Kind::Sym(_) => {}
+        }
+    }
+    out
 }

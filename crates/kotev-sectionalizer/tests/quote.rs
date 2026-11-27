@@ -3,11 +3,12 @@
 //! dropped, never repaired.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_domain::org::Department;
 use kotev_domain::tender::PageNo;
-use kotev_sectionalizer::{DropReason, appears_verbatim, extract, scan};
+use kotev_sectionalizer::{DropReason, appears_verbatim, draft_tender_record, extract, scan};
 use kotev_testkit::fakes::SeqIds;
 use kotev_testkit::fixtures::{id, sha};
 use proptest::prelude::*;
@@ -32,6 +33,14 @@ fn c_03_a_hyphen_at_a_line_end_may_be_kept_or_dropped() {
     assert!(appears_verbatim("for a wellknown period", PAGE));
     assert!(appears_verbatim("environmental", "environ\u{00AD}\nmental"));
     assert!(appears_verbatim("environmental", "environ-\r\nmental"));
+}
+
+#[test]
+fn c_03_a_line_end_break_is_tolerated_on_a_page_that_repeats_the_quote_words() {
+    let page = "The safety manage-\nment plan covers zone 7. The safety management plan covers zone 8.";
+    assert!(appears_verbatim("The safety management plan covers zone 7.", page));
+    assert!(appears_verbatim("The safety manage-ment plan covers zone 7.", page));
+    assert!(!appears_verbatim("The safety manage-ment plan covers zone 8.", page));
 }
 
 #[test]
@@ -125,6 +134,32 @@ fn c_03_a_candidate_that_cites_the_wrong_page_is_dropped() {
     assert_eq!(reasons, [DropReason::QuoteNotOnPage, DropReason::PageMissing]);
 }
 
+/// A `.docx` without page breaks reaches the sectionaliser as one page, so a long tender is one
+/// long page. Checking each quote against it must not cost the length of the page again.
+#[test]
+fn c_03_quotes_on_one_long_page_are_checked_in_time_linear_in_the_page() {
+    let clauses = (0..8_000).fold(String::new(), |mut page, n| {
+        let (section, clause) = (n / 50 + 1, n % 50 + 1);
+        let _ = write!(
+            page,
+            "{section}.{clause} The Contractor shall deliver item number {n} to the store on or before the due date \
+             stated.\n\n"
+        );
+        page
+    });
+    let doc = document(&[&clauses]);
+    let sections = BTreeMap::from([(Department::Hse, id(60))]);
+    let started = std::time::Instant::now();
+    let extraction = extract(id(70), &doc, &scan(&doc), &sections, None, &SeqIds::from(9_000)).unwrap();
+    let record = draft_tender_record(&doc);
+    let took = started.elapsed();
+    assert_eq!((extraction.event.requirements.len(), extraction.dropped.len()), (8_000, 0));
+    assert_eq!(record.deadlines.len(), 0, "no clause states a date or a time");
+    // In a debug build the linear work takes about six seconds, two each for the scan, the
+    // extraction and the record. Checking each quote against the whole page took over 13 minutes.
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+}
+
 proptest! {
     #[test]
     fn c_03_any_run_of_whole_words_verifies_whatever_the_page_spacing(
@@ -138,5 +173,28 @@ proptest! {
         let end = (start + len).min(page_words.len());
         let quote = page_words[start..end].join(" ");
         prop_assert!(appears_verbatim(&quote, &page));
+    }
+
+    #[test]
+    fn c_03_a_run_of_words_verifies_with_each_line_end_break_kept_or_dropped(
+        // Few letters, so words repeat and a quote's rarest word is often not its first.
+        page_words in prop::collection::vec(("[a-c]{2,3}", "[a-c]{2,3}", any::<bool>(), any::<bool>()), 3..30),
+        start in 0usize..30,
+        len in 1usize..10,
+    ) {
+        // A word whose first flag is set is broken across a line end on the page. The quote writes
+        // it with its hyphen when the second flag is set, joined otherwise.
+        let page = page_words
+            .iter()
+            .map(|(head, tail, broken, _)| if *broken { format!("{head}-\n{tail} ") } else { format!("{head}{tail} ") })
+            .collect::<Vec<_>>()
+            .concat();
+        let start = start % page_words.len();
+        let end = (start + len).min(page_words.len());
+        let quote: Vec<String> = page_words[start..end]
+            .iter()
+            .map(|(head, tail, broken, keep)| if *broken && *keep { format!("{head}-{tail}") } else { format!("{head}{tail}") })
+            .collect();
+        prop_assert!(appears_verbatim(&quote.join(" "), &page), "{:?} on {:?}", quote, page);
     }
 }

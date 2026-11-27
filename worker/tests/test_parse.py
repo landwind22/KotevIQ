@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -101,6 +102,98 @@ def test_docx_deleted_and_moved_away_text_is_not_read(tmp_path: Path) -> None:
         f"<w:ins {REVISION}><w:r><w:t>inserted</w:t></w:r></w:ins></w:p>"
     )
     assert texts(parse_pages(write(tmp_path, "tracked.docx", word_document(body)))) == ["kept inserted"]
+
+
+def paragraph(text: str, style: str | None = None) -> str:
+    properties = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+    return f"<w:p>{properties}<w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def table(*rows: tuple[str, ...]) -> str:
+    cells = ("".join(f"<w:tc>{paragraph(cell)}</w:tc>" for cell in row) for row in rows)
+    return "<w:tbl>" + "".join(f"<w:tr>{row}</w:tr>" for row in cells) + "</w:tbl>"
+
+
+# `crates/kotev-sectionalizer/tests/scan.rs` scans this exact text (WORD_TABLE).
+RETURNABLES = (
+    "Schedule of Returnable Documents\n"
+    "Any Bid that omits one of the following documents will be rejected:\n"
+    "Item  Document  Mandatory (M) / Optional (O)\n"
+    "1  Certificate of incorporation of the Bidder  M\n"
+    "2  Audited financial statements for 2024 and 2025  M\n"
+    "3  Bid security in the form of a bank guarantee  M\n"
+    "4  Company profile  O"
+)
+
+
+def test_fr_02_a_table_row_is_one_line_with_its_cells_two_spaces_apart(tmp_path: Path) -> None:
+    body = (
+        paragraph("Schedule of Returnable Documents", "Heading1")
+        + paragraph("Any Bid that omits one of the following documents will be rejected:")
+        + table(
+            ("Item", "Document", "Mandatory (M) / Optional (O)"),
+            ("1", "Certificate of incorporation of the Bidder", "M"),
+            ("2", "Audited financial statements for 2024 and 2025", "M"),
+            ("3", "Bid security in the form of a bank guarantee", "M"),
+            ("4", "Company profile", "O"),
+        )
+    )
+    pages = parse_pages(write(tmp_path, "schedule.docx", word_document(body)))["pages"]
+    assert [(page["text"], page["heading_path"]) for page in pages] == [
+        (RETURNABLES, ["Schedule of Returnable Documents"])
+    ]
+
+
+def test_a_cell_of_several_paragraphs_stays_on_its_row_and_a_box_keeps_its_lines(tmp_path: Path) -> None:
+    two_paragraphs = f"<w:tc>{paragraph('Insurance certificates:')}{paragraph('employer liability')}</w:tc>"
+    nested = table(("inner a", "inner b"))
+    body = (
+        f"<w:tbl><w:tr><w:tc>{paragraph('5')}</w:tc>{two_paragraphs}<w:tc>{paragraph('M')}</w:tc></w:tr>"
+        f"<w:tr><w:tc>{paragraph('6')}</w:tc><w:tc>{nested}</w:tc></w:tr></w:tbl>"
+        + "<w:tbl><w:tr><w:tc>"
+        + paragraph("4.1 The Bidder shall sign.")
+        + paragraph("4.2 Late bids are returned.")
+        + "</w:tc></w:tr></w:tbl>"
+    )
+    assert texts(parse_pages(write(tmp_path, "cells.docx", word_document(body)))) == [
+        "5  Insurance certificates: employer liability  M\n"
+        "6  inner a inner b\n"
+        "4.1 The Bidder shall sign.\n4.2 Late bids are returned."
+    ]
+
+
+def test_a_break_inside_a_cell_keeps_the_row_on_one_line_and_one_page(tmp_path: Path) -> None:
+    page_break = '<w:br w:type="page"/>'
+    broken = f"<w:p><w:r><w:t>Bank</w:t><w:br/><w:t>reference</w:t>{page_break}<w:t>letter</w:t></w:r></w:p>"
+    body = f"<w:tbl><w:tr>{paragraph('7')}<w:tc>{broken}</w:tc><w:tc>{paragraph('M')}</w:tc></w:tr></w:tbl>"
+    pages = texts(parse_pages(write(tmp_path, "breaks.docx", word_document(body))))
+    assert pages == ["7  Bank reference letter  M"]
+
+
+@pytest.mark.parametrize(
+    ("open_tag", "close_tag"),
+    [("<w:p>", "</w:p>"), ("<w:r>", "</w:r>"), ("<w:tbl><w:tr><w:tc>", "</w:tc></w:tr></w:tbl>")],
+    ids=["paragraphs", "runs", "tables"],
+)
+def test_xml_nested_deeper_than_any_word_document_is_refused(open_tag: str, close_tag: str) -> None:
+    depth = builtin.MAX_XML_DEPTH
+    shallow = open_tag * 10 + "<w:p><w:r><w:t>ok</w:t></w:r></w:p>" + close_tag * 10
+    assert builtin.read_docx(word_document(shallow)) != Document.unreadable()
+    deep = open_tag * depth + close_tag * depth
+    assert builtin.read_docx(word_document(deep)) == Document.unreadable()
+
+
+def test_a_small_file_of_unclosed_paragraphs_is_refused_before_it_fills_memory() -> None:
+    xml = f'<w:document xmlns:w="{W_NS}"><w:body>' + "<w:p>" * 4_000_000
+    data = zip_bytes({"word/document.xml": xml.encode()})
+    assert len(data) < 64 << 10
+    tracemalloc.start()
+    try:
+        assert builtin.read_docx(data) == Document.unreadable()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 32 << 20, peak
 
 
 def test_fr_80_a_password_protected_docx_is_reported_not_failed(tmp_path: Path) -> None:

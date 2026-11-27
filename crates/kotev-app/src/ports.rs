@@ -11,7 +11,7 @@ use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{DeviceId, EventId, SectionId, TenderId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::org::Roster;
-use kotev_domain::policy::{OrgPolicy, SendPermit};
+use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::{BandThresholds, TenderReadiness};
 use kotev_domain::state::{Fold, TenderState};
 use kotev_domain::tender::{Channel, PageNo, ReadabilityReport, Sha256Hex};
@@ -296,11 +296,6 @@ pub struct GenerationRequest {
 /// Mode A: the local model. Its output is data to check, never a decision.
 pub trait TextGenerator: Send + Sync {
     fn generate_json(&self, request: &GenerationRequest) -> PortResult<String>;
-}
-
-/// Mode B: a cloud model. It cannot be called without a `SendPermit` (C-13).
-pub trait CloudGenerator: Send + Sync {
-    fn generate_json(&self, permit: &SendPermit, request: &GenerationRequest) -> PortResult<String>;
 }
 
 pub trait Embedder: Send + Sync {

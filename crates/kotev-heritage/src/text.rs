@@ -1,5 +1,24 @@
 //! Word matching shared by the rule tables in this crate.
 
+/// Lowercase with accents removed, so "Réunions", "RÉUNIONS" and "Re\u{301}unions" compare
+/// equal.
+// shortcut: kotev-polish holds the same fold, over Latin-1 and Latin Extended-A letters plus
+// combining marks; move one copy to kotev-domain once core takes it.
+pub(crate) fn fold(text: &str) -> String {
+    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľńņňōŏőŕŗřśŝşšţťũūŭůűųŵŷźżžøđħıŀłŧ";
+    const TO: &str = "aaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijklllnnnooorrrssssttuuuuuuwyzzzodhillt";
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| {
+            if c.is_ascii() {
+                return c;
+            }
+            FROM.chars().position(|from| from == c).and_then(|at| TO.chars().nth(at)).unwrap_or(c)
+        })
+        .collect()
+}
+
 /// Lowercase words: maximal runs of letters and digits.
 pub(crate) fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()

@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -173,6 +174,82 @@ fn a_server_address_with_credentials_or_another_scheme_is_refused() {
     for address in ["http://user:pass@127.0.0.1:1", "ftp://127.0.0.1", "127.0.0.1:8080", "http://127.0.0.1/?x=1"] {
         assert_eq!(kind(NtfyRoute::new(address, None, TIMEOUT)), PortErrorKind::Invalid, "{address}");
     }
+}
+
+#[test]
+fn plain_http_goes_only_to_this_pc_or_an_office_network_address() {
+    // The gateway's Basic password, a phone number and a tender title would cross the internet
+    // in clear. A name is refused too: DNS decides where it points, and on a laptop away from the
+    // office that can be anywhere.
+    let refused = [
+        "http://ntfy.office.example",
+        "http://localhost:8080",
+        "http://192.168.1.20.nip.io:8080",
+        "http://8.8.8.8:8080",
+        "http://172.32.0.1:8080",
+        "http://100.64.0.1:8080",
+        "http://169.254.10.10:8080",
+        "http://[2001:db8::1]:8080",
+    ];
+    for address in refused {
+        assert_eq!(kind(NtfyRoute::new(address, None, TIMEOUT)), PortErrorKind::Denied, "{address}");
+        let gateway = SmsGatewayRoute::new(address, "kotev".to_owned(), PASSWORD.to_owned(), TIMEOUT);
+        assert_eq!(kind(gateway), PortErrorKind::Denied, "{address}");
+    }
+    let allowed = [
+        "http://192.168.1.20:8080",
+        "http://10.0.0.5",
+        "http://172.16.0.1:8080",
+        "http://172.31.255.254",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+        "http://[fd12:3456::20]:8080",
+        "https://ntfy.office.example",
+        "https://8.8.8.8",
+    ];
+    for address in allowed {
+        assert!(NtfyRoute::new(address, None, TIMEOUT).is_ok(), "{address}");
+        assert!(SmsGatewayRoute::new(address, "kotev".to_owned(), PASSWORD.to_owned(), TIMEOUT).is_ok(), "{address}");
+    }
+}
+
+/// The child half of `routes_never_send_through_a_system_proxy`, which runs it with a proxy in
+/// its environment. Run on its own, with no proxy set, it passes too.
+#[test]
+#[ignore = "run by routes_never_send_through_a_system_proxy with HTTP_PROXY set"]
+fn route_a_sends_to_the_phone_itself_with_a_proxy_in_the_environment() {
+    let (base, server) = http_server(vec![(202, r#"{"id":"PyDmBQZZXYmyxMwED8Fzy","state":"Pending"}"#)]);
+    let route = SmsGatewayRoute::new(&base, "kotev".to_owned(), PASSWORD.to_owned(), TIMEOUT).unwrap();
+    assert_eq!(route.send(PHONE, &payload()), Ok("PyDmBQZZXYmyxMwED8Fzy".to_owned()));
+    assert_eq!(server.join().unwrap()[0].path, "/message");
+}
+
+#[test]
+fn routes_never_send_through_a_system_proxy() {
+    // A proxy set by the OS or the environment would receive the gateway's Basic password, the
+    // phone number and the tender title in clear.
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["route_a_sends_to_the_phone_itself_with_a_proxy_in_the_environment", "--exact", "--ignored"])
+        .env("HTTP_PROXY", &proxy_url)
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("REQUEST_METHOD")
+        .output()
+        .unwrap();
+
+    proxy.set_nonblocking(true).unwrap();
+    if let Ok((mut stream, _)) = proxy.accept() {
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let mut seen = String::new();
+        let _ = stream.read_to_string(&mut seen);
+        panic!("the request went to the proxy:\n{seen}");
+    }
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
 }
 
 // ---- SMS Gateway for Android ------------------------------------------------------------
@@ -478,8 +555,14 @@ fn email_health_check_logs_in_and_says_hello() {
 
 #[test]
 fn plaintext_smtp_is_refused_off_the_loopback_address() {
-    let config = SmtpConfig { host: "mail.example.com".to_owned(), ..smtp_config(25) };
-    assert_eq!(kind(SmtpRoute::new(config)), PortErrorKind::Denied);
+    // `localhost` is a name: a hosts file decides where it points, as for plain http.
+    for host in ["mail.example.com", "localhost", "192.168.1.5"] {
+        let config = SmtpConfig { host: host.to_owned(), ..smtp_config(25) };
+        assert_eq!(kind(SmtpRoute::new(config)), PortErrorKind::Denied, "{host}");
+    }
+    for host in ["127.0.0.1", "::1"] {
+        assert!(SmtpRoute::new(SmtpConfig { host: host.to_owned(), ..smtp_config(25) }).is_ok(), "{host}");
+    }
 }
 
 #[test]

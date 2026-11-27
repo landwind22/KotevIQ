@@ -2,19 +2,34 @@
 //! choices.
 //!
 //! Nothing is scanned by default: the user selects folders, and a whole drive is read only when
-//! the user selects the drive itself. Under a selected folder, personal, family and banking
-//! folders are skipped unless the user selects that folder too. The deepest choice that covers a
-//! path decides; at equal depth an exclusion wins.
+//! the user selects the drive itself. Under a selected folder, a folder or file whose name looks
+//! personal, family or banking is skipped unless the user selects it too. The deepest choice
+//! that covers a path decides; at equal depth an exclusion wins.
+//!
+//! Names compare the way Windows and macOS compare them: without regard to case or Unicode form,
+//! so an exclusion of `HR` also holds for `hr` and `Hr`. Accents are ignored too, and trailing
+//! dots and spaces, which Windows drops, so the rules err towards skipping.
 //!
 //! Paths stay on this PC. [`FolderChoices`] prints only counts in its debug form and has no
 //! serialised form, and a decision carries a reason, never a path.
 //!
 //! The folder walker and the change watcher (FR-11) need the file system and belong in the
-//! desktop shell. They call [`decide`] for every folder before they read it, and hand each parsed
-//! file to [`crate::chunking::chunk_document`].
+//! desktop shell. They call [`decide`] for every folder and file before they read it, and hand
+//! each parsed file to [`crate::chunking::chunk_document`]. These rules see only the path they
+//! are given, so the walker must:
+//! - pass absolute paths it has resolved, with long names, never an 8.3 short name (`PERSON~1`);
+//! - never follow a symbolic link, junction or shortcut, because a link inside a selected folder
+//!   that points into an excluded or personal one would be read under the link's name.
+//!
+//! What the rules still miss: a personal folder whose name uses none of the words in
+//! [`PRIVATE_WORDS`] ("Ada", "Wedding", "Medical", "Tax 2024"), names in other languages
+//! ("Privé", "Familie"), and anything the walker reaches through a link. They also skip work
+//! folders that happen to use those words ("Private Sector Clients"); the user selects those.
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+
+use crate::text::fold;
 
 /// The user's folder choices.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -55,7 +70,7 @@ pub enum SkipReason {
     /// No selected folder covers the path.
     NotSelected,
     UserExcluded,
-    /// A personal, family or banking folder below the selected one.
+    /// A folder or file below the selected one whose name looks personal, family or banking.
     DefaultExcluded(PrivateFolder),
     /// The path is relative or holds `.` or `..`, so its place cannot be checked.
     NotCanonical,
@@ -67,39 +82,70 @@ pub enum FolderDecision {
     Skip(SkipReason),
 }
 
-/// Folder names skipped by default, compared after lowercasing, turning `_`, `-` and `.` into
-/// spaces, and dropping a leading "my" and trailing numbers ("My Banking 2024" is "banking").
-/// Names are matched whole: "Personal Protective Equipment" and "Bank Guarantees" are scanned.
-pub const PRIVATE_FOLDERS: &[(&str, PrivateFolder)] = &[
+/// Words that make a folder or file name look private, wherever they stand in the name: "Personal
+/// Docs", "Old Bank Statements", `MyBankingDocs` and `Family_2023` are all skipped.
+pub const PRIVATE_WORDS: &[(&str, PrivateFolder)] = &[
     ("personal", PrivateFolder::Personal),
     ("private", PrivateFolder::Personal),
-    ("personal documents", PrivateFolder::Personal),
-    ("personal files", PrivateFolder::Personal),
-    ("private documents", PrivateFolder::Personal),
-    ("private files", PrivateFolder::Personal),
     ("family", PrivateFolder::Family),
-    ("family photos", PrivateFolder::Family),
-    ("family documents", PrivateFolder::Family),
+    ("families", PrivateFolder::Family),
     ("kids", PrivateFolder::Family),
     ("children", PrivateFolder::Family),
-    ("banking", PrivateFolder::Banking),
     ("bank", PrivateFolder::Banking),
-    ("bank statements", PrivateFolder::Banking),
-    ("bank statement", PrivateFolder::Banking),
-    ("online banking", PrivateFolder::Banking),
+    ("banks", PrivateFolder::Banking),
+    ("banking", PrivateFolder::Banking),
+    ("payslip", PrivateFolder::Banking),
+    ("payslips", PrivateFolder::Banking),
 ];
 
+/// Work names that start with a private word, and so are scanned: "Personal Protective
+/// Equipment", "Bank Guarantees", "Bank Reference Letters".
+pub const WORK_NAMES: &[&[&str]] = &[
+    &["personal", "protective"],
+    &["bank", "guarantee"],
+    &["bank", "guarantees"],
+    &["bank", "reference"],
+    &["bank", "references"],
+];
+
+/// The words of a name: split where a lowercase letter meets a capital and at anything but a
+/// letter, then folded.
+fn name_words(name: &str) -> Vec<String> {
+    let mut spaced = String::with_capacity(name.len() + 8);
+    let mut after_lowercase = false;
+    for c in name.chars() {
+        if c.is_uppercase() && after_lowercase {
+            spaced.push(' ');
+        }
+        after_lowercase = c.is_lowercase();
+        spaced.push(c);
+    }
+    fold(&spaced).split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
 fn private_folder(name: &str) -> Option<PrivateFolder> {
-    let lowered = name.to_lowercase().replace(['_', '-', '.'], " ");
-    let mut parts: Vec<&str> = lowered.split_whitespace().collect();
-    if parts.first() == Some(&"my") {
-        parts.remove(0);
+    let words = name_words(name);
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let rest = &words[at..];
+        let starts_rest =
+            |work: &&&[&str]| rest.len() >= work.len() && rest.iter().zip(work.iter()).all(|(a, b)| a == b);
+        if let Some(work) = WORK_NAMES.iter().find(starts_rest) {
+            at += work.len();
+            continue;
+        }
+        if let Some((_, kind)) = PRIVATE_WORDS.iter().find(|(private, _)| private == word) {
+            return Some(*kind);
+        }
+        at += 1;
     }
-    while parts.last().is_some_and(|part| part.chars().all(|c| c.is_ascii_digit())) {
-        parts.pop();
-    }
-    let key = parts.join(" ");
-    PRIVATE_FOLDERS.iter().find(|(folder, _)| *folder == key).map(|(_, kind)| *kind)
+    None
+}
+
+/// A path as the file system compares it: one folded name per component, without the trailing
+/// dots and spaces that Windows drops.
+fn compared(path: &Path) -> Vec<String> {
+    path.components().map(|c| fold(&c.as_os_str().to_string_lossy()).trim_end_matches(['.', ' ']).to_owned()).collect()
 }
 
 fn is_canonical(path: &Path) -> bool {
@@ -111,19 +157,19 @@ pub fn decide(path: &Path, choices: &FolderChoices) -> FolderDecision {
     if !is_canonical(path) {
         return FolderDecision::Skip(SkipReason::NotCanonical);
     }
+    let path_key = compared(path);
     let rules = choices.selected.iter().map(|p| (p, false)).chain(choices.excluded.iter().map(|p| (p, true)));
     let deepest = rules
-        .filter(|(rule, _)| path.starts_with(rule))
-        .max_by_key(|(rule, excludes)| (rule.components().count(), *excludes));
+        .map(|(rule, excludes)| (compared(rule), excludes))
+        .filter(|(rule, _)| path_key.starts_with(rule))
+        .max_by_key(|(rule, excludes)| (rule.len(), *excludes));
     match deepest {
         None => FolderDecision::Skip(SkipReason::NotSelected),
         Some((_, true)) => FolderDecision::Skip(SkipReason::UserExcluded),
         Some((root, false)) => {
-            let private = path.strip_prefix(root).ok().and_then(|below| {
-                below.components().find_map(|c| match c {
-                    Component::Normal(name) => private_folder(&name.to_string_lossy()),
-                    _ => None,
-                })
+            let private = path.components().skip(root.len()).find_map(|c| match c {
+                Component::Normal(name) => private_folder(&name.to_string_lossy()),
+                _ => None,
             });
             private.map_or(FolderDecision::Scan, |kind| FolderDecision::Skip(SkipReason::DefaultExcluded(kind)))
         }

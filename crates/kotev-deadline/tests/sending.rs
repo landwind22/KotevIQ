@@ -2,9 +2,11 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{Table, authority_in, confirmed};
 use kotev_deadline::delivery::{
-    AfterFailure, Attempt, DEFAULT_SMS_ROUTES, NextStep, Route, after_failure, standby_may_send,
+    AfterFailure, Attempt, DEFAULT_SMS_ROUTES, NextStep, Route, after_failure, next_route, standby_may_send,
 };
 use kotev_deadline::due::{DueRow, due};
 use kotev_deadline::plan::{Audience, NotificationRow, Recipient, plan, replan};
@@ -65,23 +67,49 @@ fn e_10_a_row_is_due_at_its_time_and_late_only_after_two_minutes() {
 }
 
 #[test]
-fn e_10_after_sleep_every_missed_row_is_sent_late_in_order() {
-    // The PC slept from before D-14 until an hour after D-3.
-    let (world, audience, table) = lagos_table();
-    let out = due(&table.rows, &world.state(), &audience, ts("2027-03-07T16:00:00Z"));
-    let (d14, d7, d3) = (ts("2027-02-24T15:00:00Z"), ts("2027-03-03T15:00:00Z"), ts("2027-03-07T15:00:00Z"));
+fn e_10_after_sleep_only_the_newest_missed_reminder_per_channel_is_sent_and_the_older_ones_expire() {
+    // The PC slept from before D-14 until an hour after D-3. One late reminder per channel, not
+    // three: D-14 and D-7 would only repeat D-3 with older figures.
+    let (world, audience, mut table) = lagos_table();
+    let state = world.state();
+    let now = ts("2027-03-07T16:00:00Z");
+    let out = due(&table.rows, &state, &audience, now);
+    let d3 = ts("2027-03-07T15:00:00Z");
     assert_eq!(
         sent_at(&table, &out.send),
-        [
-            (d14, Channel::Email, true),
-            (d14, Channel::Push, true),
-            (d7, Channel::Email, true),
-            (d7, Channel::Push, true),
-            (d3, Channel::Email, true),
-            (d3, Channel::Push, true),
-            (d3, Channel::Sms, true),
-        ]
+        [(d3, Channel::Email, true), (d3, Channel::Push, true), (d3, Channel::Sms, true)]
     );
+    let older: BTreeSet<_> =
+        table.rows.iter().filter(|r| r.slot.scheduled_at < d3).map(|r| r.notification_id).collect();
+    assert_eq!(older.len(), 4);
+    assert_eq!(out.expired.iter().copied().collect::<BTreeSet<_>>(), older);
+
+    // The caller sent D-3 but never cancelled the older rows: they still do not go out.
+    for d in &out.send {
+        table.set_status(d.notification_id, NotificationStatus::Sent);
+    }
+    let next_tick = due(&table.rows, &state, &audience, ts("2027-03-07T16:01:00Z"));
+    assert_eq!(next_tick.send, NOTHING);
+    assert_eq!(next_tick.expired.iter().copied().collect::<BTreeSet<_>>(), older);
+}
+
+#[test]
+fn e_10_a_pc_that_slept_for_weeks_wakes_to_one_late_reminder_per_recipient_and_channel() {
+    // Ported from the review probe: Authority and Bid Manager, SMS on, PC off from before D-14
+    // until 09:00 WAT on D-2. It used to send fourteen messages at once.
+    let world = confirmed(World::deadline());
+    let audience = Audience {
+        authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
+        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+    };
+    let mut table = Table::default();
+    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), world.now));
+    let out = due(&table.rows, &world.state(), &audience, ts("2027-03-08T08:00:00Z"));
+    let d3 = ts("2027-03-07T15:00:00Z");
+    let sent = sent_at(&table, &out.send);
+    assert_eq!(sent.len(), 6, "{sent:?}");
+    assert!(sent.iter().all(|(at, _, late)| *at == d3 && *late), "{sent:?}");
+    assert_eq!(out.expired.len(), 8);
 }
 
 #[test]
@@ -125,13 +153,115 @@ fn e_10_rows_still_scheduled_at_the_deadline_expire_instead_of_sending() {
 }
 
 #[test]
-fn e_10_only_scheduled_rows_are_due() {
+fn e_10_a_sent_row_is_not_due_and_a_failed_row_waits_for_its_retry_time() {
+    // This test used to say a failed row is never due, which stranded every failed reminder.
     let (world, audience, mut table) = lagos_table();
+    let state = world.state();
     let d14: Vec<_> = rows_at(&table, "2027-02-24T15:00:00Z").iter().map(|r| r.notification_id).collect();
     table.set_status(d14[0], NotificationStatus::Sent);
-    table.set_status(d14[1], NotificationStatus::Failed);
-    let out = due(&table.rows, &world.state(), &audience, ts("2027-02-24T15:00:00Z"));
-    assert!(out.send.is_empty(), "{out:?}");
+    table.set_status(d14[1], NotificationStatus::Failed { retry_at: ts("2027-02-24T15:15:00Z") });
+    assert_eq!(due(&table.rows, &state, &audience, ts("2027-02-24T15:14:59.999Z")).send, NOTHING);
+    let retry = due(&table.rows, &state, &audience, ts("2027-02-24T15:15:00Z"));
+    assert_eq!(retry.send, [DueRow { notification_id: d14[1], late: false }]);
+}
+
+#[test]
+fn e_10_a_claim_a_live_sender_holds_is_not_due_until_its_lease_lapses() {
+    // Crash after the claim, or after a send that left but was never recorded: the row looks the
+    // same. Within the lease a second process (the app and the headless run) keeps off it; after
+    // the lease it sends again, late. A duplicate is better than a missed deadline.
+    let (world, audience, mut table) = lagos_table();
+    let state = world.state();
+    let d7 = ts("2027-03-03T15:00:00Z");
+    let email = rows_at(&table, "2027-03-03T15:00:00Z")
+        .iter()
+        .find(|r| r.slot.channel == Channel::Email)
+        .unwrap()
+        .notification_id;
+    table.set_status(email, NotificationStatus::Sending { claimed_at: d7 });
+
+    let held = due(&table.rows, &state, &audience, ts("2027-03-03T15:04:59.999Z"));
+    assert!(held.send.iter().all(|d| d.notification_id != email), "{held:?}");
+    let lapsed = due(&table.rows, &state, &audience, ts("2027-03-03T15:05:00Z"));
+    assert!(lapsed.send.contains(&DueRow { notification_id: email, late: true }), "{lapsed:?}");
+}
+
+#[test]
+fn e_10_a_failure_recorded_before_a_crash_is_retried_on_the_route_its_log_gives() {
+    // The SMS went out on route A at D-3 and failed; the app recorded it and was killed. A new
+    // process knows only the stored row and its log.
+    let (world, audience, mut table) = lagos_table();
+    let d3 = ts("2027-03-07T15:00:00Z");
+    let sms = **rows_at(&table, "2027-03-07T15:00:00Z").iter().find(|r| r.slot.channel == Channel::Sms).unwrap();
+    let log = attempts(&[(Route::SmsAndroid, "2027-03-07T15:00:00Z")]);
+    let failed =
+        after_failure(NotificationStatus::Sending { claimed_at: d3 }, Channel::Sms, &DEFAULT_SMS_ROUTES, &log).unwrap();
+    table.set_status(sms.notification_id, failed.status);
+
+    let state = world.state();
+    assert!(
+        due(&table.rows, &state, &audience, ts("2027-03-07T15:04:00Z"))
+            .send
+            .iter()
+            .all(|d| d.notification_id != sms.notification_id)
+    );
+    let retry = due(&table.rows, &state, &audience, ts("2027-03-07T15:05:00Z"));
+    assert!(retry.send.contains(&DueRow { notification_id: sms.notification_id, late: false }), "{retry:?}");
+    assert_eq!(failed.next, NextStep::Retry { route: Route::SmsAndroid, at: ts("2027-03-07T15:05:00Z") });
+    assert_eq!(next_route(Channel::Sms, &DEFAULT_SMS_ROUTES, &log), Some(Route::SmsAndroid));
+}
+
+#[test]
+fn quiet_hours_let_an_on_time_sms_retry_through_but_hold_one_the_pc_slept_through() {
+    // The D-3 SMS failed and its retry falls at 21:00 WAT. On time it is part of the same send;
+    // three minutes late it is a missed SMS like any other and waits for 07:00.
+    let (world, audience, mut table) = lagos_table();
+    let sms = rows_at(&table, "2027-03-07T15:00:00Z")
+        .iter()
+        .find(|r| r.slot.channel == Channel::Sms)
+        .unwrap()
+        .notification_id;
+    let retry_at = ts("2027-03-07T20:00:00Z");
+    table.set_status(sms, NotificationStatus::Failed { retry_at });
+    let state = world.state();
+    let on_time = due(&table.rows, &state, &audience, retry_at);
+    assert!(on_time.send.contains(&DueRow { notification_id: sms, late: false }), "{on_time:?}");
+    let late = due(&table.rows, &state, &audience, ts("2027-03-07T20:03:00Z"));
+    assert!(late.send.iter().all(|d| d.notification_id != sms), "{late:?}");
+    let morning = due(&table.rows, &state, &audience, ts("2027-03-08T06:00:00Z"));
+    assert!(morning.send.contains(&DueRow { notification_id: sms, late: true }), "{morning:?}");
+}
+
+#[test]
+fn e_10_reminders_a_crash_left_sending_or_failed_come_back_as_due() {
+    // Ported from the review probe. At D-1 the app claimed the six D-1 rows, tried three of them,
+    // recorded the failures and was killed. Three hours later every one of them is due again.
+    let world = confirmed(World::deadline());
+    let audience = Audience {
+        authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
+        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+    };
+    let mut table = Table::default();
+    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), world.now));
+    let d1 = ts("2027-03-09T15:00:00Z");
+    let mut stuck = BTreeSet::new();
+    for row in table.rows.iter_mut().filter(|r| r.slot.scheduled_at <= d1) {
+        row.status = if row.slot.scheduled_at < d1 {
+            NotificationStatus::Sent
+        } else if stuck.len() % 2 == 0 {
+            NotificationStatus::Sending { claimed_at: d1 }
+        } else {
+            NotificationStatus::Failed { retry_at: ts("2027-03-09T15:15:00Z") }
+        };
+        if row.slot.scheduled_at == d1 {
+            stuck.insert(row.notification_id);
+        }
+    }
+    assert_eq!(stuck.len(), 6);
+
+    let out = due(&table.rows, &world.state(), &audience, ts("2027-03-09T18:00:00Z"));
+    assert_eq!(out.send.iter().map(|d| d.notification_id).collect::<BTreeSet<_>>(), stuck);
+    assert!(out.send.iter().all(|d| d.late));
 }
 
 #[test]
@@ -180,7 +310,15 @@ fn attempts(steps: &[(Route, &str)]) -> Vec<Attempt> {
 }
 
 fn retry(route: Route, at: &str) -> AfterFailure {
-    AfterFailure { status: NotificationStatus::Failed, next: NextStep::Retry { route, at: ts(at) } }
+    AfterFailure {
+        status: NotificationStatus::Failed { retry_at: ts(at) },
+        next: NextStep::Retry { route, at: ts(at) },
+    }
+}
+
+/// A row claimed at D-3.
+fn sending() -> NotificationStatus {
+    NotificationStatus::Sending { claimed_at: ts("2027-03-07T15:00:00Z") }
 }
 
 fn escalated(email_the_authority: bool) -> AfterFailure {
@@ -189,7 +327,7 @@ fn escalated(email_the_authority: bool) -> AfterFailure {
 
 #[test]
 fn email_is_tried_three_times_over_thirty_minutes_then_escalated() {
-    let sending = NotificationStatus::Sending;
+    let sending = sending();
     let routes = [Route::Email];
     let mut log = vec![(Route::Email, "2027-03-07T15:00:00Z")];
     assert_eq!(
@@ -208,7 +346,7 @@ fn email_is_tried_three_times_over_thirty_minutes_then_escalated() {
 #[test]
 fn sms_fails_over_from_a_to_b_to_c_then_escalates_with_an_email() {
     use Route::{SmsAggregator, SmsAndroid, SmsModem};
-    let sending = NotificationStatus::Sending;
+    let sending = sending();
     let mut log = vec![];
     let steps = [
         ((SmsAndroid, "2027-03-07T15:00:00Z"), retry(SmsAndroid, "2027-03-07T15:05:00Z")),
@@ -218,6 +356,7 @@ fn sms_fails_over_from_a_to_b_to_c_then_escalates_with_an_email() {
         ((SmsAggregator, "2027-03-07T15:10:02Z"), retry(SmsAggregator, "2027-03-07T15:15:02Z")),
         ((SmsAggregator, "2027-03-07T15:15:02Z"), escalated(true)),
     ];
+    assert_eq!(next_route(Channel::Sms, &DEFAULT_SMS_ROUTES, &[]), Some(SmsAndroid), "a row never tried takes route A");
     for (attempt, expected) in steps {
         log.push(attempt);
         assert_eq!(
@@ -225,6 +364,13 @@ fn sms_fails_over_from_a_to_b_to_c_then_escalates_with_an_email() {
             Ok(expected),
             "after {log:?}"
         );
+        // A process started after a crash reads the same route from the log alone.
+        let from_log = next_route(Channel::Sms, &DEFAULT_SMS_ROUTES, &attempts(&log));
+        let decided = match expected.next {
+            NextStep::Retry { route, .. } => Some(route),
+            NextStep::Escalate { .. } => None,
+        };
+        assert_eq!(from_log, decided, "after {log:?}");
     }
 }
 
@@ -233,7 +379,7 @@ fn sms_failover_follows_the_order_the_authority_set() {
     let order = [Route::SmsModem, Route::SmsAndroid];
     let log = attempts(&[(Route::SmsModem, "2027-03-07T15:00:00Z"), (Route::SmsModem, "2027-03-07T15:05:00Z")]);
     assert_eq!(
-        after_failure(NotificationStatus::Sending, Channel::Sms, &order, &log),
+        after_failure(sending(), Channel::Sms, &order, &log),
         Ok(retry(Route::SmsAndroid, "2027-03-07T15:05:00Z"))
     );
 }
@@ -241,7 +387,7 @@ fn sms_failover_follows_the_order_the_authority_set() {
 #[test]
 fn a_failed_push_is_escalated_with_an_email() {
     let log = attempts(&[(Route::Push, "2027-03-07T15:00:00Z")]);
-    assert_eq!(after_failure(NotificationStatus::Sending, Channel::Push, &[Route::Push], &log), Ok(escalated(true)));
+    assert_eq!(after_failure(sending(), Channel::Push, &[Route::Push], &log), Ok(escalated(true)));
 }
 
 #[test]
@@ -254,7 +400,7 @@ fn a_failure_is_recorded_only_on_a_row_that_was_sending() {
         );
     }
     assert_eq!(
-        after_failure(NotificationStatus::Sending, Channel::Email, &[Route::Email], &[]),
+        after_failure(sending(), Channel::Email, &[Route::Email], &[]),
         Err(DomainError::WrongNotificationState)
     );
 }
@@ -290,4 +436,20 @@ fn standby_never_sends_an_in_app_reminder_or_a_row_already_handled() {
     let mut sent = email;
     sent.status = NotificationStatus::Sent;
     assert!(!standby_may_send(&sent, &[], authority_pc(), late));
+}
+
+#[test]
+fn standby_sends_again_after_its_own_crash_or_failed_try_but_not_over_its_own_live_claim() {
+    let (_, _, table) = lagos_table();
+    let email = **rows_at(&table, "2027-03-07T15:00:00Z").iter().find(|r| r.slot.channel == Channel::Email).unwrap();
+    let own = [Attempt { device_id: standby_pc(), route: Route::Email, at: ts("2027-03-07T15:15:00Z") }];
+
+    let claimed =
+        NotificationRow { status: NotificationStatus::Sending { claimed_at: ts("2027-03-07T15:15:00Z") }, ..email };
+    assert!(!standby_may_send(&claimed, &[], authority_pc(), ts("2027-03-07T15:19:59.999Z")));
+    assert!(standby_may_send(&claimed, &[], authority_pc(), ts("2027-03-07T15:20:00Z")), "its own claim lapsed");
+
+    let failed =
+        NotificationRow { status: NotificationStatus::Failed { retry_at: ts("2027-03-07T15:30:00Z") }, ..email };
+    assert!(standby_may_send(&failed, &own, authority_pc(), ts("2027-03-07T15:30:00Z")));
 }

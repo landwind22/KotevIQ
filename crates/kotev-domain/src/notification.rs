@@ -77,15 +77,35 @@ pub enum AlertCode {
     ProvenDocumentExpiring,
 }
 
+/// How long a claim holds before another process may take the reminder over.
+///
+/// A claim outlives the process that made it when that process crashes, is killed or loses
+/// power, so a claim that never lapsed would strand the reminder for good. A claim this old
+/// belongs to a process that stopped, as long as every route gives up within a minute or two:
+/// the HTTP routes take one timeout for the whole request, and SMTP one per command, so the
+/// caller keeps those timeouts to seconds. Five minutes is also the SMS retry interval, so a
+/// crash delays a reminder no more than one failed SMS try does. A sender that crashed after
+/// its message left, but before it recorded the send, causes one duplicate, which is better
+/// than a missed deadline. A live sender slower than the lease causes one too.
+pub const CLAIM_LEASE_MS: i64 = 5 * 60_000;
+
+/// Where a reminder row stands. Every status that has a way out carries the instant that way
+/// opens, so whichever process reads the row next can act on it with nothing held in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationStatus {
     Scheduled,
-    /// Claimed by one sender, so two processes never send the same reminder.
-    Sending,
+    /// Claimed by one sender at `claimed_at`, so two processes never send the same reminder.
+    /// The claim lapses after [`CLAIM_LEASE_MS`] (see [`NotificationStatus::as_of`]).
+    Sending {
+        claimed_at: UtcMillis,
+    },
     Sent,
     Delivered,
-    Failed,
+    /// An attempt failed and the next one is due at `retry_at`.
+    Failed {
+        retry_at: UtcMillis,
+    },
     /// Every retry and every route failed. The Authority Desk shows it.
     Escalated,
     /// Withdrawn, for example because the deadline moved.
@@ -94,24 +114,48 @@ pub enum NotificationStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryStep {
-    Claim,
+    /// A sender takes the row at `at`.
+    Claim {
+        at: UtcMillis,
+    },
     Sent,
     Delivered,
-    Failed,
+    /// The attempt failed and the next one is due at `retry_at`.
+    Failed {
+        retry_at: UtcMillis,
+    },
+    /// No retry is left on any route.
     Escalate,
     Cancel,
 }
 
 impl NotificationStatus {
+    /// The status as it stands at `now`. A claim [`CLAIM_LEASE_MS`] or more away from `now` has
+    /// lapsed, and the row is scheduled again: the process that made it stopped, or the clock
+    /// stepped back after it, and a claim dated ahead would otherwise hold for the whole step.
+    /// Read a stored status through this before deciding what to do with the row; the store's
+    /// claim and cancel then compare against the stored value, so two processes cannot both act
+    /// on one lapsed claim.
+    #[must_use]
+    pub const fn as_of(self, now: UtcMillis) -> Self {
+        match self {
+            Self::Sending { claimed_at } if now.get().abs_diff(claimed_at.get()) >= CLAIM_LEASE_MS.unsigned_abs() => {
+                Self::Scheduled
+            }
+            status => status,
+        }
+    }
+
     /// The status after `step`, or an error when the step is not allowed from here.
     pub fn after(self, step: DeliveryStep) -> Result<Self, DomainError> {
         match (self, step) {
-            (Self::Scheduled | Self::Failed, DeliveryStep::Claim) => Ok(Self::Sending),
-            (Self::Sending, DeliveryStep::Sent) => Ok(Self::Sent),
+            (Self::Scheduled | Self::Failed { .. }, DeliveryStep::Claim { at }) => Ok(Self::Sending { claimed_at: at }),
+            (Self::Sending { .. }, DeliveryStep::Sent) => Ok(Self::Sent),
             (Self::Sent, DeliveryStep::Delivered) => Ok(Self::Delivered),
-            (Self::Sending, DeliveryStep::Failed) => Ok(Self::Failed),
-            (Self::Failed, DeliveryStep::Escalate) => Ok(Self::Escalated),
-            (Self::Scheduled | Self::Failed, DeliveryStep::Cancel) => Ok(Self::Cancelled),
+            (Self::Sending { .. }, DeliveryStep::Failed { retry_at }) => Ok(Self::Failed { retry_at }),
+            // From `Failed` when the route order changed and the pending retry has no route left.
+            (Self::Sending { .. } | Self::Failed { .. }, DeliveryStep::Escalate) => Ok(Self::Escalated),
+            (Self::Scheduled | Self::Failed { .. }, DeliveryStep::Cancel) => Ok(Self::Cancelled),
             _ => Err(DomainError::WrongNotificationState),
         }
     }
@@ -153,27 +197,66 @@ mod tests {
         assert!(serde_json::from_str::<ExternalPayload>(with_readiness).is_err());
     }
 
+    fn at(millis: i64) -> UtcMillis {
+        UtcMillis::new(1_800_000_000_000 + millis).unwrap()
+    }
+
     #[test]
     fn a_reminder_follows_the_delivery_state_machine() {
         use DeliveryStep::{Cancel, Claim, Delivered, Escalate, Failed, Sent};
         use NotificationStatus as S;
-        assert_eq!(S::Scheduled.after(Claim), Ok(S::Sending));
-        assert_eq!(S::Sending.after(Sent), Ok(S::Sent));
+        let sending = S::Sending { claimed_at: at(0) };
+        let failed = S::Failed { retry_at: at(900_000) };
+        assert_eq!(S::Scheduled.after(Claim { at: at(0) }), Ok(sending));
+        assert_eq!(sending.after(Sent), Ok(S::Sent));
         assert_eq!(S::Sent.after(Delivered), Ok(S::Delivered));
-        assert_eq!(S::Sending.after(Failed), Ok(S::Failed));
-        assert_eq!(S::Failed.after(Claim), Ok(S::Sending));
-        assert_eq!(S::Failed.after(Escalate), Ok(S::Escalated));
+        assert_eq!(sending.after(Failed { retry_at: at(900_000) }), Ok(failed));
+        assert_eq!(failed.after(Claim { at: at(900_000) }), Ok(S::Sending { claimed_at: at(900_000) }));
+        assert_eq!(sending.after(Escalate), Ok(S::Escalated));
+        assert_eq!(failed.after(Escalate), Ok(S::Escalated));
         assert_eq!(S::Scheduled.after(Cancel), Ok(S::Cancelled));
+        assert_eq!(failed.after(Cancel), Ok(S::Cancelled));
     }
 
     #[test]
     fn a_reminder_is_never_claimed_twice_or_revived() {
         use NotificationStatus as S;
-        assert_eq!(S::Sending.after(DeliveryStep::Claim), Err(DomainError::WrongNotificationState));
+        let claim = DeliveryStep::Claim { at: at(1) };
+        let sending = S::Sending { claimed_at: at(0) };
+        assert_eq!(sending.after(claim), Err(DomainError::WrongNotificationState));
+        assert_eq!(sending.as_of(at(CLAIM_LEASE_MS - 1)).after(claim), Err(DomainError::WrongNotificationState));
         for done in [S::Sent, S::Delivered, S::Escalated, S::Cancelled] {
-            assert_eq!(done.after(DeliveryStep::Claim), Err(DomainError::WrongNotificationState));
+            assert_eq!(done.after(claim), Err(DomainError::WrongNotificationState));
             assert_eq!(done.after(DeliveryStep::Cancel), Err(DomainError::WrongNotificationState));
+            assert_eq!(done.as_of(at(i64::from(u32::MAX))), done, "only a claim lapses");
         }
+    }
+
+    #[test]
+    fn e_10_a_claim_lapses_after_the_lease_so_a_crashed_sender_cannot_strand_a_reminder() {
+        use NotificationStatus as S;
+        let sending = S::Sending { claimed_at: at(0) };
+        assert_eq!(CLAIM_LEASE_MS, 300_000);
+        assert_eq!(sending.as_of(at(CLAIM_LEASE_MS - 1)), sending, "a live sender keeps its claim");
+        assert_eq!(sending.as_of(at(CLAIM_LEASE_MS)), S::Scheduled);
+        let lapsed = sending.as_of(at(CLAIM_LEASE_MS));
+        assert_eq!(
+            lapsed.after(DeliveryStep::Claim { at: at(CLAIM_LEASE_MS) }),
+            Ok(S::Sending { claimed_at: at(CLAIM_LEASE_MS) })
+        );
+        assert_eq!(lapsed.after(DeliveryStep::Cancel), Ok(S::Cancelled));
+        assert_eq!(S::Failed { retry_at: at(5) }.as_of(at(i64::from(u32::MAX))), S::Failed { retry_at: at(5) });
+    }
+
+    #[test]
+    fn e_10_a_claim_dated_ahead_of_a_clock_that_moved_back_does_not_hold_the_reminder() {
+        // Claimed, then the PC clock stepped back a day. Holding the claim until the clock caught
+        // up would hold a D-1 reminder for a day.
+        use NotificationStatus as S;
+        let sending = S::Sending { claimed_at: at(86_400_000) };
+        assert_eq!(sending.as_of(at(86_400_000 - CLAIM_LEASE_MS + 1)), sending, "a small step back keeps the claim");
+        assert_eq!(sending.as_of(at(86_400_000 - CLAIM_LEASE_MS)), S::Scheduled);
+        assert_eq!(sending.as_of(at(0)), S::Scheduled);
     }
 
     #[test]

@@ -10,9 +10,9 @@ use kotev_domain::org::Department;
 use kotev_domain::tender::{NonEmptyText, PageNo, Weight};
 use thiserror::Error;
 
-use crate::candidates::{Candidate, Deletion, Scan, Stripped};
+use crate::candidates::{Candidate, Instruction, Scan, Stripped};
 use crate::classify::{ReviewReason, classify};
-use crate::text::appears_verbatim;
+use crate::text::PageText;
 
 /// Longer candidates are dropped: no tender sentence runs this long, but a parsing fault can.
 pub const MAX_QUOTE_CHARS: usize = 2_000;
@@ -49,16 +49,18 @@ pub struct Extraction {
     pub stripped: Vec<Stripped>,
     pub dropped: Vec<Dropped>,
     /// Clauses an addendum says no longer apply.
-    pub deletions: Vec<Deletion>,
+    pub deletions: Vec<Instruction>,
+    /// Clauses an addendum restates with new text.
+    pub amendments: Vec<Instruction>,
 }
 
-/// Rule C-03: the candidate's quote, if it appears word for word on its cited page.
-pub fn verify_quote(doc: &ParsedDocument, candidate: &Candidate) -> Result<NonEmptyText, DropReason> {
+/// Rule C-03: the candidate's quote, if it appears word for word on its cited page. `page` is
+/// that page prepared once with [`PageText::new`], or `None` when the document has no such page.
+pub fn verify_quote(page: Option<&PageText>, candidate: &Candidate) -> Result<NonEmptyText, DropReason> {
     if candidate.quote.chars().count() > MAX_QUOTE_CHARS {
         return Err(DropReason::TooLong);
     }
-    let page = doc.pages.iter().find(|p| p.number == candidate.page).ok_or(DropReason::PageMissing)?;
-    if !appears_verbatim(&candidate.quote, &page.text) {
+    if !page.ok_or(DropReason::PageMissing)?.contains(&candidate.quote) {
         return Err(DropReason::QuoteNotOnPage);
     }
     NonEmptyText::new(&candidate.quote).map_err(|_| DropReason::QuoteNotOnPage)
@@ -79,8 +81,15 @@ pub fn extract(
     let mut requirements = Vec::new();
     let mut review = BTreeMap::new();
     let mut dropped = Vec::new();
+    // Candidates come in page order, so one prepared page at a time is enough.
+    let mut prepared: Option<(PageNo, Option<PageText>)> = None;
     for candidate in &scan.candidates {
-        let quote = match verify_quote(doc, candidate) {
+        if prepared.as_ref().is_none_or(|(number, _)| *number != candidate.page) {
+            let page = doc.pages.iter().find(|p| p.number == candidate.page).map(|p| PageText::new(&p.text));
+            prepared = Some((candidate.page, page));
+        }
+        let page = prepared.as_ref().and_then(|(_, page)| page.as_ref());
+        let quote = match verify_quote(page, candidate) {
             Ok(quote) => quote,
             Err(reason) => {
                 dropped.push(Dropped { page: candidate.page, quote: candidate.quote.clone(), reason });
@@ -121,5 +130,6 @@ pub fn extract(
         stripped: scan.stripped.clone(),
         dropped,
         deletions: scan.deletions.clone(),
+        amendments: scan.amendments.clone(),
     })
 }

@@ -175,7 +175,7 @@ behind the bus.
 | Rule | How the type system holds it |
 |---|---|
 | C-12, external alerts carry three fields | `NotificationRoute::send` takes an `ExternalPayload`, which has exactly those fields |
-| C-13, Mode B conditions | `CloudGenerator::generate_json` needs a `SendPermit`, and only `OrgPolicy::permit_mode_b` makes one |
+| C-13, Mode B conditions | `CloudClient::send` takes a `SendPermit` by value, so a permit is used once. Only `OrgPolicy::permit_mode_b` makes one, and it is bound to the hash of the excerpt the user confirmed |
 | C-19, no path or file name in a synced event | events carry `Sha256Hex` and IDs; `ObjectName` is built only from IDs and numbers |
 | C-20, IDs are UUIDv7 and times are UTC milliseconds | `Uuid7` and `UtcMillis` validate on construction and on deserialisation |
 | C-05, weight above zero and score 0, 0.5 or 1 | `Weight` wraps a non-zero integer and `Score` is a three-value enum |

@@ -9,7 +9,7 @@ use kotev_app::ports::ParsedDocument;
 use kotev_domain::tender::PageNo;
 use kotev_domain::time::{PlainDate, TzName};
 
-use crate::text::{appears_verbatim, canonical, has_any, has_phrase, sentences, words};
+use crate::text::{PageText, canonical, has_any, has_phrase, sentences, words};
 
 /// A wall-clock time as the tender writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -156,21 +156,22 @@ const ZONE_PHRASES: &[(&str, &str)] = &[
 pub fn draft_tender_record(doc: &ParsedDocument) -> TenderRecordDraft {
     let mut draft = TenderRecordDraft::default();
     for page in &doc.pages {
+        let text = PageText::new(&page.text);
         for paragraph in page.text.split("\n\n").map(canonical) {
             for sentence in sentences(&paragraph) {
-                if !appears_verbatim(sentence, &page.text) {
+                if !text.contains(sentence) {
                     continue;
                 }
                 let w = words(sentence);
                 if has_any(&w, DEADLINE_PHRASES) {
-                    let (date, time) = (find_date(sentence), find_time(sentence));
-                    if date.is_some() || time.is_some() {
+                    let tz = find_zone(sentence);
+                    for (date, time) in pairs(&find_dates(sentence), &find_times(sentence)) {
                         draft.deadlines.push(DeadlineCandidate {
                             page: page.number,
                             quote: sentence.to_owned(),
                             date,
                             time,
-                            tz: find_zone(sentence),
+                            tz: tz.clone(),
                         });
                     }
                 }
@@ -235,8 +236,22 @@ fn iso_date(token: &str) -> Option<PlainDate> {
     PlainDate::new(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?).ok()
 }
 
+/// A date as the tender writes it.
+#[derive(Clone, Copy)]
+enum Written {
+    Read(PlainDate),
+    /// Written as a date, but both orders are possible or the day does not exist.
+    Unread,
+}
+
+impl Written {
+    fn of(date: Option<PlainDate>) -> Self {
+        date.map_or(Self::Unread, Self::Read)
+    }
+}
+
 /// `25/03/2027` is read only when one of the first two numbers cannot be a month.
-fn numeric_date(token: &str) -> Option<PlainDate> {
+fn numeric_date(token: &str) -> Option<Written> {
     let parts: Vec<&str> = token.split(['/', '.', '-']).collect();
     let [a, b, y] = parts.as_slice() else {
         return None;
@@ -245,33 +260,71 @@ fn numeric_date(token: &str) -> Option<PlainDate> {
     let (day, month) = match (a > 12, b > 12) {
         (true, false) => (a, b),
         (false, true) => (b, a),
-        _ => return None,
+        _ => return Some(Written::Unread),
     };
-    PlainDate::new(year, month, day).ok()
+    Some(Written::of(PlainDate::new(year, month, day).ok()))
 }
 
-fn find_date(text: &str) -> Option<PlainDate> {
+/// The date written from token `i` on, if one starts there.
+fn date_at(tokens: &[String], i: usize) -> Option<Written> {
+    let at = |i: usize| tokens.get(i).map(String::as_str);
+    let token = at(i)?;
+    if let Some(date) = iso_date(token) {
+        return Some(Written::Read(date));
+    }
+    if let Some(date) = numeric_date(token) {
+        return Some(date);
+    }
+    if let Some(day) = day_of(token) {
+        let j = if at(i + 1) == Some("of") { i + 2 } else { i + 1 };
+        if let (Some(month), Some(year)) = (at(j).and_then(month_of), at(j + 1).and_then(year_of)) {
+            return Some(Written::of(PlainDate::new(year, month, day).ok()));
+        }
+    }
+    let month = month_of(token)?;
+    let (day, year) = (at(i + 1).and_then(day_of)?, at(i + 2).and_then(year_of)?);
+    Some(Written::of(PlainDate::new(year, month, day).ok()))
+}
+
+/// Every date in the text, in reading order. An addendum that moves the deadline states the old
+/// date and the new one ("extended from 10 March to 24 March"), so no date may hide behind the
+/// first. A date that cannot be read for certain is an empty entry.
+fn find_dates(text: &str) -> Vec<Option<PlainDate>> {
     let tokens: Vec<String> = text
         .split(|c: char| c.is_whitespace() || c == ',')
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
-    let at = |i: usize| tokens.get(i).map(String::as_str);
-    (0..tokens.len()).find_map(|i| {
-        let token = at(i)?;
-        if let Some(date) = iso_date(token).or_else(|| numeric_date(token)) {
-            return Some(date);
+    let mut dates = Vec::new();
+    for written in (0..tokens.len()).filter_map(|i| date_at(&tokens, i)) {
+        let date = match written {
+            Written::Read(date) => Some(date),
+            Written::Unread => None,
+        };
+        if !dates.contains(&date) {
+            dates.push(date);
         }
-        if let Some(day) = day_of(token) {
-            let j = if at(i + 1) == Some("of") { i + 2 } else { i + 1 };
-            if let (Some(month), Some(year)) = (at(j).and_then(month_of), at(j + 1).and_then(year_of)) {
-                return PlainDate::new(year, month, day).ok();
-            }
-        }
-        let month = month_of(token)?;
-        let (day, year) = (at(i + 1).and_then(day_of)?, at(i + 2).and_then(year_of)?);
-        PlainDate::new(year, month, day).ok()
-    })
+    }
+    dates
+}
+
+/// More pairs than this is a schedule, not a deadline sentence.
+const MAX_PAIRS: usize = 16;
+
+/// The deadline candidates of one sentence: each date with each time. The rules cannot tell
+/// which time goes with which date ("opened at 14:00 ... deposited no later than 12:00 on
+/// 10 March"), so the Authority sees every pairing and confirms one.
+fn pairs(dates: &[Option<PlainDate>], times: &[ClockTime]) -> Vec<(Option<PlainDate>, Option<ClockTime>)> {
+    let dates_or_none = if dates.is_empty() { vec![None] } else { dates.to_vec() };
+    let times_or_none: Vec<Option<ClockTime>> =
+        if times.is_empty() { vec![None] } else { times.iter().copied().map(Some).collect() };
+    if dates.is_empty() && times.is_empty() {
+        return Vec::new();
+    }
+    if dates_or_none.len() * times_or_none.len() > MAX_PAIRS {
+        return dates.iter().map(|d| (*d, None)).chain(times.iter().map(|t| (None, Some(*t)))).collect();
+    }
+    dates_or_none.iter().flat_map(|d| times_or_none.iter().map(move |t| (*d, *t))).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,6 +332,7 @@ enum Meridiem {
     Am,
     Pm,
     Noon,
+    Midnight,
 }
 
 fn meridiem(word: &str) -> Option<Meridiem> {
@@ -286,6 +340,7 @@ fn meridiem(word: &str) -> Option<Meridiem> {
         "am" => Some(Meridiem::Am),
         "pm" => Some(Meridiem::Pm),
         "noon" => Some(Meridiem::Noon),
+        "midnight" => Some(Meridiem::Midnight),
         _ => None,
     }
 }
@@ -293,6 +348,11 @@ fn meridiem(word: &str) -> Option<Meridiem> {
 fn time_token(token: &str, next: &str) -> Option<ClockTime> {
     if matches!(token, "noon" | "midday") {
         return ClockTime::new(12, 0);
+    }
+    // "12:00 midnight on 10 March" names the start or the end of the day. The start is proposed:
+    // if the tender meant the end, the reminders run a day early, never late.
+    if token == "midnight" {
+        return ClockTime::new(0, 0);
     }
     let split = token.find(|c: char| !(c.is_ascii_digit() || c == ':' || c == '.')).unwrap_or(token.len());
     let (number, suffix) = token.split_at(split);
@@ -324,22 +384,31 @@ fn time_token(token: &str, next: &str) -> Option<ClockTime> {
         Some(Meridiem::Am | Meridiem::Pm) if !(1..=12).contains(&hour) => return None,
         Some(Meridiem::Am) if hour == 12 => 0,
         Some(Meridiem::Pm) if hour < 12 => hour + 12,
-        Some(Meridiem::Noon) if hour != 12 => return None,
+        Some(Meridiem::Noon | Meridiem::Midnight) if hour != 12 => return None,
+        Some(Meridiem::Midnight) => 0,
         _ => hour,
     };
     ClockTime::new(hour, minute)
 }
 
-fn find_time(text: &str) -> Option<ClockTime> {
+/// Every time in the text, in reading order: a sentence may state the opening time beside the
+/// closing time.
+fn find_times(text: &str) -> Vec<ClockTime> {
     let tokens: Vec<String> = text
         .split(|c: char| c.is_whitespace() || c == ',')
         .map(|t| t.trim_matches(|c: char| matches!(c, '(' | ')' | ';' | '"')).to_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
-    (0..tokens.len()).find_map(|i| {
+    let mut times = Vec::new();
+    for i in 0..tokens.len() {
         let next = tokens.get(i + 1).map_or("", String::as_str);
-        tokens.get(i).and_then(|token| time_token(token, next))
-    })
+        if let Some(time) = tokens.get(i).and_then(|token| time_token(token, next))
+            && !times.contains(&time)
+        {
+            times.push(time);
+        }
+    }
+    times
 }
 
 /// "UTC+1" and "GMT+01:00" as an IANA name. Only whole hours have one.

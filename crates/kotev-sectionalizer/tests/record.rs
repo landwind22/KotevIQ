@@ -10,7 +10,7 @@ use kotev_domain::org::Department;
 use kotev_domain::tender::{DocKind, PageNo, Requirement, Supersession};
 use kotev_sectionalizer::{
     AddendumScope, ClockTime, DeadlineCandidate, SubmissionMethod, TenderRecordDraft, diff_addendum,
-    draft_tender_record, extract, scan,
+    draft_tender_record, extract, scan, scan_addendum,
 };
 use kotev_testkit::World;
 use kotev_testkit::fakes::SeqIds;
@@ -121,16 +121,22 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// An open tender whose main document holds `MAIN`, with clause 4.2.1 moved to Finance by hand.
-    fn new() -> Self {
+    /// An open tender whose main document holds `main`, with its deadline confirmed.
+    fn with(main: &str) -> Self {
         let mut world = World::new();
         world.create_tender();
         let sections =
             BTreeMap::from([(Department::Hse, world.hse_section), (Department::Finance, world.finance_section)]);
         let mut fixture = Self { world, sections, ids: SeqIds::from(700_000) };
         let doc_id = fixture.world.add_document(DocKind::Main, 10);
-        fixture.load(doc_id, MAIN);
+        fixture.load(doc_id, main);
         fixture.world.confirm_deadline();
+        fixture
+    }
+
+    /// The tender of `MAIN`, with clause 4.2.1 moved to Finance by hand.
+    fn new() -> Self {
+        let mut fixture = Self::with(MAIN);
         let first = fixture.clause("4.2.1").req_id;
         let to = fixture.world.finance_section;
         fixture.world.write(
@@ -157,7 +163,7 @@ impl Fixture {
     fn diff(&mut self, text: &str, scope: AddendumScope) -> kotev_sectionalizer::AddendumDiff {
         let doc_id = self.world.add_document(DocKind::Addendum { addendum_no: 1 }, 2);
         let doc = document(text);
-        let rerun = extract(doc_id, &doc, &scan(&doc), &self.sections, None, &self.ids).unwrap();
+        let rerun = extract(doc_id, &doc, &scan_addendum(&doc), &self.sections, None, &self.ids).unwrap();
         let confirmed = World::deadline();
         diff_addendum(&self.live(), &rerun, &draft_tender_record(&doc), scope, Some(&confirmed))
     }
@@ -206,6 +212,69 @@ fn uc_11_a_moved_deadline_is_reported_and_an_unchanged_one_is_not() {
 }
 
 #[test]
+fn uc_11_a_deadline_moved_away_from_the_confirmed_date_reports_the_new_date() {
+    let mut fixture = Fixture::new();
+    for (wording, moved_to) in [
+        (
+            "The deadline for receipt of bids is extended from 10 March 2027 to 31 March 2027 at 16:00 hours.",
+            "2027-03-31",
+        ),
+        ("The closing date has been brought forward from 10 March 2027 to 3 March 2027 at 4:00 pm.", "2027-03-03"),
+    ] {
+        let diff = fixture.diff(wording, AddendumScope::Partial);
+        let moved: Vec<_> = diff.deadlines.iter().map(|c| (c.date, c.time)).collect();
+        assert_eq!(moved, [(Some(date(moved_to)), ClockTime::new(16, 0))], "{wording}");
+    }
+}
+
+#[test]
+fn uc_11_a_new_date_that_reads_both_ways_is_reported_for_the_authority() {
+    let mut fixture = Fixture::new();
+    let diff =
+        fixture.diff("The closing date is moved from 10 March 2027 to 07/04/2027 at 16:00.", AddendumScope::Partial);
+    let moved: Vec<_> = diff.deadlines.iter().map(|c| (c.date, c.time)).collect();
+    assert_eq!(moved, [(None, ClockTime::new(16, 0))]);
+}
+
+#[test]
+fn fr_05_a_sentence_with_two_times_offers_both_to_the_authority() {
+    let found = deadlines(
+        "Bids will be opened in public at 14:00 and must be deposited in the tender box not later than 11:00 \
+         on 10 March 2027.",
+    );
+    let offered: Vec<_> = found.iter().map(|c| (c.date, c.time)).collect();
+    assert_eq!(
+        offered,
+        [(Some(date("2027-03-10")), ClockTime::new(14, 0)), (Some(date("2027-03-10")), ClockTime::new(11, 0))]
+    );
+}
+
+#[test]
+fn fr_05_a_schedule_of_lot_deadlines_offers_every_date_and_every_time() {
+    let found = deadlines(
+        "The deadline for each lot is: Lot 1 on 1 March 2027 at 09:00, Lot 2 on 2 March 2027 at 10:00, \
+         Lot 3 on 3 March 2027 at 11:00, Lot 4 on 4 March 2027 at 12:00 and Lot 5 on 5 March 2027.",
+    );
+    let dates: Vec<_> = found.iter().filter_map(|c| c.date).collect();
+    let times: Vec<_> = found.iter().filter_map(|c| c.time).collect();
+    let days = ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05"];
+    assert_eq!(dates, days.map(date));
+    assert_eq!(times, [9, 10, 11, 12].map(|hour| ClockTime::new(hour, 0).unwrap()));
+    assert_eq!(found.len(), 9, "too many pairings for one sentence, so each value stands alone");
+}
+
+#[test]
+fn fr_05_midnight_is_read_as_the_start_of_the_stated_day_never_as_noon() {
+    for wording in [
+        "The closing time is 12:00 midnight on Friday, 12 March 2027.",
+        "Tenders must be received no later than midnight on 12 March 2027.",
+    ] {
+        let offered: Vec<_> = deadlines(wording).iter().map(|c| (c.date, c.time)).collect();
+        assert_eq!(offered, [(Some(date("2027-03-12")), ClockTime::new(0, 0))], "{wording}");
+    }
+}
+
+#[test]
 fn fr_06_a_reissue_withdraws_what_it_no_longer_contains_and_a_partial_addendum_does_not() {
     let reissue = MAIN.replace("4.2.4 The bid price shall be quoted in Naira.", "");
     let mut fixture = Fixture::new();
@@ -218,4 +287,74 @@ fn fr_06_a_reissue_withdraws_what_it_no_longer_contains_and_a_partial_addendum_d
     let full = fixture.diff(&reissue, AddendumScope::Reissue);
     assert_eq!(full.removed, [gone]);
     assert_eq!(full.event.requirements, Vec::new());
+}
+
+const SITE_RULES: &str = "\
+3.1 The Contractor shall appoint a full-time site HSE manager. The site HSE manager shall hold a NEBOSH diploma.
+
+3.2 The Contractor shall submit a method statement for each hot work activity.";
+
+#[test]
+fn fr_06_an_addendum_paragraph_that_shares_a_clause_number_is_added_and_flagged_not_a_replacement() {
+    let mut fixture = Fixture::with(SITE_RULES);
+    let diff = fixture.diff(
+        "ADDENDUM NO. 2\n\n3.1 Bidders shall confirm receipt of this addendum in their covering letter.",
+        AddendumScope::Partial,
+    );
+    assert_eq!((diff.added.len(), diff.changed.len(), diff.removed.len()), (1, 0, 0));
+    assert_eq!(diff.to_check, diff.added, "the Bid Manager decides whether it replaces clause 3.1");
+    fixture.world.write(fixture.world.bid_manager, EventBody::RequirementsExtracted(diff.event));
+    assert_eq!(fixture.live().len(), 4, "both clause 3.1 requirements and clause 3.2 stay live");
+}
+
+#[test]
+fn fr_06_a_deletion_that_names_an_item_of_another_part_withdraws_nothing() {
+    let mut fixture = Fixture::new();
+    let diff = fixture.diff("Item 4 of the Bill of Quantities in Volume 3 is deleted.", AddendumScope::Partial);
+    assert_eq!(diff.removed, Vec::new());
+    assert_eq!(diff.event.superseded, Vec::new());
+}
+
+#[test]
+fn fr_06_a_partial_addendum_replaces_a_clause_only_through_an_amendment_or_deletion_that_names_it() {
+    let mut fixture = Fixture::with(SITE_RULES);
+    let old = fixture.clause("3.2");
+    let diff = fixture.diff(
+        "Clause 3.2 is amended to read: The Contractor shall submit a method statement for each hot work \
+         and confined space activity.",
+        AddendumScope::Partial,
+    );
+    assert_eq!(diff.changed.len(), 1);
+    assert_eq!(diff.changed[0].old, old.req_id);
+    assert_eq!((diff.added, diff.removed, diff.to_check), (Vec::new(), Vec::new(), Vec::new()));
+}
+
+const PRICING: &str = "\
+4.1 The Contractor shall submit an HSE plan that meets ISO 45001.
+
+4.2 The Tenderer shall submit a priced bill of quantities in the tender currency.
+
+4.3 The Contractor shall provide a permit to work procedure for hazards on site.";
+
+#[test]
+fn fr_06_a_reissue_that_renumbers_clauses_keeps_every_unchanged_requirement_where_it_was_routed() {
+    let mut fixture = Fixture::with(PRICING);
+    let before: Vec<Requirement> = fixture.live();
+    let reissue = "\
+4.1 The Tenderer shall state the payment terms and the invoice currency.
+
+4.2 The Contractor shall submit an HSE plan that meets ISO 45001.
+
+4.3 The Tenderer shall submit a priced bill of quantities in the tender currency.
+
+4.4 The Contractor shall provide a permit to work procedure for hazards on site.";
+    let diff = fixture.diff(reissue, AddendumScope::Reissue);
+    assert_eq!((diff.added.len(), diff.changed, diff.removed), (1, Vec::new(), Vec::new()));
+    let quotes: Vec<&str> = diff.event.requirements.iter().map(|r| r.quote.as_str()).collect();
+    assert_eq!(quotes, ["The Tenderer shall state the payment terms and the invoice currency."]);
+
+    fixture.world.write(fixture.world.bid_manager, EventBody::RequirementsExtracted(diff.event));
+    for old in before {
+        assert!(fixture.world.state().requirements[&old.req_id].is_live(), "{}", old.quote.as_str());
+    }
 }

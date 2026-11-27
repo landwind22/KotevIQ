@@ -5,8 +5,9 @@
 //! configuration can send a request off the PC. Model files load only after [`verify_model`]
 //! has matched their SHA-256 against the [`MANIFEST`].
 //!
-//! Mode B, only with the `mode-b` feature: `CloudClient` implements `CloudGenerator`, which
-//! cannot be called without a `SendPermit` (C-13), and `ExternalSendRecord` is the send log row.
+//! Mode B, only with the `mode-b` feature: `CloudClient::send` spends one `SendPermit` (C-13) on
+//! the one excerpt the user confirmed, and returns that send's `ExternalSendRecord`, the send log
+//! row.
 //!
 //! Model output is untrusted. It is held to the request's JSON Schema by the server, then
 //! parsed, bounded and checked against the same schema here before a caller sees it. Keys never
@@ -25,7 +26,7 @@ mod manifest;
 use thiserror::Error;
 
 #[cfg(feature = "mode-b")]
-pub use cloud::{CloudClient, ExternalSendRecord};
+pub use cloud::{CloudClient, ExternalSendRecord, Sent, excerpt_hash};
 pub use http::ApiKey;
 pub use llama::{API_KEY_ENV, LlamaClient, llama_server_args};
 pub use manifest::{MANIFEST, ModelEntry, ModelRole, Pin, Tier, VerifiedModel, model_for, verify_model};
@@ -52,7 +53,4 @@ pub enum AiError {
     ModelHashMismatch,
     #[error("the model file cannot be read")]
     ModelUnreadable,
-    #[cfg(feature = "mode-b")]
-    #[error("a SHA-256 digest was malformed")]
-    Digest,
 }

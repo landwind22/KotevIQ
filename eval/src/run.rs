@@ -24,7 +24,9 @@ use kotev_domain::ids::{DocId, EvidenceId, ReqId, SectionId};
 use kotev_domain::org::Department;
 use kotev_domain::tender::{DocKind, EvidenceForm, EvidenceRef, ReadabilityReport, RequirementStatus, Sha256Hex};
 use kotev_domain::time::UtcMillis;
-use kotev_sectionalizer::{ExtractError, Question, answer, diff_addendum, draft_tender_record, extract, scan};
+use kotev_sectionalizer::{
+    ExtractError, Question, answer, diff_addendum, draft_tender_record, extract, scan, scan_addendum,
+};
 use kotev_testkit::World;
 use kotev_testkit::fakes::SeqIds;
 use kotev_testkit::fixtures::{sha, text};
@@ -86,7 +88,11 @@ pub fn run_tender(golden: &GoldenTender, model: Option<&dyn TextGenerator>) -> R
 
     for (n, ((document, doc), doc_id)) in (0_u64..).zip(golden.documents.iter().zip(&parsed).zip(&doc_ids)) {
         let ids = SeqIds::from(10_000_000 + n * 1_000_000);
-        let extraction = extract(*doc_id, doc, &scan(doc), &sections, model, &ids)?;
+        let scanned = match document.kind {
+            GoldenDocKind::Main | GoldenDocKind::Annex => scan(doc),
+            GoldenDocKind::Addendum { .. } => scan_addendum(doc),
+        };
+        let extraction = extract(*doc_id, doc, &scanned, &sections, model, &ids)?;
         let event = match document.kind {
             GoldenDocKind::Main | GoldenDocKind::Annex => extraction.event,
             GoldenDocKind::Addendum { amends, scope } => {

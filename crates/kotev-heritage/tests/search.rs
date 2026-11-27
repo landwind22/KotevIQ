@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use kotev_app::ports::{ChunkIndex, Embedder, IndexHit, PortError, PortErrorKind, PortResult};
-use kotev_domain::policy::{DatedFact, OrgPolicy, OwnershipRule};
+use kotev_domain::policy::{DatedFact, FreshnessLimits, OrgPolicy, OwnershipRule};
 use kotev_heritage::{
     ChunkView, DocType, FileId, Fused, Hold, Match, Ownership, PolicyVersion, PrivacyFlag, RRF_K, Reuse, SourceFile,
-    ValidityFlag, fuse, hybrid_search, is_stale, rank, superseded_policies, validity_flags,
+    ValidityFlag, fuse, hybrid_search, rank, superseded_policies, validity_flags,
 };
 use kotev_testkit::fixtures::date;
 
@@ -175,8 +175,16 @@ fn uc_04_a_flagged_match_is_blocked_until_each_hold_is_overridden() {
     assert_eq!(map[0].validity_flags().collect::<Vec<_>>(), [ValidityFlag::ExpiredCertificate]);
 }
 
+/// A limit of `days` for one kind of dated fact, and no practical limit for the others.
 fn policy(fact: DatedFact, days: u32) -> OrgPolicy {
-    OrgPolicy { freshness_days: BTreeMap::from([(fact, days)]), ..OrgPolicy::default() }
+    let pick = |kind: DatedFact| if kind == fact { days } else { u32::MAX };
+    let freshness_days = FreshnessLimits {
+        prices: pick(DatedFact::Prices),
+        headcount: pick(DatedFact::Headcount),
+        certificates: pick(DatedFact::Certificates),
+        project_values: pick(DatedFact::ProjectValues),
+    };
+    OrgPolicy { freshness_days, ..OrgPolicy::default() }
 }
 
 fn flags(file: &SourceFile, text: &str, policy: &OrgPolicy) -> Vec<ValidityFlag> {
@@ -200,7 +208,11 @@ fn fr_92_a_certificate_with_no_expiry_date_is_held_to_the_certificate_limit() {
     cert.doc_date = Some(date("2025-01-01"));
     assert_eq!(flags(&cert, "certificate", &policy(DatedFact::Certificates, 365)), [ValidityFlag::ExpiredCertificate]);
     assert_eq!(flags(&cert, "certificate", &policy(DatedFact::Certificates, 800)), []);
-    assert_eq!(flags(&cert, "certificate", &OrgPolicy::default()), []);
+    assert_eq!(
+        flags(&cert, "certificate", &OrgPolicy::default()),
+        [ValidityFlag::ExpiredCertificate],
+        "the default limit for certificates is 365 days"
+    );
 }
 
 #[test]
@@ -211,18 +223,22 @@ fn fr_92_a_price_older_than_the_price_limit_is_flagged() {
         assert_eq!(flags(&old, priced, &limit), [ValidityFlag::OldPrice], "{priced}");
     }
     assert_eq!(flags(&old, "We welded 40 km of pipeline.", &limit), []);
-    assert_eq!(flags(&old, "USD 1,200,000", &OrgPolicy::default()), [], "no limit set, nothing is stale");
+    assert_eq!(
+        flags(&old, "USD 1,200,000", &OrgPolicy::default()),
+        [ValidityFlag::OldPrice],
+        "the default limit for prices is 90 days"
+    );
     let fresh = SourceFile { doc_date: Some(date("2026-12-01")), ..old.clone() };
     assert_eq!(flags(&fresh, "USD 1,200,000", &limit), []);
 }
 
 #[test]
-fn fr_92_a_dated_fact_of_unknown_date_is_stale_once_a_limit_is_set() {
-    let today = date(TODAY);
-    assert!(is_stale(DatedFact::Prices, None, &policy(DatedFact::Prices, 30), today));
-    assert!(!is_stale(DatedFact::Prices, None, &OrgPolicy::default(), today));
-    assert!(!is_stale(DatedFact::Prices, Some(date("2026-12-11")), &policy(DatedFact::Prices, 30), today));
-    assert!(is_stale(DatedFact::Prices, Some(date("2026-12-10")), &policy(DatedFact::Prices, 30), today));
+fn fr_92_a_price_or_certificate_of_unknown_date_is_flagged_whatever_the_limit() {
+    let undated = SourceFile { doc_type: DocType::Certificate, doc_date: None, ..file(1, Ownership::Ours, false) };
+    let generous = policy(DatedFact::Prices, u32::MAX);
+    assert_eq!(flags(&undated, "Fee: USD 900", &generous), [ValidityFlag::ExpiredCertificate, ValidityFlag::OldPrice]);
+    let dated = SourceFile { doc_date: Some(date("1990-01-01")), ..undated };
+    assert_eq!(flags(&dated, "Fee: USD 900", &generous), []);
 }
 
 #[test]
@@ -250,4 +266,23 @@ fn proven_rank_never_lifts_a_hold() {
         map[0].reuse(&BTreeSet::new()),
         Reuse::Blocked(BTreeSet::from([Hold::Privacy(PrivacyFlag::Confidential), Hold::NotOurs]))
     );
+}
+
+#[test]
+fn fr_92_by_default_an_old_or_undated_certificate_or_price_is_flagged() {
+    let text = "ISO 14001 certificate. Audit fee USD 3,000.";
+    for doc_date in [Some(date("2014-09-01")), None] {
+        let cert = SourceFile { doc_type: DocType::Certificate, doc_date, ..file(1, Ownership::Ours, true) };
+        assert_eq!(
+            flags(&cert, text, &OrgPolicy::default()),
+            [ValidityFlag::ExpiredCertificate, ValidityFlag::OldPrice],
+            "{doc_date:?}"
+        );
+    }
+    let recent = SourceFile {
+        doc_type: DocType::Certificate,
+        doc_date: Some(date("2026-12-01")),
+        ..file(1, Ownership::Ours, true)
+    };
+    assert_eq!(flags(&recent, text, &OrgPolicy::default()), []);
 }

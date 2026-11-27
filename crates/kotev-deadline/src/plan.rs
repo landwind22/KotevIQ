@@ -5,7 +5,7 @@
 //! again on its own output and it returns nothing, which makes handler E-02 safe to repeat
 //! after a crash.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_domain::ids::{KeyId, MilestoneId, NotificationId, TenderId};
 use kotev_domain::notification::{AlertCode, NotificationStatus};
@@ -98,7 +98,7 @@ impl NotificationRow {
 
     /// Not yet in flight and not finished: the rows a replan may still cancel.
     pub const fn is_pending(&self) -> bool {
-        matches!(self.status, NotificationStatus::Scheduled | NotificationStatus::Failed)
+        matches!(self.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
     }
 }
 
@@ -259,8 +259,13 @@ pub fn plan(state: &TenderState, audience: &Audience, sms_enabled: bool) -> BTre
 ///   shares with the old one (a move of exactly one week puts the new D-14 on the old D-7) is
 ///   the same alert at the same time, so its row stays.
 /// - A row that is sending, sent, delivered, escalated or cancelled is never touched.
-/// - A planned slot gets a new row only if no live row fills it and its time is after `now`.
-///   A reminder whose time passed before it was planned is never sent late.
+/// - A planned slot gets a new row if no live row fills it and its time is after `now`. A
+///   reminder whose time passed before it was planned is not created, so switching SMS on
+///   after D-7 does not send the D-14 and D-7 texts as stale noise.
+/// - Except when that would leave a reminder, channel and recipient with nothing at all: when
+///   every planned slot for them has passed and none has a live row, the newest slot gets a
+///   row, which [`due`](crate::due::due) sends at once and marked late. A deadline confirmed,
+///   or moved to today, inside its last reminder window is when the Authority most needs it.
 ///
 /// `existing` must hold every row of the tender, cancelled ones included, so a slot that was
 /// cancelled and planned again gets a fresh [`NewRow::generation`].
@@ -270,9 +275,22 @@ pub fn replan(existing: &[NotificationRow], planned: &BTreeSet<Slot>, now: UtcMi
         .filter(|row| row.is_pending() && !planned.contains(&row.slot))
         .map(|row| row.notification_id)
         .collect();
+    let group = |slot: &Slot| (slot.reminder, slot.channel, slot.recipient);
+    // Slots sort by time first, so the last one inserted for a group is its newest.
+    let newest: BTreeMap<_, Slot> = planned.iter().map(|slot| (group(slot), *slot)).collect();
+    let reminded: BTreeSet<_> = existing
+        .iter()
+        .filter(|row| row.status != NotificationStatus::Cancelled && planned.contains(&row.slot))
+        .map(|row| group(&row.slot))
+        .collect();
+    let catch_up: BTreeSet<Slot> = newest
+        .into_iter()
+        .filter(|(key, slot)| slot.scheduled_at <= now && !reminded.contains(key))
+        .map(|(_, slot)| slot)
+        .collect();
     let create = planned
         .iter()
-        .filter(|slot| slot.scheduled_at > now)
+        .filter(|slot| slot.scheduled_at > now || catch_up.contains(slot))
         .filter_map(|slot| {
             let same_slot: Vec<&NotificationRow> = existing.iter().filter(|row| row.slot == *slot).collect();
             if same_slot.iter().any(|row| row.status != NotificationStatus::Cancelled) {

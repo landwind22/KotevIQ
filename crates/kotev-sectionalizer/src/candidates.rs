@@ -19,6 +19,18 @@
 //!   of the page, before and after the sentence.
 //!
 //! The condition makes a mandatory requirement pass/fail. An optional one stays optional.
+//!
+//! A list item or a table row answers its lead-in, so it binds at least as strongly as the
+//! lead-in. A stray "should" in an item ("audited accounts, which should be signed") or the word
+//! "optional" in a document's name does not make a required document optional. Under a lead-in, a
+//! row is optional only when the tender marks it "O" in a cell of its own; without one, a row that
+//! calls itself optional is optional too. A row marked "M" never is.
+//!
+//! Deletion and amendment instructions are read only in an addendum ([`scan_addendum`]), and only
+//! when they name a clause after a word such as "Clause". In a main tender, "any earlier bid is
+//! withdrawn" is part of a requirement. A clause number followed by "of", as in "Item 5 of the
+//! Price Schedule", numbers a part of another document, so the instruction is listed and applied
+//! to nothing.
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_domain::tender::{PageNo, RequirementKind};
@@ -191,6 +203,7 @@ const TABLE_HEADER_WORDS: &[&str] = &[
     "envelope",
     "proposal",
     "mandatory",
+    "optional",
     // An "M/O" column: mandatory or optional.
     "m",
     "o",
@@ -234,7 +247,7 @@ const FORMAT_WORDS: &[&str] = &[
     "english language",
 ];
 
-const SUBMIT_VERBS: &[&str] = &[
+pub(crate) const SUBMIT_VERBS: &[&str] = &[
     "submit",
     "submits",
     "submitted",
@@ -252,7 +265,7 @@ const SUBMIT_VERBS: &[&str] = &[
     "present",
 ];
 
-const DOCUMENT_NOUNS: &[&str] = &[
+pub(crate) const DOCUMENT_NOUNS: &[&str] = &[
     "certificate",
     "certificates",
     "copy",
@@ -316,9 +329,9 @@ pub struct Stripped {
     pub reason: StripReason,
 }
 
-/// An addendum's instruction that a clause no longer applies.
+/// A clause of the amended document that an addendum's instruction names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Deletion {
+pub struct Instruction {
     pub page: PageNo,
     pub clause_ref: String,
 }
@@ -327,12 +340,25 @@ pub struct Deletion {
 pub struct Scan {
     pub candidates: Vec<Candidate>,
     pub stripped: Vec<Stripped>,
-    pub deletions: Vec<Deletion>,
+    /// Clauses an addendum says no longer apply.
+    pub deletions: Vec<Instruction>,
+    /// Clauses an addendum restates. The new text follows as requirements under that clause.
+    pub amendments: Vec<Instruction>,
 }
 
-/// Finds requirement candidates in a parsed document. Pure: the same pages give the same scan.
+/// Finds requirement candidates in a main tender document or an annex. Pure: the same pages give
+/// the same scan.
 pub fn scan(doc: &ParsedDocument) -> Scan {
-    let mut scanner = Scanner::default();
+    scan_as(doc, false)
+}
+
+/// Finds requirement candidates in an addendum, and the clauses its instructions delete or amend.
+pub fn scan_addendum(doc: &ParsedDocument) -> Scan {
+    scan_as(doc, true)
+}
+
+fn scan_as(doc: &ParsedDocument, addendum: bool) -> Scan {
+    let mut scanner = Scanner { addendum, ..Scanner::default() };
     for page in &doc.pages {
         scanner.page(page);
     }
@@ -581,28 +607,42 @@ fn ends_boundary(line: &str) -> bool {
     line.ends_with(['.', ';', ':'])
 }
 
-/// The clauses a sentence names after a word such as "Clause", or the block's own clause.
-fn referenced_clauses(sentence: &str, own_clause: Option<&str>) -> Vec<String> {
-    let mut refs = Vec::new();
+/// The clauses a sentence names after a word such as "Clause", each with whether "of" follows
+/// it: "Item 5 of the Price Schedule" numbers a part of another document.
+fn named_clauses(sentence: &str) -> Vec<(String, bool)> {
+    let mut named = Vec::new();
+    let mut run: Vec<String> = Vec::new();
     let mut after_keyword = false;
     for token in sentence.split_whitespace() {
         let bare = token.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\'' | '\u{201C}' | '\u{201D}'));
         let bare = bare.trim_end_matches('.');
         let lower = bare.to_lowercase();
         if CLAUSE_WORDS.contains(&lower.as_str()) {
+            named.extend(run.drain(..).map(|clause| (clause, false)));
             after_keyword = true;
         } else if after_keyword && is_clause_number(bare, true) {
-            refs.push(bare.to_owned());
+            run.push(bare.to_owned());
         } else if !(after_keyword && matches!(lower.as_str(), "and" | "&")) {
+            let elsewhere = lower == "of";
+            named.extend(run.drain(..).map(|clause| (clause, elsewhere)));
             after_keyword = false;
         }
     }
-    if refs.is_empty()
-        && let Some(own) = own_clause
-    {
-        refs.push(own.to_owned());
-    }
-    refs
+    named.extend(run.into_iter().map(|clause| (clause, false)));
+    named
+}
+
+/// The clauses a sentence names after a word such as "Clause".
+fn referenced_clauses(sentence: &str) -> Vec<String> {
+    named_clauses(sentence).into_iter().map(|(clause, _)| clause).collect()
+}
+
+/// The clauses of this document an instruction names, or `None` when it names no clause at all.
+/// The instruction's own paragraph number does not count: an addendum numbers its own
+/// paragraphs, and those numbers collide with the tender's.
+fn instruction_targets(sentence: &str) -> Option<Vec<String>> {
+    let named = named_clauses(sentence);
+    (!named.is_empty()).then(|| named.into_iter().filter(|(_, elsewhere)| !elsewhere).map(|(c, _)| c).collect())
 }
 
 /// Splits "Clause 4.2 is amended to read: new text" after its colon.
@@ -645,6 +685,8 @@ impl LeadIn {
 
 #[derive(Default)]
 struct Scanner {
+    /// Only an addendum carries deletion and amendment instructions.
+    addendum: bool,
     out: Scan,
     /// The last numbered clause seen. List items below it take its number.
     clause: Option<String>,
@@ -777,7 +819,7 @@ impl Scanner {
             // Its own words, not its strength: a requirement this clause already made pass/fail
             // states no condition on the clauses it cites.
             if strength_of(&words(&candidate.quote)) == Some(Strength::Disqualifying) {
-                let named = referenced_clauses(&candidate.quote, None);
+                let named = referenced_clauses(&candidate.quote);
                 own_clause |= named.is_empty();
                 self.named.extend(named);
             }
@@ -802,25 +844,30 @@ impl Scanner {
 
     fn sentence(&mut self, page: &ParsedPage, clause_ref: Option<&str>, sentence: &str) {
         let w = words(sentence);
-        if has_any(&w, DELETIONS) {
-            let refs = referenced_clauses(sentence, clause_ref);
-            if !refs.is_empty() {
-                for clause_ref in refs {
-                    self.out.deletions.push(Deletion { page: page.number, clause_ref });
-                }
-                self.strip(page.number, sentence, StripReason::AmendmentInstruction);
-                return;
+        if self.addendum
+            && has_any(&w, DELETIONS)
+            && let Some(targets) = instruction_targets(sentence)
+        {
+            for clause_ref in targets {
+                self.out.deletions.push(Instruction { page: page.number, clause_ref });
             }
+            self.strip(page.number, sentence, StripReason::AmendmentInstruction);
+            return;
         }
-        if has_any(&w, AMENDMENTS)
-            && let Some(target) = referenced_clauses(sentence, clause_ref).into_iter().next()
+        if self.addendum
+            && has_any(&w, AMENDMENTS)
+            && let Some(targets) = instruction_targets(sentence)
         {
             let (lead, new_text) = split_after_colon(sentence);
             self.strip(page.number, lead, StripReason::AmendmentInstruction);
-            self.clause = Some(target.clone());
+            let target = targets.into_iter().next();
+            if let Some(target) = &target {
+                self.out.amendments.push(Instruction { page: page.number, clause_ref: target.clone() });
+                self.clause = Some(target.clone());
+            }
             match new_text {
-                Some(text) => self.requirement(page, Some(&target), text),
-                None => self.amend_target = Some(target),
+                Some(text) => self.requirement(page, target.as_deref(), text),
+                None => self.amend_target = target,
             }
             return;
         }
@@ -887,13 +934,13 @@ impl Scanner {
                 };
                 self.push(candidate);
             } else {
-                // The lead-in's pass/fail condition covers every item of its list, including one
-                // that states its own obligation, and nothing after the list.
-                let lead_disqualifies = lead.candidate.strength == Strength::Disqualifying;
+                // The item answers the lead-in, so it binds at least as strongly, and the
+                // lead-in's pass/fail condition covers it. Nothing after the list is covered.
+                let lead_strength = lead.candidate.strength;
                 let from = self.out.candidates.len();
                 self.sentence(page, clause_ref.as_deref(), first);
-                if lead_disqualifies {
-                    self.out.candidates.iter_mut().skip(from).for_each(raise);
+                for candidate in self.out.candidates.iter_mut().skip(from) {
+                    candidate.strength = candidate.strength.max(lead_strength);
                 }
             }
         } else {
@@ -906,9 +953,9 @@ impl Scanner {
 
     fn row(&mut self, page: &ParsedPage, raw: &str) {
         // A lead-in just above the table introduces its rows, as it does a list's items.
-        let lead_disqualifies = self.lead_in.as_mut().is_some_and(|lead| {
+        let lead = self.lead_in.as_mut().map(|lead| {
             lead.used = true;
-            lead.candidate.strength == Strength::Disqualifying
+            lead.candidate.strength
         });
         let text = canonical(raw);
         let w = words(&text);
@@ -918,15 +965,20 @@ impl Scanner {
         if w.len() < 2 || header_or_index {
             return;
         }
-        // Returnable-document schedules often mark each row "M" or "O" in a last column.
-        let marked_optional = raw.split_whitespace().next_back() == Some("O");
-        let strength = if marked_optional || has_any(&w, OPTIONAL_ROWS) {
+        // Returnable-document schedules mark each row "M" or "O" in a column of its own. A form
+        // lettered O ("Form O") is a document, not a mark. Under a lead-in, the word "optional"
+        // in a row names part of a document, and the lead-in decides.
+        let cells: Vec<&str> = raw.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
+        let marked = |mark: &str| cells.iter().skip(1).any(|cell| *cell == mark);
+        let optional = !marked("M") && (marked("O") || (lead.is_none() && has_any(&w, OPTIONAL_ROWS)));
+        let strength = if optional {
             Strength::Optional
         } else {
-            strength_of(&w).unwrap_or(Strength::Mandatory).max(Strength::Mandatory)
+            let own = strength_of(&w).unwrap_or(Strength::Mandatory);
+            own.max(Strength::Mandatory).max(lead.unwrap_or(Strength::Mandatory))
         };
         let condition = ROW_CONDITIONS.iter().find_map(|phrase| find_as_written(&text, phrase)).map(str::to_owned);
-        let mut candidate = Candidate {
+        self.push(Candidate {
             page: page.number,
             clause_ref: None,
             suspicious: has_any(&w, INJECTION_MARKERS),
@@ -936,11 +988,7 @@ impl Scanner {
             condition,
             heading_path: page.heading_path.clone(),
             ocr: page.ocr_used,
-        };
-        if lead_disqualifies {
-            raise(&mut candidate);
-        }
-        self.push(candidate);
+        });
     }
 
     /// A lead-in with no items under it is a requirement in its own right.

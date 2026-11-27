@@ -150,3 +150,76 @@ fn fr_16_flags_combine() {
         ])
     );
 }
+
+#[test]
+fn fr_10_an_exclusion_holds_whatever_the_case_or_unicode_form_of_the_path() {
+    let picked = choices(&["/home/ada/Documents"], &["/home/ada/Documents/HR", "/home/ada/Documents/Réunions"]);
+    for path in [
+        "/home/ada/Documents/hr/salaries.xlsx",
+        "/home/ada/Documents/Hr/salaries.xlsx",
+        "/home/ada/documents/HR/salaries.xlsx",
+        "/home/ada/Documents/re\u{301}unions/minutes.docx",
+        "/home/ada/Documents/RÉUNIONS/minutes.docx",
+    ] {
+        assert_eq!(decision(path, &picked), FolderDecision::Skip(SkipReason::UserExcluded), "{path}");
+    }
+    assert_eq!(decision("/HOME/ADA/documents/Tenders/bid.pdf", &picked), FolderDecision::Scan);
+    assert_eq!(decision("/home/ada/Documents/HRM Tenders/bid.pdf", &picked), FolderDecision::Scan);
+}
+
+#[test]
+fn fr_10_a_folder_whose_name_looks_personal_is_skipped_until_the_user_selects_it() {
+    let picked = choices(&["/home/ada/Documents"], &[]);
+    for (folder, kind) in [
+        ("Personal Stuff", PrivateFolder::Personal),
+        ("Private_Ngozi", PrivateFolder::Personal),
+        ("Scans - Personal", PrivateFolder::Personal),
+        ("PersonalFiles", PrivateFolder::Personal),
+        ("Bank Statements Zenith", PrivateFolder::Banking),
+        ("Old bank statements", PrivateFolder::Banking),
+        ("MyBankingDocs", PrivateFolder::Banking),
+        ("PAYSLIPS", PrivateFolder::Banking),
+        ("Family Holiday 2023", PrivateFolder::Family),
+        ("Ada family pics", PrivateFolder::Family),
+    ] {
+        let path = format!("/home/ada/Documents/{folder}/a.pdf");
+        assert_eq!(decision(&path, &picked), FolderDecision::Skip(SkipReason::DefaultExcluded(kind)), "{folder}");
+    }
+    for work in [
+        "Personal Protective Equipment",
+        "PPE - Personal Protective Equipment",
+        "Bank Guarantees",
+        "Bid Bonds and Bank Guarantee Forms",
+        "Bank Reference Letters",
+        "Personnel CVs",
+    ] {
+        assert_eq!(decision(&format!("/home/ada/Documents/{work}/a.pdf"), &picked), FolderDecision::Scan, "{work}");
+    }
+    let included = choices(&["/home/ada/Documents", "/home/ada/Documents/Bank Statements Zenith"], &[]);
+    assert_eq!(decision("/home/ada/Documents/Bank Statements Zenith/2026.pdf", &included), FolderDecision::Scan);
+}
+
+#[test]
+fn fr_16_common_spellings_of_nda_and_confidential_markings_are_flagged() {
+    for text in [
+        "MUTUAL NONDISCLOSURE AGREEMENT between the parties",
+        "Private and Confidential: minutes of the board",
+        "PRIVATE & CONFIDENTIAL",
+    ] {
+        assert_eq!(flags(text, DocType::Other), [PrivacyFlag::Confidential], "{text}");
+    }
+}
+
+#[test]
+fn fr_16_common_spellings_of_identity_documents_are_flagged() {
+    for text in ["Drivers License: KJA-123", "Driving License No. 44", "Driver License", "DRIVER'S LICENSE"] {
+        assert_eq!(flags(text, DocType::Other), [PrivacyFlag::IdentityDocument], "{text}");
+    }
+}
+
+#[test]
+fn fr_16_a_directors_date_of_birth_written_short_is_flagged() {
+    for text in ["Director: N. Eze. D.O.B. 12/05/1968", "Shareholder register. DOB: 1971", "Directors - d.o.b 1975"] {
+        assert_eq!(flags(text, DocType::Other), [PrivacyFlag::DirectorPersonalDetails], "{text}");
+    }
+}

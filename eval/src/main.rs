@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kotev_eval::golden::Set;
-use kotev_eval::score::{Ratio, Scores, Target, TenderScore};
+use kotev_eval::score::{MissReason, Ratio, Scores, Target, TenderScore};
 use kotev_eval::{Report, evaluate};
 
 const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>]";
@@ -126,15 +126,20 @@ fn print_report(report: &Report) {
 }
 
 fn print_misses(t: &TenderScore) {
-    let ids = |mandatory: bool| -> Vec<&str> {
-        t.missed.iter().filter(|m| m.mandatory == mandatory).map(|m| m.requirement.as_str()).collect()
+    let ids = |mandatory: bool, reason: MissReason| -> Vec<&str> {
+        t.missed
+            .iter()
+            .filter(|m| m.mandatory == mandatory && m.reason == reason)
+            .map(|m| m.requirement.as_str())
+            .collect()
     };
-    let (mandatory, optional) = (ids(true), ids(false));
-    if !mandatory.is_empty() {
-        println!("{}: mandatory not extracted: {}", t.tender, mandatory.join(", "));
-    }
-    if !optional.is_empty() {
-        println!("{}: optional not extracted: {}", t.tender, optional.join(", "));
+    let lists = [
+        ("mandatory not extracted", ids(true, MissReason::NotExtracted)),
+        ("mandatory extracted without its mandatory or pass/fail flag", ids(true, MissReason::ExtractedWithoutFlag)),
+        ("optional not extracted", ids(false, MissReason::NotExtracted)),
+    ];
+    for (what, list) in lists.iter().filter(|(_, list)| !list.is_empty()) {
+        println!("{}: {what}: {}", t.tender, list.join(", "));
     }
     for m in &t.misrouted {
         println!("{}: {} routed to {:?}, expected {:?}", t.tender, m.requirement, m.engine, m.expected);

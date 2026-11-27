@@ -2,12 +2,11 @@
 //! The Final Polish pipeline (UC-08): generate, verify, then a suggestion or a flagged gap.
 //! No source, no insertion (C-09), and text inside a source cannot steer the verdict.
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use kotev_app::ports::{GenerationRequest, PortError, PortErrorKind, PortResult, TextGenerator};
 use kotev_domain::org::{Actor, Role};
-use kotev_domain::policy::{DatedFact, OrgPolicy};
+use kotev_domain::policy::{DatedFact, FreshnessLimits, OrgPolicy};
 use kotev_domain::suggestion::{Origin, SuggestionSource, SuggestionState};
 use kotev_domain::tender::{NonEmptyText, PageNo};
 use kotev_polish::pipeline::MAX_CANDIDATES;
@@ -60,7 +59,10 @@ impl Setup {
             anchor: text("section-4.2"),
             candidates,
             other_clients: vec!["Acme Oil".to_owned()],
-            policy: OrgPolicy { freshness_days: BTreeMap::from([(DatedFact::Prices, 180)]), ..OrgPolicy::default() },
+            policy: OrgPolicy {
+                freshness_days: FreshnessLimits { prices: 180, ..FreshnessLimits::default() },
+                ..OrgPolicy::default()
+            },
         }
     }
 
@@ -120,12 +122,28 @@ fn fr_34_a_checked_suggestion_carries_its_sources_and_passes_to_the_authority() 
 fn fr_60_material_from_the_reference_library_is_labelled_external() {
     let setup = Setup::new(vec![
         candidate("file:0193a", RATE, "2026-11-01", Origin::OwnRecord),
-        candidate("lib:iso-45001", "ISO 45001 sets requirements for OH&S management.", "2026-01-01", Origin::External),
+        candidate("lib:iso-45001", "ISO 45001 sets requirements for OH&S management.", "2026-06-01", Origin::External),
     ]);
-    let model = ScriptedModel::replying(r#"{"text":"Our crews work to ISO 45001.","sources":["S2"]}"#);
+    let model =
+        ScriptedModel::replying(r#"{"text":"ISO 45001 sets the requirements for OH&S management.","sources":["S2"]}"#);
     let Polished::Suggested(suggestion) = setup.run(&model).unwrap() else { panic!("expected a suggestion") };
     assert_eq!(suggestion.origin, Origin::External);
     assert_eq!(suggestion.sources[0].source_ref, text("lib:iso-45001"));
+}
+
+#[test]
+fn fr_34_a_claim_about_the_organisation_that_its_source_does_not_make_becomes_a_gap() {
+    let setup = Setup::new(vec![candidate(
+        "lib:iso-45001",
+        "ISO 45001 sets requirements for OH&S management.",
+        "2026-06-01",
+        Origin::External,
+    )]);
+    let model = ScriptedModel::replying(r#"{"text":"Our crews are certified to ISO 45001.","sources":["S1"]}"#);
+    let GapReason::FailedChecks(verdict) = gap_reason(setup.run(&model).unwrap()) else {
+        panic!("expected failed checks")
+    };
+    assert_eq!(verdict.findings, [Finding::NotInSource { fact: "Our crews are certified to ISO 45001".into() }]);
 }
 
 #[test]

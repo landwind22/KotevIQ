@@ -61,17 +61,35 @@ pub enum NextStep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AfterFailure {
-    /// The row's new status: `failed` while a retry is pending, `escalated` once none is left.
+    /// The row's new status: `failed` with the retry time while a retry is pending, `escalated`
+    /// once none is left. Storing it is what lets whichever process looks next make the retry.
     pub status: NotificationStatus,
     pub next: NextStep,
 }
 
+/// The route the row's next attempt takes, worked out from its log alone, so a process that
+/// starts after a crash picks the same route the stopped one would have.
+///
+/// `routes` is the configured order for the row's channel and `attempts` the row's log, oldest
+/// first. A row never tried takes the first route. A route is tried up to [`max_attempts`]
+/// times for the channel; then the first route in `routes` that has not been tried takes over.
+/// `None` when every route is spent, which means the row is escalated.
+pub fn next_route(channel: Channel, routes: &[Route], attempts: &[Attempt]) -> Option<Route> {
+    let Some(last) = attempts.last() else { return routes.first().copied() };
+    let tries = u32::try_from(attempts.iter().filter(|a| a.route == last.route).count()).unwrap_or(u32::MAX);
+    if tries < max_attempts(channel) {
+        return Some(last.route);
+    }
+    routes.iter().copied().find(|route| !attempts.iter().any(|a| a.route == *route))
+}
+
 /// What follows a failed attempt on a row that was `sending`.
 ///
-/// `routes` is the configured order for the row's channel. `attempts` is the row's log,
-/// oldest first, ending with the attempt that just failed. A route is tried up to
-/// [`max_attempts`] times for the channel; then the first route in `routes` that has not been
-/// tried takes over at once; when none is left the row is escalated.
+/// `attempts` is the row's log, oldest first, ending with the attempt that just failed. The
+/// next route is [`next_route`]'s. The same route is tried again after the channel's retry
+/// interval; a route that takes over goes at once; when none is left the row is escalated.
+/// Record the attempt and the returned status in one transaction, so a crash leaves either the
+/// claim, which lapses, or the failure with its retry time.
 ///
 /// Fails with `WrongNotificationState` when the row is not `sending`, or when `attempts` is
 /// empty, since then there is no failure to act on.
@@ -81,31 +99,36 @@ pub fn after_failure(
     routes: &[Route],
     attempts: &[Attempt],
 ) -> Result<AfterFailure, DomainError> {
-    let failed = status.after(DeliveryStep::Failed)?;
-    let last = attempts.last().ok_or(DomainError::WrongNotificationState)?;
-    let tries = u32::try_from(attempts.iter().filter(|a| a.route == last.route).count()).unwrap_or(u32::MAX);
-    if tries < max_attempts(channel) {
+    let (NotificationStatus::Sending { .. }, Some(last)) = (status, attempts.last()) else {
+        return Err(DomainError::WrongNotificationState);
+    };
+    let Some(route) = next_route(channel, routes, attempts) else {
+        return Ok(AfterFailure {
+            status: status.after(DeliveryStep::Escalate)?,
+            next: NextStep::Escalate { email_the_authority: channel != Channel::Email },
+        });
+    };
+    let at = if route == last.route {
         // Only email and SMS are tried more than once.
         let delay = if channel == Channel::Email { EMAIL_RETRY_AFTER_MS } else { SMS_RETRY_AFTER_MS };
-        let at = UtcMillis::new(last.at.get().saturating_add(delay)).unwrap_or(last.at);
-        return Ok(AfterFailure { status: failed, next: NextStep::Retry { route: last.route, at } });
-    }
-    if let Some(route) = routes.iter().find(|r| !attempts.iter().any(|a| a.route == **r)) {
-        return Ok(AfterFailure { status: failed, next: NextStep::Retry { route: *route, at: last.at } });
-    }
+        UtcMillis::new(last.at.get().saturating_add(delay)).unwrap_or(last.at)
+    } else {
+        last.at
+    };
     Ok(AfterFailure {
-        status: failed.after(DeliveryStep::Escalate)?,
-        next: NextStep::Escalate { email_the_authority: channel != Channel::Email },
+        status: status.after(DeliveryStep::Failed { retry_at: at })?,
+        next: NextStep::Retry { route, at },
     })
 }
 
-/// Whether a standby PC sends `row` now: an external reminder that is still scheduled, at
-/// least fifteen minutes past its time, with no attempt from the Authority's PC in the synced
-/// log. A rare duplicate, when the Authority's attempt has not synced yet, is better than a
-/// missed deadline.
+/// Whether a standby PC sends `row`, one of the rows [`due`](crate::due::due) returns on that
+/// PC: an external reminder at least fifteen minutes past its time, with no attempt from the
+/// Authority's PC in the synced log, that the standby has not already sent or claimed. A
+/// standby whose own claim lapsed, or whose own try failed, sends again. A rare duplicate, when
+/// the Authority's attempt has not synced yet, is better than a missed deadline.
 pub fn standby_may_send(row: &NotificationRow, log: &[Attempt], authority_device: DeviceId, now: UtcMillis) -> bool {
     row.slot.channel.is_external()
-        && row.status == NotificationStatus::Scheduled
+        && matches!(row.status.as_of(now), NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
         && now.get() - row.slot.scheduled_at.get() >= STANDBY_WAIT_MS
         && !log.iter().any(|a| a.device_id == authority_device)
 }
