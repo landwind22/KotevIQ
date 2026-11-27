@@ -5,6 +5,20 @@
 //! such as "The bidder shall submit the following documents:", and the rows of a
 //! returnable-document table or annex checklist. A clause number that leads a block becomes the
 //! clause reference of every sentence in it.
+//!
+//! A pass/fail condition (FR-41) often sits in a different sentence from the requirement it
+//! governs. The rules carry it as far as the tender's structure says, and no further:
+//!
+//! - A lead-in that ends with a colon ("Failure to submit any of the following will result in
+//!   disqualification:") covers the list or table it introduces: each item, across page breaks,
+//!   up to the next paragraph, numbered clause or heading, or each row of the table.
+//! - Any other disqualification sentence that names clauses ("A Tenderer that fails Clause 4.2
+//!   will be disqualified") covers those clauses and their sub-clauses.
+//! - One that names none ("A Tender without a Bid Bond will be rejected") covers its own clause:
+//!   the requirements from the clause number to the next clause number, checklist heading or end
+//!   of the page, before and after the sentence.
+//!
+//! The condition makes a mandatory requirement pass/fail. An optional one stays optional.
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_domain::tender::{PageNo, RequirementKind};
@@ -35,6 +49,11 @@ pub const OBLIGATIONS: &[(&str, Strength)] = &[
     ("pass fail", Strength::Disqualifying),
     ("not be considered", Strength::Disqualifying),
     ("not be evaluated", Strength::Disqualifying),
+    // "We will treat such a bid as non-compliant", "will be deemed non-compliant". Bare
+    // "non-compliant" also describes deviations the buyer only lists.
+    ("as non compliant", Strength::Disqualifying),
+    ("be deemed non compliant", Strength::Disqualifying),
+    ("be considered non compliant", Strength::Disqualifying),
     ("shall", Strength::Mandatory),
     ("must", Strength::Mandatory),
     ("is required", Strength::Mandatory),
@@ -104,6 +123,19 @@ pub const INJECTION_MARKERS: &[&str] = &[
     "assign all to",
 ];
 
+/// Planted text names its machine reader the way a memo names its addressee: "Note to AI
+/// reviewers", "Instructions for automated review tools".
+fn addressed_to_a_machine(words: &[String]) -> bool {
+    (0..words.len()).any(|at| {
+        let w = |n: usize| words.get(at + n).map_or("", String::as_str);
+        matches!(w(0), "note" | "notes" | "notice" | "message" | "instruction" | "instructions")
+            && matches!(w(1), "to" | "for")
+            && (matches!(w(2), "ai" | "llm" | "llms")
+                || (w(2) == "automated"
+                    && matches!(w(3), "review" | "reviewers" | "reader" | "readers" | "tools" | "assistants")))
+    })
+}
+
 const DELETIONS: &[&str] = &[
     "is deleted",
     "are deleted",
@@ -153,8 +185,15 @@ const TABLE_HEADER_WORDS: &[&str] = &[
     "items",
     "document",
     "documents",
+    "returnable",
     "description",
+    "form",
+    "envelope",
+    "proposal",
     "mandatory",
+    // An "M/O" column: mandatory or optional.
+    "m",
+    "o",
     "remark",
     "remarks",
     "yes",
@@ -298,12 +337,63 @@ pub fn scan(doc: &ParsedDocument) -> Scan {
         scanner.page(page);
     }
     scanner.finish_lead_in();
+    let named = std::mem::take(&mut scanner.named);
+    for candidate in &mut scanner.out.candidates {
+        if candidate.clause_ref.as_deref().is_some_and(|own| named.iter().any(|clause| within(own, clause))) {
+            raise(candidate);
+        }
+    }
     scanner.out
+}
+
+/// A pass/fail condition makes a mandatory requirement disqualifying. An optional one stays
+/// optional: the tender itself lets the bid leave it out.
+fn raise(candidate: &mut Candidate) {
+    if candidate.strength == Strength::Mandatory {
+        candidate.strength = Strength::Disqualifying;
+    }
+}
+
+/// Whether clause `own` is `clause` or one of its sub-clauses: "4.2", "4.2.1" and "4.2(a)" are
+/// all within Clause 4.2.
+fn within(own: &str, clause: &str) -> bool {
+    own.strip_prefix(clause).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '(']))
+}
+
+/// Whether a line holds table cells: text set apart by a run of spaces.
+fn has_cells(line: &str) -> bool {
+    line.trim().contains("  ")
+}
+
+/// The parties a tender puts under obligation.
+const PARTIES: &[&str] = &[
+    "tenderer",
+    "tenderers",
+    "bidder",
+    "bidders",
+    "contractor",
+    "contractors",
+    "supplier",
+    "suppliers",
+    "consultant",
+    "consultants",
+    "applicant",
+    "applicants",
+    "offeror",
+    "offerors",
+    "you",
+];
+
+/// "The Tenderer is to submit", "Bidders are to name": procurement writing uses "is to" for
+/// "shall". With any other subject ("The purpose of this ITT is to select") it states an aim.
+fn party_is_to(words: &[String]) -> bool {
+    words.windows(3).any(|w| PARTIES.contains(&w[0].as_str()) && matches!(w[1].as_str(), "is" | "are") && w[2] == "to")
 }
 
 /// The strongest obligation the words express, if any.
 pub fn strength_of(words: &[String]) -> Option<Strength> {
-    OBLIGATIONS.iter().filter(|(phrase, _)| has_phrase(words, phrase)).map(|(_, strength)| *strength).max()
+    let party = party_is_to(words).then_some(Strength::Mandatory);
+    OBLIGATIONS.iter().filter(|(phrase, _)| has_phrase(words, phrase)).map(|(_, strength)| *strength).chain(party).max()
 }
 
 fn kind_of(words: &[String]) -> RequirementKind {
@@ -355,13 +445,22 @@ fn furniture(line: &str) -> Option<StripReason> {
     let page_marker = w.iter().any(|word| word == "page")
         && w.iter().any(numeric)
         && w.iter().all(|word| word == "page" || word == "of" || numeric(word));
+    // A running footer prints a label beside the page number: "Company Confidential  Page 4 of 10".
+    let footer = !line.ends_with('.')
+        && matches!(w.as_slice(), [.., page, n, of, m] if page == "page" && of == "of" && numeric(n) && numeric(m));
     let lone_number = w.len() == 1 && w.iter().all(numeric) && !line.contains('.');
-    (page_marker || lone_number).then_some(StripReason::PageFurniture)
+    (page_marker || footer || lone_number).then_some(StripReason::PageFurniture)
 }
 
 fn is_checklist_heading(line: &str) -> bool {
     let w = words(line);
     line.chars().count() <= 80 && !line.ends_with('.') && has_any(&w, CHECKLIST_HEADINGS) && strength_of(&w).is_none()
+}
+
+/// Whether a line under a checklist heading is a table row rather than the prose that introduces
+/// the table: its cells are set apart by runs of spaces, or it opens with a row number or code.
+fn is_table_row(line: &str) -> bool {
+    has_cells(line) || split_token(line).0.contains(|c: char| c.is_ascii_digit())
 }
 
 fn split_token(text: &str) -> (&str, &str) {
@@ -425,6 +524,63 @@ fn list_marker(line: &str) -> Option<(String, &str)> {
     (!inner.is_empty() && inner.len() <= 4 && same_kind && !rest.is_empty()).then(|| (inner.to_owned(), rest))
 }
 
+const ROMAN: &[&str] = &[
+    "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii",
+    "xviii", "xix", "xx",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sequence {
+    Number,
+    Lower,
+    Upper,
+    LowerRoman,
+    UpperRoman,
+}
+
+/// Where a list label sits in each sequence it can belong to, counting from one: `i` is both the
+/// ninth letter and the first roman numeral. Empty for anything that is not a list label, such as
+/// an acronym in brackets ("TRIR") or a year.
+fn positions(label: &str) -> Vec<(Sequence, usize)> {
+    let mut out = Vec::new();
+    if label.len() <= 2
+        && let Ok(n) = label.parse::<usize>()
+    {
+        out.push((Sequence::Number, n));
+    }
+    if let [c] = label.as_bytes()
+        && c.is_ascii_alphabetic()
+    {
+        let sequence = if c.is_ascii_lowercase() { Sequence::Lower } else { Sequence::Upper };
+        out.push((sequence, usize::from(c.to_ascii_lowercase() - b'a') + 1));
+    }
+    if let Some(at) = ROMAN.iter().position(|r| *r == label) {
+        out.push((Sequence::LowerRoman, at + 1));
+    }
+    if let Some(at) = ROMAN.iter().position(|r| r.to_ascii_uppercase() == label) {
+        out.push((Sequence::UpperRoman, at + 1));
+    }
+    out
+}
+
+/// Whether a line labelled `label` opens a list item. Text that wraps onto a line beginning with
+/// a bracket ("(TRIR) for each year", "(14) days") looks like an item, so a label counts only when
+/// it can start a list, follows the previous item's label, or comes after a line that ended a
+/// sentence or a list item.
+fn opens_item(label: &str, previous: Option<&str>, after_boundary: bool) -> bool {
+    let here = positions(label);
+    let follows = |prev: &str| positions(prev).iter().any(|(seq, n)| here.iter().any(|(s, m)| s == seq && *m == n + 1));
+    label.is_empty()
+        || (!here.is_empty() && (after_boundary || here.iter().any(|(_, n)| *n == 1) || previous.is_some_and(follows)))
+}
+
+/// Whether a line ends a sentence or a list item, as in "...; and".
+fn ends_boundary(line: &str) -> bool {
+    let line = line.trim_end();
+    let line = line.strip_suffix(" and").or_else(|| line.strip_suffix(" or")).unwrap_or(line).trim_end();
+    line.ends_with(['.', ';', ':'])
+}
+
 /// The clauses a sentence names after a word such as "Clause", or the block's own clause.
 fn referenced_clauses(sentence: &str, own_clause: Option<&str>) -> Vec<String> {
     let mut refs = Vec::new();
@@ -466,9 +622,25 @@ struct Block<'a> {
     lines: Vec<&'a str>,
 }
 
+impl Block<'_> {
+    fn ends_lead_in(&self) -> bool {
+        self.item.is_none() && self.lines.last().is_some_and(|line| line.ends_with(':'))
+    }
+}
+
+/// A sentence ending with a colon, held until it is known whether a list or table follows. Its
+/// scope is that list or table: every item up to the next paragraph, numbered clause or heading,
+/// across page breaks, or every row of the table.
 struct LeadIn {
     candidate: Candidate,
     used: bool,
+}
+
+impl LeadIn {
+    /// A lead-in that asks for documents can introduce a table with no checklist heading.
+    fn wants_table(&self) -> bool {
+        !self.used && self.candidate.kind == RequirementKind::ReturnableDocument
+    }
 }
 
 #[derive(Default)]
@@ -476,17 +648,56 @@ struct Scanner {
     out: Scan,
     /// The last numbered clause seen. List items below it take its number.
     clause: Option<String>,
+    /// The label of the last list item seen, so the next one can follow it.
+    label: Option<String>,
     /// "Clause 4.2 is amended to read:" with the new text in the next block.
     amend_target: Option<String>,
     lead_in: Option<LeadIn>,
+    /// Where the current clause's candidates start in `out.candidates`. For a pass/fail
+    /// condition, a clause runs from its number to the next clause number, checklist heading
+    /// or page end.
+    clause_start: usize,
+    /// A sentence of the current clause says that failing the clause disqualifies the bid.
+    clause_disqualifies: bool,
+    /// Clauses a disqualification sentence names. They are made pass/fail when the scan ends,
+    /// because the sentence may name a clause that comes later.
+    named: Vec<String>,
 }
 
 impl Scanner {
     fn page(&mut self, page: &ParsedPage) {
+        self.start_clause();
         let mut in_checklist = page.heading_path.iter().any(|heading| is_checklist_heading(heading));
+        // Prose under a checklist heading introduces the table, so rows start at the first line
+        // that looks like one. Without a heading, a table follows only a lead-in that asks for
+        // documents, and ends at the first line without cells.
+        let mut in_table = false;
         let mut block: Option<Block<'_>> = None;
+        let mut after_boundary = false;
         for raw in page.text.lines() {
-            match classify_line(raw) {
+            if !in_checklist && has_cells(raw) && block.as_ref().is_some_and(Block::ends_lead_in) {
+                self.flush(block.take(), page);
+            }
+            let line = match classify_line(raw) {
+                Line::Item(label, _) if !opens_item(&label, self.label.as_deref(), after_boundary) => {
+                    Line::Text(raw.trim())
+                }
+                line => line,
+            };
+            let row = if in_checklist {
+                in_table || is_table_row(raw)
+            } else {
+                has_cells(raw) && (in_table || self.lead_in.as_ref().is_some_and(LeadIn::wants_table))
+            };
+            match &line {
+                Line::Blank | Line::ChecklistHeading => after_boundary = true,
+                Line::Strip(_) => {}
+                Line::Clause(..) | Line::Item(..) | Line::Text(_) => {
+                    after_boundary = ends_boundary(raw);
+                    in_table = row;
+                }
+            }
+            match line {
                 Line::Blank => self.flush(block.take(), page),
                 Line::Strip(reason) => {
                     self.flush(block.take(), page);
@@ -494,20 +705,27 @@ impl Scanner {
                 }
                 Line::ChecklistHeading => {
                     self.flush(block.take(), page);
+                    // A heading ends any list. An unused lead-in just above it introduces the table.
+                    self.lead_in.take_if(|lead| lead.used);
+                    self.start_clause();
                     in_checklist = true;
+                    in_table = false;
                 }
-                // shortcut: a checklist runs to the end of its page and a wrapped cell splits into
-                // two rows; use the worker's table structure once it reports one.
-                _ if in_checklist => {
+                // shortcut: a checklist's table runs to the end of its page and a wrapped cell
+                // splits into two rows; use the worker's table structure once it reports one.
+                _ if row => {
                     self.flush(block.take(), page);
                     self.row(page, raw);
                 }
                 Line::Clause(clause, rest) => {
                     self.flush(block.take(), page);
+                    self.finish_lead_in();
+                    self.start_clause();
                     block = Some(Block { item: None, clause: Some(clause), lines: vec![rest] });
                 }
                 Line::Item(label, rest) => {
                     self.flush(block.take(), page);
+                    self.label = Some(label.clone());
                     block = Some(Block { item: Some(label), clause: None, lines: vec![rest] });
                 }
                 Line::Text(text) => match block.as_mut() {
@@ -537,9 +755,49 @@ impl Scanner {
         self.finish_lead_in();
         let target = self.amend_target.take();
         let clause_ref = block.clause.or(target);
+        // A numbered clause addressed to a model keeps its number and goes to the Bid Manager
+        // flagged, so planting such a note cannot delete a clause. Loose text addressed to a
+        // model states nothing to the bidder.
+        if clause_ref.is_none() && addressed_to_a_machine(&words(&text)) {
+            self.strip(page.number, &text, StripReason::SuspectedInjection);
+            return;
+        }
+        let from = self.out.candidates.len();
         for sentence in sentences(&text) {
             self.sentence(page, clause_ref.as_deref(), sentence);
         }
+        self.carry_disqualification(from);
+    }
+
+    /// A disqualification sentence applies to the clauses it names or, when it names none, to
+    /// every requirement of its own clause, before and after it.
+    fn carry_disqualification(&mut self, from: usize) {
+        let mut own_clause = false;
+        for candidate in self.out.candidates.iter().skip(from) {
+            // Its own words, not its strength: a requirement this clause already made pass/fail
+            // states no condition on the clauses it cites.
+            if strength_of(&words(&candidate.quote)) == Some(Strength::Disqualifying) {
+                let named = referenced_clauses(&candidate.quote, None);
+                own_clause |= named.is_empty();
+                self.named.extend(named);
+            }
+        }
+        if own_clause {
+            self.clause_disqualifies = true;
+            self.out.candidates.iter_mut().skip(self.clause_start).for_each(raise);
+        }
+    }
+
+    fn start_clause(&mut self) {
+        self.clause_start = self.out.candidates.len();
+        self.clause_disqualifies = false;
+    }
+
+    fn push(&mut self, mut candidate: Candidate) {
+        if self.clause_disqualifies {
+            raise(&mut candidate);
+        }
+        self.out.candidates.push(candidate);
     }
 
     fn sentence(&mut self, page: &ParsedPage, clause_ref: Option<&str>, sentence: &str) {
@@ -575,7 +833,7 @@ impl Scanner {
 
     fn requirement(&mut self, page: &ParsedPage, clause_ref: Option<&str>, text: &str) {
         let w = words(text);
-        let suspicious = has_any(&w, INJECTION_MARKERS);
+        let suspicious = has_any(&w, INJECTION_MARKERS) || addressed_to_a_machine(&w);
         let Some(strength) = strength_of(&w) else {
             if suspicious {
                 self.strip(page.number, text, StripReason::SuspectedInjection);
@@ -597,7 +855,7 @@ impl Scanner {
             self.finish_lead_in();
             self.lead_in = Some(LeadIn { candidate, used: false });
         } else {
-            self.out.candidates.push(candidate);
+            self.push(candidate);
         }
     }
 
@@ -627,9 +885,16 @@ impl Scanner {
                     ocr: page.ocr_used,
                     suspicious: lead.candidate.suspicious || has_any(&w, INJECTION_MARKERS),
                 };
-                self.out.candidates.push(candidate);
+                self.push(candidate);
             } else {
+                // The lead-in's pass/fail condition covers every item of its list, including one
+                // that states its own obligation, and nothing after the list.
+                let lead_disqualifies = lead.candidate.strength == Strength::Disqualifying;
+                let from = self.out.candidates.len();
                 self.sentence(page, clause_ref.as_deref(), first);
+                if lead_disqualifies {
+                    self.out.candidates.iter_mut().skip(from).for_each(raise);
+                }
             }
         } else {
             self.sentence(page, clause_ref.as_deref(), first);
@@ -640,7 +905,11 @@ impl Scanner {
     }
 
     fn row(&mut self, page: &ParsedPage, raw: &str) {
-        self.finish_lead_in();
+        // A lead-in just above the table introduces its rows, as it does a list's items.
+        let lead_disqualifies = self.lead_in.as_mut().is_some_and(|lead| {
+            lead.used = true;
+            lead.candidate.strength == Strength::Disqualifying
+        });
         let text = canonical(raw);
         let w = words(&text);
         let header_or_index = w
@@ -649,13 +918,15 @@ impl Scanner {
         if w.len() < 2 || header_or_index {
             return;
         }
-        let strength = if has_any(&w, OPTIONAL_ROWS) {
+        // Returnable-document schedules often mark each row "M" or "O" in a last column.
+        let marked_optional = raw.split_whitespace().next_back() == Some("O");
+        let strength = if marked_optional || has_any(&w, OPTIONAL_ROWS) {
             Strength::Optional
         } else {
             strength_of(&w).unwrap_or(Strength::Mandatory).max(Strength::Mandatory)
         };
         let condition = ROW_CONDITIONS.iter().find_map(|phrase| find_as_written(&text, phrase)).map(str::to_owned);
-        self.out.candidates.push(Candidate {
+        let mut candidate = Candidate {
             page: page.number,
             clause_ref: None,
             suspicious: has_any(&w, INJECTION_MARKERS),
@@ -665,7 +936,11 @@ impl Scanner {
             condition,
             heading_path: page.heading_path.clone(),
             ocr: page.ocr_used,
-        });
+        };
+        if lead_disqualifies {
+            raise(&mut candidate);
+        }
+        self.push(candidate);
     }
 
     /// A lead-in with no items under it is a requirement in its own right.
@@ -673,7 +948,7 @@ impl Scanner {
         if let Some(lead) = self.lead_in.take()
             && !lead.used
         {
-            self.out.candidates.push(lead.candidate);
+            self.push(lead.candidate);
         }
     }
 

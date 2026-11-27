@@ -143,6 +143,8 @@ pub(crate) fn has_any(words: &[String], phrases: &[&str]) -> bool {
 const ABBREVIATIONS: &[&str] = &[
     "e.g", "i.e", "etc", "no", "nos", "cl", "art", "sec", "para", "paras", "approx", "ltd", "co", "inc", "plc", "mr",
     "mrs", "ms", "dr", "st", "vs", "fig", "ref", "incl", "min", "max", "dept", "vol", "a.m", "p.m",
+    // A document revision, as in "Document DB-001, Rev. 2".
+    "rev",
 ];
 
 fn ends_with_abbreviation(before: &str) -> bool {

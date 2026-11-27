@@ -135,6 +135,93 @@ fn uc_14_low_confidence_is_marked_for_review() {
 }
 
 #[test]
+fn uc_14_a_question_that_fits_two_look_alike_clauses_equally_is_not_found() {
+    let hosting = state(vec![
+        with_status(
+            requirement(
+                1,
+                "5.1",
+                4,
+                "The Supplier must hold a current ISO 27001 certificate covering hosting services in the data centre.",
+            ),
+            RequirementStatus::Met,
+            vec![evidence(1, Some("2027-12-31"))],
+        ),
+        requirement(
+            2,
+            "5.2",
+            4,
+            "The Supplier must hold a current ISO 22301 certificate covering hosting services in the data centre.",
+        ),
+    ]);
+    let ask = "Do we need a business continuity certificate for the hosting services in the data centre?";
+    let reply = answer(&hosting, Question::Text(ask), date(TODAY));
+    assert_eq!((reply.status, reply.req_id, reply.source), (AnswerStatus::NotFound, None, None));
+    let named = answer(&hosting, Question::Text("Is ISO 22301 needed for hosting?"), date(TODAY));
+    assert_eq!((named.req_id, named.status), (Some(id(2)), AnswerStatus::NotMet));
+}
+
+#[test]
+fn uc_14_a_tie_between_clauses_that_say_different_things_is_marked_for_review() {
+    let site = state(vec![
+        requirement(1, "6.1", 3, "The Contractor shall keep site safety records."),
+        requirement(2, "6.7", 7, "The Contractor shall submit a site safety plan."),
+    ]);
+    let reply = answer(&site, Question::Text("Who is responsible for site safety?"), date(TODAY));
+    assert_eq!((reply.req_id, reply.confidence), (Some(id(1)), Confidence::Low));
+    assert!(reply.needs_review());
+}
+
+#[test]
+fn uc_14_a_weak_match_on_scattered_words_is_not_found() {
+    let security = state(vec![with_status(
+        requirement(
+            1,
+            "3.4",
+            5,
+            "Tenderers must provide bid security in the form of a bank guarantee valid for 90 days.",
+        ),
+        RequirementStatus::Met,
+        vec![evidence(1, Some("2027-12-31"))],
+    )]);
+    let reply = answer(&security, Question::Text("Do we have to provide a retention money guarantee?"), date(TODAY));
+    assert_eq!((reply.status, reply.req_id), (AnswerStatus::NotFound, None));
+}
+
+#[test]
+fn uc_14_a_weak_match_that_shares_a_phrase_still_answers_at_low_confidence() {
+    let traffic = state(vec![requirement(
+        1,
+        "6.4",
+        9,
+        "The Contractor shall submit a traffic management plan for each road crossing.",
+    )]);
+    let reply =
+        answer(&traffic, Question::Text("Is a traffic plan needed where the pipeline crosses roads?"), date(TODAY));
+    assert_eq!((reply.req_id, reply.status, reply.confidence), (Some(id(1)), AnswerStatus::NotMet, Confidence::Low));
+}
+
+#[test]
+fn uc_14_of_two_clauses_with_the_same_words_the_one_sharing_more_phrases_answers() {
+    let managers = state(vec![
+        requirement(
+            1,
+            "4.4(a)",
+            5,
+            "The site manager and the quality engineer shall each have ten years of experience.",
+        ),
+        requirement(
+            2,
+            "4.4(b)",
+            5,
+            "The quality manager and the site engineer shall each have ten years of experience.",
+        ),
+    ]);
+    let reply = answer(&managers, Question::Text("How many years must the quality manager have?"), date(TODAY));
+    assert_eq!(reply.req_id, Some(id(2)));
+}
+
+#[test]
 fn uc_14_a_loose_match_is_low_confidence() {
     let reply = answer(&tender(), Question::Text("certificate for the drilling camp"), date(TODAY));
     assert_eq!(reply.status, AnswerStatus::NotFound);

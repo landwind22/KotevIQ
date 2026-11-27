@@ -3,8 +3,10 @@
 //! The answer has four fields: status, source (clause and page), evidence and confidence. Status
 //! comes from tender state and its scoring rule (C-04), never from a model. A free-text question
 //! is matched to a requirement by rules: every number and acronym in the question must appear in
-//! the requirement, and at least half its content words. A question that matches nothing is a
-//! decoy and gets "not found".
+//! the requirement, and at least half its content words; below two thirds, the two must also share
+//! a phrase. A question that matches nothing is a decoy and gets "not found". So does a question
+//! that two look-alike clauses, differing only in their numbers, match equally well: a status
+//! read from either would be a guess.
 
 use kotev_domain::ids::{DocId, ReqId};
 use kotev_domain::state::TenderState;
@@ -152,6 +154,9 @@ const STOPWORDS: &[&str] = &[
 const MATCH_MIN: (usize, usize) = (1, 2);
 const MEDIUM_MIN: (usize, usize) = (2, 3);
 const HIGH_MIN: (usize, usize) = (4, 5);
+/// How far ahead in the clause the second word of a phrase may sit: right after the first, or
+/// one word later.
+const PHRASE_REACH: usize = 2;
 
 /// Answers a question from the tender's state on `today`.
 pub fn answer(state: &TenderState, question: Question<'_>, today: PlainDate) -> Answer {
@@ -193,12 +198,23 @@ fn stem(word: &str) -> String {
     }
 }
 
-fn content_words(text: &str) -> Vec<String> {
-    let mut out: Vec<String> =
-        words(text).into_iter().filter(|w| !STOPWORDS.contains(&w.as_str())).map(|w| stem(&w)).collect();
-    out.sort();
-    out.dedup();
-    out
+/// The content words of `text` in reading order, stemmed.
+fn content_sequence(text: &str) -> Vec<String> {
+    words(text).into_iter().filter(|w| !STOPWORDS.contains(&w.as_str())).map(|w| stem(&w)).collect()
+}
+
+/// How many pairs of neighbouring question words the clause holds in the same order with at most
+/// one word between them, so "traffic plan" finds "traffic management plan". Words that occur
+/// only far apart in the clause are not a shared phrase.
+fn shared_phrases(asked: &[String], clause: &[String]) -> usize {
+    asked
+        .windows(2)
+        .filter(|pair| {
+            clause.iter().enumerate().any(|(at, word)| {
+                *word == pair[0] && clause.iter().skip(at + 1).take(PHRASE_REACH).any(|next| *next == pair[1])
+            })
+        })
+        .count()
 }
 
 /// Numbers and acronyms in the question. A clause that lacks one is about something else.
@@ -216,13 +232,37 @@ const fn at_least(part: usize, whole: usize, (num, den): (usize, usize)) -> bool
     part * den >= whole * num
 }
 
+/// Two clauses that say the same thing about different numbers, such as an ISO 9001 and an ISO
+/// 14001 certificate. A question that gives neither number cannot tell them apart.
+fn look_alike(a: &Requirement, b: &Requirement) -> bool {
+    let wording = |req: &Requirement| {
+        let mut wording: Vec<String> = content_sequence(req.quote.as_str())
+            .into_iter()
+            .filter(|word| !word.chars().any(|c| c.is_ascii_digit()))
+            .collect();
+        wording.sort();
+        wording.dedup();
+        wording
+    };
+    wording(a) == wording(b)
+}
+
+/// The clause the question is about, if the rules can tell. A clause qualifies when it holds
+/// every anchor and at least half the question's content words, and, below two thirds, at least
+/// one shared phrase: a few scattered words such as "provide" and "guarantee" fit many clauses.
+/// Clauses rank by shared words, then by shared phrases. A tie with a look-alike is no match,
+/// because a status read from either clause would be a guess. Any other tie goes to the first
+/// clause at low confidence, so the answer is marked for review.
 fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Requirement, Confidence)> {
-    let wanted = content_words(question);
+    let asked = content_sequence(question);
+    let mut wanted = asked.clone();
+    wanted.sort();
+    wanted.dedup();
     let anchors = anchors(question);
     if wanted.is_empty() {
         return None;
     }
-    let mut scored: Vec<(&Requirement, usize)> = state
+    let mut scored: Vec<(&Requirement, (usize, usize))> = state
         .requirements
         .values()
         .filter(|req| req.is_live())
@@ -231,14 +271,21 @@ fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Require
             if !anchors.iter().all(|a| quote_words.contains(a)) {
                 return None;
             }
-            let have = content_words(req.quote.as_str());
-            let shared = wanted.iter().filter(|w| have.binary_search(w).is_ok()).count();
-            (shared > 0 && at_least(shared, wanted.len(), MATCH_MIN)).then_some((req, shared))
+            let clause = content_sequence(req.quote.as_str());
+            let shared = wanted.iter().filter(|w| clause.contains(w)).count();
+            let phrases = shared_phrases(&asked, &clause);
+            let strong = at_least(shared, wanted.len(), MEDIUM_MIN);
+            (at_least(shared, wanted.len(), MATCH_MIN) && (strong || phrases > 0)).then_some((req, (shared, phrases)))
         })
         .collect();
     scored.sort_by(|(a, sa), (b, sb)| sb.cmp(sa).then(a.page.cmp(&b.page)).then(a.req_id.cmp(&b.req_id)));
-    let (best, shared) = *scored.first()?;
-    let tied = scored.get(1).is_some_and(|(_, next)| *next == shared);
+    let (best, score) = *scored.first()?;
+    let mut rivals = scored.iter().skip(1).take_while(|(_, other)| *other == score).peekable();
+    let tied = rivals.peek().is_some();
+    if rivals.any(|(rival, _)| look_alike(best, rival)) {
+        return None;
+    }
+    let (shared, _) = score;
     let confidence = if tied {
         Confidence::Low
     } else if at_least(shared, wanted.len(), HIGH_MIN) {
