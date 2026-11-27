@@ -1,0 +1,39 @@
+SOO-RFP-27-031 | Fabric Maintenance and Mechanical Integrity Services | RFP v1.0
+
+
+5    STATEMENT OF REQUIREMENTS
+
+5.1  Scope
+     The services cover planned fabric maintenance campaigns (surface
+     preparation, coating, passive fire protection repair and insulation
+     replacement) and reactive mechanical integrity work (valve and pressure
+     safety valve maintenance, small-bore tubing replacement and flange
+     management). Annex B gives the platform data. We expect each platform to
+     need two campaigns a year, each lasting six to eight weeks.
+
+5.2  Mobilisation
+     You must be able to mobilise a crew of up to 24 multi-skilled personnel to
+     either platform within ten (10) calendar days of receiving a call-off
+     order.
+
+5.3  Fabric maintenance
+     All coating work must follow our painting and coating specification
+     SOO-ENG-SP-0410, Revision 4. Your coating inspectors must hold AMPP Coating
+     Inspector Level 2 or FROSIO certification. Ideally, your campaign
+     supervisors will have worked on a platform of similar age and design within
+     the last five years.
+
+5.4  Rope access
+     Rope access work is to be carried out to the IRATA International code of
+     practice, with an IRATA Level 3 technician supervising each rope access
+     team.
+
+5.5  Mechanical integrity
+     Pressure safety valves removed for overhaul must be tested and recertified
+     at an onshore workshop accredited to ISO/IEC 17025 for pressure
+     calibration, and returned to the platform within 72 hours of removal.
+
+
+
+
+OFFICIAL - COMMERCIAL                                                     Page 6 of 9

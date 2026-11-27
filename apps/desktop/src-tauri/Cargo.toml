@@ -1,0 +1,67 @@
+[package]
+name = "kotev-desktop"
+description = "The desktop composition root: wires the adapters and features together behind the Tauri shell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The Tauri window. Off by default, because building a web view needs WebView2 on Windows,
+# WebKit on macOS or WebKitGTK headers on Linux (ADR-0023). The Windows CI job turns it on.
+shell = [
+  "dep:tauri",
+  "dep:tauri-build",
+  "dep:tauri-plugin-shell",
+  "dep:tauri-plugin-updater",
+  "dep:tauri-specta",
+  "dep:specta",
+  "dep:specta-typescript",
+]
+
+[dependencies]
+kotev-domain.workspace = true
+kotev-app.workspace = true
+kotev-crypto.workspace = true
+kotev-store.workspace = true
+kotev-sync.workspace = true
+kotev-readiness.workspace = true
+kotev-sectionalizer.workspace = true
+kotev-audit.workspace = true
+kotev-deadline.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+jiff.workspace = true
+zeroize.workspace = true
+# 2.11.6 or later: GHSA-7gmj-67g7-phm9 is fixed in 2.11.1 and GHSA-w28w-mhc8-qvjv in 2.11.6.
+tauri = { version = "2.12.7", features = ["isolation"], optional = true }
+tauri-plugin-shell = { version = "2.6.0", optional = true }
+tauri-plugin-updater = { version = "2.14.1", optional = true }
+# Release candidates: exact pins, as tauri-specta's own documentation asks (ADR-0023).
+tauri-specta = { version = "=2.0.0-rc.29", features = ["typescript"], optional = true }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"], optional = true }
+specta-typescript = { version = "=0.0.15", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Foundation",
+  "Security_Cryptography",
+  "Security_Cryptography_DataProtection",
+  "Storage_Streams",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7.0"
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = ["isolation"], optional = true }
+
+[dev-dependencies]
+kotev-crypto = { workspace = true, features = ["test-util"] }
+kotev-testkit.workspace = true
+tempfile.workspace = true

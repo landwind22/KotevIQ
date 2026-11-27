@@ -1,0 +1,35 @@
+KBG-ITT-2027-014               Eastern Corridor Gas Pipeline EPC                 Volume 1
+
+
+5.   TECHNICAL REQUIREMENTS
+
+5.1  Design basis
+     The detailed design shall comply with ASME B31.8 and with the Company's
+     Pipeline Design Basis (Document KBG-PL-DB-001, Rev. 2) included in
+     Appendix B. Where the two differ, the more stringent requirement applies.
+
+5.2  Line pipe
+     The Contractor shall procure line pipe to API 5L PSL2, Grade X65, from a mill
+     on the Company's Approved Manufacturers List. Tenderers are to name the
+     proposed pipe mill and the proposed coating applicator in the Technical
+     Proposal.
+
+5.3  Welding and inspection
+     All welding procedures shall be qualified in accordance with API 1104. The
+     Contractor shall submit the procedure qualification records and welder certifi-
+     cation records to the Company for approval before production welding starts.
+     All mainline girth welds shall be inspected by automated ultrasonic testing
+     (AUT); radiographic testing is acceptable only for tie-in and repair welds.
+
+5.4  River crossing
+     The Tamsin River crossing at KP 87 shall be installed by horizontal
+     directional drilling (HDD). Tenderers should submit a preliminary HDD
+     feasibility assessment with the Tender, showing the proposed entry and exit
+     points, the drilled length and a geotechnical risk register.
+
+5.5  Schedule
+     Mechanical completion of the entire pipeline shall be achieved within
+     twenty-two (22) months from the Effective Date of the Contract.
+
+
+Company Confidential                                                     Page 6 of 10

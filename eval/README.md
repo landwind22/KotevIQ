@@ -1,0 +1,334 @@
+# kotev-eval
+
+The evaluation harness for the plan's blind protocol (plan 9.1). It runs golden tenders through
+the real sectionaliser and the real tender domain, asks each golden question the way a pilot
+evaluator would, and fails when the engine misses a target.
+
+## Run it
+
+```sh
+cargo run -p kotev-eval -- --set smoke                       # every pull request
+cargo run -p kotev-eval -- --set full --report eval.json     # every release
+cargo run -p kotev-eval -- --set full --golden /secure/golden  # real tenders kept outside the repository
+cargo test -p kotev-eval                                     # the smoke set as a regression test
+```
+
+The command prints one row per tender and an overall row, then each miss by identifier. The
+table, the misses and the JSON report carry identifiers, pages, clause numbers and counts, never
+tender text, so a report from real tenders is safe to keep as a CI artefact. One exception: when a
+golden file is malformed, the error can quote the value the parser could not read. Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Every tender meets every target. |
+| 1 | A tender misses a target. |
+| 2 | The run could not be made: bad arguments, a malformed golden file, or a refused event. |
+
+The command applies the specification's targets with no allowance. The test
+(`tests/smoke.rs`) applies the same targets and lists each miss known today by name, so it passes
+on today's engine and fails on any new miss. See [Known misses](#known-misses).
+
+## The targets
+
+Each target is a constant in `src/score.rs` with a comment that names its source. Each golden
+tender's questions stand for one evaluator's sheet, so the targets apply to every tender on its
+own, not only to the sum.
+
+| Target | Value | Source in the specification |
+|---|---|---|
+| Correct answers | at least 90% | Accuracy row (plan 9.1): "at least 90% correct answers per person" |
+| Mandatory recall | at least 95% | Accuracy row ("Added"), Phase 1 exit test |
+| Decoys reported "not found" | every one | Accuracy row, Evaluation pipeline, UC-14 |
+| Confident wrong "met" answers | zero | Accuracy row, Evaluation pipeline |
+
+Correct department, precision, recall over all requirements and the agreement of the mandatory and
+pass/fail flags are reported but do not gate, because the specification gives them no number.
+
+## How a tender is run
+
+1. The Bid Manager creates the tender with one section per department and adds the documents.
+2. The sectionaliser scans and extracts each main and annex document, and the domain applies the
+   extraction. Each addendum is extracted and diffed against the document it amends, and the
+   domain applies the diff, so a deleted clause is withdrawn and a replaced one is superseded.
+3. The Authority confirms the deadline.
+4. For each `[[evidence]]` row, the owner of the section the engine routed that requirement to
+   publishes a manifest that claims the status with the evidence. The domain refuses a "met"
+   without unexpired evidence, so "met" is earned the way it is in the product. Evidence for a
+   requirement the engine did not extract has nowhere to go.
+5. Each question is asked in its own words through the sectionaliser's `answer`, on `asked_on`.
+
+No model runs by default: the classifier uses its keyword fallback, which is what the product
+does when no local model is available and what CI can run today. `run::run_tender` takes an
+`Option<&dyn TextGenerator>`; a real local model plugs in there unchanged.
+
+## How each score is defined
+
+**Matching.** An extracted requirement `E` matches a reference requirement `R` when all hold:
+
+1. `E` cites the same document and page as `R`.
+2. Every word of `R` that holds a digit is in `E` ("ISO 9001" never matches "ISO 14001").
+3. Coverage: at least 4 in 5 of `R`'s words are in `E`.
+4. Focus: at least 1 in 2 of `E`'s words are in `R`.
+
+Words are lowercase runs of letters and digits, counted with repetition. References and
+extractions are then paired one to one, taking the largest possible pairing.
+
+This cannot be gamed by extracting everything. Focus rejects a page or paragraph dumped as one
+requirement. The one-to-one pairing credits a requirement extracted five times once and counts the
+other four as false positives. Same page and same numbers reject a quote taken from elsewhere or
+from a look-alike clause. An engine that extracts every sentence separately does reach full
+recall, so precision is reported beside it, and that engine also fails the decoy and answer
+targets, which gate.
+
+| Score | Definition |
+|---|---|
+| Mandatory recall | mandatory references paired with an extraction, out of all mandatory references |
+| Recall | all references paired, out of all references |
+| Precision | extractions paired with a reference, out of every live extraction after addenda |
+| Correct department | paired references whose extraction sits in the reference department's section, out of paired references |
+| Mandatory and pass/fail flags | paired references whose extraction carries the same flag, out of paired references |
+| Decoys | decoy questions answered `not_found`, out of decoy questions |
+| Correct answers | questions answered with the expected status and, unless a decoy, citing an extraction that matches the expected reference; out of all questions |
+| Confident wrong "met" | wrong answers whose status is `met` at medium or high confidence |
+
+A right status read from the wrong clause is a wrong answer, and if that status is "met" it is a
+confident wrong "met". A wrong "met" at low confidence is wrong but not confident: the engine has
+marked it for review (UC-14).
+
+## Adding a real tender
+
+1. Pick a neutral folder name. Keep real tenders out of this repository: put them in a folder on
+   an encrypted disk and pass it with `--golden`. Only synthetic tenders belong in `eval/golden/`.
+2. Export each document's text one page per file. With poppler:
+   `for p in $(seq 1 N); do pdftotext -layout -f $p -l $p tender.pdf itt/$p.txt; done`. For a
+   scanned tender, use the OCR text the product's worker produces and list those pages in
+   `ocr_pages`.
+3. Write `golden.toml` by reading the tender, as described above. Two people writing the list
+   apart and reconciling it is closer to the blind protocol than one.
+4. Run `cargo run -p kotev-eval -- --set full --golden <folder>`. Fix every error it names.
+
+The specification asks for ten or more real tenders, including scanned ones and ones the
+organisation lost. None exists here yet.
+
+
+A golden tender is one folder under `eval/golden/`. Name the folder with a neutral code such as
+`t07-pipeline-2025`. Never use the buyer's name: the folder name appears in reports.
+
+```text
+eval/golden/t07-pipeline-2025/
+  golden.toml        the reference list, the questions and the evidence held
+  itt/1.txt          page 1 of the document "itt", as plain UTF-8 text
+  itt/2.txt
+  ...
+  addendum-1/1.txt   page 1 of the document "addendum-1"
+```
+
+Each document is a folder named after its `id`. Each page is a file named after its page number:
+`1.txt`, `2.txt`, and so on. Leading zeros are allowed (`01.txt`). Pages must run from 1 with no
+gap. Any other file in a document folder is an error.
+
+`golden.toml` is [TOML](https://toml.io). Every key below is checked. An unknown key, a missing
+key or a value of the wrong kind is an error that names the line. Nothing is skipped silently.
+
+```toml
+[tender]
+synthetic = true          # required: false for a real tender
+smoke = true              # required: true puts the tender in the smoke set run on every pull request
+received_on = 2027-01-11  # required: the departments attach their evidence on this date
+asked_on = 2027-02-15     # required: the questions are asked on this date
+note = "What this tender tests."   # optional
+
+[[document]]
+id = "itt"                # the folder that holds the pages
+kind = "main"             # main | annex | addendum
+ocr_pages = [7, 8]        # optional: pages whose text came from OCR
+
+[[document]]
+id = "addendum-1"
+kind = "addendum"
+amends = "itt"            # required for an addendum: the main or annex document it changes
+scope = "partial"         # required for an addendum: partial (lists only changes) | reissue
+
+[[requirement]]           # one row of the team's reference list
+id = "R01"
+document = "itt"
+page = 3
+clause = "4.2.1"          # optional
+quote = "The Contractor shall submit a valid ISO 45001 certificate."
+mandatory = true
+pass_fail = false         # true only when failing it alone rejects the bid; then mandatory = true
+department = "hse"        # qa_qc | hse | finance | core_technical | legal_hr_national_content
+
+[[evidence]]              # a document the organisation holds for one requirement
+requirement = "R01"
+claim = "met"             # met | partly_met
+expires_on = 2027-12-31   # optional
+
+[[question]]              # one question a pilot evaluator asks in their own words
+id = "Q01"
+ask = "Do we have to send an ISO 45001 certificate?"
+requirement = "R01"       # leave out for a decoy
+expect = "met"            # met | partly_met | not_met | not_found
+```
+
+### Rules the parser checks
+
+- Exactly one `[tender]` table. `received_on` is on or before `asked_on`.
+- At least one `main` document. An addendum names an earlier `main` or `annex` document in `amends`.
+- Requirement, question and document ids are unique. Every `document`, `requirement` and page
+  number refers to something that exists.
+- Each requirement's `quote` appears word for word on its page. Runs of whitespace count as one
+  space, and a word broken by a hyphen at a line end may be written whole or with its hyphen.
+  Nothing else is tolerated.
+- `pass_fail = true` needs `mandatory = true`.
+- At most one `[[evidence]]` per requirement. `expires_on` is on or after `received_on`, because
+  the domain refuses a "met" claim with expired evidence.
+- A question with no `requirement` is a decoy and must `expect = "not_found"`. A question with a
+  `requirement` must not expect `not_found`.
+- The expected status agrees with the evidence on `asked_on`: `met` needs a `met` claim that has
+  not expired by `asked_on`; `partly_met` needs a `partly_met` claim; `not_met` means no claim, or
+  a `met` claim whose evidence expired before `asked_on`.
+- At least one mandatory requirement, one decoy and one non-decoy question.
+
+### Writing a good reference list
+
+- List every requirement a bid engineer would put in the compliance matrix, including "should"
+  clauses (with `mandatory = false`). Leave out boilerplate, the buyer's own rights ("the Employer
+  reserves the right"), and text that addresses no one.
+- Quote the smallest span that states the requirement whole: usually one sentence. For a list item
+  under a lead-in such as "The bidder shall submit the following:", quote the item alone. For a
+  row of a returnable-documents table, quote the row's text as it appears on the page.
+- When an addendum replaces a clause, list the replacement on the addendum's page and leave the
+  old wording out: the reference list describes the tender as it stands after every addendum.
+- Write the questions the way a person would ask them, in their own words, not by copying the
+  quote. Write decoys that are plausible for the tender but absent from it.
+- Fill the list by reading the tender, never by running the engine. The harness measures the
+  engine; a list copied from its output only measures agreement with itself.
+
+## The synthetic set
+
+The three tenders in `eval/golden/` are synthetic. Each says so with `synthetic = true` and in its
+`note`, and a test fails if a tender without that flag is committed here. They were written for
+this harness by an agent that did not read the sectionaliser, its tests or this crate's code, and
+that built the reference lists by reading its own tenders. The engine was never run to write or
+adjust a golden answer.
+
+| Tender | Set | Documents | Requirements (mandatory) | Questions (decoys) |
+|---|---|---|---|---|
+| `t01-gas-pipeline-2027` | smoke | ITT and a partial addendum | 39 (37) | 27 (8) |
+| `t02-offshore-maintenance-2027` | smoke | RFP and an HSE annex | 38 (34) | 28 (8) |
+| `t03-water-treatment-2027` | full | ITT and a scanned schedule (OCR) | 39 (37) | 26 (7) |
+
+Between them they hold requirements in prose, in lead-in lists and in returnable-document tables;
+"should" clauses; pass/fail clauses; page furniture, contents pages, blank pages, definitions and
+the buyer's own rights; a word broken by a hyphen at a line end; look-alike pairs on one page
+(ISO 9001 and ISO 14001, 10 and 5 years, 60 and 20 years); an addendum that deletes, replaces and
+adds a clause; text planted for AI readers; OCR artefacts; decoys close to real requirements; and
+evidence that expires between receipt and the questions.
+
+## Results on 27 November 2026
+
+Keyword fallback, no model. `cargo run -p kotev-eval -- --set full`:
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department |
+|---|---|---|---|---|---|---|
+| t01 | 17/27 (63.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
+| t02 | 17/28 (60.7%) | 26/34 (76.5%) | 8/8 | 0 | 27/36 (75.0%) | 14/27 (51.9%) |
+| t03 | 13/26 (50.0%) | 32/37 (86.5%) | 7/7 | 0 | 34/39 (87.2%) | 22/34 (64.7%) |
+| All | 47/81 (58.0%) | 95/108 (88.0%) | 23/23 | 0 | 100/121 (82.6%) | 65/100 (65.0%) |
+
+Every tender misses the answer target, and t02 and t03 miss the recall target. The command exits 1.
+The mandatory and pass/fail flags of every paired requirement agree with the reference list
+(100/100), and no answer in the set is a wrong "met".
+
+On 26 November the same run gave 43/81 answers, 87/108 mandatory recall, 22/23 decoys, 92/122
+precision and 60/92 department, with 9 of 92 pass/fail flags and 1 mandatory flag wrong. The
+sectionaliser changes between the two runs:
+
+- A pass/fail condition reaches the requirements it governs: a colon lead-in covers its list or
+  table, a disqualification sentence that names clauses covers those clauses, and one that names
+  none covers its own clause. `crates/kotev-sectionalizer/src/candidates.rs` documents where each
+  scope ends.
+- "Tenderers are to name" is an obligation when a party is the subject. "as non-compliant" and
+  "be deemed non-compliant" are disqualifications.
+- "Rev." does not end a sentence. A wrapped line that opens with "(TRIR)" or "(14)" continues
+  its clause: a bracket opens a list item only if it can start a list, follows the previous
+  label, or comes after a line that ended a sentence or item.
+- Under a checklist heading, prose before the table is read as prose, an "M/O" header row is
+  skipped, a row marked "O" is optional, and a running footer such as "Company Confidential
+  Page 10 of 10" is page furniture.
+- Loose text addressed to a model ("Note to AI reviewers", "Instruction for AI assistants") is
+  stripped as suspected injection. A numbered clause holding such text is kept and flagged.
+- The answer matcher needs a shared phrase for a weak match, and answers "not found" when two
+  look-alike clauses tie (see below).
+
+### What limits these numbers
+
+- **Answers.** 32 of the 58 questions about real requirements come back "not found" (measured).
+  The answer matcher needs half of the question's content words to appear in the clause, and
+  every number and acronym in it. Below two thirds, the clause must also share a phrase: two
+  neighbouring question words, in order, at most one word apart. When two clauses that differ
+  only in their numbers match equally, the answer is "not found", because a status read from
+  either would be a guess. Any other tie is answered at low confidence. The questions
+  are paraphrased, as the protocol asks, so a lexical match rarely reaches half. A question that
+  names the document ("this RFP") cannot match a clause that does not contain the acronym (t02
+  Q01).
+- **What the stricter matcher costs.** The phrase rule turned the two wrong "met" answers of 26
+  November (the decoy t03 Q21 and the look-alike t02 Q02) into "not found". Switching it off
+  changes only t03 Q21 back to "met", so it costs no correct answer (measured). t02 Q02 stays
+  wrong: it expects "not met" from the ISO 14001 clause, and no clause says "environmental". The
+  look-alike rule is not reached by this set, because the phrase rule already rejects t02 Q02; a
+  unit test covers it. A first version that answered every tie "not found" lost t02 Q13, which
+  page order picks right, and was narrowed to look-alikes.
+- **Zero confident wrong "met" is thin.** All 34 wrong answers carry low confidence (measured), so
+  none can count as confident. The smoke test with a model that obeys planted text and always
+  claims high confidence also gives zero (measured).
+- **Recall.** Every miss below was checked against the page text. None of them is caused by the
+  matching rule rejecting a correct extraction.
+
+### Known misses
+
+`tests/smoke.rs` lists these misses for the smoke tenders by identifier, so the test passes today
+and fails on any new miss or on a fixed one whose entry was not removed.
+
+Recall (mandatory requirements not extracted):
+
+| Tender, requirement | Cause |
+|---|---|
+| t02 R09, R16, R25 | "Please provide", "We expect you to" and an imperative carry no obligation phrase. Left on purpose: t02 section 1.3 defines only "must" and "will be required to" as requirement words, and a rule that made every polite request mandatory would add false requirements to every tender. |
+| t02 R27 to R31 | The table on page 9 has no checklist heading ("What to send us"), and its lead-in ("must include the items below, in this order.") does not end with a colon. A table is read without a heading only after a colon lead-in that asks for documents, so the rows fold into one paragraph and come out as one extraction. |
+| t03 R35 to R39 | The guarantee table has no obligation word in its rows, no checklist heading and no colon lead-in. These rows are pass/fail. |
+
+Other defects the run shows:
+
+- **Headings glued to quotes.** "Design basis The detailed design ...", "General A Tenderer ...".
+  Dropping the title from the quote was tried and reverted: it lost t03 Q01 and two correct
+  departments, because the title is the only place those words reach the answer matcher and the
+  keyword router. A requirement has no field for its clause title.
+- **A letter before a full stop read as an initial.** "in Form E. We will treat ..." does not split,
+  so the extraction for t02 R26 also holds the R25 sentence before it.
+- **Prose read as requirements.** The four sentences that introduce the t01 page 10 table each hold
+  an obligation word ("shall", "means mandatory", "means optional"), and the heading "4 PASS/FAIL
+  CRITERIA" on t02 page 5 holds "pass/fail". Each becomes an extraction.
+- **Department.** 35 of 100 paired requirements go to another department's section.
+
+Wrong answers on the smoke tenders: t01 Q01, Q02, Q04, Q08, Q11, Q12, Q13, Q15, Q18, Q19; t02
+Q01, Q02, Q08, Q09, Q11, Q12, Q14, Q16, Q17, Q19, Q20. All but t02 Q17 are "not found" for a
+requirement the tender holds.
+
+## What a synthetic set cannot show
+
+- **One author.** All three tenders and their reference lists come from one agent, not two people
+  reconciling a list. Its department labels and its judgment calls (whether "Please provide" is
+  mandatory, whether a rejection sentence is its own requirement) are one reading.
+- **Clean text.** The pages are typed text. Real PDF extraction brings columns, broken tables,
+  running heads in the middle of sentences and Docling heading paths, which these pages lack. The
+  harness passes no heading path, so a checklist found only through its heading is never found
+  here. Two OCR pages with planted artefacts stand in for scanned tenders.
+- **Questions by the tender's author.** The questions avoid copying more than four words of a
+  quote. That is what the protocol asks, and it is harsh on a lexical matcher. Real evaluators may
+  copy more and score higher, or less and score lower.
+- **Small numbers.** 81 questions and 108 mandatory requirements. One question moves a tender's
+  answer rate by about 4 points.
+- **Not measured.** The Tender Record draft (deadline, submission method), the Compliance Rail's
+  gap to the blind evaluators' scores (FR-100) and indexing time are outside this harness.

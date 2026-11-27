@@ -1,0 +1,40 @@
+//! The desktop composition root: wires the adapters and features together behind the Tauri shell.
+//!
+//! Everything here except [`shell`] is plain Rust with no Tauri type, so the whole product can
+//! be built and tested on a machine that cannot build a web view:
+//!
+//! - [`app::App`] is one PC's KotevIQ: the store, the identity, the directory, the Work Pack
+//!   service and the sync adapter, wired once.
+//! - [`secrets`] keeps the store key and the device identity with the operating system.
+//! - [`views`] holds the five commands the interface calls, and [`error`] what it is told
+//!   when one fails.
+//! - [`reminders`] is the headless `--deliver-due` run (reminder layer 3).
+//! - [`navigation`] is the rule that keeps the web view on the app's own bundle.
+//! - `shell`, behind the `shell` feature, is the Tauri window around the same functions.
+
+pub mod app;
+pub mod error;
+pub mod files;
+pub mod navigation;
+pub mod reminders;
+pub mod secrets;
+#[cfg(feature = "shell")]
+pub mod shell;
+pub mod views;
+
+use std::process::ExitCode;
+
+pub use app::{App, Config, Platform, StartError, SyncReport};
+pub use error::{CommandError, ErrorCode};
+
+/// The program: `--deliver-due` runs the headless reminder delivery and exits, anything else
+/// opens the window. Without the `shell` feature there is no window, so that fails.
+pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
+    if args.into_iter().skip(1).any(|arg| arg == reminders::DELIVER_DUE_FLAG) {
+        return reminders::run_headless();
+    }
+    #[cfg(feature = "shell")]
+    return shell::run();
+    #[cfg(not(feature = "shell"))]
+    ExitCode::FAILURE
+}

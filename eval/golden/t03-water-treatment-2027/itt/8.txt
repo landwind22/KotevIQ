@@ -1,0 +1,26 @@
+Contract VV/WTP/27/02          Harrowmere WTW - Design and Build          Volume 1
+
+
+5.2  Construction, Testing and Commissioning
+
+5.2.1  The existing works shall remain in operation throughout the Contract.
+
+5.2.2  No planned shutdown of the existing works shall exceed eight (8) hours,
+       and each shutdown is to be agreed with the Employer at least fourteen
+       (14) days in advance.
+
+5.2.3  The Contractor shall submit an Inspection and Test Plan for each process
+       unit to the Engineer for review not less than 28 days before work on that
+       unit begins.
+
+5.2.4  The Tests on Completion shall include a reliability run of 30 consecutive
+       days at not less than the guaranteed output, during which the treated
+       water shall meet every guaranteed parameter in Schedule G.
+
+5.2.5  The Engineer may attend any test and may require any test that fails to
+       be repeated at the Contractor's cost.
+
+
+
+
+Contract VV/WTP/27/02                                                    Page 8 of 10

@@ -1,0 +1,168 @@
+{
+  "app": {
+    "name": "KotevIQ",
+    "skip": "Skip to content",
+    "screens": "Screens"
+  },
+  "nav": {
+    "desk": "Authority Desk",
+    "mySection": "My section",
+    "readiness": "Readiness detail",
+    "finalPolish": "Final Polish",
+    "alerts": "Alerts and delivery",
+    "pilotMetrics": "Pilot metrics"
+  },
+  "header": {
+    "lastSynced": "Last synced {{time}}, {{city}} time",
+    "neverSynced": "Not synced yet",
+    "offline": "Offline. Everything on this PC still works; changes sync when the connection returns.",
+    "language": "Language",
+    "theme": "Dark theme",
+    "signedIn": "{{person}}, {{role}}"
+  },
+  "role": {
+    "authority": "Authority",
+    "bid_manager": "Bid Manager",
+    "department_lead": "Department Lead"
+  },
+  "band": {
+    "go": "GO",
+    "intermediate": "INTERMEDIATE",
+    "no_go": "NO-GO",
+    "blocked": "BLOCKED",
+    "unscored": "Not scored"
+  },
+  "countdown": {
+    "left": "{{a}} {{b}} left",
+    "passed": "Deadline passed {{a}} {{b}} ago",
+    "tender": "Due {{time}} in {{city}}",
+    "yours": "{{time}} where you are ({{city}})",
+    "unconfirmed": "The Authority has not confirmed the deadline yet"
+  },
+  "desk": {
+    "reference": "ref. {{ref}}",
+    "critical": "Critical tender: SMS reminders throughout",
+    "blocked": {
+      "body": "Unmet mandatory pass/fail requirements: {{n}}. The bid is blocked whatever its percentage."
+    },
+    "tiles": {
+      "overall": "Overall readiness",
+      "gates": "Open mandatory gates",
+      "missing": "Missing documents",
+      "published": "Sections published",
+      "publishedValue": "{{published}} of {{total}}"
+    },
+    "sections": {
+      "title": "Readiness by section",
+      "caption": "Readiness by section, with the 60% and 99% band lines marked on each bar",
+      "section": "Section",
+      "readiness": "Readiness",
+      "score": "Score",
+      "verdict": "Verdict",
+      "explain": "{{section}}: show the requirements behind this score",
+      "gates": "Unmet gates: {{n}}",
+      "unknown": "Unknown section"
+    }
+  },
+  "explain": {
+    "title": "Why {{section}} scored {{score}}",
+    "titleUnscored": "Why {{section}} has no score",
+    "close": "Close",
+    "nothingToScore": "No requirements are assigned to this section yet, so it has no band.",
+    "basis": "Each requirement scores 1 when met with valid evidence, 0.5 when partly met and 0 otherwise. The section score is the weighted average, rounded down.",
+    "requirement": "Requirement",
+    "weight": "Weight",
+    "score": "Score",
+    "why": "Why",
+    "gate": "Unmet pass/fail gate",
+    "clause": "Clause {{clause}}, page {{page}}",
+    "authorityReason": "Authority's recorded reason: {{reason}}",
+    "noEvidence": "No evidence attached",
+    "dated": "dated {{date}}",
+    "expires": "expires {{date}}"
+  },
+  "score": {
+    "zero": "0",
+    "half": "0.5",
+    "full": "1"
+  },
+  "reason": {
+    "met_with_evidence": "Met, with valid evidence attached",
+    "met_by_authority_reason": "Met on the Authority's recorded reason",
+    "met_but_evidence_expired": "Claimed met, but every attached document has expired",
+    "met_without_evidence": "Claimed met with nothing attached",
+    "partly_met": "Partly met",
+    "not_met": "Not met",
+    "not_found": "Not found in the bid",
+    "not_answered_yet": "Not answered yet"
+  },
+  "evidenceForm": {
+    "extract": "Extract",
+    "whole_file": "Whole file"
+  },
+  "sectionStatus": {
+    "not_started": "Not started",
+    "drafting": "Drafting",
+    "published": "Published",
+    "with_authority": "With the Authority",
+    "reviewed": "Reviewed"
+  },
+  "requirementStatus": {
+    "extracted": "Awaiting assignment",
+    "assigned": "Assigned",
+    "in_progress": "In progress",
+    "met": "Met",
+    "partly_met": "Partly met",
+    "not_met": "Not met",
+    "not_found": "Not found"
+  },
+  "missingStatus": {
+    "open": "Open",
+    "requested": "Requested"
+  },
+  "department": {
+    "qa_qc": "QA/QC",
+    "hse": "HSE",
+    "finance": "Finance",
+    "core_technical": "Core Technical",
+    "legal_hr_national_content": "Legal, HR and National Content"
+  },
+  "bucket": {
+    "title": "Action Bucket",
+    "empty": "Nothing is missing.",
+    "unknownOwner": "No owner on this PC's key list",
+    "count": "Items: {{n}}",
+    "blocker": "Blocks the bid",
+    "clause": "Clause {{clause}}, page {{page}}",
+    "due": "due {{date}}"
+  },
+  "workspace": {
+    "title": "{{section}} section",
+    "requirements": "Your requirements",
+    "none": "No requirements are assigned to your section yet.",
+    "openSource": "Clause {{clause}}, page {{page}} of {{document}}",
+    "unknownDocument": "the tender document",
+    "passFail": "Pass/fail",
+    "material": "Suggested material"
+  },
+  "material": {
+    "page": "page {{page}}",
+    "stale": "Out of date",
+    "ownRecord": "Your record",
+    "external": "External",
+    "effective": "effective {{date}}"
+  },
+  "placeholder": {
+    "notBuilt": "This screen is not built yet."
+  },
+  "error": {
+    "title": "This screen could not load",
+    "contract": "The core sent data that failed the interface's checks, so nothing is shown rather than something wrong. Restart KotevIQ. If it happens again, tell your IT administrator.",
+    "generic": "Restart KotevIQ. If it happens again, tell your IT administrator.",
+    "retry": "Try again"
+  },
+  "noTender": {
+    "title": "No open tender",
+    "body": "When a tender is shared with your key, it appears here."
+  }
+}

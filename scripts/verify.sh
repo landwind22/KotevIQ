@@ -20,6 +20,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 step "rust tests"
 cargo test --workspace --locked
 
+# The privacy claim as a test: the end-to-end walk across four PCs must pass with no network
+# interface except loopback. The control inside the suite fails if an outside address answers.
+step "end to end with no network"
+if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
+  cargo test -p kotev-desktop --locked --no-run
+  unshare -rn cargo test -p kotev-desktop --locked --offline -- --include-ignored
+else
+  printf 'SKIPPED: this machine does not allow an unprivileged network namespace\n'
+fi
+
 if [ -f worker/pyproject.toml ]; then
   step "python worker"
   (cd worker && uv run --frozen ruff format --check . && uv run --frozen ruff check . \

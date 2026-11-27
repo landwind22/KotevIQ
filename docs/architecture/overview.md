@@ -58,7 +58,10 @@ C-08, C-11, C-15, C-17) hold after any sequence of events.
 
 ## How a command runs
 
-1. The interface calls a generated binding. The shell checks the input and calls
+1. The interface calls a command through `apps/desktop/src/bindings/`. In the shell, Tauri
+   checks that the window's capability grants the command, and the isolation hook checks that
+   the arguments are only identifiers and page numbers. The shell parses them and runs the
+   plain-Rust command on `kotev_desktop::App` on a blocking thread. A command that writes calls
    `WorkPackService::execute`.
 2. The service loads the Work Pack's events and folds them. The domain allows or refuses the
    new event.
@@ -88,6 +91,32 @@ order. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md) records the
 
 Read models are projections. `WorkPackService::rebuild` rewrites them from the stored events
 alone, and a test checks the rebuilt models equal the live ones.
+
+## The desktop composition root
+
+`apps/desktop/src-tauri` (`kotev-desktop`) wires one PC together once, as
+[ADR-0023](../adr/ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md)
+records. Everything in it is plain Rust except one module behind the `shell` feature, so the whole
+product builds and runs in tests on a machine that cannot build a web view.
+
+- `App` owns the encrypted store, the device identity, the `OrgDirectory`, the Work Pack service,
+  the sync adapter and the section files. The `OrgDirectory` is both the roster the service folds
+  with and the directory the sync adapter trusts.
+- The store key and the device identity come from the operating system's secret store: DPAPI on
+  Windows, the login Keychain on macOS. Where there is none, the app does not start.
+- The five commands the interface calls (`session`, `sync_status`, `authority_desk`,
+  `my_section`, `open_source`) are plain functions that return view types. The views carry
+  display strings and identifiers, never a path, and readiness arrives as basis points with its
+  band and thresholds. A failed command returns a code and a fixed sentence.
+- The replies are committed as JSON fixtures that a Rust test and a Vitest test both check.
+- `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3).
+- `tests/end_to_end.rs` walks one tender across four PCs on real stores and the folder
+  transport. ADR-0023 gives the command that runs it in a network namespace with no interface
+  but loopback.
+
+The shell module is the Tauri window around the same functions: command wrappers, the CSP, the
+isolation pattern, one capability per window, the navigation lock, the two named sidecars and the
+updater. It is built only by the Windows CI job.
 
 ## Synchronous core, asynchronous edge
 

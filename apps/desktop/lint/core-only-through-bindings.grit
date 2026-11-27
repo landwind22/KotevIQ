@@ -1,0 +1,9 @@
+language js
+
+`$fn($args)` where {
+  $fn <: or {
+    `invoke`,
+    `$_.invoke`
+  },
+  register_diagnostic(span=$fn, message="Reach the core through src/bindings only. A raw invoke( skips the Zod contract and can pass file paths.", severity="error")
+}

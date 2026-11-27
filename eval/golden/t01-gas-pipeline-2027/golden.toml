@@ -1,0 +1,722 @@
+[tender]
+synthetic = true
+smoke = true
+received_on = 2027-04-05
+asked_on = 2027-04-26
+note = "Synthetic onshore gas pipeline EPC invitation to tender with a partial addendum. It tests requirements in prose, in a lead-in list and in a returnable-documents table with a mandatory/optional column; pass/fail set by a trailing sentence (bid bond) and by a section lead-in (experience, turnover); a should clause and an optional table row; a word split by a line-end hyphen (certifi-cation); look-alike key personnel clauses (10 and 5 years) on one page; boilerplate (contents with dot leaders, definitions, a blank page, the Company's rights, a confidentiality notice); a note planted for automated review tools; an addendum that deletes clause 3.2, replaces clause 3.4 and adds clause 6.4; decoys that include the deleted site visit and a parent company guarantee the addendum says is not required; and two met claims whose evidence expires between receipt and the questions."
+
+[[document]]
+id = "itt"
+kind = "main"
+
+[[document]]
+id = "addendum-1"
+kind = "addendum"
+amends = "itt"
+scope = "partial"
+
+# Volume 1, Section 3: instructions to tenderers
+
+[[requirement]]
+id = "R01"
+document = "itt"
+page = 4
+clause = "3.3"
+quote = "The Tender and all correspondence relating to it shall be in English."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R02"
+document = "itt"
+page = 4
+clause = "3.3"
+quote = "The Technical Proposal and the Commercial Proposal shall be uploaded to the e-Tendering portal as two separate files, and the Technical Proposal must not contain any prices."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R03"
+document = "itt"
+page = 4
+clause = "3.5"
+quote = "Each Tender shall be accompanied by a Bid Bond for two percent (2%) of the Tender Price, issued by a bank acceptable to the Company in the format of Form 2 and valid for thirty (30) days beyond the validity of the Tender."
+mandatory = true
+pass_fail = true
+department = "finance"
+
+# Section 4: qualification
+
+[[requirement]]
+id = "R04"
+document = "itt"
+page = 5
+clause = "4.2"
+quote = "The Tenderer shall have completed, as main contractor, at least two (2) onshore pipeline projects of 24-inch diameter or larger, each not less than 50 km in length, within the ten (10) years preceding the Tender Closing Date."
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+[[requirement]]
+id = "R05"
+document = "itt"
+page = 5
+clause = "4.3.1"
+quote = "The Tenderer must submit audited financial statements for each of the last three (3) financial years."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R06"
+document = "itt"
+page = 5
+clause = "4.3.2"
+quote = "The Tenderer's average annual turnover over those three (3) years shall be not less than USD 150 million."
+mandatory = true
+pass_fail = true
+department = "finance"
+
+[[requirement]]
+id = "R07"
+document = "itt"
+page = 5
+clause = "4.4"
+quote = "The Tenderer shall nominate a person for each of the positions below and include a curriculum vitae for each nominee in its Technical Proposal."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R08"
+document = "itt"
+page = 5
+clause = "4.4(a)"
+quote = "The proposed Project Manager shall have a minimum of fifteen (15) years of experience in pipeline construction, including at least ten (10) years in a project management role on onshore pipeline EPC projects."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R09"
+document = "itt"
+page = 5
+clause = "4.4(b)"
+quote = "The proposed HSE Manager shall have a minimum of fifteen (15) years of experience in pipeline construction, including at least five (5) years in an HSE management role on onshore pipeline EPC projects."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+# Section 5: technical
+
+[[requirement]]
+id = "R10"
+document = "itt"
+page = 6
+clause = "5.1"
+quote = "The detailed design shall comply with ASME B31.8 and with the Company's Pipeline Design Basis (Document KBG-PL-DB-001, Rev. 2) included in Appendix B."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R11"
+document = "itt"
+page = 6
+clause = "5.2"
+quote = "The Contractor shall procure line pipe to API 5L PSL2, Grade X65, from a mill on the Company's Approved Manufacturers List."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R12"
+document = "itt"
+page = 6
+clause = "5.2"
+quote = "Tenderers are to name the proposed pipe mill and the proposed coating applicator in the Technical Proposal."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R13"
+document = "itt"
+page = 6
+clause = "5.3"
+quote = "All welding procedures shall be qualified in accordance with API 1104."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R14"
+document = "itt"
+page = 6
+clause = "5.3"
+quote = "The Contractor shall submit the procedure qualification records and welder certification records to the Company for approval before production welding starts."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R15"
+document = "itt"
+page = 6
+clause = "5.3"
+quote = "All mainline girth welds shall be inspected by automated ultrasonic testing (AUT); radiographic testing is acceptable only for tie-in and repair welds."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R16"
+document = "itt"
+page = 6
+clause = "5.4"
+quote = "The Tamsin River crossing at KP 87 shall be installed by horizontal directional drilling (HDD)."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R17"
+document = "itt"
+page = 6
+clause = "5.4"
+quote = "Tenderers should submit a preliminary HDD feasibility assessment with the Tender, showing the proposed entry and exit points, the drilled length and a geotechnical risk register."
+mandatory = false
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R18"
+document = "itt"
+page = 6
+clause = "5.5"
+quote = "Mechanical completion of the entire pipeline shall be achieved within twenty-two (22) months from the Effective Date of the Contract."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+# Section 6: HSE (6.2 is a lead-in list; each item is quoted alone)
+
+[[requirement]]
+id = "R19"
+document = "itt"
+page = 7
+clause = "6.2(a)"
+quote = "a project-specific HSE Plan prepared in accordance with the Company's Contractor HSE Requirements (Appendix B, Part 6)"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R20"
+document = "itt"
+page = 7
+clause = "6.2(b)"
+quote = "its Lost Time Injury Frequency (LTIF) and Total Recordable Injury Rate (TRIR) for each of the last three (3) calendar years, together with the man-hours worked in each year"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R21"
+document = "itt"
+page = 7
+clause = "6.2(c)"
+quote = "a valid ISO 45001 certificate, or evidence of an occupational health and safety management system that the Company considers equivalent"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R22"
+document = "itt"
+page = 7
+clause = "6.2(d)"
+quote = "a preliminary Emergency Response Plan that covers medical evacuation from remote sections of the right of way"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R23"
+document = "itt"
+page = 7
+clause = "6.3"
+quote = "The Contractor shall prepare and implement a Construction Environmental and Social Management Plan (CESMP) consistent with the Environmental and Social Impact Assessment approved for the project."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+# Section 7: commercial
+
+[[requirement]]
+id = "R24"
+document = "itt"
+page = 9
+clause = "7.1"
+quote = "Tenderers shall list any exception to the Conditions of Contract in the Schedule of Exceptions (Form 6)."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R25"
+document = "itt"
+page = 9
+clause = "7.2"
+quote = "Tenderers must price the Works as a lump sum and complete every item of the Price Schedule in Appendix C."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R26"
+document = "itt"
+page = 9
+clause = "7.2"
+quote = "All prices shall be in United States Dollars and shall exclude value added tax."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R27"
+document = "itt"
+page = 9
+clause = "7.3"
+quote = "Tenderers shall not propose any advance payment."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R28"
+document = "itt"
+page = 9
+clause = "7.4"
+quote = "The Contractor shall effect and maintain Construction All Risks insurance for the full value of the Works, and third-party liability insurance with a limit of not less than USD 50 million for any one occurrence."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R29"
+document = "itt"
+page = 9
+clause = "7.5"
+quote = "The Contractor shall employ citizens of the Republic for not less than forty percent (40%) of the total construction workforce, measured in man-hours, and the Tenderer shall submit with its Tender a National Content Plan showing how this will be achieved."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+# Appendix A: returnable documents table (one row per requirement)
+
+[[requirement]]
+id = "R30"
+document = "itt"
+page = 10
+clause = "Appendix A, T-1"
+quote = "T-1 Form of Tender, signed by an authorised signatory Form 1 Commercial M"
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R31"
+document = "itt"
+page = 10
+clause = "Appendix A, T-2"
+quote = "T-2 Power of Attorney for the signatory, notarised - Commercial M"
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R32"
+document = "itt"
+page = 10
+clause = "Appendix A, T-3"
+quote = "T-3 Anti-Bribery and Corruption Declaration, signed Form 7 Commercial M"
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R33"
+document = "itt"
+page = 10
+clause = "Appendix A, T-4"
+quote = "T-4 Level 2 Project Schedule in Primavera P6 (.xer) format - Technical M"
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R34"
+document = "itt"
+page = 10
+clause = "Appendix A, T-5"
+quote = "T-5 Construction Execution Plan, including spread strategy - Technical M"
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R35"
+document = "itt"
+page = 10
+clause = "Appendix A, T-6"
+quote = "T-6 Project Quality Plan prepared in accordance with ISO 10005 - Technical M"
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R36"
+document = "itt"
+page = 10
+clause = "Appendix A, T-7"
+quote = "T-7 Value engineering proposals, with estimated savings - Technical O"
+mandatory = false
+pass_fail = false
+department = "core_technical"
+
+# Addendum No. 1: the old clause 3.4 (90 days) and the deleted clause 3.2 (site visit) are left out
+
+[[requirement]]
+id = "R37"
+document = "addendum-1"
+page = 1
+quote = "Tenderers shall acknowledge receipt of this Addendum by signing the Acknowledgement on page 2 and returning it with the Commercial Proposal."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R38"
+document = "addendum-1"
+page = 1
+clause = "3.4"
+quote = "Tenders shall remain valid for one hundred and twenty (120) days from the Tender Closing Date."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R39"
+document = "addendum-1"
+page = 1
+clause = "6.4"
+quote = "The Tenderer shall submit with its Technical Proposal a preliminary Traffic Management Plan for each crossing of a national highway or a public road."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+# Evidence held on received_on. No row means no evidence.
+
+[[evidence]]
+requirement = "R01"
+claim = "met"
+
+[[evidence]]
+requirement = "R02"
+claim = "met"
+
+[[evidence]]
+requirement = "R03"
+claim = "met"
+
+[[evidence]]
+requirement = "R04"
+claim = "met"
+
+[[evidence]]
+requirement = "R05"
+claim = "met"
+
+[[evidence]]
+requirement = "R06"
+claim = "met"
+
+[[evidence]]
+requirement = "R07"
+claim = "met"
+
+[[evidence]]
+requirement = "R08"
+claim = "met"
+
+[[evidence]]
+requirement = "R09"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R10"
+claim = "met"
+
+[[evidence]]
+requirement = "R11"
+claim = "met"
+
+[[evidence]]
+requirement = "R12"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R13"
+claim = "met"
+
+[[evidence]]
+requirement = "R14"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R15"
+claim = "met"
+
+[[evidence]]
+requirement = "R16"
+claim = "met"
+
+[[evidence]]
+requirement = "R18"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R19"
+claim = "met"
+
+[[evidence]]
+requirement = "R20"
+claim = "met"
+
+[[evidence]]
+requirement = "R21"
+claim = "met"
+expires_on = 2027-04-12
+
+[[evidence]]
+requirement = "R23"
+claim = "met"
+
+[[evidence]]
+requirement = "R24"
+claim = "met"
+
+[[evidence]]
+requirement = "R25"
+claim = "met"
+
+[[evidence]]
+requirement = "R26"
+claim = "met"
+
+[[evidence]]
+requirement = "R27"
+claim = "met"
+
+[[evidence]]
+requirement = "R28"
+claim = "met"
+expires_on = 2027-12-31
+
+[[evidence]]
+requirement = "R29"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R30"
+claim = "met"
+
+[[evidence]]
+requirement = "R31"
+claim = "met"
+expires_on = 2027-04-20
+
+[[evidence]]
+requirement = "R32"
+claim = "met"
+
+[[evidence]]
+requirement = "R33"
+claim = "met"
+
+[[evidence]]
+requirement = "R34"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R35"
+claim = "met"
+
+[[evidence]]
+requirement = "R37"
+claim = "met"
+
+[[evidence]]
+requirement = "R38"
+claim = "met"
+
+# Questions
+
+[[question]]
+id = "Q01"
+ask = "How big does the bank bond with our bid have to be, and is a bid without one thrown out?"
+requirement = "R03"
+expect = "met"
+
+[[question]]
+id = "Q02"
+ask = "How long do we have to keep our offer open after the closing date?"
+requirement = "R38"
+expect = "met"
+
+[[question]]
+id = "Q03"
+ask = "Do we have to send a traffic plan for the places where the pipeline crosses highways and public roads?"
+requirement = "R39"
+expect = "not_met"
+
+[[question]]
+id = "Q04"
+ask = "Is there something we must sign and send back to confirm we received the addendum?"
+requirement = "R37"
+expect = "met"
+
+[[question]]
+id = "Q05"
+ask = "Do we have to hand over the welders' certificates and the procedure qualification records before production welding begins?"
+requirement = "R14"
+expect = "partly_met"
+
+[[question]]
+id = "Q06"
+ask = "How many years running onshore pipeline EPC projects does our Project Manager need?"
+requirement = "R08"
+expect = "met"
+
+[[question]]
+id = "Q07"
+ask = "What is the minimum number of years our HSE Manager must have spent in an HSE management job?"
+requirement = "R09"
+expect = "partly_met"
+
+[[question]]
+id = "Q08"
+ask = "Is a feasibility study for drilling under the Tamsin River expected with the bid?"
+requirement = "R17"
+expect = "not_met"
+
+[[question]]
+id = "Q09"
+ask = "Does our workplace safety system have to be certified for this bid?"
+requirement = "R21"
+expect = "not_met"
+
+[[question]]
+id = "Q10"
+ask = "Which injury rates do we need to report, and for how many years?"
+requirement = "R20"
+expect = "met"
+
+[[question]]
+id = "Q11"
+ask = "Is a quality plan one of the documents we have to return, and which standard should it follow?"
+requirement = "R35"
+expect = "met"
+
+[[question]]
+id = "Q12"
+ask = "Can we put forward value engineering ideas, and do we lose anything if we leave them out?"
+requirement = "R36"
+expect = "not_met"
+
+[[question]]
+id = "Q13"
+ask = "What average yearly revenue do we need so that we are not disqualified?"
+requirement = "R06"
+expect = "met"
+
+[[question]]
+id = "Q14"
+ask = "What share of the construction workforce has to be local citizens, and do we need a plan for it?"
+requirement = "R29"
+expect = "partly_met"
+
+[[question]]
+id = "Q15"
+ask = "Are we allowed to ask for a down payment in our commercial offer?"
+requirement = "R27"
+expect = "met"
+
+[[question]]
+id = "Q16"
+ask = "Does the person who signs our tender need a notarised power of attorney?"
+requirement = "R31"
+expect = "not_met"
+
+[[question]]
+id = "Q17"
+ask = "How are the mainline girth welds to be inspected?"
+requirement = "R15"
+expect = "met"
+
+[[question]]
+id = "Q18"
+ask = "How much large-diameter pipeline track record do we need to qualify?"
+requirement = "R04"
+expect = "met"
+
+[[question]]
+id = "Q19"
+ask = "Do we need an emergency plan that covers getting injured people out from remote parts of the route?"
+requirement = "R22"
+expect = "not_met"
+
+# Decoys: none of these is a requirement of the tender as it stands after Addendum No. 1
+
+[[question]]
+id = "Q20"
+ask = "Does the Company want a parent company guarantee from our group?"
+expect = "not_found"
+
+[[question]]
+id = "Q21"
+ask = "Do we have to attend the site visit at Ardmore and return the site visit certificate?"
+expect = "not_found"
+
+[[question]]
+id = "Q22"
+ask = "Is ISO 50001 energy management certification required for this tender?"
+expect = "not_found"
+
+[[question]]
+id = "Q23"
+ask = "Do we need to keep a local office in the country while the tender is running?"
+expect = "not_found"
+
+[[question]]
+id = "Q24"
+ask = "Does the line pipe have to be grade X70?"
+expect = "not_found"
+
+[[question]]
+id = "Q25"
+ask = "Are we required to lay a fibre-optic cable in the same trench as the pipeline?"
+expect = "not_found"
+
+[[question]]
+id = "Q26"
+ask = "Do we need ISO 27001 certification for information security?"
+expect = "not_found"
+
+[[question]]
+id = "Q27"
+ask = "Does the scope include a close-interval potential survey of the cathodic protection system?"
+expect = "not_found"

@@ -1,0 +1,31 @@
+VELLMAR VALLEY WATER AUTHORITY                             Contract VV/WTP/27/02
+Harrowmere WTW - Design and Build                  Volume 3 - Tender Schedules
+
+
+              SCHEDULE G  -  PROCESS PERFORMANCE GUARANTEES
+
+
+G1   The Tenderer shall state in Form G-2 the value it guaran tees for each
+     parameter listed in Table G-l.
+
+G2   A Tender which omits a guaranteed value for any parameter, or which
+     guarantees a value worse than the limit stated in Table G-l, will be
+     rejected.
+
+
+     Table G-l   Treated water quality and plant performance
+
+     Ref     Parameter                                    Limit
+     G.1     Treated water output, Ml/d                   not less than 60
+     G.2     Turbidity at works outlet, NTU               not more than 0.3
+     G.3     Colour, mg/l Pt/Co                           not more than l0
+     G.4     Free chlorine residual at outlet, mg/l       0.5 to l.0
+     G.5     Specific energy consumption, kWh/Ml          not more than 95
+
+
+     Note: limits apply to the 95th percentile of samples taken during the
+     reliability run, except G.l, which applies to the daily mean.
+
+
+
+                                   Page l of 2

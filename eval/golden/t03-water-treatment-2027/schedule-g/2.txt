@@ -1,0 +1,31 @@
+VELLMAR VALLEY WATER AUTHORITY                             Contract VV/WTP/27/02
+Harrowmere WTW - Design and Build                  Volume 3 - Tender Schedules
+
+
+G3   Compliance with each guarantee will be demonstrated during the reliability
+     run forming part of the Tests on Completion (Volume 1, Clause 5.2.4).
+
+G4   If the Works fail to achieve guarantee G.5, the Contractor shall pay
+     liquidated damages of EUR 25,000 for each kWh/Ml by which the measured
+     specific energy consumption exceeds the guaranteed value, up to a maximum
+     of 5% of the Accepted Contract Amount.
+
+
+FORM G-2   TENDERER'S GUARANTEED VALUES
+
+     Ref     Guaranteed value          Basis of guarantee / remarks
+     G.l     ....................      ......................................
+     G.2     ....................      ......................................
+     G.3     ....................      ......................................
+     G.4     ....................      ......................................
+     G.5     ....................      ......................................
+
+
+     Signed for and on behalf of the Tenderer: ...............................
+
+     Name: ...................................   Position: ......................
+
+     Date: ...................................   Company stamp:
+
+
+                                   Page 2 of 2

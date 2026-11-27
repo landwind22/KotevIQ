@@ -1,0 +1,295 @@
+//! Real `App`s on real stores in temporary folders, one per key holder, sharing a Work Pack
+//! folder. Only the clock, the IDs, the randomness and the secret store are fixed, so a run is
+//! repeatable to the byte.
+#![allow(dead_code, unreachable_pub, reason = "each test file uses a different part of this scaffolding")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kotev_app::ports::{ParsedDocument, ParsedPage};
+use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
+use kotev_crypto::entropy::SeededEntropy;
+use kotev_crypto::recovery::RecoveryKey;
+use kotev_desktop::secrets::MemorySecretStore;
+use kotev_desktop::{App, Config, Platform};
+use kotev_domain::event::{
+    DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
+};
+use kotev_domain::ids::{DocId, KeyId, ReqId, SectionId, TenderId, VersionId, WorkpackId};
+use kotev_domain::org::{Department, Role};
+use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Requirement, RequirementStatus};
+use kotev_domain::time::{Deadline, UtcMillis};
+use kotev_testkit::fakes::{ManualClock, SeqIds};
+use kotev_testkit::fixtures::{evidence, id, sha, text, ts, tz};
+use tempfile::TempDir;
+
+/// One key holder's PC. Dropping the `App` and opening it again is a restart: the folder,
+/// the secret store, the clock and the ID counter carry over, as they do on a real PC.
+pub struct Pc {
+    pub app: Option<App>,
+    pub key_id: KeyId,
+    pub role: Role,
+    pub data_dir: PathBuf,
+    pub workpack_dir: PathBuf,
+    secrets: Arc<MemorySecretStore>,
+    clock: Arc<ManualClock>,
+    ids: Arc<SeqIds>,
+    entropy: Arc<SeededEntropy>,
+}
+
+impl Pc {
+    pub fn new(root: &Path, name: &str, key_id: KeyId, role: Role, workpack_dir: &Path, n: u64) -> Self {
+        let mut pc = Self {
+            app: None,
+            key_id,
+            role,
+            data_dir: root.join(name),
+            workpack_dir: workpack_dir.to_path_buf(),
+            secrets: Arc::new(MemorySecretStore::default()),
+            clock: Arc::new(ManualClock::at(ts("2027-02-01T08:00:00Z"))),
+            ids: Arc::new(SeqIds::from(1_000_000 * n)),
+            entropy: Arc::new(SeededEntropy::new(n)),
+        };
+        pc.restart();
+        pc
+    }
+
+    pub fn platform(&self) -> Platform {
+        Platform {
+            secrets: self.secrets.clone(),
+            clock: self.clock.clone(),
+            ids: self.ids.clone(),
+            entropy: self.entropy.clone(),
+            time_zone: tz("Africa/Lagos"),
+        }
+    }
+
+    pub fn config(&self) -> Config {
+        Config { data_dir: self.data_dir.clone(), workpack_dir: self.workpack_dir.clone() }
+    }
+
+    /// Closes the app, as quitting it does, and starts it again on the same folder.
+    pub fn restart(&mut self) {
+        self.app = None;
+        self.app = Some(App::open(&self.config(), self.platform()).unwrap());
+    }
+
+    /// Restarts the app pointed at another Work Pack folder, as an unmounted share would be.
+    pub fn restart_with_workpack_dir(&mut self, dir: &Path) {
+        self.workpack_dir = dir.to_path_buf();
+        self.restart();
+    }
+
+    pub fn app(&self) -> &App {
+        self.app.as_ref().unwrap()
+    }
+
+    pub fn set_clock(&self, now: UtcMillis) {
+        self.clock.set(now);
+    }
+}
+
+/// The organisation: the Authority, the Bid Manager and two department leads, each on their
+/// own PC, all on one shared Work Pack folder.
+pub struct Team {
+    pub root: TempDir,
+    pub workpack_dir: PathBuf,
+    pub authority: Pc,
+    pub bid_manager: Pc,
+    pub hse_lead: Pc,
+    pub finance_lead: Pc,
+    pub directory: Vec<u8>,
+}
+
+pub const HSE_SECTION: u64 = 30;
+pub const FINANCE_SECTION: u64 = 31;
+
+pub fn hse_section() -> SectionId {
+    id(HSE_SECTION)
+}
+
+pub fn finance_section() -> SectionId {
+    id(FINANCE_SECTION)
+}
+
+pub fn tender_id() -> TenderId {
+    id(10)
+}
+
+pub fn itt() -> DocId {
+    id(11)
+}
+
+impl Team {
+    /// Every PC starts, the Authority signs the directory, and each team PC enrols by the code
+    /// the Authority reads out (ADR-0015).
+    pub fn enrolled() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let workpack_dir = root.path().join("workpack");
+        std::fs::create_dir(&workpack_dir).unwrap();
+        let pc = |name, key, role, n| Pc::new(root.path(), name, id(key), role, &workpack_dir, n);
+        let authority = pc("authority", 1, Role::Authority, 1);
+        let bid_manager = pc("bid-manager", 2, Role::BidManager, 2);
+        let hse_lead = pc("hse-lead", 3, Role::DepartmentLead, 3);
+        let finance_lead = pc("finance-lead", 4, Role::DepartmentLead, 4);
+        let recovery = RecoveryKey::generate(&SeededEntropy::new(99)).unwrap();
+        let listed = Directory {
+            org_id: id(5),
+            serial: 1,
+            recovery_public: recovery.agreement_public().unwrap(),
+            devices: [&authority, &bid_manager, &hse_lead, &finance_lead]
+                .iter()
+                .map(|pc| DirectoryEntry {
+                    device: pc.app().device_public().unwrap(),
+                    key_id: pc.key_id,
+                    role: pc.role,
+                    status: DeviceStatus::Active,
+                })
+                .collect(),
+        };
+        let directory = authority.app().sign_directory(&listed).unwrap();
+        let code = authority.app().fingerprint_code().unwrap();
+        for pc in [&bid_manager, &hse_lead, &finance_lead] {
+            pc.app().enrol(&directory, &code).unwrap();
+        }
+        Self { root, workpack_dir, authority, bid_manager, hse_lead, finance_lead, directory }
+    }
+
+    pub fn pcs(&self) -> [&Pc; 4] {
+        [&self.authority, &self.bid_manager, &self.hse_lead, &self.finance_lead]
+    }
+
+    pub fn pcs_mut(&mut self) -> [&mut Pc; 4] {
+        [&mut self.authority, &mut self.bid_manager, &mut self.hse_lead, &mut self.finance_lead]
+    }
+
+    pub fn set_clocks(&self, at: &str) {
+        for pc in self.pcs() {
+            pc.set_clock(ts(at));
+        }
+    }
+
+    /// Every PC syncs twice, in a fixed order, so what any PC pushed reaches all the others.
+    /// Asserts nothing was refused.
+    pub fn sync_all(&self) {
+        for pc in self.pcs().into_iter().chain(self.pcs()) {
+            let report = pc.app().sync().unwrap();
+            assert!(!report.raises_n_17() && !report.offline, "{report:?}");
+        }
+    }
+}
+
+/// The parsed invitation to tender: two pages of clauses for HSE and for Finance.
+pub fn itt_pages() -> ParsedDocument {
+    let page = |n: u32, heading: &str, text: &str| ParsedPage {
+        number: PageNo::new(n).unwrap(),
+        text: text.to_owned(),
+        heading_path: vec![heading.to_owned()],
+        ocr_used: false,
+    };
+    ParsedDocument {
+        sha256: sha(11),
+        pages: vec![
+            page(
+                1,
+                "6 Health, Safety and Environment",
+                "6.1 The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.\n\
+                 6.2 The bidder shall submit a project HSE plan covering emergency response.\n\
+                 6.3 The bidder shall state lost time injury statistics for the last five years.",
+            ),
+            page(
+                2,
+                "8 Commercial",
+                "8.1 The bidder shall submit a bid security of two percent of the tender price, or the bid will \
+                 be rejected.\n\
+                 8.2 The bidder shall quote all prices in Nigerian naira.",
+            ),
+        ],
+    }
+}
+
+pub fn tender() -> TenderCreated {
+    TenderCreated {
+        tender_id: tender_id(),
+        org_id: id(5),
+        title: text("Gas Pipeline EPC, Lot 2"),
+        buyer: Some("National Energy Authority".into()),
+        reference_no: Some("NEA/2027/014".into()),
+        jurisdiction: Some("NG".into()),
+        sections: vec![
+            SectionSeed { section_id: hse_section(), department: Department::Hse, owner_key_id: id(3) },
+            SectionSeed { section_id: finance_section(), department: Department::Finance, owner_key_id: id(4) },
+        ],
+    }
+}
+
+pub fn deadline() -> Deadline {
+    Deadline { at: ts("2027-03-10T15:00:00Z"), tz: tz("Africa/Lagos") }
+}
+
+/// The Bid Manager opens the Work Pack, adds the tender document and publishes the
+/// extraction; the Authority confirms the deadline. Every PC syncs after each step.
+pub fn open_tender(team: &Team) -> WorkpackId {
+    team.set_clocks("2027-02-01T09:00:00Z");
+    let bm = team.bid_manager.app();
+    let workpack_id = bm.open_work_pack(tender()).unwrap();
+    let pages = itt_pages();
+    bm.execute(
+        workpack_id,
+        EventBody::DocumentAdded(DocumentAdded {
+            doc_id: itt(),
+            file_name: text("ITT Volume 1.pdf"),
+            sha256: pages.sha256.clone(),
+            pages: Some(2),
+            kind: DocKind::Main,
+            readability: ReadabilityReport::default(),
+        }),
+    )
+    .unwrap();
+    bm.extract_requirements(workpack_id, itt(), &pages).unwrap();
+    team.sync_all();
+    team.set_clocks("2027-02-01T10:00:00Z");
+    team.authority
+        .app()
+        .execute(
+            workpack_id,
+            EventBody::DeadlineConfirmed(DeadlineConfirmed {
+                deadline: deadline(),
+                submission_method: text("electronicSubmission"),
+            }),
+        )
+        .unwrap();
+    team.sync_all();
+    workpack_id
+}
+
+/// The requirements of a section as the owner's PC holds them, in ID order.
+pub fn requirements_of(pc: &Pc, section: SectionId) -> Vec<Requirement> {
+    pc.app().my_section(tender_id()).unwrap().requirements.into_iter().filter(|r| r.section_id == section).collect()
+}
+
+/// The pass/fail requirement of a section.
+pub fn gate(pc: &Pc, section: SectionId) -> ReqId {
+    requirements_of(pc, section).iter().find(|r| r.pass_fail).unwrap().req_id
+}
+
+/// The owner marks the section publishable, publishes a version and its manifest. Every
+/// requirement listed in `met` is met with evidence; the others are partly met.
+pub fn answer(pc: &Pc, workpack_id: WorkpackId, section: SectionId, draft: &str, met: &[ReqId]) -> VersionId {
+    let app = pc.app();
+    app.set_section_publishable(section, true).unwrap();
+    let version_id = app.publish_version(workpack_id, section, draft.as_bytes()).unwrap();
+    let entries = requirements_of(pc, section)
+        .iter()
+        .zip(1u8..)
+        .map(|(req, n)| {
+            if met.contains(&req.req_id) {
+                ManifestEntry { req_id: req.req_id, status: RequirementStatus::Met, evidence: vec![evidence(n, None)] }
+            } else {
+                ManifestEntry { req_id: req.req_id, status: RequirementStatus::PartlyMet, evidence: Vec::new() }
+            }
+        })
+        .collect();
+    app.execute(workpack_id, EventBody::ManifestPublished(ManifestPublished { version_id, entries })).unwrap();
+    version_id
+}

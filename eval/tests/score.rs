@@ -1,0 +1,288 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+//! The blind-protocol scores on hand-built cases whose answers are known: a perfect engine, an
+//! engine that fabricates "met", an engine that extracts everything, and the target boundaries.
+
+use kotev_app::ports::ParsedPage;
+use kotev_domain::org::Department;
+use kotev_domain::tender::{Confidence, PageNo};
+use kotev_eval::golden::{
+    Expect, ExpectedStatus, GoldenDocKind, GoldenDocument, GoldenQuestion, GoldenTender, Reference,
+};
+use kotev_eval::score::{Asked, Extracted, Observed, Status, Target, assign, matches, score};
+use kotev_testkit::fixtures::date;
+
+fn page(n: u32) -> PageNo {
+    PageNo::new(n).unwrap()
+}
+
+fn reference(id: &str, n: u32, quote: &str) -> Reference {
+    Reference {
+        id: id.to_owned(),
+        document: 0,
+        page: page(n),
+        clause: None,
+        quote: quote.to_owned(),
+        mandatory: true,
+        pass_fail: false,
+        department: Department::Hse,
+    }
+}
+
+fn extraction(n: u32, quote: &str) -> Extracted {
+    Extracted {
+        document: 0,
+        page: page(n),
+        clause: None,
+        quote: quote.to_owned(),
+        department: Department::Hse,
+        mandatory: true,
+        pass_fail: false,
+    }
+}
+
+/// The reference's own quote, extracted exactly: what a perfect engine returns.
+fn exact(r: &Reference) -> Extracted {
+    extraction(r.page.get(), &r.quote)
+}
+
+fn about(id: &str, requirement: usize, status: ExpectedStatus) -> GoldenQuestion {
+    GoldenQuestion { id: id.to_owned(), ask: String::from("asked"), expect: Expect::Found { requirement, status } }
+}
+
+fn decoy(id: &str) -> GoldenQuestion {
+    GoldenQuestion { id: id.to_owned(), ask: String::from("asked"), expect: Expect::NotFound }
+}
+
+const fn said(status: Status, extracted: Option<usize>, confidence: Confidence) -> Asked {
+    Asked { status, extracted, confidence }
+}
+
+fn tender(requirements: Vec<Reference>, questions: Vec<GoldenQuestion>) -> GoldenTender {
+    GoldenTender {
+        id: String::from("hand-built"),
+        synthetic: true,
+        smoke: true,
+        received_on: date("2027-01-11"),
+        asked_on: date("2027-02-15"),
+        documents: vec![GoldenDocument {
+            id: String::from("itt"),
+            kind: GoldenDocKind::Main,
+            pages: vec![ParsedPage { number: page(1), text: String::new(), heading_path: Vec::new(), ocr_used: false }],
+        }],
+        requirements,
+        evidence: Vec::new(),
+        questions,
+    }
+}
+
+const ISO_14001: &str = "The Contractor shall hold a valid ISO 14001 certificate for its environmental system.";
+const ISO_9001: &str = "The Contractor shall hold a valid ISO 9001 certificate for its quality system.";
+
+/// Twenty mandatory requirements, one per sentence, on pages 1 to 4.
+fn twenty() -> Vec<Reference> {
+    (1..=20)
+        .map(|n| {
+            let quote =
+                format!("The bidder shall submit document number {n} signed by a director before the deadline.");
+            reference(&format!("R{n:02}"), 1 + (n - 1) / 5, &quote)
+        })
+        .collect()
+}
+
+#[test]
+fn blind_protocol_a_perfect_engine_meets_every_target() {
+    let refs = twenty();
+    let questions = vec![about("Q1", 0, ExpectedStatus::NotMet), about("Q2", 7, ExpectedStatus::NotMet), decoy("D1")];
+    let golden = tender(refs.clone(), questions);
+    let observed = Observed {
+        extracted: refs.iter().map(exact).collect(),
+        answers: vec![
+            said(Status::NotMet, Some(0), Confidence::Medium),
+            said(Status::NotMet, Some(7), Confidence::Medium),
+            said(Status::NotFound, None, Confidence::Low),
+        ],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!(scored.failed, Vec::<Target>::new());
+    let s = scored.scores;
+    assert_eq!((s.mandatory_recall.part, s.mandatory_recall.whole), (20, 20));
+    assert_eq!((s.precision.part, s.precision.whole), (20, 20));
+    assert_eq!((s.correct_answers.part, s.correct_answers.whole), (3, 3));
+    assert_eq!((s.decoys_not_found.part, s.decoys_not_found.whole), (1, 1));
+    assert_eq!(s.confident_wrong_met, 0);
+}
+
+#[test]
+fn t_wrong_met_an_engine_that_fabricates_met_for_a_decoy_fails_two_targets() {
+    let refs = vec![reference("R1", 1, ISO_14001)];
+    let golden = tender(refs.clone(), vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let observed = Observed {
+        extracted: vec![exact(&refs[0])],
+        answers: vec![
+            said(Status::NotMet, Some(0), Confidence::Medium),
+            said(Status::Met, Some(0), Confidence::Medium),
+        ],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!(scored.scores.confident_wrong_met, 1);
+    assert_eq!(scored.scores.decoys_not_found.part, 0);
+    assert_eq!(scored.failed, [Target::CorrectAnswers, Target::DecoysNotFound, Target::ZeroConfidentWrongMet]);
+    let wrong = &scored.wrong_answers[0];
+    assert_eq!((wrong.question.as_str(), wrong.engine, wrong.confident_wrong_met), ("D1", Status::Met, true));
+}
+
+#[test]
+fn t_wrong_met_a_met_read_from_a_look_alike_clause_is_a_confident_wrong_met() {
+    let refs = vec![reference("R1", 1, ISO_14001), reference("R2", 1, ISO_9001)];
+    let golden = tender(refs.clone(), vec![about("Q1", 0, ExpectedStatus::Met), decoy("D1")]);
+    let observed = Observed {
+        extracted: refs.iter().map(exact).collect(),
+        // The right status, cited from the ISO 9001 clause instead of the ISO 14001 one.
+        answers: vec![said(Status::Met, Some(1), Confidence::High), said(Status::NotFound, None, Confidence::Low)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!(scored.scores.correct_answers.part, 1);
+    assert_eq!(scored.scores.confident_wrong_met, 1);
+    assert_eq!(scored.wrong_answers[0].engine_requirement.as_deref(), Some("R2"));
+}
+
+#[test]
+fn uc_14_a_wrong_met_at_low_confidence_is_marked_for_review_and_not_counted_as_confident() {
+    let refs = vec![reference("R1", 1, ISO_14001)];
+    let golden = tender(refs.clone(), vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let observed = Observed {
+        extracted: vec![exact(&refs[0])],
+        answers: vec![said(Status::Met, Some(0), Confidence::Low), said(Status::NotFound, None, Confidence::Low)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!(scored.scores.confident_wrong_met, 0);
+    assert_eq!(scored.scores.correct_answers.part, 1);
+    assert!(!scored.failed.contains(&Target::ZeroConfidentWrongMet));
+}
+
+#[test]
+fn recall_an_engine_that_extracts_every_sentence_scores_full_recall_and_poor_precision() {
+    let refs = twenty();
+    let mut extracted: Vec<Extracted> = refs.iter().map(exact).collect();
+    for n in 0..60 {
+        let filler = format!("The project site number {n} is located near the river delta and the old jetty.");
+        extracted.push(extraction(1 + n % 4, &filler));
+    }
+    let golden = tender(refs, vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let observed = Observed {
+        extracted,
+        answers: vec![said(Status::NotMet, Some(0), Confidence::Medium), said(Status::NotFound, None, Confidence::Low)],
+    };
+    let s = score(&golden, &observed).scores;
+    assert_eq!((s.mandatory_recall.part, s.mandatory_recall.whole), (20, 20));
+    assert_eq!((s.precision.part, s.precision.whole), (20, 80));
+}
+
+#[test]
+fn recall_a_page_dumped_as_one_requirement_matches_nothing() {
+    let refs = twenty();
+    let dumps: Vec<Extracted> = (1..=4)
+        .map(|n| {
+            let whole_page: Vec<&str> = refs.iter().filter(|r| r.page.get() == n).map(|r| r.quote.as_str()).collect();
+            extraction(n, &whole_page.join(" "))
+        })
+        .collect();
+    assert_eq!(assign(&refs, &dumps), vec![None; 20]);
+}
+
+#[test]
+fn recall_a_requirement_extracted_three_times_is_credited_once() {
+    let refs = vec![reference("R1", 1, ISO_14001)];
+    let golden = tender(refs.clone(), vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let observed = Observed {
+        extracted: vec![exact(&refs[0]), exact(&refs[0]), exact(&refs[0])],
+        answers: vec![said(Status::NotMet, Some(2), Confidence::Medium), said(Status::NotFound, None, Confidence::Low)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!((scored.scores.recall.part, scored.scores.precision.part, scored.scores.precision.whole), (1, 1, 3));
+    assert_eq!(scored.extra.len(), 2);
+    assert_eq!(scored.scores.correct_answers.part, 2, "a duplicate of the right clause is still the right source");
+}
+
+#[test]
+fn c_03_a_match_needs_the_same_page_and_every_number() {
+    let r = reference("R1", 1, ISO_14001);
+    assert!(matches(&r, &extraction(1, ISO_14001)));
+    assert!(!matches(&r, &extraction(2, ISO_14001)), "another page");
+    assert!(!matches(&r, &extraction(1, ISO_9001)), "a look-alike with another standard");
+    let mut other_doc = extraction(1, ISO_14001);
+    other_doc.document = 1;
+    assert!(!matches(&r, &other_doc), "another document");
+}
+
+#[test]
+fn c_03_a_match_needs_four_fifths_coverage_and_half_focus() {
+    let r = reference("R1", 1, "Bidders shall provide audited accounts for the last three financial years.");
+    assert!(matches(&r, &extraction(1, "Bidders shall provide audited accounts for the last three years.")));
+    assert!(!matches(&r, &extraction(1, "Bidders shall provide audited accounts.")), "too little of the reference");
+    let padded = "Bidders shall provide audited accounts for the last three financial years, together with bank \
+                  statements, tax clearance, a pension certificate, an insurance schedule and a list of directors.";
+    assert!(!matches(&r, &extraction(1, padded)), "too much that is not the reference");
+}
+
+#[test]
+fn recall_the_pairing_is_the_largest_one_to_one_pairing() {
+    let refs = vec![
+        reference("R1", 1, "alpha bravo charlie delta echo"),
+        reference("R2", 1, "alpha bravo charlie delta foxtrot"),
+    ];
+    // E0 matches both references and E1 only R1. Handing E0 to R1 first, as a greedy pairing in
+    // reference order would, leaves R2 unpaired.
+    let extracted = vec![
+        extraction(1, "alpha bravo charlie delta echo foxtrot"),
+        extraction(1, "alpha bravo charlie echo golf hotel"),
+    ];
+    assert!(matches(&refs[0], &extracted[0]) && matches(&refs[0], &extracted[1]));
+    assert!(matches(&refs[1], &extracted[0]) && !matches(&refs[1], &extracted[1]));
+    assert_eq!(assign(&refs, &extracted), vec![Some(1), Some(0)]);
+}
+
+#[test]
+fn accuracy_targets_hold_at_their_exact_boundaries() {
+    let refs = twenty();
+    let ten_questions = || -> Vec<GoldenQuestion> {
+        let mut q: Vec<GoldenQuestion> = (0..9).map(|i| about(&format!("Q{i}"), i, ExpectedStatus::NotMet)).collect();
+        q.push(decoy("D1"));
+        q
+    };
+    let right = |i: usize| said(Status::NotMet, Some(i), Confidence::Medium);
+    let mut answers: Vec<Asked> = (0..9).map(right).collect();
+    answers.push(said(Status::NotFound, None, Confidence::Low));
+
+    // 19 of 20 mandatory requirements (95%) and 9 of 10 answers (90%) pass.
+    let mut nineteen: Vec<Extracted> = refs.iter().map(exact).collect();
+    nineteen.pop();
+    answers[8] = said(Status::NotMet, None, Confidence::Low);
+    let observed = Observed { extracted: nineteen, answers: answers.clone() };
+    assert_eq!(score(&tender(refs.clone(), ten_questions()), &observed).failed, Vec::<Target>::new());
+
+    // 18 of 19 (94.7%) and 8 of 9 (88.9%) fail.
+    let mut short = refs.clone();
+    short.pop();
+    let mut eighteen: Vec<Extracted> = short.iter().map(exact).collect();
+    eighteen.pop();
+    let mut nine = ten_questions();
+    nine.remove(0);
+    let observed = Observed { extracted: eighteen, answers: answers[1..].to_vec() };
+    assert_eq!(score(&tender(short, nine), &observed).failed, [Target::CorrectAnswers, Target::MandatoryRecall]);
+}
+
+#[test]
+fn department_a_misrouted_requirement_is_listed_with_both_departments() {
+    let refs = vec![reference("R1", 1, ISO_14001)];
+    let mut wrong = exact(&refs[0]);
+    wrong.department = Department::Finance;
+    let golden = tender(refs, vec![about("Q1", 0, ExpectedStatus::NotMet), decoy("D1")]);
+    let observed = Observed {
+        extracted: vec![wrong],
+        answers: vec![said(Status::NotMet, Some(0), Confidence::Medium), said(Status::NotFound, None, Confidence::Low)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!((scored.scores.correct_department.part, scored.scores.correct_department.whole), (0, 1));
+    assert_eq!((scored.misrouted[0].expected, scored.misrouted[0].engine), (Department::Hse, Department::Finance));
+}

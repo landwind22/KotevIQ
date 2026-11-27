@@ -1,0 +1,38 @@
+SOO-HSE-STD-0007 Rev. 6 | Annex A to SOO-RFP-27-031 | Contractor HSE Requirements
+
+
+PART 1   GENERAL
+
+A1.1  Purpose
+      This Annex sets out the minimum health, safety and environmental
+      requirements that apply to contractors working on installations operated
+      by the Company. It forms part of the contract.
+
+A1.2  Definitions
+      "Company"      means Skerra Offshore Operating Ltd.
+      "Duty Holder"  means the Company in its capacity as the operator of an
+                     installation under the offshore safety case regulations.
+      "Safety Case"  means the safety case accepted for an installation by the
+                     competent authority.
+      "SMS"          means a safety management system.
+
+A1.3  Safety management
+      The Contractor shall operate a documented safety management system and
+      shall submit, before the first call-off, a bridging document showing how
+      that system interfaces with the Company's SMS and with the Safety Case of
+      each platform.
+
+A1.4  HSE performance
+      The Contractor shall report every incident, near miss and dangerous
+      occurrence arising from its work to the Offshore Installation Manager
+      before the end of the shift in which it occurs.
+
+      Contractors whose Total Recordable Injury Frequency for calendar year 2026
+      exceeded 1.5 per million hours worked shall submit, with the HSE
+      Questionnaire, an improvement plan describing the actions taken to reduce
+      it.
+
+
+
+
+Uncontrolled when printed                                                 Page 1 of 3

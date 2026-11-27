@@ -22,23 +22,35 @@ run end to end. The work lands in phases, one commit each.
 | 0 | Workspace, lints and the module-boundary gate | yes |
 | 1 | Domain rules, the application layer and the Compliance Rail | yes |
 | 2 | Adapters, feature crates and the Python parsing worker | yes |
-| 3 | The interface, the desktop shell, the hosted Work Pack API and the evaluation harness | not yet |
+| 3 | The interface, the desktop shell, the hosted Work Pack API and the evaluation harness | yes |
 | 4 | End-to-end tests, CI workflows and supply-chain tooling | not yet |
 
-What Phase 2 gives:
+What works today, and what does not:
 
-- **Tested together with the real crates:** PCs that write offline reach the same state through a
-  shared folder; a PC that holds only its identity and a signed device directory receives a
-  tender's key by grant; a replaced PC's successor reads the whole history while the old PC is
-  cut off; two shares of the recovery kit restore a tender after the Authority's PC is lost; a
-  shredded tender cannot be decrypted. `cargo test --workspace` runs these.
-- **Rule-based only:** sectionalising, local search and Final Polish run on rules and a scripted
-  model in tests. No real model has run, and every model hash is unset, so no model loads
-  ([ADR-0019](docs/adr/ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md)).
-- **Not built:** the desktop shell, the file walker that indexes a PC, Windows scheduled toasts
-  and tasks, the OS-protected secret store
-  ([ADR-0020](docs/adr/ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md)), the
-  Docling, OCR and Presidio back ends of the worker, and the fuzz targets. No installer exists.
+- **One program, tested end to end with no network.** `apps/desktop/src-tauri` composes the real
+  crates into one application object per PC. A test walks a tender across four PCs: enrolment by
+  fingerprint, sectionalising, publishing, readiness with the mandatory gate, approval, review,
+  shredding, and a restart that loses nothing. `scripts/verify.sh` runs it inside a network
+  namespace that has only loopback.
+- **Key management with the real crates.** A tender's key reaches each PC as a signed grant. A
+  replaced PC's successor reads the whole history while the old PC is cut off. Two shares of the
+  recovery kit restore a tender after the Authority's PC is lost.
+- **The Tauri layer is written and has never been compiled.** It sits behind the cargo feature
+  `shell`, which is off, because Tauri cannot be built on the machines this was developed on
+  ([ADR-0023](docs/adr/ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md)).
+  The Windows and macOS secret stores type-check for their targets and have never run. No window
+  has been opened, and no installer exists.
+- **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority
+  Desk and the section workspace on a fictional tender. The other screens are placeholders.
+- **The evaluation harness misses two of its four targets.** On three synthetic tenders the
+  rule-based engine answers 58% of questions correctly (the target is 90%) and recalls 88% of
+  mandatory requirements (the target is 95%). Every decoy is answered "not found" and no wrong
+  "met" is confident. `eval/README.md` lists each miss. No real tender and no model has run.
+- **The hosted Work Pack API** stores ciphertext only and passes its tests, including the real
+  client against the real server. It is off in pilot builds.
+- **Not built:** the file walker that indexes a PC, Windows scheduled toasts and tasks, the
+  Docling, OCR and Presidio back ends of the worker, the app lock, the disk-encryption check,
+  and the fuzz targets.
 - **Not verified anywhere:** a Windows or macOS build, TLS paths, a real llama-server, a real
   phone or modem for SMS.
 - **Decided:** the repository owner adopted the specification's recommendation for each of the

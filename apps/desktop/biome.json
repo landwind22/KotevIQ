@@ -1,0 +1,61 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": ["**", "!dist", "!coverage", "!node_modules", "!src/bindings/fixtures"]
+  },
+  "formatter": {
+    "indentStyle": "space",
+    "lineWidth": 120
+  },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "complexity": {
+        "noExcessiveCognitiveComplexity": "error"
+      },
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "@tauri-apps/api": "Reach the core through src/bindings only."
+            },
+            "patterns": [
+              {
+                "group": ["@tauri-apps/api/**", "@tauri-apps/plugin-*"],
+                "message": "Reach the core through src/bindings only."
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "path": "./lint/core-only-through-bindings.grit",
+      "includes": ["src/**", "!src/bindings/**"]
+    },
+    {
+      "path": "./lint/explicit-time-zone.grit",
+      "includes": ["src/**", "!src/shared/i18n/format.ts", "!src/shared/i18n/format.test.ts", "!src/bindings/schema.ts"]
+    }
+  ],
+  "overrides": [
+    {
+      "includes": ["src/bindings/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": "off"
+          }
+        }
+      }
+    }
+  ],
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  }
+}

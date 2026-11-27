@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+/* Tokens. Light is drafting film and ink; dark is the same drawing at night.
+   src/shared/ui/contrast.test.ts holds every text pair to WCAG 2.2 AA in both themes. */
+:root {
+  color-scheme: light;
+  --paper: #e8edea;
+  --sheet: #f7f9f8;
+  --ink: #12233b;
+  --ink-2: #45566b;
+  --rule: #b3bfba;
+  --rule-strong: #6f7f86;
+  --focus: #0a58ca;
+  --go: #156b3a;
+  --go-wash: #dceee2;
+  --mid: #8a4b00;
+  --mid-wash: #f7e8cf;
+  --nogo: #a11d1d;
+  --nogo-wash: #f6dcd8;
+  --ext: #4b3a8f;
+  --ext-wash: #e7e3f5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #0d1522;
+    --sheet: #142033;
+    --ink: #e3e9f0;
+    --ink-2: #a8b5c5;
+    --rule: #2f3f56;
+    --rule-strong: #7e8da3;
+    --focus: #8ab8ff;
+    --go: #7ad69e;
+    --go-wash: #15301f;
+    --mid: #f1b762;
+    --mid-wash: #33260f;
+    --nogo: #ff928a;
+    --nogo-wash: #3c1a1a;
+    --ext: #c6b8ff;
+    --ext-wash: #261f45;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0d1522;
+  --sheet: #142033;
+  --ink: #e3e9f0;
+  --ink-2: #a8b5c5;
+  --rule: #2f3f56;
+  --rule-strong: #7e8da3;
+  --focus: #8ab8ff;
+  --go: #7ad69e;
+  --go-wash: #15301f;
+  --mid: #f1b762;
+  --mid-wash: #33260f;
+  --nogo: #ff928a;
+  --nogo-wash: #3c1a1a;
+  --ext: #c6b8ff;
+  --ext-wash: #261f45;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-focus: var(--focus);
+  --color-go: var(--go);
+  --color-go-wash: var(--go-wash);
+  --color-mid: var(--mid);
+  --color-mid-wash: var(--mid-wash);
+  --color-nogo: var(--nogo);
+  --color-nogo-wash: var(--nogo-wash);
+  --color-ext: var(--ext);
+  --color-ext-wash: var(--ext-wash);
+  /* The operating system's own face: it matches the window chrome and ships nothing. */
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", "Liberation Sans", sans-serif;
+}
+
+@layer base {
+  html {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
+/* Section hatching, as a drawing marks cut material: the BLOCKED state reads without colour. */
+@utility hatch {
+  background-image: repeating-linear-gradient(135deg, var(--nogo) 0 3px, transparent 3px 9px);
+}
+
+/* biome-ignore-start lint/complexity/noImportantStyles: a reduced-motion request must beat every component style */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* biome-ignore-end lint/complexity/noImportantStyles: a reduced-motion request must beat every component style */

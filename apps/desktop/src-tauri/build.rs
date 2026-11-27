@@ -1,0 +1,25 @@
+//! With the `shell` feature: builds the Tauri context and the permissions of the app's own
+//! commands, and refuses a release build whose updater key is still the placeholder. Without
+//! it, nothing.
+
+/// The five commands the interface calls. Each gets an `allow-` permission, and a window may
+/// call only those its capability names.
+#[cfg(feature = "shell")]
+const COMMANDS: &[&str] = &["session", "sync_status", "authority_desk", "my_section", "open_source"];
+
+#[cfg(feature = "shell")]
+const PLACEHOLDER_UPDATER_KEY: &str = "REPLACE-WITH-THE-RELEASE-UPDATER-PUBLIC-KEY";
+
+#[cfg(feature = "shell")]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = std::fs::read_to_string("tauri.conf.json")?;
+    if std::env::var("PROFILE").as_deref() == Ok("release") && config.contains(PLACEHOLDER_UPDATER_KEY) {
+        return Err("tauri.conf.json still holds the placeholder updater key: set the release key".into());
+    }
+    let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
+    Ok(())
+}
+
+#[cfg(not(feature = "shell"))]
+fn main() {}

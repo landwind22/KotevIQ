@@ -1,0 +1,209 @@
+//! A [`Store`] on the local filesystem: one folder per Work Pack.
+//!
+//! ```text
+//! <root>/tmp/<n>                                 writes that have not been committed
+//! <root>/workpacks/<workpack_id>/events/...      the objects, under their names
+//! <root>/deleted/<workpack_id>                   an empty marker: deleted, takes nothing new
+//! ```
+//!
+//! An object is written to a temporary file, flushed, and then hard-linked under its name.
+//! A link never replaces a file, so two writers of one name cannot overwrite each other, and
+//! a reader sees a whole object or none. An object's modification time is its `stored_at`.
+//! Every path is built from a [`WorkpackId`] and an [`ObjectName`], never from request text.
+//!
+//! The server needs a filesystem with millisecond file times (ext4, XFS) and Unix
+//! directory flushing.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use kotev_domain::ids::WorkpackId;
+
+use crate::store::{IndexEntry, ObjectName, Put, Store, StoreError, next_stored_at};
+
+const TMP: &str = "tmp";
+const WORKPACKS: &str = "workpacks";
+const DELETED: &str = "deleted";
+
+/// A [`Store`] in a local folder.
+#[derive(Debug)]
+pub struct FsStore {
+    root: PathBuf,
+    /// The newest `stored_at` per Work Pack. The lock is held while an object is linked into
+    /// place, so `stored_at` grows in the order objects become readable.
+    // shortcut: one lock for every Work Pack serialises the commit step (two flushes), move
+    // to PostgreSQL or per-Work-Pack locks when commits per second matter.
+    newest: Mutex<HashMap<WorkpackId, u64>>,
+    next_temp: AtomicU64,
+}
+
+impl FsStore {
+    /// Opens the store at `root`, creating its folders. Temporary files left by a write that
+    /// never committed are removed.
+    pub fn open(root: &Path) -> Result<Self, StoreError> {
+        for folder in [TMP, WORKPACKS, DELETED] {
+            fs::create_dir_all(root.join(folder))?;
+        }
+        for leftover in fs::read_dir(root.join(TMP))? {
+            fs::remove_file(leftover?.path())?;
+        }
+        Ok(Self { root: root.to_path_buf(), newest: Mutex::new(HashMap::new()), next_temp: AtomicU64::new(0) })
+    }
+
+    fn workpack_dir(&self, workpack_id: WorkpackId) -> PathBuf {
+        self.root.join(WORKPACKS).join(workpack_id.to_string())
+    }
+
+    fn tombstone(&self, workpack_id: WorkpackId) -> PathBuf {
+        self.root.join(DELETED).join(workpack_id.to_string())
+    }
+
+    fn is_deleted(&self, workpack_id: WorkpackId) -> io::Result<bool> {
+        self.tombstone(workpack_id).try_exists()
+    }
+
+    /// Every entry of a Work Pack, oldest first. Files that are not ours are skipped.
+    fn scan(&self, workpack_id: WorkpackId) -> io::Result<Vec<IndexEntry>> {
+        let mut entries = Vec::new();
+        let folders = match fs::read_dir(self.workpack_dir(workpack_id)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(entries),
+            folders => folders?,
+        };
+        for folder in folders {
+            let folder = folder?;
+            let Some(folder_name) = folder.file_name().to_str().map(str::to_owned) else { continue };
+            if !folder.file_type()?.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(folder.path())? {
+                let file = file?;
+                let name =
+                    file.file_name().to_str().and_then(|file| ObjectName::parse(&format!("{folder_name}/{file}")));
+                let Some(name) = name else { continue };
+                let metadata = file.metadata()?;
+                entries.push(IndexEntry { name, size: metadata.len(), stored_at: millis(metadata.modified()?) });
+            }
+        }
+        entries.sort_by_key(|entry| entry.stored_at);
+        Ok(entries)
+    }
+
+    fn write_and_commit(
+        &self,
+        workpack_id: WorkpackId,
+        path: &Path,
+        temp: &Path,
+        bytes: &[u8],
+        now: u64,
+    ) -> io::Result<Put> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+
+        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_deleted(workpack_id)? {
+            return Ok(Put::WorkpackDeleted);
+        }
+        let known = match newest.get(&workpack_id) {
+            Some(&known) => Some(known),
+            None => self.scan(workpack_id)?.last().map(|entry| entry.stored_at),
+        };
+        let stored_at = next_stored_at(now, known);
+        file.set_modified(UNIX_EPOCH + Duration::from_millis(stored_at))?;
+        file.sync_all()?;
+        let folder = path.parent().ok_or(ErrorKind::InvalidInput)?;
+        create_dir_durably(folder)?;
+        match fs::hard_link(temp, path) {
+            Ok(()) => {
+                sync_dir(folder)?;
+                newest.insert(workpack_id, stored_at);
+                Ok(Put::Created)
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                drop(newest);
+                // A stored object never changes, so the comparison needs no lock.
+                Ok(if fs::read(path)? == bytes { Put::AlreadyStored } else { Put::Conflict })
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Store for FsStore {
+    fn put(&self, workpack_id: WorkpackId, name: ObjectName, bytes: &[u8], now: u64) -> Result<Put, StoreError> {
+        let temp = self.root.join(TMP).join(self.next_temp.fetch_add(1, Ordering::Relaxed).to_string());
+        let path = self.workpack_dir(workpack_id).join(name.to_string());
+        let outcome = self.write_and_commit(workpack_id, &path, &temp, bytes, now);
+        // The committed object is a second link to this file, so removing the name loses
+        // nothing. A failure here leaves a file that the next `open` removes.
+        let _ = fs::remove_file(&temp);
+        Ok(outcome?)
+    }
+
+    fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {
+        if self.is_deleted(workpack_id)? {
+            return Ok(None);
+        }
+        match fs::read(self.workpack_dir(workpack_id).join(name.to_string())) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // shortcut: every page lists and sorts the whole Work Pack folder, which is fine for
+    // thousands of objects; the PostgreSQL index replaces it.
+    fn index(&self, workpack_id: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError> {
+        if self.is_deleted(workpack_id)? {
+            return Ok(Vec::new());
+        }
+        let entries = self.scan(workpack_id)?.into_iter();
+        Ok(entries.filter(|entry| after.is_none_or(|after| entry.stored_at > after)).take(limit).collect())
+    }
+
+    fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError> {
+        // The marker goes down under the commit lock, so no commit can land after it.
+        {
+            let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+            File::create(self.tombstone(workpack_id))?.sync_all()?;
+            sync_dir(&self.root.join(DELETED))?;
+            newest.remove(&workpack_id);
+        }
+        // Reads check the marker first, so a crash part-way through leaves nothing readable,
+        // and a repeated delete finishes the job.
+        match fs::remove_dir_all(self.workpack_dir(workpack_id)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        sync_dir(&self.root.join(WORKPACKS))?;
+        Ok(())
+    }
+}
+
+fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Flushes a folder's entries, so a file created or linked in it survives a power cut.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Creates `dir` and any missing parents, flushing each parent that gained an entry.
+fn create_dir_durably(dir: &Path) -> io::Result<()> {
+    if dir.try_exists()? {
+        return Ok(());
+    }
+    let parent = dir.parent().ok_or(ErrorKind::InvalidInput)?;
+    create_dir_durably(parent)?;
+    match fs::create_dir(dir) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    sync_dir(parent)
+}

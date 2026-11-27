@@ -1,0 +1,41 @@
+Contract VV/WTP/27/02          Harrowmere WTW - Design and Build          Volume 1
+
+
+SECTION 1   INTRODUCTION
+
+1.1  The Vellmar Valley Water Authority (the "Employer") supplies drinking water
+     to some 410,000 people. The existing Harrowmere Water Treatment Works,
+     commissioned in 1968, abstracts from the River Vell and has a nominal
+     capacity of 45 Ml/d. Its filters and clarifiers have reached the end of
+     their service life.
+
+1.2  The Employer intends to construct a new 60 Ml/d treatment works on land
+     next to the existing works, comprising raw water intake screening,
+     ballasted clarification, rapid gravity filtration, granular activated
+     carbon adsorption, chlorine disinfection and sludge treatment.
+
+1.3  The Employer's operational sites are certified to ISO 50001 for energy
+     management, and the Employer has committed to net zero operational carbon
+     emissions by 2040. Energy efficiency will therefore be an important
+     consideration in the evaluation of design proposals.
+
+
+SECTION 2   DEFINITIONS AND INTERPRETATION
+
+2.1  Words and expressions defined in the Conditions of Contract have the same
+     meanings in these Tender Documents. In addition:
+
+     "Ml/d"                 means megalitres per day;
+     "NTU"                  means nephelometric turbidity units;
+     "Tests on Completion"  has the meaning given in the Conditions of Contract;
+     "Tenderer"             means a person or joint venture submitting a Tender.
+
+2.2  Where these documents use "shall", "must" or "is to", the provision is
+     mandatory. Where they use "should" or "is encouraged to", the provision
+     expresses the Employer's preference, and failure to follow it will not of
+     itself make a Tender non-compliant.
+
+
+
+
+Contract VV/WTP/27/02                                                    Page 4 of 10

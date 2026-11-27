@@ -1,0 +1,37 @@
+SOO-RFP-27-031 | Fabric Maintenance and Mechanical Integrity Services | RFP v1.0
+
+
+4    PASS/FAIL CRITERIA
+
+4.1  We assess each of the criteria PQ-1 to PQ-5 on a pass/fail basis. If your
+     proposal fails any one of them, we will not evaluate the rest of it.
+
+     PQ-1  You must be registered, and shown as verified, on the Joint
+           Qualification System (JQS) supplier database for category 1.07.03,
+           "Fabric maintenance services - offshore".
+
+     PQ-2  You must hold a current ISO 9001:2015 certificate whose scope covers
+           maintenance services on offshore installations.
+
+     PQ-3  You must hold a current ISO 14001:2015 certificate whose scope covers
+           maintenance services on offshore installations.
+
+     PQ-4  You must hold employer's liability insurance of at least GBP 10
+           million and public liability insurance of at least GBP 5 million,
+           each for any one occurrence.
+
+     PQ-5  You must complete and sign the Declaration on Exclusion Grounds
+           (Form B), confirming that none of the exclusion grounds it lists
+           applies to your organisation or to any subcontractor you name.
+
+4.2  Financial standing
+     Please provide your audited accounts for the last two financial years. If
+     you have traded for less than two years, provide your management accounts
+     and a reference from your bank instead. We will use them, together with a
+     credit report we obtain ourselves, to judge whether you can carry the cash
+     flow of a contract of this size.
+
+
+
+
+OFFICIAL - COMMERCIAL                                                     Page 5 of 9

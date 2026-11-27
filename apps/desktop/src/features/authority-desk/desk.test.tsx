@@ -1,0 +1,203 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { ids, type MemoryWorld, sampleWorld } from "../../bindings/memory";
+import { expectNoAxeViolations, NOW, renderApp } from "../../test/render";
+
+const DESK = `/tenders/${ids.tender}/desk`;
+const HOUR = 3_600_000;
+
+function sectionRow(name: string) {
+  const table = screen.getByRole("table", { name: /readiness by section/i });
+  const header = within(table).getByRole("rowheader", { name: new RegExp(`^${name}`) });
+  const row = header.closest("tr");
+  if (!row) throw new Error(`no row for ${name}`);
+  return row;
+}
+
+const tile = (label: string) => {
+  const term = screen.getByText(label, { selector: "dt" });
+  const value = term.nextElementSibling;
+  if (!(value instanceof HTMLElement)) throw new Error(`no value for ${label}`);
+  return value;
+};
+
+/** A tender every section of which is GO, except one unmet pass/fail gate in Core Technical. */
+function goButForOneGate(): MemoryWorld {
+  const world = sampleWorld();
+  const r = world.desk.readiness;
+  r.basis_points = 9_950;
+  r.band = "go";
+  for (const s of r.sections) {
+    s.basis_points = s.basis_points === null ? null : 10_000;
+    s.band = s.basis_points === null ? null : "go";
+    s.gate_open = 0;
+    s.lines = s.lines.map((l) => ({ ...l, score: "full", reason: "met_with_evidence", blocks_gate: false }));
+  }
+  const core = r.sections[3];
+  if (!core?.lines[2]) throw new Error("fixture changed");
+  core.basis_points = 9_900;
+  core.gate_open = 1;
+  core.lines[2] = { ...core.lines[2], score: "half", reason: "partly_met", blocks_gate: true };
+  return world;
+}
+
+describe("Authority Desk home", () => {
+  it("fr_89_shows_a_one_line_countdown_in_the_tender_zone_and_the_users_zone", async () => {
+    await renderApp({ path: DESK });
+    expect(screen.getByText("12 days 6 hrs left")).toBeTruthy();
+    // 15:00 UTC is 16:00 in Lagos and 15:00 in London; the test runs in Kiritimati (UTC+14).
+    expect(screen.getByText(/^Due Wed, 10 Mar 2027, 16:00 GMT\+1 in Lagos$/)).toBeTruthy();
+    expect(screen.getByText("15:00 GMT where you are (London)")).toBeTruthy();
+    expect(screen.queryByText(/05:00/)).toBeNull();
+  });
+
+  it("fr_89_never_rounds_the_final_24_hours_to_one_day", async () => {
+    const deadline = Date.parse("2027-03-10T15:00:00Z");
+    await renderApp({ path: DESK, now: deadline - 23 * HOUR - 59 * 60_000 });
+    expect(screen.getByText("23 hrs 59 mins left")).toBeTruthy();
+    expect(screen.queryByText(/1 day/)).toBeNull();
+  });
+
+  it("says when the deadline has passed", async () => {
+    await renderApp({ path: DESK, now: Date.parse("2027-03-10T17:30:00Z") });
+    expect(screen.getByText("Deadline passed 2 hrs 30 mins ago")).toBeTruthy();
+  });
+
+  it("c_06_says_plainly_when_the_deadline_is_not_confirmed", async () => {
+    const world = sampleWorld();
+    world.desk.tender.status = "draft";
+    world.desk.tender.confirmed = null;
+    await renderApp({ world, path: DESK });
+    expect(screen.getByText("The Authority has not confirmed the deadline yet")).toBeTruthy();
+    expect(screen.queryByText(/left$/)).toBeNull();
+  });
+
+  it("fr_41_blocked_is_impossible_to_miss_and_names_each_unmet_gate", async () => {
+    await renderApp({ path: DESK });
+    const banner = screen.getByRole("region", { name: "BLOCKED" });
+    expect(banner.textContent).toContain("Unmet mandatory pass/fail requirements: 2");
+    expect(banner.textContent).toContain("valid ISO 45001 certificate");
+    expect(banner.textContent).toContain("Nigerian Content Plan");
+    expect(within(tile("Overall readiness")).getByText("BLOCKED")).toBeTruthy();
+    expect(within(tile("Open mandatory gates")).getByText("2")).toBeTruthy();
+  });
+
+  it("fr_41_an_open_gate_outranks_a_go_score", async () => {
+    await renderApp({ world: goButForOneGate(), path: DESK });
+    expect(screen.getByRole("region", { name: "BLOCKED" })).toBeTruthy();
+    expect(within(tile("Overall readiness")).getByText("BLOCKED")).toBeTruthy();
+    expect(within(tile("Overall readiness")).queryByText("GO")).toBeNull();
+    const core = sectionRow("Core Technical");
+    expect(within(core).getByText("BLOCKED")).toBeTruthy();
+    expect(within(core).queryByText("GO")).toBeNull();
+    expect(within(sectionRow("HSE")).getByText("GO")).toBeTruthy();
+  });
+
+  it("shows no blocked banner when every gate is met", async () => {
+    const world = goButForOneGate();
+    const core = world.desk.readiness.sections[3];
+    if (!core?.lines[2]) throw new Error("fixture changed");
+    core.gate_open = 0;
+    core.basis_points = 10_000;
+    core.lines[2] = { ...core.lines[2], score: "full", reason: "met_with_evidence", blocks_gate: false };
+    world.desk.readiness.blocked = false;
+    await renderApp({ world, path: DESK });
+    expect(screen.queryByRole("region", { name: "BLOCKED" })).toBeNull();
+    expect(within(tile("Overall readiness")).getByText("GO")).toBeTruthy();
+  });
+
+  it("fr_40_shows_the_band_the_core_sent_and_rounds_the_score_down", async () => {
+    const world = sampleWorld();
+    const qaqc = world.desk.readiness.sections[0];
+    if (!qaqc) throw new Error("fixture changed");
+    qaqc.basis_points = 9_899;
+    await renderApp({ world, path: DESK });
+    const row = sectionRow("QA/QC");
+    expect(within(row).getByRole("button").textContent).toBe("98%");
+    expect(within(row).getByText("INTERMEDIATE")).toBeTruthy();
+    expect(within(row).queryByText("GO")).toBeNull();
+  });
+
+  it("fr_40_a_section_with_nothing_to_score_has_no_band", async () => {
+    await renderApp({ path: DESK });
+    const finance = sectionRow("Finance");
+    expect(within(finance).getByText("Not scored")).toBeTruthy();
+    expect(within(finance).queryByText(/^(GO|INTERMEDIATE|NO-GO)$/)).toBeNull();
+  });
+
+  it("fr_42_a_percentage_opens_the_requirements_behind_it_unmet_gates_first", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: DESK });
+    await user.click(screen.getByRole("button", { name: "HSE: show the requirements behind this score" }));
+    const dialog = screen.getByRole("dialog", { name: "Why HSE scored 37%" });
+    const rows = within(dialog).getAllByRole("row").slice(1);
+    expect(rows.map((r) => within(r).getAllByRole("cell")[0]?.textContent)).toEqual([
+      "Unmet pass/fail gateClause 6.2.1, page 21The bidder shall hold a valid ISO 45001 certificate.",
+      "Clause 6.3.2, page 23State lost-time injury statistics for the last five years.",
+      "Clause 6.2.3, page 22Submit a project HSE plan covering pipeline construction.",
+    ]);
+    const gate = rows[0];
+    if (!gate) throw new Error("no rows");
+    expect(gate.textContent).toContain("Claimed met, but every attached document has expired");
+    expect(gate.textContent).toContain("expires 31 Jan 2027");
+    await expectNoAxeViolations();
+  });
+
+  it("fr_42_explains_an_unscored_section", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: DESK });
+    await user.click(screen.getByRole("button", { name: "Finance: show the requirements behind this score" }));
+    const dialog = screen.getByRole("dialog", { name: "Why Finance has no score" });
+    expect(dialog.textContent).toContain("No requirements are assigned to this section yet");
+  });
+
+  it("works by keyboard: the explanation opens with Enter and Escape returns focus", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: DESK });
+    const trigger = screen.getByRole("button", { name: "HSE: show the requirements behind this score" });
+    while (document.activeElement !== trigger) {
+      await user.tab();
+      if (document.activeElement === document.body) throw new Error("tabbed past every control without reaching HSE");
+    }
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Why HSE scored 37%" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("fr_33_the_action_bucket_groups_open_items_by_owner_blockers_first", async () => {
+    await renderApp({ path: DESK });
+    const bucket = screen.getByRole("region", { name: "Action Bucket" });
+    const groups = within(bucket).getAllByRole("heading", { level: 3 });
+    expect(groups.map((g) => g.textContent)).toEqual([
+      "Tunde Bakare, HSEItems: 2",
+      "Zainab Musa, Legal, HR and National ContentItems: 1",
+      "Adaeze Nwosu, QA/QCItems: 1",
+      "Funmi Adeyemi, FinanceItems: 1",
+    ]);
+    const tunde = groups[0]?.nextElementSibling;
+    if (!(tunde instanceof HTMLElement)) throw new Error("no items under the first owner");
+    const items = within(tunde).getAllByRole("listitem");
+    expect(items[0]?.textContent).toMatch(/^Blocks the bidRenewed ISO 45001 certificate/);
+    expect(items[1]?.textContent).toMatch(/^Signed LTI statistics/);
+    expect(bucket.textContent).not.toContain("HSE plan signed by the HSE manager");
+  });
+
+  it("passes axe and asks for no missing translation, in English and French", async () => {
+    for (const language of ["en", "fr"] as const) {
+      const { missingKeys, unmount } = await renderApp({ path: DESK, language });
+      await expectNoAxeViolations();
+      expect(missingKeys).toEqual([]);
+      unmount();
+    }
+  });
+
+  it("renders the countdown in French with French time formats", async () => {
+    await renderApp({ path: DESK, language: "fr", now: NOW });
+    expect(screen.getByText("Encore 12 jours 6 h")).toBeTruthy();
+    expect(screen.getByText(/^Échéance mer\. 10 mars 2027.* 16:00 .* à Lagos$/)).toBeTruthy();
+  });
+});

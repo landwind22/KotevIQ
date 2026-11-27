@@ -1,0 +1,26 @@
+KBG-ITT-2027-014               Eastern Corridor Gas Pipeline EPC                 Volume 1
+
+
+APPENDIX A   SCHEDULE OF RETURNABLE DOCUMENTS
+
+Documents required by Sections 3 to 7 shall be included in the Technical or the
+Commercial Proposal as stated in those Sections. In addition, Tenderers shall
+return the documents listed below. "M" in the last column means mandatory. "O"
+means optional; an optional document will be taken into account in the technical
+evaluation if it is provided.
+
+
+No.   Returnable document                                         Form     Proposal    M/O
+----  ----------------------------------------------------------  -------  ----------  ---
+T-1   Form of Tender, signed by an authorised signatory            Form 1   Commercial  M
+T-2   Power of Attorney for the signatory, notarised               -        Commercial  M
+T-3   Anti-Bribery and Corruption Declaration, signed              Form 7   Commercial  M
+T-4   Level 2 Project Schedule in Primavera P6 (.xer) format       -        Technical   M
+T-5   Construction Execution Plan, including spread strategy       -        Technical   M
+T-6   Project Quality Plan prepared in accordance with ISO 10005   -        Technical   M
+T-7   Value engineering proposals, with estimated savings          -        Technical   O
+
+
+
+
+Company Confidential                                                    Page 10 of 10

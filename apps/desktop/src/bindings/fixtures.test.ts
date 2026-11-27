@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import type { z } from "zod";
+import authorityDesk from "./fixtures/authority_desk.json";
+import mySection from "./fixtures/my_section.json";
+import session from "./fixtures/session.json";
+import syncStatus from "./fixtures/sync_status.json";
+import { AuthorityDesk, SectionWorkspace, Session, SyncStatus } from "./schema";
+
+// The Rust test apps/desktop/src-tauri/tests/contract.rs writes these files from real replies
+// of the core and fails when they drift, so a pass here means both sides agree.
+const replies: [string, z.ZodType, unknown][] = [
+  ["session", Session, session],
+  ["sync_status", SyncStatus, syncStatus],
+  ["authority_desk", AuthorityDesk, authorityDesk],
+  ["my_section", SectionWorkspace, mySection],
+];
+
+describe("the Rust core's committed replies", () => {
+  it.each(replies)("parses %s with the contract", (_, schema, reply) => {
+    const parsed = schema.safeParse(reply);
+    expect(parsed.success ? [] : parsed.error.issues).toEqual([]);
+  });
+
+  it("fr_41_shows_the_blocked_tender_with_the_score_the_core_computed", () => {
+    const desk = AuthorityDesk.parse(authorityDesk);
+    expect(desk.readiness.blocked).toBe(true);
+    const hse = desk.readiness.sections.find((s) => s.section_id === mySection.section.section_id);
+    expect(hse).toMatchObject({ score: { basis_points: 8333, band: "intermediate" }, gate_open: 1 });
+  });
+});

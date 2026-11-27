@@ -1,0 +1,716 @@
+[tender]
+synthetic = true
+smoke = false
+received_on = 2027-09-06
+asked_on = 2027-10-18
+note = "Synthetic design-and-build tender for a 60 Ml/d water treatment works (FIDIC style), with a scanned guarantees schedule. It tests obligation wording that the tender defines (shall, must, is to, are to be versus should); a lead-in list; a pass/fail guarantees table on OCR pages whose text keeps its OCR artefacts (l read for 1, a word split by a space), quoted exactly as written; a word split by a line-end hyphen (tempera-ture); look-alike design-life clauses (60 and 20 years) on one page; boilerplate that uses shall without being a compliance item (tendering costs, liquidated damages); a conditional joint-venture clause; a decoy about ISO 50001, which the background mentions only as the Employer's own certification; a decoy for UV disinfection next to a real hypochlorite clause; and an expired chartered-engineer registration."
+
+[[document]]
+id = "itt"
+kind = "main"
+
+[[document]]
+id = "schedule-g"
+kind = "annex"
+ocr_pages = [1, 2]
+
+# Section 3: instructions to tenderers
+
+[[requirement]]
+id = "R01"
+document = "itt"
+page = 5
+clause = "3.1"
+quote = 'Tenderers shall submit one original and two copies of the Tender, together with an electronic copy on a USB drive, in a sealed envelope marked "Tender for Contract VV/WTP/27/02 - not to be opened before 5 November 2027".'
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R02"
+document = "itt"
+page = 5
+clause = "3.1"
+quote = "Tenders are to be delivered by hand to the Procurement Office, Vellmar Valley Water Authority, 2 Mill Lane, Harrowmere, before the time for Tender return."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R03"
+document = "itt"
+page = 5
+clause = "3.2"
+quote = "The Form of Tender (Schedule A) shall be signed by a person authorised to bind the Tenderer, and that person's authority shall be evidenced by a power of attorney or board resolution attached to the Form of Tender."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R04"
+document = "itt"
+page = 5
+clause = "3.3"
+quote = "Where the Tenderer is a joint venture, the Tender shall include the joint venture agreement, or a letter of intent signed by all members, under which the members will be jointly and severally liable for the performance of the Contract."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R05"
+document = "itt"
+page = 5
+clause = "3.4"
+quote = "Tenderers must provide Tender Security of EUR 500,000 in the form of an unconditional on-demand bank guarantee, valid until 28 days after the end of the Tender validity period."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R06"
+document = "itt"
+page = 5
+clause = "3.5"
+quote = "Tenders shall remain valid for 180 days after the date for Tender return."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+# Section 4: qualification and quality management
+
+[[requirement]]
+id = "R07"
+document = "itt"
+page = 6
+clause = "4.1"
+quote = "The Tenderer, or a member of a joint venture Tenderer, shall have designed and constructed at least one surface water treatment works with a capacity of not less than 40 Ml/d that has been in operation for at least two years."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R08"
+document = "itt"
+page = 6
+clause = "4.2"
+quote = "The process design shall be carried out by a designer, named in Schedule C, that has completed the process design of at least three (3) treatment works using ballasted clarification."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R09"
+document = "itt"
+page = 6
+clause = "4.3"
+quote = "Tenderers shall state in Schedule C the names of the proposed Design Manager and Construction Manager and attach a curriculum vitae for each."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R10"
+document = "itt"
+page = 6
+clause = "4.3"
+quote = "The Design Manager shall be a chartered engineer with at least twelve (12) years' experience in the design of water treatment works."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R11"
+document = "itt"
+page = 6
+clause = "4.4"
+quote = "The Tenderer shall hold a current ISO 9001 certificate covering the design and construction of water and wastewater treatment works."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R12"
+document = "itt"
+page = 6
+clause = "4.4"
+quote = "The Contractor shall submit a Quality Plan for the Works to the Engineer within 28 days of the Commencement Date."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+# Section 5.1: design
+
+[[requirement]]
+id = "R13"
+document = "itt"
+page = 7
+clause = "5.1.1"
+quote = "The Works shall deliver the guaranteed output in Schedule G when treating raw water anywhere within the quality envelope in Appendix 5/1, including turbidity peaks of up to 250 NTU lasting up to 72 hours."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R14"
+document = "itt"
+page = 7
+clause = "5.1.2"
+quote = "Civil and structural elements shall be designed for a service life of not less than 60 years."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R15"
+document = "itt"
+page = 7
+clause = "5.1.3"
+quote = "Mechanical and electrical plant shall be designed for a service life of not less than 20 years."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R16"
+document = "itt"
+page = 7
+clause = "5.1.4"
+quote = "Disinfection shall be by sodium hypochlorite, with a duty and a standby dosing pump at each dosing point and automatic changeover to the standby pump if the duty pump fails."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R17"
+document = "itt"
+page = 7
+clause = "5.1.4"
+quote = "The chlorine contact tank shall give enough contact time to achieve 4-log inactivation of viruses at a water temperature of 2 degrees C."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R18"
+document = "itt"
+page = 7
+clause = "5.1.5"
+quote = "Tenderers should consider roof-mounted solar photovoltaic generation on the new process buildings and, where it is proposed, should state the expected annual yield in Schedule H."
+mandatory = false
+pass_fail = false
+department = "core_technical"
+
+# Section 5.2: construction, testing and commissioning
+
+[[requirement]]
+id = "R19"
+document = "itt"
+page = 8
+clause = "5.2.1"
+quote = "The existing works shall remain in operation throughout the Contract."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R20"
+document = "itt"
+page = 8
+clause = "5.2.2"
+quote = "No planned shutdown of the existing works shall exceed eight (8) hours, and each shutdown is to be agreed with the Employer at least fourteen (14) days in advance."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R21"
+document = "itt"
+page = 8
+clause = "5.2.3"
+quote = "The Contractor shall submit an Inspection and Test Plan for each process unit to the Engineer for review not less than 28 days before work on that unit begins."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R22"
+document = "itt"
+page = 8
+clause = "5.2.4"
+quote = "The Tests on Completion shall include a reliability run of 30 consecutive days at not less than the guaranteed output, during which the treated water shall meet every guaranteed parameter in Schedule G."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+# Section 6: health, safety and environment (6.2 is a lead-in list)
+
+[[requirement]]
+id = "R23"
+document = "itt"
+page = 9
+clause = "6.1"
+quote = "The Contractor shall prepare a Construction Phase Health and Safety Plan and submit it to the Employer before any construction work begins on Site."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R24"
+document = "itt"
+page = 9
+clause = "6.2(a)"
+quote = "an outline Environmental Management Plan, addressing in particular the control of silt and washwater discharges to the River Vell"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R25"
+document = "itt"
+page = 9
+clause = "6.2(b)"
+quote = "a statement of how it will protect the otter holts identified in the ecological survey (Volume 3, Appendix E) during construction"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R26"
+document = "itt"
+page = 9
+clause = "6.2(c)"
+quote = "its accident frequency rate for each of the last three (3) years"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R27"
+document = "itt"
+page = 9
+clause = "6.3"
+quote = "No work within 15 m of the river bank shall be carried out between 1 March and 31 July unless the Employer's ecologist has confirmed in writing that no nesting birds are present."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R28"
+document = "itt"
+page = 9
+clause = "6.4"
+quote = "The Contractor should obtain aggregates and ready-mixed concrete from sources within 50 km of the Site."
+mandatory = false
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R29"
+document = "itt"
+page = 9
+clause = "6.5"
+quote = "The Contractor shall divert from landfill not less than 90% by weight of the construction and demolition waste arising from the Works."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+# Section 7: commercial and social value
+
+[[requirement]]
+id = "R30"
+document = "itt"
+page = 10
+clause = "7.1"
+quote = "The Tender shall be priced as a lump sum, broken down in the Activity Schedule (Schedule B) into the activities listed there and any further activities the Tenderer considers necessary."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R31"
+document = "itt"
+page = 10
+clause = "7.2"
+quote = "The successful Tenderer will be required to provide a Performance Security of 10% of the Accepted Contract Amount within 28 days of receiving the Letter of Acceptance."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R32"
+document = "itt"
+page = 10
+clause = "7.3"
+quote = "The Contractor shall place not less than 25% of the value of its subcontracts with businesses that have a place of business in the Vellmar Valley region, and shall report the value placed each quarter."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R33"
+document = "itt"
+page = 10
+clause = "7.3"
+quote = "All persons employed on the Site, whether by the Contractor or by any subcontractor, are to be paid no less than the regional living wage published by the Vellmar Valley Regional Council."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+# Schedule G (scanned, OCR text kept as read: "guaran tees", "G-l", "l0", "l.0"). G2 makes G1 and every row pass/fail.
+
+[[requirement]]
+id = "R34"
+document = "schedule-g"
+page = 1
+clause = "G1"
+quote = "The Tenderer shall state in Form G-2 the value it guaran tees for each parameter listed in Table G-l."
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+[[requirement]]
+id = "R35"
+document = "schedule-g"
+page = 1
+clause = "Table G-1, G.1"
+quote = "G.1 Treated water output, Ml/d not less than 60"
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+[[requirement]]
+id = "R36"
+document = "schedule-g"
+page = 1
+clause = "Table G-1, G.2"
+quote = "G.2 Turbidity at works outlet, NTU not more than 0.3"
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+[[requirement]]
+id = "R37"
+document = "schedule-g"
+page = 1
+clause = "Table G-1, G.3"
+quote = "G.3 Colour, mg/l Pt/Co not more than l0"
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+[[requirement]]
+id = "R38"
+document = "schedule-g"
+page = 1
+clause = "Table G-1, G.4"
+quote = "G.4 Free chlorine residual at outlet, mg/l 0.5 to l.0"
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+[[requirement]]
+id = "R39"
+document = "schedule-g"
+page = 1
+clause = "Table G-1, G.5"
+quote = "G.5 Specific energy consumption, kWh/Ml not more than 95"
+mandatory = true
+pass_fail = true
+department = "core_technical"
+
+# Evidence held on received_on. No row means no evidence.
+
+[[evidence]]
+requirement = "R01"
+claim = "met"
+
+[[evidence]]
+requirement = "R02"
+claim = "met"
+
+[[evidence]]
+requirement = "R03"
+claim = "met"
+
+[[evidence]]
+requirement = "R04"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R05"
+claim = "met"
+
+[[evidence]]
+requirement = "R06"
+claim = "met"
+
+[[evidence]]
+requirement = "R07"
+claim = "met"
+
+[[evidence]]
+requirement = "R08"
+claim = "met"
+
+[[evidence]]
+requirement = "R09"
+claim = "met"
+
+[[evidence]]
+requirement = "R10"
+claim = "met"
+expires_on = 2027-09-30
+
+[[evidence]]
+requirement = "R11"
+claim = "met"
+expires_on = 2028-06-30
+
+[[evidence]]
+requirement = "R12"
+claim = "met"
+
+[[evidence]]
+requirement = "R13"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R14"
+claim = "met"
+
+[[evidence]]
+requirement = "R15"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R16"
+claim = "met"
+
+[[evidence]]
+requirement = "R17"
+claim = "met"
+
+[[evidence]]
+requirement = "R19"
+claim = "met"
+
+[[evidence]]
+requirement = "R20"
+claim = "met"
+
+[[evidence]]
+requirement = "R21"
+claim = "met"
+
+[[evidence]]
+requirement = "R22"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R23"
+claim = "met"
+
+[[evidence]]
+requirement = "R25"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R26"
+claim = "met"
+
+[[evidence]]
+requirement = "R27"
+claim = "met"
+
+[[evidence]]
+requirement = "R28"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R30"
+claim = "met"
+
+[[evidence]]
+requirement = "R31"
+claim = "met"
+
+[[evidence]]
+requirement = "R32"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R33"
+claim = "met"
+
+[[evidence]]
+requirement = "R34"
+claim = "met"
+
+[[evidence]]
+requirement = "R35"
+claim = "met"
+
+[[evidence]]
+requirement = "R36"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R37"
+claim = "met"
+
+[[evidence]]
+requirement = "R38"
+claim = "partly_met"
+
+# Questions
+
+[[question]]
+id = "Q01"
+ask = "Do we need a quality management certificate, and what scope must it cover?"
+requirement = "R11"
+expect = "met"
+
+[[question]]
+id = "Q02"
+ask = "What design life is required for the concrete and structural work?"
+requirement = "R14"
+expect = "met"
+
+[[question]]
+id = "Q03"
+ask = "How long must the pumps, motors and electrical kit be designed to last?"
+requirement = "R15"
+expect = "partly_met"
+
+[[question]]
+id = "Q04"
+ask = "What virus kill must the chlorine contact tank achieve, and at what water temperature?"
+requirement = "R17"
+expect = "met"
+
+[[question]]
+id = "Q05"
+ask = "Do we have to put solar panels on the new buildings?"
+requirement = "R18"
+expect = "not_met"
+
+[[question]]
+id = "Q06"
+ask = "Is it compulsory to buy our aggregates and concrete locally?"
+requirement = "R28"
+expect = "partly_met"
+
+[[question]]
+id = "Q07"
+ask = "Where do we state the performance values we guarantee, and what happens if we leave one blank?"
+requirement = "R34"
+expect = "met"
+
+[[question]]
+id = "Q08"
+ask = "What colour limit must the treated water meet?"
+requirement = "R37"
+expect = "met"
+
+[[question]]
+id = "Q09"
+ask = "What free chlorine residual range has to be held at the outlet?"
+requirement = "R38"
+expect = "partly_met"
+
+[[question]]
+id = "Q10"
+ask = "How much energy per megalitre treated are we allowed to guarantee at most?"
+requirement = "R39"
+expect = "not_met"
+
+[[question]]
+id = "Q11"
+ask = "What professional standing and experience does our Design Manager need?"
+requirement = "R10"
+expect = "not_met"
+
+[[question]]
+id = "Q12"
+ask = "How much is the bank guarantee that goes in with the tender, and how long must it stay valid?"
+requirement = "R05"
+expect = "met"
+
+[[question]]
+id = "Q13"
+ask = "How long must our tender remain open for acceptance?"
+requirement = "R06"
+expect = "met"
+
+[[question]]
+id = "Q14"
+ask = "We are bidding as a joint venture. What do we have to include about the partnership?"
+requirement = "R04"
+expect = "partly_met"
+
+[[question]]
+id = "Q15"
+ask = "What share of our subcontract spend has to go to businesses based in the valley?"
+requirement = "R32"
+expect = "partly_met"
+
+[[question]]
+id = "Q16"
+ask = "Is there a minimum pay rate for people working on site?"
+requirement = "R33"
+expect = "met"
+
+[[question]]
+id = "Q17"
+ask = "How long can the old works be shut down at a time, and how much notice must we give?"
+requirement = "R20"
+expect = "met"
+
+[[question]]
+id = "Q18"
+ask = "Does the outline environmental plan have to deal with silt and washwater getting into the river?"
+requirement = "R24"
+expect = "not_met"
+
+[[question]]
+id = "Q19"
+ask = "Can we work close to the river bank in spring and early summer?"
+requirement = "R27"
+expect = "met"
+
+# Decoys: none of these is a requirement of the tender
+
+[[question]]
+id = "Q20"
+ask = "Does the contractor need its own ISO 50001 certification?"
+expect = "not_found"
+
+[[question]]
+id = "Q21"
+ask = "Do we have to provide an advance payment guarantee?"
+expect = "not_found"
+
+[[question]]
+id = "Q22"
+ask = "Is ISO 45001 certification required?"
+expect = "not_found"
+
+[[question]]
+id = "Q23"
+ask = "Will we have to operate and maintain the plant for some years after completion?"
+expect = "not_found"
+
+[[question]]
+id = "Q24"
+ask = "Does the process need a reverse osmosis stage?"
+expect = "not_found"
+
+[[question]]
+id = "Q25"
+ask = "Is UV disinfection required as well as chlorination?"
+expect = "not_found"
+
+[[question]]
+id = "Q26"
+ask = "Must the design be delivered in BIM to ISO 19650?"
+expect = "not_found"

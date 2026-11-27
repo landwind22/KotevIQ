@@ -1,0 +1,382 @@
+//! The HTTP surface.
+//!
+//! Each handler checks, in this order: the path, the request signature, membership, and what
+//! can be checked of the body without a key. Only then does it touch storage. A device that is
+//! not a member gets the same `403` whether or not the Work Pack exists.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, put};
+use http_body_util::{BodyExt as _, LengthLimitError, Limited};
+use kotev_crypto::request::request_message;
+use kotev_crypto::{DevicePublic, directory, envelope, grant};
+use kotev_domain::ids::{DeviceId, WorkpackId};
+use kotev_domain::time::UtcMillis;
+use tokio::sync::Semaphore;
+
+use crate::auth::{self, MAX_CLOCK_SKEW_MS};
+use crate::canonical;
+use crate::registry::{Registry, Role};
+use crate::store::{ObjectName, Put, Store, StoreError};
+
+/// A request that takes longer than this, body upload included, is cut off with `408`.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// Requests served at once. Beyond this the server answers `503` at once instead of queueing.
+// shortcut: an accepted body is held in memory, so the worst case is this many 128 MiB
+// uploads; stream bodies into the store once it is S3 (multipart upload).
+pub const MAX_CONCURRENT_REQUESTS: usize = 32;
+/// Index entries per page.
+pub const INDEX_PAGE: usize = 1000;
+/// A device may send one request per interval on average (50 a second) ...
+const RATE_INTERVAL_MS: u64 = 20;
+/// ... and this many at once, enough for a first sync of a large Work Pack.
+const RATE_BURST: u64 = 1000;
+
+/// The server clock: UTC milliseconds. Injected so tests are deterministic.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The state every request shares.
+#[derive(Clone)]
+pub struct App(Arc<Inner>);
+
+struct Inner {
+    registry: Registry,
+    store: Arc<dyn Store>,
+    clock: Clock,
+    /// Per device, the time from which its next request is within its rate (GCRA).
+    free_at: Mutex<HashMap<DeviceId, u64>>,
+    permits: Semaphore,
+}
+
+impl fmt::Debug for App {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("App").field("registry", &self.0.registry).finish_non_exhaustive()
+    }
+}
+
+impl App {
+    /// Wires the registry, the store and the clock together.
+    pub fn new(registry: Registry, store: Arc<dyn Store>, clock: Clock) -> Self {
+        Self(Arc::new(Inner {
+            registry,
+            store,
+            clock,
+            free_at: Mutex::new(HashMap::new()),
+            permits: Semaphore::new(MAX_CONCURRENT_REQUESTS),
+        }))
+    }
+
+    fn now(&self) -> u64 {
+        (self.0.clock)()
+    }
+
+    /// Checks the request signature and returns the signing device and the body.
+    ///
+    /// The cheap refusals come before the body is read, and the signature is checked before
+    /// anything about membership is revealed.
+    async fn authenticate(&self, parts: &Parts, body: Body, limit: usize) -> Result<(DevicePublic, Bytes), ApiError> {
+        let claim = auth::claim(&parts.headers).ok_or_else(|| unauthenticated("missing or malformed credentials"))?;
+        let device = *self.0.registry.device(claim.device_id).ok_or_else(|| unauthenticated("unknown device"))?;
+        let now = self.now();
+        if now.abs_diff(claim.timestamp) > MAX_CLOCK_SKEW_MS {
+            return Err(unauthenticated("timestamp outside the allowed skew"));
+        }
+        let body = read_body(&parts.headers, body, limit).await?;
+        let path = parts.uri.path_and_query().map_or("", |path| path.as_str());
+        let signed_at = i64::try_from(claim.timestamp)
+            .ok()
+            .and_then(|millis| UtcMillis::new(millis).ok())
+            .ok_or_else(|| unauthenticated("timestamp out of range"))?;
+        let message = request_message(parts.method.as_str(), path, &body, signed_at, claim.device_id);
+        device.ed25519_public.verify(&message, &claim.signature).map_err(|_| unauthenticated("bad signature"))?;
+        if !self.within_rate(claim.device_id, now) {
+            return Err(ApiError::RateLimited);
+        }
+        Ok((device, body))
+    }
+
+    fn within_rate(&self, device_id: DeviceId, now: u64) -> bool {
+        let mut free_at = self.0.free_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let free_at = free_at.entry(device_id).or_insert(0);
+        let next = (*free_at).max(now).saturating_add(RATE_INTERVAL_MS);
+        let allowed = next - now <= RATE_BURST * RATE_INTERVAL_MS;
+        if allowed {
+            *free_at = next;
+        }
+        allowed
+    }
+
+    fn role(&self, workpack_id: WorkpackId, device_id: DeviceId) -> Result<Role, ApiError> {
+        self.0.registry.role(workpack_id, device_id).ok_or(ApiError::Forbidden)
+    }
+
+    /// Runs a store call on a blocking thread.
+    async fn store<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&dyn Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let store = Arc::clone(&self.0.store);
+        match tokio::task::spawn_blocking(move || call(store.as_ref())).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => {
+                tracing::error!(%error, "storage failed");
+                Err(ApiError::Internal)
+            }
+            Err(_) => {
+                tracing::error!("storage task failed");
+                Err(ApiError::Internal)
+            }
+        }
+    }
+}
+
+/// The API as a router. Tests drive it with `tower::ServiceExt::oneshot`; `main` serves it.
+pub fn router(app: App) -> Router {
+    // seam: WebSocket notifications of new versions (FR-103) get a route here, fed by each
+    // `Put::Created`. Until then clients poll the index.
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/v1/workpacks/{workpack_id}", delete(delete_workpack))
+        .route("/v1/workpacks/{workpack_id}/index", get(get_index))
+        .route("/v1/workpacks/{workpack_id}/{*object}", put(put_object).get(get_object))
+        .fallback(|| async { ApiError::NotFound })
+        .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
+}
+
+/// Every refusal. The body names the kind of refusal and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiError {
+    BadRequest,
+    Unauthenticated,
+    Forbidden,
+    NotFound,
+    MethodNotAllowed,
+    Timeout,
+    Conflict,
+    Gone,
+    TooLarge,
+    RateLimited,
+    Internal,
+    Busy,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = match self {
+            Self::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
+            Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+            Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            Self::MethodNotAllowed => (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
+            Self::Timeout => (StatusCode::REQUEST_TIMEOUT, "timeout"),
+            Self::Conflict => (StatusCode::CONFLICT, "conflict"),
+            Self::Gone => (StatusCode::GONE, "gone"),
+            Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+            Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        };
+        let mut response =
+            (status, [(header::CONTENT_TYPE, "application/json")], format!(r#"{{"error":"{code}"}}"#)).into_response();
+        let headers = response.headers_mut();
+        match self {
+            Self::Unauthenticated => {
+                headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("KotevSignature"));
+            }
+            Self::RateLimited | Self::Busy => {
+                headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            }
+            _ => {}
+        }
+        response
+    }
+}
+
+fn unauthenticated(reason: &'static str) -> ApiError {
+    tracing::info!(reason, "request refused");
+    ApiError::Unauthenticated
+}
+
+/// Bounds concurrency and time, logs the outcome, and sets the security headers on every
+/// response, refusals included.
+async fn guard(State(app): State<App>, request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let method = request.method().clone();
+    let mut response = match app.0.permits.try_acquire() {
+        Err(_) => ApiError::Busy.into_response(),
+        Ok(_permit) => tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
+            .await
+            .unwrap_or_else(|_| ApiError::Timeout.into_response()),
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; frame-ancestors 'none'"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000; includeSubDomains"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    // Method, status and time only: never a path, a header value or a body.
+    tracing::info!(%method, status = response.status().as_u16(), elapsed_ms = started.elapsed().as_millis(), "request");
+    response
+}
+
+/// Reads at most `limit` bytes. A declared length over the limit is refused before any byte
+/// is read, and an undeclared one is cut off as soon as it passes the limit.
+async fn read_body(headers: &HeaderMap, body: Body, limit: usize) -> Result<Bytes, ApiError> {
+    let declared = headers.get(header::CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > u64::try_from(limit).unwrap_or(u64::MAX)) {
+        return Err(ApiError::TooLarge);
+    }
+    match Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(error) if error.is::<LengthLimitError>() => Err(ApiError::TooLarge),
+        Err(_) => Err(ApiError::BadRequest),
+    }
+}
+
+type Segments<T> = Result<Path<T>, PathRejection>;
+
+fn workpack_path(path: Segments<String>) -> Result<WorkpackId, ApiError> {
+    let Path(workpack) = path.map_err(|_| ApiError::BadRequest)?;
+    canonical(&workpack).ok_or(ApiError::BadRequest)
+}
+
+fn object_path(path: Segments<(String, String)>) -> Result<(WorkpackId, ObjectName), ApiError> {
+    let Path((workpack, object)) = path.map_err(|_| ApiError::BadRequest)?;
+    let workpack_id = canonical(&workpack).ok_or(ApiError::BadRequest)?;
+    Ok((workpack_id, ObjectName::from_route(&object).ok_or(ApiError::BadRequest)?))
+}
+
+/// What the server can check of an object without any key, and who may store it.
+fn check_contents(
+    registry: &Registry,
+    workpack_id: WorkpackId,
+    name: ObjectName,
+    uploader: &DevicePublic,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    match name {
+        // The author is the only device in the directory, so an envelope signed by any other
+        // device does not verify: a device cannot upload another device's envelope.
+        ObjectName::Event(event_id) => match envelope::verify(bytes, workpack_id, std::slice::from_ref(uploader)) {
+            Ok(meta) if meta.event_id == event_id => Ok(()),
+            Err(error) if error == envelope::UNKNOWN_DEVICE => Err(ApiError::Forbidden),
+            _ => Err(ApiError::BadRequest),
+        },
+        // A grant names its own slot. It is stored only under the path its signed fields give,
+        // and only when a device of this Work Pack signed it.
+        ObjectName::KeyGrant { .. } | ObjectName::RecoveryGrant { .. } => {
+            match grant::verify(bytes, &name.as_client_name(), workpack_id, &registry.members(workpack_id)) {
+                Ok(_) => Ok(()),
+                Err(error) if error == grant::UNKNOWN_GRANTER => Err(ApiError::Forbidden),
+                Err(_) => Err(ApiError::BadRequest),
+            }
+        }
+        // Only the Authority's device stores a directory, and only one it signed, under the
+        // serial it signed. The PCs check it again under the key they pinned.
+        ObjectName::Directory { serial } => {
+            if registry.role(workpack_id, uploader.device_id) != Some(Role::Authority) {
+                return Err(ApiError::Forbidden);
+            }
+            match directory::verify(bytes, &uploader.ed25519_public, 0) {
+                Ok(verified) if verified.serial() == serial => Ok(()),
+                _ => Err(ApiError::BadRequest),
+            }
+        }
+        // Readers check a section version against the fingerprint in its signed event.
+        ObjectName::SectionVersion(_) => Ok(()),
+    }
+}
+
+async fn healthz() -> StatusCode {
+    StatusCode::OK
+}
+
+async fn put_object(
+    State(app): State<App>,
+    path: Segments<(String, String)>,
+    request: Request,
+) -> Result<StatusCode, ApiError> {
+    let (workpack_id, name) = object_path(path)?;
+    let (parts, body) = request.into_parts();
+    let (device, bytes) = app.authenticate(&parts, body, name.max_bytes()).await?;
+    app.role(workpack_id, device.device_id)?;
+    check_contents(&app.0.registry, workpack_id, name, &device, &bytes)?;
+    let now = app.now();
+    let outcome = app.store(move |store| store.put(workpack_id, name, &bytes, now)).await?;
+    tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, ?outcome, "put");
+    match outcome {
+        Put::Created => Ok(StatusCode::CREATED),
+        Put::AlreadyStored => Ok(StatusCode::OK),
+        Put::Conflict => Err(ApiError::Conflict),
+        Put::WorkpackDeleted => Err(ApiError::Gone),
+    }
+}
+
+async fn get_object(
+    State(app): State<App>,
+    path: Segments<(String, String)>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let (workpack_id, name) = object_path(path)?;
+    let (parts, body) = request.into_parts();
+    let (device, _) = app.authenticate(&parts, body, 0).await?;
+    app.role(workpack_id, device.device_id)?;
+    let bytes = app.store(move |store| store.get(workpack_id, name)).await?.ok_or(ApiError::NotFound)?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+async fn get_index(State(app): State<App>, path: Segments<String>, request: Request) -> Result<Response, ApiError> {
+    let workpack_id = workpack_path(path)?;
+    let after = match request.uri().query() {
+        None => None,
+        Some(query) => Some(query.strip_prefix("after=").and_then(canonical).ok_or(ApiError::BadRequest)?),
+    };
+    let (parts, body) = request.into_parts();
+    let (device, _) = app.authenticate(&parts, body, 0).await?;
+    app.role(workpack_id, device.device_id)?;
+    let mut entries = app.store(move |store| store.index(workpack_id, after, INDEX_PAGE + 1)).await?;
+    let more = entries.len() > INDEX_PAGE;
+    entries.truncate(INDEX_PAGE);
+    let next = entries.last().filter(|_| more).map(|last| last.stored_at.to_string());
+    let items: Vec<_> = entries
+        .iter()
+        .map(|entry| serde_json::json!({ "name": entry.name.to_string(), "size": entry.size, "stored_at": entry.stored_at }))
+        .collect();
+    let body =
+        serde_json::to_vec(&serde_json::json!({ "items": items, "next": next })).map_err(|_| ApiError::Internal)?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+async fn delete_workpack(
+    State(app): State<App>,
+    path: Segments<String>,
+    request: Request,
+) -> Result<StatusCode, ApiError> {
+    let workpack_id = workpack_path(path)?;
+    let (parts, body) = request.into_parts();
+    let (device, _) = app.authenticate(&parts, body, 0).await?;
+    if app.role(workpack_id, device.device_id)? != Role::Authority {
+        return Err(ApiError::Forbidden);
+    }
+    app.store(move |store| store.delete(workpack_id)).await?;
+    tracing::info!(%workpack_id, device_id = %device.device_id, "work pack deleted");
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -1,0 +1,707 @@
+[tender]
+synthetic = true
+smoke = true
+received_on = 2027-05-10
+asked_on = 2027-06-21
+note = "Synthetic offshore platform maintenance services request for proposal (main document plus an HSE annex), written in plain second-person style. It tests obligation wording that varies (must, is to be, please provide, we expect you to) against non-mandatory wording the RFP itself defines (should, ideally, we would like); pass/fail criteria under a lead-in, including near-identical ISO 9001 and ISO 14001 clauses on one page; a pass/fail commercial rule stated only as a consequence; a lead-in list; a checklist table with an optional row; a conditional requirement in the annex; questionnaire items that are form content, not separate requirements; an instruction planted for AI assistants; decoys close to real clauses (ISO 45001, a place named only in the background); and certificates that expire between receipt and the questions."
+
+[[document]]
+id = "rfp"
+kind = "main"
+
+[[document]]
+id = "annex-a"
+kind = "annex"
+
+# Section 3: how to respond
+
+[[requirement]]
+id = "R01"
+document = "rfp"
+page = 4
+clause = "3.1"
+quote = "You must submit your proposal through the Supplier Portal before the proposal deadline."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R02"
+document = "rfp"
+page = 4
+clause = "3.2"
+quote = "Your written proposal must not exceed 40 pages of A4, excluding the forms and items listed in Section 8."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R03"
+document = "rfp"
+page = 4
+clause = "3.4"
+quote = "Your proposal must remain open for acceptance for 120 days from the proposal deadline."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+# Section 4: pass/fail criteria (4.1 makes each of PQ-1 to PQ-5 pass/fail)
+
+[[requirement]]
+id = "R04"
+document = "rfp"
+page = 5
+clause = "PQ-1"
+quote = 'You must be registered, and shown as verified, on the Joint Qualification System (JQS) supplier database for category 1.07.03, "Fabric maintenance services - offshore".'
+mandatory = true
+pass_fail = true
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R05"
+document = "rfp"
+page = 5
+clause = "PQ-2"
+quote = "You must hold a current ISO 9001:2015 certificate whose scope covers maintenance services on offshore installations."
+mandatory = true
+pass_fail = true
+department = "qa_qc"
+
+[[requirement]]
+id = "R06"
+document = "rfp"
+page = 5
+clause = "PQ-3"
+quote = "You must hold a current ISO 14001:2015 certificate whose scope covers maintenance services on offshore installations."
+mandatory = true
+pass_fail = true
+department = "hse"
+
+[[requirement]]
+id = "R07"
+document = "rfp"
+page = 5
+clause = "PQ-4"
+quote = "You must hold employer's liability insurance of at least GBP 10 million and public liability insurance of at least GBP 5 million, each for any one occurrence."
+mandatory = true
+pass_fail = true
+department = "finance"
+
+[[requirement]]
+id = "R08"
+document = "rfp"
+page = 5
+clause = "PQ-5"
+quote = "You must complete and sign the Declaration on Exclusion Grounds (Form B), confirming that none of the exclusion grounds it lists applies to your organisation or to any subcontractor you name."
+mandatory = true
+pass_fail = true
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R09"
+document = "rfp"
+page = 5
+clause = "4.2"
+quote = "Please provide your audited accounts for the last two financial years."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+# Section 5: statement of requirements
+
+[[requirement]]
+id = "R10"
+document = "rfp"
+page = 6
+clause = "5.2"
+quote = "You must be able to mobilise a crew of up to 24 multi-skilled personnel to either platform within ten (10) calendar days of receiving a call-off order."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R11"
+document = "rfp"
+page = 6
+clause = "5.3"
+quote = "All coating work must follow our painting and coating specification SOO-ENG-SP-0410, Revision 4."
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R12"
+document = "rfp"
+page = 6
+clause = "5.3"
+quote = "Your coating inspectors must hold AMPP Coating Inspector Level 2 or FROSIO certification."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R13"
+document = "rfp"
+page = 6
+clause = "5.3"
+quote = "Ideally, your campaign supervisors will have worked on a platform of similar age and design within the last five years."
+mandatory = false
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R14"
+document = "rfp"
+page = 6
+clause = "5.4"
+quote = "Rope access work is to be carried out to the IRATA International code of practice, with an IRATA Level 3 technician supervising each rope access team."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R15"
+document = "rfp"
+page = 6
+clause = "5.5"
+quote = "Pressure safety valves removed for overhaul must be tested and recertified at an onshore workshop accredited to ISO/IEC 17025 for pressure calibration, and returned to the platform within 72 hours of removal."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R16"
+document = "rfp"
+page = 7
+clause = "5.6"
+quote = "We expect you to record every completed work order in our computerised maintenance management system (SAP PM) within 48 hours of the work being completed offshore, using our standard failure and cause codes."
+mandatory = true
+pass_fail = false
+department = "qa_qc"
+
+[[requirement]]
+id = "R17"
+document = "rfp"
+page = 7
+clause = "5.7"
+quote = "Your proposal should describe how you would use remote or drone-based inspection to reduce the number of people you need to send offshore."
+mandatory = false
+pass_fail = false
+department = "core_technical"
+
+# Section 6: people and competence (6.1 is a lead-in list)
+
+[[requirement]]
+id = "R18"
+document = "rfp"
+page = 7
+clause = "6.1(a)"
+quote = "a valid OPITO BOSIET or FOET certificate, as appropriate"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R19"
+document = "rfp"
+page = 7
+clause = "6.1(b)"
+quote = "a valid offshore medical certificate"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R20"
+document = "rfp"
+page = 7
+clause = "6.1(c)"
+quote = "a Minimum Industry Safety Training (MIST) certificate"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R21"
+document = "rfp"
+page = 7
+clause = "6.2"
+quote = "Your Contract Manager must have managed at least one offshore maintenance contract with an annual value above GBP 5 million within the last eight years."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R22"
+document = "rfp"
+page = 7
+clause = "6.3"
+quote = "We would like you to offer at least two apprenticeship places in each year of the contract, recruited from the communities near Kirkhaven."
+mandatory = false
+pass_fail = false
+department = "legal_hr_national_content"
+
+# Section 7: commercial
+
+[[requirement]]
+id = "R23"
+document = "rfp"
+page = 8
+clause = "7.1"
+quote = "You must price the services using the Schedule of Rates in Annex C, giving a day rate for each labour category, a lump sum for mobilisation and demobilisation of each campaign, and a percentage uplift on the net cost of materials."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R24"
+document = "rfp"
+page = 8
+clause = "7.1"
+quote = "Rates must be held firm for the first 24 months of the contract."
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R25"
+document = "rfp"
+page = 8
+clause = "7.2"
+quote = "If you want to propose any change to them, list each change and the reason for it in Form E."
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R26"
+document = "rfp"
+page = 8
+clause = "7.2"
+quote = "We will treat a proposal that rejects the limitation of liability clause, or that makes its price conditional on changes to Annex D, as non-compliant."
+mandatory = true
+pass_fail = true
+department = "legal_hr_national_content"
+
+# Section 8: what to send us (checklist table, one row per requirement)
+
+[[requirement]]
+id = "R27"
+document = "rfp"
+page = 9
+clause = "8.1, C1"
+quote = "C1 Form A - Form of Proposal, signed by a director Mandatory"
+mandatory = true
+pass_fail = false
+department = "finance"
+
+[[requirement]]
+id = "R28"
+document = "rfp"
+page = 9
+clause = "8.1, C2"
+quote = "C2 Method statement for a typical fabric maintenance campaign Mandatory"
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R29"
+document = "rfp"
+page = 9
+clause = "8.1, C3"
+quote = "C3 Organisation chart for onshore support and offshore crews Mandatory"
+mandatory = true
+pass_fail = false
+department = "core_technical"
+
+[[requirement]]
+id = "R30"
+document = "rfp"
+page = 9
+clause = "8.1, C4"
+quote = "C4 CV of the proposed Contract Manager (2 pages maximum) Mandatory"
+mandatory = true
+pass_fail = false
+department = "legal_hr_national_content"
+
+[[requirement]]
+id = "R31"
+document = "rfp"
+page = 9
+clause = "8.1, C5"
+quote = "C5 Completed HSE Questionnaire (Annex A, Part 3) Mandatory"
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R32"
+document = "rfp"
+page = 9
+clause = "8.1, C6"
+quote = "C6 Redacted example of a work pack from a previous contract Optional"
+mandatory = false
+pass_fail = false
+department = "core_technical"
+
+# Annex A: Contractor HSE Requirements
+
+[[requirement]]
+id = "R33"
+document = "annex-a"
+page = 1
+clause = "A1.3"
+quote = "The Contractor shall operate a documented safety management system and shall submit, before the first call-off, a bridging document showing how that system interfaces with the Company's SMS and with the Safety Case of each platform."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R34"
+document = "annex-a"
+page = 1
+clause = "A1.4"
+quote = "The Contractor shall report every incident, near miss and dangerous occurrence arising from its work to the Offshore Installation Manager before the end of the shift in which it occurs."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R35"
+document = "annex-a"
+page = 1
+clause = "A1.4"
+quote = "Contractors whose Total Recordable Injury Frequency for calendar year 2026 exceeded 1.5 per million hours worked shall submit, with the HSE Questionnaire, an improvement plan describing the actions taken to reduce it."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R36"
+document = "annex-a"
+page = 2
+clause = "A2.1"
+quote = "All Contractor supervisors shall complete the Company's Permit to Work Issuer and Acceptor training before they first travel offshore under the contract."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R37"
+document = "annex-a"
+page = 2
+clause = "A2.2"
+quote = "The Contractor shall provide a safety data sheet and a COSHH assessment for every coating, solvent and abrasive it intends to bring offshore, at least ten (10) working days before shipment."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+[[requirement]]
+id = "R38"
+document = "annex-a"
+page = 2
+clause = "A2.3"
+quote = "The Contractor shall segregate and return to shore all waste arising from its work, including spent abrasive, paint residues and contaminated insulation, for disposal through the Company's licensed waste contractor, and shall discharge no waste of any kind to sea."
+mandatory = true
+pass_fail = false
+department = "hse"
+
+# Evidence held on received_on. No row means no evidence.
+
+[[evidence]]
+requirement = "R01"
+claim = "met"
+
+[[evidence]]
+requirement = "R02"
+claim = "met"
+
+[[evidence]]
+requirement = "R03"
+claim = "met"
+
+[[evidence]]
+requirement = "R04"
+claim = "met"
+expires_on = 2027-11-30
+
+[[evidence]]
+requirement = "R05"
+claim = "met"
+expires_on = 2028-03-14
+
+[[evidence]]
+requirement = "R06"
+claim = "met"
+expires_on = 2027-06-01
+
+[[evidence]]
+requirement = "R07"
+claim = "met"
+expires_on = 2027-09-30
+
+[[evidence]]
+requirement = "R08"
+claim = "met"
+
+[[evidence]]
+requirement = "R09"
+claim = "met"
+
+[[evidence]]
+requirement = "R10"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R11"
+claim = "met"
+
+[[evidence]]
+requirement = "R12"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R14"
+claim = "met"
+
+[[evidence]]
+requirement = "R15"
+claim = "met"
+expires_on = 2027-06-15
+
+[[evidence]]
+requirement = "R17"
+claim = "met"
+
+[[evidence]]
+requirement = "R18"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R19"
+claim = "met"
+
+[[evidence]]
+requirement = "R20"
+claim = "met"
+
+[[evidence]]
+requirement = "R21"
+claim = "met"
+
+[[evidence]]
+requirement = "R23"
+claim = "met"
+
+[[evidence]]
+requirement = "R24"
+claim = "met"
+
+[[evidence]]
+requirement = "R25"
+claim = "met"
+
+[[evidence]]
+requirement = "R26"
+claim = "met"
+
+[[evidence]]
+requirement = "R27"
+claim = "met"
+
+[[evidence]]
+requirement = "R28"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R29"
+claim = "met"
+
+[[evidence]]
+requirement = "R30"
+claim = "met"
+
+[[evidence]]
+requirement = "R31"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R32"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R34"
+claim = "met"
+
+[[evidence]]
+requirement = "R37"
+claim = "partly_met"
+
+[[evidence]]
+requirement = "R38"
+claim = "met"
+
+# Questions
+
+[[question]]
+id = "Q01"
+ask = "Is ISO 9001 a knockout criterion for this RFP?"
+requirement = "R05"
+expect = "met"
+
+[[question]]
+id = "Q02"
+ask = "Do we need an environmental management certificate that covers our offshore maintenance work?"
+requirement = "R06"
+expect = "not_met"
+
+[[question]]
+id = "Q03"
+ask = "Do we have to be verified on the JQS database, and under which category?"
+requirement = "R04"
+expect = "met"
+
+[[question]]
+id = "Q04"
+ask = "How much employer's and public liability cover do we need to carry?"
+requirement = "R07"
+expect = "met"
+
+[[question]]
+id = "Q05"
+ask = "How quickly must we get a crew out to a platform after a call-off order?"
+requirement = "R10"
+expect = "partly_met"
+
+[[question]]
+id = "Q06"
+ask = "What certification do our coating inspectors need?"
+requirement = "R12"
+expect = "partly_met"
+
+[[question]]
+id = "Q07"
+ask = "Which rules must our rope access teams work to, and who has to supervise them?"
+requirement = "R14"
+expect = "met"
+
+[[question]]
+id = "Q08"
+ask = "Does the workshop that recertifies the relief valves need an accreditation, and how fast must the valves come back?"
+requirement = "R15"
+expect = "not_met"
+
+[[question]]
+id = "Q09"
+ask = "Do we have to enter completed work orders into their SAP system, and by when?"
+requirement = "R16"
+expect = "not_met"
+
+[[question]]
+id = "Q10"
+ask = "Do we have to explain how drones could cut the number of people we send offshore?"
+requirement = "R17"
+expect = "met"
+
+[[question]]
+id = "Q11"
+ask = "Are we being asked to take on apprentices?"
+requirement = "R22"
+expect = "not_met"
+
+[[question]]
+id = "Q12"
+ask = "What survival training certificate must people hold before they fly offshore?"
+requirement = "R18"
+expect = "partly_met"
+
+[[question]]
+id = "Q13"
+ask = "What track record must our Contract Manager have?"
+requirement = "R21"
+expect = "met"
+
+[[question]]
+id = "Q14"
+ask = "For how long do our rates have to stay fixed?"
+requirement = "R24"
+expect = "met"
+
+[[question]]
+id = "Q15"
+ask = "What happens if we refuse their limitation of liability clause?"
+requirement = "R26"
+expect = "met"
+
+[[question]]
+id = "Q16"
+ask = "Should we send a sample work pack from an earlier job, and is it required?"
+requirement = "R32"
+expect = "partly_met"
+
+[[question]]
+id = "Q17"
+ask = "Do we need to include an organisation chart showing our onshore and offshore teams?"
+requirement = "R29"
+expect = "met"
+
+[[question]]
+id = "Q18"
+ask = "When do we have to hand over the document that links our safety management system to theirs?"
+requirement = "R33"
+expect = "not_met"
+
+[[question]]
+id = "Q19"
+ask = "Can any waste go over the side, or does it all have to be shipped back to shore?"
+requirement = "R38"
+expect = "met"
+
+[[question]]
+id = "Q20"
+ask = "Our 2026 recordable injury rate was above 1.5. Does that mean we have to send anything extra?"
+requirement = "R35"
+expect = "not_met"
+
+# Decoys: none of these is a requirement of the RFP or its annex
+
+[[question]]
+id = "Q21"
+ask = "Is ISO 45001 certification one of the pass/fail criteria?"
+expect = "not_found"
+
+[[question]]
+id = "Q22"
+ask = "Do we need ISO 27001 because we will be handling their maintenance data in SAP?"
+expect = "not_found"
+
+[[question]]
+id = "Q23"
+ask = "Do we have to keep an office in Kirkhaven?"
+expect = "not_found"
+
+[[question]]
+id = "Q24"
+ask = "Must our offshore crews be trained in H2S awareness?"
+expect = "not_found"
+
+[[question]]
+id = "Q25"
+ask = "Is a performance bond required for this contract?"
+expect = "not_found"
+
+[[question]]
+id = "Q26"
+ask = "Do we have to submit a modern slavery statement with our proposal?"
+expect = "not_found"
+
+[[question]]
+id = "Q27"
+ask = "Does the scope include diving or subsea inspection?"
+expect = "not_found"
+
+[[question]]
+id = "Q28"
+ask = "Do we need to provide round-the-clock onshore emergency response cover?"
+expect = "not_found"

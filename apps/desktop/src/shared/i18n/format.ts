@@ -1,0 +1,102 @@
+// Every date, time and number the interface shows goes through here. Each formatter takes
+// an explicit IANA zone, so nothing ever renders in the browser's default zone.
+import type { PlainDate, TzName, UtcMillis } from "../../bindings/schema";
+
+export type Language = "en" | "fr";
+const INTL_LOCALE: Record<Language, string> = { en: "en-GB", fr: "fr-FR" };
+
+export const asLanguage = (lng: string): Language => (lng.startsWith("fr") ? "fr" : "en");
+
+/** "Wed 10 Mar 2027, 16:00 WAT" in the given zone. */
+export function formatInstant(at: UtcMillis, zone: TzName, lng: Language): string {
+  return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
+    timeZone: zone,
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(at);
+}
+
+/** "08:52", or "08:52 GMT+1" with the zone's name, in the given zone. */
+export function formatClock(at: UtcMillis, zone: TzName, lng: Language, withZoneName = false): string {
+  return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
+    timeZone: zone,
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(withZoneName ? { timeZoneName: "short" } : {}),
+  }).format(at);
+}
+
+/** True when the instant falls on the same calendar date in both zones. */
+export function sameCalendarDay(at: UtcMillis, a: TzName, b: TzName): boolean {
+  const day = (zone: TzName) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "short" }).format(at);
+  return day(a) === day(b);
+}
+
+/** A calendar date from a document. It has no zone, so it is laid out at UTC midnight and read back at UTC. */
+export function formatPlainDate(date: PlainDate, lng: Language): string {
+  return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(Date.parse(`${date}T00:00:00Z`));
+}
+
+/** "Lagos" from "Africa/Lagos". */
+export const zoneCity = (zone: TzName): string => (zone.split("/").pop() ?? zone).replaceAll("_", " ");
+
+/** Whole percent, rounded down from the core's basis points: 9899 shows 98%, never 99%. */
+export function formatPercent(basisPoints: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], { style: "unit", unit: "percent" }).format(
+    Math.floor(basisPoints / 100),
+  );
+}
+
+/** A requirement weight, held in thousandths: 2500 shows 2.5. */
+export function formatWeight(thousandths: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], { maximumFractionDigits: 3 }).format(thousandths / 1000);
+}
+
+export function formatCount(n: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng]).format(n);
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+export type Countdown =
+  | { kind: "days"; days: number; hours: number }
+  | { kind: "hours"; hours: number; minutes: number }
+  | { kind: "passed"; hours: number; minutes: number };
+
+/** Time left to the deadline. The final 24 hours show hours and minutes, never "1 day". */
+export function countdown(deadline: UtcMillis, now: number): Countdown {
+  const left = deadline - now;
+  if (left <= 0) {
+    const over = now - deadline;
+    return { kind: "passed", hours: Math.floor(over / HOUR), minutes: Math.floor((over % HOUR) / MINUTE) };
+  }
+  if (left < DAY) return { kind: "hours", hours: Math.floor(left / HOUR), minutes: Math.floor((left % HOUR) / MINUTE) };
+  return { kind: "days", days: Math.floor(left / DAY), hours: Math.floor((left % DAY) / HOUR) };
+}
+
+function unit(n: number, u: "day" | "hour" | "minute", lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], {
+    style: "unit",
+    unit: u,
+    unitDisplay: u === "day" ? "long" : "short",
+  }).format(n);
+}
+
+/** The two amounts of a countdown, already localised: ["12 days", "6 hr"]. */
+export function countdownParts(c: Countdown, lng: Language): [string, string] {
+  return c.kind === "days"
+    ? [unit(c.days, "day", lng), unit(c.hours, "hour", lng)]
+    : [unit(c.hours, "hour", lng), unit(c.minutes, "minute", lng)];
+}

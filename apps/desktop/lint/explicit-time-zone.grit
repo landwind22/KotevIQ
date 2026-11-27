@@ -1,0 +1,15 @@
+language js
+
+or {
+  `$_.$method($args)` where {
+    $method <: or {
+      `toLocaleString`,
+      `toLocaleDateString`,
+      `toLocaleTimeString`
+    },
+    register_diagnostic(span=$method, message="Format dates through src/shared/i18n/format.ts, which always passes an explicit IANA zone.", severity="error")
+  },
+  `new Intl.DateTimeFormat($args)` as $call where {
+    register_diagnostic(span=$call, message="Format dates through src/shared/i18n/format.ts, which always passes an explicit IANA zone.", severity="error")
+  }
+}

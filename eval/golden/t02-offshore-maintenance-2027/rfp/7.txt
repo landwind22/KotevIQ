@@ -1,0 +1,32 @@
+SOO-RFP-27-031 | Fabric Maintenance and Mechanical Integrity Services | RFP v1.0
+
+
+5.6  Maintenance records
+     We expect you to record every completed work order in our computerised
+     maintenance management system (SAP PM) within 48 hours of the work being
+     completed offshore, using our standard failure and cause codes.
+
+5.7  Reducing offshore exposure
+     Your proposal should describe how you would use remote or drone-based
+     inspection to reduce the number of people you need to send offshore.
+
+
+6    PEOPLE AND COMPETENCE
+
+6.1  Everyone you send offshore must hold, before travelling:
+
+     (a)  a valid OPITO BOSIET or FOET certificate, as appropriate;
+     (b)  a valid offshore medical certificate; and
+     (c)  a Minimum Industry Safety Training (MIST) certificate.
+
+6.2  Your Contract Manager must have managed at least one offshore maintenance
+     contract with an annual value above GBP 5 million within the last eight
+     years.
+
+6.3  We would like you to offer at least two apprenticeship places in each year
+     of the contract, recruited from the communities near Kirkhaven.
+
+
+
+
+OFFICIAL - COMMERCIAL                                                     Page 7 of 9

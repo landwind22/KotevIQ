@@ -1,0 +1,302 @@
+//! Where a Work Pack's ciphertext is kept, and the names it is kept under.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Mutex, PoisonError};
+
+use kotev_crypto::{ObjectKind, directory, envelope, grant, object};
+use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
+
+use crate::canonical;
+
+/// One stored object.
+///
+/// A name holds parsed identifiers only, so no request text ever becomes part of a storage
+/// key or a path. Its text form is exactly the name the desktop client lists and fetches
+/// (`kotev_app::ports::ObjectName`); a test pins the two together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectName {
+    /// `events/<event uuid>.json`: one signed, encrypted event envelope.
+    Event(EventId),
+    /// `objects/<version uuid>.bin`: one sealed section version.
+    SectionVersion(VersionId),
+    /// `keys/<epoch>-<device uuid>.json`: a content key sealed to one device.
+    KeyGrant { epoch: u32, device_id: DeviceId },
+    /// `keys/<epoch>-recovery.json`: a content key sealed to the organisation's recovery key.
+    RecoveryGrant { epoch: u32 },
+    /// `directory/<serial>.json`: one serial of the Authority's signed device directory.
+    Directory { serial: u64 },
+}
+
+impl ObjectName {
+    /// Reads the request path after `/v1/workpacks/{workpack_id}/`: `events/{event_id}`,
+    /// `objects/{version_id}`, `keys/{epoch}/{device_id or recovery}` or `directory/{serial}`.
+    /// Each name has one accepted spelling.
+    pub fn from_route(tail: &str) -> Option<Self> {
+        match tail.split('/').collect::<Vec<_>>()[..] {
+            ["events", id] => Some(Self::Event(canonical(id)?)),
+            ["objects", id] => Some(Self::SectionVersion(canonical(id)?)),
+            ["keys", epoch, recipient] => Self::grant(epoch, recipient),
+            ["directory", serial] => Some(Self::Directory { serial: canonical(serial)? }),
+            _ => None,
+        }
+    }
+
+    /// Reads a stored name. Only the exact text that `Display` writes is accepted.
+    pub fn parse(name: &str) -> Option<Self> {
+        let (folder, file) = name.split_once('/')?;
+        match folder {
+            "events" => Some(Self::Event(canonical(file.strip_suffix(".json")?)?)),
+            "objects" => Some(Self::SectionVersion(canonical(file.strip_suffix(".bin")?)?)),
+            "keys" => {
+                let (epoch, recipient) = file.strip_suffix(".json")?.split_once('-')?;
+                Self::grant(epoch, recipient)
+            }
+            "directory" => Some(Self::Directory { serial: canonical(file.strip_suffix(".json")?)? }),
+            _ => None,
+        }
+    }
+
+    fn grant(epoch: &str, recipient: &str) -> Option<Self> {
+        let epoch = canonical(epoch)?;
+        Some(if recipient == "recovery" {
+            Self::RecoveryGrant { epoch }
+        } else {
+            Self::KeyGrant { epoch, device_id: canonical(recipient)? }
+        })
+    }
+
+    /// The largest body this kind of object may have.
+    pub const fn max_bytes(self) -> usize {
+        match self {
+            Self::Event(_) => envelope::MAX_ENVELOPE_BYTES,
+            Self::SectionVersion(_) => object::MAX_OBJECT_BYTES,
+            Self::KeyGrant { .. } | Self::RecoveryGrant { .. } => grant::MAX_GRANT_BYTES,
+            Self::Directory { .. } => directory::MAX_DIRECTORY_BYTES,
+        }
+    }
+
+    /// The same object as the desktop client names it, for the checks both sides share.
+    pub fn as_client_name(self) -> kotev_crypto::ObjectName {
+        kotev_crypto::ObjectName::of(match self {
+            Self::Event(event_id) => ObjectKind::Event(event_id),
+            Self::SectionVersion(version_id) => ObjectKind::SectionVersion(version_id),
+            Self::KeyGrant { epoch, device_id } => ObjectKind::KeyGrant { epoch, device_id },
+            Self::RecoveryGrant { epoch } => ObjectKind::RecoveryGrant { epoch },
+            Self::Directory { serial } => ObjectKind::Directory { serial },
+        })
+    }
+}
+
+impl fmt::Display for ObjectName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Event(event_id) => write!(f, "events/{event_id}.json"),
+            Self::SectionVersion(version_id) => write!(f, "objects/{version_id}.bin"),
+            Self::KeyGrant { epoch, device_id } => write!(f, "keys/{epoch}-{device_id}.json"),
+            Self::RecoveryGrant { epoch } => write!(f, "keys/{epoch}-recovery.json"),
+            Self::Directory { serial } => write!(f, "directory/{serial}.json"),
+        }
+    }
+}
+
+/// One line of a Work Pack's index: everything the server knows about an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// What the object is.
+    pub name: ObjectName,
+    /// Its length in bytes.
+    pub size: u64,
+    /// UTC milliseconds. Strictly increasing within a Work Pack in the order objects became
+    /// readable, so a client paging by it never skips an object stored meanwhile.
+    pub stored_at: u64,
+}
+
+/// What a [`Store::put`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Put {
+    /// The bytes are now stored under the name.
+    Created,
+    /// The same bytes were already stored under this name. Nothing changed.
+    AlreadyStored,
+    /// Other bytes are stored under this name. Nothing changed.
+    Conflict,
+    /// The Work Pack was deleted. It takes no new objects.
+    WorkpackDeleted,
+}
+
+/// Storage failed. It carries the I/O error kind only, never a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("storage failed: {0}")]
+pub struct StoreError(pub std::io::ErrorKind);
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.kind())
+    }
+}
+
+/// Immutable object storage, one namespace per Work Pack.
+///
+/// This is the seam for production storage: S3-compatible objects (`SeaweedFS` or Garage) for
+/// the bytes and PostgreSQL for the index. Calls block; the API runs them off the async threads.
+pub trait Store: Send + Sync {
+    /// Stores `bytes` under `name` unless something is already there. `now` is the server
+    /// clock; the entry's `stored_at` is `now`, or one past the Work Pack's newest entry.
+    fn put(&self, workpack_id: WorkpackId, name: ObjectName, bytes: &[u8], now: u64) -> Result<Put, StoreError>;
+    /// The stored bytes, or `None` when nothing is stored under `name`.
+    fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError>;
+    /// Up to `limit` entries with `stored_at` greater than `after`, oldest first.
+    fn index(&self, workpack_id: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError>;
+    /// Removes every object of the Work Pack and refuses new ones from then on.
+    fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError>;
+}
+
+/// The `stored_at` for a new entry: the clock, unless that would not sort after the newest entry.
+pub(crate) fn next_stored_at(now: u64, newest: Option<u64>) -> u64 {
+    newest.map_or(now, |newest| now.max(newest.saturating_add(1)))
+}
+
+/// A store in memory, for tests.
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    workpacks: Mutex<HashMap<WorkpackId, Shelf>>,
+}
+
+#[derive(Debug, Default)]
+struct Shelf {
+    deleted: bool,
+    /// In `stored_at` order.
+    entries: Vec<(IndexEntry, Vec<u8>)>,
+}
+
+impl MemoryStore {
+    /// An empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with_shelf<T>(&self, workpack_id: WorkpackId, f: impl FnOnce(&mut Shelf) -> T) -> T {
+        let mut workpacks = self.workpacks.lock().unwrap_or_else(PoisonError::into_inner);
+        f(workpacks.entry(workpack_id).or_default())
+    }
+}
+
+impl Store for MemoryStore {
+    fn put(&self, workpack_id: WorkpackId, name: ObjectName, bytes: &[u8], now: u64) -> Result<Put, StoreError> {
+        Ok(self.with_shelf(workpack_id, |shelf| {
+            if shelf.deleted {
+                return Put::WorkpackDeleted;
+            }
+            if let Some((_, stored)) = shelf.entries.iter().find(|(entry, _)| entry.name == name) {
+                return if stored == bytes { Put::AlreadyStored } else { Put::Conflict };
+            }
+            let stored_at = next_stored_at(now, shelf.entries.last().map(|(entry, _)| entry.stored_at));
+            let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            shelf.entries.push((IndexEntry { name, size, stored_at }, bytes.to_vec()));
+            Put::Created
+        }))
+    }
+
+    fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.with_shelf(workpack_id, |shelf| {
+            shelf.entries.iter().find(|(entry, _)| entry.name == name).map(|(_, bytes)| bytes.clone())
+        }))
+    }
+
+    fn index(&self, workpack_id: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError> {
+        Ok(self.with_shelf(workpack_id, |shelf| {
+            let entries = shelf.entries.iter().map(|(entry, _)| *entry);
+            entries.filter(|entry| after.is_none_or(|after| entry.stored_at > after)).take(limit).collect()
+        }))
+    }
+
+    fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError> {
+        self.with_shelf(workpack_id, |shelf| *shelf = Shelf { deleted: true, entries: Vec::new() });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kotev_app::ports::{ObjectKind, ObjectName as ClientName};
+    use kotev_testkit::fixtures::id;
+
+    use super::*;
+
+    #[test]
+    fn each_name_is_spelled_exactly_as_the_client_spells_it() {
+        let device_id: DeviceId = id(103);
+        let pairs = [
+            (ObjectName::Event(id(1)), ClientName::of(ObjectKind::Event(id(1)))),
+            (ObjectName::SectionVersion(id(2)), ClientName::of(ObjectKind::SectionVersion(id(2)))),
+            (
+                ObjectName::KeyGrant { epoch: 0, device_id },
+                ClientName::of(ObjectKind::KeyGrant { epoch: 0, device_id }),
+            ),
+            (ObjectName::RecoveryGrant { epoch: 4_000_000_000 }, ClientName::recovery_grant(4_000_000_000)),
+        ];
+        for (ours, theirs) in pairs {
+            assert_eq!(ours.to_string(), theirs.as_str());
+            assert_eq!(ObjectName::parse(theirs.as_str()), Some(ours));
+        }
+        // Restated from the specification, so a change on both sides at once still shows.
+        let event = "events/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.json";
+        assert_eq!(ObjectName::parse(event).map(|name| name.to_string()).as_deref(), Some(event));
+        assert_eq!(ObjectName::KeyGrant { epoch: 3, device_id }.to_string(), format!("keys/3-{device_id}.json"));
+        assert_eq!(ObjectName::RecoveryGrant { epoch: 3 }.to_string(), "keys/3-recovery.json");
+        assert_eq!(ObjectName::Directory { serial: 7 }.to_string(), "directory/7.json");
+    }
+
+    #[test]
+    fn a_stored_name_of_any_other_shape_is_not_ours() {
+        let uuid = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11";
+        for hostile in [
+            "events/../../secrets.json".to_owned(),
+            format!("events/{uuid}.json.tmp"),
+            format!("events/{}.json", uuid.to_uppercase()),
+            format!("objects/{uuid}.json"),
+            format!("keys/03-{uuid}.json"),
+            "keys/3-Recovery.json".to_owned(),
+            "keys/3.json".to_owned(),
+            "directory/07.json".to_owned(),
+            "directory/-7.json".to_owned(),
+            "directory/18446744073709551616.json".to_owned(),
+            "directory/7.bin".to_owned(),
+            "desktop.ini".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(ObjectName::parse(&hostile), None, "{hostile}");
+            assert_eq!(ClientName::parse(&hostile), None, "the client agrees: {hostile}");
+        }
+    }
+
+    #[test]
+    fn a_route_names_an_object_in_one_spelling_only() {
+        let uuid = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11";
+        let device_id: DeviceId = uuid.parse().unwrap();
+        assert_eq!(ObjectName::from_route(&format!("events/{uuid}")), Some(ObjectName::Event(uuid.parse().unwrap())));
+        assert_eq!(
+            ObjectName::from_route(&format!("keys/12/{uuid}")),
+            Some(ObjectName::KeyGrant { epoch: 12, device_id })
+        );
+        assert_eq!(ObjectName::from_route("keys/0/recovery"), Some(ObjectName::RecoveryGrant { epoch: 0 }));
+        assert_eq!(ObjectName::from_route("directory/7"), Some(ObjectName::Directory { serial: 7 }));
+        let hostile_directories = ["directory/07", "directory/+7", "directory/7.json", "directory/", "directory/7/8"];
+        for hostile in hostile_directories {
+            assert_eq!(ObjectName::from_route(hostile), None, "{hostile}");
+        }
+        for hostile in ["keys/+1/recovery", "keys/1/", "events/", "events", "", "/events/x"] {
+            assert_eq!(ObjectName::from_route(hostile), None, "{hostile}");
+        }
+    }
+
+    #[test]
+    fn each_kind_has_its_size_limit() {
+        assert_eq!(ObjectName::Event(id(1)).max_bytes(), 8 * 1024 * 1024);
+        assert_eq!(ObjectName::SectionVersion(id(1)).max_bytes(), 128 * 1024 * 1024);
+        assert_eq!(ObjectName::RecoveryGrant { epoch: 1 }.max_bytes(), 2048);
+        assert_eq!(ObjectName::KeyGrant { epoch: 1, device_id: id(1) }.max_bytes(), 2048);
+        assert_eq!(ObjectName::Directory { serial: 1 }.max_bytes(), 64 * 1024);
+    }
+}

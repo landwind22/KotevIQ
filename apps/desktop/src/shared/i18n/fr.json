@@ -1,0 +1,168 @@
+{
+  "app": {
+    "name": "KotevIQ",
+    "skip": "Aller au contenu",
+    "screens": "Écrans"
+  },
+  "nav": {
+    "desk": "Bureau de l'Autorité",
+    "mySection": "Ma section",
+    "readiness": "Détail de la préparation",
+    "finalPolish": "Finition",
+    "alerts": "Alertes et envois",
+    "pilotMetrics": "Mesures du pilote"
+  },
+  "header": {
+    "lastSynced": "Dernière synchronisation {{time}}, heure de {{city}}",
+    "neverSynced": "Pas encore synchronisé",
+    "offline": "Hors ligne. Tout fonctionne sur ce PC ; les changements se synchronisent au retour de la connexion.",
+    "language": "Langue",
+    "theme": "Thème sombre",
+    "signedIn": "{{person}}, {{role}}"
+  },
+  "role": {
+    "authority": "Autorité",
+    "bid_manager": "Responsable d'offre",
+    "department_lead": "Responsable de département"
+  },
+  "band": {
+    "go": "GO",
+    "intermediate": "INTERMÉDIAIRE",
+    "no_go": "NO-GO",
+    "blocked": "BLOQUÉ",
+    "unscored": "Sans note"
+  },
+  "countdown": {
+    "left": "Encore {{a}} {{b}}",
+    "passed": "Échéance dépassée de {{a}} {{b}}",
+    "tender": "Échéance {{time}} à {{city}}",
+    "yours": "{{time}} chez vous ({{city}})",
+    "unconfirmed": "L'Autorité n'a pas encore confirmé l'échéance"
+  },
+  "desk": {
+    "reference": "réf. {{ref}}",
+    "critical": "Appel d'offres critique : rappels SMS tout du long",
+    "blocked": {
+      "body": "Exigences éliminatoires non satisfaites : {{n}}. L'offre est bloquée quel que soit son pourcentage."
+    },
+    "tiles": {
+      "overall": "Préparation globale",
+      "gates": "Conditions obligatoires ouvertes",
+      "missing": "Documents manquants",
+      "published": "Sections publiées",
+      "publishedValue": "{{published}} sur {{total}}"
+    },
+    "sections": {
+      "title": "Préparation par section",
+      "caption": "Préparation par section, avec les seuils de 60 % et 99 % marqués sur chaque barre",
+      "section": "Section",
+      "readiness": "Préparation",
+      "score": "Note",
+      "verdict": "Verdict",
+      "explain": "{{section}} : afficher les exigences derrière cette note",
+      "gates": "Conditions non remplies : {{n}}",
+      "unknown": "Section inconnue"
+    }
+  },
+  "explain": {
+    "title": "Pourquoi {{section}} obtient {{score}}",
+    "titleUnscored": "Pourquoi {{section}} n'a pas de note",
+    "close": "Fermer",
+    "nothingToScore": "Aucune exigence n'est encore affectée à cette section, elle n'a donc pas de bande.",
+    "basis": "Chaque exigence vaut 1 si elle est satisfaite avec une preuve valide, 0,5 si elle l'est en partie et 0 sinon. La note de la section est la moyenne pondérée, arrondie à l'inférieur.",
+    "requirement": "Exigence",
+    "weight": "Poids",
+    "score": "Note",
+    "why": "Pourquoi",
+    "gate": "Condition éliminatoire non remplie",
+    "clause": "Clause {{clause}}, page {{page}}",
+    "authorityReason": "Motif consigné par l'Autorité : {{reason}}",
+    "noEvidence": "Aucune preuve jointe",
+    "dated": "du {{date}}",
+    "expires": "expire le {{date}}"
+  },
+  "score": {
+    "zero": "0",
+    "half": "0,5",
+    "full": "1"
+  },
+  "reason": {
+    "met_with_evidence": "Satisfaite, avec une preuve valide jointe",
+    "met_by_authority_reason": "Satisfaite sur motif consigné par l'Autorité",
+    "met_but_evidence_expired": "Déclarée satisfaite, mais tous les documents joints ont expiré",
+    "met_without_evidence": "Déclarée satisfaite sans rien de joint",
+    "partly_met": "Partiellement satisfaite",
+    "not_met": "Non satisfaite",
+    "not_found": "Introuvable dans l'offre",
+    "not_answered_yet": "Pas encore traitée"
+  },
+  "evidenceForm": {
+    "extract": "Extrait",
+    "whole_file": "Fichier entier"
+  },
+  "sectionStatus": {
+    "not_started": "Pas commencée",
+    "drafting": "En rédaction",
+    "published": "Publiée",
+    "with_authority": "Chez l'Autorité",
+    "reviewed": "Relue"
+  },
+  "requirementStatus": {
+    "extracted": "En attente d'affectation",
+    "assigned": "Affectée",
+    "in_progress": "En cours",
+    "met": "Satisfaite",
+    "partly_met": "Partiellement satisfaite",
+    "not_met": "Non satisfaite",
+    "not_found": "Introuvable"
+  },
+  "missingStatus": {
+    "open": "Ouvert",
+    "requested": "Demandé"
+  },
+  "department": {
+    "qa_qc": "QA/QC",
+    "hse": "HSE",
+    "finance": "Finances",
+    "core_technical": "Technique",
+    "legal_hr_national_content": "Juridique, RH et contenu local"
+  },
+  "bucket": {
+    "title": "Liste d'actions",
+    "empty": "Rien ne manque.",
+    "unknownOwner": "Responsable absent de la liste des clés de ce PC",
+    "count": "Éléments : {{n}}",
+    "blocker": "Bloque l'offre",
+    "clause": "Clause {{clause}}, page {{page}}",
+    "due": "à rendre le {{date}}"
+  },
+  "workspace": {
+    "title": "Section {{section}}",
+    "requirements": "Vos exigences",
+    "none": "Aucune exigence n'est encore affectée à votre section.",
+    "openSource": "Clause {{clause}}, page {{page}} de {{document}}",
+    "unknownDocument": "le document d'appel d'offres",
+    "passFail": "Éliminatoire",
+    "material": "Contenus suggérés"
+  },
+  "material": {
+    "page": "page {{page}}",
+    "stale": "Périmé",
+    "ownRecord": "Votre historique",
+    "external": "Externe",
+    "effective": "en vigueur le {{date}}"
+  },
+  "placeholder": {
+    "notBuilt": "Cet écran n'est pas encore construit."
+  },
+  "error": {
+    "title": "Cet écran n'a pas pu se charger",
+    "contract": "Le cœur a envoyé des données qui n'ont pas passé les contrôles de l'interface : rien n'est affiché plutôt qu'une information fausse. Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
+    "generic": "Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
+    "retry": "Réessayer"
+  },
+  "noTender": {
+    "title": "Aucun appel d'offres ouvert",
+    "body": "Quand un appel d'offres est partagé avec votre clé, il apparaît ici."
+  }
+}

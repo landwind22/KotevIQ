@@ -1,0 +1,12 @@
+# What each window may call. tauri-build generates an `allow-` permission for each app command
+# listed in build.rs; a capability names one of these sets, never a single command or a wildcard.
+
+[[set]]
+identifier = "main-window"
+description = "The five read commands the interface calls: session, sync status, Authority Desk, own section, open a source page."
+permissions = ["allow-session", "allow-sync-status", "allow-authority-desk", "allow-my-section", "allow-open-source"]
+
+[[set]]
+identifier = "polish-window"
+description = "Final Polish: the session, the Authority Desk it polishes, and opening a cited source page."
+permissions = ["allow-session", "allow-authority-desk", "allow-open-source"]

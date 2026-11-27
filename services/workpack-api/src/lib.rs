@@ -1,0 +1,52 @@
+//! Phase 3 hosted Work Pack API (FR-103). It stores ciphertext only.
+//!
+//! A client keeps its Work Pack here, in a region it chooses, instead of in a shared folder.
+//! The server holds no content key and never decrypts. It learns object sizes, times and
+//! identifiers, and nothing else (spec section 2.7: the operator sees only ciphertext).
+//!
+//! # What it serves
+//!
+//! | Request | Meaning |
+//! |---|---|
+//! | `PUT`, `GET /v1/workpacks/{workpack_id}/events/{event_id}` | one sync envelope, at most 8 MiB |
+//! | `PUT`, `GET /v1/workpacks/{workpack_id}/objects/{version_id}` | one sealed section version, at most 128 MiB |
+//! | `PUT`, `GET /v1/workpacks/{workpack_id}/keys/{epoch}/{device_id or recovery}` | one key grant, at most 2 KiB, signed by a device of the Work Pack for exactly that slot |
+//! | `PUT`, `GET /v1/workpacks/{workpack_id}/directory/{serial}` | one serial of the signed device directory, at most 64 KiB; `PUT` by the Authority's device only |
+//! | `GET /v1/workpacks/{workpack_id}/index?after={cursor}` | the stored names, oldest first, in pages |
+//! | `DELETE /v1/workpacks/{workpack_id}` | early deletion (FR-88), by the Authority's device only |
+//! | `GET /healthz` | liveness, unauthenticated |
+//!
+//! Objects are immutable: `201` when created, `200` when the same bytes are already stored,
+//! `409` when other bytes are. Every request except `/healthz` is signed by a registered
+//! device ([`auth`]). The devices of each Work Pack come from a [`Registry`] file.
+//!
+//! Refusals: `400` malformed path or query, or an envelope, grant or directory that does not
+//! verify for its path; `401` unauthenticated; `403` not a member, a grant signed by a device
+//! outside the Work Pack, or not the Authority's device for a delete or a directory; `404` nothing stored; `408` past
+//! [`api::REQUEST_TIMEOUT`]; `410` a `PUT` into a deleted Work Pack; `413` over the size limit;
+//! `429` over the device's rate; `503` busy. Each body is `{"error":"<kind>"}` and nothing else.
+//!
+//! # Deliberately not here yet
+//!
+//! - Production storage. [`Store`] is the seam for S3-compatible storage (`SeaweedFS` or
+//!   Garage) with PostgreSQL holding object IDs, sizes and times. [`FsStore`] and
+//!   [`MemoryStore`] implement it today.
+//! - Registry management over the API. The registry is a file read at start.
+//! - WebSocket notifications of new versions. Clients poll the index.
+
+pub mod api;
+pub mod auth;
+pub mod fs_store;
+pub mod registry;
+pub mod store;
+
+pub use api::{App, Clock, router};
+pub use fs_store::FsStore;
+pub use registry::{Registry, Role};
+pub use store::{IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError};
+
+/// Parses `text` only if it is the one spelling `T` writes for that value: no leading zeros,
+/// no `+`, no upper-case or braced UUIDs. One value, one name.
+pub(crate) fn canonical<T: std::str::FromStr + std::fmt::Display>(text: &str) -> Option<T> {
+    text.parse().ok().filter(|value: &T| value.to_string() == text)
+}
