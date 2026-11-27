@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kotev_app::ports::{NotificationRoute, PortError, PortErrorKind};
-use kotev_deadline::due::due;
+use kotev_app::ports::{LocalPolicy as _, NotificationRoute, PortError, PortErrorKind};
 use kotev_deadline::plan::{Audience, NotificationRow, Recipient};
+use kotev_deadline::schedule::tick;
 use kotev_domain::ids::{KeyId, NotificationId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::org::Role;
@@ -42,10 +42,10 @@ pub struct Delivery {
 impl App {
     /// Sends every external reminder row due at `now` through the route for its channel.
     ///
-    /// Which rows are due is `kotev_deadline::due`: only for a confirmed deadline that has not
-    /// passed, only to a recipient the audience still includes, and never an SMS in quiet
-    /// hours. Each message carries only the three fields C-12 allows. Nothing is recorded
-    /// here; the caller writes each [`Delivery`] to the reminder log.
+    /// Which rows are due is `kotev_deadline::schedule::tick`: only for a confirmed deadline
+    /// that has not passed, only to a recipient the audience still includes, and never an SMS
+    /// in quiet hours. Each message carries only the three fields C-12 allows. Nothing is
+    /// recorded here; the caller writes each [`Delivery`] to the reminder log.
     pub fn deliver_due(
         &self,
         rows: &[NotificationRow],
@@ -54,6 +54,7 @@ impl App {
         now: UtcMillis,
     ) -> Result<Vec<Delivery>, CommandError> {
         let directory = self.org.current()?;
+        let sms_enabled = self.store.org_policy()?.sms_enabled;
         let mut deliveries = Vec::new();
         for workpack_id in self.workpacks()? {
             let state = self.service.view(workpack_id)?.state;
@@ -71,7 +72,9 @@ impl App {
                 authority: Recipient { key_id: authority, tz: payload.deadline.tz.clone() },
                 bid_manager: None,
             };
-            for row in due(rows, &state, &audience, now).send {
+            // shortcut: the tick's cancel, escalate and create lists are dropped, because kotev-store
+            // has no notification API yet; apply them in one transaction before sending once it has.
+            for row in tick(rows, &state, &audience, sms_enabled, now).send {
                 let Some(stored) = rows.iter().find(|r| r.notification_id == row.notification_id) else { continue };
                 let channel = stored.slot.channel;
                 if !channel.is_external() {

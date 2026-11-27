@@ -8,7 +8,7 @@ use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
 use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{DeviceId, EventId, SectionId, TenderId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, EventId, KeyId, SectionId, TenderId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::org::Roster;
 use kotev_domain::policy::OrgPolicy;
@@ -296,6 +296,25 @@ pub struct GenerationRequest {
 /// Mode A: the local model. Its output is data to check, never a decision.
 pub trait TextGenerator: Send + Sync {
     fn generate_json(&self, request: &GenerationRequest) -> PortResult<String>;
+}
+
+/// One row of the external send log. It holds the excerpt's SHA-256, never the excerpt (C-13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSendRecord {
+    pub send_id: Uuid7,
+    pub tender_id: TenderId,
+    pub provider: String,
+    pub excerpt_hash: Sha256Hex,
+    /// How many spans redaction replaced before the send.
+    pub redactions: u32,
+    pub confirmed_by: KeyId,
+    pub sent_at: UtcMillis,
+}
+
+/// The external send log on this PC (C-13). The Mode B client appends a send's row before the
+/// request leaves, and sends nothing when the append fails.
+pub trait ExternalSendLog: Send + Sync {
+    fn append(&self, record: ExternalSendRecord) -> PortResult<()>;
 }
 
 pub trait Embedder: Send + Sync {

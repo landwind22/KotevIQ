@@ -34,6 +34,7 @@ fn row(n: u64, at: &str, channel: Channel, recipient: u64) -> NotificationRow {
         slot: Slot {
             scheduled_at: ts(at),
             tender_id: tender_id(),
+            deadline_at: deadline().at,
             reminder: Reminder::Deadline,
             channel,
             recipient: id(recipient),

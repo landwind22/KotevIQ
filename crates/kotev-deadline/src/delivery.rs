@@ -3,7 +3,7 @@
 
 use kotev_domain::DomainError;
 use kotev_domain::ids::DeviceId;
-use kotev_domain::notification::{DeliveryStep, NotificationStatus, max_attempts};
+use kotev_domain::notification::{DeliveryStep, MAX_RETRY_WAIT_MS, NotificationStatus, max_attempts};
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,8 @@ pub const EMAIL_RETRY_AFTER_MS: i64 = 15 * MINUTE_MS;
 /// The specification gives no SMS interval. Five minutes leaves time for both tries and the
 /// next route while the reminder still matters.
 pub const SMS_RETRY_AFTER_MS: i64 = 5 * MINUTE_MS;
+// A longer interval would be cut short by `NotificationStatus::as_of`.
+const _: () = assert!(EMAIL_RETRY_AFTER_MS <= MAX_RETRY_WAIT_MS && SMS_RETRY_AFTER_MS <= MAX_RETRY_WAIT_MS);
 
 /// The standby PC waits this long after `scheduled_at` for the Authority's PC to try.
 pub const STANDBY_WAIT_MS: i64 = 15 * MINUTE_MS;
@@ -121,9 +123,9 @@ pub fn after_failure(
     })
 }
 
-/// Whether a standby PC sends `row`, one of the rows [`due`](crate::due::due) returns on that
-/// PC: an external reminder at least fifteen minutes past its time, with no attempt from the
-/// Authority's PC in the synced log, that the standby has not already sent or claimed. A
+/// Whether a standby PC sends `row`, one of the rows [`tick`](crate::schedule::tick) sends on
+/// that PC: an external reminder at least fifteen minutes past its time, with no attempt from
+/// the Authority's PC in the synced log, that the standby has not already sent or claimed. A
 /// standby whose own claim lapsed, or whose own try failed, sends again. A rare duplicate, when
 /// the Authority's attempt has not synced yet, is better than a missed deadline.
 pub fn standby_may_send(row: &NotificationRow, log: &[Attempt], authority_device: DeviceId, now: UtcMillis) -> bool {

@@ -81,11 +81,28 @@ pub enum OwnershipRule {
     AllEqual,
 }
 
+/// The Mode B provider the organisation chose (FR-102). The cloud client is built from this record:
+/// it sends only to `base_url` and asks only for `model`, so the verified contract covers where
+/// each request goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModeBProvider {
     pub name: NonEmptyText,
+    /// The API root the contract covers, such as `https://llm.example/v1`. A policy saved before
+    /// this field existed has none, and its provider is not verified.
+    pub base_url: Option<NonEmptyText>,
+    /// The model the client asks for at `base_url`. Missing means not verified, as for `base_url`.
+    pub model: Option<NonEmptyText>,
     /// When someone checked the provider's no-retention, no-training contract (FR-102).
     pub contract_verified_at: Option<UtcMillis>,
+}
+
+impl ModeBProvider {
+    /// The address and model, once the contract was verified for them. `None` means Mode B
+    /// sends nothing to this provider.
+    pub fn verified_endpoint(&self) -> Option<(&NonEmptyText, &NonEmptyText)> {
+        self.contract_verified_at?;
+        Some((self.base_url.as_ref()?, self.model.as_ref()?))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,27 +153,62 @@ pub struct ModeBRequest {
     pub preview_confirmed: bool,
 }
 
-/// Leave to send one excerpt, the one the user confirmed, to the verified provider once. Only
-/// `OrgPolicy::permit_mode_b` makes one. It cannot be copied, and the cloud client takes it by
-/// value, so one send spends it.
+/// How long a permit may wait between the policy check and the send. The send follows the preview
+/// confirmation at once, so a minute covers a slow PC and bounds how long a permit outlives a policy change.
+pub const PERMIT_LIFETIME_MS: i64 = 60_000;
+
+/// Leave to send one excerpt, the one the user confirmed, to the verified provider once, within
+/// [`PERMIT_LIFETIME_MS`] of the policy check. Only `OrgPolicy::permit_mode_b` makes one. It
+/// cannot be copied, and the cloud client takes it by value, so one send spends it.
 ///
 /// ```compile_fail
 /// fn copy(permit: &kotev_domain::policy::SendPermit) -> kotev_domain::policy::SendPermit {
 ///     permit.clone()
 /// }
 /// ```
+///
+/// ```compile_fail
+/// let _ = kotev_domain::policy::SendPermit::default();
+/// ```
+///
+/// ```compile_fail
+/// let _: kotev_domain::policy::SendPermit = serde_json::from_str("{}").unwrap();
+/// ```
+///
+/// ```compile_fail
+/// use kotev_domain::policy::{ModeBProvider, ModeBRequest, SendPermit};
+/// fn forge(provider: ModeBProvider, r: ModeBRequest, now: kotev_domain::time::UtcMillis) -> SendPermit {
+///     SendPermit {
+///         provider,
+///         tender_id: r.tender_id,
+///         confirmed_by: r.confirmed_by,
+///         excerpt_hash: r.excerpt_hash,
+///         redactions: r.redactions,
+///         issued_at: now,
+///     }
+/// }
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct SendPermit {
-    provider: NonEmptyText,
+    provider: ModeBProvider,
     tender_id: TenderId,
     confirmed_by: KeyId,
     excerpt_hash: Sha256Hex,
     redactions: u32,
+    issued_at: UtcMillis,
 }
 
 impl SendPermit {
-    pub fn provider(&self) -> &str {
-        self.provider.as_str()
+    /// The verified provider record, as the policy held it when the permit was made. The cloud
+    /// client spends the permit only if it was built from this same record.
+    pub const fn provider(&self) -> &ModeBProvider {
+        &self.provider
+    }
+
+    /// Whether the permit may be spent at `now`: no older than [`PERMIT_LIFETIME_MS`], and not
+    /// dated ahead of the clock.
+    pub fn is_live_at(&self, now: UtcMillis) -> bool {
+        (0..=PERMIT_LIFETIME_MS).contains(&now.get().saturating_sub(self.issued_at.get()))
     }
 
     pub const fn tender_id(&self) -> TenderId {
@@ -180,15 +232,15 @@ impl SendPermit {
 impl OrgPolicy {
     /// A Mode B send needs the lock off, a verified provider, no never-send item,
     /// redaction passed and the preview confirmed (C-13). The permit is bound to the excerpt
-    /// the user confirmed.
-    pub fn permit_mode_b(&self, request: ModeBRequest) -> Result<SendPermit, DomainError> {
+    /// the user confirmed, to the provider record, and to `now`, when the policy said yes.
+    pub fn permit_mode_b(&self, request: ModeBRequest, now: UtcMillis) -> Result<SendPermit, DomainError> {
         if self.mode_a_lock {
             return Err(DomainError::ModeLocked);
         }
         let provider = self
             .mode_b_provider
             .as_ref()
-            .filter(|p| p.contract_verified_at.is_some())
+            .filter(|p| p.verified_endpoint().is_some())
             .ok_or(DomainError::ProviderNotVerified)?;
         if request.includes_never_send_item {
             return Err(DomainError::NeverSendItem);
@@ -200,11 +252,12 @@ impl OrgPolicy {
             return Err(DomainError::PreviewNotConfirmed);
         }
         Ok(SendPermit {
-            provider: provider.name.clone(),
+            provider: provider.clone(),
             tender_id: request.tender_id,
             confirmed_by: request.confirmed_by,
             excerpt_hash: request.excerpt_hash,
             redactions: request.redactions,
+            issued_at: now,
         })
     }
 }
@@ -226,25 +279,34 @@ mod tests {
         }
     }
 
-    fn policy_with_verified_provider() -> OrgPolicy {
-        OrgPolicy {
-            mode_b_provider: Some(ModeBProvider {
-                name: NonEmptyText::new("on-prem vLLM").unwrap(),
-                contract_verified_at: Some(UtcMillis::new(1).unwrap()),
-            }),
-            ..OrgPolicy::default()
+    const NOW: i64 = 1_790_000_000_000;
+
+    fn at(millis: i64) -> UtcMillis {
+        UtcMillis::new(millis).unwrap()
+    }
+
+    fn verified_provider() -> ModeBProvider {
+        ModeBProvider {
+            name: NonEmptyText::new("on-prem vLLM").unwrap(),
+            base_url: Some(NonEmptyText::new("https://llm.example/v1").unwrap()),
+            model: Some(NonEmptyText::new("qwen3-32b").unwrap()),
+            contract_verified_at: Some(at(1)),
         }
+    }
+
+    fn policy_with_verified_provider() -> OrgPolicy {
+        OrgPolicy { mode_b_provider: Some(verified_provider()), ..OrgPolicy::default() }
     }
 
     #[test]
     fn c_13_mode_b_is_off_by_default() {
-        assert_eq!(OrgPolicy::default().permit_mode_b(ready()), Err(DomainError::ProviderNotVerified));
+        assert_eq!(OrgPolicy::default().permit_mode_b(ready(), at(NOW)), Err(DomainError::ProviderNotVerified));
     }
 
     #[test]
     fn fr_71_the_mode_a_lock_overrides_everything() {
         let locked = OrgPolicy { mode_a_lock: true, ..policy_with_verified_provider() };
-        assert_eq!(locked.permit_mode_b(ready()), Err(DomainError::ModeLocked));
+        assert_eq!(locked.permit_mode_b(ready(), at(NOW)), Err(DomainError::ModeLocked));
     }
 
     #[test]
@@ -253,7 +315,31 @@ mod tests {
         if let Some(provider) = policy.mode_b_provider.as_mut() {
             provider.contract_verified_at = None;
         }
-        assert_eq!(policy.permit_mode_b(ready()), Err(DomainError::ProviderNotVerified));
+        assert_eq!(policy.permit_mode_b(ready(), at(NOW)), Err(DomainError::ProviderNotVerified));
+    }
+
+    #[test]
+    fn fr_102_a_provider_with_no_address_or_no_model_is_not_verified() {
+        let no_address = ModeBProvider { base_url: None, ..verified_provider() };
+        let no_model = ModeBProvider { model: None, ..verified_provider() };
+        for provider in [no_address, no_model] {
+            assert_eq!(provider.verified_endpoint(), None);
+            let policy = OrgPolicy { mode_b_provider: Some(provider), ..OrgPolicy::default() };
+            assert_eq!(policy.permit_mode_b(ready(), at(NOW)), Err(DomainError::ProviderNotVerified));
+        }
+    }
+
+    #[test]
+    fn fr_102_a_policy_saved_before_the_provider_address_existed_loads_and_is_not_verified() {
+        let mut saved = serde_json::to_value(OrgPolicy::default()).unwrap();
+        saved["mode_b_provider"] = serde_json::json!({"name": "on-prem vLLM", "contract_verified_at": 1});
+        let policy: OrgPolicy = serde_json::from_value(saved).unwrap();
+        let provider = policy.mode_b_provider.clone().unwrap();
+        assert_eq!((provider.base_url, provider.model, provider.contract_verified_at), (None, None, Some(at(1))));
+        assert_eq!(policy.permit_mode_b(ready(), at(NOW)), Err(DomainError::ProviderNotVerified));
+        let round_trip: OrgPolicy =
+            serde_json::from_str(&serde_json::to_string(&policy_with_verified_provider()).unwrap()).unwrap();
+        assert_eq!(round_trip, policy_with_verified_provider());
     }
 
     #[test]
@@ -262,21 +348,30 @@ mod tests {
         let never_send = ModeBRequest { includes_never_send_item: true, ..ready() };
         let unredacted = ModeBRequest { redaction_passed: false, ..ready() };
         let unconfirmed = ModeBRequest { preview_confirmed: false, ..ready() };
-        assert_eq!(policy.permit_mode_b(never_send), Err(DomainError::NeverSendItem));
-        assert_eq!(policy.permit_mode_b(unredacted), Err(DomainError::RedactionNotPassed));
-        assert_eq!(policy.permit_mode_b(unconfirmed), Err(DomainError::PreviewNotConfirmed));
+        assert_eq!(policy.permit_mode_b(never_send, at(NOW)), Err(DomainError::NeverSendItem));
+        assert_eq!(policy.permit_mode_b(unredacted, at(NOW)), Err(DomainError::RedactionNotPassed));
+        assert_eq!(policy.permit_mode_b(unconfirmed, at(NOW)), Err(DomainError::PreviewNotConfirmed));
     }
 
     #[test]
     fn c_13_a_permit_names_the_verified_provider() {
-        let permit = policy_with_verified_provider().permit_mode_b(ready()).unwrap();
-        assert_eq!(permit.provider(), "on-prem vLLM");
+        let permit = policy_with_verified_provider().permit_mode_b(ready(), at(NOW)).unwrap();
+        assert_eq!(permit.provider(), &verified_provider());
+    }
+
+    #[test]
+    fn c_13_a_permit_lives_one_minute_from_the_policy_check_and_never_before_it() {
+        let permit = policy_with_verified_provider().permit_mode_b(ready(), at(NOW)).unwrap();
+        let live = |offset: i64| permit.is_live_at(at(NOW + offset));
+        assert!(live(0) && live(PERMIT_LIFETIME_MS));
+        assert!(!live(PERMIT_LIFETIME_MS + 1), "older than its lifetime");
+        assert!(!live(-1), "dated ahead of the clock");
     }
 
     #[test]
     fn c_13_a_permit_carries_the_excerpt_and_the_confirmation_the_user_gave() {
         let request = ready();
-        let permit = policy_with_verified_provider().permit_mode_b(request.clone()).unwrap();
+        let permit = policy_with_verified_provider().permit_mode_b(request.clone(), at(NOW)).unwrap();
         assert_eq!(permit.excerpt_hash(), &request.excerpt_hash);
         assert_eq!(
             (permit.tender_id(), permit.confirmed_by(), permit.redactions()),

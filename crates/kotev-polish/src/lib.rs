@@ -5,7 +5,8 @@
 //! suggestion and the sources it cites: every figure, name and claim in it must come from a cited
 //! source. A suggestion that fails, or that cites no source or a source it was not given,
 //! becomes a flagged gap and inserts nothing (C-09). The model never
-//! decides that a requirement is met, and any `TextGenerator` serves, local or Mode B.
+//! decides that a requirement is met. Any `TextGenerator` serves. A cloud model is not one: Mode B
+//! goes only through `CloudClient::send`, so Final Polish runs on the local model.
 //!
 //! The crate performs no I/O. Passages arrive from the caller, and the model and identifiers
 //! through the ports in `kotev_app::ports`.

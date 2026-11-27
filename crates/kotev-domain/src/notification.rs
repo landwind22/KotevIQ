@@ -89,6 +89,11 @@ pub enum AlertCode {
 /// than a missed deadline. A live sender slower than the lease causes one too.
 pub const CLAIM_LEASE_MS: i64 = 5 * 60_000;
 
+/// The longest a stored retry time may hold a reminder back: the longest retry interval, the
+/// fifteen minutes between email tries. A retry dated further ahead was written by a clock that
+/// was fast, or has since stepped back, and is due at once.
+pub const MAX_RETRY_WAIT_MS: i64 = 15 * 60_000;
+
 /// Where a reminder row stands. Every status that has a way out carries the instant that way
 /// opens, so whichever process reads the row next can act on it with nothing held in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +111,8 @@ pub enum NotificationStatus {
     Failed {
         retry_at: UtcMillis,
     },
-    /// Every retry and every route failed. The Authority Desk shows it.
+    /// Every retry and every route failed, or no retry could run before the deadline. The
+    /// Authority Desk shows it.
     Escalated,
     /// Withdrawn, for example because the deadline moved.
     Cancelled,
@@ -124,23 +130,30 @@ pub enum DeliveryStep {
     Failed {
         retry_at: UtcMillis,
     },
-    /// No retry is left on any route.
+    /// No retry is left on any route, or none can run before the deadline.
     Escalate,
     Cancel,
 }
 
 impl NotificationStatus {
-    /// The status as it stands at `now`. A claim [`CLAIM_LEASE_MS`] or more away from `now` has
-    /// lapsed, and the row is scheduled again: the process that made it stopped, or the clock
-    /// stepped back after it, and a claim dated ahead would otherwise hold for the whole step.
-    /// Read a stored status through this before deciding what to do with the row; the store's
-    /// claim and cancel then compare against the stored value, so two processes cannot both act
-    /// on one lapsed claim.
+    /// The status as it stands at `now`. Read a stored status through this before deciding what
+    /// to do with the row; the store's claim, cancel and escalate then compare against the stored
+    /// value, so two processes cannot both act on one row.
+    ///
+    /// - A claim [`CLAIM_LEASE_MS`] or more away from `now` has lapsed: the process that made it
+    ///   stopped, or the clock stepped back after it. Whether its message left is unknown, so it
+    ///   reads as a failed attempt whose retry is due when the claim lapsed, or now for a claim
+    ///   dated ahead, which would otherwise hold for the whole step back.
+    /// - A retry dated more than [`MAX_RETRY_WAIT_MS`] ahead is due now, for the same reason.
     #[must_use]
-    pub const fn as_of(self, now: UtcMillis) -> Self {
+    pub fn as_of(self, now: UtcMillis) -> Self {
         match self {
             Self::Sending { claimed_at } if now.get().abs_diff(claimed_at.get()) >= CLAIM_LEASE_MS.unsigned_abs() => {
-                Self::Scheduled
+                let lapsed = UtcMillis::new(claimed_at.get().saturating_add(CLAIM_LEASE_MS)).unwrap_or(now);
+                Self::Failed { retry_at: lapsed.min(now) }
+            }
+            Self::Failed { retry_at } if retry_at.get().saturating_sub(now.get()) > MAX_RETRY_WAIT_MS => {
+                Self::Failed { retry_at: now }
             }
             status => status,
         }
@@ -238,14 +251,29 @@ mod tests {
         let sending = S::Sending { claimed_at: at(0) };
         assert_eq!(CLAIM_LEASE_MS, 300_000);
         assert_eq!(sending.as_of(at(CLAIM_LEASE_MS - 1)), sending, "a live sender keeps its claim");
-        assert_eq!(sending.as_of(at(CLAIM_LEASE_MS)), S::Scheduled);
-        let lapsed = sending.as_of(at(CLAIM_LEASE_MS));
+        let lapsed = S::Failed { retry_at: at(CLAIM_LEASE_MS) };
+        assert_eq!(sending.as_of(at(CLAIM_LEASE_MS)), lapsed, "a retry due when the claim lapsed");
+        assert_eq!(sending.as_of(at(3 * CLAIM_LEASE_MS)), lapsed, "still due from when it lapsed");
         assert_eq!(
             lapsed.after(DeliveryStep::Claim { at: at(CLAIM_LEASE_MS) }),
             Ok(S::Sending { claimed_at: at(CLAIM_LEASE_MS) })
         );
         assert_eq!(lapsed.after(DeliveryStep::Cancel), Ok(S::Cancelled));
+        assert_eq!(lapsed.after(DeliveryStep::Escalate), Ok(S::Escalated));
         assert_eq!(S::Failed { retry_at: at(5) }.as_of(at(i64::from(u32::MAX))), S::Failed { retry_at: at(5) });
+    }
+
+    #[test]
+    fn e_10_a_retry_time_holds_a_reminder_no_longer_than_the_longest_retry_interval() {
+        // A fast clock stored this retry time. Once the clock is right, the retry is due at once.
+        use NotificationStatus as S;
+        assert_eq!(MAX_RETRY_WAIT_MS, 15 * 60_000);
+        let now = at(0);
+        let on_time = S::Failed { retry_at: at(MAX_RETRY_WAIT_MS) };
+        assert_eq!(on_time.as_of(now), on_time, "an email retry fifteen minutes out keeps its time");
+        let too_far = S::Failed { retry_at: at(MAX_RETRY_WAIT_MS + 1) };
+        assert_eq!(too_far.as_of(now), S::Failed { retry_at: now });
+        assert_eq!(S::Failed { retry_at: at(12 * 3_600_000) }.as_of(now), S::Failed { retry_at: now });
     }
 
     #[test]
@@ -255,8 +283,9 @@ mod tests {
         use NotificationStatus as S;
         let sending = S::Sending { claimed_at: at(86_400_000) };
         assert_eq!(sending.as_of(at(86_400_000 - CLAIM_LEASE_MS + 1)), sending, "a small step back keeps the claim");
-        assert_eq!(sending.as_of(at(86_400_000 - CLAIM_LEASE_MS)), S::Scheduled);
-        assert_eq!(sending.as_of(at(0)), S::Scheduled);
+        let stepped_back = at(86_400_000 - CLAIM_LEASE_MS);
+        assert_eq!(sending.as_of(stepped_back), S::Failed { retry_at: stepped_back });
+        assert_eq!(sending.as_of(at(0)), S::Failed { retry_at: at(0) });
     }
 
     #[test]

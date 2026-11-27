@@ -115,7 +115,7 @@ Nothing in these tables is synced.
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
 | `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09) |
 | `notification`, `reminder_log`, `staged_trigger` | as in the specification | Reminders and the copies placed outside the app |
-| `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13) |
+| `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). The row is written before the request leaves. No adapter writes this table yet: the store does not implement the `ExternalSendLog` port |
 | `org_policy` | `id` = 1 | The organisation policy as JSON |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
 | `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |

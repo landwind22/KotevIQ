@@ -6,8 +6,8 @@
 //! has matched their SHA-256 against the [`MANIFEST`].
 //!
 //! Mode B, only with the `mode-b` feature: `CloudClient::send` spends one `SendPermit` (C-13) on
-//! the one excerpt the user confirmed, and returns that send's `ExternalSendRecord`, the send log
-//! row.
+//! the one excerpt the user confirmed, at the address the verified provider record names, and
+//! stores the send's row in the `ExternalSendLog` before the request leaves.
 //!
 //! Model output is untrusted. It is held to the request's JSON Schema by the server, then
 //! parsed, bounded and checked against the same schema here before a caller sees it. Keys never
@@ -26,7 +26,7 @@ mod manifest;
 use thiserror::Error;
 
 #[cfg(feature = "mode-b")]
-pub use cloud::{CloudClient, ExternalSendRecord, Sent, excerpt_hash};
+pub use cloud::{CloudClient, CloudRequest, excerpt_hash};
 pub use http::ApiKey;
 pub use llama::{API_KEY_ENV, LlamaClient, llama_server_args};
 pub use manifest::{MANIFEST, ModelEntry, ModelRole, Pin, Tier, VerifiedModel, model_for, verify_model};
@@ -39,6 +39,9 @@ pub enum AiError {
     #[cfg(feature = "mode-b")]
     #[error("a Mode B address must be https, or plain http on this PC")]
     NotHttps,
+    #[cfg(feature = "mode-b")]
+    #[error("the Mode B provider has no verified contract for an address and a model (FR-102)")]
+    ProviderNotVerified,
     #[error("the model server address is malformed")]
     MalformedUrl,
     #[error("an API key must be printable ASCII without spaces")]

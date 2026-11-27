@@ -4,10 +4,10 @@
 //! Nothing here reads a clock, a file or a network. The current time is always an argument,
 //! so every rule can be tested at any instant, across any daylight-saving change.
 //!
-//! - [`plan`] turns a tender into the notifications it should have, and works out which stored
-//!   rows to cancel and which to create when something changes (handler E-02).
+//! - [`plan`] turns a tender into the notifications it should have.
+//! - [`schedule`] runs one scheduler tick: it moves the stored rows to the plan and picks the
+//!   rows to send now, cancel or escalate (handlers E-02 and E-10).
 //! - [`quiet`] holds SMS back from 21:00 to 07:00 in the recipient's zone.
-//! - [`due`] picks the rows to send now and marks the ones a sleeping PC missed (handler E-10).
 //! - [`delivery`] decides what happens after a failed attempt, and when a standby PC steps in.
 //! - [`countdown`] writes the Authority Desk countdown line (N-04, FR-89).
 //! - [`clock`] flags a PC clock that is more than two minutes off (N-19).
@@ -15,9 +15,9 @@
 pub mod clock;
 pub mod countdown;
 pub mod delivery;
-pub mod due;
 pub mod plan;
 pub mod quiet;
+pub mod schedule;
 
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ZonedDateTime};

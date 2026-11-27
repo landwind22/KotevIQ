@@ -8,10 +8,9 @@ use common::{Table, authority_in, confirmed, times};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
-use kotev_deadline::plan::{
-    Audience, NewRow, Recipient, Reminder, Slot, deadline_reminder_times, dedupe_key, plan, replan,
-};
+use kotev_deadline::plan::{Audience, NewRow, Recipient, Reminder, Slot, deadline_reminder_times, dedupe_key, plan};
 use kotev_deadline::quiet::sms_time;
+use kotev_deadline::schedule::{Tick, tick};
 use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, EventBody, MilestoneSet};
 use kotev_domain::ids::{DeadlineChangeId, MilestoneId, TenderId};
 use kotev_domain::notification::NotificationStatus;
@@ -271,7 +270,7 @@ fn n03_a_milestone_left_after_a_moved_deadline_is_not_reminded() {
     assert_eq!(milestone_times(&slots, milestone, Channel::Email), [ts("2027-03-04T08:00:00Z")]);
 }
 
-// ---- replan -----------------------------------------------------------------------------
+// ---- tick: moving the stored rows to the plan ---------------------------------------------
 
 #[test]
 fn dedupe_planning_twice_yields_the_same_rows() {
@@ -281,9 +280,9 @@ fn dedupe_planning_twice_yields_the_same_rows() {
     assert_eq!(plan(&world.state(), &audience, true), first);
 
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &first, world.now));
+    table.tick(&world.state(), &audience, true, world.now);
     assert_eq!(table.rows.len(), first.len());
-    let again = replan(&table.rows, &plan(&world.state(), &audience, true), world.now);
+    let again = tick(&table.rows, &world.state(), &audience, true, world.now);
     assert!(again.is_empty(), "{again:?}");
 }
 
@@ -292,7 +291,7 @@ fn e_02_a_moved_deadline_cancels_every_pending_row_and_creates_the_new_ones() {
     let mut world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), world.now));
+    table.tick(&world.state(), &audience, true, world.now);
 
     // The D-14 reminders went out on 24 February. One later row failed and awaits a retry.
     let now = ts("2027-02-25T10:00:00Z");
@@ -305,9 +304,14 @@ fn e_02_a_moved_deadline_cancels_every_pending_row_and_creates_the_new_ones() {
     table.set_status(failed, NotificationStatus::Failed { retry_at: ts("2027-02-25T09:15:00Z") });
 
     move_deadline(&mut world, "2027-03-18T15:00:00Z");
-    let change = replan(&table.rows, &plan(&world.state(), &audience, true), now);
+    let change = tick(&table.rows, &world.state(), &audience, true, now);
 
-    let pending: BTreeSet<_> = table.rows.iter().filter(|r| r.is_pending()).map(|r| r.notification_id).collect();
+    let pending: BTreeSet<_> = table
+        .rows
+        .iter()
+        .filter(|r| matches!(r.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. }))
+        .map(|r| r.notification_id)
+        .collect();
     assert_eq!(change.cancel.iter().copied().collect::<BTreeSet<_>>(), pending);
     assert!(change.cancel.contains(&failed));
     assert!(sent.iter().all(|id| !change.cancel.contains(id)), "sent rows are never touched");
@@ -325,17 +329,19 @@ fn e_02_a_moved_deadline_cancels_every_pending_row_and_creates_the_new_ones() {
     .collect();
     assert_eq!(new_times, expected);
 
-    table.apply(&change);
-    assert!(replan(&table.rows, &plan(&world.state(), &audience, true), now).is_empty(), "E-02 is idempotent");
+    table.apply(&change, now);
+    let again = tick(&table.rows, &world.state(), &audience, true, now);
+    assert!(again.is_empty(), "E-02 is idempotent: {again:?}");
 }
 
 #[test]
-fn e_02_a_slot_the_new_deadline_shares_with_the_old_one_is_kept() {
-    // A move of exactly one week puts the new D-14 on the old D-7: same alert, same time slot.
+fn e_02_a_slot_the_new_deadline_shares_with_the_old_one_is_planned_again_for_the_new_deadline() {
+    // A move of exactly one week puts the new D-14 at the time of the old D-7. The old row, and its
+    // copies staged outside the app, state the old deadline, so it is withdrawn and replaced.
     let mut world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, false), world.now));
+    table.tick(&world.state(), &audience, false, world.now);
     let old_d7: Vec<_> = table
         .rows
         .iter()
@@ -345,10 +351,12 @@ fn e_02_a_slot_the_new_deadline_shares_with_the_old_one_is_kept() {
     assert_eq!(old_d7.len(), 2);
 
     move_deadline(&mut world, "2027-03-17T15:00:00Z");
-    let change = replan(&table.rows, &plan(&world.state(), &audience, false), world.now);
-    assert_eq!(change.cancel.len(), 8);
-    assert!(old_d7.iter().all(|id| !change.cancel.contains(id)));
-    assert!(change.create.iter().all(|r| r.slot.scheduled_at != ts("2027-03-03T15:00:00Z")));
+    let change = tick(&table.rows, &world.state(), &audience, false, world.now);
+    assert_eq!(change.cancel.len(), 10);
+    assert!(old_d7.iter().all(|id| change.cancel.contains(id)));
+    let shared: Vec<_> = change.create.iter().filter(|r| r.slot.scheduled_at == ts("2027-03-03T15:00:00Z")).collect();
+    assert_eq!(shared.len(), 2);
+    assert!(shared.iter().all(|r| r.slot.deadline_at == ts("2027-03-17T15:00:00Z") && r.generation == 0));
 }
 
 #[test]
@@ -356,7 +364,7 @@ fn e_02_a_row_in_flight_or_finished_is_never_touched() {
     let mut world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, false), world.now));
+    table.tick(&world.state(), &audience, false, world.now);
     let untouchable = [
         NotificationStatus::Sending { claimed_at: world.now },
         NotificationStatus::Sent,
@@ -370,8 +378,8 @@ fn e_02_a_row_in_flight_or_finished_is_never_touched() {
     }
 
     move_deadline(&mut world, "2027-03-18T15:00:00Z");
-    let change = replan(&table.rows, &plan(&world.state(), &audience, false), world.now);
-    assert!(ids.iter().all(|id| !change.cancel.contains(id)));
+    let change = tick(&table.rows, &world.state(), &audience, false, world.now);
+    assert!(ids.iter().all(|id| !change.cancel.contains(id) && !change.escalate.contains(id)));
     assert_eq!(change.cancel.len(), table.rows.len() - untouchable.len());
 }
 
@@ -381,10 +389,10 @@ fn e_02_a_reminder_whose_time_passed_before_it_was_planned_is_not_created() {
     let mut world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), world.now));
+    table.tick(&world.state(), &audience, true, world.now);
     set_critical(&mut world);
-    let change = replan(&table.rows, &plan(&world.state(), &audience, true), ts("2027-03-04T09:00:00Z"));
-    assert!(change.is_empty(), "{change:?}");
+    let change = tick(&table.rows, &world.state(), &audience, true, ts("2027-03-04T09:00:00Z"));
+    assert!(change.create.is_empty(), "{change:?}");
 }
 
 fn with_bid_manager(world: &World) -> Audience {
@@ -394,8 +402,8 @@ fn with_bid_manager(world: &World) -> Audience {
     }
 }
 
-/// The time, channel and recipient of each row a replan creates.
-fn created(change: &kotev_deadline::plan::Replan) -> BTreeSet<(UtcMillis, Channel, kotev_domain::ids::KeyId)> {
+/// The time, channel and recipient of each row a tick creates.
+fn created(change: &Tick) -> BTreeSet<(UtcMillis, Channel, kotev_domain::ids::KeyId)> {
     change.create.iter().map(|r| (r.slot.scheduled_at, r.slot.channel, r.slot.recipient)).collect()
 }
 
@@ -406,7 +414,7 @@ fn e_02_a_deadline_confirmed_inside_its_last_reminder_window_still_gets_one_remi
     let world = confirmed(Deadline { at: ts("2027-03-10T15:00:00Z"), tz: tz(LAGOS) });
     let audience = with_bid_manager(&world);
     let now = ts("2027-03-10T08:00:00Z");
-    let change = replan(&[], &plan(&world.state(), &audience, true), now);
+    let change = tick(&[], &world.state(), &audience, true, now);
 
     let morning = ts("2027-03-10T06:00:00Z");
     let expected: BTreeSet<_> = [world.authority, world.bid_manager]
@@ -416,11 +424,11 @@ fn e_02_a_deadline_confirmed_inside_its_last_reminder_window_still_gets_one_remi
     assert_eq!(created(&change), expected);
 
     let mut table = Table::default();
-    table.apply(&change);
-    let out = kotev_deadline::due::due(&table.rows, &world.state(), &audience, now);
+    table.apply(&change, now);
+    let out = tick(&table.rows, &world.state(), &audience, true, now);
     assert_eq!(out.send.len(), 6, "{out:?}");
     assert!(out.send.iter().all(|d| d.late), "sent at once, marked late");
-    assert!(replan(&table.rows, &plan(&world.state(), &audience, true), now).is_empty(), "E-02 is idempotent");
+    assert!(out.create.is_empty() && out.cancel.is_empty(), "E-02 is idempotent: {out:?}");
 }
 
 #[test]
@@ -429,19 +437,19 @@ fn e_02_a_deadline_moved_to_today_sends_its_latest_reminder_at_once_marked_late(
     let mut world = lagos_world();
     let audience = with_bid_manager(&world);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), ts("2027-02-01T09:00:00Z")));
+    table.tick(&world.state(), &audience, true, ts("2027-02-01T09:00:00Z"));
     let old_rows = table.rows.len();
 
     move_deadline(&mut world, "2027-02-02T15:00:00Z");
     let now = ts("2027-02-02T07:00:00Z");
-    let change = replan(&table.rows, &plan(&world.state(), &audience, true), now);
+    let change = tick(&table.rows, &world.state(), &audience, true, now);
     assert_eq!(change.cancel.len(), old_rows, "every row of the old deadline is withdrawn");
     let morning = ts("2027-02-02T06:00:00Z");
     assert!(created(&change).iter().all(|(at, _, _)| *at == morning), "{:?}", created(&change));
     assert_eq!(change.create.len(), 6);
 
-    table.apply(&change);
-    let out = kotev_deadline::due::due(&table.rows, &world.state(), &audience, now);
+    table.apply(&change, now);
+    let out = tick(&table.rows, &world.state(), &audience, true, now);
     assert_eq!(out.send.len(), 6, "{out:?}");
     assert!(out.send.iter().all(|d| d.late));
 }
@@ -453,7 +461,7 @@ fn e_02_no_catch_up_when_a_reminder_for_the_current_deadline_already_went_out() 
     let mut world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), world.now));
+    table.tick(&world.state(), &audience, true, world.now);
     let d1: Vec<_> = table
         .rows
         .iter()
@@ -466,21 +474,28 @@ fn e_02_no_catch_up_when_a_reminder_for_the_current_deadline_already_went_out() 
     }
     let now = ts("2027-03-10T08:00:00Z");
     move_deadline(&mut world, "2027-03-18T15:00:00Z");
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, true), now));
+    table.tick(&world.state(), &audience, true, now);
     move_deadline(&mut world, "2027-03-10T15:00:00Z");
-    let back = replan(&table.rows, &plan(&world.state(), &audience, true), now);
+    let back = tick(&table.rows, &world.state(), &audience, true, now);
     assert!(back.create.is_empty(), "{:?}", created(&back));
 }
 
 #[test]
-fn e_10_a_reminder_the_pc_slept_through_stays_planned() {
+fn e_10_a_reminder_the_pc_slept_through_is_sent_not_planned_again() {
     let world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, false), world.now));
-    // The PC wakes an hour after D-7: the D-14 and D-7 rows are still scheduled and still planned.
-    let change = replan(&table.rows, &plan(&world.state(), &audience, false), ts("2027-03-03T16:00:00Z"));
-    assert!(change.is_empty(), "{change:?}");
+    table.tick(&world.state(), &audience, false, world.now);
+    // The PC wakes an hour after D-7: the D-7 rows go out late, and the D-14 rows they repeat are
+    // withdrawn. Nothing is planned again.
+    let change = tick(&table.rows, &world.state(), &audience, false, ts("2027-03-03T16:00:00Z"));
+    let at = |ids: &[kotev_domain::ids::NotificationId]| -> BTreeSet<UtcMillis> {
+        ids.iter().map(|id| table.rows.iter().find(|r| r.notification_id == *id).unwrap().slot.scheduled_at).collect()
+    };
+    let sent: Vec<_> = change.send.iter().map(|d| d.notification_id).collect();
+    assert_eq!(at(&sent), [ts("2027-03-03T15:00:00Z")].into());
+    assert_eq!(at(&change.cancel), [ts("2027-02-24T15:00:00Z")].into());
+    assert!(change.create.is_empty(), "{change:?}");
 }
 
 #[test]
@@ -488,17 +503,17 @@ fn dedupe_a_deadline_moved_away_and_back_gets_fresh_keys() {
     let mut world = lagos_world();
     let audience = authority_in(&world, LAGOS);
     let mut table = Table::default();
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, false), world.now));
+    table.tick(&world.state(), &audience, false, world.now);
     let original: BTreeSet<_> = table.rows.iter().map(|r| r.slot).collect();
 
     move_deadline(&mut world, "2027-03-18T15:00:00Z");
-    table.apply(&replan(&table.rows, &plan(&world.state(), &audience, false), world.now));
+    table.tick(&world.state(), &audience, false, world.now);
     move_deadline(&mut world, "2027-03-10T15:00:00Z");
-    let back = replan(&table.rows, &plan(&world.state(), &audience, false), world.now);
+    let back = tick(&table.rows, &world.state(), &audience, false, world.now);
 
     assert_eq!(back.create.iter().map(|r| r.slot).collect::<BTreeSet<_>>(), original);
     assert!(back.create.iter().all(|r| r.generation == 1));
-    table.apply(&back);
+    table.apply(&back, world.now);
     assert_eq!(table.with_status(NotificationStatus::Scheduled).len(), original.len());
 }
 
@@ -510,15 +525,19 @@ fn dedupe_key_has_a_fixed_format() {
     let slot = Slot {
         scheduled_at: ts("2027-02-24T15:00:00Z"),
         tender_id,
+        deadline_at: ts("2027-03-10T15:00:00Z"),
         reminder: Reminder::Deadline,
         channel: Channel::Email,
         recipient,
     };
-    assert_eq!(dedupe_key(&slot, 0), format!("{tender_id}/N-01/deadline/email/{recipient}/1803481200000/0"));
+    assert_eq!(
+        dedupe_key(&slot, 0),
+        format!("{tender_id}/N-01/deadline/1804690800000/email/{recipient}/1803481200000/0")
+    );
     let milestone_sms = Slot { reminder: Reminder::Milestone(milestone), channel: Channel::Sms, ..slot };
     assert_eq!(
         NewRow { slot: milestone_sms, generation: 2 }.dedupe_key(),
-        format!("{tender_id}/N-03/{milestone}/sms/{recipient}/1803481200000/2")
+        format!("{tender_id}/N-03/{milestone}/1804690800000/sms/{recipient}/1803481200000/2")
     );
 }
 
@@ -633,9 +652,9 @@ proptest! {
         prop_assert!((7..21).contains(&hour) || sent >= final_day_start, "{recipient} hour {hour}");
     }
 
-    /// For any deadline, any move and any clock, replanning a second time changes nothing.
+    /// For any deadline, any move and any clock, a second tick at the same instant changes nothing.
     #[test]
-    fn e_02_replanning_is_idempotent(
+    fn e_02_a_second_tick_changes_nothing(
         first_offset_hours in 24i64..(40 * 24),
         second_offset_hours in 24i64..(40 * 24),
         now_offset_hours in 0i64..(40 * 24),
@@ -650,7 +669,7 @@ proptest! {
         }
         let audience = authority_in(&world, LAGOS);
         let mut table = Table::default();
-        table.apply(&replan(&table.rows, &plan(&world.state(), &audience, sms), world.now));
+        table.tick(&world.state(), &audience, sms, world.now);
 
         if second_offset_hours != first_offset_hours {
             let change_id: DeadlineChangeId = world.fresh();
@@ -659,9 +678,9 @@ proptest! {
         }
         let now = at(now_offset_hours);
         let planned = plan(&world.state(), &audience, sms);
-        table.apply(&replan(&table.rows, &planned, now));
-        let again = replan(&table.rows, &planned, now);
-        prop_assert!(again.is_empty(), "{again:?}");
+        table.tick(&world.state(), &audience, sms, now);
+        let again = tick(&table.rows, &world.state(), &audience, sms, now);
+        prop_assert!(again.cancel.is_empty() && again.escalate.is_empty() && again.create.is_empty(), "{again:?}");
         for row in table.rows.iter().filter(|r| r.status == NotificationStatus::Scheduled) {
             prop_assert!(planned.contains(&row.slot), "a scheduled row outside the plan survived");
         }

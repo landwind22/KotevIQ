@@ -53,10 +53,18 @@ What works today, and what does not:
   "met" is confident, but only because every one of the 81 answers is low confidence. The
   engine was also corrected against these same three tenders, so the figures are not a held-out
   measurement. `eval/README.md` lists each miss. No real tender and no model has run.
-- **The reminder engine has a proven defect that is being fixed.** An independent review showed
-  that a deadline moved to later the same day gets no reminder at all, and that one tick with
-  a wrong clock can expire every pending reminder. Until the fix lands, do not rely on
-  `kotev-deadline` for a real deadline.
+- **The event fold has two proven critical defects and is not fixed.** An independent review of
+  the hardened fold showed that rotating out a PC that ever had one event refused un-applies
+  its later work on every PC, with no attacker involved, and that one insider can replace a
+  tender's creation event. Event and version IDs are chosen by their author, so one ID can name
+  two contents, and a refused shred purges the tender on some PCs and not on others. Do not put
+  a real tender through sync until the redesign of event identity lands.
+- **The reminder engine was fixed after an independent review broke it.** A deadline moved to
+  later the same day got no reminder at all. Planning and sending are now one step, and a
+  reminder knows which deadline it belongs to
+  ([ADR-0028](docs/adr/ADR-0028-one-reminder-tick-and-a-mode-b-send-bound-to-its-provider.md)).
+  Nobody independent has reviewed the fix. A PC that is off across the deadline still sends
+  nothing.
 - **Rules with known limits.** Read the Consequences of
   [ADR-0024](docs/adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md) and
   [ADR-0025](docs/adr/ADR-0025-rules-decided-while-fixing-the-second-review.md) before trusting
@@ -72,9 +80,9 @@ What works today, and what does not:
 - **Not built:** the file walker that indexes a PC, Windows scheduled toasts and tasks, the
   Docling, OCR and Presidio back ends of the worker, the app lock, the disk-encryption check,
   and the fuzz targets.
-- **Windows is built and linted in CI, and its tests do not all pass yet.** The first complete
-  Windows run passed 843 tests and failed 15, in the folder rules, the hosted store and two
-  fixtures, all from Unix assumptions in paths, line endings and one directory flush.
+- **Windows is built, linted and tested in CI.** The merge gate passes on `windows-2025` and
+  `ubuntu-24.04`. The Windows job builds with default features: the Windows secret store is
+  compiled there and never run, and the Tauri window is still built nowhere.
 - **Not verified anywhere:** a macOS build, the Tauri window, TLS paths, a real llama-server, a
   real phone or modem for SMS.
 - **Who decided.** An AI agent acting as engineering lead made most of the recorded decisions,

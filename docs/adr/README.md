@@ -38,6 +38,7 @@ it.
 | [ADR-0025](ADR-0025-rules-decided-while-fixing-the-second-review.md) | Decide the open rules the second independent review exposed | accepted | lead, not reviewed |
 | [ADR-0026](ADR-0026-ci-on-github-hosted-runners-for-now.md) | Run CI on GitHub-hosted runners for now, with the nightly mutation run started by hand | accepted | lead, not reviewed |
 | [ADR-0027](ADR-0027-say-who-made-each-recorded-decision.md) | Say who made each recorded decision, and mark the records the owner has not reviewed | accepted | lead, not reviewed |
+| [ADR-0028](ADR-0028-one-reminder-tick-and-a-mode-b-send-bound-to-its-provider.md) | Plan and send reminders in one tick, and bind a Mode B send to its provider, its minute and its log row | accepted | lead, not reviewed |
 
 ## Write a new record
 

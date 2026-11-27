@@ -167,6 +167,17 @@ no-retention and no-training contract has been checked, no excerpt carries a "ne
 the redaction step passed, and the user confirmed the preview. Personal and Confidential labels
 block Mode B. Only a hash of each excerpt is logged.
 
+The code holds these further rules (ADR-0028):
+
+- A permit covers one excerpt, by its hash, and one provider record: its name, address, model
+  and the date its contract was checked. The client is built from that record, so a send goes
+  only to the address the contract names.
+- A permit lives 60 seconds and is spent by one send.
+- Beside the excerpt, a request carries only text that is fixed when the product is built. A
+  system prompt or schema made at run time does not compile.
+- The send-log row is written before the request leaves. If the row cannot be written, nothing
+  is sent.
+
 ## Data residency
 
 There are no links between PCs and none across borders: PCs share only through one Work Pack per

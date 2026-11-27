@@ -96,9 +96,11 @@ risks:
     control: >-
       Mode B is off by default and can be locked off for the organisation. A send needs a
       verified no-retention, no-training provider, no "never send" item, passed redaction and a
-      confirmed preview (C-13). A permit covers only the confirmed excerpt and is spent by one
-      send. Only the excerpt hash is logged. Counsel must approve each
-      provider and region before Mode B is offered (ADR-0022, decision 6).
+      confirmed preview (C-13). A permit covers only the confirmed excerpt and the verified
+      provider record with its address and model, lives 60 seconds and is spent by one send.
+      Beside the excerpt a request carries only text fixed in the product. The send-log row,
+      which holds only the excerpt hash, is written before the request leaves. Counsel must
+      approve each provider and region before Mode B is offered (ADR-0022, decision 6).
     verified_by:
       - c_13_mode_b_is_off_by_default
       - c_13_each_missing_condition_refuses_the_send
@@ -107,7 +109,11 @@ risks:
       - c_13_a_permit_for_another_provider_sends_nothing
       - c_13_a_permit_covers_only_the_excerpt_the_user_confirmed
       - c_13_the_send_log_record_holds_the_excerpt_hash_and_never_the_excerpt
-    status: mitigated in code; no provider is approved
+      - fr_102_a_permit_sends_only_to_the_address_and_model_its_verified_record_names
+      - fr_102_a_client_is_built_only_for_a_provider_verified_with_its_address_and_model
+      - c_13_a_permit_older_than_its_lifetime_or_dated_ahead_of_the_clock_sends_nothing
+      - c_13_no_row_no_send_a_send_log_that_cannot_be_written_stops_the_request
+    status: mitigated in code; no provider is approved; no store adapter writes the send log yet
 
   - id: AIR-06
     title: A tampered or substituted model file

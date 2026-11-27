@@ -69,7 +69,9 @@ These hold whatever the model outputs. Each has a test or a type behind it
   "external".
 - **Mode B is off by default.** A send needs every condition of C-13, and an organisation can
   lock its installation to local models only. A permit covers only the excerpt the user
-  confirmed and is spent by one send.
+  confirmed and the provider record the organisation verified, lives 60 seconds and is spent by
+  one send. Beside the excerpt, only text fixed in the product reaches the provider, and the
+  send is logged before it leaves.
 
 ## Factors
 
