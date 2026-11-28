@@ -204,7 +204,11 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     authority.execute(workpack_id, EventBody::OutcomeRecorded(outcome)).unwrap();
     authority.request_retention_shred(workpack_id).unwrap();
     assert!(authority.holds_key(workpack_id, 1).unwrap(), "a request alone shreds nothing");
-    // Retention is zero days, so the first other PC that pulls the request confirms it by itself.
+    // Every PC first holds the close now. The close says zero days, but no PC counts less than
+    // its own policy, 90 days by default, so nothing is confirmed until that has passed.
+    team.sync_all();
+    assert!(team.bid_manager.app().holds_key(workpack_id, 1).unwrap(), "no PC confirms before its own 90 days");
+    team.set_clocks("2027-12-31T08:00:00Z");
     team.sync_all();
 
     // After the shred no PC holds a key of the tender or a copy of a section, and none shows it.

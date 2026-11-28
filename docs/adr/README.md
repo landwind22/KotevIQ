@@ -45,6 +45,7 @@ it.
 | [ADR-0032](ADR-0032-fold-a-tender-along-the-sequencers-spine.md) | Fold a tender along one sequencer's spine, with removal by causal past and a shred only the fold can prove | accepted | lead, not reviewed |
 | [ADR-0033](ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md) | Settle the rules the independent review of the new fold exposed | accepted | lead, not reviewed |
 | [ADR-0034](ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md) | Attest take-overs and early deletions with the recovery key, and finish the parts the new fold needs before a pilot | accepted | lead, not reviewed |
+| [ADR-0035](ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md) | A PC that confirms a retention shred counts retention from its own policy, never less | accepted | lead, not reviewed |
 
 ## Write a new record
 

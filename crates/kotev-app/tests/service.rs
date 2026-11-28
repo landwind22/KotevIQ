@@ -660,6 +660,7 @@ fn retention_request() -> EventBody {
 /// retention date; never a request its own PC or key wrote; and once.
 #[test]
 fn a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_close() {
+    // This PC's own policy keeps closed tenders 10 days, the same as the close says.
     let (mut w, _) = World::open_tender(|_| vec![]);
     w.write(
         w.authority,
@@ -669,6 +670,7 @@ fn a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_cl
     w.write(w.authority, retention_request());
     let held = days_after(w.now, 5);
     let bm = Pc::new(w.device(w.bid_manager), held, 7_000_000, Arc::new(Rail));
+    bm.policy.policy.lock().unwrap().retention_days_after_close = 10;
     bm.service.receive(w.workpack_id, w.events.clone()).unwrap();
     let actor = w.actor(w.bid_manager);
 
@@ -685,6 +687,28 @@ fn a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_cl
     authority.service.receive(w.workpack_id, w.events.clone()).unwrap();
     let own = authority.service.confirm_retention_shred(w.workpack_id, &w.actor(w.authority));
     assert_eq!(own, Err(AppError::Domain(DomainError::NotAllowed)), "not the request this PC wrote");
+}
+
+/// ADR-0031 decision 2: a close that names a retention shorter than this PC's own policy, as a
+/// thief holding the sequencer can write, is counted at this PC's policy, never less.
+#[test]
+fn fr_88_a_close_with_a_shorter_retention_than_this_pcs_policy_waits_for_the_policy() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    w.write(
+        w.authority,
+        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 }),
+    );
+    w.write(w.authority, retention_request());
+    let held = w.now;
+    let bm = Pc::new(w.device(w.bid_manager), held, 7_000_000, Arc::new(Rail));
+    bm.policy.policy.lock().unwrap().retention_days_after_close = 90;
+    bm.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let actor = w.actor(w.bid_manager);
+    let not_yet = Err(AppError::Domain(DomainError::RetentionNotReached));
+    bm.clock.set(days_after(held, 89));
+    assert_eq!(bm.service.confirm_retention_shred(w.workpack_id, &actor), not_yet, "the close says zero days");
+    bm.clock.set(days_after(held, 90));
+    assert!(bm.service.confirm_retention_shred(w.workpack_id, &actor).is_ok(), "this PC's 90 days have passed");
 }
 
 /// A sequencer whose clock runs a hundred days ahead closes the tender in the future. Counted

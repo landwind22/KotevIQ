@@ -294,6 +294,9 @@ impl WorkPackService {
                 _ => None,
             })
             .ok_or(DomainError::WrongTenderState)?;
+        // The close names its own retention, which a thief holding the sequencer can set to zero;
+        // this PC never counts less than its own organisation policy says.
+        let retention_days = retention_days.max(self.deps.policy.org_policy()?.retention_days_after_close);
         let now = self.deps.clock.now();
         let held_long_enough = self
             .deps
