@@ -258,7 +258,8 @@ pub(crate) fn run_headless() -> ExitCode {
     }
 }
 
-#[cfg(test)]
+// The XDG folder is a Unix rule, and "/data/ama" is not an absolute path on Windows.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
