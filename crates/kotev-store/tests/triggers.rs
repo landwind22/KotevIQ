@@ -46,6 +46,28 @@ fn t_01_a_stored_event_cannot_be_edited_or_deleted() {
     }
 }
 
+/// The one change a stored event takes is the recovery key's attestation, once.
+#[test]
+fn t_01_a_stored_event_changes_only_by_gaining_the_recovery_keys_attestation() {
+    let (t, _) = committed();
+    let conn = raw(&t.path);
+    let first = "WHERE seq = (SELECT min(seq) FROM sync_event)";
+    for sql in [
+        format!(
+            "UPDATE sync_event SET event = json_set(event, '$.attested', json('true'), '$.payload.rules', 2) {first}"
+        ),
+        format!(
+            "UPDATE sync_event SET event_type = 'Forged', event = json_set(event, '$.attested', json('true')) {first}"
+        ),
+    ] {
+        assert!(refused(&conn, &sql).contains("T-01: sync_event is immutable"), "{sql}");
+    }
+    conn.execute_batch(&format!("UPDATE sync_event SET event = json_set(event, '$.attested', json('true')) {first}"))
+        .unwrap();
+    let back = format!("UPDATE sync_event SET event = json_set(event, '$.attested', json('false')) {first}");
+    assert!(refused(&conn, &back).contains("T-01: sync_event is immutable"), "an attestation is never dropped");
+}
+
 #[test]
 fn t_01_events_leave_only_with_their_shredded_tender() {
     let mut world = scripted_tender();

@@ -61,10 +61,14 @@ What works today, and what does not:
   purges only on a proof the fold makes, so arrival order no longer matters. Every name is the
   hash of what it names ([ADR-0030](docs/adr/ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md)).
   The review's tests for the stalled tender, the frozen team, the order-dependent purge and the
-  hijacked creation all fail on the old fold and pass on this one. Still missing: the envelope
-  does not yet read the recovery-key attestation, so a lost Authority PC cannot be replaced and a
-  tender cannot be deleted early across PCs. Nobody independent has reviewed the new fold yet; a
-  review is running. Do not put a real tender through sync until both are done.
+  hijacked creation all fail on the old fold and pass on this one. An independent review of the
+  new fold then proved eleven more findings, among them that one insider could keep everyone
+  else's work from ever becoming final and that one long offline session slowed every fold for
+  good; all but two low ones are fixed, and those two are recorded
+  ([ADR-0033](docs/adr/ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md)).
+  Still missing: the envelope does not yet read the recovery-key attestation, so a lost Authority
+  PC cannot be replaced and a tender cannot be deleted early across PCs. Do not put a real tender
+  through sync until that lands.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to

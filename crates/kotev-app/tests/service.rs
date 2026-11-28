@@ -553,3 +553,94 @@ fn every_split_of_a_shredding_set_into_pulls_ends_in_the_same_tombstone() {
         assert!(pc.store.read_model(w.workpack_id).is_none());
     }
 }
+
+/// A tender and one attested event on top: a take-over from the lost sequencer PC, or, on
+/// a withdrawn tender, an early shred request (FR-88).
+fn with_an_attested_event(take_over: bool) -> (World, Vec<RecordedEvent>, RecordedEvent) {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    if take_over {
+        let lost = w.actor(w.authority);
+        w.replace_device(w.authority, id(199));
+        let base = w.events.clone();
+        w.take_over(w.authority, lost.device_id, None);
+        let event = w.events.last().unwrap().clone();
+        return (w, base, event);
+    }
+    w.write(w.authority, outcome());
+    let base = w.events.clone();
+    w.write_attested(
+        w.authority,
+        EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested }),
+    );
+    let event = w.events.last().unwrap().clone();
+    (w, base, event)
+}
+
+/// Finding 3 of the second review: one name, two copies, only one of them attested by the
+/// recovery key. Whichever copy a PC receives first, it ends with the attested one and the
+/// fold it gives: the same sequencer, and the same purge.
+#[test]
+fn an_attested_copy_counts_whichever_copy_of_its_name_arrived_first() {
+    for take_over in [true, false] {
+        let (w, base, attested) = with_an_attested_event(take_over);
+        let plain = RecordedEvent { attested: false, ..attested.clone() };
+        let pc = |n: u64| Pc::new(id(900 + n), w.now, 5_000_000 + 100_000 * n, Arc::new(Rail));
+        let (plain_first, attested_first) = (pc(1), pc(2));
+        plain_first.service.receive(w.workpack_id, base.iter().cloned().chain([plain.clone()]).collect()).unwrap();
+        let report = plain_first.service.receive(w.workpack_id, vec![attested.clone()]).unwrap();
+        assert_eq!(report.stored, vec![attested.meta.event_id], "the attestation is news");
+        attested_first
+            .service
+            .receive(w.workpack_id, base.iter().cloned().chain([attested.clone()]).collect())
+            .unwrap();
+        assert_eq!(attested_first.service.receive(w.workpack_id, vec![plain]).unwrap(), ReceiveReport::default());
+        for pc in [&plain_first, &attested_first] {
+            if take_over {
+                assert_eq!(pc.service.view(w.workpack_id).unwrap().sequencer, Some(id(199)));
+                let held = pc.store.events(w.workpack_id).unwrap();
+                assert!(held.iter().any(|e| e.meta.event_id == attested.meta.event_id && e.attested));
+            } else {
+                assert!(pc.store.shredded(w.workpack_id).unwrap().is_some(), "the attested early request purges");
+            }
+        }
+    }
+}
+
+#[path = "../../kotev-domain/tests/common/mod.rs"]
+mod mini;
+
+/// Finding 9 of the second review, admitted in the design's section 16: the tombstone keeps
+/// the time of the smallest-named request final in the set a PC purged on. With two final
+/// retention requests, a PC that purged before the second arrived keeps the first one's time,
+/// and a PC that got both keeps the smaller name's. Both purge.
+#[test]
+fn with_two_final_requests_the_tombstone_time_is_that_of_the_request_the_pc_purged_on() {
+    use mini::{Mini, confirm, shred};
+    let mut w = Mini::new();
+    let (a1, bm, lead) = (
+        w.dev(kotev_domain::org::Role::Authority),
+        w.dev(kotev_domain::org::Role::BidManager),
+        w.dev(kotev_domain::org::Role::DepartmentLead),
+    );
+    let c = w.create(&bm, &a1, (&lead, &lead));
+    let o = w.draft(&a1, &[c].into(), mini::outcome(), 1).unwrap();
+    let r1 = w.draft(&a1, &[c, o].into(), shred(ShredReason::RetentionReached), 60).unwrap();
+    let k1 = w.draft(&bm, &[c, o, r1].into(), confirm(r1), 61).unwrap();
+    let mut t = 70;
+    let mut r2 = w.draft(&a1, &[c, o, r1].into(), shred(ShredReason::RetentionReached), t).unwrap();
+    while r2 > r1 {
+        w.events.remove(&r2);
+        t += 1;
+        r2 = w.draft(&a1, &[c, o, r1].into(), shred(ShredReason::RetentionReached), t).unwrap();
+    }
+    let k2 = w.draft(&lead, &[c, o, r1, r2].into(), confirm(r2), t + 1).unwrap();
+    let events = |names: &[EventId]| names.iter().map(|n| w.event(*n).clone()).collect::<Vec<_>>();
+    let pc = |n: u64| Pc::new(id(9_000 + n), Mini::at(0), 7_000_000 + n * 100_000, Arc::new(Rail));
+    let (first, whole) = (pc(1), pc(2));
+    first.service.receive(w.workpack_id(), events(&[c, o, r1, k1])).unwrap();
+    first.service.receive(w.workpack_id(), events(&[r2, k2])).unwrap();
+    whole.service.receive(w.workpack_id(), events(&[c, o, r1, k1, r2, k2])).unwrap();
+    let at = |pc: &Pc| pc.store.shredded(w.workpack_id()).unwrap().map(|tomb| tomb.shredded_at);
+    assert_eq!(at(&first), Some(Mini::at(60)), "the first PC purged on r1 alone");
+    assert_eq!(at(&whole), Some(Mini::at(t)), "the other on the set, whose smallest final request is r2");
+}

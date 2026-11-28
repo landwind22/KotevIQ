@@ -5,7 +5,7 @@
 //! the store skips an `event_id` it already holds, and an event's name is the hash of its
 //! content, so a name it holds is this very event.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kotev_domain::DomainError;
@@ -53,7 +53,7 @@ pub struct Deps {
 /// What happened to a batch of synced events, in the fold of everything the Work Pack holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiveReport {
-    /// Events this PC had not seen before.
+    /// Events this PC had not seen before, or had seen only without the recovery key's attestation.
     pub stored: Vec<EventId>,
     pub rejected: Vec<Rejection>,
     /// New events whose causal past this PC does not hold yet.
@@ -154,7 +154,9 @@ impl WorkPackService {
 
     /// Takes in events the sync adapter has already verified and decrypted, and commits the
     /// fold of everything the Work Pack then holds. Receiving the same event twice changes
-    /// nothing. No event is held back for its clock: the fold bounds every time by the spine.
+    /// nothing, except that a copy the recovery key attested counts over one without it,
+    /// whichever came first. No event is held back for its clock: the fold bounds every time
+    /// by the spine.
     ///
     /// A Work Pack this PC has shredded takes nothing.
     pub fn receive(&self, workpack_id: WorkpackId, incoming: Vec<RecordedEvent>) -> Result<ReceiveReport, AppError> {
@@ -162,10 +164,17 @@ impl WorkPackService {
             return Ok(ReceiveReport::default());
         }
         let mut events = self.deps.store.events(workpack_id)?;
-        let mut known: BTreeSet<EventId> = events.iter().map(|e| e.meta.event_id).collect();
+        let mut attested: BTreeMap<EventId, bool> = events.iter().map(|e| (e.meta.event_id, e.attested)).collect();
         let fresh: Vec<RecordedEvent> = incoming
             .into_iter()
-            .filter(|e| e.meta.workpack_id == workpack_id && known.insert(e.meta.event_id))
+            .filter(|e| {
+                if e.meta.workpack_id != workpack_id {
+                    return false;
+                }
+                let held = attested.get(&e.meta.event_id).copied();
+                attested.insert(e.meta.event_id, held.unwrap_or(false) || e.attested);
+                held.is_none_or(|held| e.attested && !held)
+            })
             .collect();
         if fresh.is_empty() {
             return Ok(ReceiveReport::default());

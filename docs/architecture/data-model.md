@@ -56,18 +56,14 @@ These two tables hold the local copy of each Work Pack's log. Every PC holds the
 
 | Table | Key | Holds |
 |---|---|---|
-| `sync_event` | unique (`workpack_id`, `event_id`) (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `device_id`, `hlc` and `event_type` for queries. `event_id` is the event's SHA-256 name (ADR-0030). Immutable (T-01) until the purge on shred deletes it. |
+| `sync_event` | unique (`workpack_id`, `event_id`) (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `device_id` and `event_type` for queries. `event_id` is the event's SHA-256 name (ADR-0030). Immutable (T-01) until the purge on shred deletes it. |
 | `outbox` | (`workpack_id`, `event_id`) (`seq` gives age) | Events written on this PC and not yet confirmed uploaded. `mark_uploaded` deletes the row. |
 
-The `seq` column of `sync_event` is this PC's arrival order. It is not `EventMeta.seq`. Three
-fields that ADR-0024 added travel inside the event JSON and have no column of their own:
-
-- `EventMeta.seq`, the author device's count of its own events in the Work Pack, from 1. A PC's
-  events apply only in this order.
-- `TenderCreated.nonce`, the random value the Work Pack ID is derived from, with the creating
-  device's ID and the creation time.
-- `KeyEpochRotated.cut_offs`, one `CutOff` for each PC the rotation removes: its `device_id`
-  and `last_seq`, the highest sequence number the Authority's PC had settled from it.
+The `seq` column of `sync_event` is this PC's arrival order and nothing more: no rule reads it.
+The fields the fold reads travel inside the event JSON and have no column of their own: the
+statement's `own_prev`, `after`, `office`, `written_at` and `order`, and the bodies'
+`TenderCreated.sequencer`, `HandOver.to`, `TakeOver.from` and `keep`, `KeyEpochRotated.removed`
+and `ShredConfirmed.request` (see "The statement and the fold" below).
 
 ### Section files and shredded Work Packs
 
@@ -172,7 +168,7 @@ A row never moves from one tender to another.
 | ID | Name | Fires on | Does |
 |---|---|---|---|
 | T-01 | `t01_version_no_update` | `UPDATE` on `section_version` | Aborts. |
-| T-01 | `t01_event_no_update` | `UPDATE` on `sync_event` | Aborts. |
+| T-01 | `t01_event_no_update` | `UPDATE` on `sync_event` | Aborts, except one change: `attested` from false to true with everything else equal, when the recovery key's attestation of a held event arrives (migration 0009, ADR-0033). |
 | T-01 | `t01_event_no_delete` | `DELETE` on `sync_event` | Aborts unless the event's tender is shredded. |
 | T-02 | `t02_audit_chain` | `INSERT` on `audit_event` | Aborts unless `seq` is the last `seq` plus 1 and `prev_hash` is the last row's `hash`. |
 | C-07 | `c07_audit_no_update`, `c07_audit_no_delete` | `UPDATE` or `DELETE` on `audit_event` | Aborts. |
@@ -347,3 +343,6 @@ of the store file. Those are ciphertext under the store key.
 - `Commit::fold` carries the fold, and with it `fold.shredded`, the `Shredded` proof. The store
   purges a Work Pack only with that proof.
 - The read model's `removed_devices` is a set of devices; no cut-off numbers are stored.
+- Migration 0009 lets trigger T-01 allow one update of a stored event: `attested` from false to
+  true. Both stores and `WorkPackService::receive` keep the attested copy of a name whichever copy
+  arrived first, so the attestation cannot depend on arrival order (ADR-0033).

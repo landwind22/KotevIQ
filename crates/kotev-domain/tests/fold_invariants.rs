@@ -562,6 +562,56 @@ fn i10_an_attested_take_over_wins(history: &[Step]) -> Result<(), TestCaseError>
     Ok(())
 }
 
+/// Every event has exactly one verdict: judged once, removed, or waiting. No removed event is
+/// on the spine and no removed device is the sequencer.
+fn one_verdict_each(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let fold = h.w.fold(all.iter().copied());
+    let mut judged = BTreeSet::new();
+    for j in &fold.judged {
+        prop_assert!(judged.insert(j.event_id), "an event was judged twice");
+        prop_assert!(!fold.removed.contains(&j.event_id) && !fold.waiting.contains(&j.event_id));
+    }
+    for n in &all {
+        let places = [judged.contains(n), fold.removed.contains(n), fold.waiting.contains(n)];
+        prop_assert_eq!(places.iter().filter(|p| **p).count(), 1, "an event has no verdict or two");
+    }
+    prop_assert!(fold.spine.iter().all(|n| !fold.removed.contains(n)), "a removed event is on the spine");
+    prop_assert!(fold.sequencer.is_none_or(|s| !fold.state.removed_devices.contains(&s)), "a removed sequencer");
+    Ok(())
+}
+
+/// Liveness against a flood: whatever one insider adds, more heads than a draft can name
+/// included, the honest sequencer's next spine event has every other device's held event in
+/// its past.
+fn a_flood_never_keeps_others_out_of_the_next_batch(history: &[Step], flood: &[Step]) -> Result<(), TestCaseError> {
+    let mut h = History::build(history, true);
+    let x = h.actors[X].device_id;
+    // Each flood event names one other device's event and nothing of its own, so each is a head.
+    let others: Vec<EventId> = h.all().into_iter().filter(|n| h.w.event(*n).meta.device_id != x).collect();
+    for s in flood.iter().cycle().take(80) {
+        let target = History::pick(&others, s.a).unwrap();
+        h.w.ev(&h.actors[X], &[target], None, checkpoint(), h.t + i64::from(s.b % 5));
+    }
+    let everything: BTreeSet<EventId> = h.all().into_iter().collect();
+    let fold = h.w.fold(everything.iter().copied());
+    let Some(by) = fold.sequencer.and_then(|d| h.actors.iter().find(|a| a.device_id == d).copied()) else {
+        return Err(TestCaseError::reject("no sequencer"));
+    };
+    let epoch = fold.state.tender.as_ref().map_or(1, |t| t.key_epoch) + 1;
+    let next = EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: epoch, removed: BTreeSet::new() });
+    h.t += 1;
+    let Ok(k) = h.w.draft(&by, &everything, next, h.t) else {
+        return Err(TestCaseError::reject("the sequencer cannot write"));
+    };
+    let past = h.w.closure([k]);
+    for j in fold.judged.iter().filter(|j| h.w.event(j.event_id).meta.device_id != x) {
+        prop_assert!(past.contains(&j.event_id), "another device's event is not in the next batch");
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(cases())]
 
@@ -613,6 +663,16 @@ proptest! {
     #[test]
     fn i10_an_attested_take_over_wins_holds(history in steps(8..36)) {
         i10_an_attested_take_over_wins(&history)?;
+    }
+
+    #[test]
+    fn every_event_has_exactly_one_verdict(history in steps(8..36)) {
+        one_verdict_each(&history)?;
+    }
+
+    #[test]
+    fn a_flood_never_keeps_others_out_of_the_next_batch_holds(history in steps(8..36), flood in steps(4..12)) {
+        a_flood_never_keeps_others_out_of_the_next_batch(&history, &flood)?;
     }
 }
 
@@ -691,6 +751,69 @@ fn i9_a_confirmation_storm_and_a_take_over_storm_stay_near_linear() {
     assert!(v2 * n1 <= 2 * v1 * n2, "link visits grew faster than the events: {v1} for {n1}, {v2} for {n2}");
 }
 
+/// Invariant 9, finding 6 of the second review: a thief holding the sequencer forks off many
+/// retention requests nobody confirms, and a take-over removes them. Such a request can never
+/// be final, so its past is never folded again: the link visits, sub-folds counted, stay linear.
+#[test]
+fn i9_a_storm_of_requests_nobody_confirmed_is_never_folded_again() {
+    let mut costs = Vec::new();
+    for k in [20u64, 80] {
+        let mut w = Mini::new();
+        let (seq, a2, bm) = (w.dev(Role::Authority), w.dev(Role::Authority), w.dev(Role::BidManager));
+        let c = w.create(&bm, &seq, (&bm, &bm));
+        let mut tip = c;
+        for t in 0..600 {
+            let d = w.doc(u8::try_from(t % 200).unwrap());
+            let e = w.ev(&bm, &[tip], None, d, 1);
+            tip = w.ev(&seq, &[e], (tip != c).then_some(tip), checkpoint(), 1);
+        }
+        let o = w.ev(&seq, &[tip], Some(tip), close(), 1);
+        for _ in 0..k {
+            w.ev(&seq, &[o], Some(o), shred(ShredReason::RetentionReached), 10);
+        }
+        w.write(&a2, &[o], None, take_over(&seq, Some(o)), 11, false, true, |_| true);
+        let n = u64::try_from(w.all().len()).unwrap();
+        let fold = w.fold(w.all());
+        assert_eq!(fold.sequencer, Some(a2.device_id));
+        assert!(fold.link_visits <= 4 * 64 * n, "{} link visits for {n} events", fold.link_visits);
+        costs.push((n, fold.link_visits));
+    }
+    let ((n1, v1), (n2, v2)) = (costs[0], costs[1]);
+    assert!(v2 * n1 <= 2 * v1 * n2, "link visits grew faster than the events: {v1} for {n1}, {v2} for {n2}");
+}
+
+/// Invariant 9: a retention request that a confirmation could make final folds its own past
+/// once, and `link_visits` shows that work: a storm of such requests is visible to the metric.
+#[test]
+fn i9_each_request_a_confirmation_could_make_final_is_folded_once_and_counted() {
+    let k = 20u64;
+    let mut w = Mini::new();
+    let (seq, bm) = (w.dev(Role::Authority), w.dev(Role::BidManager));
+    let c = w.create(&bm, &seq, (&bm, &bm));
+    let mut tip = c;
+    for t in 0..300 {
+        let d = w.doc(u8::try_from(t % 200).unwrap());
+        let e = w.ev(&bm, &[tip], None, d, 1);
+        tip = w.ev(&seq, &[e], (tip != c).then_some(tip), checkpoint(), 1);
+    }
+    let o = w.ev(&seq, &[tip], Some(tip), close(), 1);
+    let past = u64::try_from(w.all().len()).unwrap();
+    let requests: Vec<EventId> =
+        (0..k).map(|_| w.ev(&seq, &[o], Some(o), shred(ShredReason::RetentionReached), 10)).collect();
+    let alone = w.fold(w.all());
+    for r in &requests {
+        w.ev(&bm, &[*r], None, confirm(*r), 2);
+    }
+    let fold = w.fold(w.all());
+    assert!(fold.shredded.is_none(), "every confirmation is written before retention");
+    assert!(
+        fold.link_visits >= alone.link_visits + k * past,
+        "{} link visits with {k} folds of a {past}-event past, {} without",
+        fold.link_visits,
+        alone.link_visits
+    );
+}
+
 /// The deep variant: every invariant over many more histories. Run with `--ignored`.
 #[test]
 #[ignore = "slow: thousands of generated histories per invariant"]
@@ -715,7 +838,9 @@ fn deep_every_invariant_over_many_histories() {
             fits(i7_no_cascade(&history))?;
             fits(i8_one_name_one_content(&history))?;
             fits(i9_cost(&history))?;
-            fits(i10_an_attested_take_over_wins(&history))
+            fits(i10_an_attested_take_over_wins(&history))?;
+            fits(one_verdict_each(&history))?;
+            fits(a_flood_never_keeps_others_out_of_the_next_batch(&history, &burst))
         })
         .unwrap();
 }

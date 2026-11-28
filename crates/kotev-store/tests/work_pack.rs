@@ -9,7 +9,8 @@ use common::{Rail, count, dump, raw, scripted_tender, service, temp_store};
 use kotev_app::ports::{Commit, PortError, PortErrorKind, ReadinessCalculator, SectionFiles as _, WorkPackStore};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
-    EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, Superseded, TenderCreated,
+    EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, ShredReason, Superseded,
+    TenderCreated, TenderShredRequested,
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::readiness::BandThresholds;
@@ -342,4 +343,51 @@ fn f6_a_version_name_kept_in_another_work_pack_never_shows_that_packs_draft() {
     assert_eq!(shown.as_deref(), Some(&b"the HSE lead's method statement"[..]));
     let theirs = t.store.section_draft(workpack(51), version).unwrap();
     assert_eq!(theirs.as_deref(), Some(&b"THE INSIDER'S TEXT"[..]), "each Work Pack keeps its own");
+}
+
+/// Finding 3 of the second review, on the real store: one name, two copies, only one of them
+/// attested by the recovery key. Whichever copy a PC receives first, its store ends with the
+/// attested copy and the fold it gives: the same sequencer, and the same purge.
+#[test]
+fn the_store_keeps_the_attested_copy_of_a_name_whichever_copy_arrived_first() {
+    for take_over in [true, false] {
+        let (mut w, _) = World::open_tender(|_| vec![]);
+        let base = if take_over {
+            let lost = w.actor(w.authority);
+            w.replace_device(w.authority, kotev_testkit::fixtures::id(199));
+            let base = w.events.clone();
+            w.take_over(w.authority, lost.device_id, None);
+            base
+        } else {
+            w.write(
+                w.authority,
+                EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 }),
+            );
+            let base = w.events.clone();
+            let early = TenderShredRequested { reason: ShredReason::ClientRequested };
+            w.write_attested(w.authority, EventBody::TenderShredRequested(early));
+            base
+        };
+        let attested = w.events.last().unwrap().clone();
+        let plain = RecordedEvent { attested: false, ..attested.clone() };
+        let (plain_first, attested_first) = (temp_store(), temp_store());
+        let pc = service(plain_first.store.clone(), now());
+        pc.receive(w.workpack_id, base.iter().cloned().chain([plain.clone()]).collect()).unwrap();
+        pc.receive(w.workpack_id, vec![attested.clone()]).unwrap();
+        let pc = service(attested_first.store.clone(), now());
+        pc.receive(w.workpack_id, base.iter().cloned().chain([attested.clone()]).collect()).unwrap();
+        pc.receive(w.workpack_id, vec![plain]).unwrap();
+        for temp in [&plain_first, &attested_first] {
+            if take_over {
+                let held = temp.store.events(w.workpack_id).unwrap();
+                assert!(held.iter().any(|e| e.meta.event_id == attested.meta.event_id && e.attested));
+                assert_eq!(Fold::of(&held).sequencer, Some(kotev_testkit::fixtures::id(199)));
+            } else {
+                assert!(temp.store.shredded(w.workpack_id).unwrap().is_some(), "the attested early request purges");
+            }
+        }
+        if take_over {
+            assert_eq!(dump(&raw(&plain_first.path)), dump(&raw(&attested_first.path)), "and the same rows");
+        }
+    }
 }

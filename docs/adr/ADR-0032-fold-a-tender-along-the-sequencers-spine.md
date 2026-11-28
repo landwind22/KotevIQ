@@ -17,7 +17,8 @@ and whether a shred purged depended on the order events arrived in. The fold had
 reviews, each time because a rule chose between an author's statements by reading data that
 author controls. Four candidate designs were written on four models, judged by a fifth, merged,
 and attacked three times in an executable model before any code (the working files are kept
-outside the repository under `.audit/evidence/fold-redesign/`). [ADR-0030](ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md)
+outside the repository under `.audit/evidence/fold-redesign/`; the contract itself, with every
+reading and deviation the implementation recorded, is [fold-contract.md](../architecture/fold-contract.md)). [ADR-0030](ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md)
 built the first unit, names by hash. What rules does the fold follow now?
 
 ## Considered Options

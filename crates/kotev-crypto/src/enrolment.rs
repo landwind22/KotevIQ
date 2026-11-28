@@ -104,7 +104,8 @@ pub struct Enrolled {
 /// holder imported, `fingerprint_code` the code they confirmed with the Authority, and `me`
 /// this PC. In order: the directory's Authority key must have exactly that code, no other
 /// key may be pinned unless `re_pin` confirms it, the directory must verify under that key
-/// and not be older than one already accepted under it, and it must list this PC as active.
+/// and not be older than one already accepted under it, it must keep every entry the pinned
+/// directory lists, as [`adopt`] does, and it must list this PC as active.
 pub fn enrol(
     current: Option<&Pinned>,
     directory_bytes: &[u8],
@@ -125,6 +126,9 @@ pub fn enrol(
     if same_key.is_some_and(|pinned| pinned.org_id != verified.org_id()) {
         return Err(WRONG_ORGANISATION);
     }
+    if let Some(pinned) = current {
+        keeps_every_entry(pinned, &verified)?;
+    }
     let key_id = listed_key(&verified, me)?;
     let pinned =
         Pinned { authority, org_id: verified.org_id(), serial: verified.serial(), directory: directory_bytes.to_vec() };
@@ -139,15 +143,19 @@ pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, Ver
     if verified.org_id() != pinned.org_id {
         return Err(WRONG_ORGANISATION);
     }
+    keeps_every_entry(pinned, &verified)?;
+    let next = Pinned { serial: verified.serial(), directory: directory_bytes.to_vec(), ..pinned.clone() };
+    Ok((next, verified))
+}
+
+/// Entries never change once listed, so every PC reads an event's author the same: `verified`
+/// lists every device of the pinned directory with the same keys, licence key and office.
+fn keeps_every_entry(pinned: &Pinned, verified: &VerifiedDirectory) -> PortResult<()> {
     let held = directory::verify(&pinned.directory, &pinned.authority, 0)?;
     let unchanged = |old: &DirectoryEntry| {
         verified.entries().iter().any(|new| (new.device, new.key_id, new.role) == (old.device, old.key_id, old.role))
     };
-    if !held.entries().iter().all(unchanged) {
-        return Err(ENTRY_CHANGED);
-    }
-    let next = Pinned { serial: verified.serial(), directory: directory_bytes.to_vec(), ..pinned.clone() };
-    Ok((next, verified))
+    if held.entries().iter().all(unchanged) { Ok(()) } else { Err(ENTRY_CHANGED) }
 }
 
 /// The directory a PC has stored, checked again under its pin before use.
@@ -194,6 +202,16 @@ mod tests {
             recovery_public: RecoveryKey::generate(&entropy).unwrap().agreement_public().unwrap(),
             devices: vec![entry(&authority, 1, Role::Authority), entry(&lead, 3, Role::DepartmentLead)],
         };
+        Org { authority, directory }
+    }
+
+    /// The directory the Authority's replacement PC signs under its own key: every entry the
+    /// old one lists, the old Authority PC inactive, and the new PC as the Authority.
+    fn replacement(old: &Org, seed: u64) -> Org {
+        let authority = DeviceIdentity::generate(id(102), &SeededEntropy::new(seed)).unwrap();
+        let mut directory = Directory { serial: 1, ..old.directory.clone() };
+        directory.devices[0].status = DeviceStatus::Inactive;
+        directory.devices.push(entry(&authority, 1, Role::Authority));
         Org { authority, directory }
     }
 
@@ -261,7 +279,8 @@ mod tests {
 
     #[test]
     fn adr_0015_a_second_authority_key_is_pinned_only_with_the_key_holders_confirmation() {
-        let (old, new) = (org(114), org(115));
+        let old = org(114);
+        let new = replacement(&old, 115);
         let pinned = old.pinned(4);
         let attempt = |re_pin| enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), re_pin);
 
@@ -311,6 +330,27 @@ mod tests {
         assert_eq!(adopt(&pinned, &org.signed(3)), Err(ENTRY_CHANGED));
         org.directory.devices.truncate(1);
         assert_eq!(adopt(&pinned, &org.signed(3)), Err(ENTRY_CHANGED), "a listed PC is never dropped");
+    }
+
+    /// Finding 8 of the second review: `open` reads an author's office from the directory in
+    /// force, so a PC that took a changed entry would judge that PC's past events apart from
+    /// every other PC. Enrolling again and re-pinning refuse it as `adopt` does.
+    #[test]
+    fn enrolling_again_or_re_pinning_never_takes_a_directory_that_changes_a_listed_entry() {
+        let mut org = org(130);
+        let pinned = org.pinned(1);
+        org.directory.devices[1].role = Role::BidManager;
+        let changed = org.signed(2);
+        assert_eq!(adopt(&pinned, &changed).map(|_| ()), Err(ENTRY_CHANGED), "adopt refuses it");
+        let again = enrol(Some(&pinned), &changed, &org.code(), id(LEAD_PC), RePin::Refuse);
+        assert_eq!(again.map(|_| ()), Err(ENTRY_CHANGED), "and so does enrolling again under the pinned key");
+        org.directory.devices[1].role = Role::DepartmentLead;
+        let mut new = replacement(&org, 131);
+        let kept = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
+        assert!(kept.is_ok(), "a re-pin that keeps every entry is taken");
+        new.directory.devices[1].role = Role::BidManager;
+        let moved = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
+        assert_eq!(moved.map(|_| ()), Err(ENTRY_CHANGED), "a re-pin that relists the lead's PC is not");
     }
 
     #[test]

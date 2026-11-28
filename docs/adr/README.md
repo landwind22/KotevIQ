@@ -43,6 +43,7 @@ it.
 | [ADR-0030](ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md) | Name every event, Work Pack and section version by the hash of what it names | accepted | delegated (ADR-0031) |
 | [ADR-0031](ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md) | Settle four open questions: who takes over, who deletes early, how a role changes, and what names content | accepted | delegated |
 | [ADR-0032](ADR-0032-fold-a-tender-along-the-sequencers-spine.md) | Fold a tender along one sequencer's spine, with removal by causal past and a shred only the fold can prove | accepted | lead, not reviewed |
+| [ADR-0033](ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md) | Settle the rules the independent review of the new fold exposed | accepted | lead, not reviewed |
 
 ## Write a new record
 

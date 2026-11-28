@@ -12,7 +12,7 @@ use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, ShredReason
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::EventId;
 use kotev_domain::org::Actor;
-use kotev_domain::org::Role::{Authority, DepartmentLead};
+use kotev_domain::org::Role::{Authority, BidManager, DepartmentLead};
 use kotev_domain::tender::{DocKind, ReadabilityReport};
 use kotev_testkit::World;
 use kotev_testkit::fixtures::{id, sha, text, ts};
@@ -870,4 +870,256 @@ fn a_removed_event_is_never_a_head_for_an_honest_draft() {
     let d = w.doc(2);
     let next = w.draft(&m1, &w.all().into_iter().collect(), d, 3).unwrap();
     assert!(!w.event(next).payload.after.contains(&late));
+}
+
+/// Finding 4 of the second review: three recovery ceremonies, honest drafts only. A1 hands
+/// over to A3 while A2 takes over from A1; A4 takes over from A3 (it saw the hand-over) and
+/// closes; A3, which saw all of that, takes over from A2. A change of sequencer already in
+/// the past of the change that began the current tenure lost there and never counts again,
+/// so the last change, which saw the others, wins and every event is judged once.
+#[test]
+fn a_change_of_sequencer_in_the_past_of_the_last_change_never_counts_again() {
+    let mut w = Mini::new();
+    let (a1, a2, a3, a4) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (bm, lead) = (w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&lead, &lead));
+    let h = w.draft(&a1, &[c].into(), hand_over(&a3), 1).unwrap();
+    let t1 = w.draft(&a2, &[c].into(), take_over(&a1, None), 2).unwrap();
+    w.set_attested(t1);
+    let t2 = w.draft(&a4, &[c, h].into(), take_over(&a3, None), 3).unwrap();
+    w.set_attested(t2);
+    let o = w.draft(&a4, &[c, h, t2].into(), outcome(), 4).unwrap();
+    let t3 = w.draft(&a3, &[c, h, t1, t2, o].into(), take_over(&a2, Some(t1)), 5).unwrap();
+    w.set_attested(t3);
+    let fold = w.fold(w.all());
+    let mut seen = std::collections::BTreeSet::new();
+    let twice: Vec<EventId> = fold.judged.iter().map(|j| j.event_id).filter(|n| !seen.insert(*n)).collect();
+    assert_eq!(twice, Vec::<EventId>::new(), "every event is judged once");
+    assert_eq!(fold.spine, vec![c, t1, t3]);
+    assert_eq!(fold.sequencer, Some(a3.device_id), "the change that saw the others wins");
+    assert_eq!(verdict(&fold, o), "R:NotSequencer", "A4 was never the sequencer in A3's batch");
+    assert!(fold.reports.succession_conflict.contains_key(&t2), "and the loser is reported");
+}
+
+/// Finding 5 of the second review (its seed 1742, by hand): the thief holding the sequencer
+/// forks its chain, and in the successor's own past the branch without the rotation that
+/// removes the successor's device wins. The successor's take-over keeps that rotation, so
+/// walking what it keeps removes its own writer: it does not count, and no removed device is
+/// ever the sequencer.
+#[test]
+fn a_take_over_whose_kept_chain_removes_its_writer_does_not_count() {
+    let mut w = Mini::new();
+    let (thief, a1) = (w.dev(Authority), w.dev(Authority));
+    let m: Vec<Actor> = (0..5).map(|_| w.dev(DepartmentLead)).collect();
+    let c = w.create(&m[0], &thief, (&m[0], &m[1]));
+    let b1 = w.ev(&thief, &[c], None, checkpoint(), 1);
+    let ra = w.ev(&thief, &[b1], Some(b1), rotate(2, &[&a1]), 2);
+    let rb = w.ev(&thief, &[b1], Some(b1), checkpoint(), 2);
+    let d = w.doc(1);
+    let h0 = w.ev(&m[0], &[rb], None, d, 3);
+    let d = w.doc(2);
+    let h1 = w.ev(&m[1], &[rb], None, d, 3);
+    let t = w.write(&a1, &[h0, h1, ra], None, take_over(&thief, Some(ra)), 4, false, true, |_| true);
+    let before = w.fold(w.closure([t]).into_iter().filter(|n| *n != t));
+    assert!(before.spine.contains(&rb), "in the take-over's own past the other branch wins");
+    assert!(!before.state.removed_devices.contains(&a1.device_id), "so its writer is not removed there");
+    for (k, by) in m[2..].iter().enumerate() {
+        let d = w.doc(3 + u8::try_from(k).unwrap());
+        w.ev(by, &[ra], None, d, 5);
+    }
+    let fold = w.fold(w.all());
+    assert!(fold.spine.contains(&ra), "the branch with the rotation wins the whole set");
+    assert!(fold.state.removed_devices.contains(&a1.device_id));
+    assert_eq!(fold.sequencer, Some(thief.device_id), "the take-over does not count");
+    assert!(fold.sequencer.is_some_and(|s| !fold.state.removed_devices.contains(&s)));
+    assert!(fold.judged.iter().all(|j| !fold.removed.contains(&j.event_id)), "no removed event is judged");
+}
+
+/// Finding 10 of the second review: a thief holding the sequencer puts a refused take-over
+/// body on its own chain. The tenure began at the last accepted change, not at that body, so
+/// the successor's honest `order` is its batch.
+#[test]
+fn a_refused_take_over_body_on_the_thiefs_chain_does_not_start_its_tenure() {
+    let mut w = Mini::new();
+    let (a1, a2, bm, lead) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&lead, &lead));
+    let e1 = w.draft(&a1, &[c].into(), checkpoint(), 1).unwrap();
+    let d = w.doc(1);
+    let m = w.draft(&lead, &[c, e1].into(), d, 2).unwrap();
+    let decoy = w.draft(&a1, &[c, e1, m].into(), take_over(&a1, None), 3).unwrap();
+    let e3 = w.draft(&a1, &[c, e1, m, decoy].into(), checkpoint(), 4).unwrap();
+    let t = w.draft(&a2, &w.all().into_iter().collect(), take_over(&a1, Some(e1)), 5).unwrap();
+    w.set_attested(t);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.sequencer, Some(a2.device_id));
+    assert_eq!((verdict(&fold, decoy).as_str(), verdict(&fold, e3).as_str()), ("X", "X"));
+    assert!(!fold.reports.order_invalid.contains(&t), "the successor's honest order stands");
+}
+
+/// Finding 1 of the second review: before each of 8 honest sequencer drafts an insider writes
+/// 64 refused checkpoints whose names sort below the lead's newest event. An honest draft
+/// names each device's newest tip before any other head, so the lead's work is in every next
+/// batch.
+#[test]
+fn one_insiders_flood_of_heads_never_keeps_another_pcs_work_out_of_the_next_batch() {
+    let mut w = Mini::new();
+    let (a1, bm, lead, x) = (w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&lead, &lead));
+    let mut leads = Vec::new();
+    for round in 1..=8_i64 {
+        let d = w.doc(u8::try_from(round).unwrap());
+        let target = w.draft(&lead, &w.all().into_iter().collect(), d, round * 10).unwrap();
+        leads.push(target);
+        for _ in 0..64 {
+            w.write(&x, &[c], None, checkpoint(), round * 10 + 1, false, false, |n| n < target);
+        }
+        let k = w.draft(&a1, &w.all().into_iter().collect(), checkpoint(), round * 10 + 2).unwrap();
+        assert!(w.closure([k]).contains(&target), "round {round}: the sequencer's next batch holds the lead's event");
+    }
+    let fold = w.fold(w.all());
+    assert!(leads.iter().all(|n| is_final(&fold, *n)), "every lead's event is Final");
+}
+
+/// Finding 2 of the second review: one PC writes a long chain offline and the sequencer closes
+/// it in one batch. One chain is not contested, and with a fork beside it in that batch the
+/// fork is; telling them apart takes constant time per event, so the fold stays near linear.
+/// The bound is generous for a debug build.
+#[test]
+fn a_long_chain_closed_in_one_batch_folds_in_near_linear_time_and_is_contested_only_beside_a_fork() {
+    let world = |forked: bool| {
+        let mut w = Mini::new();
+        let (s_, m1, m2) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+        let c = w.create(&s_, &s_, (&m1, &m2));
+        let mut own = None;
+        let mut last = c;
+        for k in 0..2_000 {
+            last = w.ev(&m1, &[c], own, checkpoint(), 1 + k / 500);
+            own = Some(last);
+        }
+        let d = w.doc(1);
+        let fork = w.ev(&m1, &[c], None, d, 2);
+        let d = w.doc(2);
+        let relier = w.ev(&m2, &[if forked { fork } else { last }], None, d, 3);
+        w.seq(&s_, &[last, relier], Some(c), checkpoint(), 4);
+        if !forked {
+            w.events.remove(&fork);
+        }
+        (w, m1.device_id)
+    };
+    let (w, m1) = world(false);
+    assert_eq!(w.fold(w.all()).reports.contested.get(&m1), None, "one chain is not contested");
+    let (w, m1) = world(true);
+    let started = std::time::Instant::now();
+    let fold = w.fold(w.all());
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(fold.reports.contested.get(&m1).map(std::collections::BTreeSet::len), Some(2_001), "the fork is");
+    assert!(seconds < 5.0, "a 2,000-event chain in one batch folded in {seconds:.1} s");
+}
+
+/// Finding 2 of the second review, reliance: two forked statements the sequencer's PC wrote
+/// off the spine, one relied on by another PC only through the sequencer's next own event.
+/// Both are relied on in the batch, so both are contested.
+#[test]
+fn the_sequencers_own_forked_statements_relied_on_through_its_own_events_are_contested() {
+    let mut w = Mini::new();
+    let (s_, m1, m2) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m2));
+    let off_spine = Actor { role: DepartmentLead, ..s_ };
+    let d = w.doc(1);
+    let a = w.ev(&off_spine, &[c], Some(c), d, 1);
+    let d = w.doc(2);
+    let b = w.ev(&off_spine, &[c], Some(c), d, 1);
+    let d = w.doc(3);
+    let g = w.ev(&off_spine, &[a], Some(a), d, 2);
+    let d = w.doc(4);
+    let r1 = w.ev(&m1, &[g], None, d, 3);
+    let d = w.doc(5);
+    let r2 = w.ev(&m2, &[b], None, d, 3);
+    w.seq(&s_, &[r1, r2], Some(c), checkpoint(), 4);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.reports.contested.get(&s_.device_id), Some(&[a, b, g].into()));
+}
+
+/// Finding 7 of the second review: the fold keeps the past of an event a take-over keeps,
+/// whatever office its writer used, so what that event has in its past stays.
+#[test]
+fn a_take_over_keeps_the_past_of_what_it_keeps_whatever_office_wrote_it() {
+    let mut w = Mini::new();
+    let (a1, a2, m) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&m, &a1, (&m, &m));
+    let e1 = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let d = w.doc(1);
+    let k = w.ev(&Actor { role: DepartmentLead, ..a1 }, &[e1], Some(e1), d, 2);
+    let t = w.write(&a2, &[k], None, take_over(&a1, Some(k)), 3, false, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.sequencer, Some(a2.device_id));
+    assert_eq!(fold.spine, vec![c, e1, t]);
+    assert_eq!(verdict(&fold, e1), "A", "the spine event in what `keep` has in its past stays");
+}
+
+/// Finding 7 of the second review: a device holds a branch of a spine fork when its event has
+/// that branch, and no other, in its past, however many links lead there.
+#[test]
+fn a_device_holds_a_branch_it_reaches_by_two_links() {
+    let mut w = Mini::new();
+    let s_ = w.dev(Authority);
+    let m: Vec<Actor> = (0..3).map(|_| w.dev(DepartmentLead)).collect();
+    let c = w.create(&s_, &s_, (&m[0], &m[1]));
+    let b1 = w.ev(&s_, &[c], Some(c), checkpoint(), 1);
+    let b2 = w.write(&s_, &[c], Some(c), checkpoint(), 1, false, false, |n| n < b1);
+    let d = w.doc(1);
+    let y = w.ev(&m[0], &[b1], None, d, 2);
+    let d = w.doc(2);
+    w.ev(&m[1], &[b1, y], None, d, 3);
+    let d = w.doc(3);
+    w.ev(&m[2], &[b2], None, d, 2);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.reports.anchor_forked.get(&c), Some(&[b1, b2].into()));
+    assert!(fold.spine.contains(&b1), "two devices hold it and one holds the other, whose name is smaller");
+}
+
+/// Found by the deep property run: A1 hands over to A2 while A2 takes over from A1, and A2
+/// writes on; A3 then takes over from A2 having seen the hand-over and not A2's take-over. The
+/// spine is `[c, t1, t2]`, and `t1` is not in `t2`'s past. A2 is removed and keeps `t1`, so an
+/// honest draft still names A2's newest kept event, however many heads another PC floods in.
+#[test]
+fn an_honest_draft_names_a_removed_devices_kept_spine_event_the_spine_tip_never_saw() {
+    let mut w = Mini::new();
+    let (a1, a2, a3) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (bm, x) = (w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let h = w.draft(&a1, &[c].into(), hand_over(&a2), 1).unwrap();
+    let t1 = w.write(&a2, &[c], None, take_over(&a1, None), 2, true, true, |n| n.to_string().starts_with('f'));
+    w.draft(&a2, &[c, t1].into(), checkpoint(), 3).unwrap();
+    let t2 = w.draft(&a3, &[c, h].into(), take_over(&a2, None), 4).unwrap();
+    w.set_attested(t2);
+    for _ in 0..64 {
+        w.write(&x, &[c], None, checkpoint(), 5, false, false, |n| n < t1);
+    }
+    let fold = w.fold(w.all());
+    assert_eq!(fold.spine, vec![c, t1, t2]);
+    assert!(!w.closure([t2]).contains(&t1), "the spine tip never saw A2's take-over");
+    let k = w.draft(&a3, &w.all().into_iter().collect(), checkpoint(), 6).unwrap();
+    assert!(w.closure([k]).contains(&t1), "the sequencer's next batch has it in its past");
+}
+
+/// A spine fork follows the branch more non-removed devices hold: two rotated-out PCs that
+/// build on one branch after their removal outweigh nothing.
+#[test]
+fn a_removed_device_holds_no_branch_of_a_spine_fork() {
+    let mut w = Mini::new();
+    let (s_, m, r1, r2) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m, &m));
+    let rot = w.ev(&s_, &[c], Some(c), rotate(2, &[&r1, &r2]), 1);
+    let b2 = w.ev(&s_, &[rot], Some(rot), checkpoint(), 2);
+    let b1 = w.write(&s_, &[rot], Some(rot), checkpoint(), 2, false, false, |n| n < b2);
+    for (k, by) in [r1, r2].iter().enumerate() {
+        let d = w.doc(1 + u8::try_from(k).unwrap());
+        w.ev(by, &[b1], None, d, 3);
+    }
+    let d = w.doc(3);
+    w.ev(&m, &[b2], None, d, 3);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.reports.anchor_forked.get(&rot), Some(&[b1, b2].into()));
+    assert!(fold.spine.contains(&b2), "the branch a non-removed PC holds wins over the smaller name");
 }

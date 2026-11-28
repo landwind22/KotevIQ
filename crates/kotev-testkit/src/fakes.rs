@@ -169,12 +169,19 @@ impl WorkPackStore for MemoryStore {
             return Err(PortError::new(PortErrorKind::Unavailable, "fake store told to fail"));
         }
         let mut inner = self.inner.lock().expect("store lock");
-        let known: BTreeSet<EventId> =
-            inner.events.get(&commit.workpack_id).into_iter().flatten().map(|e| e.meta.event_id).collect();
-        for event in commit.new_events.iter().filter(|e| !known.contains(&e.meta.event_id)) {
-            inner.events.entry(commit.workpack_id).or_default().push(event.clone());
+        let StoreInner { events, outbox, .. } = &mut *inner;
+        let held = events.entry(commit.workpack_id).or_default();
+        let mut index: BTreeMap<EventId, usize> = held.iter().enumerate().map(|(k, e)| (e.meta.event_id, k)).collect();
+        for event in commit.new_events {
+            // One copy of a name may carry the recovery key's attestation; the store keeps that one.
+            if let Some(copy) = index.get(&event.meta.event_id).and_then(|&k| held.get_mut(k)) {
+                copy.attested |= event.attested;
+                continue;
+            }
+            index.insert(event.meta.event_id, held.len());
+            held.push(event.clone());
             if commit.upload {
-                inner.outbox.push(event.meta.event_id);
+                outbox.push(event.meta.event_id);
             }
         }
         inner.read_models.insert(commit.workpack_id, (commit.fold.state.clone(), commit.readiness.clone()));

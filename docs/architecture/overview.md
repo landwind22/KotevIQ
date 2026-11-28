@@ -36,41 +36,36 @@ Two more rules are checked by the same script:
 
 ## The core idea: state is a function of events
 
-The state of a tender is a pure function of its set of events
-(`kotev_domain::state::Fold::of`). Events are sorted by hybrid logical clock, then device,
-then event ID. Duplicates are ignored. The order alone does not decide what an event does,
-because a key holder with a modified client can give an event any clock value. Four rules
-decide it, and none of them trusts a clock value
-([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)):
+The state of a tender is a pure function of its set of events (`kotev_domain::fold::Fold::of`),
+whatever order or batches they arrived in. A key holder with a modified client can sign any
+content, so every rule reads data that the party it judges cannot steer
+([ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md), with the rules ADR-0033
+added after the review of the implementation):
 
-1. **Removal.** The fold reads every `KeyEpochRotated` event before it applies any event. From a
-   PC that a rotation removed, only the events that rotation was written after, and numbered up
-   to its cut-off, apply. Every other event of that PC is refused, whatever clock value it
-   carries.
-2. **Sequence.** Each event carries `seq`, its author device's count of its own events in the
-   Work Pack, from 1. A PC's events apply in that order. A higher number waits as pending. A
-   lower or repeated number is refused. Of two events with one device and number, the one
-   another PC has built on keeps the number.
-3. **Parents.** An event waits as pending until every parent it names is settled.
-4. **Tender rules.** A settled event is applied or refused by `TenderState::apply`.
+1. **Names.** Every event is named by the hash of its content
+   ([ADR-0030](../adr/ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md)).
+2. **The spine.** One Authority PC per tender, the sequencer, orders events. The creation event
+   names it; `HandOver` passes the role on; a `TakeOver` attested by the recovery key replaces a
+   lost one. Its own chain is the spine. Each spine event closes a batch and lists the batch's
+   apply order. Authority acts count only on the spine.
+3. **Removal.** A device removed by a spine rotation keeps exactly the events in that rotation's
+   causal past. Its later events count for nothing and are not judged.
+4. **Waiting.** An event waits while anything in its causal past is missing, and for nothing
+   else.
+5. **Tender rules.** Each event, in the spine's order, is applied or refused by
+   `TenderState::apply`, exactly once. Its time is its own claim bounded by the spine events
+   around it. A verdict in a batch is Final; in the tail it is Provisional.
+6. **Shred.** `Fold::of` returns a `Shredded` proof when the set makes a shred final, and only the
+   fold can make one. The store purges only with it.
 
-A refused event counts as settled, so events that name it are not held up. A refused or pending
-event does not move the fold's clock and is not a head, so no later event has to sort after it
-or name it.
+The fold reads no roster. `envelope::open` checks each author's device, key and office against
+the signed directory, and a directory entry never changes once listed. No check sits outside the
+fold on clock values: an event is never held back for its time.
 
-The fold reads each author from a roster: every PC the organisation has ever registered, with
-its key. A PC that was revoked or replaced stays on the roster, so what it wrote while it was a
-member still replays. A PC stops writing when a `KeyEpochRotated` event in the tender's own
-stream cuts it off. The cut-off is the last sequence number of that PC the Authority's PC had
-settled when it rotated. Every PC refuses each event that PC numbers higher, wherever its clock
-value sorts it. Marking a PC inactive in the directory does not stop it writing. The rotation
-does, tender by tender.
-
-One check on clock values sits outside the fold. `WorkPackService::receive` does not store an
-event whose clock value is more than ten minutes ahead of this PC's clock
-(`MAX_CLOCK_AHEAD_MS`). It reports the event as held, and a later pull takes it. The check
-reads the local clock, so it stands at the receiving boundary. The fold stays a pure function
-of the stored events.
+The fold keeps a causal-past bit set only for the events a rule reads (Authority-office events,
+confirmations, creations and kept events), so memory grows with those events times the tender's
+size. Measured in release on a 4-core desktop: an honest tender of 50,000 events folds in about
+0.33 s with 51 MB. The service folds the whole Work Pack on every command and every receive.
 
 One function, `TenderState::apply`, holds every tender rule. A local command is checked by
 applying it to a copy of the state. A synced event from another PC is applied or refused by
@@ -104,21 +99,19 @@ C-08, C-11, C-15, C-17) hold after any sequence of events.
 
 `WorkPackSync` in `kotev-sync` holds the operations that have to reach the other PCs in a fixed
 order. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md) records the design, and
-ADR-0024 records the rules that hold it against a modified client.
+ADR-0032 and ADR-0033 record the rules that hold it against a modified client.
 
 - A PC pins the Authority's key once (`OrgDirectory::enrol`). It then takes each newer device
   directory from the Work Pack, under that key only.
 - `directory::sign` takes the organisation's licence package and refuses a list with more
   active devices than the package has keys (C-01). A directory does not name its package, so
   `directory::verify` holds every directory to the largest package.
-- Any key holder may create a tender. The Work Pack ID is derived from the creating device's
-  ID, a random nonce in `TenderCreated` and the creation time (`kotev_crypto::creation`).
-  `envelope::open` refuses a `TenderCreated` from any other device, so no second key holder can
-  write a creation event for a Work Pack that exists. The fold applies only the first
-  `TenderCreated` it meets.
+- Any key holder may create a tender. The Work Pack ID is the creation event's own name, the hash
+  of its content (`kotev_crypto::names`), so a second, different creation event names another
+  Work Pack and cannot be written into one that exists (ADR-0030).
 - `open_work_pack` makes a tender's first content key. `rotate_key` makes the next one and
-  writes the event that removes a PC. That event cuts each removed PC off at the last of its
-  events this PC has settled, so pull before rotating. The keys travel in signed grants, to the
+  writes the event that removes a PC. Only the sequencer can rotate. A removed PC keeps exactly
+  the events this PC held when it rotated, so pull before rotating. The keys travel in signed grants, to the
   active devices of the directory and to the recovery slot. A PC accepts the key of epoch 1
   only from the creator's device or the Authority's device, and a later key only from the
   Authority's device.
@@ -143,8 +136,8 @@ records. Everything in it is plain Rust except one module behind the `shell` fea
 product builds and runs in tests on a machine that cannot build a web view.
 
 - `App` owns the encrypted store, the device identity, the `OrgDirectory`, the Work Pack service
-  and the sync adapter. The `OrgDirectory` is both the roster the service folds with and the
-  directory the sync adapter trusts. The store is also the sync adapter's `SectionFiles`: each
+  and the sync adapter. The `OrgDirectory` is the directory `envelope::open` checks each author
+  against; the fold itself reads no roster. The store is also the sync adapter's `SectionFiles`: each
   section version, sealed and decrypted, is a row of its `section_file` table, under the store
   key. No section draft is kept in a plain file.
 - The store key and the device identity come from the operating system's secret store: DPAPI on

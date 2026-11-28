@@ -314,11 +314,14 @@ fn adr_0016_a_team_pc_pinned_at_serial_1_learns_of_a_successors_pc_through_a_pul
 }
 
 /// A host with its own key pair, and a directory in which it is the Authority and a member.
+/// The team's Authority PC stays listed, inactive, since a listed entry never changes.
 fn host_directory(team: &Team, serial: u64) -> (DeviceIdentity, Vec<u8>) {
     let host = DeviceIdentity::generate(id(666), team.entropy.as_ref()).unwrap();
     let mut listed = team.listed.clone();
     listed.serial = serial;
-    listed.devices.retain(|entry| entry.role != Role::Authority);
+    for entry in listed.devices.iter_mut().filter(|entry| entry.role == Role::Authority) {
+        entry.status = DeviceStatus::Inactive;
+    }
     listed.devices.push(DirectoryEntry {
         device: host.public().unwrap(),
         key_id: team.world.authority,

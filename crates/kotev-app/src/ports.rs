@@ -102,7 +102,8 @@ pub trait Digest: Send + Sync {
 #[derive(Debug, Clone, Copy)]
 pub struct Commit<'a> {
     pub workpack_id: WorkpackId,
-    /// Events to append. The store skips any `event_id` it already holds for this Work Pack.
+    /// Events to append. The store skips any `event_id` it already holds for this Work Pack,
+    /// except that it takes a copy the recovery key attested over one held without it.
     pub new_events: &'a [RecordedEvent],
     /// True for events written on this PC: each also gets an outbox row for upload.
     pub upload: bool,

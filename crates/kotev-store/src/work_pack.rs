@@ -80,22 +80,32 @@ impl WorkPackStore for Store {
 }
 
 /// Stores an event unless its Work Pack holds it already. Returns whether it was new. An
-/// event's name is the hash of its content, so a name held is this very event.
+/// event's name is the hash of its content, so a name held is this very event, except that
+/// only one copy may carry the recovery key's attestation: the store then keeps that one.
 fn append_event(conn: &Connection, event: &RecordedEvent) -> PortResult<bool> {
     let json = serde_json::to_string(event).map_err(|_| encoding_error())?;
+    let (event_id, workpack_id) = (event.meta.event_id.to_string(), event.meta.workpack_id.to_string());
     let added = conn
         .execute(
             "INSERT INTO sync_event (event_id, workpack_id, device_id, event_type, event)
              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (workpack_id, event_id) DO NOTHING",
             rusqlite::params![
-                event.meta.event_id.to_string(),
-                event.meta.workpack_id.to_string(),
+                event_id,
+                workpack_id,
                 event.meta.device_id.to_string(),
                 event.payload.body.type_name(),
-                json,
+                json
             ],
         )
         .map_err(db("append an event"))?;
+    if added == 0 && event.attested {
+        conn.execute(
+            "UPDATE sync_event SET event = ?3
+             WHERE workpack_id = ?1 AND event_id = ?2 AND json_extract(event, '$.attested') IS 0",
+            [workpack_id, event_id, json],
+        )
+        .map_err(db("take an attested copy"))?;
+    }
     Ok(added == 1)
 }
 
