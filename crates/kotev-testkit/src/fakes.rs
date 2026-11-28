@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kotev_app::ports::{
-    AuditLog, Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, ObjectName, PortError, PortErrorKind,
-    PortResult, ReadinessCalculator, Tombstone, Transport, WorkPackStore,
+    AuditLog, Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, ObjectName, OwnHistory, PortError,
+    PortErrorKind, PortResult, ReadinessCalculator, Tombstone, Transport, WorkPackStore,
 };
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_domain::audit::{AuditEntry, AuditRecord, seal};
@@ -128,6 +128,7 @@ impl Digest for FakeDigest {
 #[derive(Debug, Default)]
 struct StoreInner {
     events: BTreeMap<WorkpackId, Vec<RecordedEvent>>,
+    first_held: BTreeMap<(WorkpackId, EventId), UtcMillis>,
     outbox: Vec<EventId>,
     uploaded: BTreeSet<EventId>,
     read_models: BTreeMap<WorkpackId, (TenderState, TenderReadiness)>,
@@ -169,17 +170,18 @@ impl WorkPackStore for MemoryStore {
             return Err(PortError::new(PortErrorKind::Unavailable, "fake store told to fail"));
         }
         let mut inner = self.inner.lock().expect("store lock");
-        let StoreInner { events, outbox, .. } = &mut *inner;
+        let StoreInner { events, first_held, outbox, .. } = &mut *inner;
         let held = events.entry(commit.workpack_id).or_default();
         let mut index: BTreeMap<EventId, usize> = held.iter().enumerate().map(|(k, e)| (e.meta.event_id, k)).collect();
         for event in commit.new_events {
             // One copy of a name may carry the recovery key's attestation; the store keeps that one.
             if let Some(copy) = index.get(&event.meta.event_id).and_then(|&k| held.get_mut(k)) {
-                copy.attested |= event.attested;
+                copy.attestation = copy.attestation.or(event.attestation);
                 continue;
             }
             index.insert(event.meta.event_id, held.len());
             held.push(event.clone());
+            first_held.insert((commit.workpack_id, event.meta.event_id), commit.held_at);
             if commit.upload {
                 outbox.push(event.meta.event_id);
             }
@@ -197,10 +199,16 @@ impl WorkPackStore for MemoryStore {
             && !waiting
         {
             inner.events.remove(&commit.workpack_id);
+            inner.first_held.retain(|(workpack_id, _), _| *workpack_id != commit.workpack_id);
             inner.read_models.remove(&commit.workpack_id);
             inner.shredded.insert(commit.workpack_id, tombstone);
         }
         Ok(())
+    }
+
+    fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>> {
+        let inner = self.inner.lock().expect("store lock");
+        Ok(inner.first_held.iter().filter(|((w, _), _)| *w == workpack_id).map(|((_, e), at)| (*e, *at)).collect())
     }
 
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
@@ -229,6 +237,54 @@ impl AuditLog for MemoryStore {
 
     fn records(&self) -> PortResult<Vec<AuditRecord>> {
         Ok(self.inner.lock().expect("store lock").audit.clone())
+    }
+}
+
+/// This PC's own-history record in memory. It starts as after a pull of every Work Pack, so a
+/// test that is not about the write guard writes freely; [`Self::restart`] forgets the pulls,
+/// as an app restart does, and keeps the record, as the key store does.
+#[derive(Debug)]
+pub struct MemoryOwnHistory {
+    last: Mutex<BTreeMap<WorkpackId, EventId>>,
+    pulled: Mutex<Option<BTreeSet<WorkpackId>>>,
+}
+
+impl Default for MemoryOwnHistory {
+    fn default() -> Self {
+        Self { last: Mutex::default(), pulled: Mutex::new(None) }
+    }
+}
+
+impl MemoryOwnHistory {
+    /// As the app starts again: no Work Pack pulled yet, the record kept.
+    pub fn restart(&self) {
+        *self.pulled.lock().expect("history lock") = Some(BTreeSet::new());
+    }
+}
+
+impl OwnHistory for MemoryOwnHistory {
+    fn last_listed(&self, workpack_id: WorkpackId) -> PortResult<Option<EventId>> {
+        Ok(self.last.lock().expect("history lock").get(&workpack_id).copied())
+    }
+
+    fn record_listed(&self, workpack_id: WorkpackId, event_id: Option<EventId>) -> PortResult<()> {
+        let mut last = self.last.lock().expect("history lock");
+        match event_id {
+            Some(event_id) => last.insert(workpack_id, event_id),
+            None => last.remove(&workpack_id),
+        };
+        Ok(())
+    }
+
+    fn pulled_since_start(&self, workpack_id: WorkpackId) -> PortResult<bool> {
+        Ok(self.pulled.lock().expect("history lock").as_ref().is_none_or(|pulled| pulled.contains(&workpack_id)))
+    }
+
+    fn mark_pulled(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        if let Some(pulled) = self.pulled.lock().expect("history lock").as_mut() {
+            pulled.insert(workpack_id);
+        }
+        Ok(())
     }
 }
 
@@ -323,6 +379,7 @@ pub struct Pc {
     pub store: Arc<MemoryStore>,
     pub clock: Arc<ManualClock>,
     pub policy: Arc<MemoryPolicy>,
+    pub own_history: Arc<MemoryOwnHistory>,
     pub bus: Bus,
     pub device_id: DeviceId,
 }
@@ -333,6 +390,7 @@ impl Pc {
         let store = Arc::new(MemoryStore::default());
         let clock = Arc::new(ManualClock::at(now));
         let policy = Arc::new(MemoryPolicy::default());
+        let own_history = Arc::new(MemoryOwnHistory::default());
         let bus = Bus::default();
         let deps = Deps {
             store: store.clone(),
@@ -342,8 +400,9 @@ impl Pc {
             digest: Arc::new(FakeDigest),
             readiness,
             policy: policy.clone(),
+            own_history: own_history.clone(),
         };
-        Self { service: WorkPackService::new(deps, bus.clone()), store, clock, policy, bus, device_id }
+        Self { service: WorkPackService::new(deps, bus.clone()), store, clock, policy, own_history, bus, device_id }
     }
 }
 

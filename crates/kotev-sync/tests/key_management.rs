@@ -501,7 +501,7 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
     let recovery = RecoveryKey::recover(&team.kit[0], &team.kit[2], &team.recovery_fingerprint).unwrap();
     // A team member has put a key of its own making into the recovery slot of a later epoch.
     let made_up = ContentKey::from_keystore_bytes(ContentKeyId { workpack_id: wp, epoch: 9 }, &[9; 32]);
-    let slot = recovery.agreement_public().unwrap();
+    let slot = recovery.public().unwrap();
     let forged =
         grant::issue(&made_up, GrantTo::Recovery(&slot), &team.peer(bid_manager).identity, None, team.entropy.as_ref())
             .unwrap();
@@ -546,8 +546,7 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
         peer.org.enrol(&team.signed, &code, RePin::Confirmed).unwrap();
     }
     // The lost PC is still the sequencer, so the new PC's rotation is an ordinary event and is
-    // refused. It takes over with a take-over the recovery key attests, which `open` reads from
-    // unit 2b on; the fold's side of it is in kotev-domain.
+    // refused. It takes over first, with a take-over the recovery key attests: `succession.rs`.
     let refused = new_pc.sync.rotate_key(wp, &new_pc.actor(), [lost.device_id()].into());
     assert_eq!(refused, Err(AppError::Domain(DomainError::NotSequencer)));
     assert!(!new_pc.holds_key(wp, 3), "the key of a refused rotation is dropped again");

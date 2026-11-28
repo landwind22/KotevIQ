@@ -38,6 +38,10 @@ pub const NOT_ENROLLED: PortError = PortError::new(PortErrorKind::Denied, "no au
 /// licence key or another office. Entries never change once listed, so every PC reads an
 /// event's author the same; a role change is a new entry.
 pub const ENTRY_CHANGED: PortError = PortError::new(PortErrorKind::Invalid, "directory changes an entry it listed");
+/// A newer directory lists another recovery key than the pinned one. The recovery key attests
+/// take-overs and early deletions, so a stolen Authority PC must not be able to swap it.
+pub const RECOVERY_KEY_CHANGED: PortError =
+    PortError::new(PortErrorKind::Invalid, "directory changes the organisation's recovery key");
 pub const PIN_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "pinned directory");
 
 /// What a PC remembers about its organisation.
@@ -149,9 +153,13 @@ pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, Ver
 }
 
 /// Entries never change once listed, so every PC reads an event's author the same: `verified`
-/// lists every device of the pinned directory with the same keys, licence key and office.
+/// lists every device of the pinned directory with the same keys, licence key and office. Nor
+/// does the recovery key, so every PC reads an attestation the same.
 fn keeps_every_entry(pinned: &Pinned, verified: &VerifiedDirectory) -> PortResult<()> {
     let held = directory::verify(&pinned.directory, &pinned.authority, 0)?;
+    if held.recovery_public() != verified.recovery_public() {
+        return Err(RECOVERY_KEY_CHANGED);
+    }
     let unchanged = |old: &DirectoryEntry| {
         verified.entries().iter().any(|new| (new.device, new.key_id, new.role) == (old.device, old.key_id, old.role))
     };
@@ -199,7 +207,7 @@ mod tests {
         let directory = Directory {
             org_id: id(71),
             serial: 1,
-            recovery_public: RecoveryKey::generate(&entropy).unwrap().agreement_public().unwrap(),
+            recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
             devices: vec![entry(&authority, 1, Role::Authority), entry(&lead, 3, Role::DepartmentLead)],
         };
         Org { authority, directory }
@@ -351,6 +359,26 @@ mod tests {
         new.directory.devices[1].role = Role::BidManager;
         let moved = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
         assert_eq!(moved.map(|_| ()), Err(ENTRY_CHANGED), "a re-pin that relists the lead's PC is not");
+    }
+
+    /// A stolen Authority PC still signs directories under the pinned key. If it could list a
+    /// recovery key of its own, it could attest its own take-over and every PC would follow it.
+    #[test]
+    fn uc_13_no_directory_after_the_pin_changes_the_recovery_key_even_under_the_pinned_key() {
+        let mut org = org(132);
+        let pinned = org.pinned(1);
+        let thiefs_kit = RecoveryKey::generate(&SeededEntropy::new(133)).unwrap().public().unwrap();
+        let kept = org.directory.recovery_public;
+        org.directory.recovery_public = thiefs_kit;
+        assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "adopt refuses it");
+        let again = enrol(Some(&pinned), &org.signed(2), &org.code(), id(LEAD_PC), RePin::Refuse);
+        assert_eq!(again.map(|_| ()), Err(RECOVERY_KEY_CHANGED), "and so does enrolling again");
+        org.directory.recovery_public = kept;
+        let mut new = replacement(&org, 134);
+        new.directory.recovery_public = thiefs_kit;
+        let re_pin = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
+        assert_eq!(re_pin.map(|_| ()), Err(RECOVERY_KEY_CHANGED), "and a confirmed re-pin");
+        assert!(adopt(&pinned, &org.signed(2)).is_ok(), "the same kit is taken");
     }
 
     #[test]

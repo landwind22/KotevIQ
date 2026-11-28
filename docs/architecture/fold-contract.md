@@ -2,6 +2,7 @@
 kept outside the repository with the model runs, the candidate designs and the judge's report.
 Relative paths such as ../model/report.md point into that folder and do not resolve here. -->
 
+
 # The event fold, final design (v4): the implementation contract
 
 Status: consolidated by the lead on 2026-11-28 from design.md, design-v2.md and design-v3.md and
@@ -396,3 +397,85 @@ the earlier entry it changes.
     memory before the fold, so the fold's own memory is the difference; the copy used is
     `../../fold-fix/review_cost.rs.used`. The model `../../fold-fix/diff/model4.py` is the
     reviewer's with entries 21 and 22 added as switches `f4` and `f5`, on by default.
+
+Unit 2b (the recovery attestation, re-upload, own history, clocks and reports, by the unit 2b
+delegate, 2026-11-28; none yet accepted by the lead). Brief: `../unit-2b-brief.md`. Evidence,
+red runs on main, the variants they ran and the mutation check: `../../unit-2b/`.
+
+34. **The attestation's form.** An Ed25519 signature over `Framed("KotevIQ/recovery-attestation/v1",
+    [event name])` by a signing key derived from the recovery key (seed SHA-256 of
+    `Framed("KotevIQ/recovery-key/attesting/v1", [key])`). `RecoveryKey::attest` makes it. Its
+    public half is the second half of `RecoveryPublic`, which the signed directory already lists
+    and now serialises as `{"agreement":…,"attesting":…}`; the Authority signs both halves.
+    Directories signed before this unit do not parse. `RecoveryKey::agreement_public` is
+    renamed `public`. `RecoveryKey::recover_listed` checks two shares against the listed public
+    key, because the desktop holds no fingerprint.
+35. **It travels inside the author's envelope, under the author's signature** (changes 7 and
+    25), as an optional field `attestation` before `signature`, not as an object of its own. No
+    copy of a name can lack it unless its author made one, so a later attested copy of a held
+    name does not arise from honest software, and pull still skips a held name (brief item 9,
+    first half: closed by this, not by a second fetch path). A host sees that an envelope
+    carries one. A forged or missing attestation opens the event unattested; it is not refused.
+36. **`open` reads the recovery key through `Offices::recovery`**, a trait method whose default
+    is `None`; only `VerifiedDirectory` answers. A bare list of devices attests nothing. In
+    production only `open` gives another PC's event an attestation.
+37. **`RecordedEvent::attested: bool` is `attestation: Option<Attestation>`** (a 64-byte value in
+    `kotev-domain::ids`; `attested()` reads it), so the ceremony PC keeps the signature and seals
+    it at push. One event has one attestation, so merging copies keeps the one that has it.
+    Migration 0010 rewrites T-01 for `$.attestation`; events stored with the old flag read as
+    unattested.
+38. **The recovery key never changes once pinned** (adds to 29). `adopt`, enrolling again and a
+    confirmed re-pin refuse a directory whose recovery key differs from the pinned one
+    (`RECOVERY_KEY_CHANGED`). Without it a stolen Authority PC could sign a directory listing a
+    kit of its own and attest its own take-over. Replacing the organisation's kit is not
+    supported: every PC would have to enrol again. Lead's call.
+39. **The ceremony.** `WorkPackService::execute_attested`; `WorkPackSync::take_over` and
+    `request_early_shred`; desktop `App::take_over`, `request_early_shred`, `hand_over`,
+    `proposed_keep` and `continue_without_own_event`. `App::shred(reason)` is replaced by
+    `request_retention_shred` and `request_early_shred`. A take-over does not rotate the key by
+    itself; the successor rotates next with no device named (the take-over already removed
+    `from`, and the new key reaches only active devices). The desktop has no command to recover
+    keys with the kit or to re-pin with confirmation, so the UC-13 end-to-end test is in
+    `kotev-sync`. `proposed_keep` is `from`'s non-waiting event with the latest `written_at`
+    before the loss time; a thief that back-dates its events is caught by the person's
+    confirmation only.
+40. **First-held times.** `sync_event.first_held_at`, from `Commit::held_at` (this PC's clock) on
+    insert; T-01 forbids changing it. Rows from before this unit have none, and a confirmation
+    that needs one waits.
+41. **The confirmation rule** (`WorkPackService::confirm_retention_shred`): the request is Final,
+    another device and another key wrote it, this PC has not confirmed it, and this PC's clock is
+    at or past both the close's first-held time plus `retention_days` and the close's own
+    `retention_until`. The second bound is added: the fold counts only a confirmation written at
+    or after `retention_until`, so before it a confirmation would be wasted. The software writes
+    it by itself: `App::sync` after each pull, and the headless `--deliver-due` run now syncs
+    first. `App::confirm_shred` pulls, then runs the rule.
+42. **Re-upload.** The store keeps the envelope of every event it holds (`sync_envelope`, purged
+    with the tender): push keeps what it put, pull keeps what opened. After each listing, pull
+    puts back every held event and section file the listing lacks; an own event with no kept
+    envelope is sealed again. Key grants and directories are not put back.
+43. **Own history.** Port `OwnHistory`. The desktop keeps the record in the OS key store
+    (`SecretName::OwnHistory`) and "pulled since start" in memory. The guard is in
+    `WorkPackService::write`, so it holds for every local event: `OwnHistoryBehind`,
+    `OwnEventWaits`, and `NotPulledSinceStart` for the sequencer only. A listing moves the record
+    only forward along the PC's own chain. Limits: on Windows the DPAPI blobs are in the data
+    folder, so restoring the whole folder rolls the record back too; after a restart the
+    sequencer cannot write, even offline, until it pulls.
+44. **N-19's reading.** As the contract and the model's S-C: per PC, each other device's freshest
+    arrival (`written_at` minus first-held) among events first held in the last 24 hours, the
+    median over devices (the mean of the two middle values for an even count), across every
+    Work Pack the PC takes part in; raised outside minus 60 to plus 10 minutes. It flags this
+    PC's own clock against the others. A single sequencer a month behind raises it on another PC
+    only when the sequencer is at least half of the devices that wrote there in the last day; the
+    end-to-end test has only the sequencer writing in that day. On the sequencer's own PC it rises
+    once it holds others' events written while its clock is wrong. `SyncReport::clock_offset_ms`
+    and `raises_n_19`; it blocks nothing.
+45. **Reports** (changes 13). `ReceiveReport` and `PullReport` carry `removed`, a removed PC's
+    new events, and `reports`, the fold reports new or changed since the batch
+    (`Reports::new_since`). `SyncReport::raises_n_17` raises for both, so a take-over's
+    `spine_cut` and `succession_conflict` alert every PC once.
+46. **Brief item 8** was done by 29; this unit adds the recovery key to it (38).
+47. **Brief item 9, second half.** The retention request is written only when no request is
+    applied, which `App::shred` already did on main; with the own-history guard a restored
+    sequencer cannot write a second one either. Its test is a guard and passes on main.
+48. **Errors.** `AppError::{OwnHistoryBehind, OwnEventWaits, NotPulledSinceStart}` map to the
+    shell's `Unavailable` (each clears after a sync), so the interface contract did not change.

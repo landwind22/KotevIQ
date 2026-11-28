@@ -8,9 +8,15 @@
 //!   "content_hash": "975b0725…e08c",
 //!   "nonce": "base64(24 bytes)",
 //!   "ciphertext": "base64(XChaCha20-Poly1305(payload))",
+//!   "attestation": "base64(64 bytes)",
 //!   "signature": "base64(Ed25519 over every field above)"
 //! }
 //! ```
+//!
+//! `attestation` is there only on an event the recovery key attested in the recovery ceremony
+//! (a take-over or an early deletion), on the PC that wrote it ([`crate::recovery`]). The
+//! author's signature covers it, so no copy of the event without it can exist unless the
+//! author made one. A host sees that an envelope carries one, and nothing of the event.
 //!
 //! The event type and all content are inside the ciphertext, so a host learns only sizes and
 //! identifiers. The event's name is not a field: it is the hash of the four fields above the
@@ -38,7 +44,7 @@
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::event::{EventBody, EventMeta, EventPayload, RULES_VERSION, RecordedEvent};
-use kotev_domain::ids::{ContentHash, DeviceId, EventId, WorkpackId};
+use kotev_domain::ids::{Attestation, ContentHash, DeviceId, EventId, WorkpackId};
 use kotev_domain::org::Role;
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +114,8 @@ struct Wire {
     content_hash: ContentHash,
     nonce: String,
     ciphertext: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attestation: Option<String>,
     signature: String,
 }
 
@@ -143,8 +151,17 @@ fn associated_data(meta: &EventMeta, content: ContentHash) -> Framed {
     framed(AEAD_DOMAIN, meta, content, &[])
 }
 
-fn signed_message(meta: &EventMeta, content: ContentHash, nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -> Framed {
-    framed(SIGNATURE_DOMAIN, meta, content, &[nonce, ciphertext])
+fn signed_message(
+    meta: &EventMeta,
+    content: ContentHash,
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
+    attestation: Option<&Attestation>,
+) -> Framed {
+    let attestation = attestation.map(|a| a.to_bytes());
+    let mut rest: Vec<&[u8]> = vec![nonce, ciphertext];
+    rest.extend(attestation.as_ref().map(<[u8; 64]>::as_slice));
+    framed(SIGNATURE_DOMAIN, meta, content, &rest)
 }
 
 /// Whether the event may stand under its envelope's clear fields: a creation event only in
@@ -216,7 +233,8 @@ pub fn seal(
         return Err(NOT_ITS_WORK_PACK);
     }
     let (nonce, ciphertext) = key.encrypt(&associated_data(&meta, content), &payload, entropy)?;
-    let signature = device.sign(&signed_message(&meta, content, &nonce, &ciphertext));
+    let attestation = event.attestation.as_ref();
+    let signature = device.sign(&signed_message(&meta, content, &nonce, &ciphertext, attestation));
     let wire = Wire {
         workpack_id: meta.workpack_id,
         key_epoch: meta.key_epoch,
@@ -224,6 +242,7 @@ pub fn seal(
         content_hash: content,
         nonce: b64::encode(&nonce),
         ciphertext: b64::encode(&ciphertext),
+        attestation: attestation.map(|a| b64::encode(&a.to_bytes())),
         signature: b64::encode(&signature.to_bytes()),
     };
     let bytes = serde_json::to_vec(&wire).map_err(|_| MALFORMED)?;
@@ -239,6 +258,7 @@ struct Signed {
     content: ContentHash,
     nonce: [u8; NONCE_LEN],
     ciphertext: Vec<u8>,
+    attestation: Option<Attestation>,
 }
 
 /// The checks [`verify`] and [`open`] share, in their fixed order: bound the size, parse,
@@ -259,6 +279,11 @@ where
     let nonce: [u8; NONCE_LEN] = b64::decode_array(&wire.nonce).ok_or(MALFORMED)?;
     let signature = b64::decode_array(&wire.signature).map(Signature::from_bytes).ok_or(MALFORMED)?;
     let ciphertext = b64::decode(&wire.ciphertext).filter(|c| c.len() >= TAG_LEN).ok_or(MALFORMED)?;
+    let attestation = wire
+        .attestation
+        .as_deref()
+        .map(|a| b64::decode_array(a).map(Attestation::from_bytes).ok_or(MALFORMED))
+        .transpose()?;
 
     if meta.workpack_id != workpack_id {
         return Err(WRONG_WORKPACK);
@@ -267,9 +292,9 @@ where
         return Err(WRONG_NAME);
     }
     let author = devices.device(meta.device_id)?.ok_or(UNKNOWN_DEVICE)?;
-    let message = signed_message(&meta, wire.content_hash, &nonce, &ciphertext);
+    let message = signed_message(&meta, wire.content_hash, &nonce, &ciphertext, attestation.as_ref());
     author.ed25519_public.verify(&message, &signature).map_err(|_| BAD_SIGNATURE)?;
-    Ok(Signed { meta, content: wire.content_hash, nonce, ciphertext })
+    Ok(Signed { meta, content: wire.content_hash, nonce, ciphertext, attestation })
 }
 
 /// Checks an envelope stored under the name `event_id` without any content key, and returns
@@ -299,7 +324,10 @@ where
 /// `TenderCreated` body opens only in the Work Pack it names. Last, [`BAD_LINKS`] and the
 /// directory's side of the event: [`WRONG_AUTHOR`] and [`NOT_AN_AUTHORITY_DEVICE`].
 ///
-/// The recovery key's attestation is not read yet, so every event opens unattested.
+/// An attestation the envelope carries is kept on the event only when it verifies under the
+/// recovery key the directory lists. A forged or missing one opens the event unattested, so a
+/// take-over or an early deletion it claims counts for nothing. This is the only place an
+/// event from another PC gains an attestation.
 pub fn open<D, V>(
     bytes: &[u8],
     workpack_id: WorkpackId,
@@ -311,7 +339,7 @@ where
     D: Offices + ?Sized,
     V: KeyVault + ?Sized,
 {
-    let Signed { meta, content, nonce, ciphertext } = signed(bytes, workpack_id, event_id, devices)?;
+    let Signed { meta, content, nonce, ciphertext, attestation } = signed(bytes, workpack_id, event_id, devices)?;
 
     let key = vault.load(ContentKeyId { workpack_id, epoch: meta.key_epoch })?.ok_or(UNKNOWN_EPOCH)?;
     let plaintext = key.decrypt(&associated_data(&meta, content), &nonce, &ciphertext).ok_or(BAD_CIPHERTEXT)?;
@@ -340,7 +368,9 @@ where
         return Err(BAD_LINKS);
     }
     listed_as_written(devices, &meta, &payload)?;
-    Ok(RecordedEvent { meta, payload, attested: false })
+    let recovery = devices.recovery();
+    let attestation = attestation.filter(|a| recovery.is_some_and(|r| r.attests(meta.event_id, a)));
+    Ok(RecordedEvent { meta, payload, attestation })
 }
 
 #[cfg(test)]
@@ -357,6 +387,7 @@ mod tests {
     use crate::directory::{DeviceStatus, DirectoryEntry};
     use crate::entropy::SeededEntropy;
     use crate::names::Sha256Names;
+    use crate::recovery::{RecoveryKey, RecoveryPublic};
     use crate::vault::MemoryKeyVault;
 
     /// One tender with a key, the Bid Manager's PC as author, and a second registered PC.
@@ -420,7 +451,10 @@ mod tests {
         fn resign(wire: &mut Wire, signer: &DeviceIdentity) {
             let nonce = b64::decode_array(&wire.nonce).unwrap();
             let ciphertext = b64::decode(&wire.ciphertext).unwrap();
-            let signature = signer.sign(&signed_message(&wire.meta(), wire.content_hash, &nonce, &ciphertext));
+            let attestation =
+                wire.attestation.as_deref().map(|a| Attestation::from_bytes(b64::decode_array(a).unwrap()));
+            let message = signed_message(&wire.meta(), wire.content_hash, &nonce, &ciphertext, attestation.as_ref());
+            let signature = signer.sign(&message);
             wire.signature = b64::encode(&signature.to_bytes());
         }
 
@@ -443,6 +477,7 @@ mod tests {
                 content_hash: content,
                 nonce: b64::encode(&nonce),
                 ciphertext: b64::encode(&ciphertext),
+                attestation: None,
                 signature: String::new(),
             };
             Self::resign(&mut wire, signer);
@@ -746,9 +781,74 @@ mod tests {
         assert_eq!(opened(&scene, many, &scene.author), Err(BAD_LINKS), "own_prev is one of the links");
     }
 
+    /// The scene's devices with the organisation's recovery key, as a verified directory lists them.
+    struct Listed<'a>(&'a [DirectoryEntry], RecoveryPublic);
+
+    impl DeviceDirectory for Listed<'_> {
+        fn device(&self, device_id: DeviceId) -> PortResult<Option<crate::DevicePublic>> {
+            self.0.device(device_id)
+        }
+    }
+
+    impl Offices for Listed<'_> {
+        fn office(&self, device_id: DeviceId) -> PortResult<Option<(kotev_domain::ids::KeyId, Role)>> {
+            self.0.office(device_id)
+        }
+
+        fn recovery(&self) -> Option<RecoveryPublic> {
+            Some(self.1)
+        }
+    }
+
+    impl Scene {
+        fn open_listed(&self, wire: &Wire, recovery: &RecoveryKey) -> PortResult<RecordedEvent> {
+            let listed = Listed(&self.devices, recovery.public().unwrap());
+            open(&serde_json::to_vec(wire).unwrap(), wire.workpack_id, wire.meta().event_id, &listed, &self.vault)
+        }
+
+        fn sealed_with(&self, attestation: Option<Attestation>) -> Wire {
+            let event = RecordedEvent { attestation, ..self.event.clone() };
+            serde_json::from_slice(&seal(&event, &self.key, &self.author, &self.entropy).unwrap()).unwrap()
+        }
+    }
+
     #[test]
-    fn an_event_opens_unattested_until_the_recovery_key_is_read() {
+    fn uc_13_an_event_opens_attested_only_with_the_listed_recovery_keys_word_on_its_own_name() {
         let scene = scene();
-        assert!(!scene.open(&scene.sealed()).unwrap().attested);
+        let recovery = RecoveryKey::generate(&SeededEntropy::new(41)).unwrap();
+        let other_kit = RecoveryKey::generate(&SeededEntropy::new(42)).unwrap();
+        let name = scene.event.meta.event_id;
+        let attested = scene.sealed_with(Some(recovery.attest(name)));
+
+        let opened = scene.open_listed(&attested, &recovery).unwrap();
+        assert_eq!(opened.attestation, Some(recovery.attest(name)), "the listed key's word on this event");
+        assert!(scene.open_listed(&scene.sealed(), &recovery).unwrap().attestation.is_none(), "none claimed");
+        let cases = [
+            ("another kit's word", scene.sealed_with(Some(other_kit.attest(name))), &recovery),
+            (
+                "the word on another event",
+                scene.sealed_with(Some(recovery.attest(EventId::from_bytes([7; 32])))),
+                &recovery,
+            ),
+            ("checked against another kit", scene.sealed_with(Some(recovery.attest(name))), &other_kit),
+        ];
+        for (case, wire, listed) in cases {
+            assert_eq!(scene.open_listed(&wire, listed).map(|e| e.attestation), Ok(None), "{case}");
+        }
+        assert_eq!(scene.open(&attested).map(|e| e.attestation), Ok(None), "a bare device list attests nothing");
+    }
+
+    #[test]
+    fn the_authors_signature_covers_the_attestation_so_no_copy_can_drop_or_add_one() {
+        let scene = scene();
+        let recovery = RecoveryKey::generate(&SeededEntropy::new(43)).unwrap();
+        let mut stripped = scene.sealed_with(Some(recovery.attest(scene.event.meta.event_id)));
+        stripped.attestation = None;
+        assert_eq!(scene.open_listed(&stripped, &recovery), Err(BAD_SIGNATURE), "dropped");
+        let mut added = scene.sealed();
+        added.attestation = Some(b64::encode(&recovery.attest(scene.event.meta.event_id).to_bytes()));
+        assert_eq!(scene.open_listed(&added, &recovery), Err(BAD_SIGNATURE), "added");
+        added.attestation = Some("not base64".to_owned());
+        assert_eq!(scene.open_listed(&added, &recovery), Err(MALFORMED), "malformed");
     }
 }

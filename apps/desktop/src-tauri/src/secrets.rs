@@ -21,6 +21,10 @@ pub enum SecretName {
     StoreKey,
     /// This PC's device ID (16 bytes) followed by the 64 secret bytes of its identity.
     DeviceIdentity,
+    /// For each Work Pack, its ID and the last of this PC's own events a listing showed, 64
+    /// bytes a pair. Not a secret, but kept here because a restore of the data folder must
+    /// not roll it back.
+    OwnHistory,
 }
 
 impl SecretName {
@@ -29,6 +33,7 @@ impl SecretName {
         match self {
             Self::StoreKey => "store-key",
             Self::DeviceIdentity => "device-identity",
+            Self::OwnHistory => "own-history",
         }
     }
 }

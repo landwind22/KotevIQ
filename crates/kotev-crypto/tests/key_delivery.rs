@@ -70,7 +70,7 @@ impl Org {
         let directory = Directory {
             org_id: id(71),
             serial: 1,
-            recovery_public: recovery.agreement_public().unwrap(),
+            recovery_public: recovery.public().unwrap(),
             devices: roles
                 .iter()
                 .map(|(key, role)| DirectoryEntry {

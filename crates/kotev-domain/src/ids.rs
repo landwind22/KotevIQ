@@ -210,6 +210,10 @@ hex_bytes!(
     /// Sixteen random bytes in every event's payload, so an event's public name cannot confirm
     /// a guess of a short payload.
     Salt(16, MalformedSalt),
+    /// The organisation's recovery key's signature over one event's name, made in the recovery
+    /// ceremony (UC-13, FR-88). The domain cannot check it: `kotev-crypto` keeps one on an
+    /// event only after it verified it.
+    Attestation(64, MalformedDigest),
 );
 
 impl WorkpackId {

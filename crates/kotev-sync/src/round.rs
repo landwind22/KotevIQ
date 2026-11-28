@@ -5,7 +5,12 @@
 //! Delivery is at least once. Every step can run again after a crash or a lost connection
 //! and end in the same state: the store skips an event it holds, a transport accepts the same
 //! bytes twice, and a pull fetches only names this PC does not hold yet. Skipping a held name
-//! is sound because a name is the hash of what it names.
+//! is sound because a name is the hash of what it names, and an event's attestation is under
+//! its author's signature, so no copy of a held name can carry one the held copy lacks.
+//!
+//! A pull also puts back every event and section file this PC holds that the listing lacks,
+//! from the bytes it kept, so whoever deletes from the Work Pack only delays the other PCs
+//! until the next sync of any PC that holds the object.
 //!
 //! # The order things travel in
 //!
@@ -18,7 +23,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kotev_app::ports::{
-    ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
+    Envelopes, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
 };
 use kotev_app::{AppError, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
@@ -26,8 +31,8 @@ use kotev_crypto::directory::VerifiedDirectory;
 use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation};
 use kotev_domain::DomainError;
-use kotev_domain::event::{EventBody, RecordedEvent, TenderCreated};
-use kotev_domain::fold::{Fold, Rejection};
+use kotev_domain::event::{EventBody, RecordedEvent, ShredReason, TakeOver, TenderCreated, TenderShredRequested};
+use kotev_domain::fold::{Fold, Rejection, Reports};
 use kotev_domain::ids::{ContentHash, DeviceId, EventId, VersionId, WorkpackId};
 use kotev_domain::org::Actor;
 use kotev_domain::time::UtcMillis;
@@ -114,6 +119,12 @@ pub struct PullReport {
     pub refused: Vec<(ObjectName, PortError)>,
     /// Events that opened but could not be stored. They are fetched again on the next pull.
     pub failed: Vec<(EventId, AppError)>,
+    /// Events and section files this PC held that the listing lacked, put back from its copies.
+    pub put_back: Vec<ObjectName>,
+    /// Stored events of a PC a rotation or a take-over removed: it is still writing (N-17).
+    pub removed: Vec<EventId>,
+    /// What the fold reports that it did not before this pull.
+    pub reports: Reports,
 }
 
 impl PullReport {
@@ -122,6 +133,15 @@ impl PullReport {
             || error == envelope::UNKNOWN_DEVICE
             || error == grant::UNKNOWN_GRANTER;
         if clears_later { self.waiting.push((name, error)) } else { self.refused.push((name, error)) }
+    }
+
+    /// A conflict means another PC put the same object back first.
+    fn put_back(&mut self, name: ObjectName, put: PortResult<()>) {
+        match put {
+            Ok(()) => self.put_back.push(name),
+            Err(error) if error.kind == PortErrorKind::Conflict => {}
+            Err(error) => self.not_taken(name, error),
+        }
     }
 }
 
@@ -135,6 +155,9 @@ pub struct WorkPackSync {
     pub store: Arc<dyn WorkPackStore>,
     pub transport: Arc<dyn Transport>,
     pub files: Arc<dyn SectionFiles>,
+    /// The envelope of every event this PC holds, as it travelled, to put back one the Work
+    /// Pack lost.
+    pub envelopes: Arc<dyn Envelopes>,
     /// This PC's keys. Events are sealed and grants are signed under its name.
     pub identity: Arc<DeviceIdentity>,
     /// The pinned Authority key and the device directory. Every device this PC verifies
@@ -210,6 +233,37 @@ impl WorkPackSync {
             self.vault.delete(key.id())?;
         }
         written
+    }
+
+    /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer from
+    /// `from`, a lost or stolen PC, with the recovery key rebuilt from two shares. `from` keeps
+    /// `keep` and its past, the person having confirmed it from
+    /// [`WorkPackService::proposed_keep`]; everything else `from` wrote as the sequencer, and
+    /// all it writes later, changes nothing on any PC. Rotate the key next, so the lost PC
+    /// cannot read what the team writes from then on.
+    pub fn take_over(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        from: DeviceId,
+        keep: Option<EventId>,
+        recovery: &RecoveryKey,
+    ) -> Result<EventId, AppError> {
+        let body = EventBody::TakeOver(TakeOver { from, keep });
+        self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
+    }
+
+    /// FR-88: the sequencer asks to destroy a closed tender before retention ends, with the
+    /// recovery key rebuilt from two shares. The request is final on its own, so every PC
+    /// purges the tender once it holds it.
+    pub fn request_early_shred(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        recovery: &RecoveryKey,
+    ) -> Result<EventId, AppError> {
+        let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
+        self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
     }
 
     /// Removes from this PC a tender the Authority has shredded (FR-23, FR-88): its keys, its
@@ -410,20 +464,22 @@ impl WorkPackSync {
         let key = self.vault.load(key_id)?.ok_or(envelope::UNKNOWN_EPOCH)?;
         let sealed = envelope::seal(event, &key, &self.identity, self.entropy.as_ref())?;
         let name = ObjectName::event(event.meta.event_id);
-        match self.transport.put(workpack_id, &name, &sealed) {
-            Err(error) if error.kind == PortErrorKind::Conflict => self.uploaded_before(event, &name),
-            done => done,
-        }
+        let stored = match self.transport.put(workpack_id, &name, &sealed) {
+            Err(error) if error.kind == PortErrorKind::Conflict => self.uploaded_before(event, &name)?,
+            done => done.map(|()| sealed)?,
+        };
+        self.envelopes.keep_envelope(workpack_id, event.meta.event_id, &stored)
     }
 
     /// `envelope::seal` draws a fresh random nonce, so sealing the same event again gives
     /// other bytes. After a crash between `put` and `mark_uploaded`, the retry meets its own
-    /// earlier upload as a conflict. That upload counts when it opens as this very event.
-    fn uploaded_before(&self, event: &RecordedEvent, name: &ObjectName) -> PortResult<()> {
+    /// earlier upload as a conflict. That upload counts when it opens as this very event, and
+    /// its bytes are the ones to keep.
+    fn uploaded_before(&self, event: &RecordedEvent, name: &ObjectName) -> PortResult<Vec<u8>> {
         let stored = self.transport.get(event.meta.workpack_id, name)?;
         let directory = self.directory.current()?;
         match envelope::open(&stored, event.meta.workpack_id, event.meta.event_id, &directory, self.vault.as_ref()) {
-            Ok(held) if held == *event => Ok(()),
+            Ok(held) if held == *event => Ok(stored),
             _ => Err(NAME_TAKEN),
         }
     }
@@ -451,10 +507,11 @@ impl WorkPackSync {
             if let Some(ObjectKind::Event(event_id)) = name.kind()
                 && !held.contains(&event_id)
             {
-                let event = self
-                    .transport
-                    .get(workpack_id, name)
-                    .and_then(|bytes| envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref()));
+                let event = self.transport.get(workpack_id, name).and_then(|bytes| {
+                    let event = envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref())?;
+                    self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
+                    Ok(event)
+                });
                 match event {
                     Ok(event) => opened.push(event),
                     Err(error) => report.not_taken(name.clone(), error),
@@ -464,6 +521,14 @@ impl WorkPackSync {
         // Every stored event opened under a key this PC holds, so this bounds the epochs in its vault.
         let latest_epoch = stored.iter().chain(&opened).map(|e| e.meta.key_epoch).max().unwrap_or(0).saturating_add(1);
         self.receive(workpack_id, opened, &mut report);
+        let listed_events: BTreeSet<EventId> = listed
+            .iter()
+            .filter_map(|name| match name.kind() {
+                Some(ObjectKind::Event(event_id)) => Some(event_id),
+                _ => None,
+            })
+            .collect();
+        self.service.listed(workpack_id, self.identity.device_id(), &listed_events)?;
         if self.store.shredded(workpack_id)?.is_some() {
             // The batch carried the shred, and the store purged the tender in that commit.
             self.vault.shred(workpack_id, latest_epoch)?;
@@ -477,8 +542,47 @@ impl WorkPackSync {
 
         if self.purge_if_shredded(workpack_id)? == Destroyed::NotShredded {
             self.fetch_section_files(workpack_id, &listed, &fold, &mut report)?;
+            self.put_back(workpack_id, &listed, &mut report)?;
         }
         Ok(report)
+    }
+
+    /// Puts back every event and section file this PC holds that the listing lacks. An event
+    /// goes back as the envelope this PC kept, the author's own bytes; one of this PC's own
+    /// without a kept copy is sealed again. An event still in the outbox is the push's to send.
+    fn put_back(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        report: &mut PullReport,
+    ) -> Result<(), AppError> {
+        let listed: BTreeSet<&ObjectName> = listed.iter().collect();
+        let queued: BTreeSet<EventId> = self.store.outbox(usize::MAX)?.iter().map(|e| e.meta.event_id).collect();
+        for event in self.store.events(workpack_id)? {
+            if queued.contains(&event.meta.event_id) {
+                continue;
+            }
+            let name = ObjectName::event(event.meta.event_id);
+            if !listed.contains(&name) {
+                let put = match self.envelopes.envelope(workpack_id, event.meta.event_id)? {
+                    Some(bytes) => Some(self.transport.put(workpack_id, &name, &bytes)),
+                    None if event.meta.device_id == self.identity.device_id() => Some(self.upload(&event)),
+                    None => None,
+                };
+                if let Some(put) = put {
+                    report.put_back(name, put);
+                }
+            }
+            let EventBody::SectionVersionPublished(version) = &event.payload.body else { continue };
+            let name = ObjectName::section_version(version.version_id);
+            if !listed.contains(&name)
+                && let Some(sealed) = self.files.sealed(workpack_id, version.version_id)?
+            {
+                let put = self.transport.put(workpack_id, &name, &sealed);
+                report.put_back(name, put);
+            }
+        }
+        Ok(())
     }
 
     /// Takes every directory stored above the serial this PC holds, lowest first, and
@@ -562,6 +666,8 @@ impl WorkPackSync {
         match self.service.receive(workpack_id, events) {
             Ok(received) => {
                 report.stored.extend(received.stored);
+                report.removed.extend(received.removed);
+                report.reports = received.reports;
             }
             Err(error) => report.failed.extend(names.into_iter().map(|event_id| (event_id, error.clone()))),
         }

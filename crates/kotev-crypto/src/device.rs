@@ -13,6 +13,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::entropy::Entropy;
 use crate::framing::Framed;
+use crate::recovery::RecoveryPublic;
 use crate::signature::{Signature, SigningKey, VerifyingKey};
 use crate::wrap::{AgreementPublic, AgreementSecret};
 
@@ -111,6 +112,12 @@ pub trait DeviceDirectory: Send + Sync {
 pub trait Offices: DeviceDirectory {
     /// `None` when no device with this ID was ever registered.
     fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>>;
+
+    /// The recovery key the signed directory lists, which an attestation must verify under.
+    /// A bare list of devices has none, so nothing opens attested against it.
+    fn recovery(&self) -> Option<RecoveryPublic> {
+        None
+    }
 }
 
 /// A fixed list of devices is a directory. An organisation has at most seven.

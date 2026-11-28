@@ -66,9 +66,13 @@ What works today, and what does not:
   else's work from ever becoming final and that one long offline session slowed every fold for
   good; all but two low ones are fixed, and those two are recorded
   ([ADR-0033](docs/adr/ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md)).
-  Still missing: the envelope does not yet read the recovery-key attestation, so a lost Authority
-  PC cannot be replaced and a tender cannot be deleted early across PCs. Do not put a real tender
-  through sync until that lands.
+  The parts the fold needs around it are built too
+  ([ADR-0034](docs/adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md)):
+  a lost Authority PC is replaced, and a tender deleted early, with two shares of the recovery
+  kit; deleted objects come back; a restored PC does not fork; a shred is confirmed only by a
+  second PC's own clock. Nobody independent has reviewed that last unit yet; a review is
+  running. Known limit: the recovery kit cannot be changed, so an exposed share cannot be
+  revoked.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to

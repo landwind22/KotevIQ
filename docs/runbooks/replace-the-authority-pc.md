@@ -18,11 +18,9 @@ Until the new PC has taken over a tender, the old PC is still that tender's sequ
 PC accepts what it writes there. The take-over names the last event of the old PC to keep. Every
 event the old PC wrote after it counts for nothing on every PC.
 
-**Status.** Getting the keys back and re-pinning the new key are built and tested end to end. The
-take-over is built in the fold, but the envelope does not yet read the recovery attestation, so a
-take-over cannot pass from the new PC to the other PCs. **Until that lands, a lost or stolen
-Authority PC cannot be replaced in a tender.** Do not run a pilot before it does. The screens are
-not built either. A step that needs a screen says **not available in the app yet** and names the
+**Status.** Every step is built and tested end to end across four PCs
+([ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md)). The
+screens are not. A step that needs a screen says **not available in the app yet** and names the
 function that does the work.
 
 ## If the old PC is still trusted
@@ -32,7 +30,7 @@ control.
 
 1. Enrol the new PC under the Authority key. Follow [how to enrol a PC](enrol-a-pc.md).
 2. On the old PC, pull each open tender, then write a hand-over to the new PC in each one. **Not
-   available in the app yet:** the hand-over is an event the fold accepts from the sequencer.
+   available in the app yet:** the operation exists as `App::hand_over(workpack_id, to)`.
 3. Sync the old PC, then the new PC. The new PC is now each tender's sequencer.
 4. Retire the old PC as [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
@@ -52,7 +50,8 @@ You need:
 - a phone call or a meeting with each key holder.
 
 Set the new PC's clock right. A wrong clock does not hold any event back, but the clock alert
-(N-19) warns about it, and the take-over's time bounds the events it closes.
+(N-19) warns about it, and the take-over's time bounds the events it closes. After any restart,
+the new PC must sync once before it can write: it is now the sequencer.
 
 Agree with the other people who could take over that only this PC does. Two take-overs at once
 are both reported, and the one with the smaller name wins.
@@ -102,14 +101,19 @@ Do these steps as soon as the last team PC is re-pinned.
 1. Find out when the old PC was lost or stolen. The take-over keeps the old PC's events written
    before that time, and nothing after it.
 2. On the new PC, pull each open tender, so the new PC holds the old PC's last events.
-3. On the new PC, write a take-over in every open tender at once. Choose as the event to keep the
-   last event of the old PC written before the loss. Two share holders attest each take-over with
-   the rebuilt recovery key. **Not available yet:** the fold accepts an attested take-over, but
-   the envelope does not yet read the attestation.
-4. Sync the new PC, then each team PC.
-5. If a share of the kit was exposed or a share holder has left, print a new kit. **Not
-   available in the app yet.** A new kit covers only the keys granted after it. Keep the old
-   shares until every tender opened before the change is closed.
+3. On the new PC, for each open tender, ask the app which event of the old PC to keep: the last
+   one written before the time of the loss. Check it with the person who knows when the PC was
+   lost. **Not available in the app yet:** `App::proposed_keep(workpack_id, from, lost_at)`.
+4. On the new PC, write a take-over in every open tender at once, with two share holders typing
+   their shares. The rebuilt recovery key attests each take-over and exists only for that call.
+   **Not available in the app yet:** `App::take_over(workpack_id, from, keep, shares)`.
+5. Sync the new PC, then each team PC. Then rotate each tender's key on the new PC, naming no
+   device: the take-over already removed the old PC, and the rotation stops it reading anything
+   new.
+6. If a share of the kit was exposed or a share holder has left, you cannot change the kit yet.
+   The recovery key is fixed in the directory so that a thief cannot swap it, and changing it is
+   not built. One share alone rebuilds nothing, so keep the remaining shares safe and record the
+   exposure.
 
 ## Check that it worked
 

@@ -404,7 +404,7 @@ mod tests {
         }
 
         fn recovery_grant(&self) -> Grant {
-            let slot = self.recovery.agreement_public().unwrap();
+            let slot = self.recovery.public().unwrap();
             issue(&self.key, GrantTo::Recovery(&slot), &self.authority, None, &self.entropy).unwrap()
         }
 
@@ -672,7 +672,7 @@ mod tests {
         let listed = Directory {
             org_id: id(71),
             serial: 1,
-            recovery_public: scene.recovery.agreement_public().unwrap(),
+            recovery_public: scene.recovery.public().unwrap(),
             devices: vec![
                 entry(&scene.authority, 1, Role::Authority, DeviceStatus::Active),
                 entry(&scene.member, 3, Role::DepartmentLead, DeviceStatus::Active),

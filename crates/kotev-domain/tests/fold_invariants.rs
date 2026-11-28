@@ -520,14 +520,22 @@ fn i8_one_name_one_content(history: &[Step]) -> Result<(), TestCaseError> {
         events.iter().map(|e| format!("{:?}{:?}", e.meta.workpack_id, e.payload)).collect();
     prop_assert_eq!(contents.len(), events.len(), "two events share a content");
     let whole = Fold::of(&events);
-    let copies: Vec<RecordedEvent> =
-        events.iter().map(|e| RecordedEvent { attested: !e.attested, ..e.clone() }).collect();
+    let copies: Vec<RecordedEvent> = events
+        .iter()
+        .map(|e| RecordedEvent {
+            attestation: e.attestation.xor(Some(kotev_testkit::fixtures::attestation())),
+            ..e.clone()
+        })
+        .collect();
     let first = Fold::of(copies.iter().chain(&events));
     events.extend(copies);
     let last = Fold::of(&events);
     prop_assert_eq!(&first, &last);
-    let merged: Vec<RecordedEvent> =
-        h.all().iter().map(|n| RecordedEvent { attested: true, ..h.w.event(*n).clone() }).collect();
+    let merged: Vec<RecordedEvent> = h
+        .all()
+        .iter()
+        .map(|n| RecordedEvent { attestation: Some(kotev_testkit::fixtures::attestation()), ..h.w.event(*n).clone() })
+        .collect();
     prop_assert_eq!(&first, &Fold::of(&merged));
     prop_assert_eq!(whole.judged.len(), first.judged.len());
     Ok(())
@@ -551,7 +559,7 @@ fn i10_an_attested_take_over_wins(history: &[Step]) -> Result<(), TestCaseError>
     let take_overs: Vec<EventId> = all
         .iter()
         .copied()
-        .filter(|n| matches!(h.w.event(*n).payload.body, EventBody::TakeOver(_)) && h.w.event(*n).attested)
+        .filter(|n| matches!(h.w.event(*n).payload.body, EventBody::TakeOver(_)) && h.w.event(*n).attested())
         .collect();
     prop_assume!(take_overs.len() == 1 && whole.reports.anchor_forked.is_empty());
     let t = take_overs[0];

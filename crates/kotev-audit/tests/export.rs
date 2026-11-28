@@ -32,6 +32,7 @@ fn c_14_an_export_of_a_scripted_tender_holds_fingerprints_and_no_tender_content(
         digest: Arc::new(Sha256Digest),
         readiness: Arc::new(Rail),
         policy: Arc::new(MemoryPolicy::default()),
+        own_history: Arc::new(kotev_testkit::fakes::MemoryOwnHistory::default()),
     };
     let service = WorkPackService::new(deps, Bus::default());
     let actor = world.actor(world.bid_manager);

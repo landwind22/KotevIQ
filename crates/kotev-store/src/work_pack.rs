@@ -2,9 +2,12 @@
 //! models and the audit entries in one transaction. A commit whose fold carries a `Shredded`
 //! proof also purges the Work Pack ([`crate::shred`]). Only the fold makes one.
 
+use std::collections::BTreeMap;
+
 use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, Tombstone, WorkPackStore};
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{EventId, WorkpackId};
+use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::keys::{self, SHREDDED};
@@ -34,7 +37,7 @@ impl WorkPackStore for Store {
             if event.meta.workpack_id != commit.workpack_id {
                 return Err(PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));
             }
-            if append_event(&tx, event)? && commit.upload {
+            if append_event(&tx, event, commit.held_at)? && commit.upload {
                 tx.execute(
                     "INSERT INTO outbox (workpack_id, event_id) VALUES (?1, ?2)",
                     [event.meta.workpack_id.to_string(), event.meta.event_id.to_string()],
@@ -53,6 +56,24 @@ impl WorkPackStore for Store {
         tx.commit().map_err(db("commit"))?;
         // The log still holds the purged pages as they were before this commit.
         if purged { keys::empty_the_log(&conn) } else { Ok(()) }
+    }
+
+    fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT event_id, first_held_at FROM sync_event WHERE workpack_id = ?1 AND first_held_at IS NOT NULL",
+            )
+            .map_err(db("read when events were first held"))?;
+        let rows = stmt
+            .query_map([workpack_id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .map_err(db("read when events were first held"))?;
+        rows.map(|row| {
+            let (event_id, at) = row.map_err(db("read when an event was first held"))?;
+            let corrupt = || PortError::new(PortErrorKind::Corrupt, "a stored first-held time does not parse");
+            Ok((event_id.parse().map_err(|_| corrupt())?, UtcMillis::new(at).map_err(|_| corrupt())?))
+        })
+        .collect()
     }
 
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
@@ -82,26 +103,27 @@ impl WorkPackStore for Store {
 /// Stores an event unless its Work Pack holds it already. Returns whether it was new. An
 /// event's name is the hash of its content, so a name held is this very event, except that
 /// only one copy may carry the recovery key's attestation: the store then keeps that one.
-fn append_event(conn: &Connection, event: &RecordedEvent) -> PortResult<bool> {
+fn append_event(conn: &Connection, event: &RecordedEvent, held_at: UtcMillis) -> PortResult<bool> {
     let json = serde_json::to_string(event).map_err(|_| encoding_error())?;
     let (event_id, workpack_id) = (event.meta.event_id.to_string(), event.meta.workpack_id.to_string());
     let added = conn
         .execute(
-            "INSERT INTO sync_event (event_id, workpack_id, device_id, event_type, event)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (workpack_id, event_id) DO NOTHING",
+            "INSERT INTO sync_event (event_id, workpack_id, device_id, event_type, event, first_held_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (workpack_id, event_id) DO NOTHING",
             rusqlite::params![
                 event_id,
                 workpack_id,
                 event.meta.device_id.to_string(),
                 event.payload.body.type_name(),
-                json
+                json,
+                held_at.get()
             ],
         )
         .map_err(db("append an event"))?;
-    if added == 0 && event.attested {
+    if added == 0 && event.attested() {
         conn.execute(
             "UPDATE sync_event SET event = ?3
-             WHERE workpack_id = ?1 AND event_id = ?2 AND json_extract(event, '$.attested') IS 0",
+             WHERE workpack_id = ?1 AND event_id = ?2 AND json_extract(event, '$.attestation') IS NULL",
             [workpack_id, event_id, json],
         )
         .map_err(db("take an attested copy"))?;

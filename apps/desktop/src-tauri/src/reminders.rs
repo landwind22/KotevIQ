@@ -1,6 +1,6 @@
 //! Reminder layer 3: the headless `--deliver-due` run that a per-user scheduled task starts
-//! while the app is closed. It opens the store with the user's own keys, ticks each Work Pack,
-//! sends what is due through the configured routes, records each attempt, and exits.
+//! while the app is closed. It opens the store with the user's own keys, syncs, ticks each Work
+//! Pack, sends what is due through the configured routes, records each attempt, and exits.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -237,11 +237,13 @@ pub(crate) fn run_headless() -> ExitCode {
         .and_then(|dir| Config::load(&dir).map_err(StartError::from))
         .and_then(|config| App::start(&config));
     let Ok(app) = started else { return ExitCode::FAILURE };
+    // A sync first: it also writes each retention confirmation that has come due (FR-23).
+    let synced = app.sync();
     // shortcut: the routes' settings and the key holders' addresses are not stored yet, so this
     // run has no route, and each due external reminder is escalated to the Authority Desk. Build
     // the routes from kotev-notify and read the addresses once the organisation's settings hold them.
-    match app.deliver_due(&[], &Addresses::new(), app.clock.now()) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+    match (synced, app.deliver_due(&[], &Addresses::new(), app.clock.now())) {
+        (Ok(_), Ok(_)) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
     }
 }

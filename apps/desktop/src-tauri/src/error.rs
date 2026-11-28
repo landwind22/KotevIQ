@@ -91,6 +91,10 @@ impl From<AppError> for CommandError {
             AppError::Port(error) => error.into(),
             AppError::SectionPrivate => Self::new(ErrorCode::NotAllowed),
             AppError::Encoding | AppError::CreatesAWorkPack => Self::new(ErrorCode::Invalid),
+            // Each clears after a sync, so the shell offers one.
+            AppError::OwnHistoryBehind | AppError::OwnEventWaits | AppError::NotPulledSinceStart => {
+                Self::new(ErrorCode::Unavailable)
+            }
         }
     }
 }

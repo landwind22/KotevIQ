@@ -11,9 +11,9 @@
 //! What can remain is what [`crate::keys`] lists for a shredded key: disk blocks outside the
 //! file, and earlier copies of it.
 
-use kotev_app::ports::{PortError, PortErrorKind, PortResult, SectionFiles, Tombstone};
+use kotev_app::ports::{Envelopes, PortError, PortErrorKind, PortResult, SectionFiles, Tombstone};
 use kotev_domain::fold::Shredded;
-use kotev_domain::ids::{VersionId, WorkpackId};
+use kotev_domain::ids::{EventId, VersionId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -41,6 +41,7 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
         ("delete a shredded work pack's read models", "DELETE FROM tender WHERE tender_id = ?1"),
         ("delete a shredded work pack's keys", "DELETE FROM content_key WHERE workpack_id = ?1"),
         ("delete a shredded work pack's section files", "DELETE FROM section_file WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's envelopes", "DELETE FROM sync_envelope WHERE workpack_id = ?1"),
     ] {
         conn.execute(sql, [&workpack]).map_err(db(step))?;
     }
@@ -129,6 +130,32 @@ impl SectionFiles for Store {
             params![version_id.to_string(), workpack_id.to_string(), sealed, draft],
         )
         .map_err(db("keep a section file"))?;
+        Ok(())
+    }
+}
+
+impl Envelopes for Store {
+    fn envelope(&self, workpack_id: WorkpackId, event_id: EventId) -> PortResult<Option<Vec<u8>>> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT envelope FROM sync_envelope WHERE workpack_id = ?1 AND event_id = ?2",
+            [workpack_id.to_string(), event_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("read an envelope"))
+    }
+
+    /// A Work Pack this PC has shredded keeps nothing: the write is skipped.
+    fn keep_envelope(&self, workpack_id: WorkpackId, event_id: EventId, bytes: &[u8]) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO sync_envelope (workpack_id, event_id, envelope)
+             SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?1)
+             ON CONFLICT (workpack_id, event_id) DO NOTHING",
+            params![workpack_id.to_string(), event_id.to_string(), bytes],
+        )
+        .map_err(db("keep an envelope"))?;
         Ok(())
     }
 }

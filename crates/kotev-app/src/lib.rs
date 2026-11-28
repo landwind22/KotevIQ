@@ -8,4 +8,4 @@ pub mod ports;
 pub mod service;
 
 pub use bus::{Bus, Notice};
-pub use service::{AppError, Deps, ReceiveReport, WorkPackService};
+pub use service::{AppError, Deps, ReceiveReport, WorkPackService, clock_looks_wrong};

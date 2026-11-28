@@ -17,7 +17,7 @@ use kotev_desktop::app::USE_A_DEDICATED_COMMAND;
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, EventBody, ImportedForPolish, OutcomeRecorded, ReviewDecided, ShredReason, TenderSubmitted,
+    ApprovalReleased, EventBody, ImportedForPolish, OutcomeRecorded, ReviewDecided, TenderSubmitted,
 };
 use kotev_domain::ids::{ApprovalId, ReqId, VersionId};
 use kotev_domain::org::Role;
@@ -172,7 +172,11 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     // tender is submitted, closed and shredded.
     team.set_clocks("2027-03-01T09:00:00Z");
     let authority = team.authority.app();
-    authority.execute(workpack_id, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
+    let polish = EventBody::ImportedForPolish(ImportedForPolish { round: 1 });
+    let before_a_pull = authority.execute(workpack_id, polish.clone());
+    assert_eq!(before_a_pull, Err(AppError::NotPulledSinceStart), "the sequencer pulls first after a restart");
+    team.sync_all();
+    authority.execute(workpack_id, polish).unwrap();
     let finance_gate = gate(&team.finance_lead, finance_section());
     let approval_id: ApprovalId = id(900);
     let approve = |gaps: BTreeSet<ReqId>| {
@@ -198,10 +202,9 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     authority.execute(workpack_id, EventBody::TenderSubmitted(TenderSubmitted {})).unwrap();
     let outcome = OutcomeRecorded { outcome: Outcome::Won, retention_days: 0 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(outcome)).unwrap();
-    authority.shred(workpack_id, ShredReason::RetentionReached).unwrap();
-    team.sync_all();
-    assert!(team.bid_manager.app().holds_key(workpack_id, 1).unwrap(), "a request alone shreds nothing");
-    team.bid_manager.app().confirm_shred(workpack_id).unwrap();
+    authority.request_retention_shred(workpack_id).unwrap();
+    assert!(authority.holds_key(workpack_id, 1).unwrap(), "a request alone shreds nothing");
+    // Retention is zero days, so the first other PC that pulls the request confirms it by itself.
     team.sync_all();
 
     // After the shred no PC holds a key of the tender or a copy of a section, and none shows it.

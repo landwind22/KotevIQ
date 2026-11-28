@@ -224,7 +224,7 @@ impl World {
     /// `key` writes an event the organisation's recovery key co-signs, as `open` would mark it.
     pub fn write_attested(&mut self, key: KeyId, body: EventBody) -> EventId {
         let mut event = self.draft(key, body).expect("the domain allows this event");
-        event.attested = true;
+        event.attestation = Some(crate::fixtures::attestation());
         let event_id = event.meta.event_id;
         self.events.push(event);
         event_id

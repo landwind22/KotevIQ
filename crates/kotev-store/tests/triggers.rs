@@ -46,26 +46,29 @@ fn t_01_a_stored_event_cannot_be_edited_or_deleted() {
     }
 }
 
-/// The one change a stored event takes is the recovery key's attestation, once.
+/// The one change a stored event takes is the recovery key's attestation, once. When the PC
+/// first held it never changes.
 #[test]
 fn t_01_a_stored_event_changes_only_by_gaining_the_recovery_keys_attestation() {
     let (t, _) = committed();
     let conn = raw(&t.path);
     let first = "WHERE seq = (SELECT min(seq) FROM sync_event)";
+    let attest = "json_set(event, '$.attestation', 'a7')";
     for sql in [
-        format!(
-            "UPDATE sync_event SET event = json_set(event, '$.attested', json('true'), '$.payload.rules', 2) {first}"
-        ),
-        format!(
-            "UPDATE sync_event SET event_type = 'Forged', event = json_set(event, '$.attested', json('true')) {first}"
-        ),
+        format!("UPDATE sync_event SET event = json_set({attest}, '$.payload.rules', 2) {first}"),
+        format!("UPDATE sync_event SET event_type = 'Forged', event = {attest} {first}"),
+        format!("UPDATE sync_event SET first_held_at = 0, event = {attest} {first}"),
+        format!("UPDATE sync_event SET first_held_at = 0 {first}"),
     ] {
         assert!(refused(&conn, &sql).contains("T-01: sync_event is immutable"), "{sql}");
     }
-    conn.execute_batch(&format!("UPDATE sync_event SET event = json_set(event, '$.attested', json('true')) {first}"))
-        .unwrap();
-    let back = format!("UPDATE sync_event SET event = json_set(event, '$.attested', json('false')) {first}");
-    assert!(refused(&conn, &back).contains("T-01: sync_event is immutable"), "an attestation is never dropped");
+    conn.execute_batch(&format!("UPDATE sync_event SET event = {attest} {first}")).unwrap();
+    for back in [
+        format!("UPDATE sync_event SET event = json_remove(event, '$.attestation') {first}"),
+        format!("UPDATE sync_event SET event = json_set(event, '$.attestation', 'b8') {first}"),
+    ] {
+        assert!(refused(&conn, &back).contains("T-01: sync_event is immutable"), "an attestation never changes");
+    }
 }
 
 #[test]

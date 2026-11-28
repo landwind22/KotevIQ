@@ -108,6 +108,32 @@ pub struct Reports {
     pub order_invalid: BTreeSet<EventId>,
 }
 
+impl Reports {
+    /// What these reports say that `before` did not: each entry that is new or changed.
+    #[must_use]
+    pub fn new_since(&self, before: &Self) -> Self {
+        fn changed<K: Ord + Copy>(
+            now: &BTreeMap<K, BTreeSet<EventId>>,
+            before: &BTreeMap<K, BTreeSet<EventId>>,
+        ) -> BTreeMap<K, BTreeSet<EventId>> {
+            now.iter().filter(|(key, set)| before.get(key) != Some(set)).map(|(key, set)| (*key, set.clone())).collect()
+        }
+        Self {
+            forked: changed(&self.forked, &before.forked),
+            contested: changed(&self.contested, &before.contested),
+            anchor_forked: changed(&self.anchor_forked, &before.anchor_forked),
+            succession_conflict: changed(&self.succession_conflict, &before.succession_conflict),
+            spine_cut: changed(&self.spine_cut, &before.spine_cut),
+            order_invalid: self.order_invalid.difference(&before.order_invalid).copied().collect(),
+        }
+    }
+
+    /// Whether there is nothing to report.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The result of folding a Work Pack's events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fold {
@@ -146,7 +172,7 @@ impl Fold {
         let mut held: BTreeMap<EventId, (&RecordedEvent, bool)> = BTreeMap::new();
         for event in events {
             // One name is one content, so copies differ only in whether `open` saw the attestation.
-            held.entry(event.meta.event_id).or_insert((event, false)).1 |= event.attested;
+            held.entry(event.meta.event_id).or_insert((event, false)).1 |= event.attested();
         }
         Graph::build(held.into_values().collect()).fold(true)
     }

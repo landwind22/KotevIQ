@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use kotev_app::ports::{
-    Clock, IdGenerator, ObjectName, ParsedDocument, PortError, PortErrorKind, PortResult, SectionFiles as _, Transport,
-    WorkPackStore as _,
+    Clock, IdGenerator, ObjectName, OwnHistory, ParsedDocument, PortError, PortErrorKind, PortResult,
+    SectionFiles as _, Transport, WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, WorkPackService};
 use kotev_audit::AuditError;
@@ -21,14 +21,15 @@ use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::object::seal_object;
+use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
     DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, envelope,
 };
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    EventBody, SectionVersionPublished, ShredConfirmed, ShredReason, TenderCreated, TenderShredRequested,
+    EventBody, HandOver, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
 };
-use kotev_domain::fold::{Fold, Standing};
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
 use kotev_domain::time::{TzName, UtcMillis};
@@ -218,14 +219,30 @@ pub struct SyncReport {
     pub offline: bool,
     /// No round has succeeded for more than an hour.
     pub unreachable_for_over_an_hour: bool,
+    /// The median over the other PCs that wrote in the last day of how far ahead of this PC's
+    /// clock each wrote ([`WorkPackService::clock_offset`]). `None` when none did.
+    pub clock_offset_ms: Option<i64>,
 }
 
 impl SyncReport {
-    /// N-17: something synced was refused for good or by the tender rules, or the Work Pack
-    /// has been out of reach for more than an hour.
+    /// N-17: something synced was refused for good or by the tender rules, a removed PC is
+    /// still writing, the fold reports something new (a fork, a contested statement, a change
+    /// of sequencer, a cut or an invalid order), or the Work Pack has been out of reach for
+    /// more than an hour.
     pub fn raises_n_17(&self) -> bool {
         self.unreachable_for_over_an_hour
-            || self.pulled.values().any(|report| !report.refused.is_empty() || !report.rejected.is_empty())
+            || self.pulled.values().any(|report| {
+                !report.refused.is_empty()
+                    || !report.rejected.is_empty()
+                    || !report.removed.is_empty()
+                    || !report.reports.is_empty()
+            })
+    }
+
+    /// N-19: this PC's clock looks wrong against the PCs that wrote in the last day. It never
+    /// blocks a write.
+    pub fn raises_n_19(&self) -> bool {
+        self.clock_offset_ms.is_some_and(kotev_app::clock_looks_wrong)
     }
 }
 
@@ -280,6 +297,7 @@ impl App {
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
             policy: store.clone(),
+            own_history: Arc::new(KeyStoreHistory { secrets: platform.secrets.clone(), pulled: Mutex::default() }),
         };
         let service = WorkPackService::new(deps, Bus::default());
         let sync = WorkPackSync {
@@ -287,6 +305,7 @@ impl App {
             store: store.clone(),
             transport: Arc::new(SharedFolder(config.workpack_dir.clone())),
             files: store.clone(),
+            envelopes: store.clone(),
             identity: identity.clone(),
             directory: org.clone(),
             vault: store.clone(),
@@ -432,6 +451,10 @@ impl App {
 
     /// Pushes this PC's outbox, then pulls every Work Pack it takes part in and every one in
     /// the shared folder it has not seen yet. An offline folder is reported, not an error.
+    ///
+    /// Each pull also puts back what the folder lost. After the pulls this PC writes each
+    /// retention confirmation that has come due and pushes it, and measures its clock against
+    /// the PCs that wrote in the last day (N-19).
     pub fn sync(&self) -> Result<SyncReport, AppError> {
         let now = self.clock.now();
         let mut report = SyncReport { pushed: self.sync.push(), ..SyncReport::default() };
@@ -450,6 +473,13 @@ impl App {
                 self.remember(workpack_id)?;
             }
         }
+        let held: Vec<WorkpackId> = self.lock_local()?.workpacks.iter().copied().collect();
+        report.clock_offset_ms = self.service.clock_offset(&held, self.device_id())?;
+        if self.confirm_due_shreds(report.pulled.keys().copied())? {
+            let again = self.sync.push();
+            report.pushed.uploaded.extend(again.uploaded);
+            report.pushed.stopped = report.pushed.stopped.or(again.stopped);
+        }
         let mut local = self.lock_local()?;
         if report.offline || report.pushed.stopped.is_some() {
             let since = local.last_synced_at.unwrap_or(now);
@@ -461,38 +491,133 @@ impl App {
         Ok(report)
     }
 
-    /// The Authority asks to destroy a closed tender (FR-23, FR-88): writes the request if this
-    /// PC has none applied yet and uploads it. Once the set of events shreds the tender (a
-    /// retention request with another PC's confirmation, or an early request the recovery key
-    /// attests), this PC and every other remove it on their next sync: keys, events, read
+    /// Writes this PC's confirmation of each pulled tender's retention shred that is due, and
+    /// says whether it wrote or holds one. A refusal by the rule only means not now.
+    fn confirm_due_shreds(&self, pulled: impl Iterator<Item = WorkpackId>) -> Result<bool, AppError> {
+        let Ok(actor) = self.actor() else { return Ok(false) };
+        let mut confirmed = false;
+        for workpack_id in pulled {
+            match self.service.confirm_retention_shred(workpack_id, &actor) {
+                Ok(_) => confirmed = true,
+                Err(
+                    AppError::Domain(_)
+                    | AppError::OwnHistoryBehind
+                    | AppError::OwnEventWaits
+                    | AppError::NotPulledSinceStart,
+                ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(confirmed)
+    }
+
+    /// The Authority asks to destroy a closed tender after retention (FR-23): writes the
+    /// request only when none is pending, so a retry never makes a second final request, and
+    /// uploads it. Another PC confirms it once retention has passed on that PC's own clock, and
+    /// then this PC and every other remove the tender on their next sync: keys, events, read
     /// models and section copies. Safe to run again after a failure.
-    pub fn shred(&self, workpack_id: WorkpackId, reason: ShredReason) -> Result<(), AppError> {
+    pub fn request_retention_shred(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
+        self.request_shred(workpack_id, |actor| {
+            let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached });
+            self.service.execute(workpack_id, actor, body)
+        })
+    }
+
+    /// FR-88: the Authority destroys a closed tender before retention ends, with two shares of
+    /// the recovery kit. The rebuilt recovery key attests the request and lives only for this
+    /// call. The request is final on its own: this PC purges the tender once it is uploaded,
+    /// and every other PC on its next sync. Shares that do not rebuild the organisation's key
+    /// are refused before anything is written.
+    pub fn request_early_shred(
+        &self,
+        workpack_id: WorkpackId,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+    ) -> Result<(), AppError> {
+        let recovery = self.recovery_key(first, second)?;
+        self.request_shred(workpack_id, |actor| self.sync.request_early_shred(workpack_id, actor, &recovery))
+    }
+
+    fn request_shred(
+        &self,
+        workpack_id: WorkpackId,
+        write: impl FnOnce(&Actor) -> Result<EventId, AppError>,
+    ) -> Result<(), AppError> {
         if self.store.shredded(workpack_id)?.is_some() {
             return Ok(());
         }
         let fold = self.service.view(workpack_id)?;
         if fold.shredded.is_none() && self.applied_shred_request(workpack_id, &fold)?.is_none() {
-            self.execute(workpack_id, EventBody::TenderShredRequested(TenderShredRequested { reason }))?;
+            write(&self.actor()?)?;
         }
-        if let Some(error) = self.sync.push().stopped {
-            return Err(error.into());
-        }
+        self.push()?;
         if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) }
     }
 
-    /// Confirms the tender's applied retention shred request from this PC. A valid request is a
-    /// spine event and so Final at once; the check stays as a second guard on an act that
-    /// destroys the tender.
-    // shortcut: the rule that this PC's own clock is past retention counted from when it first
-    // held the close is not enforced, so a back-dated close is not caught here; nothing in the
-    // shell calls this yet, and unit 2b adds the rule before anything does.
+    /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer from
+    /// `from`, a lost or stolen PC, with two shares of the recovery kit, and uploads it. `keep`
+    /// is the last event of `from` that stays, as the person confirmed it from
+    /// [`Self::proposed_keep`]. The rebuilt recovery key lives only for this call.
+    pub fn take_over(
+        &self,
+        workpack_id: WorkpackId,
+        from: DeviceId,
+        keep: Option<EventId>,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+    ) -> Result<EventId, AppError> {
+        let recovery = self.recovery_key(first, second)?;
+        let take_over = self.sync.take_over(workpack_id, &self.actor()?, from, keep, &recovery)?;
+        self.push()?;
+        Ok(take_over)
+    }
+
+    /// The `keep` to propose for a take-over from `from`: its last event written before
+    /// `lost_at`, the time the person gives for the loss. The person confirms it.
+    pub fn proposed_keep(
+        &self,
+        workpack_id: WorkpackId,
+        from: DeviceId,
+        lost_at: UtcMillis,
+    ) -> Result<Option<EventId>, AppError> {
+        self.service.proposed_keep(workpack_id, from, lost_at)
+    }
+
+    /// A trusted move of the sequencer to another Authority PC while this one still works: no
+    /// recovery ceremony, a hand-over this PC writes and uploads.
+    pub fn hand_over(&self, workpack_id: WorkpackId, to: DeviceId) -> Result<EventId, AppError> {
+        let hand_over = self.execute(workpack_id, EventBody::HandOver(HandOver { to }))?;
+        self.push()?;
+        Ok(hand_over)
+    }
+
+    /// After a sync found the last of this PC's own events neither in the Work Pack nor on any
+    /// other PC, the key holder chooses, once warned, to go on without it. The PC's next event
+    /// forks its own history and every PC reports it. The sequencer's PC may not.
+    pub fn continue_without_own_event(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
+        self.service.continue_without_own_event(workpack_id, self.device_id())
+    }
+
+    /// The organisation's recovery key from two shares, checked against the one the signed
+    /// directory lists. It is wiped when the caller drops it.
+    fn recovery_key(&self, first: &RecoveryShare, second: &RecoveryShare) -> PortResult<RecoveryKey> {
+        RecoveryKey::recover_listed(first, second, &self.org.current()?.recovery_public())
+    }
+
+    fn push(&self) -> Result<(), AppError> {
+        self.sync.push().stopped.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Confirms the tender's retention shred request from this PC, after a pull, once the
+    /// software rule allows it: this PC's own clock is past retention counted from the moment it
+    /// first held the close ([`WorkPackService::confirm_retention_shred`]). Every sync does this
+    /// by itself when the time comes; this runs it now, and before then it is refused with
+    /// `RetentionNotReached`.
     pub fn confirm_shred(&self, workpack_id: WorkpackId) -> Result<EventId, AppError> {
-        let fold = self.service.view(workpack_id)?;
-        let request = self.applied_shred_request(workpack_id, &fold)?.ok_or(DomainError::UnknownReference)?;
-        if !fold.verdict(request).is_some_and(|judged| matches!(judged.standing, Standing::Final { .. })) {
-            return Err(DomainError::NotAllowed.into());
-        }
-        self.execute(workpack_id, EventBody::ShredConfirmed(ShredConfirmed { request }))
+        self.sync.pull(workpack_id)?;
+        let confirmation = self.service.confirm_retention_shred(workpack_id, &self.actor()?)?;
+        self.push()?;
+        Ok(confirmation)
     }
 
     fn applied_shred_request(&self, workpack_id: WorkpackId, fold: &Fold) -> Result<Option<EventId>, AppError> {
@@ -544,6 +669,59 @@ impl App {
         if local.workpacks.insert(workpack_id) {
             save_local(&self.data_dir, &local)?;
         }
+        Ok(())
+    }
+}
+
+/// This PC's own-history record in the operating system's key store, which a restore of the
+/// data folder does not roll back, and the Work Packs pulled since the app started.
+struct KeyStoreHistory {
+    secrets: Arc<dyn SecretStore>,
+    pulled: Mutex<BTreeSet<WorkpackId>>,
+}
+
+impl KeyStoreHistory {
+    fn read(&self) -> PortResult<BTreeMap<WorkpackId, EventId>> {
+        let Some(stored) = self.secrets.load(SecretName::OwnHistory)? else { return Ok(BTreeMap::new()) };
+        let (halves, rest) = stored.as_chunks::<32>();
+        let (pairs, odd) = halves.as_chunks::<2>();
+        if !rest.is_empty() || !odd.is_empty() {
+            return Err(SECRET_CORRUPT);
+        }
+        Ok(pairs
+            .iter()
+            .map(|[workpack, event]| (WorkpackId::from_bytes(*workpack), EventId::from_bytes(*event)))
+            .collect())
+    }
+
+    fn lock_pulled(&self) -> PortResult<MutexGuard<'_, BTreeSet<WorkpackId>>> {
+        self.pulled.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "pull record lock poisoned"))
+    }
+}
+
+impl OwnHistory for KeyStoreHistory {
+    fn last_listed(&self, workpack_id: WorkpackId) -> PortResult<Option<EventId>> {
+        Ok(self.read()?.get(&workpack_id).copied())
+    }
+
+    fn record_listed(&self, workpack_id: WorkpackId, event_id: Option<EventId>) -> PortResult<()> {
+        // Held across the read and the write, so two pulls at once do not lose each other's record.
+        let _one_writer = self.lock_pulled()?;
+        let mut record = self.read()?;
+        match event_id {
+            Some(event_id) => record.insert(workpack_id, event_id),
+            None => record.remove(&workpack_id),
+        };
+        let bytes: Vec<u8> = record.iter().flat_map(|(w, e)| w.to_bytes().into_iter().chain(e.to_bytes())).collect();
+        self.secrets.store(SecretName::OwnHistory, &bytes)
+    }
+
+    fn pulled_since_start(&self, workpack_id: WorkpackId) -> PortResult<bool> {
+        Ok(self.lock_pulled()?.contains(&workpack_id))
+    }
+
+    fn mark_pulled(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        self.lock_pulled()?.insert(workpack_id);
         Ok(())
     }
 }
@@ -607,4 +785,36 @@ fn read_local_json<T: for<'de> Deserialize<'de>>(path: &Path) -> PortResult<Opti
 fn save_local(data_dir: &Path, local: &LocalState) -> PortResult<()> {
     let json = serde_json::to_vec_pretty(local).map_err(|_| LOCAL_FILE_CORRUPT)?;
     write_atomically(&data_dir.join(LOCAL_FILE), &json).map_err(|_| DATA_DIR_UNAVAILABLE)
+}
+
+#[cfg(test)]
+mod tests {
+    use kotev_domain::fold::Reports;
+
+    use super::*;
+
+    fn pulled(report: PullReport) -> SyncReport {
+        SyncReport { pulled: BTreeMap::from([(WorkpackId::from_bytes([1; 32]), report)]), ..SyncReport::default() }
+    }
+
+    #[test]
+    fn n_17_is_raised_when_a_removed_pc_still_writes_or_the_fold_reports_something_new() {
+        let event = EventId::from_bytes([2; 32]);
+        let device: DeviceId = Uuid7::from_parts(1, &[0; 10]).into();
+        assert!(!pulled(PullReport::default()).raises_n_17());
+        assert!(pulled(PullReport { removed: vec![event], ..PullReport::default() }).raises_n_17());
+        let forked = Reports { forked: BTreeMap::from([(device, BTreeSet::from([event]))]), ..Reports::default() };
+        assert!(pulled(PullReport { reports: forked, ..PullReport::default() }).raises_n_17());
+        let order = Reports { order_invalid: BTreeSet::from([event]), ..Reports::default() };
+        assert!(pulled(PullReport { reports: order, ..PullReport::default() }).raises_n_17());
+    }
+
+    #[test]
+    fn n_19_is_raised_only_outside_an_hour_behind_to_ten_minutes_ahead() {
+        let at = |offset_ms| SyncReport { clock_offset_ms: offset_ms, ..SyncReport::default() };
+        assert!(!at(None).raises_n_19(), "nobody wrote in the last day");
+        assert!(!at(Some(-60 * 60_000)).raises_n_19());
+        assert!(at(Some(-60 * 60_000 - 1)).raises_n_19());
+        assert!(at(Some(10 * 60_000 + 1)).raises_n_19());
+    }
 }

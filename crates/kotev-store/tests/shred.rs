@@ -7,7 +7,9 @@ mod common;
 use std::sync::Arc;
 
 use common::{KEY, READ_MODELS, count, decrypted_pages, dump, raw, scripted_tender, service, temp_store, wal_len};
-use kotev_app::ports::{Commit, PortErrorKind, ReadinessCalculator, SectionFiles as _, Tombstone, WorkPackStore as _};
+use kotev_app::ports::{
+    Commit, Envelopes as _, PortErrorKind, ReadinessCalculator, SectionFiles as _, Tombstone, WorkPackStore as _,
+};
 use kotev_app::{AppError, ReceiveReport};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::{ContentKey, KeyVault as _};
@@ -28,6 +30,7 @@ const TITLE: &[u8] = b"Gas Pipeline EPC, Lot 2";
 const QUOTE: &[u8] = b"The bidder shall provide a valid certificate.";
 const DRAFT: &[u8] = b"HSE method statement, draft 7: lift plan for the 40-tonne skid";
 const SEALED: &[u8] = b"the sealed bytes of the section version, as they travel";
+const ENVELOPE: &[u8] = b"the sealed envelope of the creation event, as it travelled";
 const OTHER_DRAFT: &[u8] = b"Finance schedule of another tender, which is not shredded";
 
 fn now() -> UtcMillis {
@@ -58,6 +61,7 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
     pc.receive(world.workpack_id, world.events.clone()).unwrap();
     let version = pc.view(world.workpack_id).unwrap().state.sections[&world.hse_section].versions[0].version_id;
     store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
+    store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
     store.store(&key(world.workpack_id, 0xa7)).unwrap();
     store.keep(workpack(51), fixtures::version(900), b"sealed", OTHER_DRAFT).unwrap();
     store.store(&key(workpack(51), 0xb8)).unwrap();
@@ -75,7 +79,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 5] = [TITLE, QUOTE, DRAFT, SEALED, &tender_key.to_keystore_bytes()[..]];
+    let secrets: [&[u8]; 6] = [TITLE, QUOTE, DRAFT, SEALED, ENVELOPE, &tender_key.to_keystore_bytes()[..]];
     let before = decrypted_pages(&temp.path);
     assert!(secrets.iter().all(|secret| holds(&before, secret)), "the page reader finds what is stored");
 
@@ -89,8 +93,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         assert!(!holds(&after, secret), "{:?} is still in a page", String::from_utf8_lossy(secret));
     }
     assert!(holds(&after, OTHER_DRAFT), "another tender is untouched");
-    for table in READ_MODELS.iter().chain(&["sync_event", "outbox", "readiness_snapshot", "notification", "suggestion"])
-    {
+    let tables = ["sync_event", "sync_envelope", "outbox", "readiness_snapshot", "notification", "suggestion"];
+    for table in READ_MODELS.iter().chain(&tables) {
         assert_eq!(rows(&temp.path, table), 0, "{table}");
     }
     assert_eq!((rows(&temp.path, "content_key"), rows(&temp.path, "section_file")), (1, 1), "the other Work Pack's");
@@ -103,6 +107,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     assert_eq!(temp.store.store(&tender_key), Err(SHREDDED));
     temp.store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     assert_eq!(temp.store.holds(world.workpack_id, version), Ok(false));
+    temp.store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
+    assert_eq!(temp.store.envelope(world.workpack_id, world.events[0].meta.event_id), Ok(None));
     let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     let written = pc.execute(world.workpack_id, &world.actor(world.authority), flag);
     assert_eq!(written, Err(AppError::Domain(DomainError::Shredded)));
@@ -172,6 +178,7 @@ fn a_tombstoned_work_pack_refuses_new_events_at_the_store_itself() {
         fold: &fold,
         readiness: &readiness,
         audit: &[],
+        held_at: now(),
     };
     assert_eq!(temp.store.commit(commit).map_err(|e| e.kind), Err(PortErrorKind::Denied));
     assert_eq!(rows(&temp.path, "sync_event"), 0);

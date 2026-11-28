@@ -132,7 +132,7 @@ impl Mini {
             let payload = self.payload(by, after, own_prev, body.clone(), t, order.clone());
             let mut event = self.names.sign(by.device_id, payload);
             if cond(event.meta.event_id) {
-                event.attested = attested;
+                event.attestation = attested.then(kotev_testkit::fixtures::attestation);
                 return self.keep(event);
             }
         }
@@ -238,7 +238,7 @@ impl Mini {
 
     pub fn set_attested(&mut self, event_id: EventId) {
         if let Some(event) = self.events.get_mut(&event_id) {
-            event.attested = true;
+            event.attestation = Some(kotev_testkit::fixtures::attestation());
         }
     }
 

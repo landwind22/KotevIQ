@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kotev_app::ports::{AuditLog, WorkPackStore};
+use kotev_app::ports::{AuditLog, OwnHistory as _, WorkPackStore};
 use kotev_app::{AppError, Notice, ReceiveReport};
 use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
@@ -583,7 +583,7 @@ fn with_an_attested_event(take_over: bool) -> (World, Vec<RecordedEvent>, Record
 fn an_attested_copy_counts_whichever_copy_of_its_name_arrived_first() {
     for take_over in [true, false] {
         let (w, base, attested) = with_an_attested_event(take_over);
-        let plain = RecordedEvent { attested: false, ..attested.clone() };
+        let plain = RecordedEvent { attestation: None, ..attested.clone() };
         let pc = |n: u64| Pc::new(id(900 + n), w.now, 5_000_000 + 100_000 * n, Arc::new(Rail));
         let (plain_first, attested_first) = (pc(1), pc(2));
         plain_first.service.receive(w.workpack_id, base.iter().cloned().chain([plain.clone()]).collect()).unwrap();
@@ -598,7 +598,7 @@ fn an_attested_copy_counts_whichever_copy_of_its_name_arrived_first() {
             if take_over {
                 assert_eq!(pc.service.view(w.workpack_id).unwrap().sequencer, Some(id(199)));
                 let held = pc.store.events(w.workpack_id).unwrap();
-                assert!(held.iter().any(|e| e.meta.event_id == attested.meta.event_id && e.attested));
+                assert!(held.iter().any(|e| e.meta.event_id == attested.meta.event_id && e.attested()));
             } else {
                 assert!(pc.store.shredded(w.workpack_id).unwrap().is_some(), "the attested early request purges");
             }
@@ -643,4 +643,216 @@ fn with_two_final_requests_the_tombstone_time_is_that_of_the_request_the_pc_purg
     let at = |pc: &Pc| pc.store.shredded(w.workpack_id()).unwrap().map(|tomb| tomb.shredded_at);
     assert_eq!(at(&first), Some(Mini::at(60)), "the first PC purged on r1 alone");
     assert_eq!(at(&whole), Some(Mini::at(t)), "the other on the set, whose smallest final request is r2");
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn days_after(at: UtcMillis, days: i64) -> UtcMillis {
+    UtcMillis::new(at.get() + days * DAY_MS).unwrap()
+}
+
+fn retention_request() -> EventBody {
+    EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached })
+}
+
+/// Section 9's software rule: a PC confirms a retention shred request only once its own clock
+/// is past retention counted from the moment it first held the close, and past the close's own
+/// retention date; never a request its own PC or key wrote; and once.
+#[test]
+fn a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_close() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    w.write(
+        w.authority,
+        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 10 }),
+    );
+    w.now = w.state().tender.unwrap().retention_until.unwrap();
+    w.write(w.authority, retention_request());
+    let held = days_after(w.now, 5);
+    let bm = Pc::new(w.device(w.bid_manager), held, 7_000_000, Arc::new(Rail));
+    bm.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let actor = w.actor(w.bid_manager);
+
+    let not_yet = Err(AppError::Domain(DomainError::RetentionNotReached));
+    assert_eq!(bm.service.confirm_retention_shred(w.workpack_id, &actor), not_yet, "five days held");
+    bm.clock.set(UtcMillis::new(days_after(held, 10).get() - 1).unwrap());
+    assert_eq!(bm.service.confirm_retention_shred(w.workpack_id, &actor), not_yet, "a millisecond short");
+    bm.clock.set(days_after(held, 10));
+    let confirmed = bm.service.confirm_retention_shred(w.workpack_id, &actor).unwrap();
+    assert_eq!(bm.service.confirm_retention_shred(w.workpack_id, &actor), Ok(confirmed), "and only once");
+    assert_eq!(bm.store.outbox(usize::MAX).unwrap().len(), 1);
+
+    let authority = Pc::new(w.device(w.authority), days_after(held, 100), 7_100_000, Arc::new(Rail));
+    authority.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let own = authority.service.confirm_retention_shred(w.workpack_id, &w.actor(w.authority));
+    assert_eq!(own, Err(AppError::Domain(DomainError::NotAllowed)), "not the request this PC wrote");
+}
+
+/// A sequencer whose clock runs a hundred days ahead closes the tender in the future. Counted
+/// from first holding the close, retention is over; by the close's own date it is not, and a
+/// confirmation written before then would not count, so none is written.
+#[test]
+fn a_close_written_ahead_of_time_gets_no_confirmation_before_its_own_retention_date() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let real_now = w.now;
+    w.now = days_after(real_now, 100);
+    w.write(
+        w.authority,
+        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 10 }),
+    );
+    w.now = w.state().tender.unwrap().retention_until.unwrap();
+    w.write(w.authority, retention_request());
+    let bm = Pc::new(w.device(w.bid_manager), real_now, 7_000_000, Arc::new(Rail));
+    bm.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    bm.clock.set(days_after(real_now, 20));
+    let early = bm.service.confirm_retention_shred(w.workpack_id, &w.actor(w.bid_manager));
+    assert_eq!(early, Err(AppError::Domain(DomainError::RetentionNotReached)));
+    bm.clock.set(days_after(real_now, 110));
+    assert!(bm.service.confirm_retention_shred(w.workpack_id, &w.actor(w.bid_manager)).is_ok());
+}
+
+/// Section 11's write guard, on a PC restored from a backup: nothing is written while the store
+/// lacks the last own event a listing showed, or while one of its own events waits for its past.
+#[test]
+fn a_pc_writes_nothing_while_it_lacks_its_last_listed_own_event_or_one_of_its_own_events_waits() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let older = w.events.clone();
+    let body = document(&mut w, 31);
+    let first = w.write(w.bid_manager, body);
+    let body = document(&mut w, 32);
+    let second = w.write(w.bid_manager, body);
+    let held = w.events.clone();
+    let event = |id: EventId| held.iter().find(|e| e.meta.event_id == id).unwrap().clone();
+    let pc = Pc::new(w.device(w.bid_manager), w.now, 7_000_000, Arc::new(Rail));
+    pc.service.receive(w.workpack_id, older).unwrap();
+    pc.own_history.record_listed(w.workpack_id, Some(second)).unwrap();
+    let actor = w.actor(w.bid_manager);
+    let next = document(&mut w, 33);
+
+    assert_eq!(pc.service.execute(w.workpack_id, &actor, next.clone()), Err(AppError::OwnHistoryBehind));
+    pc.service.receive(w.workpack_id, vec![event(second)]).unwrap();
+    assert_eq!(pc.service.execute(w.workpack_id, &actor, next.clone()), Err(AppError::OwnEventWaits));
+    pc.service.receive(w.workpack_id, vec![event(first)]).unwrap();
+    let written = pc.service.execute(w.workpack_id, &actor, next).unwrap();
+    let written = pc.store.events(w.workpack_id).unwrap().into_iter().find(|e| e.meta.event_id == written).unwrap();
+    assert_eq!(written.payload.own_prev, Some(second), "the PC's own history goes on unforked");
+}
+
+/// The sequencer writes on its spine only after a pull since the app started, so a restored
+/// sequencer PC first fetches the spine events it wrote before. Other PCs need no pull.
+#[test]
+fn the_sequencer_writes_only_after_a_pull_since_the_app_started() {
+    let (w, _) = World::open_tender(|_| vec![]);
+    let pc = |key: KeyId, n: u64| {
+        let pc = Pc::new(w.device(key), w.now, 7_000_000 + n, Arc::new(Rail));
+        pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+        pc.own_history.restart();
+        pc
+    };
+    let (authority, bm) = (pc(w.authority, 0), pc(w.bid_manager, 100_000));
+    let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
+    let actor = w.actor(w.authority);
+    assert_eq!(authority.service.execute(w.workpack_id, &actor, flag.clone()), Err(AppError::NotPulledSinceStart));
+    let mut w2 = w.clone();
+    bm.service.execute(w.workpack_id, &w.actor(w.bid_manager), document(&mut w2, 34)).unwrap();
+    authority.service.listed(w.workpack_id, authority.device_id, &std::collections::BTreeSet::new()).unwrap();
+    authority.service.execute(w.workpack_id, &actor, flag).unwrap();
+}
+
+/// What a listing showed of a PC's own events moves the record only forward along its own
+/// chain: a listing that lost an event, as a deletion from the folder does, changes nothing.
+#[test]
+fn a_listing_moves_the_own_history_record_only_forward() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let pc = Pc::new(w.device(w.bid_manager), w.now, 7_000_000, Arc::new(Rail));
+    pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let actor = w.actor(w.bid_manager);
+    let first = pc.service.execute(w.workpack_id, &actor, document(&mut w, 35)).unwrap();
+    let second = pc.service.execute(w.workpack_id, &actor, document(&mut w, 36)).unwrap();
+    let me = pc.device_id;
+    for (listed, expected) in
+        [(vec![first], first), (vec![first, second], second), (vec![first], second), (vec![], second)]
+    {
+        pc.service.listed(w.workpack_id, me, &listed.into_iter().collect()).unwrap();
+        assert_eq!(pc.own_history.last_listed(w.workpack_id).unwrap(), Some(expected));
+    }
+    assert_eq!(pc.service.continue_without_own_event(w.workpack_id, me), Ok(()));
+    assert_eq!(pc.own_history.last_listed(w.workpack_id).unwrap(), None, "forgotten once the key holder chose so");
+    let authority = w.device(w.authority);
+    let refused = pc.service.continue_without_own_event(w.workpack_id, authority);
+    assert_eq!(refused, Err(AppError::Domain(DomainError::NotAllowed)), "never the sequencer");
+}
+
+/// N-17: a PC that a rotation removed and that writes on is named in the receive report, and
+/// each fold report reaches it once, when it is new.
+#[test]
+fn n_17_a_receive_names_a_removed_pcs_later_events_and_each_new_fold_report_once() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let finance = w.actor(w.finance_lead);
+    let heads: Vec<EventId> = w.fold().heads.into_iter().collect();
+    w.write(w.authority, EventBody::KeyEpochRotated(World::rotation(2, [finance.device_id])));
+    let pc = Pc::new(id(900), w.now, 7_000_000, Arc::new(Rail));
+    pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+
+    let body = document(&mut w, 37);
+    let late = w.forge(finance, None, heads, body);
+    let report = pc.service.receive(w.workpack_id, vec![late.clone()]).unwrap();
+    assert_eq!((report.removed, report.rejected), (vec![late.meta.event_id], vec![]));
+
+    let bm = w.actor(w.bid_manager);
+    let tip = w.events.iter().rev().find(|e| e.meta.device_id == bm.device_id).unwrap().meta.event_id;
+    let (body_a, body_b) = (document(&mut w, 38), document(&mut w, 39));
+    let (a, b) = (w.forge(bm, Some(tip), [tip], body_a), w.forge(bm, Some(tip), [tip], body_b));
+    let report = pc.service.receive(w.workpack_id, vec![a.clone(), b.clone()]).unwrap();
+    let branches = [a.meta.event_id, b.meta.event_id].into_iter().collect();
+    assert_eq!(report.reports.forked, BTreeMap::from([(bm.device_id, branches)]), "a restore or a modified client");
+    let body = document(&mut w, 40);
+    let unrelated = w.forge(w.actor(w.hse_lead), None, [tip], body);
+    let report = pc.service.receive(w.workpack_id, vec![unrelated]).unwrap();
+    assert!(report.reports.is_empty(), "the fork was reported once: {:?}", report.reports);
+}
+
+/// N-19's measure: each other PC's freshest arrival in the last day, `written_at` minus this
+/// PC's clock when it first held the event, and the median over those PCs. One wrong clock
+/// among the others cannot move it; alone, it does.
+#[test]
+fn n_19_the_clock_offset_is_the_median_of_the_other_pcs_freshest_arrivals_in_the_last_day() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let now = days_after(w.now, 3);
+    let pc = Pc::new(w.device(w.finance_lead), w.now, 7_000_000, Arc::new(Rail));
+    pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    pc.clock.set(now);
+    let workpack_id = w.workpack_id;
+    let offset = || pc.service.clock_offset(&[workpack_id], pc.device_id).unwrap();
+    assert_eq!(offset(), None, "nobody wrote in the last day");
+
+    w.now = days_after(now, -30);
+    w.write(w.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
+    pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    assert!(offset().is_some_and(kotev_app::clock_looks_wrong), "a month behind, alone: {:?}", offset());
+
+    w.now = now;
+    for (key, fingerprint) in [(w.bid_manager, 41), (w.hse_lead, 42)] {
+        let body = document(&mut w, fingerprint);
+        w.write(key, body);
+    }
+    pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    assert!(offset().is_some_and(|offset| !kotev_app::clock_looks_wrong(offset)), "{:?}", offset());
+
+    // A day later only the Bid Manager writes, twenty minutes ahead; this PC writes too, and its
+    // own events never count, so they cannot pull the median back in range.
+    let later = days_after(now, 2);
+    pc.clock.set(later);
+    w.now = UtcMillis::new(later.get() + 20 * 60_000).unwrap();
+    let body = document(&mut w, 43);
+    w.write(w.bid_manager, body);
+    pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let mut w_own = w.clone();
+    pc.service.execute(w.workpack_id, &w.actor(w.finance_lead), document(&mut w_own, 44)).unwrap();
+    assert!(offset().is_some_and(kotev_app::clock_looks_wrong), "twenty minutes ahead: {:?}", offset());
+
+    for (offset_ms, wrong) in
+        [(-60 * 60_000, false), (-60 * 60_000 - 1, true), (10 * 60_000, false), (10 * 60_000 + 1, true), (0, false)]
+    {
+        assert_eq!(kotev_app::clock_looks_wrong(offset_ms), wrong, "{offset_ms}");
+    }
 }

@@ -177,6 +177,7 @@ pub(crate) fn service(store: Arc<Store>, now: UtcMillis) -> WorkPackService {
         digest: Arc::new(FakeDigest),
         readiness: Arc::new(Rail),
         policy: Arc::new(MemoryPolicy::default()),
+        own_history: Arc::new(kotev_testkit::fakes::MemoryOwnHistory::default()),
     };
     WorkPackService::new(deps, Bus::default())
 }

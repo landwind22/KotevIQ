@@ -111,10 +111,15 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
 - If the Authority's PC is lost, two shares of the recovery kit give back every tender key on a
   new PC ([runbook](../runbooks/replace-the-authority-pc.md)). Until the new PC has rotated a
   tender, the lost PC can still write and rotate in it as the Authority. That rotation closes
-  the window for everything written after it. Decided for the new event fold, not yet built:
-  taking over the Authority role from a lost or stolen PC, and deleting a tender before its
-  retention period ends, each need two shares of the recovery kit, so no single PC can do either
-  ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md)).
+  the window for everything written after it. Taking over the Authority role from a lost or
+  stolen PC, and deleting a tender before its retention period ends, each need two shares of the
+  recovery kit, so no single PC can do either. The recovery key attests the take-over or the
+  deletion, and every PC checks that attestation against the recovery key the directory lists.
+  The listed recovery key never changes, so a thief cannot list a kit of its own; the
+  organisation cannot change its kit either
+  ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
+  [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
+  [runbook](../runbooks/delete-a-tender-early.md)).
 - Destroying a tender's content keys makes its Work Pack unreadable (crypto-shredding, C-15).
   Each PC also removes the tender. Once none of its events waits in the outbox, one store
   transaction deletes its events, outbox rows, read models, content keys and section files,
@@ -146,8 +151,12 @@ steer:
 6. **Time.** An event's time is its own claim, bounded by the spine events around it, so one
    event's claim never moves another's.
 
-A verdict is Final once a spine event has closed its batch, and Provisional before. A PC whose
-clock is wrong raises alert N-19; a wrong clock never holds another PC's event back.
+A verdict is Final once a spine event has closed its batch, and Provisional before. A wrong clock
+never holds another PC's event back. Each PC raises alert N-19 when the other PCs' recent events
+suggest its own clock, or the sequencer's, is wrong. Alert N-17 tells the Authority when a removed
+PC keeps writing or the fold reports a fork or a conflict. A PC confirms a retention shred only
+after a sync, and only when its own clock is past the retention period counted from when it first
+held the close. The sequencer's PC must sync once after every start before it writes.
 
 Deadlines and dates depend on time zones. Every PC parses a zone name, and computes a date, from
 the zone database bundled with the app, never from the operating system's. So two PCs judge one

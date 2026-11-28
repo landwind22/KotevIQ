@@ -97,7 +97,7 @@ mod tests {
         let listed = Directory {
             org_id: id(71),
             serial: 2,
-            recovery_public: RecoveryKey::generate(entropy).unwrap().agreement_public().unwrap(),
+            recovery_public: RecoveryKey::generate(entropy).unwrap().public().unwrap(),
             devices: vec![
                 DirectoryEntry {
                     device: authority.public().unwrap(),

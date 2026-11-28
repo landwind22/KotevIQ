@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, Salt,
-    SectionId, VersionId, WorkpackId,
+    ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId,
+    ReqId, Salt, SectionId, VersionId, WorkpackId,
 };
 use crate::org::{Actor, Department, Role};
 use crate::tender::{
@@ -68,11 +68,18 @@ impl EventPayload {
 pub struct RecordedEvent {
     pub meta: EventMeta,
     pub payload: EventPayload,
-    /// Set by `open` when the organisation's recovery key co-signed the event. Not part of its name.
-    pub attested: bool,
+    /// The recovery key's signature over the event's name, kept only once it verified. Not part
+    /// of the name, so it travels beside the payload in the author's envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<Attestation>,
 }
 
 impl RecordedEvent {
+    /// Whether the organisation's recovery key attested the event.
+    pub const fn attested(&self) -> bool {
+        self.attestation.is_some()
+    }
+
     pub fn author(&self) -> Actor {
         Actor { key_id: self.payload.author_key_id, device_id: self.meta.device_id, role: self.payload.office }
     }
@@ -92,7 +99,7 @@ impl Draft {
     /// The event under `event_id`, the name `EventNames` gives this draft.
     pub fn named(self, event_id: EventId) -> RecordedEvent {
         let Self { workpack_id, key_epoch, device_id, payload } = self;
-        RecordedEvent { meta: EventMeta { event_id, workpack_id, key_epoch, device_id }, payload, attested: false }
+        RecordedEvent { meta: EventMeta { event_id, workpack_id, key_epoch, device_id }, payload, attestation: None }
     }
 }
 

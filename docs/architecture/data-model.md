@@ -346,3 +346,17 @@ of the store file. Those are ciphertext under the store key.
 - Migration 0009 lets trigger T-01 allow one update of a stored event: `attested` from false to
   true. Both stores and `WorkPackService::receive` keep the attested copy of a name whichever copy
   arrived first, so the attestation cannot depend on arrival order (ADR-0033).
+
+## Attestation, first-held times and envelopes (migration 0010, ADR-0034)
+
+- `sync_event.first_held_at` is this PC's clock when it first held the event. The confirmation
+  rule for a retention shred reads it. Trigger T-01 lets it be set once and never changed.
+- A stored event carries `attestation`, the recovery key's signature over its name, or none. T-01
+  lets a stored event change only by gaining one.
+- `sync_envelope` keeps each event's sealed envelope bytes, so a PC can put back exactly the object
+  a listing lacks. A purge deletes a Work Pack's rows.
+- The signed directory lists the organisation's recovery public key as
+  `{agreement, attesting}`: the first wraps tender keys for the recovery slot, the second checks
+  attestations. A directory that changes it is refused.
+- The OS key store holds, per Work Pack, the last own event a listing showed as uploaded
+  (`SecretName::OwnHistory`).

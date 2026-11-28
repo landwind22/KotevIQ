@@ -8,7 +8,7 @@
 //!
 //! ```json
 //! {"v":1,
-//!  "directory":{"org_id":"…","serial":7,"recovery_public":"base64",
+//!  "directory":{"org_id":"…","serial":7,"recovery_public":{"agreement":"base64","attesting":"base64"},
 //!    "devices":[{"device":{"device_id":"…","ed25519_public":"base64","x25519_public":"base64"},
 //!                "key_id":"…","role":"authority","status":"active"}]},
 //!  "signature":"base64(Ed25519 by the Authority's device)"}
@@ -112,7 +112,8 @@ pub struct Directory {
     pub org_id: OrgId,
     /// Counts up by at least one with every change. A PC never accepts a lower one than it has seen.
     pub serial: u64,
-    /// The public half of the recovery slot, so that any PC can grant a tender key to it.
+    /// The public half of the recovery key, so that any PC can grant a tender key to its slot
+    /// and check what it attests. It never changes once a PC pinned it.
     pub recovery_public: RecoveryPublic,
     /// Every device ever registered. [`sign`] puts them in order of device ID.
     pub devices: Vec<DirectoryEntry>,
@@ -133,6 +134,7 @@ fn signed_message(directory: &Directory) -> Framed {
         directory.org_id.get().get().into_bytes().to_vec(),
         directory.serial.to_be_bytes().to_vec(),
         directory.recovery_public.agreement().to_bytes().to_vec(),
+        directory.recovery_public.attesting().to_bytes().to_vec(),
         count.to_be_bytes().to_vec(),
     ];
     for entry in &directory.devices {
@@ -266,7 +268,7 @@ impl VerifiedDirectory {
         self.0.serial
     }
 
-    /// The recovery slot to grant every content key to.
+    /// The recovery slot to grant every content key to, and the key its attestations verify under.
     pub const fn recovery_public(&self) -> RecoveryPublic {
         self.0.recovery_public
     }
@@ -308,6 +310,10 @@ impl DeviceDirectory for VerifiedDirectory {
 impl Offices for VerifiedDirectory {
     fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>> {
         self.0.devices.office(device_id)
+    }
+
+    fn recovery(&self) -> Option<RecoveryPublic> {
+        Some(self.0.recovery_public)
     }
 }
 
@@ -356,7 +362,7 @@ mod tests {
         let directory = Directory {
             org_id: id(71),
             serial: 1,
-            recovery_public: RecoveryKey::generate(&entropy).unwrap().agreement_public().unwrap(),
+            recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
             devices: vec![
                 entry(&authority, 1, Role::Authority),
                 entry(&bid_manager, 2, Role::BidManager),
@@ -544,11 +550,13 @@ mod tests {
     #[test]
     fn changing_any_signed_field_breaks_the_signature() {
         let org = org();
-        let other_slot = RecoveryKey::generate(&SeededEntropy::new(104)).unwrap().agreement_public().unwrap();
-        let changes: [Change<'_>; 9] = [
+        let other_slot = RecoveryKey::generate(&SeededEntropy::new(104)).unwrap().public().unwrap();
+        let changes: [Change<'_>; 11] = [
             ("org_id", &|d| d.org_id = id(72)),
             ("serial", &|d| d.serial = 9),
             ("recovery_public", &|d| d.recovery_public = other_slot),
+            ("the recovery slot alone", &|d| d.recovery_public.agreement = other_slot.agreement),
+            ("the recovery key's attesting half alone", &|d| d.recovery_public.attesting = other_slot.attesting),
             ("a device ID", &|d| d.devices[2].device.device_id = id(104)),
             ("a signing key", &|d| d.devices[2].device.ed25519_public = d.devices[1].device.ed25519_public),
             ("an agreement key", &|d| d.devices[2].device.x25519_public = *d.recovery_public.agreement()),

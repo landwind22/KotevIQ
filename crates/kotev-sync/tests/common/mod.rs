@@ -116,6 +116,10 @@ impl WorkPackStore for Faulty {
         if take_one(&self.lose_marks) { Err(CRASHED) } else { self.inner.mark_uploaded(event_id) }
     }
 
+    fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>> {
+        self.inner.first_held(workpack_id)
+    }
+
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
         self.inner.shredded(workpack_id)
     }
@@ -195,12 +199,8 @@ impl Team {
         let entropy = Arc::new(SeededEntropy::new(11));
         // The recovery key exists only long enough to print the kit.
         let recovery = RecoveryKey::generate(entropy.as_ref()).unwrap();
-        let listed = Directory {
-            org_id: id(71),
-            serial: 0,
-            recovery_public: recovery.agreement_public().unwrap(),
-            devices: vec![],
-        };
+        let listed =
+            Directory { org_id: id(71), serial: 0, recovery_public: recovery.public().unwrap(), devices: vec![] };
         let world_workpack = world.workpack_id;
         let mut team = Self {
             kit: recovery.split(entropy.as_ref()).unwrap(),
@@ -255,6 +255,7 @@ impl Team {
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
             policy: store.clone(),
+            own_history: Arc::new(kotev_testkit::fakes::MemoryOwnHistory::default()),
         };
         let service = WorkPackService::new(deps, Bus::default());
         let sync = WorkPackSync {
@@ -262,6 +263,7 @@ impl Team {
             store: events.clone(),
             transport: (self.transport_for)(&identity),
             files: store.clone(),
+            envelopes: store.clone(),
             identity: identity.clone(),
             directory: org.clone(),
             vault: store.clone(),

@@ -95,7 +95,7 @@ impl Org {
         });
         let registry = Registry::from_json(&serde_json::to_vec(&registry).unwrap()).unwrap();
         let router = router(App::new(registry, store, Arc::new(|| NOW)));
-        let recovery_slot = RecoveryKey::generate(&entropy).unwrap().agreement_public().unwrap();
+        let recovery_slot = RecoveryKey::generate(&entropy).unwrap().public().unwrap();
         Self { world, entropy, key, authority, bid_manager, hse_lead, finance_lead, outsider, recovery_slot, router }
     }
 

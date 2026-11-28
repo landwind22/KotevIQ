@@ -9,7 +9,7 @@ use std::sync::Arc;
 use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
 use kotev_crypto::entropy::SeededEntropy;
-use kotev_crypto::recovery::RecoveryKey;
+use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_desktop::secrets::MemorySecretStore;
 use kotev_desktop::{App, Config, Platform};
 use kotev_domain::event::{
@@ -99,6 +99,8 @@ pub struct Team {
     pub hse_lead: Pc,
     pub finance_lead: Pc,
     pub directory: Vec<u8>,
+    /// The printed recovery kit: any two of its shares rebuild the organisation's recovery key.
+    pub kit: [RecoveryShare; 3],
 }
 
 pub const HSE_SECTION: u64 = 30;
@@ -135,10 +137,11 @@ impl Team {
         let hse_lead = pc("hse-lead", 3, Role::DepartmentLead, 3);
         let finance_lead = pc("finance-lead", 4, Role::DepartmentLead, 4);
         let recovery = RecoveryKey::generate(&SeededEntropy::new(99)).unwrap();
+        let kit = recovery.split(&SeededEntropy::new(98)).unwrap();
         let listed = Directory {
             org_id: id(5),
             serial: 1,
-            recovery_public: recovery.agreement_public().unwrap(),
+            recovery_public: recovery.public().unwrap(),
             devices: [&authority, &bid_manager, &hse_lead, &finance_lead]
                 .iter()
                 .map(|pc| DirectoryEntry {
@@ -154,7 +157,7 @@ impl Team {
         for pc in [&bid_manager, &hse_lead, &finance_lead] {
             pc.app().enrol(&directory, &code).unwrap();
         }
-        Self { root, workpack_dir, authority, bid_manager, hse_lead, finance_lead, directory }
+        Self { root, workpack_dir, authority, bid_manager, hse_lead, finance_lead, directory, kit }
     }
 
     pub fn pcs(&self) -> [&Pc; 4] {

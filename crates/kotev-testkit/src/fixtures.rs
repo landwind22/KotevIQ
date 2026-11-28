@@ -1,6 +1,6 @@
 //! Small deterministic values for tests.
 
-use kotev_domain::ids::{EventId, EvidenceId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{Attestation, EventId, EvidenceId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, EvidenceRef, NonEmptyText, Sha256Hex};
 use kotev_domain::time::{PlainDate, TzName, UtcMillis};
 
@@ -31,6 +31,11 @@ const fn named(n: u64) -> [u8; 32] {
 /// The `n`th Work Pack that is not the one a test's world created.
 pub const fn workpack(n: u64) -> WorkpackId {
     WorkpackId::from_bytes(named(n))
+}
+
+/// A stand-in for the recovery key's attestation, for tests of the rules that trust one.
+pub const fn attestation() -> Attestation {
+    Attestation::from_bytes([0xa7; 64])
 }
 
 pub const fn event(n: u64) -> EventId {

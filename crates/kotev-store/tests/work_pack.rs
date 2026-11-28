@@ -35,6 +35,7 @@ fn commit_after(store: &dyn WorkPackStore, world: &World, held: &[RecordedEvent]
             fold: &fold,
             readiness: &readiness,
             audit: &[],
+            held_at: now(),
         })
         .unwrap();
 }
@@ -202,6 +203,7 @@ fn a_commit_that_fails_at_its_last_step_writes_nothing() {
         fold: &fold,
         readiness: &readiness,
         audit: &audit,
+        held_at: now(),
     };
 
     let err = t.store.commit(commit).unwrap_err();
@@ -269,6 +271,7 @@ fn an_event_of_another_work_pack_is_refused() {
             fold: &fold,
             readiness: &readiness,
             audit: &[],
+            held_at: now(),
         })
         .unwrap_err();
     assert_eq!(err, PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));
@@ -369,7 +372,7 @@ fn the_store_keeps_the_attested_copy_of_a_name_whichever_copy_arrived_first() {
             base
         };
         let attested = w.events.last().unwrap().clone();
-        let plain = RecordedEvent { attested: false, ..attested.clone() };
+        let plain = RecordedEvent { attestation: None, ..attested.clone() };
         let (plain_first, attested_first) = (temp_store(), temp_store());
         let pc = service(plain_first.store.clone(), now());
         pc.receive(w.workpack_id, base.iter().cloned().chain([plain.clone()]).collect()).unwrap();
@@ -380,7 +383,7 @@ fn the_store_keeps_the_attested_copy_of_a_name_whichever_copy_arrived_first() {
         for temp in [&plain_first, &attested_first] {
             if take_over {
                 let held = temp.store.events(w.workpack_id).unwrap();
-                assert!(held.iter().any(|e| e.meta.event_id == attested.meta.event_id && e.attested));
+                assert!(held.iter().any(|e| e.meta.event_id == attested.meta.event_id && e.attested()));
                 assert_eq!(Fold::of(&held).sequencer, Some(kotev_testkit::fixtures::id(199)));
             } else {
                 assert!(temp.store.shredded(w.workpack_id).unwrap().is_some(), "the attested early request purges");
@@ -390,4 +393,33 @@ fn the_store_keeps_the_attested_copy_of_a_name_whichever_copy_arrived_first() {
             assert_eq!(dump(&raw(&plain_first.path)), dump(&raw(&attested_first.path)), "and the same rows");
         }
     }
+}
+
+/// The store keeps this PC's clock at the moment it first held each event, not the author's
+/// time, and a later copy of the event, even the attested one, never moves it.
+#[test]
+fn an_event_keeps_the_time_this_pc_first_held_it_whatever_copy_comes_later() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let lost = w.actor(w.authority);
+    w.replace_device(w.authority, kotev_testkit::fixtures::id(199));
+    w.take_over(w.authority, lost.device_id, None);
+    let attested = w.events.last().unwrap().clone();
+    let plain = RecordedEvent { attestation: None, ..attested.clone() };
+    let base: Vec<RecordedEvent> = w.events[..w.events.len() - 1].to_vec();
+    let temp = temp_store();
+    let first = ts("2027-03-01T08:00:00Z");
+    service(temp.store.clone(), first).receive(w.workpack_id, base.into_iter().chain([plain]).collect()).unwrap();
+    service(temp.store.clone(), ts("2027-03-09T08:00:00Z")).receive(w.workpack_id, vec![attested.clone()]).unwrap();
+
+    let held = temp.store.first_held(w.workpack_id).unwrap();
+    assert_eq!(held.len(), w.events.len());
+    assert!(held.values().all(|at| *at == first), "{held:?}");
+    assert_ne!(attested.payload.written_at, first, "the author's time is not this PC's");
+    assert!(
+        temp.store
+            .events(w.workpack_id)
+            .unwrap()
+            .iter()
+            .any(|e| e.meta.event_id == attested.meta.event_id && e.attested())
+    );
 }

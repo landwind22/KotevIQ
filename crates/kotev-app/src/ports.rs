@@ -4,6 +4,7 @@
 //! inside one `SQLite` transaction on one writer, and the shell moves slow calls onto a
 //! blocking thread. That keeps every use case testable without an async runtime.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
@@ -113,6 +114,8 @@ pub struct Commit<'a> {
     pub fold: &'a Fold,
     pub readiness: &'a TenderReadiness,
     pub audit: &'a [AuditEntry],
+    /// This PC's clock now. A new event keeps it as the moment this PC first held it.
+    pub held_at: UtcMillis,
 }
 
 /// What stays of a Work Pack once its tender was shredded on this PC: its ID, which is the
@@ -135,6 +138,9 @@ pub trait WorkPackStore: Send + Sync {
     /// events still wait to be uploaded the purge waits with them, because the shred event
     /// itself has to leave first. Any later commit of the Work Pack then carries it out.
     fn commit(&self, commit: Commit<'_>) -> PortResult<()>;
+    /// When this PC first held each event of the Work Pack, by its own clock. A later copy of
+    /// an event never moves it.
+    fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>>;
     /// The tombstone, if this PC has purged the Work Pack. A purged Work Pack takes no event,
     /// key or file again.
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>>;
@@ -155,6 +161,30 @@ pub trait SectionFiles: Send + Sync {
     /// Keeps a version of a Work Pack: the stored bytes, already checked against their name,
     /// and the draft they decrypt to. Keeping the same version again changes nothing.
     fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()>;
+}
+
+/// The sealed envelope of every event this PC holds, as it travels. A PC that finds an event
+/// missing from the Work Pack puts back the author's own bytes, which no other PC could make.
+/// They are ciphertext under the tender's key, kept inside the encrypted store, and a purge
+/// deletes them with the events.
+pub trait Envelopes: Send + Sync {
+    fn envelope(&self, workpack_id: WorkpackId, event_id: EventId) -> PortResult<Option<Vec<u8>>>;
+    /// Keeps an envelope that opened under its name. Keeping one again changes nothing, and a
+    /// Work Pack this PC shredded keeps nothing.
+    fn keep_envelope(&self, workpack_id: WorkpackId, event_id: EventId, bytes: &[u8]) -> PortResult<()>;
+}
+
+/// This PC's own history as the Work Pack showed it, kept where a restore of the data folder
+/// does not reach: the operating system's key store. A store restored from a backup can lack
+/// the PC's later events, and writing on top of it would fork the PC's own history.
+pub trait OwnHistory: Send + Sync {
+    /// The last of this PC's own events a listing of the Work Pack showed.
+    fn last_listed(&self, workpack_id: WorkpackId) -> PortResult<Option<EventId>>;
+    /// Replaces the record. `None` forgets it, after the key holder chose to go on without it.
+    fn record_listed(&self, workpack_id: WorkpackId, event_id: Option<EventId>) -> PortResult<()>;
+    /// Whether this PC has pulled the Work Pack since the app started.
+    fn pulled_since_start(&self, workpack_id: WorkpackId) -> PortResult<bool>;
+    fn mark_pulled(&self, workpack_id: WorkpackId) -> PortResult<()>;
 }
 
 /// The hash-chained audit log on this PC (C-14).

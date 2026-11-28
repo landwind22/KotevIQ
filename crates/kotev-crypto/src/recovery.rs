@@ -17,21 +17,33 @@
 //! the moment two shares are recombined. So when the Authority's PC is lost, two shares of
 //! the kit give back every tender key, and without two shares nobody has them.
 //!
+//! # What the recovery key attests
+//!
+//! A take-over of a tender's sequencer (UC-13) and an early deletion (FR-88) count only when
+//! the recovery key attests them: an Ed25519 signature over the event's name and a fixed tag,
+//! by a signing key derived from the recovery key under its own tag ([`RecoveryKey::attest`]).
+//! Its public half is the other half of [`RecoveryPublic`], so every PC checks an attestation
+//! against the directory it already trusts. A directory never changes the recovery key once
+//! a PC pinned one ([`crate::enrolment`]), so a stolen Authority PC cannot list a key of its
+//! own and attest its own take-over.
+//!
 //! `vsss-rs` says in its README that its audits were funded by LIT Protocol and Turnkey.
 //! Which release they covered was not checked here.
 
 use std::fmt;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
+use kotev_domain::ids::{Attestation, EventId};
 use kotev_domain::tender::Sha256Hex;
 use vsss_rs::Gf256;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::content_key::secret_array;
-use crate::digest::sha256_hex;
+use crate::digest::{sha256, sha256_hex};
 use crate::entropy::{Entropy, with_rng};
 use crate::framing::Framed;
 use crate::readable;
+use crate::signature::{Signature, SigningKey, VerifyingKey};
 use crate::wrap::{AgreementPublic, AgreementSecret};
 
 const KEY_LEN: usize = 32;
@@ -41,6 +53,8 @@ const SHARES: usize = 3;
 const FINGERPRINT_DOMAIN: &str = "KotevIQ/recovery-key/fingerprint/v1";
 const SHARE_CODE_PURPOSE: &str = "KotevIQ/recovery-share/v1";
 const AGREEMENT_DOMAIN: &str = "KotevIQ/recovery-key/agreement/v1";
+const ATTESTING_DOMAIN: &str = "KotevIQ/recovery-key/attesting/v1";
+const ATTESTATION_DOMAIN: &str = "KotevIQ/recovery-attestation/v1";
 
 /// The key could not be split into shares that recombine.
 pub const SPLIT_FAILED: PortError = PortError::new(PortErrorKind::Unavailable, "recovery split");
@@ -70,10 +84,25 @@ impl RecoveryKey {
         sha256_hex(Framed::new(FINGERPRINT_DOMAIN, &[&self.0]).as_bytes())
     }
 
-    /// The public half of the recovery slot. Content keys are sealed to it, and only this
-    /// recovery key opens them. It is public: keep it on the PCs and in the signed directory.
-    pub fn agreement_public(&self) -> PortResult<RecoveryPublic> {
-        self.agreement_secret().public().map(RecoveryPublic)
+    /// The public half of the recovery key: the slot content keys are sealed to, which only this
+    /// recovery key opens, and the key its attestations verify under. It is public: keep it on
+    /// the PCs and in the signed directory.
+    pub fn public(&self) -> PortResult<RecoveryPublic> {
+        Ok(RecoveryPublic { agreement: self.agreement_secret().public()?, attesting: self.attesting().verifying_key() })
+    }
+
+    /// The recovery ceremony's word on one event: a signature over its name, which binds the
+    /// Work Pack, the epoch, the author and the content. A take-over or an early deletion counts
+    /// only with it. Ed25519 signatures are deterministic, so one event has one attestation.
+    pub fn attest(&self, event_id: EventId) -> Attestation {
+        Attestation::from_bytes(self.attesting().sign(&attestation_message(event_id)).to_bytes())
+    }
+
+    /// The signing key of attestations, derived under its own tag, so it is neither the
+    /// recovery key nor the slot's key.
+    fn attesting(&self) -> SigningKey {
+        let seed = Zeroizing::new(sha256(Framed::new(ATTESTING_DOMAIN, &[&self.0]).as_bytes()));
+        SigningKey::from_seed(&seed)
     }
 
     /// The slot's private key. It is derived under its own tag with RFC 9180 `DeriveKeyPair`,
@@ -104,28 +133,54 @@ impl RecoveryKey {
 
     /// Rebuilds the key from two different shares and checks it against the stored fingerprint.
     pub fn recover(first: &RecoveryShare, second: &RecoveryShare, fingerprint: &Sha256Hex) -> PortResult<Self> {
+        let key = Self::combine(first, second)?;
+        if key.fingerprint() == *fingerprint { Ok(key) } else { Err(WRONG_FINGERPRINT) }
+    }
+
+    /// Rebuilds the key from two different shares and checks it against the recovery public key
+    /// the signed directory lists, which every PC holds.
+    pub fn recover_listed(first: &RecoveryShare, second: &RecoveryShare, listed: &RecoveryPublic) -> PortResult<Self> {
+        let key = Self::combine(first, second)?;
+        if key.public()? == *listed { Ok(key) } else { Err(WRONG_FINGERPRINT) }
+    }
+
+    fn combine(first: &RecoveryShare, second: &RecoveryShare) -> PortResult<Self> {
         if first.index == second.index {
             return Err(SAME_SHARE_TWICE);
         }
         let raw = Zeroizing::new(vec![first.to_raw(), second.to_raw()]);
         let combined = Zeroizing::new(Gf256::combine_bytes(&*raw).map_err(|_| WRONG_FINGERPRINT)?);
-        let key = secret_array(&combined).map(|secret| Self(*secret)).ok_or(WRONG_FINGERPRINT)?;
-        if key.fingerprint() != *fingerprint {
-            return Err(WRONG_FINGERPRINT);
-        }
-        Ok(key)
+        secret_array(&combined).map(|secret| Self(*secret)).ok_or(WRONG_FINGERPRINT)
     }
 }
 
-/// The public half of the organisation's recovery slot: an X25519 key, as base64 text.
+/// The public half of the organisation's recovery key: the slot's X25519 key and the Ed25519
+/// key of its attestations, each as base64 text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct RecoveryPublic(AgreementPublic);
+#[serde(deny_unknown_fields)]
+pub struct RecoveryPublic {
+    pub(crate) agreement: AgreementPublic,
+    pub(crate) attesting: VerifyingKey,
+}
 
 impl RecoveryPublic {
     pub(crate) const fn agreement(&self) -> &AgreementPublic {
-        &self.0
+        &self.agreement
     }
+
+    pub(crate) const fn attesting(&self) -> &VerifyingKey {
+        &self.attesting
+    }
+
+    /// Whether `attestation` is this recovery key's word on the event named `event_id`.
+    pub fn attests(&self, event_id: EventId, attestation: &Attestation) -> bool {
+        let signature = Signature::from_bytes(attestation.to_bytes());
+        self.attesting.verify(&attestation_message(event_id), &signature).is_ok()
+    }
+}
+
+fn attestation_message(event_id: EventId) -> Framed {
+    Framed::new(ATTESTATION_DOMAIN, &[&event_id.to_bytes()])
 }
 
 impl fmt::Debug for RecoveryKey {
@@ -303,24 +358,43 @@ mod tests {
     fn the_recovery_slot_key_is_derived_under_its_own_tag_and_is_stable() {
         let (key, shares) = kit(64);
         let (other, _) = kit(65);
-        let public = key.agreement_public().unwrap();
+        let public = key.public().unwrap();
 
-        assert_eq!(public, key.agreement_public().unwrap());
-        assert_ne!(public, other.agreement_public().unwrap());
+        assert_eq!(public, key.public().unwrap());
+        assert_ne!(public, other.public().unwrap());
         // The recovery key's own bytes are not the slot's private key.
-        assert_ne!(public.0, AgreementSecret::from_bytes(&key.0).public().unwrap());
+        assert_ne!(public.agreement, AgreementSecret::from_bytes(&key.0).public().unwrap());
         // Two shares give back the same slot.
         let recovered = RecoveryKey::recover(&shares[0], &shares[2], &key.fingerprint()).unwrap();
-        assert_eq!(recovered.agreement_public().unwrap(), public);
+        assert_eq!(recovered.public().unwrap(), public);
     }
 
     #[test]
-    fn the_recovery_public_key_serialises_as_one_base64_string() {
+    fn the_recovery_public_key_serialises_as_its_two_base64_keys() {
         let (key, _) = kit(66);
-        let public = key.agreement_public().unwrap();
+        let public = key.public().unwrap();
         let json = serde_json::to_string(&public).unwrap();
-        assert_eq!(json.len(), 44 + 2);
+        assert_eq!(json.len(), r#"{"agreement":"","attesting":""}"#.len() + 2 * 44);
         assert_eq!(serde_json::from_str::<RecoveryPublic>(&json).unwrap(), public);
+    }
+
+    #[test]
+    fn fr_88_an_attestation_verifies_only_under_its_own_kit_and_only_for_its_own_event() {
+        let (key, shares) = kit(67);
+        let (other, _) = kit(68);
+        let (name, another) = (EventId::from_bytes([1; 32]), EventId::from_bytes([2; 32]));
+        let public = key.public().unwrap();
+
+        assert!(public.attests(name, &key.attest(name)));
+        assert_eq!(key.attest(name), key.attest(name), "one event, one attestation");
+        assert!(!public.attests(another, &key.attest(name)), "another event");
+        assert!(!public.attests(name, &other.attest(name)), "another kit");
+        assert_ne!(public.attesting.to_bytes(), public.agreement.to_bytes(), "two keys under two tags");
+        // Two shares rebuild a key whose word every PC already checks against the directory.
+        let rebuilt = RecoveryKey::recover_listed(&shares[2], &shares[0], &public).unwrap();
+        assert!(public.attests(name, &rebuilt.attest(name)));
+        let refused = RecoveryKey::recover_listed(&shares[0], &shares[1], &other.public().unwrap());
+        assert_eq!(refused.map(|_| ()), Err(WRONG_FINGERPRINT), "shares of this kit against another kit's key");
     }
 
     #[test]
