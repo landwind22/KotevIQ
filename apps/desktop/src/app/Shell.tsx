@@ -3,8 +3,9 @@ import { type ErrorComponentProps, Link, Outlet, useRouter } from "@tanstack/rea
 import { Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContractError } from "../bindings/api";
-import { useApi, useSession } from "../shared/core";
-import { asLanguage, formatClock, zoneCity } from "../shared/i18n/format";
+import type { UtcMillis } from "../bindings/schema";
+import { useApi, useNow, useSession } from "../shared/core";
+import { asLanguage, dateIn, formatClock, formatDayClock, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 
@@ -12,18 +13,21 @@ function SyncIndicator() {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const session = useSession();
+  const now = useNow();
   const { data } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus(), refetchInterval: 30_000 });
-  if (!data) return null;
   const lng = asLanguage(i18n.language);
+  const zone = session.time_zone;
+  // A clock time alone makes a sync from days ago look fresh, so another day carries its date.
+  const synced = (at: UtcMillis) =>
+    dateIn(at, zone) === dateIn(now, zone) ? formatClock(at, zone, lng) : formatDayClock(at, zone, lng);
+  // Always rendered, so a screen reader hears it when the PC goes offline (WCAG 4.1.3).
   return (
-    <p className="text-ink-2 text-sm">
-      {!data.online && <span className="mr-3 font-semibold text-mid">{t("header.offline")}</span>}
-      {data.last_synced_at === null
-        ? t("header.neverSynced")
-        : t("header.lastSynced", {
-            time: formatClock(data.last_synced_at, session.time_zone, lng),
-            city: zoneCity(session.time_zone),
-          })}
+    <p role="status" className="text-ink-2 text-sm">
+      {data && !data.online && <span className="mr-3 font-semibold text-mid">{t("header.offline")}</span>}
+      {data &&
+        (data.last_synced_at === null
+          ? t("header.neverSynced")
+          : t("header.lastSynced", { time: synced(data.last_synced_at), city: zoneCity(zone) }))}
     </p>
   );
 }
@@ -53,33 +57,49 @@ function LanguageSelect() {
 }
 
 const THEME_KEY = "kotev.theme";
+type Theme = "light" | "dark";
 
-function initialDark(): boolean {
+function savedTheme(): Theme | null {
   try {
     const saved = localStorage.getItem(THEME_KEY);
-    if (saved !== null) return saved === "dark";
+    return saved === "dark" || saved === "light" ? saved : null;
   } catch {
     // Storage can be unavailable; the system preference still applies.
+    return null;
   }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
 }
 
+/** Follows the operating system until the person picks a theme; only a click is remembered. */
 function ThemeToggle() {
   const { t } = useTranslation();
-  const [dark, setDark] = useState(initialDark);
+  const [choice, setChoice] = useState(savedTheme);
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia?.("(prefers-color-scheme: dark)").matches);
   useEffect(() => {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const follow = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    media?.addEventListener("change", follow);
+    return () => media?.removeEventListener("change", follow);
+  }, []);
+  useEffect(() => {
+    // No attribute means the stylesheet's own media query decides, so the system setting stays live.
+    if (choice === null) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = choice;
+  }, [choice]);
+  const dark = choice === null ? systemDark === true : choice === "dark";
+  const pick = () => {
+    const next: Theme = dark ? "light" : "dark";
+    setChoice(next);
     try {
-      localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
+      localStorage.setItem(THEME_KEY, next);
     } catch {
       // Not remembering the choice is harmless.
     }
-  }, [dark]);
+  };
   return (
     <button
       type="button"
       aria-pressed={dark}
-      onClick={() => setDark(!dark)}
+      onClick={pick}
       className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-3 text-sm hover:bg-paper aria-pressed:bg-ink aria-pressed:text-sheet"
     >
       {t("header.theme")}
@@ -92,10 +112,13 @@ function Nav() {
   const session = useSession();
   const tenderId = session.current_tender_id;
   return (
-    <nav aria-label={t("app.screens")} className="flex flex-col gap-6 border-rule-strong border-r bg-sheet px-3 py-4">
+    <nav
+      aria-label={t("app.screens")}
+      className="flex flex-wrap items-center gap-x-6 gap-y-2 border-rule-strong border-b bg-sheet px-3 py-2 md:flex-col md:flex-nowrap md:items-stretch md:gap-6 md:border-r md:border-b-0 md:py-4"
+    >
       <p className="px-2 font-bold text-lg tracking-tight">{t("app.name")}</p>
       {tenderId !== null && (
-        <ul className="flex flex-col gap-0.5">
+        <ul className="flex flex-wrap gap-0.5 md:flex-col">
           {SCREENS_BY_ROLE[session.role].map((screen) => (
             <li key={screen}>
               <Link
@@ -109,7 +132,7 @@ function Nav() {
           ))}
         </ul>
       )}
-      <p className="mt-auto px-2 text-ink-2 text-xs">
+      <p className="px-2 text-ink-2 text-xs md:mt-auto">
         {t("header.signedIn", { person: session.person, role: t(`role.${session.role}`) })}
       </p>
     </nav>
@@ -119,7 +142,8 @@ function Nav() {
 export function Shell() {
   const { t } = useTranslation();
   return (
-    <div className="grid min-h-screen grid-cols-[13rem_1fr]">
+    // Below 768px (a 1366 screen at 200% zoom) the rail lies across the top, so nothing scrolls sideways.
+    <div className="grid min-h-screen grid-rows-[auto_1fr] md:grid-cols-[13rem_1fr] md:grid-rows-none">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-10 focus:bg-sheet focus:p-2"

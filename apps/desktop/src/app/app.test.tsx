@@ -38,6 +38,11 @@ describe("App shell", () => {
     expect(screen.getByText(/^Offline\. Everything on this PC still works/)).toBeTruthy();
   });
 
+  it("dates a last sync from another day, so a stale verdict does not look fresh", async () => {
+    await renderApp({ now: Date.parse("2027-03-09T10:00:00Z") });
+    expect(await screen.findByText("Last synced 26 Feb, 08:52, London time")).toBeTruthy();
+  });
+
   it("switches to French and to the dark theme by keyboard-reachable controls", async () => {
     const user = userEvent.setup();
     await renderApp({ path: at("desk") });

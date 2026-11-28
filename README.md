@@ -44,7 +44,10 @@ What works today, and what does not:
   [how to run it](docs/runbooks/run-the-desktop-app-on-linux.md)). The Windows and macOS secret
   stores type-check for their targets and have never run, and no installer exists.
 - **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority
-  Desk and the section workspace on a fictional tender. The other screens are placeholders.
+  Desk and the section workspace on a fictional tender. The other screens are placeholders. Its
+  users and principles are in `apps/desktop/PRODUCT.md` and its visual system in
+  `apps/desktop/DESIGN.md`
+  ([ADR-0037](docs/adr/ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md)).
 - **Six finished crates are not wired into the desktop program yet.** Local and cloud generation
   (`kotev-ai`), Heritage Search (`kotev-heritage`), Final Polish (`kotev-polish`), reminder
   delivery (`kotev-notify`), licensing (`kotev-licensing`) and the worker client

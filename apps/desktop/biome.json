@@ -1,7 +1,16 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!dist", "!coverage", "!node_modules", "!src/bindings/fixtures"]
+    "includes": [
+      "**",
+      "!dist",
+      "!coverage",
+      "!node_modules",
+      "!src/bindings/fixtures",
+      "!src-tauri/gen",
+      "!.impeccable",
+      "!DESIGN.md"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

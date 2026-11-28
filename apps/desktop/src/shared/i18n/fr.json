@@ -5,7 +5,7 @@
     "screens": "Écrans"
   },
   "nav": {
-    "desk": "Bureau de l'Autorité",
+    "desk": "Bureau de l’Autorité",
     "mySection": "Ma section",
     "readiness": "Détail de la préparation",
     "finalPolish": "Finition",
@@ -22,7 +22,7 @@
   },
   "role": {
     "authority": "Autorité",
-    "bid_manager": "Responsable d'offre",
+    "bid_manager": "Responsable d’offre",
     "department_lead": "Responsable de département"
   },
   "band": {
@@ -37,20 +37,28 @@
     "passed": "Échéance dépassée de {{a}} {{b}}",
     "tender": "Échéance {{time}} à {{city}}",
     "yours": "{{time}} chez vous ({{city}})",
-    "unconfirmed": "L'Autorité n'a pas encore confirmé l'échéance"
+    "unconfirmed": "L’Autorité n’a pas encore confirmé l’échéance",
+    "final": "Dernières 24 heures"
   },
   "desk": {
     "reference": "réf. {{ref}}",
-    "critical": "Appel d'offres critique : rappels SMS tout du long",
+    "critical": "Appel d’offres critique : rappels SMS tout du long",
     "blocked": {
-      "body": "Exigences éliminatoires non satisfaites : {{n}}. L'offre est bloquée quel que soit son pourcentage."
+      "body": "Conditions obligatoires ouvertes : {{n}}. L’offre est bloquée quel que soit son pourcentage.",
+      "line": "{{clause}} : {{quote}}"
     },
     "tiles": {
       "overall": "Préparation globale",
       "gates": "Conditions obligatoires ouvertes",
       "missing": "Documents manquants",
       "published": "Sections publiées",
-      "publishedValue": "{{published}} sur {{total}}"
+      "publishedValue": "{{published}} sur {{total}}",
+      "show": {
+        "overall": "Préparation globale {{value}} : afficher les sections qui la composent",
+        "gates": "Conditions obligatoires ouvertes {{value}} : afficher chaque condition",
+        "missing": "Documents manquants {{value}} : afficher le responsable de chacun",
+        "published": "Sections publiées {{value}} : afficher l’état de chaque section"
+      }
     },
     "sections": {
       "title": "Préparation par section",
@@ -59,27 +67,28 @@
       "readiness": "Préparation",
       "score": "Note",
       "verdict": "Verdict",
-      "explain": "{{section}} : afficher les exigences derrière cette note",
-      "gates": "Conditions non remplies : {{n}}",
+      "explain": "{{section}} {{score}} : afficher les exigences derrière cette note",
+      "gates": "Conditions obligatoires ouvertes : {{n}}",
       "unknown": "Section inconnue"
     }
   },
   "explain": {
     "title": "Pourquoi {{section}} obtient {{score}}",
-    "titleUnscored": "Pourquoi {{section}} n'a pas de note",
+    "titleUnscored": "Pourquoi {{section}} n’a pas de note",
     "close": "Fermer",
-    "nothingToScore": "Aucune exigence n'est encore affectée à cette section, elle n'a donc pas de bande.",
-    "basis": "Chaque exigence vaut 1 si elle est satisfaite avec une preuve valide, 0,5 si elle l'est en partie et 0 sinon. La note de la section est la moyenne pondérée, arrondie à l'inférieur.",
+    "nothingToScore": "Aucune exigence n’est encore affectée à cette section, elle n’a donc pas de bande.",
+    "basis": "Chaque exigence vaut 1 si elle est satisfaite avec une preuve valide, 0,5 si elle l’est en partie et 0 sinon. La note de la section est la moyenne pondérée, arrondie à l’inférieur.",
     "requirement": "Exigence",
     "weight": "Poids",
     "score": "Note",
     "why": "Pourquoi",
-    "gate": "Condition éliminatoire non remplie",
+    "gate": "Condition obligatoire ouverte",
     "clause": "Clause {{clause}}, page {{page}}",
-    "authorityReason": "Motif consigné par l'Autorité : {{reason}}",
+    "authorityReason": "Motif consigné par l’Autorité : {{reason}}",
     "noEvidence": "Aucune preuve jointe",
     "dated": "du {{date}}",
-    "expires": "expire le {{date}}"
+    "expires": "expire le {{date}}",
+    "expired": "expirée le {{date}}"
   },
   "score": {
     "zero": "0",
@@ -88,12 +97,12 @@
   },
   "reason": {
     "met_with_evidence": "Satisfaite, avec une preuve valide jointe",
-    "met_by_authority_reason": "Satisfaite sur motif consigné par l'Autorité",
+    "met_by_authority_reason": "Satisfaite sur motif consigné par l’Autorité",
     "met_but_evidence_expired": "Déclarée satisfaite, mais tous les documents joints ont expiré",
     "met_without_evidence": "Déclarée satisfaite sans rien de joint",
     "partly_met": "Partiellement satisfaite",
     "not_met": "Non satisfaite",
-    "not_found": "Introuvable dans l'offre",
+    "not_found": "Introuvable dans l’offre",
     "not_answered_yet": "Pas encore traitée"
   },
   "evidenceForm": {
@@ -104,11 +113,11 @@
     "not_started": "Pas commencée",
     "drafting": "En rédaction",
     "published": "Publiée",
-    "with_authority": "Chez l'Autorité",
+    "with_authority": "Chez l’Autorité",
     "reviewed": "Relue"
   },
   "requirementStatus": {
-    "extracted": "En attente d'affectation",
+    "extracted": "En attente d’affectation",
     "assigned": "Affectée",
     "in_progress": "En cours",
     "met": "Satisfaite",
@@ -128,21 +137,22 @@
     "legal_hr_national_content": "Juridique, RH et contenu local"
   },
   "bucket": {
-    "title": "Liste d'actions",
+    "title": "Liste d’actions",
     "empty": "Rien ne manque.",
     "unknownOwner": "Responsable absent de la liste des clés de ce PC",
     "count": "Éléments : {{n}}",
-    "blocker": "Bloque l'offre",
+    "blocker": "Bloque l’offre",
     "clause": "Clause {{clause}}, page {{page}}",
-    "due": "à rendre le {{date}}"
+    "due": "à rendre le {{date}}",
+    "overdue": "En retard, à rendre le {{date}}"
   },
   "workspace": {
     "title": "Section {{section}}",
     "requirements": "Vos exigences",
-    "none": "Aucune exigence n'est encore affectée à votre section.",
-    "openSource": "Clause {{clause}}, page {{page}} de {{document}}",
-    "unknownDocument": "le document d'appel d'offres",
-    "passFail": "Éliminatoire",
+    "none": "Aucune exigence n’est encore affectée à votre section.",
+    "openSource": "Ouvrir la clause {{clause}}, page {{page}} de {{document}}",
+    "unknownDocument": "le document d’appel d’offres",
+    "passFail": "Condition obligatoire",
     "material": "Contenus suggérés"
   },
   "material": {
@@ -153,16 +163,16 @@
     "effective": "en vigueur le {{date}}"
   },
   "placeholder": {
-    "notBuilt": "Cet écran n'est pas encore construit."
+    "notBuilt": "Cet écran n’est pas encore construit."
   },
   "error": {
-    "title": "Cet écran n'a pas pu se charger",
-    "contract": "Le cœur a envoyé des données qui n'ont pas passé les contrôles de l'interface : rien n'est affiché plutôt qu'une information fausse. Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
+    "title": "Cet écran n’a pas pu se charger",
+    "contract": "Le cœur a envoyé des données qui n’ont pas passé les contrôles de l’interface : rien n’est affiché plutôt qu’une information fausse. Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
     "generic": "Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
     "retry": "Réessayer"
   },
   "noTender": {
-    "title": "Aucun appel d'offres ouvert",
-    "body": "Quand un appel d'offres est partagé avec votre clé, il apparaît ici."
+    "title": "Aucun appel d’offres ouvert",
+    "body": "Quand un appel d’offres est partagé avec votre clé, il apparaît ici."
   }
 }

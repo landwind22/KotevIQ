@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PlainDate, TzName, UtcMillis } from "../../bindings/schema";
-import { countdown, formatInstant, formatPercent, formatPlainDate } from "./format";
+import { countdown, dateIn, formatDayClock, formatInstant, formatPercent, formatPlainDate } from "./format";
 
 const at = (iso: string) => UtcMillis.parse(Date.parse(iso));
 const lagos = TzName.parse("Africa/Lagos");
@@ -36,5 +36,18 @@ describe("formatting", () => {
     expect(countdown(deadline, deadline - 24 * HOUR + 60_000)).toEqual({ kind: "hours", hours: 23, minutes: 59 });
     expect(countdown(deadline, deadline)).toEqual({ kind: "passed", hours: 0, minutes: 0 });
     expect(countdown(deadline, deadline + 90 * 60_000)).toEqual({ kind: "passed", hours: 1, minutes: 30 });
+  });
+});
+
+describe("days", () => {
+  it("reads the calendar date in the zone given, as the core does", () => {
+    // 23:30 UTC on 28 Feb is already 1 March in Lagos (UTC+1) and in Kiritimati, the test default.
+    const late = at("2027-02-28T23:30:00Z");
+    expect(dateIn(late, lagos)).toBe("2027-03-01");
+    expect(dateIn(late, TzName.parse("Europe/London"))).toBe("2027-02-28");
+  });
+
+  it("names the day with the time when it is not today", () => {
+    expect(formatDayClock(at("2027-02-26T08:52:00Z"), TzName.parse("Europe/London"), "en")).toBe("26 Feb, 08:52");
   });
 });

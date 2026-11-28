@@ -59,6 +59,15 @@ describe("Authority Desk home", () => {
     expect(screen.queryByText(/1 day/)).toBeNull();
   });
 
+  it("fr_89_names_the_final_24_hours_in_words_not_only_in_colour", async () => {
+    const deadline = Date.parse("2027-03-10T15:00:00Z");
+    const { unmount } = await renderApp({ path: DESK, now: deadline - 23 * HOUR });
+    expect(screen.getByText("Final 24 hours")).toBeTruthy();
+    unmount();
+    await renderApp({ path: DESK });
+    expect(screen.queryByText("Final 24 hours")).toBeNull();
+  });
+
   it("says when the deadline has passed", async () => {
     await renderApp({ path: DESK, now: Date.parse("2027-03-10T17:30:00Z") });
     expect(screen.getByText("Deadline passed 2 hrs 30 mins ago")).toBeTruthy();
@@ -76,8 +85,11 @@ describe("Authority Desk home", () => {
   it("fr_41_blocked_is_impossible_to_miss_and_names_each_unmet_gate", async () => {
     await renderApp({ path: DESK });
     const banner = screen.getByRole("region", { name: "BLOCKED" });
-    expect(banner.textContent).toContain("Unmet mandatory pass/fail requirements: 2");
-    expect(banner.textContent).toContain("valid ISO 45001 certificate");
+    expect(banner.textContent).toContain("Open mandatory gates: 2");
+    // Who owns each gate is on the banner, above the fold, not two panels down.
+    expect(banner.textContent).toContain(
+      "HSE, Tunde Bakare Clause 6.2.1, page 21: The bidder shall hold a valid ISO 45001",
+    );
     expect(banner.textContent).toContain("Nigerian Content Plan");
     expect(within(tile("Overall readiness")).getByText("BLOCKED")).toBeTruthy();
     expect(within(tile("Open mandatory gates")).getByText("2")).toBeTruthy();
@@ -129,25 +141,27 @@ describe("Authority Desk home", () => {
   it("fr_42_a_percentage_opens_the_requirements_behind_it_unmet_gates_first", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
-    await user.click(screen.getByRole("button", { name: "HSE: show the requirements behind this score" }));
+    await user.click(screen.getByRole("button", { name: "HSE 37%: show the requirements behind this score" }));
     const dialog = screen.getByRole("dialog", { name: "Why HSE scored 37%" });
     const rows = within(dialog).getAllByRole("row").slice(1);
     expect(rows.map((r) => within(r).getAllByRole("cell")[0]?.textContent)).toEqual([
-      "Unmet pass/fail gateClause 6.2.1, page 21The bidder shall hold a valid ISO 45001 certificate.",
+      "Open mandatory gateClause 6.2.1, page 21The bidder shall hold a valid ISO 45001 certificate.",
       "Clause 6.3.2, page 23State lost-time injury statistics for the last five years.",
       "Clause 6.2.3, page 22Submit a project HSE plan covering pipeline construction.",
     ]);
     const gate = rows[0];
     if (!gate) throw new Error("no rows");
     expect(gate.textContent).toContain("Claimed met, but every attached document has expired");
-    expect(gate.textContent).toContain("expires 31 Jan 2027");
+    expect(gate.textContent).toContain("expired 31 Jan 2027");
     await expectNoAxeViolations();
   });
 
   it("fr_42_explains_an_unscored_section", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
-    await user.click(screen.getByRole("button", { name: "Finance: show the requirements behind this score" }));
+    await user.click(
+      screen.getByRole("button", { name: "Finance Not scored: show the requirements behind this score" }),
+    );
     const dialog = screen.getByRole("dialog", { name: "Why Finance has no score" });
     expect(dialog.textContent).toContain("No requirements are assigned to this section yet");
   });
@@ -155,7 +169,7 @@ describe("Authority Desk home", () => {
   it("works by keyboard: the explanation opens with Enter and Escape returns focus", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
-    const trigger = screen.getByRole("button", { name: "HSE: show the requirements behind this score" });
+    const trigger = screen.getByRole("button", { name: "HSE 37%: show the requirements behind this score" });
     while (document.activeElement !== trigger) {
       await user.tab();
       if (document.activeElement === document.body) throw new Error("tabbed past every control without reaching HSE");
@@ -184,6 +198,28 @@ describe("Authority Desk home", () => {
     expect(items[0]?.textContent).toMatch(/^Blocks the bidRenewed ISO 45001 certificate/);
     expect(items[1]?.textContent).toMatch(/^Signed LTI statistics/);
     expect(bucket.textContent).not.toContain("HSE plan signed by the HSE manager");
+  });
+
+  it("fr_42_each_tile_number_takes_the_user_to_its_inputs", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: DESK });
+    const goes = async (name: string, region: string) => {
+      await user.click(screen.getByRole("button", { name }));
+      expect(document.activeElement).toBe(screen.getByRole("region", { name: region }));
+    };
+    await goes("Overall readiness 64%: show the sections behind it", "Readiness by section");
+    await goes("Open mandatory gates 2: show each gate", "BLOCKED");
+    await goes("Missing documents 5: show who owns each one", "Action Bucket");
+    await goes("Sections published 2 of 5: show each section's status", "Readiness by section");
+  });
+
+  it("fr_33_an_item_past_its_due_date_says_overdue_in_words", async () => {
+    // 2 March in Lagos: the LTI statistics were due on 1 March, the certificate renewal is due on 3 March.
+    await renderApp({ path: DESK, now: Date.parse("2027-03-02T09:00:00Z") });
+    const bucket = screen.getByRole("region", { name: "Action Bucket" });
+    expect(bucket.textContent).toContain("Overdue, due 1 Mar 2027");
+    expect(bucket.textContent).toContain("due 3 Mar 2027");
+    expect(bucket.textContent).not.toContain("Overdue, due 3 Mar 2027");
   });
 
   it("passes axe and asks for no missing translation, in English and French", async () => {

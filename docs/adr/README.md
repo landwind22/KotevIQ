@@ -47,6 +47,7 @@ it.
 | [ADR-0034](ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md) | Attest take-overs and early deletions with the recovery key, and finish the parts the new fold needs before a pilot | accepted | lead, not reviewed |
 | [ADR-0035](ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md) | A PC that confirms a retention shred counts retention from its own policy, never less | accepted | lead, not reviewed |
 | [ADR-0036](ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md) | Run the desktop app on Linux, with its keys in the freedesktop Secret Service | accepted | lead, not reviewed |
+| [ADR-0037](ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md) | Record the interface's product and design rules, and show every date as the core counts it | accepted | lead, not reviewed |
 
 ## Write a new record
 

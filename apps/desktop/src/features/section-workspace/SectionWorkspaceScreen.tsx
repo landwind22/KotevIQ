@@ -1,9 +1,11 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { Requirement, SectionWorkspace, TenderId } from "../../bindings/schema";
-import { useApi } from "../../shared/core";
-import { asLanguage, formatPlainDate } from "../../shared/i18n/format";
-import { PageIcon } from "../../shared/ui/icons";
+import type { PlainDate, Requirement, SectionWorkspace, TenderId } from "../../bindings/schema";
+import { useApi, useNow, useSession } from "../../shared/core";
+import { tenderToday } from "../../shared/i18n/format";
+import { Countdown } from "../../shared/ui/Countdown";
+import { Expiry } from "../../shared/ui/expiry";
+import { BlockedIcon, PageIcon } from "../../shared/ui/icons";
 import { MaterialItem } from "../../shared/ui/material";
 
 const STATUS_TONE: Record<Requirement["status"], string> = {
@@ -37,35 +39,70 @@ function SourceButton({ requirement, workspace }: { requirement: Requirement; wo
   );
 }
 
-function RequirementRow({ requirement, workspace }: { requirement: Requirement; workspace: SectionWorkspace }) {
-  const { t, i18n } = useTranslation();
-  const lng = asLanguage(i18n.language);
-  const material = workspace.material.filter((m) => m.req_id === requirement.req_id);
+/**
+ * The core's own rule (kotev-readiness `explain`, `Requirement::blocks_gate`): a "met" claim whose
+ * every document has expired scores nothing, and a pass/fail requirement short of full blocks the bid.
+ * shortcut: the workspace re-derives this one reason from the core's rule; send each requirement's
+ * score line in SectionWorkspace (src-tauri views.rs) and read it here instead.
+ */
+function expiredClaim(requirement: Requirement, today: PlainDate): boolean {
   return (
-    <li className="flex flex-col gap-2 border-rule border-b py-3">
+    requirement.status === "met" &&
+    !requirement.override_reason &&
+    requirement.evidence.length > 0 &&
+    requirement.evidence.every((e) => e.expires_on !== null && e.expires_on < today)
+  );
+}
+
+function RequirementRow({
+  requirement,
+  workspace,
+  today,
+}: {
+  requirement: Requirement;
+  workspace: SectionWorkspace;
+  today: PlainDate;
+}) {
+  const { t } = useTranslation();
+  const material = workspace.material.filter((m) => m.req_id === requirement.req_id);
+  const expired = expiredClaim(requirement, today);
+  return (
+    <li
+      className={`flex flex-col gap-2 border-rule border-b py-3 last:border-b-0 ${expired ? "-mx-4 bg-nogo-wash px-4" : ""}`}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <span
           className={`inline-flex min-h-6 items-center rounded-sm border px-2 font-semibold text-xs ${STATUS_TONE[requirement.status]}`}
         >
           {t(`requirementStatus.${requirement.status}`)}
         </span>
-        {requirement.pass_fail && <span className="font-semibold text-nogo text-xs">{t("workspace.passFail")}</span>}
+        {requirement.pass_fail && (
+          <span className="font-semibold text-ink text-xs tracking-wide">{t("workspace.passFail")}</span>
+        )}
         <SourceButton requirement={requirement} workspace={workspace} />
       </div>
+      {expired && (
+        <p className="flex flex-wrap items-center gap-x-2 text-sm">
+          {requirement.pass_fail && (
+            <span className="inline-flex items-center gap-1 font-semibold text-nogo">
+              <BlockedIcon />
+              {t("bucket.blocker")}
+            </span>
+          )}
+          <span className="font-medium">{t("reason.met_but_evidence_expired")}</span>
+        </p>
+      )}
       <p className="max-w-[75ch]">{requirement.quote}</p>
       <p className="text-ink-2 text-xs">
         {requirement.evidence.length === 0
           ? t("explain.noEvidence")
-          : requirement.evidence
-              .map((e) =>
-                [
-                  t(`evidenceForm.${e.form}`),
-                  e.expires_on && t("explain.expires", { date: formatPlainDate(e.expires_on, lng) }),
-                ]
-                  .filter(Boolean)
-                  .join(", "),
-              )
-              .join("; ")}
+          : requirement.evidence.map((e, i) => (
+              <span key={e.evidence_id}>
+                {i > 0 && "; "}
+                {t(`evidenceForm.${e.form}`)}
+                {e.expires_on && <Expiry on={e.expires_on} today={today} />}
+              </span>
+            ))}
       </p>
       {material.length > 0 && (
         <div>
@@ -85,11 +122,15 @@ function RequirementRow({ requirement, workspace }: { requirement: Requirement; 
 export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const { t } = useTranslation();
   const api = useApi();
+  const session = useSession();
+  const now = useNow();
   const { data: workspace } = useSuspenseQuery({
     queryKey: ["my-section", tenderId],
     queryFn: () => api.mySection({ tenderId }),
   });
   const live = workspace.requirements.filter((r) => r.superseded === null);
+  const deadline = workspace.tender.confirmed?.deadline ?? null;
+  const today = tenderToday(now, deadline?.tz);
   return (
     <div className="flex flex-col gap-4">
       <header>
@@ -99,6 +140,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
         </h1>
         <p className="text-ink-2 text-sm">{t(`sectionStatus.${workspace.section.status}`)}</p>
       </header>
+      <Countdown deadline={deadline} userZone={session.time_zone} />
       <section aria-labelledby="requirements-title" className="border border-rule-strong bg-sheet px-4 pt-3">
         <h2 id="requirements-title" className="font-semibold text-lg">
           {t("workspace.requirements")}
@@ -108,7 +150,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
         ) : (
           <ul>
             {live.map((r) => (
-              <RequirementRow key={r.req_id} requirement={r} workspace={workspace} />
+              <RequirementRow key={r.req_id} requirement={r} workspace={workspace} today={today} />
             ))}
           </ul>
         )}

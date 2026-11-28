@@ -38,3 +38,6 @@ cosign.key
 .vscode/*
 !.vscode/extensions.json
 .DS_Store
+
+# Impeccable design hook cache, rewritten on every scan.
+apps/desktop/.impeccable/hook.cache.json

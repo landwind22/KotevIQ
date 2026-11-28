@@ -5,23 +5,38 @@ import type { AuthorityDesk, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatPercent } from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
+import { Countdown } from "../../shared/ui/Countdown";
 import { BlockedIcon } from "../../shared/ui/icons";
 import { ActionBucket } from "./ActionBucket";
-import { Countdown } from "./Countdown";
 import { SectionReadinessTable } from "./SectionReadiness";
 
 const PUBLISHED = new Set(["published", "with_authority", "reviewed"]);
+
+/** Where each tile's inputs are on this screen (FR-42): the tile's number takes the user there. */
+const TARGET = { sections: "desk-sections", gates: "desk-gates", bucket: "desk-bucket" } as const;
+
+function showInputs(id: string) {
+  const target = document.getElementById(id);
+  target?.scrollIntoView?.({ block: "start" });
+  target?.focus({ preventScroll: true });
+}
 
 function BlockedBanner({ desk }: { desk: AuthorityDesk }) {
   const { t } = useTranslation();
   const requirements = new Map(desk.requirements.map((r) => [r.req_id, r]));
   const sections = new Map(desk.sections.map((s) => [s.section_id, s]));
+  const people = new Map(desk.key_holders.map((k) => [k.key_id, k.person]));
   const gates = desk.readiness.sections.flatMap((s) =>
     s.lines.filter((l) => l.blocks_gate).map((l) => ({ line: l, section: sections.get(s.section_id) })),
   );
   // The hatched frame marks the banner the way a drawing marks cut material, so BLOCKED reads without colour.
   return (
-    <section aria-labelledby="blocked-title" className="hatch border-2 border-nogo p-1.5">
+    <section
+      id={TARGET.gates}
+      tabIndex={-1}
+      aria-labelledby="blocked-title"
+      className="hatch scroll-mt-4 border-2 border-nogo p-1.5"
+    >
       <div className="flex flex-wrap items-start gap-x-6 gap-y-2 bg-nogo-wash px-4 py-3 text-ink">
         <h2 id="blocked-title" className="flex items-center gap-2 font-bold text-2xl text-nogo tracking-wide">
           <BlockedIcon size={24} />
@@ -32,11 +47,18 @@ function BlockedBanner({ desk }: { desk: AuthorityDesk }) {
           <ul className="mt-1 text-sm">
             {gates.map(({ line, section }) => {
               const requirement = requirements.get(line.req_id);
+              const lead = section && people.get(section.owner_key_id);
               return (
                 <li key={line.req_id}>
-                  <span className="font-semibold">{section ? t(`department.${section.department}`) : ""}</span>
+                  <span className="font-semibold">
+                    {section ? t(`department.${section.department}`) : ""}
+                    {lead && `, ${lead}`}
+                  </span>{" "}
                   {requirement &&
-                    ` ${t("explain.clause", { clause: requirement.clause_ref ?? "?", page: requirement.page })}: ${requirement.quote}`}
+                    t("desk.blocked.line", {
+                      clause: t("explain.clause", { clause: requirement.clause_ref ?? "?", page: requirement.page }),
+                      quote: requirement.quote,
+                    })}
                 </li>
               );
             })}
@@ -47,11 +69,36 @@ function BlockedBanner({ desk }: { desk: AuthorityDesk }) {
   );
 }
 
-function Tile({ label, children }: { label: string; children: ReactNode }) {
+function Tile({
+  label,
+  show,
+  target,
+  value,
+  tone = "",
+  children,
+}: {
+  label: string;
+  show: string;
+  target: string;
+  value: string;
+  tone?: string;
+  children?: ReactNode;
+}) {
+  // The tiles share two rows of the strip, so every value sits on one line whatever its label wraps to.
   return (
-    <div className="flex flex-col gap-1 border-rule-strong px-4 py-3 not-first:border-l">
+    <div className="row-span-2 grid grid-rows-subgrid gap-1 bg-sheet px-4 py-3">
       <dt className="text-ink-2 text-sm">{label}</dt>
-      <dd className="flex flex-wrap items-center gap-x-3 gap-y-1 font-semibold text-3xl">{children}</dd>
+      <dd className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button
+          type="button"
+          aria-label={show}
+          onClick={() => showInputs(target)}
+          className={`-mx-1 rounded-sm px-1 font-semibold text-3xl underline decoration-2 decoration-dotted underline-offset-6 hover:bg-paper ${tone}`}
+        >
+          {value}
+        </button>
+        {children}
+      </dd>
     </div>
   );
 }
@@ -63,22 +110,41 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
   const gates = readiness.sections.reduce((sum, s) => sum + s.gate_open, 0);
   const missing = desk.missing_items.filter((m) => m.status === "open" || m.status === "requested").length;
   const published = desk.sections.filter((s) => PUBLISHED.has(s.status)).length;
+  const overall = readiness.score === null ? "–" : formatPercent(readiness.score.basis_points, lng);
+  const publishedValue = t("desk.tiles.publishedValue", {
+    published: formatCount(published, lng),
+    total: formatCount(desk.sections.length, lng),
+  });
+  // Rules between the tiles are the strip's own colour showing through a 1px gap, in two columns or four.
   return (
-    <dl className="grid grid-cols-2 border border-rule-strong bg-sheet lg:grid-cols-4">
-      <Tile label={t("desk.tiles.overall")}>
-        <span>{readiness.score === null ? "–" : formatPercent(readiness.score.basis_points, lng)}</span>
+    <dl className="grid grid-cols-2 gap-px border border-rule-strong bg-rule-strong lg:grid-cols-4">
+      <Tile
+        label={t("desk.tiles.overall")}
+        show={t("desk.tiles.show.overall", { value: overall })}
+        target={TARGET.sections}
+        value={overall}
+      >
         <VerdictChip score={readiness.score} blocked={readiness.blocked} />
       </Tile>
-      <Tile label={t("desk.tiles.gates")}>
-        <span className={gates > 0 ? "text-nogo" : ""}>{formatCount(gates, lng)}</span>
-      </Tile>
-      <Tile label={t("desk.tiles.missing")}>{formatCount(missing, lng)}</Tile>
-      <Tile label={t("desk.tiles.published")}>
-        {t("desk.tiles.publishedValue", {
-          published: formatCount(published, lng),
-          total: formatCount(desk.sections.length, lng),
-        })}
-      </Tile>
+      <Tile
+        label={t("desk.tiles.gates")}
+        show={t("desk.tiles.show.gates", { value: formatCount(gates, lng) })}
+        target={gates > 0 ? TARGET.gates : TARGET.sections}
+        value={formatCount(gates, lng)}
+        tone={gates > 0 ? "text-nogo" : ""}
+      />
+      <Tile
+        label={t("desk.tiles.missing")}
+        show={t("desk.tiles.show.missing", { value: formatCount(missing, lng) })}
+        target={TARGET.bucket}
+        value={formatCount(missing, lng)}
+      />
+      <Tile
+        label={t("desk.tiles.published")}
+        show={t("desk.tiles.show.published", { value: publishedValue })}
+        target={TARGET.sections}
+        value={publishedValue}
+      />
     </dl>
   );
 }
@@ -111,13 +177,23 @@ export function DeskScreen({ tenderId }: { tenderId: TenderId }) {
       {desk.readiness.blocked && <BlockedBanner desk={desk} />}
       <Tiles desk={desk} />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[3fr_2fr]">
-        <section aria-labelledby="sections-title" className="border border-rule-strong bg-sheet p-4">
+        <section
+          id={TARGET.sections}
+          tabIndex={-1}
+          aria-labelledby="sections-title"
+          className="min-w-0 scroll-mt-4 border border-rule-strong bg-sheet p-4"
+        >
           <h2 id="sections-title" className="mb-2 font-semibold text-lg">
             {t("desk.sections.title")}
           </h2>
           <SectionReadinessTable desk={desk} />
         </section>
-        <section aria-labelledby="bucket-title" className="border border-rule-strong bg-sheet p-4">
+        <section
+          id={TARGET.bucket}
+          tabIndex={-1}
+          aria-labelledby="bucket-title"
+          className="min-w-0 scroll-mt-4 border border-rule-strong bg-sheet p-4"
+        >
           <h2 id="bucket-title" className="mb-2 font-semibold text-lg">
             {t("bucket.title")}
           </h2>

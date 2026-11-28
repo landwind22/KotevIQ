@@ -1,6 +1,6 @@
 // Every date, time and number the interface shows goes through here. Each formatter takes
 // an explicit IANA zone, so nothing ever renders in the browser's default zone.
-import type { PlainDate, TzName, UtcMillis } from "../../bindings/schema";
+import { PlainDate, TzName, type UtcMillis } from "../../bindings/schema";
 
 export type Language = "en" | "fr";
 const INTL_LOCALE: Record<Language, string> = { en: "en-GB", fr: "fr-FR" };
@@ -29,6 +29,29 @@ export function formatClock(at: UtcMillis, zone: TzName, lng: Language, withZone
     minute: "2-digit",
     ...(withZoneName ? { timeZoneName: "short" } : {}),
   }).format(at);
+}
+
+/** "26 Feb, 08:52" in the given zone: a time on a day that is not today. */
+export function formatDayClock(at: UtcMillis | number, zone: TzName, lng: Language): string {
+  return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
+    timeZone: zone,
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(at);
+}
+
+/** The calendar date an instant falls on in a zone, as the core counts days (`date_in`). */
+export function dateIn(at: UtcMillis | number, zone: TzName): PlainDate {
+  return PlainDate.parse(new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "short" }).format(at));
+}
+
+const UTC = TzName.parse("UTC");
+
+/** The day the core counts in (`TenderState::today`): the tender's zone, or UTC before the deadline is confirmed. */
+export function tenderToday(now: number, zone: TzName | undefined): PlainDate {
+  return dateIn(now, zone ?? UTC);
 }
 
 /** True when the instant falls on the same calendar date in both zones. */

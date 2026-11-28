@@ -1,8 +1,17 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
-import type { AuthorityDesk, Requirement, ScoreLine, SectionReadiness } from "../../bindings/schema";
-import { asLanguage, formatPercent, formatPlainDate, formatWeight, type Language } from "../../shared/i18n/format";
+import type { AuthorityDesk, PlainDate, Requirement, ScoreLine, SectionReadiness } from "../../bindings/schema";
+import { useNow } from "../../shared/core";
+import {
+  asLanguage,
+  formatPercent,
+  formatPlainDate,
+  formatWeight,
+  type Language,
+  tenderToday,
+} from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
+import { Expiry } from "../../shared/ui/expiry";
 import { BlockedIcon } from "../../shared/ui/icons";
 
 type Row = SectionReadiness & { section: AuthorityDesk["sections"][number] | undefined; lead: string | undefined };
@@ -38,7 +47,15 @@ function Bar({ row, desk }: { row: Row; desk: AuthorityDesk }) {
   );
 }
 
-function Evidence({ requirement, lng }: { requirement: Requirement | undefined; lng: Language }) {
+function Evidence({
+  requirement,
+  lng,
+  today,
+}: {
+  requirement: Requirement | undefined;
+  lng: Language;
+  today: PlainDate;
+}) {
   const { t } = useTranslation();
   if (!requirement) return null;
   if (requirement.override_reason) {
@@ -51,7 +68,7 @@ function Evidence({ requirement, lng }: { requirement: Requirement | undefined; 
         <li key={e.evidence_id}>
           {t(`evidenceForm.${e.form}`)}
           {e.doc_date && `, ${t("explain.dated", { date: formatPlainDate(e.doc_date, lng) })}`}
-          {e.expires_on && `, ${t("explain.expires", { date: formatPlainDate(e.expires_on, lng) })}`}
+          {e.expires_on && <Expiry on={e.expires_on} today={today} />}
         </li>
       ))}
     </ul>
@@ -63,9 +80,10 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
   const lng = asLanguage(i18n.language);
   const requirements = new Map(desk.requirements.map((r) => [r.req_id, r]));
   const name = row.section ? t(`department.${row.section.department}`) : "";
+  const today = tenderToday(useNow(), desk.tender.confirmed?.deadline.tz);
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 bg-ink/40" />
+      <Dialog.Overlay className="fixed inset-0 bg-scrim" />
       <Dialog.Content className="fixed inset-y-0 right-0 flex w-full max-w-3xl flex-col overflow-y-auto border-rule-strong border-l bg-sheet p-6 shadow-xl">
         <div className="flex items-start justify-between gap-4">
           <Dialog.Title className="font-semibold text-xl">
@@ -122,7 +140,7 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
                     <td className="py-2 pr-3 whitespace-nowrap">{t(`score.${line.score}`)}</td>
                     <td className="py-2">
                       <p className="font-medium">{t(`reason.${line.reason}`)}</p>
-                      <Evidence requirement={requirement} lng={lng} />
+                      <Evidence requirement={requirement} lng={lng} today={today} />
                     </td>
                   </tr>
                 );
@@ -139,63 +157,68 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
 export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
+  // A data table may scroll sideways in its own frame (WCAG 1.4.10) rather than spill out of the panel.
   return (
-    <table className="w-full border-collapse text-left text-sm">
-      <caption className="sr-only">{t("desk.sections.caption")}</caption>
-      <thead className="border-rule-strong border-b text-ink-2">
-        <tr>
-          <th scope="col" className="py-2 pr-3 font-medium">
-            {t("desk.sections.section")}
-          </th>
-          <th scope="col" className="w-full py-2 pr-3 font-medium">
-            {t("desk.sections.readiness")}
-          </th>
-          <th scope="col" className="py-2 pr-3 text-right font-medium">
-            {t("desk.sections.score")}
-          </th>
-          <th scope="col" className="py-2 font-medium">
-            {t("desk.sections.verdict")}
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows(desk).map((row) => {
-          const name = row.section ? t(`department.${row.section.department}`) : t("desk.sections.unknown");
-          return (
-            <tr key={row.section_id} className={`border-rule border-b ${row.gate_open > 0 ? "bg-nogo-wash" : ""}`}>
-              <th scope="row" className="py-2.5 pr-3 text-left align-top font-normal">
-                <span className="block font-semibold">{name}</span>
-                <span className="block whitespace-nowrap text-ink-2 text-xs">
-                  {row.lead}
-                  {row.section && `, ${t(`sectionStatus.${row.section.status}`)}`}
-                </span>
-              </th>
-              <td className="py-2.5 pr-3 align-middle">
-                <Bar row={row} desk={desk} />
-              </td>
-              <td className="py-2.5 pr-3 text-right align-middle">
-                <Dialog.Root>
-                  <Dialog.Trigger
-                    aria-label={t("desk.sections.explain", { section: name })}
-                    className="min-h-6 min-w-12 rounded-sm px-1 font-semibold text-base underline decoration-dotted underline-offset-4 hover:bg-paper"
-                  >
-                    {row.score === null ? "–" : formatPercent(row.score.basis_points, lng)}
-                  </Dialog.Trigger>
-                  <Explanation row={row} desk={desk} />
-                </Dialog.Root>
-              </td>
-              <td className="py-2.5 align-middle">
-                <span className="flex flex-col items-start gap-1">
-                  <VerdictChip score={row.score} blocked={row.gate_open > 0} />
-                  {row.gate_open > 0 && (
-                    <span className="text-nogo text-xs">{t("desk.sections.gates", { n: row.gate_open })}</span>
-                  )}
-                </span>
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-left text-sm">
+        <caption className="sr-only">{t("desk.sections.caption")}</caption>
+        <thead className="border-rule-strong border-b text-ink-2">
+          <tr>
+            <th scope="col" className="py-2 pr-3 font-medium">
+              {t("desk.sections.section")}
+            </th>
+            <th scope="col" className="w-full py-2 pr-3 font-medium">
+              {t("desk.sections.readiness")}
+            </th>
+            <th scope="col" className="py-2 pr-3 text-right font-medium">
+              {t("desk.sections.score")}
+            </th>
+            <th scope="col" className="py-2 font-medium">
+              {t("desk.sections.verdict")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows(desk).map((row) => {
+            const name = row.section ? t(`department.${row.section.department}`) : t("desk.sections.unknown");
+            const shown = row.score === null ? null : formatPercent(row.score.basis_points, lng);
+            return (
+              <tr key={row.section_id} className={`border-rule border-b ${row.gate_open > 0 ? "bg-nogo-wash" : ""}`}>
+                <th scope="row" className="min-w-44 py-2.5 pr-3 text-left align-top font-normal">
+                  <span className="block font-semibold">{name}</span>
+                  <span className="block text-ink-2 text-xs">
+                    {row.lead}
+                    {row.section && `, ${t(`sectionStatus.${row.section.status}`)}`}
+                  </span>
+                </th>
+                <td className="py-2.5 pr-3 align-middle">
+                  <Bar row={row} desk={desk} />
+                </td>
+                <td className="py-2.5 pr-3 text-right align-middle">
+                  <Dialog.Root>
+                    {/* The name carries the visible percentage, so "click 37 percent" works by voice (WCAG 2.5.3). */}
+                    <Dialog.Trigger
+                      aria-label={t("desk.sections.explain", { section: name, score: shown ?? t("band.unscored") })}
+                      className="min-h-8 min-w-12 rounded-sm px-1 font-semibold text-base underline decoration-dotted underline-offset-4 hover:bg-paper"
+                    >
+                      {shown ?? "–"}
+                    </Dialog.Trigger>
+                    <Explanation row={row} desk={desk} />
+                  </Dialog.Root>
+                </td>
+                <td className="py-2.5 align-middle">
+                  <span className="flex flex-col items-start gap-1">
+                    <VerdictChip score={row.score} blocked={row.gate_open > 0} />
+                    {row.gate_open > 0 && (
+                      <span className="text-nogo text-xs">{t("desk.sections.gates", { n: row.gate_open })}</span>
+                    )}
+                  </span>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk } from "../../bindings/schema";
-import { asLanguage, formatCount, formatPlainDate } from "../../shared/i18n/format";
+import { useNow } from "../../shared/core";
+import { asLanguage, formatCount, formatPlainDate, tenderToday } from "../../shared/i18n/format";
 import { BlockedIcon } from "../../shared/ui/icons";
 import { actionBucket } from "./action-bucket";
 
@@ -9,6 +10,7 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const groups = actionBucket(desk);
+  const today = tenderToday(useNow(), desk.tender.confirmed?.deadline.tz);
   if (groups.length === 0) return <p className="text-ink-2 text-sm">{t("bucket.empty")}</p>;
   return (
     <ul className="flex flex-col gap-4">
@@ -22,7 +24,7 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
                 <span className="font-semibold">{who}</span>
                 {dept && <span className="text-ink-2">, {dept}</span>}
               </span>
-              <span className="text-ink-2 text-xs">
+              <span className="whitespace-nowrap text-ink-2 text-xs">
                 {t("bucket.count", { n: formatCount(group.items.length, lng) })}
               </span>
             </h3>
@@ -43,7 +45,16 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
                     {requirement &&
                       t("bucket.clause", { clause: requirement.clause_ref ?? "?", page: requirement.page })}
                     {`, ${t(`missingStatus.${item.status}`)}`}
-                    {item.due_date && `, ${t("bucket.due", { date: formatPlainDate(item.due_date, lng) })}`}
+                    {item.due_date && item.due_date < today ? (
+                      <>
+                        {", "}
+                        <span className="font-semibold text-nogo">
+                          {t("bucket.overdue", { date: formatPlainDate(item.due_date, lng) })}
+                        </span>
+                      </>
+                    ) : (
+                      item.due_date && `, ${t("bucket.due", { date: formatPlainDate(item.due_date, lng) })}`
+                    )}
                   </p>
                 </li>
               ))}

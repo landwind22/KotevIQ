@@ -31,14 +31,35 @@ describe("Section workspace", () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });
     const source = await screen.findByRole("button", {
-      name: "Clause 6.2.1, page 21 of ITT Volume 1 - Instructions and Requirements.pdf",
+      name: "Open clause 6.2.1, page 21 of ITT Volume 1 - Instructions and Requirements.pdf",
     });
     const row = source.closest("li");
     if (!row) throw new Error("source button outside a requirement");
     expect(within(row).getByText("Met")).toBeTruthy();
-    expect(within(row).getByText("Pass/fail")).toBeTruthy();
+    expect(within(row).getByText("Mandatory gate")).toBeTruthy();
     await user.click(source);
     expect(core.calls.at(-1)).toEqual({ command: "open_source", args: { docId: ids.doc.itt, page: 21 } });
+  });
+
+  it("c_05_a_lead_sees_that_an_expired_certificate_blocks_the_bid_as_the_authority_does", async () => {
+    // On 26 Feb 2027 the ISO 45001 certificate, which expired on 31 Jan 2027, counts for nothing.
+    await renderApp({ world: leadWorld() });
+    const quote = await screen.findByText("The bidder shall hold a valid ISO 45001 certificate.");
+    const row = quote.closest("li");
+    if (!row) throw new Error("requirement not in a list item");
+    expect(within(row).getByText("Blocks the bid")).toBeTruthy();
+    expect(row.textContent).toContain("Claimed met, but every attached document has expired");
+    expect(row.textContent).toContain("expired 31 Jan 2027");
+    expect(row.textContent).not.toContain("expires 31 Jan 2027");
+    const plan = screen.getByText("Submit a project HSE plan covering pipeline construction.").closest("li");
+    if (!plan) throw new Error("requirement not in a list item");
+    expect(within(plan).queryByText("Blocks the bid")).toBeNull();
+  });
+
+  it("fr_89_a_lead_sees_the_tender_countdown_in_both_zones", async () => {
+    await renderApp({ world: leadWorld() });
+    expect(await screen.findByText("12 days 6 hrs left")).toBeTruthy();
+    expect(screen.getByText(/^Due Wed, 10 Mar 2027, 16:00 GMT\+1 in Lagos$/)).toBeTruthy();
   });
 
   it("fr_60_every_external_item_is_labelled_external_with_its_source_jurisdiction_and_date", async () => {

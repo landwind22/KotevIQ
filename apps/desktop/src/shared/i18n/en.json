@@ -37,20 +37,28 @@
     "passed": "Deadline passed {{a}} {{b}} ago",
     "tender": "Due {{time}} in {{city}}",
     "yours": "{{time}} where you are ({{city}})",
-    "unconfirmed": "The Authority has not confirmed the deadline yet"
+    "unconfirmed": "The Authority has not confirmed the deadline yet",
+    "final": "Final 24 hours"
   },
   "desk": {
     "reference": "ref. {{ref}}",
     "critical": "Critical tender: SMS reminders throughout",
     "blocked": {
-      "body": "Unmet mandatory pass/fail requirements: {{n}}. The bid is blocked whatever its percentage."
+      "body": "Open mandatory gates: {{n}}. The bid is blocked whatever its percentage.",
+      "line": "{{clause}}: {{quote}}"
     },
     "tiles": {
       "overall": "Overall readiness",
       "gates": "Open mandatory gates",
       "missing": "Missing documents",
       "published": "Sections published",
-      "publishedValue": "{{published}} of {{total}}"
+      "publishedValue": "{{published}} of {{total}}",
+      "show": {
+        "overall": "Overall readiness {{value}}: show the sections behind it",
+        "gates": "Open mandatory gates {{value}}: show each gate",
+        "missing": "Missing documents {{value}}: show who owns each one",
+        "published": "Sections published {{value}}: show each section's status"
+      }
     },
     "sections": {
       "title": "Readiness by section",
@@ -59,8 +67,8 @@
       "readiness": "Readiness",
       "score": "Score",
       "verdict": "Verdict",
-      "explain": "{{section}}: show the requirements behind this score",
-      "gates": "Unmet gates: {{n}}",
+      "explain": "{{section}} {{score}}: show the requirements behind this score",
+      "gates": "Open mandatory gates: {{n}}",
       "unknown": "Unknown section"
     }
   },
@@ -74,12 +82,13 @@
     "weight": "Weight",
     "score": "Score",
     "why": "Why",
-    "gate": "Unmet pass/fail gate",
+    "gate": "Open mandatory gate",
     "clause": "Clause {{clause}}, page {{page}}",
     "authorityReason": "Authority's recorded reason: {{reason}}",
     "noEvidence": "No evidence attached",
     "dated": "dated {{date}}",
-    "expires": "expires {{date}}"
+    "expires": "expires {{date}}",
+    "expired": "expired {{date}}"
   },
   "score": {
     "zero": "0",
@@ -134,15 +143,16 @@
     "count": "Items: {{n}}",
     "blocker": "Blocks the bid",
     "clause": "Clause {{clause}}, page {{page}}",
-    "due": "due {{date}}"
+    "due": "due {{date}}",
+    "overdue": "Overdue, due {{date}}"
   },
   "workspace": {
     "title": "{{section}} section",
     "requirements": "Your requirements",
     "none": "No requirements are assigned to your section yet.",
-    "openSource": "Clause {{clause}}, page {{page}} of {{document}}",
+    "openSource": "Open clause {{clause}}, page {{page}} of {{document}}",
     "unknownDocument": "the tender document",
-    "passFail": "Pass/fail",
+    "passFail": "Mandatory gate",
     "material": "Suggested material"
   },
   "material": {

@@ -19,6 +19,8 @@
   --nogo-wash: #f6dcd8;
   --ext: #4b3a8f;
   --ext-wash: #e7e3f5;
+  /* What dims the screen behind the explanation drawer: ink in light, black in dark. */
+  --scrim: rgb(18 35 59 / 0.4);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +41,7 @@
     --nogo-wash: #3c1a1a;
     --ext: #c6b8ff;
     --ext-wash: #261f45;
+    --scrim: rgb(0 0 0 / 0.6);
   }
 }
 
@@ -59,6 +62,7 @@
   --nogo-wash: #3c1a1a;
   --ext: #c6b8ff;
   --ext-wash: #261f45;
+  --scrim: rgb(0 0 0 / 0.6);
 }
 
 @theme inline {
@@ -77,6 +81,7 @@
   --color-nogo-wash: var(--nogo-wash);
   --color-ext: var(--ext);
   --color-ext-wash: var(--ext-wash);
+  --color-scrim: var(--scrim);
   /* The operating system's own face: it matches the window chrome and ships nothing. */
   --font-sans:
     "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", "Liberation Sans", sans-serif;
@@ -94,6 +99,18 @@
   :focus-visible {
     outline: 3px solid var(--focus);
     outline-offset: 2px;
+  }
+
+  /* No lone word on the last line of a clause, a reason or a banner row. */
+  p,
+  li,
+  td {
+    text-wrap: pretty;
+  }
+
+  ::selection {
+    background: var(--focus);
+    color: var(--sheet);
   }
 }
 
