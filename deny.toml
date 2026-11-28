@@ -1,7 +1,8 @@
 # cargo-deny configuration. CI runs it twice on every pull request (see the supply-chain job):
 # once for the desktop targets with every feature on, and once for the Linux host with default
-# features. The desktop shell never ships on Linux, so Tauri's Linux-only GTK crates are not
-# part of the product and are not audited as if they were.
+# features. The desktop shell does not ship on Linux: it runs there only as a developer build
+# (ADR-0036), so Tauri's Linux-only GTK crates and the Secret Service crate are not audited as if
+# they shipped. A Linux run with every feature fails today on the GTK tree.
 # The licence allow-list is fixed by the specification (section 9, "Maintainability").
 # Widening it, or adding an exception, needs an ADR note in the same pull request.
 

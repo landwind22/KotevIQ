@@ -1,0 +1,88 @@
+# How to run the desktop app on a Linux workstation
+
+Use this guide to build and start KotevIQ on a Linux developer machine, for example to look at
+the screens against a real core. Linux is not a shipped platform: there is no package, and the
+app opens on "This screen could not load" until an enrolment screen exists, because a new PC is
+not enrolled ([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md)).
+To look at the screens with sample data instead, run `pnpm dev` in `apps/desktop`.
+
+## Before you start
+
+You need:
+
+- a desktop session with a Secret Service: GNOME Keyring or KWallet, unlocked at login. Without
+  one the app refuses to start and writes nothing. It never keeps its keys in a file
+  ([ADR-0020](../adr/ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md));
+- the WebKitGTK and D-Bus development packages. On Debian 12 or Ubuntu:
+
+  ```
+  sudo apt install libwebkit2gtk-4.1-dev libdbus-1-dev build-essential pkg-config
+  ```
+
+- the Rust toolchain from `rust-toolchain.toml`, Node.js and pnpm.
+
+## Build and start
+
+1. Build the interface for the shell, from `apps/desktop`:
+
+   ```
+   pnpm install
+   pnpm run build:shell
+   ```
+
+2. Build the app with the interface inside it, from the repository root. Without
+   `tauri/custom-protocol` the window loads the development server address instead and shows
+   "Could not connect to localhost".
+
+   ```
+   cargo build -p kotev-desktop --features shell,tauri/custom-protocol
+   ```
+
+3. Start it:
+
+   ```
+   ./target/debug/kotev-desktop
+   ```
+
+   On stderr it prints its data folder and its Work Pack folder. A start that fails prints its
+   reason there.
+
+## What the first start creates
+
+- The data folder: `$XDG_DATA_HOME/KotevIQ`, or `~/.local/share/KotevIQ` when that is unset. It
+  holds the encrypted store `kotev.db`, `settings.json`, and the Work Pack folder `workpacks/`.
+- Two items in the login keyring, labelled `KotevIQ store-key` and `KotevIQ device-identity`,
+  each with the attribute `application=KotevIQ`.
+
+To share tenders with other PCs, close the app, set `workpack_dir` in `settings.json` to the
+shared folder, and start it again. The app never replaces an existing `settings.json`, and it
+refuses one that does not parse.
+
+## Reset this PC
+
+This deletes every tender on this PC. Close the app first.
+
+1. Delete the data folder: `rm -r ~/.local/share/KotevIQ`.
+2. Delete the keyring items: `secret-tool clear application KotevIQ`, or remove them in the
+   Passwords and Keys app (Seahorse).
+
+Delete both. If only the keyring items go, the app makes a new key, refuses the old store that
+key does not open, and does not start until the data folder is gone too.
+
+## If something goes wrong
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| The app exits at once with `NoSecretStore` | No Secret Service answers on the session bus, for example over SSH or in a container | Start it from a desktop session with the keyring unlocked |
+| A start fails with `os secret store` | The keyring took longer than two seconds or is locked | Unlock the keyring and start again |
+| The window is blank | A build from before ADR-0036, whose CSP blocked Tauri's isolation frame | Rebuild from the current tree |
+| The window shows "Could not connect to localhost" | Built without `tauri/custom-protocol` | Rebuild as in step 2 |
+| The window shows "This screen could not load" | This PC is not enrolled, and there is no enrolment screen yet | Expected. Use `pnpm dev` to look at the screens |
+
+## Check that it worked
+
+- The window titled `KotevIQ` opens and stays open.
+- `secret-tool search application KotevIQ` lists the two items.
+- No file in the data folder contains the store key: the ignored test
+  `adr_0020_on_linux_the_app_starts_with_its_keys_in_the_secret_service_and_none_in_a_file` checks
+  this; run it with `cargo test -p kotev-desktop --features shell --test secret_service -- --ignored`.

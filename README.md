@@ -35,11 +35,14 @@ What works today, and what does not:
 - **Key management with the real crates.** A tender's key reaches each PC as a signed grant. A
   replaced PC's successor reads the whole history while the old PC is cut off. Two shares of the
   recovery kit restore a tender after the Authority's PC is lost.
-- **The Tauri layer is written and has never been compiled.** It sits behind the cargo feature
-  `shell`, which is off, because Tauri cannot be built on the machines this was developed on
+- **The Tauri layer has run on Linux only.** It sits behind the cargo feature `shell`, which is
+  off by default
   ([ADR-0023](docs/adr/ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md)).
-  The Windows and macOS secret stores type-check for their targets and have never run. No window
-  has been opened, and no installer exists.
+  On a Linux workstation the window opens, the keys go to the login keyring, and the core answers
+  the window, which then shows an error because there is no enrolment screen yet
+  ([ADR-0036](docs/adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md),
+  [how to run it](docs/runbooks/run-the-desktop-app-on-linux.md)). The Windows and macOS secret
+  stores type-check for their targets and have never run, and no installer exists.
 - **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority
   Desk and the section workspace on a fictional tender. The other screens are placeholders.
 - **Six finished crates are not wired into the desktop program yet.** Local and cloud generation

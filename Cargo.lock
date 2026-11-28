@@ -894,6 +894,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbus-secret-service"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f09471353f53b2f583ca422638cfe48a375050cdcb9e46a442b04123e74163f5"
+dependencies = [
+ "dbus",
+ "libc",
+ "zeroize",
+]
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2624,6 +2635,7 @@ dependencies = [
 name = "kotev-desktop"
 version = "0.1.0"
 dependencies = [
+ "dbus-secret-service",
  "jiff 1.0.3",
  "kotev-app",
  "kotev-audit",

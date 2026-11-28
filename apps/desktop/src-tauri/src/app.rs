@@ -73,7 +73,7 @@ pub struct Config {
     pub workpack_dir: PathBuf,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     workpack_dir: PathBuf,
@@ -84,6 +84,21 @@ impl Config {
     pub fn load(data_dir: &Path) -> PortResult<Self> {
         let settings: Settings = read_local_json(&data_dir.join(SETTINGS_FILE))?.ok_or(DATA_DIR_UNAVAILABLE)?;
         Ok(Self { data_dir: data_dir.to_path_buf(), workpack_dir: settings.workpack_dir })
+    }
+
+    /// Reads `settings.json`, or on a first run, when there is none, writes one whose Work Pack
+    /// folder is `workpacks` in the data folder, so the PC starts on its own and can later be
+    /// pointed at the shared folder. A `settings.json` that does not parse is refused, never
+    /// replaced.
+    pub fn load_or_create(data_dir: &Path) -> PortResult<Self> {
+        let path = data_dir.join(SETTINGS_FILE);
+        if read_local_json::<Settings>(&path)?.is_none() {
+            let settings = Settings { workpack_dir: data_dir.join("workpacks") };
+            fs::create_dir_all(&settings.workpack_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+            let json = serde_json::to_vec_pretty(&settings).map_err(|_| LOCAL_FILE_CORRUPT)?;
+            write_atomically(&path, &json).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+        }
+        Self::load(data_dir)
     }
 }
 

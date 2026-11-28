@@ -1,6 +1,6 @@
 //! The Tauri window around the plain-Rust core: five command wrappers, the sidecar registry,
-//! the navigation lock and the builder. Compiled only with the `shell` feature. It was written
-//! on a machine that cannot build a web view and has not been compiled yet (ADR-0023).
+//! the navigation lock and the builder. Compiled only with the `shell` feature (ADR-0023). It
+//! has run on Linux with WebKitGTK (ADR-0036); Windows and macOS builds are not yet run.
 
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager as _, RunEvent, Runtime, State};
 use tauri_plugin_shell::ShellExt as _;
 use tauri_plugin_shell::process::CommandChild;
 
-use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
+use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
 use crate::navigation::is_app_url;
 use crate::reminders::default_data_dir;
@@ -134,7 +134,26 @@ fn navigation_lock<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
-/// Opens the window. Exits with failure when the core cannot start.
+/// Starts the core. The secret store is asked first, so a PC that cannot keep its keys is left
+/// as it was, and only then does a first run write its settings.
+fn start() -> Result<App, StartError> {
+    let data_dir = default_data_dir().ok_or(StartError::Port(DATA_DIR_UNAVAILABLE))?;
+    let platform = Platform::os(&data_dir)?;
+    let config = Config::load_or_create(&data_dir)?;
+    say(&format!(
+        "KotevIQ data folder {}, Work Pack folder {} (set in settings.json)",
+        config.data_dir.display(),
+        config.workpack_dir.display()
+    ));
+    App::open(&config, platform)
+}
+
+#[expect(clippy::print_stderr, reason = "start messages name folders and errors, never tender content")]
+fn say(message: &str) {
+    eprintln!("{message}");
+}
+
+/// Opens the window. Exits with failure, and says why on stderr, when the core cannot start.
 pub fn run() -> ExitCode {
     let commands = tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
         session,
@@ -143,17 +162,22 @@ pub fn run() -> ExitCode {
         my_section,
         open_source
     ]);
+    // shortcut: this export has never succeeded, because `serde_json::Value` holds i64 and u64,
+    // which specta-typescript refuses, so a failure is reported and the window opens anyway; make
+    // it stop the debug build again once the replies are remapped or typed (ADR-0023).
     #[cfg(debug_assertions)]
-    if commands.export(specta_typescript::Typescript::default(), "../src/bindings/commands.ts").is_err() {
-        return ExitCode::FAILURE;
+    if let Err(error) = commands.export(specta_typescript::Typescript::default(), "../src/bindings/commands.ts") {
+        say(&format!("KotevIQ did not write ../src/bindings/commands.ts: {error}"));
     }
-    // shortcut: a start failure, a first run with no settings.json included, exits without a
-    // window; show the reason and the enrolment screen once first-run onboarding is built.
-    let started = default_data_dir()
-        .ok_or(StartError::Port(DATA_DIR_UNAVAILABLE))
-        .and_then(|dir| Config::load(&dir).map_err(StartError::from))
-        .and_then(|config| App::start(&config));
-    let Ok(core) = started else { return ExitCode::FAILURE };
+    // shortcut: a start failure exits without a window, with the reason on stderr only; show it
+    // in a window once first-run onboarding is built.
+    let core = match start() {
+        Ok(core) => core,
+        Err(error) => {
+            say(&format!("KotevIQ did not start: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
     let built = tauri::Builder::default()
         .plugin(navigation_lock())
         .plugin(tauri_plugin_shell::init())
@@ -162,7 +186,13 @@ pub fn run() -> ExitCode {
         .manage(Sidecars::default())
         .invoke_handler(commands.invoke_handler())
         .build(tauri::generate_context!());
-    let Ok(app) = built else { return ExitCode::FAILURE };
+    let app = match built {
+        Ok(app) => app,
+        Err(error) => {
+            say(&format!("KotevIQ could not open its window: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Sidecars>().stop_all();

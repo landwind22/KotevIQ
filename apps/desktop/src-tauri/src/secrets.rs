@@ -1,6 +1,7 @@
 //! Where this PC keeps its two long-lived secrets, the store key and the device identity
 //! (ADR-0020, ADR-0023). Only the operating system protects them. There is no file fallback:
-//! where the operating system has no store the product supports, the app does not start.
+//! where the operating system has no store the product supports, or it does not answer, the
+//! app does not start.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,6 +12,8 @@ use zeroize::Zeroizing;
 
 #[cfg(target_os = "macos")]
 mod keychain;
+#[cfg(all(target_os = "linux", feature = "shell"))]
+mod secret_service;
 #[cfg(windows)]
 mod windows_dpapi;
 
@@ -52,22 +55,33 @@ pub trait SecretStore: Send + Sync {
 pub const SECRET_STORE_FAILED: PortError = PortError::new(PortErrorKind::Denied, "os secret store");
 
 /// The secret store of the operating system this build runs on: DPAPI on Windows, the login
-/// Keychain on macOS. `None` everywhere else, and then the app refuses to start.
+/// Keychain on macOS, and on Linux the Secret Service, in shell builds and when it answers on
+/// the session bus. `None` everywhere else, and then the app refuses to start.
 #[cfg(windows)]
 pub fn os_secret_store(data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
     Some(Arc::new(windows_dpapi::DpapiStore::new(data_dir)))
 }
 
 /// The secret store of the operating system this build runs on: DPAPI on Windows, the login
-/// Keychain on macOS. `None` everywhere else, and then the app refuses to start.
+/// Keychain on macOS, and on Linux the Secret Service, in shell builds and when it answers on
+/// the session bus. `None` everywhere else, and then the app refuses to start.
 #[cfg(target_os = "macos")]
 pub fn os_secret_store(_data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
     Some(Arc::new(keychain::KeychainStore))
 }
 
 /// The secret store of the operating system this build runs on: DPAPI on Windows, the login
-/// Keychain on macOS. `None` everywhere else, and then the app refuses to start.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Keychain on macOS, and on Linux the Secret Service, in shell builds and when it answers on
+/// the session bus. `None` everywhere else, and then the app refuses to start.
+#[cfg(all(target_os = "linux", feature = "shell"))]
+pub fn os_secret_store(data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
+    Some(Arc::new(secret_service::SecretServiceStore::connect(data_dir)?))
+}
+
+/// The secret store of the operating system this build runs on: DPAPI on Windows, the login
+/// Keychain on macOS, and on Linux the Secret Service, in shell builds and when it answers on
+/// the session bus. `None` everywhere else, and then the app refuses to start.
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", feature = "shell"))))]
 pub fn os_secret_store(_data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
     None
 }

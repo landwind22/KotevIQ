@@ -3,6 +3,6 @@
   "identifier": "polish",
   "description": "The Final Polish window: who is signed in, the Authority Desk it polishes, and opening a cited source. No plugin, file or shell permission.",
   "windows": ["polish"],
-  "platforms": ["windows", "macOS"],
+  "platforms": ["windows", "macOS", "linux"],
   "permissions": ["polish-window"]
 }

@@ -30,10 +30,10 @@ it.
 | [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted | delegated |
 | [ADR-0018](ADR-0018-code-ownership-until-a-founders-team-exists.md) | Name the repository owner as code owner until a second reviewer's account is added | accepted | delegated |
 | [ADR-0019](ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md) | Ship keyword search only until a permissively licensed embedding model is benchmarked and pinned | accepted | lead, not reviewed |
-| [ADR-0020](ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md) | Protect the database key and the device identity with the operating system's own APIs | accepted | lead, not reviewed |
+| [ADR-0020](ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md) | Protect the database key and the device identity with the operating system's own APIs | accepted; "no Linux implementation" replaced by ADR-0036 | lead, not reviewed |
 | [ADR-0021](ADR-0021-licence-exceptions-accepted.md) | Accept five licences outside the specification's allow-list, each for a named reason | accepted | lead, not reviewed |
 | [ADR-0022](ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md) | Adopt the specification's recommendation for each of the nine founder decisions | accepted | owner |
-| [ADR-0023](ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md) | Build the desktop composition root as plain Rust, with the Tauri shell behind a feature | accepted | lead, not reviewed |
+| [ADR-0023](ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md) | Build the desktop composition root as plain Rust, with the Tauri shell behind a feature | accepted; the Linux secret store, CSP `frame-src`, capability platforms and the bindings export changed by ADR-0036 | lead, not reviewed |
 | [ADR-0024](ADR-0024-harden-the-event-fold-against-a-modified-client.md) | Harden the event fold against a modified client: sequence cut-offs, a creator-bound Work Pack ID, bounded clocks and a purge on shred | accepted; rule C replaced by ADR-0030, rules A, B and D by ADR-0032 | lead, not reviewed |
 | [ADR-0025](ADR-0025-rules-decided-while-fixing-the-second-review.md) | Decide the open rules the second independent review exposed | accepted | lead, not reviewed |
 | [ADR-0026](ADR-0026-ci-on-github-hosted-runners-for-now.md) | Run CI on GitHub-hosted runners for now, with the nightly mutation run started by hand | accepted | lead, not reviewed |
@@ -46,6 +46,7 @@ it.
 | [ADR-0033](ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md) | Settle the rules the independent review of the new fold exposed | accepted | lead, not reviewed |
 | [ADR-0034](ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md) | Attest take-overs and early deletions with the recovery key, and finish the parts the new fold needs before a pilot | accepted | lead, not reviewed |
 | [ADR-0035](ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md) | A PC that confirms a retention shred counts retention from its own policy, never less | accepted | lead, not reviewed |
+| [ADR-0036](ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md) | Run the desktop app on Linux, with its keys in the freedesktop Secret Service | accepted | lead, not reviewed |
 
 ## Write a new record
 

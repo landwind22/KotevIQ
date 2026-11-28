@@ -3,6 +3,7 @@
 //! Pack, sends what is due through the configured routes, records each attempt, and exits.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -218,19 +219,28 @@ fn store_slot(slot: &Slot) -> ReminderSlot {
 }
 
 /// This user's KotevIQ data folder: `%LOCALAPPDATA%\KotevIQ` on Windows, under Local and
-/// never Roaming, and `~/Library/Application Support/KotevIQ` on macOS.
+/// never Roaming, `~/Library/Application Support/KotevIQ` on macOS, and the XDG data folder
+/// everywhere else.
 pub fn default_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("KotevIQ"))
     } else if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support/KotevIQ"))
     } else {
-        None
+        xdg_data_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
     }
 }
 
-/// The `--deliver-due` run. It exits with failure when the app cannot start, which on Linux
-/// is always, because there is no secret store.
+/// `$XDG_DATA_HOME/KotevIQ`, else `$HOME/.local/share/KotevIQ`. The XDG spec ignores an
+/// empty or relative path.
+fn xdg_data_dir(data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let absolute = |dir: OsString| Some(PathBuf::from(dir)).filter(|dir| dir.is_absolute());
+    let data_home = data_home.and_then(absolute).or_else(|| Some(home.and_then(absolute)?.join(".local/share")));
+    Some(data_home?.join("KotevIQ"))
+}
+
+/// The `--deliver-due` run. It exits with failure when the app cannot start, which is always
+/// in a build with no secret store.
 pub(crate) fn run_headless() -> ExitCode {
     let started = default_data_dir()
         .ok_or(StartError::Port(DATA_DIR_UNAVAILABLE))
@@ -245,5 +255,27 @@ pub(crate) fn run_headless() -> ExitCode {
     match (synced, app.deliver_due(&[], &Addresses::new(), app.clock.now())) {
         (Ok(_), Ok(_)) => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_xdg_data_folder_is_kotev_iq_in_xdg_data_home_or_else_in_home_local_share() {
+        let dir = |data_home: Option<&str>, home: Option<&str>| {
+            xdg_data_dir(data_home.map(OsString::from), home.map(OsString::from))
+        };
+        let under_home = Some(PathBuf::from("/home/ama/.local/share/KotevIQ"));
+        assert_eq!(dir(Some("/data/ama"), Some("/home/ama")), Some(PathBuf::from("/data/ama/KotevIQ")));
+        assert_eq!(dir(None, Some("/home/ama")), under_home);
+        assert_eq!(dir(Some(""), Some("/home/ama")), under_home, "an empty XDG_DATA_HOME counts as unset");
+        assert_eq!(dir(Some("data"), Some("/home/ama")), under_home, "the XDG spec ignores a relative path");
+        assert_eq!(dir(None, None), None);
+        assert_eq!(dir(None, Some("")), None);
+        if cfg!(target_os = "linux") {
+            assert!(default_data_dir().is_some_and(|dir| dir.ends_with("KotevIQ")), "Linux uses the XDG folder");
+        }
     }
 }

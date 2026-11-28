@@ -3,6 +3,6 @@
   "identifier": "main",
   "description": "The main window: the five read commands of the core and nothing else. No plugin, file or shell permission.",
   "windows": ["main"],
-  "platforms": ["windows", "macOS"],
+  "platforms": ["windows", "macOS", "linux"],
   "permissions": ["main-window"]
 }
