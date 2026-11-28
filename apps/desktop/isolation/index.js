@@ -5,14 +5,17 @@
 // rejected instead of reaching the core. Plugin messages are left to the capability check in
 // Rust. A plain script, because ES modules do not load in the isolation frame.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// A tender's ID is its Work Pack's: the SHA-256 name of its creation event.
+const HASH = /^[0-9a-f]{64}$/;
 const isId = (value) => typeof value === "string" && UUID.test(value);
+const isName = (value) => typeof value === "string" && HASH.test(value);
 const isPage = (value) => Number.isInteger(value) && value >= 1;
 
 const ARGUMENTS = {
   session: {},
   sync_status: {},
-  authority_desk: { tenderId: isId },
-  my_section: { tenderId: isId },
+  authority_desk: { tenderId: isName },
+  my_section: { tenderId: isName },
   open_source: { docId: isId, page: isPage },
 };
 

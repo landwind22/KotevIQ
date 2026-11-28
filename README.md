@@ -53,12 +53,16 @@ What works today, and what does not:
   "met" is confident, but only because every one of the 81 answers is low confidence. The
   engine was also corrected against these same three tenders, so the figures are not a held-out
   measurement. `eval/README.md` lists each miss. No real tender and no model has run.
-- **The event fold has two proven critical defects and is not fixed.** An independent review of
-  the hardened fold showed that rotating out a PC that ever had one event refused un-applies
-  its later work on every PC, with no attacker involved, and that one insider can replace a
-  tender's creation event. Event and version IDs are chosen by their author, so one ID can name
-  two contents, and a refused shred purges the tender on some PCs and not on others. Do not put
-  a real tender through sync until the redesign of event identity lands.
+- **The event fold has a proven critical defect and is being redesigned.** An independent review
+  of the hardened fold showed that rotating out a PC that ever had one event refused un-applies
+  its later work on every PC, with no attacker involved, that one insider can freeze the team's
+  work through the links it writes, and that a refused shred purges the tender on some PCs and
+  not on others. Do not put a real tender through sync until the new fold lands. The redesign
+  has been attacked twice in an executable model before any of it was built
+  (`.audit/evidence/fold-redesign/`, not in the repository). Its first unit has landed: every
+  event, Work Pack and section version is named by the hash of what it names, so one name can no
+  longer carry two contents and a second creation event can no longer take over a tender
+  ([ADR-0030](docs/adr/ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md)).
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to

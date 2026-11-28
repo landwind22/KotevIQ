@@ -90,7 +90,7 @@ impl From<AppError> for CommandError {
             AppError::Domain(error) => error.into(),
             AppError::Port(error) => error.into(),
             AppError::SectionPrivate => Self::new(ErrorCode::NotAllowed),
-            AppError::Encoding => Self::new(ErrorCode::Invalid),
+            AppError::Encoding | AppError::CreatesAWorkPack => Self::new(ErrorCode::Invalid),
         }
     }
 }

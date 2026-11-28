@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, CriticalFlagSet, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, EventMeta,
+    ApprovalReleased, CriticalFlagSet, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, Draft, EventBody,
     EventPayload, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet,
     MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded,
     RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed,
@@ -14,8 +14,8 @@ use kotev_domain::event::{
 };
 use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::{
-    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
-    VersionId,
+    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, Salt, SectionId,
+    Uuid7, VersionId, WorkpackId,
 };
 use kotev_domain::org::{Actor, Department, Role};
 use kotev_domain::state::{Fold, Rejection, TenderState};
@@ -24,10 +24,13 @@ use kotev_domain::tender::{
     RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
-use kotev_testkit::fixtures::{evidence, id, sha, text, ts, tz};
+use kotev_testkit::fixtures::{self, event, evidence, id, sha, text, ts, tz};
 use kotev_testkit::{ReqSpec, World};
 use proptest::prelude::*;
 use proptest::sample::subsequence;
+
+/// The Work Pack the rule-level properties apply their events in.
+const WP: WorkpackId = fixtures::workpack(1);
 
 /// A realistic history: two owners answer, the Authority polishes, a review sends it back.
 fn history() -> World {
@@ -87,8 +90,8 @@ fn c_08_a_device_cannot_reuse_a_clock_value() {
     let w = history();
     let original = w.events.last().unwrap();
     let mut replay: RecordedEvent = original.clone();
-    replay.meta.event_id = id(9_999_999);
-    replay.meta.seq += 1;
+    replay.meta.event_id = event(9_999_999);
+    replay.payload.seq += 1;
     replay.payload.body = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
 
     let fold = Fold::of(&w.roster, w.events.iter().chain([&replay]));
@@ -102,7 +105,7 @@ fn an_event_from_an_unregistered_pc_is_refused() {
     let mut w = history();
     let mut forged = w.draft(w.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })).unwrap();
     forged.meta.device_id = w.device(w.hse_lead);
-    forged.meta.seq = w.fold().seqs[&forged.meta.device_id] + 1;
+    forged.payload.seq = w.fold().seqs[&forged.meta.device_id] + 1;
 
     let fold = Fold::of(&w.roster, w.events.iter().chain([&forged]));
     let refused: Vec<_> = fold.rejected.iter().map(|r| (r.event_id, r.reason.clone())).collect();
@@ -114,7 +117,7 @@ fn an_event_from_an_unregistered_pc_is_refused() {
 fn a_locally_written_event_sorts_after_everything_its_author_had_seen() {
     let w = history();
     for (earlier, later) in w.events.iter().zip(w.events.iter().skip(1)) {
-        assert!(later.meta.hlc > earlier.meta.hlc);
+        assert!(later.payload.hlc > earlier.payload.hlc);
     }
 }
 
@@ -149,8 +152,7 @@ fn handover() -> (World, EventId, [VersionId; 2]) {
 
     let body = EventBody::SectionVersionPublished(w.version_body(w.finance_section));
     offline.now = w.now;
-    let mut late = offline.draft_as(old_pc, body).expect("the old PC's own view still allows it");
-    late.meta.event_id = w.fresh();
+    let late = offline.draft_as(old_pc, body).expect("the old PC's own view still allows it");
     let late_id = late.meta.event_id;
     w.events.push(late);
     w.now = UtcMillis::new(w.now.get() + 1_000).unwrap();
@@ -177,10 +179,14 @@ fn uc_16_everything_a_pc_wrote_before_its_removal_stays_applied_and_its_later_ev
 
 /// Picks one of the identifiers the scripted history uses, or one of two it has never seen,
 /// so random events hit both real records and unknown ones.
-fn pick<T: From<Uuid7> + Copy + std::fmt::Debug + 'static>(known: Vec<T>, unknown_base: u64) -> BoxedStrategy<T> {
+fn pick<T: Copy + std::fmt::Debug + 'static>(known: Vec<T>, unknown: [T; 2]) -> BoxedStrategy<T> {
     let mut pool = known;
-    pool.extend([id::<T>(unknown_base), id::<T>(unknown_base + 1)]);
+    pool.extend(unknown);
     proptest::sample::select(pool).boxed()
+}
+
+fn ids<T: From<Uuid7>>(base: u64) -> [T; 2] {
+    [id(base), id(base + 1)]
 }
 
 /// A longer history than `history()`, with a missing item, so later rules have something to act on.
@@ -202,35 +208,38 @@ fn seeded() -> World {
 }
 
 fn section() -> BoxedStrategy<SectionId> {
-    pick(vec![id(60), id(61)], 62)
+    pick(vec![id(60), id(61)], ids(62))
 }
 
 fn req() -> BoxedStrategy<ReqId> {
-    pick(seeded().state().requirements.keys().copied().collect(), 200)
+    pick(seeded().state().requirements.keys().copied().collect(), ids(200))
 }
 
 fn doc() -> BoxedStrategy<DocId> {
-    pick(seeded().state().documents.keys().copied().collect(), 300)
+    pick(seeded().state().documents.keys().copied().collect(), ids(300))
 }
 
 fn version() -> BoxedStrategy<VersionId> {
-    pick(seeded().state().sections.values().flat_map(|s| &s.versions).map(|v| v.version_id).collect(), 400)
+    pick(
+        seeded().state().sections.values().flat_map(|s| &s.versions).map(|v| v.version_id).collect(),
+        [fixtures::version(400), fixtures::version(401)],
+    )
 }
 
 fn item() -> BoxedStrategy<MissingItemId> {
-    pick(seeded().state().missing_items.keys().copied().collect(), 500)
+    pick(seeded().state().missing_items.keys().copied().collect(), ids(500))
 }
 
 fn approval() -> BoxedStrategy<ApprovalId> {
-    pick(seeded().state().approvals.iter().map(|a| a.approval_id).collect(), 600)
+    pick(seeded().state().approvals.iter().map(|a| a.approval_id).collect(), ids(600))
 }
 
 fn key() -> BoxedStrategy<KeyId> {
-    pick(vec![id(3), id(4)], 5)
+    pick(vec![id(3), id(4)], ids(5))
 }
 
 fn device() -> BoxedStrategy<DeviceId> {
-    pick(vec![id(103), id(104)], 105)
+    pick(vec![id(103), id(104)], ids(105))
 }
 
 fn status() -> impl Strategy<Value = RequirementStatus> {
@@ -249,7 +258,7 @@ fn deadline() -> impl Strategy<Value = Deadline> {
 }
 
 fn new_requirement() -> impl Strategy<Value = NewRequirement> {
-    (pick::<ReqId>(vec![], 200), section(), any::<bool>(), any::<bool>(), 1u32..5_000, 1u32..150, any::<bool>())
+    (pick::<ReqId>(vec![], ids(200)), section(), any::<bool>(), any::<bool>(), 1u32..5_000, 1u32..150, any::<bool>())
         .prop_map(|(req_id, section_id, mandatory, pass_fail, weight, page, sure)| NewRequirement {
             req_id,
             section_id,
@@ -285,8 +294,6 @@ fn manifest_entry() -> impl Strategy<Value = ManifestEntry> {
 fn set_up() -> impl Strategy<Value = EventBody> {
     prop_oneof![
         Just(EventBody::TenderCreated(TenderCreated {
-            nonce: World::creation_nonce(),
-            tender_id: id(70),
             org_id: id(71),
             title: text("Tender"),
             buyer: None,
@@ -297,7 +304,7 @@ fn set_up() -> impl Strategy<Value = EventBody> {
                 SectionSeed { section_id: id(61), department: Department::Finance, owner_key_id: id(4) },
             ],
         })),
-        (pick::<DocId>(vec![], 300), 200u8..203, any::<bool>()).prop_map(|(doc_id, n, addendum)| {
+        (pick::<DocId>(vec![], ids(300)), 200u8..203, any::<bool>()).prop_map(|(doc_id, n, addendum)| {
             EventBody::DocumentAdded(DocumentAdded {
                 doc_id,
                 file_name: text("ITT.pdf"),
@@ -318,12 +325,12 @@ fn set_up() -> impl Strategy<Value = EventBody> {
         deadline().prop_map(|deadline| {
             EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: text("written") })
         }),
-        (pick::<DeadlineChangeId>(vec![], 700), deadline(), proptest::option::of(doc())).prop_map(
+        (pick::<DeadlineChangeId>(vec![], ids(700)), deadline(), proptest::option::of(doc())).prop_map(
             |(change_id, deadline, source_doc_id)| {
                 EventBody::DeadlineChanged(DeadlineChanged { change_id, deadline, source_doc_id })
             }
         ),
-        (pick::<MilestoneId>(vec![], 800), 0u32..80).prop_map(|(milestone_id, days)| {
+        (pick::<MilestoneId>(vec![], ids(800)), 0u32..80).prop_map(|(milestone_id, days)| {
             EventBody::MilestoneSet(MilestoneSet {
                 milestone_id,
                 name: text("Draft ready"),
@@ -337,23 +344,26 @@ fn set_up() -> impl Strategy<Value = EventBody> {
 
 fn section_work() -> impl Strategy<Value = EventBody> {
     prop_oneof![
-        (pick::<VersionId>(vec![], 400), section(), 1u32..4, proptest::option::of(version())).prop_map(
-            |(version_id, section_id, seq, parent_version_id)| {
+        (
+            pick(vec![], [fixtures::version(400), fixtures::version(401)]),
+            section(),
+            1u32..4,
+            proptest::option::of(version())
+        )
+            .prop_map(|(version_id, section_id, seq, parent_version_id)| {
                 EventBody::SectionVersionPublished(SectionVersionPublished {
                     version_id,
                     section_id,
                     seq,
-                    sha256: sha(1),
                     parent_version_id,
                 })
-            }
-        ),
+            }),
         (version(), prop::collection::vec(manifest_entry(), 0..3))
             .prop_map(|(version_id, entries)| EventBody::ManifestPublished(ManifestPublished { version_id, entries })),
         (req(), status()).prop_map(|(req_id, status)| {
             EventBody::RequirementOverridden(RequirementOverridden { req_id, status, reason: text("Logged reason") })
         }),
-        (pick::<MissingItemId>(vec![], 500), req(), key()).prop_map(|(item_id, req_id, owner_key_id)| {
+        (pick::<MissingItemId>(vec![], ids(500)), req(), key()).prop_map(|(item_id, req_id, owner_key_id)| {
             EventBody::MissingItemOpened(MissingItemOpened {
                 item_id,
                 req_id,
@@ -378,7 +388,7 @@ fn section_work() -> impl Strategy<Value = EventBody> {
 fn rounds_and_close() -> impl Strategy<Value = EventBody> {
     prop_oneof![
         (1u32..4).prop_map(|round| EventBody::ImportedForPolish(ImportedForPolish { round })),
-        (pick::<ApprovalId>(vec![], 600), 1u32..4, prop::collection::btree_set(req(), 0..4)).prop_map(
+        (pick::<ApprovalId>(vec![], ids(600)), 1u32..4, prop::collection::btree_set(req(), 0..4)).prop_map(
             |(approval_id, round, acknowledged_gaps)| {
                 EventBody::ApprovalReleased(ApprovalReleased {
                     approval_id,
@@ -446,10 +456,20 @@ fn forged(
     let known: Vec<EventId> = base.events.iter().map(|e| e.meta.event_id).collect();
     let (workpack_id, now) = (base.workpack_id, base.now);
     let one = (proptest::sample::select(devices), seqs, any_clock(), subsequence(known, 0..=3), body());
+    let names = base.clone();
     prop::collection::vec(one, 1..6).prop_map(move |events| {
-        let signed = (8_000_000u64..).zip(events).map(|(n, ((key, device), seq, hlc, parents, body))| RecordedEvent {
-            meta: EventMeta { event_id: id(n), workpack_id, key_epoch: 1, device_id: id(device), seq, hlc },
-            payload: EventPayload { v: 1, author_key_id: id(key), created_at: now, prev_event_ids: parents, body },
+        let signed = (8_000_000u64..).zip(events).map(|(n, ((key, device), seq, hlc, parents, body))| {
+            let payload = EventPayload {
+                v: 1,
+                salt: Salt::from_bytes(u128::from(n).to_be_bytes()),
+                seq,
+                hlc,
+                author_key_id: id(key),
+                created_at: now,
+                prev_event_ids: parents,
+                body,
+            };
+            names.name(Draft { workpack_id, key_epoch: 1, device_id: id(device), payload })
         });
         signed.collect()
     })
@@ -541,7 +561,7 @@ proptest! {
         let fold = Fold::of(&w.roster, &delivered);
         for event in &forged {
             let refusal = Rejection { event_id: event.meta.event_id, reason: DomainError::NotAllowed };
-            prop_assert!(fold.rejected.contains(&refusal), "seq {} at {}", event.meta.seq, event.meta.hlc);
+            prop_assert!(fold.rejected.contains(&refusal), "seq {} at {}", event.payload.seq, event.payload.hlc);
         }
         // Nothing else moves: not the state, the clock, the heads or any PC's place in its sequence.
         prop_assert_eq!(Fold { rejected: honest.rejected.clone(), ..fold }, honest);
@@ -558,7 +578,7 @@ proptest! {
         prop_assert_eq!(fold.applied.len() + fold.rejected.len() + fold.pending.len(), delivered.len());
 
         let author: BTreeMap<EventId, (DeviceId, u64)> =
-            delivered.iter().map(|e| (e.meta.event_id, (e.meta.device_id, e.meta.seq))).collect();
+            delivered.iter().map(|e| (e.meta.event_id, (e.meta.device_id, e.payload.seq))).collect();
         let mut last: BTreeMap<DeviceId, u64> = BTreeMap::new();
         for event_id in &fold.applied {
             let (device_id, seq) = author[event_id];
@@ -586,12 +606,12 @@ proptest! {
         let mut shredded = false;
         for (step, (author, body)) in steps.iter().enumerate() {
             let before = state.clone();
-            let verdict = state.apply(author, step_time(step), body);
+            let verdict = state.apply(WP, author, step_time(step), body);
             if verdict.is_err() {
                 prop_assert_eq!(&state, &before, "{} was refused but changed the state", body.type_name());
             }
             prop_assert!(!shredded || verdict.is_err(), "a shredded tender accepted {}", body.type_name());
-            prop_assert_eq!(before.check(author, step_time(step), body), verdict);
+            prop_assert_eq!(before.check(WP, author, step_time(step), body), verdict);
             assert_invariants(&state)?;
 
             let epoch = state.tender.as_ref().map_or(0, |t| t.key_epoch);
@@ -616,7 +636,7 @@ fn the_random_sequences_get_every_event_type_accepted() {
         let (start, steps) = sequences.new_tree(&mut runner).unwrap().current();
         let mut state = start;
         for (step, (author, body)) in steps.iter().enumerate() {
-            if state.apply(author, step_time(step), body).is_ok() {
+            if state.apply(WP, author, step_time(step), body).is_ok() {
                 accepted.insert(body.type_name());
             }
         }

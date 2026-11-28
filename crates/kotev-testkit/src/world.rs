@@ -1,18 +1,22 @@
 //! A small organisation and one tender, driven through the same `Fold::author` the app uses.
 //!
 //! `World` keeps the events each key holder writes, so a test reads as the steps of a bid.
+//! It names events with [`FakeNames`] unless a test hands it the real names.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
 
+use kotev_app::ports::EventNames;
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, CutOff, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish, KeyEpochRotated,
-    ManifestEntry, ManifestPublished, NewRequirement, RecordedEvent, RequirementsExtracted, SectionSeed,
-    SectionVersionPublished, TenderCreated,
+    ApprovalReleased, CutOff, DeadlineConfirmed, DocumentAdded, Draft, EventBody, EventPayload, ImportedForPolish,
+    KeyEpochRotated, ManifestEntry, ManifestPublished, NewRequirement, PAYLOAD_SCHEMA_VERSION, RecordedEvent,
+    RequirementsExtracted, SectionSeed, SectionVersionPublished, TenderCreated,
 };
 use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::{
-    ApprovalId, CreationNonce, DeviceId, DocId, EventId, KeyId, ReqId, SectionId, Uuid7, VersionId, WorkpackId,
+    ApprovalId, DeviceId, DocId, EventId, KeyId, ReqId, Salt, SectionId, Uuid7, VersionId, WorkpackId,
 };
 use kotev_domain::org::{Actor, Department, Role, Roster, RosterEntry};
 use kotev_domain::state::{Authoring, Fold, TenderState};
@@ -21,6 +25,7 @@ use kotev_domain::tender::{
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 
+use crate::fakes::{FakeDigest, FakeNames, counted_salt};
 use crate::fixtures::{id, sha, text, ts, tz, uuid7};
 
 /// One requirement to extract, in the shortest form a test needs.
@@ -42,13 +47,20 @@ impl ReqSpec {
     }
 }
 
-/// The Work Pack the Bid Manager's PC creates at the start time with [`World::creation_nonce`].
-/// A Work Pack ID is derived from its creator, and this crate links no hash, so the value is
-/// written out here and `kotev-crypto` tests that it is the derivation.
-const WORKPACK_ID: &str = "01a2fed3-7280-71f3-88a8-dbebdbc307b9";
+/// The names a world gives its events.
+#[derive(Clone)]
+struct Names(Arc<dyn EventNames>);
+
+impl fmt::Debug for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Names")
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct World {
+    /// The Work Pack of the first creation event this world records, and
+    /// [`WorkpackId::ZERO`] before it has one.
     pub workpack_id: WorkpackId,
     pub roster: Roster,
     /// Every event written so far, in the order written.
@@ -65,6 +77,8 @@ pub struct World {
     devices: BTreeMap<KeyId, DeviceId>,
     clocks: BTreeMap<DeviceId, Hlc>,
     next_id: u64,
+    salts: u64,
+    names: Names,
 }
 
 impl Default for World {
@@ -76,6 +90,11 @@ impl Default for World {
 impl World {
     /// An organisation with an Authority, a Bid Manager and two department leads, and no tender yet.
     pub fn new() -> Self {
+        Self::with_names(Arc::new(FakeNames))
+    }
+
+    /// The same organisation, naming its events with `names`.
+    pub fn with_names(names: Arc<dyn EventNames>) -> Self {
         let keys: [(u64, Role); 4] =
             [(1, Role::Authority), (2, Role::BidManager), (3, Role::DepartmentLead), (4, Role::DepartmentLead)];
         let devices: BTreeMap<KeyId, DeviceId> = keys.iter().map(|(n, _)| (id(*n), id(100 + n))).collect();
@@ -86,7 +105,7 @@ impl World {
             active: true,
         }));
         Self {
-            workpack_id: WORKPACK_ID.parse().expect("a UUIDv7"),
+            workpack_id: WorkpackId::ZERO,
             roster,
             events: Vec::new(),
             now: ts("2027-01-10T09:00:00Z"),
@@ -99,7 +118,39 @@ impl World {
             devices,
             clocks: BTreeMap::new(),
             next_id: 1_000,
+            salts: 0,
+            names: Names(names),
         }
+    }
+
+    fn salt(&mut self) -> Salt {
+        self.salts += 1;
+        counted_salt(self.salts)
+    }
+
+    /// The name `draft` has. A creation event is named as the Work Pack it opens.
+    pub fn name(&self, draft: Draft) -> RecordedEvent {
+        if matches!(draft.payload.body, EventBody::TenderCreated(_)) {
+            self.names.0.name_creation(draft)
+        } else {
+            self.names.0.name(draft)
+        }
+    }
+
+    /// An event exactly as a modified client signs it in this world's Work Pack: any number,
+    /// clock value and parents, named correctly, because no PC opens one that is not.
+    pub fn forge(&mut self, actor: Actor, seq: u64, hlc: Hlc, parents: Vec<EventId>, body: EventBody) -> RecordedEvent {
+        let payload = EventPayload {
+            v: PAYLOAD_SCHEMA_VERSION,
+            salt: self.salt(),
+            seq,
+            hlc,
+            author_key_id: actor.key_id,
+            created_at: self.now,
+            prev_event_ids: parents,
+            body,
+        };
+        self.name(Draft { workpack_id: self.workpack_id, key_epoch: 1, device_id: actor.device_id, payload })
     }
 
     pub fn fresh_uuid(&mut self) -> Uuid7 {
@@ -147,15 +198,16 @@ impl World {
 
     /// Builds the next event for an actor on a named PC, which may be one that was replaced.
     pub fn draft_as(&mut self, actor: Actor, body: EventBody) -> Result<RecordedEvent, DomainError> {
-        let event_id: EventId = self.fresh();
+        let creation = matches!(body, EventBody::TenderCreated(_));
         let ctx = Authoring {
-            workpack_id: self.workpack_id,
+            workpack_id: if creation { WorkpackId::ZERO } else { self.workpack_id },
             actor: &actor,
             now: self.now,
             local_clock: self.clocks.get(&actor.device_id).copied().unwrap_or_default(),
+            salt: self.salt(),
         };
-        let event = self.fold().author(&ctx, event_id, body)?;
-        self.clocks.insert(actor.device_id, event.meta.hlc);
+        let event = self.name(self.fold().author(&ctx, body)?);
+        self.clocks.insert(actor.device_id, event.payload.hlc);
         self.now = UtcMillis::new(self.now.get() + 1_000).expect("a timestamp in range");
         Ok(event)
     }
@@ -169,6 +221,9 @@ impl World {
     pub fn try_write_as(&mut self, actor: Actor, body: EventBody) -> Result<EventId, DomainError> {
         let event = self.draft_as(actor, body)?;
         let event_id = event.meta.event_id;
+        if self.workpack_id == WorkpackId::ZERO && matches!(event.payload.body, EventBody::TenderCreated(_)) {
+            self.workpack_id = event.meta.workpack_id;
+        }
         self.events.push(event);
         Ok(event_id)
     }
@@ -176,12 +231,6 @@ impl World {
     /// `key` writes an event that the test expects to be allowed.
     pub fn write(&mut self, key: KeyId, body: EventBody) -> EventId {
         self.try_write(key, body).expect("the domain allows this event")
-    }
-
-    /// The nonce of the scripted tender. With the Bid Manager's PC and the start time it
-    /// gives this world's Work Pack ID.
-    pub const fn creation_nonce() -> CreationNonce {
-        CreationNonce::from_bytes([7; 16])
     }
 
     /// A rotation to `new_epoch` that removes these PCs, each cut off at the last event of
@@ -194,8 +243,6 @@ impl World {
 
     pub fn create_tender(&mut self) -> &mut Self {
         let body = EventBody::TenderCreated(TenderCreated {
-            nonce: Self::creation_nonce(),
-            tender_id: id(70),
             org_id: id(71),
             title: text("Gas Pipeline EPC, Lot 2"),
             buyer: Some("National Energy Authority".into()),
@@ -282,11 +329,12 @@ impl World {
 
     pub fn version_body(&mut self, section: SectionId) -> SectionVersionPublished {
         let last = self.state().sections.get(&section).and_then(|s| s.versions.last().cloned());
+        // A version is named by its sealed bytes, and this world seals none.
+        let version_id = VersionId::from_bytes(FakeDigest::bytes(&self.fresh_uuid().get().into_bytes()));
         SectionVersionPublished {
-            version_id: self.fresh(),
+            version_id,
             section_id: section,
             seq: last.as_ref().map_or(1, |v| v.seq + 1),
-            sha256: sha(u8::try_from(self.events.len() % 250).unwrap_or(0)),
             parent_version_id: last.map(|v| v.version_id),
         }
     }

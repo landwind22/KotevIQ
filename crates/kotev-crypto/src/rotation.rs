@@ -67,6 +67,11 @@ pub fn rotate(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use kotev_app::ports::EventNames as _;
+    use kotev_domain::event::{Draft, EventBody, EventPayload, TenderSubmitted};
+    use kotev_domain::ids::WorkpackId;
     use kotev_domain::org::Role;
     use kotev_testkit::World;
     use kotev_testkit::fixtures::id;
@@ -76,8 +81,11 @@ mod tests {
     use crate::directory::{self, Directory, DirectoryEntry};
     use crate::entropy::SeededEntropy;
     use crate::envelope;
+    use crate::names::Sha256Names;
     use crate::recovery::RecoveryKey;
     use crate::vault::{KeyVault as _, MemoryKeyVault};
+
+    const WP: WorkpackId = WorkpackId::from_bytes([50; 32]);
 
     /// A directory with the Authority on PC 101, a lead whose PC 103 was replaced, and the
     /// successor's PC 104.
@@ -111,13 +119,13 @@ mod tests {
     fn uc_16_a_rotation_names_the_removed_pcs_and_starts_the_next_epoch_with_a_new_key() {
         let entropy = SeededEntropy::new(72);
         let (_, directory) = handed_over(&entropy);
-        let current = ContentKey::first(id(50), &entropy).unwrap();
+        let current = ContentKey::first(WP, &entropy).unwrap();
 
         let rotation = rotate(&current, &directory, &BTreeMap::from([(id(103), 7)]), &entropy).unwrap();
 
         let cut_off = CutOff { device_id: id(103), last_seq: 7 };
         assert_eq!(rotation.event, KeyEpochRotated { new_epoch: 2, cut_offs: vec![cut_off] });
-        assert_eq!(rotation.next_key.id(), ContentKeyId { workpack_id: id(50), epoch: 2 });
+        assert_eq!(rotation.next_key.id(), ContentKeyId { workpack_id: WP, epoch: 2 });
         assert!(!rotation.next_key.same_as(&ContentKey::from_secret(rotation.next_key.id(), current.secret())));
     }
 
@@ -125,7 +133,7 @@ mod tests {
     fn e_07_a_rotation_cannot_remove_a_pc_that_would_still_be_granted_the_new_key() {
         let entropy = SeededEntropy::new(73);
         let (_, directory) = handed_over(&entropy);
-        let current = ContentKey::first(id(50), &entropy).unwrap();
+        let current = ContentKey::first(WP, &entropy).unwrap();
         let refusal =
             |device: u64| rotate(&current, &directory, &BTreeMap::from([(id(device), 0)]), &entropy).map(|_| ());
 
@@ -136,10 +144,16 @@ mod tests {
 
     #[test]
     fn uc_13_the_old_key_does_not_open_the_new_epoch_even_when_relabelled_as_the_new_key() {
-        let mut world = World::new();
+        let mut world = World::with_names(Arc::new(Sha256Names));
         world.create_tender();
-        let mut event = world.events[0].clone();
-        event.meta.key_epoch = 2;
+        let first = world.events[0].clone();
+        // An event of the next epoch, named for it as its author would.
+        let event = Sha256Names.name(Draft {
+            workpack_id: first.meta.workpack_id,
+            key_epoch: 2,
+            device_id: first.meta.device_id,
+            payload: EventPayload { body: EventBody::TenderSubmitted(TenderSubmitted {}), ..first.payload },
+        });
 
         let entropy = SeededEntropy::new(70);
         let (_, directory) = handed_over(&entropy);
@@ -154,7 +168,7 @@ mod tests {
         removed_vault.store(&ContentKey::from_secret(rotation.next_key.id(), old_key.secret())).unwrap();
 
         assert_eq!(
-            envelope::open(&sealed, world.workpack_id, &devices[..], &removed_vault),
+            envelope::open(&sealed, world.workpack_id, event.meta.event_id, &devices[..], &removed_vault),
             Err(envelope::BAD_CIPHERTEXT)
         );
     }
@@ -163,7 +177,7 @@ mod tests {
     fn the_last_epoch_cannot_be_rotated_past() {
         let entropy = SeededEntropy::new(71);
         let (_, directory) = handed_over(&entropy);
-        let last = ContentKey::from_secret(ContentKeyId { workpack_id: id(50), epoch: u32::MAX }, &[1; 32]);
+        let last = ContentKey::from_secret(ContentKeyId { workpack_id: WP, epoch: u32::MAX }, &[1; 32]);
         assert_eq!(rotate(&last, &directory, &BTreeMap::new(), &entropy).map(|_| ()), Err(EPOCH_EXHAUSTED));
     }
 }

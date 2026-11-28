@@ -1,36 +1,35 @@
 //! Section version files: the encrypted draft that travels beside its `SectionVersionPublished` event.
 //!
-//! # What the event's `sha256` fingerprints
+//! # What names a version
 //!
-//! The fingerprint in `SectionVersionPublished.sha256` is SHA-256 over the whole stored
-//! object, exactly the bytes [`seal_object`] returns: header, nonce and ciphertext. It is not
-//! a hash of the draft. Two things follow:
+//! A version's ID is SHA-256 over the whole stored object, exactly the bytes [`seal_object`]
+//! returns: header, nonce and ciphertext ([`crate::names::version_id`]). It is not a hash of
+//! the draft. Three things follow:
 //!
+//! - nobody chooses a version ID, so one ID never names two drafts, in one Work Pack or
+//!   across Work Packs;
 //! - anyone who holds the event can check the object before decrypting it, and a host or a
 //!   backup tool can check it without any key;
-//! - the fingerprint reveals nothing about the draft, and the same draft published twice
-//!   gets two unrelated fingerprints.
+//! - the name reveals nothing about the draft, and the same draft published twice gets two
+//!   unrelated names.
 //!
-//! The event is signed by its author's device, so the fingerprint also ties the object to
-//! that author. The AEAD alone would only show that some key holder wrote it.
+//! The event is signed by its author's device, so the name also ties the object to that
+//! author. The AEAD alone would only show that some key holder wrote it.
 //!
 //! # Layout
 //!
 //! `"KIQ1"`, the key epoch as four big-endian bytes, a 24-byte nonce, then the
-//! XChaCha20-Poly1305 ciphertext. The Work Pack, the epoch and the version ID are the
-//! associated data.
+//! XChaCha20-Poly1305 ciphertext. The Work Pack and the epoch are the associated data.
 
 use std::fmt;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::event::SectionVersionPublished;
 use kotev_domain::ids::{VersionId, WorkpackId};
-use kotev_domain::tender::Sha256Hex;
 
 use crate::content_key::{ContentKey, ContentKeyId, NONCE_LEN, TAG_LEN};
-use crate::digest::sha256_hex;
 use crate::entropy::Entropy;
 use crate::framing::Framed;
+use crate::names;
 use crate::vault::KeyVault;
 
 /// The largest stored object this build writes or reads.
@@ -44,77 +43,69 @@ const AEAD_DOMAIN: &str = "KotevIQ/section-object/aead/v1";
 
 /// The object is larger than [`MAX_OBJECT_BYTES`].
 pub const OBJECT_TOO_LARGE: PortError = PortError::new(PortErrorKind::Invalid, "object too large");
-/// The stored bytes are not the bytes the signed event fingerprints.
-pub const OBJECT_FINGERPRINT: PortError = PortError::new(PortErrorKind::Corrupt, "object fingerprint");
+/// The stored bytes do not hash to the version ID they are stored under.
+pub const OBJECT_FINGERPRINT: PortError =
+    PortError::new(PortErrorKind::Corrupt, "object not the bytes its name hashes");
 /// The bytes are too short or do not start with the object header.
 pub const OBJECT_MALFORMED: PortError = PortError::new(PortErrorKind::Corrupt, "object malformed");
 /// This PC holds no key for the object's epoch.
 pub const OBJECT_UNKNOWN_EPOCH: PortError = PortError::new(PortErrorKind::NotFound, "object key epoch unknown");
-/// The ciphertext does not decrypt as this version of this Work Pack.
+/// The ciphertext does not decrypt as an object of this Work Pack and epoch.
 pub const OBJECT_CIPHERTEXT: PortError = PortError::new(PortErrorKind::Corrupt, "object ciphertext");
 
-/// An encrypted section file and the fingerprint to publish with it.
+/// An encrypted section file and its name.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SealedObject {
     /// The bytes to store under the version's object name.
     pub bytes: Vec<u8>,
-    /// The value for `SectionVersionPublished.sha256`.
-    pub sha256: Sha256Hex,
+    /// The hash of `bytes`, for `SectionVersionPublished.version_id`.
+    pub version_id: VersionId,
 }
 
 impl fmt::Debug for SealedObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SealedObject").field("len", &self.bytes.len()).field("sha256", &self.sha256).finish()
+        f.debug_struct("SealedObject").field("len", &self.bytes.len()).field("version_id", &self.version_id).finish()
     }
 }
 
-fn associated_data(id: ContentKeyId, version_id: VersionId) -> Framed {
-    Framed::new(
-        AEAD_DOMAIN,
-        &[&id.workpack_id.get().get().into_bytes(), &id.epoch.to_be_bytes(), &version_id.get().get().into_bytes()],
-    )
+fn associated_data(id: ContentKeyId) -> Framed {
+    Framed::new(AEAD_DOMAIN, &[&id.workpack_id.to_bytes(), &id.epoch.to_be_bytes()])
 }
 
-/// Encrypts one section version under the tender's current key.
-pub fn seal_object(
-    version_id: VersionId,
-    draft: &[u8],
-    key: &ContentKey,
-    entropy: &dyn Entropy,
-) -> PortResult<SealedObject> {
+/// Encrypts one section version under the tender's current key and names it.
+pub fn seal_object(draft: &[u8], key: &ContentKey, entropy: &dyn Entropy) -> PortResult<SealedObject> {
     if draft.len() > MAX_OBJECT_BYTES - HEADER_LEN - TAG_LEN {
         return Err(OBJECT_TOO_LARGE);
     }
-    let (nonce, ciphertext) = key.encrypt(&associated_data(key.id(), version_id), draft, entropy)?;
+    let (nonce, ciphertext) = key.encrypt(&associated_data(key.id()), draft, entropy)?;
     let bytes = [&MAGIC[..], &key.id().epoch.to_be_bytes(), &nonce, &ciphertext].concat();
-    let sha256 = sha256_hex(&bytes);
-    Ok(SealedObject { bytes, sha256 })
+    let version_id = names::version_id(&bytes);
+    Ok(SealedObject { bytes, version_id })
 }
 
-/// Checks and decrypts the object that `published` names.
-///
-/// The fingerprint from the signed event is checked first, over the stored bytes, so
-/// nothing is parsed or decrypted unless it is what the author published.
-pub fn open_object<V>(
-    bytes: &[u8],
-    workpack_id: WorkpackId,
-    published: &SectionVersionPublished,
-    vault: &V,
-) -> PortResult<Vec<u8>>
-where
-    V: KeyVault + ?Sized,
-{
+/// Checks the stored bytes against the version ID they are stored under. A host runs this
+/// with no key before it accepts an upload, and so does a PC before it puts or opens one.
+pub fn check_name(bytes: &[u8], version_id: VersionId) -> PortResult<()> {
     if bytes.len() > MAX_OBJECT_BYTES {
         return Err(OBJECT_TOO_LARGE);
     }
-    if sha256_hex(bytes) != published.sha256 {
-        return Err(OBJECT_FINGERPRINT);
-    }
+    if names::version_id(bytes) == version_id { Ok(()) } else { Err(OBJECT_FINGERPRINT) }
+}
+
+/// Checks and decrypts the object stored as `version_id` in `workpack_id`.
+///
+/// The name is checked first, over the stored bytes, so nothing is parsed or decrypted
+/// unless it is what the author published.
+pub fn open_object<V>(bytes: &[u8], workpack_id: WorkpackId, version_id: VersionId, vault: &V) -> PortResult<Vec<u8>>
+where
+    V: KeyVault + ?Sized,
+{
+    check_name(bytes, version_id)?;
     let (epoch, nonce, ciphertext) = parse(bytes).ok_or(OBJECT_MALFORMED)?;
 
     let id = ContentKeyId { workpack_id, epoch };
     let key = vault.load(id)?.ok_or(OBJECT_UNKNOWN_EPOCH)?;
-    key.decrypt(&associated_data(id, published.version_id), nonce, ciphertext).ok_or(OBJECT_CIPHERTEXT)
+    key.decrypt(&associated_data(id), nonce, ciphertext).ok_or(OBJECT_CIPHERTEXT)
 }
 
 /// Splits a stored object into its epoch, nonce and ciphertext.
@@ -127,9 +118,6 @@ fn parse(bytes: &[u8]) -> Option<(u32, &[u8; NONCE_LEN], &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use kotev_testkit::World;
-    use kotev_testkit::fixtures::id;
-
     use super::*;
     use crate::entropy::SeededEntropy;
     use crate::vault::MemoryKeyVault;
@@ -146,26 +134,36 @@ mod tests {
 
     #[test]
     fn a_section_file_is_bound_to_its_work_pack_and_to_the_epoch_in_its_header() {
-        let mut world = World::new();
-        world.create_tender();
-        let here = ContentKeyId { workpack_id: world.workpack_id, epoch: 1 };
+        let here = ContentKeyId { workpack_id: WorkpackId::from_bytes([1; 32]), epoch: 1 };
         let next_epoch = ContentKeyId { epoch: 2, ..here };
-        let elsewhere = ContentKeyId { workpack_id: id(9_000), epoch: 1 };
+        let elsewhere = ContentKeyId { workpack_id: WorkpackId::from_bytes([2; 32]), epoch: 1 };
         let vault = vault_with_one_secret_under([here, next_epoch, elsewhere]);
 
-        let version = world.version_body(world.hse_section);
         let key = ContentKey::from_secret(here, &[7; 32]);
-        let sealed = seal_object(version.version_id, b"draft", &key, &SeededEntropy::new(80)).unwrap();
-        let event = SectionVersionPublished { sha256: sealed.sha256.clone(), ..version };
-        assert_eq!(open_object(&sealed.bytes, here.workpack_id, &event, &vault).as_deref(), Ok(&b"draft"[..]));
+        let sealed = seal_object(b"draft", &key, &SeededEntropy::new(80)).unwrap();
+        let name = sealed.version_id;
+        assert_eq!(open_object(&sealed.bytes, here.workpack_id, name, &vault).as_deref(), Ok(&b"draft"[..]));
 
         // Copied into another Work Pack whose key happens to be the same bytes.
-        assert_eq!(open_object(&sealed.bytes, elsewhere.workpack_id, &event, &vault), Err(OBJECT_CIPHERTEXT));
+        assert_eq!(open_object(&sealed.bytes, elsewhere.workpack_id, name, &vault), Err(OBJECT_CIPHERTEXT));
 
-        // The header's epoch rewritten, and the event's fingerprint recomputed to match.
+        // The header's epoch rewritten, and stored under the name the new bytes hash to.
         let mut rewritten = sealed.bytes.clone();
         rewritten[4..8].copy_from_slice(&2u32.to_be_bytes());
-        let vouched = SectionVersionPublished { sha256: sha256_hex(&rewritten), ..event };
-        assert_eq!(open_object(&rewritten, here.workpack_id, &vouched, &vault), Err(OBJECT_CIPHERTEXT));
+        let renamed = names::version_id(&rewritten);
+        assert_eq!(open_object(&rewritten, here.workpack_id, renamed, &vault), Err(OBJECT_CIPHERTEXT));
+    }
+
+    #[test]
+    fn f6_an_object_is_refused_under_a_version_id_it_does_not_hash_to() {
+        let key =
+            ContentKey::from_secret(ContentKeyId { workpack_id: WorkpackId::from_bytes([1; 32]), epoch: 1 }, &[7; 32]);
+        let (real, decoy) = (
+            seal_object(b"the HSE lead's method statement", &key, &SeededEntropy::new(81)).unwrap(),
+            seal_object(b"THE INSIDER'S TEXT", &key, &SeededEntropy::new(82)).unwrap(),
+        );
+        assert_ne!(real.version_id, decoy.version_id);
+        assert_eq!(check_name(&decoy.bytes, real.version_id), Err(OBJECT_FINGERPRINT));
+        assert_eq!(check_name(&real.bytes, real.version_id), Ok(()));
     }
 }

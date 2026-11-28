@@ -3,21 +3,31 @@
 //! public interface only: the signed device directory, key grants and the recovery slot.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use kotev_app::ports::{ObjectName, PortResult};
+use kotev_app::ports::{ObjectKind, ObjectName, PortResult};
 use kotev_crypto::directory::{self, DeviceStatus, Directory, DirectoryEntry, VerifiedDirectory};
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
+use kotev_crypto::names::content_hash;
 use kotev_crypto::object::{open_object, seal_object};
 use kotev_crypto::recovery::{self, RecoveryKey, RecoveryShare};
 use kotev_crypto::rotation::rotate;
-use kotev_crypto::{ContentKey, ContentKeyId, DeviceIdentity, KeyVault, MemoryKeyVault, VerifyingKey, envelope};
+use kotev_crypto::{
+    ContentKey, ContentKeyId, DeviceIdentity, KeyVault, MemoryKeyVault, Sha256Names, VerifyingKey, envelope,
+};
 use kotev_domain::event::{EventBody, RecordedEvent, SectionVersionPublished};
-use kotev_domain::ids::{DeviceId, KeyId};
+use kotev_domain::ids::{DeviceId, EventId, KeyId};
 use kotev_domain::org::Role;
 use kotev_domain::tender::{DocKind, Sha256Hex};
 use kotev_testkit::fixtures::id;
 use kotev_testkit::{ReqSpec, World};
+
+/// The event a listed name is for.
+fn event_id(name: &ObjectName) -> EventId {
+    let Some(ObjectKind::Event(event_id)) = name.kind() else { unreachable!("{} is not an event", name.as_str()) };
+    event_id
+}
 
 /// One organisation as its PCs and its Work Pack host see it.
 struct Org {
@@ -39,7 +49,7 @@ struct Org {
 
 impl Org {
     fn new() -> Self {
-        let world = World::new();
+        let world = World::with_names(Arc::new(Sha256Names));
         let entropy = SeededEntropy::new(11);
         let roles = [
             (world.authority, Role::Authority),
@@ -103,10 +113,11 @@ impl Org {
     }
 
     /// `granter` grants a key to every active device and the recovery slot, and uploads the
-    /// grants. The first key goes out with the creation nonce, as its creator sends it.
+    /// grants. The first key goes out with the creation event's hash, as its creator sends it.
     fn publish_grants(&mut self, key: &ContentKey, granter: KeyId) {
-        let nonce = (key.id().epoch == 1).then(World::creation_nonce);
-        let grants = grant::issue_to_all(key, &self.directory(0), &self.pcs[&granter], nonce, &self.entropy).unwrap();
+        let creation = self.world.events[0].payload.clone();
+        let proof = (key.id().epoch == 1).then(|| content_hash(&serde_json::to_vec(&creation).unwrap()));
+        let grants = grant::issue_to_all(key, &self.directory(0), &self.pcs[&granter], proof, &self.entropy).unwrap();
         self.host.extend(grants.into_iter().map(|grant| (grant.name, grant.bytes)));
     }
 
@@ -157,7 +168,13 @@ impl Org {
     }
 
     fn read(&self, reader: KeyId, name: &ObjectName) -> PortResult<RecordedEvent> {
-        envelope::open(&self.host[name], self.world.workpack_id, &self.directory(0), &self.vaults[&reader])
+        envelope::open(
+            &self.host[name],
+            self.world.workpack_id,
+            event_id(name),
+            &self.directory(0),
+            &self.vaults[&reader],
+        )
     }
 
     /// The Authority moves the tender to the next epoch and grants the new key to everyone active.
@@ -246,8 +263,8 @@ fn tender_with_two_epochs(org: &mut Org) -> (Vec<ObjectName>, SectionVersionPubl
 
     let draft = b"Section 4: HSE plan, revision C".to_vec();
     let version = org.world.version_body(org.world.hse_section);
-    let file = seal_object(version.version_id, &draft, &org.held_key(org.world.hse_lead, 2), &org.entropy).unwrap();
-    let published = SectionVersionPublished { sha256: file.sha256, ..version };
+    let file = seal_object(&draft, &org.held_key(org.world.hse_lead, 2), &org.entropy).unwrap();
+    let published = SectionVersionPublished { version_id: file.version_id, ..version };
     org.host.insert(ObjectName::section_version(published.version_id), file.bytes);
     org.world.write(org.world.hse_lead, EventBody::SectionVersionPublished(published.clone()));
     events.push(org.upload_latest_event());
@@ -284,11 +301,11 @@ fn uc_13_two_shares_of_the_kit_restore_every_tender_key_after_the_authority_pc_i
     // Every event of both epochs and the section file decrypt again.
     assert_eq!(events.len(), org.world.events.len());
     for (name, written) in events.iter().zip(&org.world.events) {
-        let opened = envelope::open(&org.host[name], org.world.workpack_id, &directory, &new_vault);
+        let opened = envelope::open(&org.host[name], org.world.workpack_id, event_id(name), &directory, &new_vault);
         assert_eq!(opened.as_ref(), Ok(written), "{}", written.payload.body.type_name());
     }
     let file = &org.host[&ObjectName::section_version(published.version_id)];
-    assert_eq!(open_object(file, org.world.workpack_id, &published, &new_vault), Ok(draft));
+    assert_eq!(open_object(file, org.world.workpack_id, published.version_id, &new_vault), Ok(draft));
 }
 
 #[test]
@@ -392,7 +409,7 @@ fn uc_16_a_successor_pc_reads_the_history_through_grants_and_the_old_pc_gets_no_
     org.world.add_document(DocKind::Main, 10);
     let after_rotation = org.upload_latest_event();
     assert_eq!(
-        envelope::open(&org.host[&after_rotation], workpack_id, &directory, &old_vault),
+        envelope::open(&org.host[&after_rotation], workpack_id, event_id(&after_rotation), &directory, &old_vault),
         Err(envelope::UNKNOWN_EPOCH)
     );
     assert!(org.read(finance, &after_rotation).is_ok());

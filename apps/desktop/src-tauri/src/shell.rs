@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kotev_domain::ids::{DocId, TenderId};
+use kotev_domain::ids::{DocId, WorkpackId};
 use kotev_domain::tender::PageNo;
 use serde::Serialize;
 use serde_json::Value;
@@ -58,14 +58,14 @@ async fn sync_status(core: State<'_, Core>) -> Result<Value, CommandError> {
 #[tauri::command]
 #[specta::specta]
 async fn authority_desk(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
-    let tender_id: TenderId = parse(&tender_id)?;
+    let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.authority_desk(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
-    let tender_id: TenderId = parse(&tender_id)?;
+    let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.my_section(tender_id)).await
 }
 

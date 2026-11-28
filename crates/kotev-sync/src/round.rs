@@ -4,7 +4,8 @@
 //!
 //! Delivery is at least once. Every step can run again after a crash or a lost connection
 //! and end in the same state: the store skips an event it holds, a transport accepts the same
-//! bytes twice, and a pull fetches only names this PC does not hold yet.
+//! bytes twice, and a pull fetches only names this PC does not hold yet. Skipping a held name
+//! is sound because a name is the hash of what it names.
 //!
 //! # The order things travel in
 //!
@@ -17,18 +18,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kotev_app::ports::{
-    Digest as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
+    ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
 };
 use kotev_app::{AppError, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::VerifiedDirectory;
 use kotev_crypto::recovery::RecoveryKey;
-use kotev_crypto::{
-    ContentKey, DeviceIdentity, Entropy, KeyVault, Sha256Digest, creation, envelope, grant, object, rotation,
-};
+use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, TenderCreated};
-use kotev_domain::ids::{CreationNonce, DeviceId, EventId, VersionId, WorkpackId};
+use kotev_domain::ids::{ContentHash, DeviceId, EventId, VersionId, WorkpackId};
 use kotev_domain::org::Actor;
 use kotev_domain::state::{Fold, Rejection};
 use kotev_domain::tender::TenderStatus;
@@ -47,8 +46,6 @@ const PUSH_BATCH: usize = 256;
 pub const SECTION_FILE_MISSING: PortError = PortError::new(PortErrorKind::NotFound, "sealed section file missing");
 /// Another envelope already holds this event's name, and it does not open as this event.
 pub const NAME_TAKEN: PortError = PortError::new(PortErrorKind::Conflict, "event name holds another envelope");
-/// The envelope opened, but as an event other than the one its file name gives.
-pub const NAME_MISMATCH: PortError = PortError::new(PortErrorKind::Corrupt, "envelope under another event's name");
 /// The event is held, but its section file has not reached the Work Pack yet.
 pub const SECTION_FILE_NOT_LISTED: PortError =
     PortError::new(PortErrorKind::NotFound, "section file not in the work pack yet");
@@ -119,7 +116,7 @@ pub struct PullReport {
     /// not grant that epoch, or a section file that is not the one its event fingerprints.
     /// The shell raises N-17 for these.
     pub refused: Vec<(ObjectName, PortError)>,
-    /// Events that opened but could not be stored, even one at a time.
+    /// Events that opened but could not be stored. They are fetched again on the next pull.
     pub failed: Vec<(EventId, AppError)>,
 }
 
@@ -152,26 +149,24 @@ pub struct WorkPackSync {
 }
 
 impl WorkPackSync {
-    /// Opens a new Work Pack: makes the tender's first content key, keeps it in the vault
-    /// and writes the `TenderCreated` event.
+    /// Opens a new Work Pack: writes the `TenderCreated` event, whose name is the new Work
+    /// Pack's ID, and keeps the tender's first content key in the vault before that event is
+    /// stored. Returns the Work Pack's ID.
     ///
     /// The next push grants the key to every active device and to the recovery slot before
     /// it uploads that event, so this works offline.
-    ///
-    /// `workpack_id` must be the ID this PC derives from the tender's nonce
-    /// (`kotev_crypto::creation::workpack_id`). Any other is refused here, before a key is
-    /// made, because no peer would open the creation event.
-    pub fn open_work_pack(
-        &self,
-        workpack_id: WorkpackId,
-        actor: &Actor,
-        tender: TenderCreated,
-    ) -> Result<EventId, AppError> {
-        if !creation::created_by(workpack_id, self.identity.device_id(), &tender.nonce) {
-            return Err(envelope::NOT_THE_CREATOR.into());
+    pub fn open_work_pack(&self, actor: &Actor, tender: TenderCreated) -> Result<WorkpackId, AppError> {
+        let mut kept = None;
+        let opened = self.service.create(actor, tender, |workpack_id| {
+            let key = ContentKey::first(workpack_id, self.entropy.as_ref())?;
+            self.vault.store(&key)?;
+            kept = Some(key.id());
+            Ok(())
+        });
+        if let (Err(_), Some(key_id)) = (&opened, kept) {
+            self.vault.delete(key_id)?;
         }
-        let key = ContentKey::first(workpack_id, self.entropy.as_ref())?;
-        self.execute_with_key(workpack_id, actor, &key, EventBody::TenderCreated(tender))
+        opened
     }
 
     /// Moves the tender to a new content key that the removed PCs are not granted, and
@@ -310,39 +305,38 @@ impl WorkPackSync {
     /// The Authority's PC also calls it after it adds a PC without a rotation. The recipients
     /// come from the directory this PC verified, never from a list the host supplies. A PC
     /// grants only the epochs [`grant::may_grant`] allows it: the PC that created the Work
-    /// Pack its first key, with the creation nonce that proves it, and the Authority's PC
-    /// every epoch.
+    /// Pack its first key, with the creation event's hash that proves it, and the Authority's
+    /// PC every epoch.
     pub fn deliver_keys(&self, workpack_id: WorkpackId, latest_epoch: u32) -> PortResult<()> {
         let directory = self.directory.current()?;
         let me = self.identity.device_id();
         let listed: BTreeSet<ObjectName> = self.transport.list(workpack_id)?.into_iter().collect();
         self.publish_directory(workpack_id, &listed, &directory)?;
         let is_authority = directory.authority_device() == Some(me);
-        let creation_nonce = self.creation_nonce(workpack_id)?;
+        let creation = self.creation_proof(workpack_id)?;
         for epoch in 1..=latest_epoch {
-            let nonce = creation_nonce.filter(|_| epoch == ContentKeyId::FIRST_EPOCH);
-            if !is_authority && nonce.is_none() {
+            let proof = creation.filter(|_| epoch == ContentKeyId::FIRST_EPOCH);
+            if !is_authority && proof.is_none() {
                 continue;
             }
             let Some(key) = self.vault.load(ContentKeyId { workpack_id, epoch })? else { continue };
-            for grant in grant::issue_to_all(&key, &directory, &self.identity, nonce, self.entropy.as_ref())? {
+            for grant in grant::issue_to_all(&key, &directory, &self.identity, proof, self.entropy.as_ref())? {
                 self.put_once(workpack_id, &listed, &grant.name, &grant.bytes)?;
             }
         }
         Ok(())
     }
 
-    /// The nonce of the Work Pack's creation event, when this PC wrote that event.
-    fn creation_nonce(&self, workpack_id: WorkpackId) -> PortResult<Option<CreationNonce>> {
+    /// The content hash of the Work Pack's creation event, when this PC wrote that event.
+    fn creation_proof(&self, workpack_id: WorkpackId) -> PortResult<Option<ContentHash>> {
         let me = self.identity.device_id();
         let events = self.store.events(workpack_id)?;
-        Ok(events.iter().find_map(|event| match &event.payload.body {
-            EventBody::TenderCreated(created)
-                if event.meta.device_id == me && creation::created_by(workpack_id, me, &created.nonce) =>
-            {
-                Some(created.nonce)
-            }
-            _ => None,
+        Ok(events.iter().find_map(|event| {
+            let content = names::payload_hash(&event.payload)?;
+            let opened_here = matches!(event.payload.body, EventBody::TenderCreated(_))
+                && event.meta.device_id == me
+                && names::creation_workpack(event.meta.key_epoch, me, content) == workpack_id;
+            opened_here.then_some(content)
         }))
     }
 
@@ -411,10 +405,8 @@ impl WorkPackSync {
         let workpack_id = event.meta.workpack_id;
         match &event.payload.body {
             EventBody::SectionVersionPublished(version) => {
-                let sealed = self.files.sealed(version.version_id)?.ok_or(SECTION_FILE_MISSING)?;
-                if Sha256Digest.sha256(&sealed) != version.sha256 {
-                    return Err(object::OBJECT_FINGERPRINT);
-                }
+                let sealed = self.files.sealed(workpack_id, version.version_id)?.ok_or(SECTION_FILE_MISSING)?;
+                object::check_name(&sealed, version.version_id)?;
                 self.transport.put(workpack_id, &ObjectName::section_version(version.version_id), &sealed)?;
             }
             EventBody::TenderCreated(_) => self.deliver_keys(workpack_id, event.meta.key_epoch)?,
@@ -437,7 +429,7 @@ impl WorkPackSync {
     fn uploaded_before(&self, event: &RecordedEvent, name: &ObjectName) -> PortResult<()> {
         let stored = self.transport.get(event.meta.workpack_id, name)?;
         let directory = self.directory.current()?;
-        match envelope::open(&stored, event.meta.workpack_id, &directory, self.vault.as_ref()) {
+        match envelope::open(&stored, event.meta.workpack_id, event.meta.event_id, &directory, self.vault.as_ref()) {
             Ok(held) if held == *event => Ok(()),
             _ => Err(NAME_TAKEN),
         }
@@ -469,7 +461,7 @@ impl WorkPackSync {
                 let event = self
                     .transport
                     .get(workpack_id, name)
-                    .and_then(|bytes| self.open_event(workpack_id, name, &bytes, &directory));
+                    .and_then(|bytes| envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref()));
                 match event {
                     Ok(event) => opened.push(event),
                     Err(error) => report.not_taken(name.clone(), error),
@@ -567,42 +559,25 @@ impl WorkPackSync {
         Ok(())
     }
 
-    fn open_event(
-        &self,
-        workpack_id: WorkpackId,
-        name: &ObjectName,
-        bytes: &[u8],
-        directory: &VerifiedDirectory,
-    ) -> PortResult<RecordedEvent> {
-        let event = envelope::open(bytes, workpack_id, directory, self.vault.as_ref())?;
-        if ObjectName::event(event.meta.event_id) == *name { Ok(event) } else { Err(NAME_MISMATCH) }
-    }
-
-    /// Stores a batch. If the batch fails, each event is tried alone, so one event the store
-    /// cannot take does not hold back the rest.
+    /// Stores a batch, keyed by its Work Pack and each event's name, so nothing another Work
+    /// Pack holds can keep an event out.
     fn receive(&self, workpack_id: WorkpackId, events: Vec<RecordedEvent>, report: &mut PullReport) {
         if events.is_empty() {
             return;
         }
-        if let Ok(received) = self.service.receive(workpack_id, events.clone()) {
-            report.stored.extend(received.stored);
-            report.held.extend(received.held);
-            return;
-        }
-        for event in events {
-            let event_id = event.meta.event_id;
-            match self.service.receive(workpack_id, vec![event]) {
-                Ok(received) => {
-                    report.stored.extend(received.stored);
-                    report.held.extend(received.held);
-                }
-                Err(error) => report.failed.push((event_id, error)),
+        let names: Vec<EventId> = events.iter().map(|e| e.meta.event_id).collect();
+        match self.service.receive(workpack_id, events) {
+            Ok(received) => {
+                report.stored.extend(received.stored);
+                report.held.extend(received.held);
             }
+            Err(error) => report.failed.extend(names.into_iter().map(|event_id| (event_id, error.clone()))),
         }
     }
 
-    /// Fetches the section file of each applied version this PC does not hold. The file is
-    /// checked against the fingerprint in the signed event before anything is decrypted.
+    /// Fetches the section file of each applied version this PC does not hold for this Work
+    /// Pack. The file is checked against its name, the hash in the signed event, before
+    /// anything is decrypted.
     fn fetch_section_files(
         &self,
         workpack_id: WorkpackId,
@@ -614,7 +589,7 @@ impl WorkPackSync {
         let applied: BTreeSet<EventId> = fold.applied.iter().copied().collect();
         for event in self.store.events(workpack_id)? {
             let EventBody::SectionVersionPublished(version) = &event.payload.body else { continue };
-            if !applied.contains(&event.meta.event_id) || self.files.holds(version.version_id)? {
+            if !applied.contains(&event.meta.event_id) || self.files.holds(workpack_id, version.version_id)? {
                 continue;
             }
             let name = ObjectName::section_version(version.version_id);
@@ -623,7 +598,7 @@ impl WorkPackSync {
                 continue;
             }
             let kept = self.transport.get(workpack_id, &name).and_then(|sealed| {
-                let draft = object::open_object(&sealed, workpack_id, version, self.vault.as_ref())?;
+                let draft = object::open_object(&sealed, workpack_id, version.version_id, self.vault.as_ref())?;
                 self.files.keep(workpack_id, version.version_id, &sealed, &draft)
             });
             match kept {

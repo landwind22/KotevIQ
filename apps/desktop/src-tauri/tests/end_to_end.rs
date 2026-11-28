@@ -115,7 +115,10 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     assert_eq!((section(hse_section()).basis_points, section(hse_section()).band), (Some(10_000), Some(Band::Go)));
     assert_eq!(section(hse_section()).gate_open, 0, "fr_41_the_gate_closes_once_met_with_evidence");
     assert!(desk.readiness.blocked && section(finance_section()).gate_open == 1, "only Finance still blocks");
-    assert_eq!(team.authority.app().section_draft(v2).unwrap().as_deref(), Some(&b"HSE plan, version 2"[..]));
+    assert_eq!(
+        team.authority.app().section_draft(workpack_id, v2).unwrap().as_deref(),
+        Some(&b"HSE plan, version 2"[..])
+    );
     assert!(
         !any_file_holds(team.root.path(), b"HSE plan, version 2"),
         "adr_0024_a_decrypted_draft_is_kept_only_inside_the_encrypted_store"
@@ -144,7 +147,10 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
         vec![(1, v1, None), (2, v2, Some(v1)), (3, v3, Some(v2)), (4, v4, Some(v3))],
         "uc_06_versions_written_offline_arrive_in_order"
     );
-    assert_eq!(team.authority.app().section_draft(v4).unwrap().as_deref(), Some(&b"HSE plan, version 4"[..]));
+    assert_eq!(
+        team.authority.app().section_draft(workpack_id, v4).unwrap().as_deref(),
+        Some(&b"HSE plan, version 4"[..])
+    );
 
     // 8. A restart on the same folder shows the same views: nothing lived only in memory.
     for pc in team.pcs_mut() {
@@ -196,7 +202,11 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     for pc in team.pcs() {
         let app = pc.app();
         assert!(!app.holds_key(workpack_id, 1).unwrap(), "fr_88_{:?}_holds_no_key", pc.role);
-        assert!([v1, v2, v3, v4].iter().all(|v| app.section_draft(*v).unwrap().is_none()), "{:?}", pc.role);
+        assert!(
+            [v1, v2, v3, v4].iter().all(|v| app.section_draft(workpack_id, *v).unwrap().is_none()),
+            "{:?}",
+            pc.role
+        );
         // A lead is refused the desk before the tender is looked up.
         let refused = if pc.role == Role::DepartmentLead { ErrorCode::NotAllowed } else { ErrorCode::Shredded };
         assert_eq!(app.authority_desk(tender_id()).unwrap_err().code, refused);
@@ -238,8 +248,11 @@ fn any_file_holds(dir: &std::path::Path, needle: &[u8]) -> bool {
 fn n_17_a_malformed_envelope_in_the_work_pack_is_refused_and_raised() {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
-    let junk =
-        team.workpack_dir.join(workpack_id.to_string()).join("events").join(format!("{}.json", id::<VersionId>(77)));
+    let junk = team
+        .workpack_dir
+        .join(workpack_id.to_string())
+        .join("events")
+        .join(format!("{}.json", kotev_testkit::fixtures::event(77)));
     std::fs::write(junk, b"{\"not\":\"an envelope\"}").unwrap();
     let report = team.hse_lead.app().sync().unwrap();
     assert!(report.raises_n_17(), "{report:?}");
@@ -255,6 +268,6 @@ fn uc_06_a_tender_opened_offline_is_still_there_after_a_restart() {
     let workpack_id = team.bid_manager.app().open_work_pack(common::tender()).unwrap();
     team.bid_manager.restart();
     assert_eq!(team.bid_manager.app().workpacks().unwrap(), vec![workpack_id]);
-    assert_eq!(team.bid_manager.app().session().unwrap().current_tender_id, Some(tender_id()));
+    assert_eq!(team.bid_manager.app().session().unwrap().current_tender_id, Some(workpack_id));
     assert!(team.bid_manager.app().sync().unwrap().offline, "nothing reached the shared folder yet");
 }

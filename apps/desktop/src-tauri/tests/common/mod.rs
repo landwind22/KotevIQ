@@ -15,7 +15,7 @@ use kotev_desktop::{App, Config, Platform};
 use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
 };
-use kotev_domain::ids::{CreationNonce, DocId, KeyId, ReqId, SectionId, TenderId, VersionId, WorkpackId};
+use kotev_domain::ids::{DocId, KeyId, ReqId, SectionId, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Requirement, RequirementStatus};
 use kotev_domain::time::{Deadline, UtcMillis};
@@ -112,8 +112,10 @@ pub fn finance_section() -> SectionId {
     id(FINANCE_SECTION)
 }
 
-pub fn tender_id() -> TenderId {
-    id(10)
+/// The tender `open_tender` opens: the name of the Bid Manager PC's creation event. The run
+/// is the same every time, so its name is too, and `open_tender` checks it.
+pub fn tender_id() -> WorkpackId {
+    "82741580994927f847bf653b6b0092409909374dcd16cc2fb9e2d7aad3be8676".parse().unwrap()
 }
 
 pub fn itt() -> DocId {
@@ -210,8 +212,6 @@ pub fn itt_pages() -> ParsedDocument {
 
 pub fn tender() -> TenderCreated {
     TenderCreated {
-        nonce: CreationNonce::from_bytes([7; 16]),
-        tender_id: tender_id(),
         org_id: id(5),
         title: text("Gas Pipeline EPC, Lot 2"),
         buyer: Some("National Energy Authority".into()),
@@ -234,6 +234,7 @@ pub fn open_tender(team: &Team) -> WorkpackId {
     team.set_clocks("2027-02-01T09:00:00Z");
     let bm = team.bid_manager.app();
     let workpack_id = bm.open_work_pack(tender()).unwrap();
+    assert_eq!(workpack_id, tender_id(), "the scripted tender's name");
     let pages = itt_pages();
     bm.execute(
         workpack_id,

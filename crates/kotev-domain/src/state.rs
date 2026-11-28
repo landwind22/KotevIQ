@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::event::{
-    ApprovalReleased, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, EventMeta, EventPayload,
-    ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved,
-    MissingItemWaived, OutcomeRecorded, RecordedEvent, RequirementOverridden, RequirementReassigned,
-    RequirementsExtracted, ReviewDecided, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
+    ApprovalReleased, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, Draft, EventBody, EventMeta,
+    EventPayload, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened,
+    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RecordedEvent, RequirementOverridden,
+    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionVersionPublished, ShredReason, TenderCreated,
+    TenderShredRequested,
 };
 use crate::hlc::Hlc;
-use crate::ids::{DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, WorkpackId};
+use crate::ids::{DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, Salt, SectionId, WorkpackId};
 use crate::org::{Actor, Roster};
 use crate::tender::{
     Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, Milestone, MissingItem, MissingItemStatus,
@@ -56,14 +57,27 @@ pub struct TenderState {
 
 impl TenderState {
     /// Whether `author` may write `body` now. Nothing changes.
-    pub fn check(&self, author: &Actor, at: UtcMillis, body: &EventBody) -> Result<(), DomainError> {
-        self.clone().apply(author, at, body)
+    pub fn check(
+        &self,
+        workpack_id: WorkpackId,
+        author: &Actor,
+        at: UtcMillis,
+        body: &EventBody,
+    ) -> Result<(), DomainError> {
+        self.clone().apply(workpack_id, author, at, body)
     }
 
-    /// Applies one event, or refuses it and leaves the state untouched.
-    pub fn apply(&mut self, author: &Actor, at: UtcMillis, body: &EventBody) -> Result<(), DomainError> {
+    /// Applies one event of the Work Pack `workpack_id`, or refuses it and leaves the state
+    /// untouched.
+    pub fn apply(
+        &mut self,
+        workpack_id: WorkpackId,
+        author: &Actor,
+        at: UtcMillis,
+        body: &EventBody,
+    ) -> Result<(), DomainError> {
         if let EventBody::TenderCreated(e) = body {
-            return self.create(at, e);
+            return self.create(workpack_id, at, e);
         }
         if self.tender()?.status == TenderStatus::Shredded {
             return Err(DomainError::Shredded);
@@ -148,7 +162,7 @@ impl TenderState {
             || self.sections.get(&section_id).is_some_and(|s| s.owner_key_id == author.key_id)
     }
 
-    fn create(&mut self, at: UtcMillis, e: &TenderCreated) -> Result<(), DomainError> {
+    fn create(&mut self, workpack_id: WorkpackId, at: UtcMillis, e: &TenderCreated) -> Result<(), DomainError> {
         if self.tender.is_some() {
             return Err(DomainError::TenderExists);
         }
@@ -176,7 +190,7 @@ impl TenderState {
             })
             .collect();
         self.tender = Some(Tender {
-            tender_id: e.tender_id,
+            tender_id: workpack_id,
             org_id: e.org_id,
             title: e.title.clone(),
             buyer: e.buyer.clone(),
@@ -417,7 +431,6 @@ impl TenderState {
                 version_id: e.version_id,
                 seq: e.seq,
                 author_key_id: author.key_id,
-                sha256: e.sha256.clone(),
                 parent_version_id: e.parent_version_id,
                 created_at: at,
             });
@@ -715,11 +728,14 @@ pub struct Fold {
 /// Who is writing the next local event, and when. The actor names the PC.
 #[derive(Debug, Clone, Copy)]
 pub struct Authoring<'a> {
+    /// [`WorkpackId::ZERO`] for a creation event, which is named before its Work Pack exists.
     pub workpack_id: WorkpackId,
     pub actor: &'a Actor,
     pub now: UtcMillis,
     /// The last clock value this device wrote.
     pub local_clock: Hlc,
+    /// Fresh random bytes for the payload.
+    pub salt: Salt,
 }
 
 impl Fold {
@@ -748,7 +764,7 @@ impl Fold {
     /// name it. A pending event does neither as well.
     pub fn of<'a>(roster: &Roster, events: impl IntoIterator<Item = &'a RecordedEvent>) -> Self {
         let mut ordered: Vec<&RecordedEvent> = events.into_iter().collect();
-        ordered.sort_by_key(|e| (e.meta.hlc, e.meta.device_id, e.meta.event_id));
+        ordered.sort_by_key(|e| (e.payload.hlc, e.meta.device_id, e.meta.event_id));
         let mut known = BTreeSet::new();
         ordered.retain(|e| known.insert(e.meta.event_id));
 
@@ -761,7 +777,8 @@ impl Fold {
         let mut device_clock: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
 
         for event in ordered {
-            let EventMeta { event_id, device_id, seq, hlc, .. } = event.meta;
+            let EventMeta { event_id, device_id, .. } = event.meta;
+            let EventPayload { seq, hlc, .. } = event.payload;
             let last_seq = fold.seqs.get(&device_id).copied().unwrap_or(0);
             let refusal = if removals.get(&device_id).is_some_and(|removal| !removal.admits(event)) {
                 Some(DomainError::NotAllowed)
@@ -785,10 +802,11 @@ impl Fold {
 
             let in_order = device_clock.insert(device_id, hlc).is_none_or(|last| hlc > last);
             let verdict = if in_order {
-                roster
-                    .author(event.payload.author_key_id, device_id)
-                    .ok_or(DomainError::UnknownAuthor)
-                    .and_then(|actor| fold.state.apply(&actor, event.payload.created_at, &event.payload.body))
+                roster.author(event.payload.author_key_id, device_id).ok_or(DomainError::UnknownAuthor).and_then(
+                    |actor| {
+                        fold.state.apply(event.meta.workpack_id, &actor, event.payload.created_at, &event.payload.body)
+                    },
+                )
             } else {
                 Err(DomainError::ClockNotIncreasing)
             };
@@ -808,29 +826,23 @@ impl Fold {
     }
 
     /// Writes the next local event, or refuses it by the same rules that judge synced events.
-    pub fn author(
-        &self,
-        ctx: &Authoring<'_>,
-        event_id: EventId,
-        body: EventBody,
-    ) -> Result<RecordedEvent, DomainError> {
+    /// The event has no name yet: the `EventNames` port gives it one from its content.
+    pub fn author(&self, ctx: &Authoring<'_>, body: EventBody) -> Result<Draft, DomainError> {
         let device_id = ctx.actor.device_id;
         let seq = self.seqs.get(&device_id).copied().unwrap_or(0).checked_add(1).ok_or(DomainError::SequenceReused)?;
         if self.state.removed_devices.get(&device_id).is_some_and(|cut_off| seq > *cut_off) {
             return Err(DomainError::NotAllowed);
         }
-        self.state.check(ctx.actor, ctx.now, &body)?;
-        Ok(RecordedEvent {
-            meta: EventMeta {
-                event_id,
-                workpack_id: ctx.workpack_id,
-                key_epoch: self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
-                device_id,
-                seq,
-                hlc: ctx.local_clock.merge(self.clock, ctx.now)?,
-            },
+        self.state.check(ctx.workpack_id, ctx.actor, ctx.now, &body)?;
+        Ok(Draft {
+            workpack_id: ctx.workpack_id,
+            key_epoch: self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
+            device_id,
             payload: EventPayload {
                 v: body.schema_version(),
+                salt: ctx.salt,
+                seq,
+                hlc: ctx.local_clock.merge(self.clock, ctx.now)?,
                 author_key_id: ctx.actor.key_id,
                 created_at: ctx.now,
                 prev_event_ids: self.heads.iter().copied().collect(),
@@ -851,7 +863,7 @@ struct Removal {
 
 impl Removal {
     fn admits(&self, event: &RecordedEvent) -> bool {
-        event.meta.seq <= self.last_seq && self.seen.contains(&event.meta.event_id)
+        event.payload.seq <= self.last_seq && self.seen.contains(&event.meta.event_id)
     }
 }
 
@@ -963,7 +975,7 @@ fn ancestors(event: &RecordedEvent, by_id: &BTreeMap<EventId, &RecordedEvent>) -
 fn displaced(events: &[&RecordedEvent], removals: &BTreeMap<DeviceId, Removal>) -> BTreeSet<EventId> {
     let mut numbered: BTreeMap<(DeviceId, u64), Vec<&RecordedEvent>> = BTreeMap::new();
     for event in events {
-        numbered.entry((event.meta.device_id, event.meta.seq)).or_default().push(event);
+        numbered.entry((event.meta.device_id, event.payload.seq)).or_default().push(event);
     }
     numbered.retain(|_, sharing| sharing.len() > 1);
     if numbered.is_empty() {

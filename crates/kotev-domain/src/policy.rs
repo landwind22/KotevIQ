@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
-use crate::ids::{KeyId, TenderId};
+use crate::ids::{KeyId, WorkpackId};
 use crate::readiness::BandThresholds;
 use crate::tender::{NonEmptyText, Sha256Hex};
 use crate::time::{PlainDate, UtcMillis};
@@ -140,7 +140,7 @@ impl Default for OrgPolicy {
 /// preview showed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeBRequest {
-    pub tender_id: TenderId,
+    pub tender_id: WorkpackId,
     /// The key holder who confirmed the preview.
     pub confirmed_by: KeyId,
     /// The SHA-256 of the redacted excerpt exactly as the preview showed it. The cloud client
@@ -191,7 +191,7 @@ pub const PERMIT_LIFETIME_MS: i64 = 60_000;
 #[derive(Debug, PartialEq, Eq)]
 pub struct SendPermit {
     provider: ModeBProvider,
-    tender_id: TenderId,
+    tender_id: WorkpackId,
     confirmed_by: KeyId,
     excerpt_hash: Sha256Hex,
     redactions: u32,
@@ -211,7 +211,7 @@ impl SendPermit {
         (0..=PERMIT_LIFETIME_MS).contains(&now.get().saturating_sub(self.issued_at.get()))
     }
 
-    pub const fn tender_id(&self) -> TenderId {
+    pub const fn tender_id(&self) -> WorkpackId {
         self.tender_id
     }
 
@@ -269,7 +269,7 @@ mod tests {
     fn ready() -> ModeBRequest {
         let id = |n: u8| crate::ids::Uuid7::from_parts(1_790_000_000_000, &[n; 10]);
         ModeBRequest {
-            tender_id: TenderId::from(id(1)),
+            tender_id: WorkpackId::from_bytes([1; 32]),
             confirmed_by: KeyId::from(id(2)),
             excerpt_hash: Sha256Hex::from_digest([7; 32]),
             redactions: 2,

@@ -8,16 +8,17 @@ use kotev_app::ports::{AuditLog, WorkPackStore};
 use kotev_app::{AppError, MAX_CLOCK_AHEAD_MS, Notice, ReceiveReport};
 use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
-use kotev_domain::event::{CriticalFlagSet, EventBody, RecordedEvent};
+use kotev_domain::event::{CriticalFlagSet, DocumentAdded, Draft, EventBody, RecordedEvent, TenderCreated};
 use kotev_domain::hlc::Hlc;
-use kotev_domain::ids::KeyId;
+use kotev_domain::ids::{KeyId, WorkpackId};
 use kotev_domain::org::{Actor, Role};
 use kotev_domain::readiness::Band;
-use kotev_domain::tender::RequirementStatus;
+use kotev_domain::state::TenderState;
+use kotev_domain::tender::{DocKind, ReadabilityReport, RequirementStatus};
 use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{evidence, id};
+use kotev_testkit::fixtures::{evidence, id, sha, text, workpack};
 use kotev_testkit::{Pc, ReqSpec, World};
 
 /// One simulated PC per key holder of the scripted organisation. Each owner has marked
@@ -37,11 +38,11 @@ fn pcs(world: &World) -> BTreeMap<KeyId, Pc> {
 }
 
 /// Uploads everything in one PC's outbox to every other PC, as a sync round would.
-fn sync_from(pcs: &BTreeMap<KeyId, Pc>, sender: KeyId, world: &World) {
+fn sync_from(pcs: &BTreeMap<KeyId, Pc>, sender: KeyId, workpack_id: WorkpackId) {
     let outbox: Vec<RecordedEvent> = pcs[&sender].store.outbox(usize::MAX).unwrap();
     for (key, pc) in pcs {
         if *key != sender {
-            pc.service.receive(world.workpack_id, outbox.clone()).unwrap();
+            pc.service.receive(workpack_id, outbox.clone()).unwrap();
         }
     }
     for event in &outbox {
@@ -50,18 +51,41 @@ fn sync_from(pcs: &BTreeMap<KeyId, Pc>, sender: KeyId, world: &World) {
 }
 
 /// Runs the scripted history through real services: each author's PC executes the command,
-/// then syncs. Returns the PCs at the end.
-fn replay(world: &World) -> BTreeMap<KeyId, Pc> {
+/// then syncs. Returns the PCs at the end, and the Work Pack the creating PC opened: the
+/// name of its own creation event, whose salt is that PC's.
+fn replay(world: &World) -> (BTreeMap<KeyId, Pc>, WorkpackId) {
     let pcs = pcs(world);
+    let mut workpack_id = WorkpackId::ZERO;
     for event in &world.events {
         let author = event.payload.author_key_id;
         for pc in pcs.values() {
             pc.clock.set(event.payload.created_at);
         }
-        pcs[&author].service.execute(world.workpack_id, &world.actor(author), event.payload.body.clone()).unwrap();
-        sync_from(&pcs, author, world);
+        let (service, actor) = (&pcs[&author].service, world.actor(author));
+        match event.payload.body.clone() {
+            EventBody::TenderCreated(tender) => workpack_id = service.create(&actor, tender, |_| Ok(())).unwrap(),
+            body => {
+                service.execute(workpack_id, &actor, body).unwrap();
+            }
+        }
+        sync_from(&pcs, author, workpack_id);
     }
-    pcs
+    (pcs, workpack_id)
+}
+
+/// The world's state as the PCs that replayed it hold it: the same, in their own Work Pack.
+fn in_pack(mut state: TenderState, workpack_id: WorkpackId) -> TenderState {
+    if let Some(tender) = state.tender.as_mut() {
+        tender.tender_id = workpack_id;
+    }
+    state
+}
+
+fn creation(world: &World) -> TenderCreated {
+    let EventBody::TenderCreated(tender) = world.events[0].payload.body.clone() else {
+        unreachable!("a world starts with its creation event")
+    };
+    tender
 }
 
 fn scripted() -> World {
@@ -75,10 +99,10 @@ fn scripted() -> World {
 #[test]
 fn every_pc_reaches_the_scripted_state_through_execute_and_receive() {
     let world = scripted();
-    let pcs = replay(&world);
+    let (pcs, wp) = replay(&world);
     for pc in pcs.values() {
-        let fold = pc.service.view(world.workpack_id).unwrap();
-        assert_eq!(fold.state, world.state());
+        let fold = pc.service.view(wp).unwrap();
+        assert_eq!(fold.state, in_pack(world.state(), wp));
         assert!(fold.rejected.is_empty() && fold.pending.is_empty());
         assert!(pc.store.outbox(usize::MAX).unwrap().is_empty(), "everything written was uploaded");
     }
@@ -89,14 +113,14 @@ fn a_command_commits_its_event_outbox_row_read_model_and_audit_entry_together() 
     let world = scripted();
     let pcs = pcs(&world);
     let bid_manager = &pcs[&world.bid_manager];
-    let create = world.events[0].payload.body.clone();
-    let event_id = bid_manager.service.execute(world.workpack_id, &world.actor(world.bid_manager), create).unwrap();
+    let wp = bid_manager.service.create(&world.actor(world.bid_manager), creation(&world), |_| Ok(())).unwrap();
 
-    let stored = bid_manager.store.events(world.workpack_id).unwrap();
-    assert_eq!(stored.iter().map(|e| e.meta.event_id).collect::<Vec<_>>(), [event_id]);
+    let stored = bid_manager.store.events(wp).unwrap();
+    assert_eq!(stored.len(), 1);
+    let event_id = stored[0].meta.event_id;
     assert_eq!(bid_manager.store.outbox(10).unwrap(), stored);
-    let (state, _) = bid_manager.store.read_model(world.workpack_id).unwrap();
-    assert!(state.tender.is_some());
+    let (state, _) = bid_manager.store.read_model(wp).unwrap();
+    assert_eq!(state.tender.map(|t| t.tender_id), Some(wp), "the tender's ID is its Work Pack's");
 
     let audit = bid_manager.store.records().unwrap();
     assert_eq!(audit.len(), 1);
@@ -125,18 +149,19 @@ fn a_command_from_an_actor_the_roster_does_not_name_is_refused_before_anything_i
     let world = scripted();
     let pcs = pcs(&world);
     let lead = &pcs[&world.hse_lead];
-    let create = world.events[0].payload.body.clone();
     let real = world.actor(world.bid_manager);
     let impostors = [
         Actor { device_id: world.device(world.hse_lead), ..real },
         Actor { role: Role::Authority, ..real },
         Actor { key_id: id(999), ..real },
     ];
+    let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     for impostor in impostors {
-        let refused = lead.service.execute(world.workpack_id, &impostor, create.clone());
+        let refused = lead.service.create(&impostor, creation(&world), |_| panic!("nothing is kept for an impostor"));
+        assert_eq!(refused, Err(AppError::Domain(DomainError::UnknownAuthor)), "{impostor:?}");
+        let refused = lead.service.execute(world.workpack_id, &impostor, flag.clone());
         assert_eq!(refused, Err(AppError::Domain(DomainError::UnknownAuthor)), "{impostor:?}");
     }
-    assert_eq!(lead.store.events(world.workpack_id).unwrap(), [] as [RecordedEvent; 0]);
     assert_eq!(lead.store.outbox(10).unwrap(), [] as [RecordedEvent; 0]);
 }
 
@@ -145,34 +170,39 @@ fn a_failed_commit_leaves_nothing_behind_and_the_retry_succeeds() {
     let world = scripted();
     let pcs = pcs(&world);
     let bid_manager = &pcs[&world.bid_manager];
-    let create = world.events[0].payload.body.clone();
     let actor = world.actor(world.bid_manager);
 
     bid_manager.store.fail_next_commit();
-    assert!(matches!(bid_manager.service.execute(world.workpack_id, &actor, create.clone()), Err(AppError::Port(_))));
-    assert_eq!(bid_manager.store.events(world.workpack_id).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
+    let mut opened = None;
+    let failed = bid_manager.service.create(&actor, creation(&world), |wp| {
+        opened = Some(wp);
+        Ok(())
+    });
+    assert!(matches!(failed, Err(AppError::Port(_))));
+    let wp = opened.unwrap();
+    assert_eq!(bid_manager.store.events(wp).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
     assert_eq!(bid_manager.store.records().unwrap(), [] as [kotev_domain::audit::AuditRecord; 0]);
 
-    bid_manager.service.execute(world.workpack_id, &actor, create).unwrap();
-    assert_eq!(bid_manager.store.events(world.workpack_id).unwrap().len(), 1);
+    let retried = bid_manager.service.create(&actor, creation(&world), |_| Ok(())).unwrap();
+    assert_eq!(bid_manager.store.events(retried).unwrap().len(), 1);
 }
 
 #[test]
 fn fr_86_nothing_is_published_from_a_section_marked_private() {
     let mut world = scripted();
-    let pcs = replay(&world);
+    let (pcs, wp) = replay(&world);
     let lead = &pcs[&world.hse_lead];
-    let before = lead.store.events(world.workpack_id).unwrap().len();
+    let before = lead.store.events(wp).unwrap().len();
 
     lead.policy.mark_private(world.hse_section);
     let version = EventBody::SectionVersionPublished(world.version_body(world.hse_section));
     let actor = world.actor(world.hse_lead);
-    assert_eq!(lead.service.execute(world.workpack_id, &actor, version.clone()), Err(AppError::SectionPrivate));
-    assert_eq!(lead.store.events(world.workpack_id).unwrap().len(), before);
+    assert_eq!(lead.service.execute(wp, &actor, version.clone()), Err(AppError::SectionPrivate));
+    assert_eq!(lead.store.events(wp).unwrap().len(), before);
     assert!(lead.store.outbox(10).unwrap().is_empty(), "private work never reaches the outbox");
 
     lead.policy.mark_publishable(world.hse_section);
-    lead.service.execute(world.workpack_id, &actor, version).unwrap();
+    lead.service.execute(wp, &actor, version).unwrap();
     assert_eq!(lead.store.outbox(10).unwrap().len(), 1);
 }
 
@@ -213,21 +243,21 @@ fn events_arriving_in_any_order_give_the_same_read_model() {
 #[test]
 fn replaying_the_events_rebuilds_the_same_read_models() {
     let world = scripted();
-    let pcs = replay(&world);
+    let (pcs, wp) = replay(&world);
     let authority = &pcs[&world.authority];
-    let live = authority.store.read_model(world.workpack_id).unwrap();
+    let live = authority.store.read_model(wp).unwrap();
 
     authority.store.drop_read_models();
-    assert!(authority.store.read_model(world.workpack_id).is_none());
-    authority.service.rebuild(world.workpack_id).unwrap();
+    assert!(authority.store.read_model(wp).is_none());
+    authority.service.rebuild(wp).unwrap();
 
-    assert_eq!(authority.store.read_model(world.workpack_id).unwrap(), live);
+    assert_eq!(authority.store.read_model(wp).unwrap(), live);
 }
 
 #[test]
 fn e_01_a_band_or_gate_change_raises_a_readiness_notice() {
     let (mut world, reqs) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section)]);
-    let pcs = replay(&world);
+    let (pcs, wp) = replay(&world);
     let lead = &pcs[&world.hse_lead];
     let mut notices = lead.bus.subscribe();
 
@@ -236,18 +266,15 @@ fn e_01_a_band_or_gate_change_raises_a_readiness_notice() {
     let manifest = kotev_domain::event::ManifestPublished { version_id: version, entries: vec![met] };
     let actor = world.actor(world.hse_lead);
     let publish = world.events.last().unwrap().payload.body.clone();
-    lead.service.execute(world.workpack_id, &actor, publish).unwrap();
-    lead.service.execute(world.workpack_id, &actor, EventBody::ManifestPublished(manifest)).unwrap();
+    lead.service.execute(wp, &actor, publish).unwrap();
+    lead.service.execute(wp, &actor, EventBody::ManifestPublished(manifest)).unwrap();
 
     let mut seen = Vec::new();
     while let Ok(notice) = notices.try_recv() {
         seen.push(notice);
     }
     let changes: Vec<_> = seen.iter().filter(|n| matches!(n, Notice::ReadinessChanged { .. })).collect();
-    assert_eq!(
-        changes,
-        [&Notice::ReadinessChanged { workpack_id: world.workpack_id, band: Some(Band::Go), blocked: false }]
-    );
+    assert_eq!(changes, [&Notice::ReadinessChanged { workpack_id: wp, band: Some(Band::Go), blocked: false }]);
     assert_eq!(seen.iter().filter(|n| matches!(n, Notice::EventsCommitted { local: true, .. })).count(), 2);
 }
 
@@ -268,7 +295,7 @@ fn d_an_event_whose_clock_is_more_than_ten_minutes_ahead_is_held_until_this_pcs_
     world.now = at(here.get() + 3_600_000);
     let ahead = world.write(world.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
     let event = world.events.last().unwrap().clone();
-    let event_time = i64::try_from(event.meta.hlc.wall_ms()).unwrap();
+    let event_time = i64::try_from(event.payload.hlc.wall_ms()).unwrap();
 
     for clock in [here, at(event_time - MAX_CLOCK_AHEAD_MS - 1)] {
         hse.clock.set(clock);
@@ -294,7 +321,7 @@ fn d_an_event_with_the_largest_clock_value_is_never_stored_so_writing_goes_on() 
     // A member's modified client signs an event the rules allow, with the last clock value there is.
     let version = world.version_body(world.finance_section);
     let mut poison = world.draft(world.finance_lead, EventBody::SectionVersionPublished(version)).unwrap();
-    poison.meta.hlc = Hlc::new(u64::MAX, u16::MAX);
+    poison.payload.hlc = Hlc::new(u64::MAX, u16::MAX);
     let report = authority.service.receive(world.workpack_id, vec![poison.clone()]).unwrap();
     assert_eq!(report.held, [poison.meta.event_id]);
 
@@ -315,7 +342,7 @@ fn a_synced_event_that_breaks_a_rule_is_stored_reported_and_not_applied() {
     let mut forged =
         world.draft(world.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })).unwrap();
     forged.meta.device_id = world.device(world.hse_lead);
-    forged.meta.seq = world.fold().seqs[&forged.meta.device_id] + 1;
+    forged.payload.seq = world.fold().seqs[&forged.meta.device_id] + 1;
     let report = authority.service.receive(world.workpack_id, vec![forged.clone()]).unwrap();
 
     assert_eq!(report.stored, [forged.meta.event_id]);
@@ -330,15 +357,15 @@ fn events_addressed_to_another_work_pack_are_ignored() {
     let world = scripted();
     let pcs = pcs(&world);
     let authority = &pcs[&world.authority];
-    let report = authority.service.receive(id(999), world.events.clone()).unwrap();
+    let report = authority.service.receive(workpack(999), world.events.clone()).unwrap();
     assert_eq!(report.stored, [] as [kotev_domain::ids::EventId; 0]);
-    assert_eq!(authority.store.events(id(999)).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
+    assert_eq!(authority.store.events(workpack(999)).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
 }
 
 #[test]
 fn c_14_the_audit_log_of_a_whole_bid_verifies_and_names_each_action() {
     let world = scripted();
-    let pcs = replay(&world);
+    let (pcs, _) = replay(&world);
     let lead_log = pcs[&world.hse_lead].store.records().unwrap();
     assert_eq!(verify_chain(&lead_log, FakeDigest::hash), Ok(()));
     let types: Vec<_> = lead_log.iter().map(|r| r.entry.event_type.as_str()).collect();
@@ -375,4 +402,102 @@ fn fr_86_a_section_is_private_until_its_owner_marks_it_publishable() {
     let refused = lead.service.execute(world.workpack_id, &world.actor(world.hse_lead), version);
     assert_eq!(refused, Err(AppError::SectionPrivate));
     assert_eq!(lead.store.outbox(10).unwrap(), []);
+}
+
+fn document(w: &mut World, fingerprint: u8) -> EventBody {
+    EventBody::DocumentAdded(DocumentAdded {
+        doc_id: w.fresh(),
+        file_name: text("Addendum 1.pdf"),
+        sha256: sha(fingerprint),
+        pages: Some(4),
+        kind: DocKind::Annex,
+        readability: ReadabilityReport::default(),
+    })
+}
+
+/// F3 at the service (independent review). A key holder's modified client signs two payloads
+/// under one envelope header, meant to stand under one event ID. A name is the hash of the
+/// payload, so they are two events: whatever order two PCs are offered them in, both PCs hold
+/// both and fold one state.
+#[test]
+fn f3_two_payloads_under_one_header_are_two_events_and_every_pc_agrees() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let insider = w.actor(w.finance_lead);
+    let parents: Vec<_> = w.fold().heads.into_iter().collect();
+    let wall = w.events.iter().map(|e| e.payload.hlc.wall_ms()).max().unwrap();
+    let body = document(&mut w, 201);
+    let first = w.forge(insider, 1, Hlc::new(wall + 1_000, 0), parents, body);
+    let other = document(&mut w, 202);
+    let mut payload = first.payload.clone();
+    payload.body = other;
+    let second = w.name(Draft {
+        workpack_id: first.meta.workpack_id,
+        key_epoch: first.meta.key_epoch,
+        device_id: first.meta.device_id,
+        payload,
+    });
+    assert_eq!((first.meta.workpack_id, first.meta.device_id), (second.meta.workpack_id, second.meta.device_id));
+    assert_ne!(first.meta.event_id, second.meta.event_id, "one header, two payloads, two names");
+
+    let base = 5_000_000;
+    let pc = |n: u64| Pc::new(id(900 + n), w.roster.clone(), w.now, base + 100_000 * n, Arc::new(Rail));
+    let (pc_1, pc_2) = (pc(1), pc(2));
+    for (pc, order) in [(&pc_1, [&first, &second]), (&pc_2, [&second, &first])] {
+        pc.clock.set(UtcMillis::new(w.now.get() + 86_400_000).unwrap());
+        pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+        for event in order {
+            pc.service.receive(w.workpack_id, vec![event.clone()]).unwrap();
+        }
+    }
+    let held = |pc: &Pc| {
+        let mut events = pc.store.events(w.workpack_id).unwrap();
+        events.sort_by_key(|e| e.meta.event_id);
+        events
+    };
+    assert_eq!(held(&pc_1), held(&pc_2), "both PCs hold the same events");
+    assert_eq!(pc_1.service.view(w.workpack_id).unwrap(), pc_2.service.view(w.workpack_id).unwrap());
+}
+
+/// F7, the creation half (independent review). The creating PC signs a second creation event
+/// that makes it the owner of every section, then an ordinary event that names the copy as a
+/// parent, so that an honest PC builds on it. A creation event's name is its Work Pack, so the
+/// copy belongs to another Work Pack: this one never takes it, the link waits for a parent it
+/// will never hold, and the tender the team built on stands.
+#[test]
+fn f7_a_second_creation_event_opens_another_work_pack_and_cannot_take_over_the_tender() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let hse_version = w.publish(w.hse_lead, w.hse_section);
+    let creator = w.actor(w.bid_manager);
+    let mut hijack = w.events[0].payload.body.clone();
+    if let EventBody::TenderCreated(created) = &mut hijack {
+        created.title = text("Hijacked");
+        created.sections.iter_mut().for_each(|s| s.owner_key_id = creator.key_id);
+    }
+    let copy = w.forge(creator, 1, Hlc::new(1, 0), Vec::new(), hijack);
+    assert_ne!(copy.meta.workpack_id, w.workpack_id, "a second creation event names a Work Pack of its own");
+
+    let mut parents: Vec<_> = w.fold().heads.into_iter().collect();
+    parents.push(copy.meta.event_id);
+    let seq = w.fold().seqs[&creator.device_id] + 1;
+    let wall = w.events.iter().map(|e| e.payload.hlc.wall_ms()).max().unwrap();
+    let body = document(&mut w, 210);
+    let link = w.forge(creator, seq, Hlc::new(wall + 1_000, 0), parents, body);
+
+    let authority = Pc::new(w.device(w.authority), w.roster.clone(), w.now, 6_000_000, Arc::new(Rail));
+    authority.clock.set(UtcMillis::new(w.now.get() + 86_400_000).unwrap());
+    authority.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let report = authority.service.receive(w.workpack_id, vec![copy.clone(), link.clone()]).unwrap();
+    assert_eq!(report.stored, [link.meta.event_id], "the copy is not an event of this Work Pack");
+    assert_eq!(report.pending, [link.meta.event_id], "the link waits for a parent this Work Pack never holds");
+    let flagged = authority
+        .service
+        .execute(w.workpack_id, &w.actor(w.authority), EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }))
+        .unwrap();
+
+    let after = authority.service.view(w.workpack_id).unwrap();
+    assert!(after.applied.contains(&flagged));
+    let tender = after.state.tender.as_ref().unwrap();
+    assert_eq!(tender.title.as_str(), "Gas Pipeline EPC, Lot 2", "the creation event the team built on stands");
+    assert_eq!(after.state.sections[&w.hse_section].owner_key_id, w.hse_lead, "the HSE lead owns the HSE section");
+    assert!(after.state.sections[&w.hse_section].versions.iter().any(|v| v.version_id == hse_version));
 }

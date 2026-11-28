@@ -185,12 +185,10 @@ fn create_tender(world: &mut World) -> Result<BTreeMap<Department, SectionId>, D
             },
         })
         .collect();
-    let (tender_id, org_id) = (world.fresh(), world.fresh());
+    let org_id = world.fresh();
     world.try_write(
         world.bid_manager,
         EventBody::TenderCreated(TenderCreated {
-            nonce: World::creation_nonce(),
-            tender_id,
             org_id,
             title: text("Golden tender"),
             buyer: None,

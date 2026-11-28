@@ -14,7 +14,7 @@ use kotev_domain::policy::{ModeBProvider, ModeBRequest, OrgPolicy, PERMIT_LIFETI
 use kotev_domain::tender::NonEmptyText;
 use kotev_domain::time::UtcMillis;
 use kotev_testkit::fakes::{ManualClock, SeqIds};
-use kotev_testkit::fixtures::{id, ts};
+use kotev_testkit::fixtures::{id, ts, workpack};
 use sha2::{Digest, Sha256};
 
 const EXCERPT: &str = "Clause 7.3: liquidated damages of [NUMBER] per day, capped at 10%.";
@@ -44,7 +44,7 @@ fn policy(provider: &ModeBProvider) -> OrgPolicy {
 
 fn confirmed(excerpt: &str) -> ModeBRequest {
     ModeBRequest {
-        tender_id: id(31),
+        tender_id: workpack(31),
         confirmed_by: id(32),
         excerpt_hash: excerpt_hash(excerpt),
         redactions: 1,
@@ -272,7 +272,7 @@ fn c_13_the_send_log_record_holds_the_excerpt_hash_and_never_the_excerpt() {
     let [row] = log.rows().try_into().unwrap();
     assert_eq!(row.excerpt_hash.as_str(), hex::encode(Sha256::digest(EXCERPT.as_bytes())));
     assert_eq!((row.provider.as_str(), row.redactions), (VERIFIED, 1));
-    assert_eq!((row.tender_id, row.confirmed_by), (id(31), id(32)), "the permit says who confirmed what");
+    assert_eq!((row.tender_id, row.confirmed_by), (workpack(31), id(32)), "the permit says who confirmed what");
     assert_eq!((row.send_id, row.sent_at), (id(700), ts(NOW)));
     let shown = format!("{row:?}");
     for fragment in [EXCERPT, "liquidated damages", "Clause 7.3"] {

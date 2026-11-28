@@ -3,13 +3,13 @@
 use std::sync::{Arc, Barrier};
 
 use kotev_domain::ids::WorkpackId;
-use kotev_testkit::fixtures::id;
+use kotev_testkit::fixtures::{event, version};
 use kotev_workpack_api::{FsStore, IndexEntry, MemoryStore, ObjectName, Put, Store};
 
 const NOW: u64 = 1_795_262_190_981;
 
 fn wp(n: u64) -> WorkpackId {
-    id(n)
+    kotev_testkit::fixtures::workpack(n)
 }
 
 fn stored_at(entries: &[IndexEntry]) -> Vec<u64> {
@@ -19,7 +19,7 @@ fn stored_at(entries: &[IndexEntry]) -> Vec<u64> {
 /// The rules every store keeps, whatever holds the bytes.
 fn keeps_the_store_contract(store: &dyn Store) {
     let (a, b, c) =
-        (ObjectName::Event(id(1)), ObjectName::SectionVersion(id(2)), ObjectName::RecoveryGrant { epoch: 1 });
+        (ObjectName::Event(event(1)), ObjectName::SectionVersion(version(2)), ObjectName::RecoveryGrant { epoch: 1 });
 
     assert_eq!(store.get(wp(50), a).unwrap(), None);
     assert_eq!(store.put(wp(50), a, b"first", NOW).unwrap(), Put::Created);
@@ -65,19 +65,19 @@ fn the_filesystem_store_keeps_the_store_contract() {
 fn the_filesystem_store_keeps_stored_at_growing_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let first = FsStore::open(dir.path()).unwrap();
-    assert_eq!(first.put(wp(50), ObjectName::Event(id(1)), b"a", NOW).unwrap(), Put::Created);
+    assert_eq!(first.put(wp(50), ObjectName::Event(event(1)), b"a", NOW).unwrap(), Put::Created);
     drop(first);
 
     // The machine clock went back while the server was down.
     let reopened = FsStore::open(dir.path()).unwrap();
-    assert_eq!(reopened.put(wp(50), ObjectName::Event(id(2)), b"b", NOW - 3_600_000).unwrap(), Put::Created);
+    assert_eq!(reopened.put(wp(50), ObjectName::Event(event(2)), b"b", NOW - 3_600_000).unwrap(), Put::Created);
     assert_eq!(stored_at(&reopened.index(wp(50), None, 10).unwrap()), [NOW, NOW + 1]);
 }
 
 #[test]
 fn the_filesystem_store_removes_uncommitted_writes_and_lists_only_its_own_names() {
     let dir = tempfile::tempdir().unwrap();
-    FsStore::open(dir.path()).unwrap().put(wp(50), ObjectName::Event(id(1)), b"a", NOW).unwrap();
+    FsStore::open(dir.path()).unwrap().put(wp(50), ObjectName::Event(event(1)), b"a", NOW).unwrap();
     std::fs::write(dir.path().join("tmp/7"), b"half a write").unwrap();
     let folder = dir.path().join(format!("workpacks/{}/events", wp(50)));
     std::fs::write(folder.join("desktop.ini"), b"not ours").unwrap();
@@ -85,14 +85,14 @@ fn the_filesystem_store_removes_uncommitted_writes_and_lists_only_its_own_names(
     let store = FsStore::open(dir.path()).unwrap();
     assert_eq!(std::fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
     let names: Vec<_> = store.index(wp(50), None, 10).unwrap().iter().map(|entry| entry.name).collect();
-    assert_eq!(names, [ObjectName::Event(id(1))]);
+    assert_eq!(names, [ObjectName::Event(event(1))]);
 }
 
 #[test]
 fn racing_writers_of_one_name_cannot_overwrite_each_other() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FsStore::open(dir.path()).unwrap());
-    let name = ObjectName::SectionVersion(id(9));
+    let name = ObjectName::SectionVersion(version(9));
     let start = Arc::new(Barrier::new(8));
     let writers: Vec<_> = (0..8u8)
         .map(|n| {
@@ -121,7 +121,7 @@ fn racing_writers_of_one_name_cannot_overwrite_each_other() {
 #[test]
 fn fr_88_a_deletion_cut_short_after_its_marker_leaves_nothing_readable_and_a_retry_finishes_it() {
     let dir = tempfile::tempdir().unwrap();
-    let name = ObjectName::Event(id(1));
+    let name = ObjectName::Event(event(1));
     FsStore::open(dir.path()).unwrap().put(wp(50), name, b"a", NOW).unwrap();
     // The state a crash leaves between writing the marker and removing the folder.
     std::fs::write(dir.path().join(format!("deleted/{}", wp(50))), b"").unwrap();
@@ -129,7 +129,7 @@ fn fr_88_a_deletion_cut_short_after_its_marker_leaves_nothing_readable_and_a_ret
     let store = FsStore::open(dir.path()).unwrap();
     assert_eq!(store.get(wp(50), name).unwrap(), None);
     assert_eq!(store.index(wp(50), None, 10).unwrap(), []);
-    assert_eq!(store.put(wp(50), ObjectName::Event(id(2)), b"b", NOW).unwrap(), Put::WorkpackDeleted);
+    assert_eq!(store.put(wp(50), ObjectName::Event(event(2)), b"b", NOW).unwrap(), Put::WorkpackDeleted);
 
     store.delete(wp(50)).unwrap();
     assert!(!dir.path().join(format!("workpacks/{}", wp(50))).exists(), "the retry removed the ciphertext");

@@ -2,6 +2,7 @@
 //! encrypted store, the real cryptography and the real Work Pack service.
 #![allow(dead_code, unreachable_pub, reason = "each test file uses a different part of this scaffolding")]
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,8 +15,8 @@ use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::object::seal_object;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
-use kotev_crypto::{DeviceIdentity, KeyVault as _, Sha256Digest};
-use kotev_domain::event::{EventBody, RecordedEvent, SectionVersionPublished};
+use kotev_crypto::{DeviceIdentity, KeyVault as _, Sha256Digest, Sha256Names};
+use kotev_domain::event::{EventBody, ManifestPublished, RecordedEvent, SectionVersionPublished};
 use kotev_domain::ids::{DeviceId, EventId, KeyId, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Role};
 use kotev_domain::state::Fold;
@@ -33,17 +34,17 @@ use tempfile::TempDir;
 pub struct Files(Arc<Store>);
 
 impl Files {
-    pub fn forget(&self, version_id: VersionId) {
-        self.0.forget_section(version_id).unwrap();
+    pub fn forget(&self, workpack_id: WorkpackId, version_id: VersionId) {
+        self.0.forget_section(workpack_id, version_id).unwrap();
     }
 
-    pub fn draft(&self, version_id: VersionId) -> Option<Vec<u8>> {
-        self.0.section_draft(version_id).unwrap()
+    pub fn draft(&self, workpack_id: WorkpackId, version_id: VersionId) -> Option<Vec<u8>> {
+        self.0.section_draft(workpack_id, version_id).unwrap()
     }
 
     /// Keeps these bytes for the version, replacing a copy already held.
     pub fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) {
-        self.forget(version_id);
+        self.forget(workpack_id, version_id);
         self.0.keep(workpack_id, version_id, sealed, draft).unwrap();
     }
 }
@@ -179,6 +180,11 @@ pub struct Team {
     pub recovery_fingerprint: Sha256Hex,
     transport_for: TransportFor,
     pcs_made: u64,
+    /// The Work Pack the team opened. Its ID is the name of the creating PC's own event, so
+    /// it is not the world's.
+    workpack: Cell<WorkpackId>,
+    /// Each version of the world's history under the name its sealed file has on the team.
+    versions: RefCell<BTreeMap<VersionId, VersionId>>,
 }
 
 impl Team {
@@ -192,6 +198,7 @@ impl Team {
             recovery_public: recovery.agreement_public().unwrap(),
             devices: vec![],
         };
+        let world_workpack = world.workpack_id;
         let mut team = Self {
             kit: recovery.split(entropy.as_ref()).unwrap(),
             recovery_fingerprint: recovery.fingerprint(),
@@ -202,6 +209,8 @@ impl Team {
             signed: Vec::new(),
             transport_for: Box::new(transport_for),
             pcs_made: 0,
+            workpack: Cell::new(world_workpack),
+            versions: RefCell::new(BTreeMap::new()),
         };
         let keys = [team.world.authority, team.world.bid_manager, team.world.hse_lead, team.world.finance_lead];
         let pcs: Vec<Peer> = keys
@@ -239,6 +248,7 @@ impl Team {
             store: events.clone(),
             clock: clock.clone(),
             ids: Arc::new(SeqIds::from(5_000_000 + 100_000 * self.pcs_made)),
+            names: Arc::new(Sha256Names),
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
             rosters: org.clone(),
@@ -298,7 +308,12 @@ impl Team {
     }
 
     pub fn workpack_id(&self) -> WorkpackId {
-        self.world.workpack_id
+        self.workpack.get()
+    }
+
+    /// The name a version of the world's history has on the team.
+    pub fn version(&self, world_version: VersionId) -> VersionId {
+        self.versions.borrow().get(&world_version).copied().unwrap_or(world_version)
     }
 
     pub fn peer(&self, key: KeyId) -> &Peer {
@@ -321,31 +336,40 @@ impl Team {
         let workpack_id = self.workpack_id();
         let body = match body {
             EventBody::TenderCreated(tender) => {
-                return peer.sync.open_work_pack(workpack_id, &peer.actor(), tender).unwrap();
+                let opened = peer.sync.open_work_pack(&peer.actor(), tender).unwrap();
+                self.workpack.set(opened);
+                return peer.store.events(opened).unwrap()[0].meta.event_id;
             }
             EventBody::SectionVersionPublished(version) => {
                 let epoch = peer.fold(workpack_id).state.tender.map_or(1, |t| t.key_epoch);
                 let content_key = peer.store.load(ContentKeyId { workpack_id, epoch }).unwrap().unwrap();
                 let draft = format!("HSE plan, version {}", version.version_id);
-                let sealed =
-                    seal_object(version.version_id, draft.as_bytes(), &content_key, self.entropy.as_ref()).unwrap();
-                peer.files.keep(workpack_id, version.version_id, &sealed.bytes, draft.as_bytes());
-                EventBody::SectionVersionPublished(SectionVersionPublished { sha256: sealed.sha256, ..version })
+                let sealed = seal_object(draft.as_bytes(), &content_key, self.entropy.as_ref()).unwrap();
+                self.versions.borrow_mut().insert(version.version_id, sealed.version_id);
+                peer.files.keep(workpack_id, sealed.version_id, &sealed.bytes, draft.as_bytes());
+                EventBody::SectionVersionPublished(SectionVersionPublished {
+                    version_id: sealed.version_id,
+                    parent_version_id: version.parent_version_id.map(|parent| self.version(parent)),
+                    ..version
+                })
             }
+            EventBody::ManifestPublished(manifest) => EventBody::ManifestPublished(ManifestPublished {
+                version_id: self.version(manifest.version_id),
+                ..manifest
+            }),
             other => other,
         };
         peer.service.execute(workpack_id, &peer.actor(), body).unwrap()
     }
 
-    /// The next version of a section as this PC sees it. `write_on` fills in the fingerprint.
+    /// The next version of a section as this PC sees it. `write_on` names it by its sealed file.
     pub fn next_version(&self, peer: &Peer, section: kotev_domain::ids::SectionId, n: u64) -> EventBody {
         let state = peer.fold(self.workpack_id()).state;
         let last = state.sections[&section].versions.last().cloned();
         EventBody::SectionVersionPublished(SectionVersionPublished {
-            version_id: id(7_000_000 + n),
+            version_id: kotev_testkit::fixtures::version(7_000_000 + n),
             section_id: section,
             seq: last.as_ref().map_or(1, |v| v.seq + 1),
-            sha256: kotev_testkit::fixtures::sha(0),
             parent_version_id: last.map(|v| v.version_id),
         })
     }

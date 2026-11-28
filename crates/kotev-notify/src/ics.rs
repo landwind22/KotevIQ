@@ -14,7 +14,7 @@
 
 use jiff::Timestamp;
 use jiff::fmt::strtime;
-use kotev_domain::ids::{MilestoneId, TenderId};
+use kotev_domain::ids::{MilestoneId, WorkpackId};
 use kotev_domain::notification::{ACTION_NEEDED, ExternalPayload};
 use kotev_domain::time::UtcMillis;
 
@@ -32,7 +32,7 @@ pub struct MilestoneEntry {
 /// Everything one calendar file holds.
 #[derive(Debug, Clone, Copy)]
 pub struct CalendarRequest<'a> {
-    pub tender_id: TenderId,
+    pub tender_id: WorkpackId,
     pub payload: &'a ExternalPayload,
     /// The N-01 times, from `kotev_deadline::plan::deadline_reminder_times`.
     pub deadline_alarms: &'a [UtcMillis],

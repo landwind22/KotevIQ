@@ -19,7 +19,7 @@ use kotev_domain::time::UtcMillis;
 use kotev_store::{SHREDDED, Store};
 use kotev_testkit::World;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{id, ts};
+use kotev_testkit::fixtures::{self, ts, workpack};
 
 const TITLE: &[u8] = b"Gas Pipeline EPC, Lot 2";
 const QUOTE: &[u8] = b"The bidder shall provide a valid certificate.";
@@ -52,8 +52,8 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
     let version = pc.view(world.workpack_id).unwrap().state.sections[&world.hse_section].versions[0].version_id;
     store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     store.store(&key(world.workpack_id, 0xa7)).unwrap();
-    store.keep(id(51), id(900), b"sealed", OTHER_DRAFT).unwrap();
-    store.store(&key(id(51), 0xb8)).unwrap();
+    store.keep(workpack(51), fixtures::version(900), b"sealed", OTHER_DRAFT).unwrap();
+    store.store(&key(workpack(51), 0xb8)).unwrap();
     version
 }
 
@@ -89,15 +89,15 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         assert_eq!(rows(&temp.path, table), 0, "{table}");
     }
     assert_eq!((rows(&temp.path, "content_key"), rows(&temp.path, "section_file")), (1, 1), "the other Work Pack's");
-    let tombstone = Tombstone { tender_id: id(70), shredded_at: now() };
-    assert_eq!(temp.store.shredded(world.workpack_id), Ok(Some(tombstone)), "two identifiers and a time stay");
+    let tombstone = Tombstone { shredded_at: now() };
+    assert_eq!(temp.store.shredded(world.workpack_id), Ok(Some(tombstone)), "the Work Pack's ID and a time stay");
     assert_eq!(pc.view(world.workpack_id).unwrap().state.tender, None);
 
     // Nothing of it is taken again: not an event, a key, a file or a new command.
     assert_eq!(pc.receive(world.workpack_id, world.events.clone()), Ok(ReceiveReport::default()));
     assert_eq!(temp.store.store(&tender_key), Err(SHREDDED));
     temp.store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
-    assert_eq!(temp.store.holds(version), Ok(false));
+    assert_eq!(temp.store.holds(world.workpack_id, version), Ok(false));
     let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     let written = pc.execute(world.workpack_id, &world.actor(world.authority), flag);
     assert_eq!(written, Err(AppError::Domain(DomainError::Shredded)));
@@ -107,7 +107,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     drop((pc, temp.store));
     let reopened = Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap();
     assert_eq!(reopened.shredded(world.workpack_id), Ok(Some(tombstone)), "and it stays so after a restart");
-    assert_eq!(reopened.section_draft(id(900)).unwrap().as_deref(), Some(OTHER_DRAFT));
+    assert_eq!(reopened.section_draft(workpack(51), fixtures::version(900)).unwrap().as_deref(), Some(OTHER_DRAFT));
 }
 
 #[test]

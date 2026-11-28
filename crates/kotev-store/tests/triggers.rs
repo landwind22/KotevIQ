@@ -34,7 +34,7 @@ fn one(conn: &Connection, sql: &str) -> String {
 fn t_01_a_section_version_cannot_be_edited() {
     let (t, _) = committed();
     let conn = raw(&t.path);
-    let message = refused(&conn, "UPDATE section_version SET sha256 = 'forged'");
+    let message = refused(&conn, "UPDATE section_version SET object_uri = 'forged'");
     assert!(message.contains("T-01: section_version is immutable"), "{message}");
 }
 
@@ -120,8 +120,8 @@ fn c_06_only_draft_closed_and_shredded_tenders_may_lack_a_deadline() {
     let conn = raw(&t.path);
     let insert = |n: u8, status: &str| {
         format!(
-            "INSERT INTO tender (tender_id, workpack_id, org_id, title, status, critical, key_epoch, created_at)
-             VALUES ('t{n}', 'w{n}', 'o', 'Lot {n}', '{status}', 0, 1, 0)"
+            "INSERT INTO tender (tender_id, org_id, title, status, critical, key_epoch, created_at)
+             VALUES ('t{n}', 'o', 'Lot {n}', '{status}', 0, 1, 0)"
         )
     };
     for (n, status) in [(1, "open"), (2, "with_authority"), (3, "approved"), (4, "submitted")] {
@@ -164,10 +164,11 @@ fn t_08_a_suggestion_is_accepted_only_with_passed_checks_and_a_source() {
     let (t, _) = committed();
     let conn = raw(&t.path);
     let req = one(&conn, "SELECT req_id FROM requirement WHERE superseded IS NULL LIMIT 1");
+    let tender = one(&conn, "SELECT tender_id FROM tender");
     let suggest = |id: &str, passed: u8| {
         format!(
-            "INSERT INTO suggestion (suggestion_id, req_id, round, text, anchor, origin, checks, checks_passed)
-             VALUES ('{id}', '{req}', 1, 'Add the 2026 audit', 'p4', 'own_record', '{{}}', {passed})"
+            "INSERT INTO suggestion (suggestion_id, tender_id, req_id, round, text, anchor, origin, checks, checks_passed)
+             VALUES ('{id}', '{tender}', '{req}', 1, 'Add the 2026 audit', 'p4', 'own_record', '{{}}', {passed})"
         )
     };
     let accept = |id: &str| format!("UPDATE suggestion SET decision = 'accepted' WHERE suggestion_id = '{id}'");
@@ -203,22 +204,25 @@ fn c_08_a_section_has_one_version_per_seq() {
     let conn = raw(&t.path);
     let message = refused(
         &conn,
-        "INSERT INTO section_version (version_id, section_id, seq, author_key_id, object_uri, sha256, created_at)
-         SELECT 'copy', section_id, seq, author_key_id, object_uri, sha256, created_at FROM section_version LIMIT 1",
+        "INSERT INTO section_version (tender_id, version_id, section_id, seq, author_key_id, object_uri, created_at)
+         SELECT tender_id, 'copy', section_id, seq, author_key_id, object_uri, created_at FROM section_version LIMIT 1",
     );
-    assert!(message.contains("UNIQUE constraint failed: section_version.section_id, section_version.seq"), "{message}");
+    let unique = "UNIQUE constraint failed: section_version.tender_id, section_version.section_id, section_version.seq";
+    assert!(message.contains(unique), "{message}");
 }
 
 #[test]
 fn c_17_a_requirement_has_at_most_one_open_missing_item() {
     let (t, _) = committed();
     let conn = raw(&t.path);
-    let open = "INSERT INTO missing_item (item_id, req_id, brief, owner_key_id, status)
-                SELECT 'second', req_id, 'Again', owner_key_id, 'requested' FROM missing_item WHERE status = 'open'";
-    assert!(refused(&conn, open).contains("UNIQUE constraint failed: missing_item.req_id"));
+    let open = "INSERT INTO missing_item (tender_id, item_id, req_id, brief, owner_key_id, status)
+                SELECT tender_id, 'second', req_id, 'Again', owner_key_id, 'requested' FROM missing_item
+                WHERE status = 'open'";
+    assert!(refused(&conn, open).contains("UNIQUE constraint failed: missing_item.tender_id, missing_item.req_id"));
     conn.execute_batch(
-        "INSERT INTO missing_item (item_id, req_id, brief, owner_key_id, status, waived_reason, waived_by)
-         SELECT 'closed', req_id, 'Old', owner_key_id, 'waived', 'n/a', owner_key_id FROM missing_item WHERE status = 'open'",
+        "INSERT INTO missing_item (tender_id, item_id, req_id, brief, owner_key_id, status, waived_reason, waived_by)
+         SELECT tender_id, 'closed', req_id, 'Old', owner_key_id, 'waived', 'n/a', owner_key_id FROM missing_item
+         WHERE status = 'open'",
     )
     .unwrap();
 }

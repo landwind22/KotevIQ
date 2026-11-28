@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::{
     ApprovalId, DeadlineChangeId, DocId, EvidenceId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, SectionId,
-    TenderId, VersionId,
+    VersionId, WorkpackId,
 };
 use crate::org::Department;
 use crate::time::{Deadline, PlainDate, UtcMillis};
@@ -181,7 +181,8 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tender {
-    pub tender_id: TenderId,
+    /// The tender's Work Pack, whose ID is the name of the tender's creation event.
+    pub tender_id: WorkpackId,
     pub org_id: OrgId,
     pub title: NonEmptyText,
     pub buyer: Option<String>,
@@ -248,7 +249,6 @@ pub struct SectionVersion {
     pub version_id: VersionId,
     pub seq: u32,
     pub author_key_id: KeyId,
-    pub sha256: Sha256Hex,
     pub parent_version_id: Option<VersionId>,
     pub created_at: UtcMillis,
 }

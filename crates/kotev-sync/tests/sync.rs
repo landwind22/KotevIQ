@@ -16,10 +16,10 @@ use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{EventId, VersionId};
 use kotev_domain::tender::DocKind;
 use kotev_sync::folder::{FolderTransport, OBJECT_EXISTS};
-use kotev_sync::round::{NAME_MISMATCH, NAME_TAKEN, SECTION_FILE_MISSING, SECTION_FILE_NOT_LISTED};
+use kotev_sync::round::{NAME_TAKEN, SECTION_FILE_MISSING, SECTION_FILE_NOT_LISTED};
 use kotev_sync::{PullReport, PushReport};
 use kotev_testkit::World;
-use kotev_testkit::fixtures::id;
+use kotev_testkit::fixtures::event;
 use tempfile::TempDir;
 
 /// Every file under `dir`, by path, with its bytes.
@@ -68,9 +68,13 @@ fn uc_06_pcs_exchange_a_scripted_tender_through_a_shared_folder_and_reach_the_sa
         assert!(fold.rejected.is_empty() && fold.pending.is_empty());
     }
     let version_id: VersionId = folds[0].state.sections[&world.hse_section].versions.last().unwrap().version_id;
-    let draft = team.peer(world.hse_lead).files.draft(version_id).unwrap();
+    let draft = team.peer(world.hse_lead).files.draft(team.workpack_id(), version_id).unwrap();
     for peer in team.peers.values() {
-        assert_eq!(peer.files.draft(version_id).as_ref(), Some(&draft), "every PC holds the decrypted section");
+        assert_eq!(
+            peer.files.draft(team.workpack_id(), version_id).as_ref(),
+            Some(&draft),
+            "every PC holds the decrypted section"
+        );
         assert_eq!(peer.queued(), Vec::new());
     }
     for (path, bytes) in files_under(dir.path()) {
@@ -140,15 +144,17 @@ fn n_17_a_tampered_envelope_is_refused_and_reported_while_the_others_still_apply
     bytes[at] = if bytes[at] == b'A' { b'B' } else { b'A' };
     fs::write(&tampered, bytes).unwrap();
     // A valid envelope copied under another event's name.
-    let renamed = id::<EventId>(9_999_999);
+    let renamed = event(9_999_999);
     fs::copy(event_file(&dir, &team, docs[0]), event_file(&dir, &team, renamed)).unwrap();
 
     let report = team.peer(hse).sync.pull(team.workpack_id()).unwrap();
 
-    assert_eq!(
-        report.refused,
-        vec![(ObjectName::event(docs[1]), envelope::BAD_SIGNATURE), (ObjectName::event(renamed), NAME_MISMATCH)]
-    );
+    let mut refused = report.refused.clone();
+    refused.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut expected =
+        vec![(ObjectName::event(docs[1]), envelope::BAD_SIGNATURE), (ObjectName::event(renamed), envelope::WRONG_NAME)];
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(refused, expected, "names are hashes, so the listing has no time order");
     assert_eq!(sorted(&report.stored), sorted(&[docs[0], docs[2]]));
     assert_eq!(report.pending, vec![docs[2]], "the last document waits for the refused one, its parent");
     assert!(team.fold(hse).applied.contains(&docs[0]));
@@ -176,7 +182,7 @@ fn ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypti
     let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
     assert_eq!(report.refused, vec![(name.clone(), object::OBJECT_FINGERPRINT)]);
     assert_eq!(report.stored.len(), 2, "the events themselves still arrive");
-    assert_eq!(bid_manager.files.draft(version_id), None);
+    assert_eq!(bid_manager.files.draft(team.workpack_id(), version_id), None);
     assert_eq!(
         transport.put(team.workpack_id(), &name, &original),
         Err(OBJECT_EXISTS),
@@ -190,7 +196,10 @@ fn ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypti
     transport.put(team.workpack_id(), &name, &original).unwrap();
     let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
     assert_eq!(report.section_files, vec![version_id]);
-    assert_eq!(bid_manager.files.draft(version_id), team.peer(world.hse_lead).files.draft(version_id));
+    assert_eq!(
+        bid_manager.files.draft(team.workpack_id(), version_id),
+        team.peer(world.hse_lead).files.draft(team.workpack_id(), version_id)
+    );
 }
 
 #[test]
@@ -222,7 +231,7 @@ fn a_foreign_file_in_the_folder_is_ignored() {
         fs::write(path, b"not ours").unwrap();
     }
     fs::create_dir_all(pack.join("events/archive")).unwrap();
-    fs::create_dir_all(pack.join(format!("events/{}.json", id::<EventId>(9_999_998)))).unwrap();
+    fs::create_dir_all(pack.join(format!("events/{}.json", event(9_999_998)))).unwrap();
 
     assert_eq!(content(&transport.list(team.workpack_id()).unwrap()), vec![ObjectName::event(created)]);
     for key in [script.hse_lead, script.finance_lead] {
@@ -280,8 +289,11 @@ fn a_push_retried_after_a_crash_finds_its_own_upload_although_sealing_draws_a_ne
     assert_eq!(bid_manager.queued().len(), 1, "the event stays queued");
 }
 
+/// A batch is stored keyed by its Work Pack and each event's name, so no other Work Pack can
+/// make the store refuse one event of it. A batch that fails for another reason, a full disk,
+/// is reported whole and fetched again by the next pull.
 #[test]
-fn delivery_a_batch_the_store_refuses_is_retried_one_event_at_a_time() {
+fn delivery_a_batch_the_store_refuses_is_reported_and_taken_by_the_next_pull() {
     let (_dir, transport) = shared_folder();
     let mut script = World::new();
     script.create_tender();
@@ -294,7 +306,10 @@ fn delivery_a_batch_the_store_refuses_is_retried_one_event_at_a_time() {
     let hse = team.peer(script.hse_lead);
     hse.events.fail_commits.store(1, Ordering::SeqCst);
     let report = hse.sync.pull(team.workpack_id()).unwrap();
+    assert_eq!(report.stored, Vec::new());
+    assert_eq!(sorted(&report.failed.iter().map(|(id, _)| *id).collect::<Vec<_>>()), sorted(&written));
 
+    let report = hse.sync.pull(team.workpack_id()).unwrap();
     assert_eq!(sorted(&report.stored), sorted(&written));
     assert_eq!(report.failed, Vec::new());
     assert_eq!(team.fold(script.hse_lead).applied.len(), written.len());
@@ -312,7 +327,7 @@ fn uc_06_a_version_whose_local_file_is_altered_or_missing_does_not_leave() {
 
     hse.files.keep(team.workpack_id(), version_id, b"not what the event fingerprints", b"");
     assert_eq!(hse.sync.push(), PushReport { uploaded: Vec::new(), stopped: Some(object::OBJECT_FINGERPRINT) });
-    hse.files.forget(version_id);
+    hse.files.forget(team.workpack_id(), version_id);
     assert_eq!(hse.sync.push(), PushReport { uploaded: Vec::new(), stopped: Some(SECTION_FILE_MISSING) });
     let stored = content(&transport.list(team.workpack_id()).unwrap());
     assert_eq!(stored.len(), world.events.len() - 2, "nothing of it left");

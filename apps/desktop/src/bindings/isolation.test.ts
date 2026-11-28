@@ -7,14 +7,15 @@ type Hook = (message: Message) => Message;
 // The isolation app is a plain script that sets a global, so the test runs it the same way.
 new Function(hookSource)();
 const hook = (window as unknown as { __TAURI_ISOLATION_HOOK__: Hook }).__TAURI_ISOLATION_HOOK__;
-const tenderId = "01a0c450-6c0a-700a-8000-00000000000a";
+const tenderId = "82741580994927f847bf653b6b0092409909374dcd16cc2fb9e2d7aad3be8676";
+const docId = "01a0c450-6c0a-700a-8000-00000000000a";
 
 describe("the isolation hook", () => {
   it("passes the app's commands with exactly their arguments", () => {
     for (const message of [
       { cmd: "session", payload: {} },
       { cmd: "authority_desk", payload: { tenderId } },
-      { cmd: "open_source", payload: { docId: tenderId, page: 3 } },
+      { cmd: "open_source", payload: { docId, page: 3 } },
       { cmd: "plugin:updater|check", payload: { anything: "the capability decides" } },
     ]) {
       expect(hook(message)).toEqual(message);
@@ -27,9 +28,11 @@ describe("the isolation hook", () => {
       { tenderId, file_path: "/home/lead/itt.pdf" },
       {},
       { tenderId: tenderId.toUpperCase() },
+      { tenderId: docId },
     ]) {
       expect(hook({ cmd: "my_section", payload }).cmd).toBe("refused_by_isolation");
     }
-    expect(hook({ cmd: "open_source", payload: { docId: tenderId, page: 0 } }).cmd).toBe("refused_by_isolation");
+    expect(hook({ cmd: "open_source", payload: { docId, page: 0 } }).cmd).toBe("refused_by_isolation");
+    expect(hook({ cmd: "open_source", payload: { docId: tenderId, page: 3 } }).cmd).toBe("refused_by_isolation");
   });
 });

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use kotev_domain::ids::{KeyId, MilestoneId, NotificationId, TenderId};
+use kotev_domain::ids::{KeyId, MilestoneId, NotificationId, WorkpackId};
 use kotev_domain::notification::{AlertCode, NotificationStatus};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Channel, TenderStatus};
@@ -73,7 +73,7 @@ impl Reminder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Slot {
     pub scheduled_at: UtcMillis,
-    pub tender_id: TenderId,
+    pub tender_id: WorkpackId,
     /// The deadline the slot was planned for, which every external reminder states (C-12). A
     /// moved deadline makes every slot a new one, even one at the same time as an old slot, so
     /// a row of the old deadline can never stand for, or outrank, a row of the new one.

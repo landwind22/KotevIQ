@@ -1,6 +1,6 @@
 {
   "tender": {
-    "tender_id": "01a0c450-6c0a-700a-8000-00000000000a",
+    "tender_id": "82741580994927f847bf653b6b0092409909374dcd16cc2fb9e2d7aad3be8676",
     "org_id": "01a0c450-6c05-7005-8000-000000000005",
     "title": "Gas Pipeline EPC, Lot 2",
     "buyer": "National Energy Authority",
@@ -37,21 +37,21 @@
         "gate_open": 1,
         "lines": [
           {
-            "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+            "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
             "weight": 1000,
             "score": "half",
             "reason": "partly_met",
             "blocks_gate": true
           },
           {
-            "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
+            "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
             "weight": 1000,
             "score": "full",
             "reason": "met_with_evidence",
             "blocks_gate": false
           },
           {
-            "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
+            "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
             "weight": 1000,
             "score": "full",
             "reason": "met_with_evidence",
@@ -66,14 +66,14 @@
         "gate_open": 1,
         "lines": [
           {
-            "req_id": "01a0c46e-f086-7486-8000-0000001e8486",
+            "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
             "weight": 1000,
             "score": "zero",
             "reason": "not_answered_yet",
             "blocks_gate": true
           },
           {
-            "req_id": "01a0c46e-f087-7487-8000-0000001e8487",
+            "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
             "weight": 1000,
             "score": "zero",
             "reason": "not_answered_yet",
@@ -96,10 +96,9 @@
       "status": "published",
       "versions": [
         {
-          "version_id": "01a0c47e-32c1-76c1-8000-0000002dc6c1",
+          "version_id": "04d34e6c40af9db64be799e5a36e38e1e41acf9f12fbbccfb1de1894ca3a5a60",
           "seq": 1,
           "author_key_id": "01a0c450-6c03-7003-8000-000000000003",
-          "sha256": "aeea7bb283d1efd93a730dd2cf26b0b135e7f514987ec70326223b45275fc834",
           "parent_version_id": null,
           "created_at": 1801558800000
         }
@@ -115,7 +114,7 @@
   ],
   "requirements": [
     {
-      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
       "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
       "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
       "shared_with": [],
@@ -135,7 +134,7 @@
       "extracted_at": 1801472400000
     },
     {
-      "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
+      "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
       "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
       "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
       "shared_with": [],
@@ -163,7 +162,7 @@
       "extracted_at": 1801472400000
     },
     {
-      "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
+      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
       "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
       "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
       "shared_with": [],
@@ -191,7 +190,7 @@
       "extracted_at": 1801472400000
     },
     {
-      "req_id": "01a0c46e-f086-7486-8000-0000001e8486",
+      "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
       "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
       "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
       "shared_with": [],
@@ -211,7 +210,7 @@
       "extracted_at": 1801472400000
     },
     {
-      "req_id": "01a0c46e-f087-7487-8000-0000001e8487",
+      "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
       "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
       "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
       "shared_with": [],
@@ -234,7 +233,7 @@
   "missing_items": [
     {
       "item_id": "01a0c450-6f20-7320-8000-000000000320",
-      "req_id": "01a0c46e-f086-7486-8000-0000001e8486",
+      "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
       "brief": "Bank-issued bid security, 2% of the tender price",
       "required_format": "PDF",
       "standard_ref": null,

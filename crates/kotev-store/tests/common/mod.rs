@@ -22,7 +22,7 @@ use kotev_domain::tender::{
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::Store;
-use kotev_testkit::fakes::{FakeDigest, FixedRoster, ManualClock, MemoryPolicy, SeqIds};
+use kotev_testkit::fakes::{FakeDigest, FakeNames, FixedRoster, ManualClock, MemoryPolicy, SeqIds};
 use kotev_testkit::fixtures::{date, evidence, sha, text, ts, tz};
 use kotev_testkit::{ReqSpec, World};
 use rusqlite::Connection;
@@ -173,6 +173,7 @@ pub(crate) fn service(store: Arc<Store>, world: &World, now: UtcMillis) -> WorkP
         store,
         clock: Arc::new(ManualClock::at(now)),
         ids: Arc::new(SeqIds::from(500_000)),
+        names: Arc::new(FakeNames),
         digest: Arc::new(FakeDigest),
         readiness: Arc::new(Rail),
         rosters: Arc::new(FixedRoster(world.roster.clone())),

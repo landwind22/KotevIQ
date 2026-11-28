@@ -15,9 +15,10 @@
 //! `recipient` is `{"device":"<device ID>"}` or `"recovery"`. Like an envelope, a grant has
 //! exactly one byte form, a size bound, and a signature over a [`Framed`] message.
 //!
-//! The PC that created the Work Pack adds `"creation_nonce":"<32 hex>"` before the signature
-//! when it grants the first key. That nonce and its device ID derive the Work Pack ID
-//! ([`crate::creation`]), which is how every PC can tell the creator's grant from any other.
+//! The PC that created the Work Pack adds `"creation":"<64 hex>"` before the signature when it
+//! grants the first key: the content hash of its creation event. With its device ID that hash
+//! names the Work Pack ([`crate::names::creation_workpack`]), which is how every PC can tell
+//! the creator's grant from any other.
 //!
 //! # What a grant proves, and what the caller still decides
 //!
@@ -32,16 +33,16 @@
 //! grant under a new epoch's name.
 
 use kotev_app::ports::{ObjectKind, ObjectName, PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{CreationNonce, DeviceId, WorkpackId};
+use kotev_domain::ids::{ContentHash, DeviceId, WorkpackId};
 use serde::{Deserialize, Serialize};
 
 use crate::b64;
 use crate::content_key::{ContentKey, ContentKeyId};
-use crate::creation;
 use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic};
 use crate::directory::VerifiedDirectory;
 use crate::entropy::Entropy;
 use crate::framing::Framed;
+use crate::names;
 use crate::recovery::{RecoveryKey, RecoveryPublic};
 use crate::signature::Signature;
 use crate::wrap::{SEALED_LEN, WrappedKey, unwrap_key, unwrap_with_recovery, wrap_for_recovery, wrap_key};
@@ -106,8 +107,9 @@ pub struct GrantMeta {
     pub recipient: Recipient,
     /// The device that signed it. The caller decides whether that device may grant this epoch.
     pub granted_by: DeviceId,
-    /// The nonce of the Work Pack's `TenderCreated`, when the creating PC grants the first key.
-    pub creation_nonce: Option<CreationNonce>,
+    /// The content hash of the Work Pack's `TenderCreated`, when the creating PC grants the
+    /// first key.
+    pub creation: Option<ContentHash>,
 }
 
 impl GrantMeta {
@@ -145,7 +147,7 @@ struct Wire {
     granted_by: DeviceId,
     /// Left out when absent, so a grant has one byte form either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    creation_nonce: Option<CreationNonce>,
+    creation: Option<ContentHash>,
     signature: Signature,
 }
 
@@ -156,7 +158,7 @@ impl Wire {
             epoch: self.key_epoch,
             recipient: self.recipient,
             granted_by: self.granted_by,
-            creation_nonce: self.creation_nonce,
+            creation: self.creation,
         }
     }
 }
@@ -170,14 +172,14 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
         SIGNATURE_DOMAIN,
         &[
             &FORMAT_VERSION.to_be_bytes(),
-            &meta.workpack_id.get().get().into_bytes(),
+            &meta.workpack_id.to_bytes(),
             &meta.epoch.to_be_bytes(),
             &[kind],
             &device,
             sealed,
             &meta.granted_by.get().get().into_bytes(),
-            // Empty when absent. A nonce is 16 bytes, so the two cannot be confused.
-            &meta.creation_nonce.map(|nonce| nonce.to_bytes().to_vec()).unwrap_or_default(),
+            // Empty when absent. A hash is 32 bytes, so the two cannot be confused.
+            &meta.creation.map(|content| content.to_bytes().to_vec()).unwrap_or_default(),
         ],
     )
 }
@@ -186,9 +188,9 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
 /// Authority signed.
 ///
 /// - The key of epoch 1 comes from the PC that created the Work Pack. Its grant carries the
-///   creation nonce, and the Work Pack ID must be the one derived from the granting device
-///   and that nonce ([`creation::created_by`]). No other key holder can sign such a grant, so
-///   none can put a key of its own making into another PC's first slot.
+///   content hash of the creation event, and the Work Pack ID must be the name that hash has
+///   for the granting device ([`names::creation_workpack`]). No other key holder signed that
+///   creation event, so none can put a key of its own making into another PC's first slot.
 /// - The Authority's device may grant any epoch, the first included. It passes the earlier
 ///   keys to a PC it adds later (UC-16), when the creator's PC may be long gone.
 /// - The key of any later epoch comes from a rotation, so only the Authority's device may
@@ -196,7 +198,7 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
 ///
 /// # The limit of this rule
 ///
-/// The creator is known by derivation, not by its status in the directory, so that a PC
+/// The creator is known by the hash, not by its status in the directory, so that a PC
 /// which takes the first key up late still accepts it after the creator's PC was removed.
 /// The cost: a removed creator PC that can still write to the Work Pack can fill the first
 /// slot of a PC added afterwards, for the tenders it created, before the Authority does. Names
@@ -204,8 +206,9 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
 /// the epoch as refused. This denies access. It discloses nothing.
 pub fn may_grant(directory: &VerifiedDirectory, grant: &GrantMeta) -> bool {
     let by_the_authority = directory.authority_device() == Some(grant.granted_by);
-    let by_the_creator =
-        grant.creation_nonce.is_some_and(|nonce| creation::created_by(grant.workpack_id, grant.granted_by, &nonce));
+    let by_the_creator = grant.creation.is_some_and(|content| {
+        names::creation_workpack(ContentKeyId::FIRST_EPOCH, grant.granted_by, content) == grant.workpack_id
+    });
     match grant.epoch {
         0 => false,
         ContentKeyId::FIRST_EPOCH => by_the_authority || by_the_creator,
@@ -218,13 +221,13 @@ pub fn may_grant(directory: &VerifiedDirectory, grant: &GrantMeta) -> bool {
 /// Take the recipient's public key from a verified device directory, never from the Work
 /// Pack host. Whoever supplies that key receives the tender key.
 ///
-/// `creation_nonce` is the nonce of the Work Pack's `TenderCreated`. The PC that created the
+/// `creation` is the content hash of the Work Pack's `TenderCreated`. The PC that created the
 /// Work Pack passes it when it grants the first key, and every other grant passes `None`.
 pub fn issue(
     key: &ContentKey,
     recipient: GrantTo<'_>,
     granter: &DeviceIdentity,
-    creation_nonce: Option<CreationNonce>,
+    creation: Option<ContentHash>,
     entropy: &dyn Entropy,
 ) -> PortResult<Grant> {
     let (recipient, sealed) = match recipient {
@@ -232,7 +235,7 @@ pub fn issue(
         GrantTo::Recovery(recovery) => (Recipient::Recovery, wrap_for_recovery(key, recovery.agreement(), entropy)?),
     };
     let ContentKeyId { workpack_id, epoch } = key.id();
-    let meta = GrantMeta { workpack_id, epoch, recipient, granted_by: granter.device_id(), creation_nonce };
+    let meta = GrantMeta { workpack_id, epoch, recipient, granted_by: granter.device_id(), creation };
     let signature = granter.sign(&signed_message(&meta, &b64::decode_array(&sealed).ok_or(MALFORMED)?));
     let wire = Wire {
         v: FORMAT_VERSION,
@@ -241,7 +244,7 @@ pub fn issue(
         recipient,
         sealed,
         granted_by: meta.granted_by,
-        creation_nonce,
+        creation,
         signature,
     };
     Ok(Grant { name: meta.name(), bytes: serde_json::to_vec(&wire).map_err(|_| MALFORMED)? })
@@ -256,15 +259,15 @@ pub fn issue_to_all(
     key: &ContentKey,
     directory: &VerifiedDirectory,
     granter: &DeviceIdentity,
-    creation_nonce: Option<CreationNonce>,
+    creation: Option<ContentHash>,
     entropy: &dyn Entropy,
 ) -> PortResult<Vec<Grant>> {
     let devices = directory.active_devices();
     let mut grants = devices
         .iter()
-        .map(|device| issue(key, GrantTo::Device(device), granter, creation_nonce, entropy))
+        .map(|device| issue(key, GrantTo::Device(device), granter, creation, entropy))
         .collect::<PortResult<Vec<_>>>()?;
-    grants.push(issue(key, GrantTo::Recovery(&directory.recovery_public()), granter, creation_nonce, entropy)?);
+    grants.push(issue(key, GrantTo::Recovery(&directory.recovery_public()), granter, creation, entropy)?);
     Ok(grants)
 }
 
@@ -365,11 +368,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use kotev_testkit::fixtures::id;
+    use kotev_testkit::fixtures::{id, workpack};
     use proptest::prelude::*;
 
     use super::*;
     use crate::entropy::SeededEntropy;
+
+    const WP: WorkpackId = WorkpackId::from_bytes([50; 32]);
 
     /// An Authority PC that grants, two team PCs, the recovery key, and a tender key in epoch 1.
     struct Scene {
@@ -389,7 +394,7 @@ mod tests {
         let other = DeviceIdentity::generate(id(104), &entropy).unwrap();
         let devices = vec![authority.public().unwrap(), member.public().unwrap(), other.public().unwrap()];
         let recovery = RecoveryKey::generate(&entropy).unwrap();
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(WP, &entropy).unwrap();
         Scene { entropy, authority, member, other, devices, recovery, key }
     }
 
@@ -437,7 +442,7 @@ mod tests {
         let grant = scene.grant_to(&scene.member);
         assert_eq!(grant.name, ObjectName::key_grant(1, scene.member.device_id()));
 
-        let (key, signed) = accept(&grant.bytes, &grant.name, id(50), &scene.devices[..], &scene.member).unwrap();
+        let (key, signed) = accept(&grant.bytes, &grant.name, WP, &scene.devices[..], &scene.member).unwrap();
         assert!(key.same_as(&scene.key));
         assert_eq!(signed.granted_by, scene.authority.device_id());
     }
@@ -469,7 +474,7 @@ mod tests {
         let scene = scene();
         let grant = scene.grant_to(&scene.member);
         let alterations: [Alteration; 6] = [
-            ("workpack_id", |w| w.workpack_id = id(9_002)),
+            ("workpack_id", |w| w.workpack_id = WorkpackId::from_bytes([92; 32])),
             ("key_epoch", |w| w.key_epoch += 1),
             ("recipient", |w| w.recipient = Recipient::Device(id(104))),
             ("sealed", |w| w.sealed = flip_first_byte(&w.sealed)),
@@ -495,8 +500,10 @@ mod tests {
     fn a_sealed_key_does_not_open_for_another_epoch_or_work_pack_even_when_a_registered_device_signs_it_again() {
         let scene = scene();
         let grant = scene.grant_to(&scene.member);
-        let alterations: [Alteration; 2] =
-            [("key_epoch", |w| w.key_epoch += 1), ("workpack_id", |w| w.workpack_id = id(9_002))];
+        let alterations: [Alteration; 2] = [
+            ("key_epoch", |w| w.key_epoch += 1),
+            ("workpack_id", |w| w.workpack_id = WorkpackId::from_bytes([92; 32])),
+        ];
         for (field, alter) in alterations {
             let (wire, bytes) = Scene::altered(&grant, alter, Some(&scene.other));
             let opened = accept(&bytes, &wire.meta().name(), wire.workpack_id, &scene.devices[..], &scene.member);
@@ -519,7 +526,7 @@ mod tests {
         let new_name = ObjectName::key_grant(2, scene.member.device_id());
 
         assert_eq!(scene.accept(&old.bytes, &new_name, &scene.member), Err(WRONG_SLOT));
-        assert_eq!(verify(&old.bytes, &new_name, id(50), &scene.devices[..]), Err(WRONG_SLOT));
+        assert_eq!(verify(&old.bytes, &new_name, WP, &scene.devices[..]), Err(WRONG_SLOT));
         assert_eq!(scene.accept(&old.bytes, &old.name, &scene.member), Ok(scene.authority.device_id()));
     }
 
@@ -536,7 +543,7 @@ mod tests {
         assert_eq!(scene.accept(&theirs.bytes, &theirs.name, &scene.member), Err(FOR_ANOTHER_RECIPIENT));
         assert_eq!(scene.accept(&recovery.bytes, &recovery.name, &scene.member), Err(FOR_ANOTHER_RECIPIENT));
         // A grant of another tender, served from this tender's Work Pack.
-        let elsewhere = ContentKey::first(id(51), &scene.entropy).unwrap();
+        let elsewhere = ContentKey::first(workpack(51), &scene.entropy).unwrap();
         let foreign =
             issue(&elsewhere, GrantTo::Device(&scene.member.public().unwrap()), &scene.authority, None, &scene.entropy)
                 .unwrap();
@@ -566,17 +573,17 @@ mod tests {
         assert_eq!(grant.name, ObjectName::recovery_grant(1));
 
         let (key, signed) =
-            accept_with_recovery(&grant.bytes, &grant.name, id(50), &scene.devices[..], &scene.recovery).unwrap();
+            accept_with_recovery(&grant.bytes, &grant.name, WP, &scene.devices[..], &scene.recovery).unwrap();
         assert!(key.same_as(&scene.key));
         assert_eq!(signed.granted_by, scene.authority.device_id());
 
         let another_kit = RecoveryKey::generate(&scene.entropy).unwrap();
-        let with_another = accept_with_recovery(&grant.bytes, &grant.name, id(50), &scene.devices[..], &another_kit);
+        let with_another = accept_with_recovery(&grant.bytes, &grant.name, WP, &scene.devices[..], &another_kit);
         assert_eq!(with_another.map(|_| ()), Err(SEALED_KEY));
         // A device grant is not a recovery grant, whatever key is tried on it.
         let device_grant = scene.grant_to(&scene.member);
         let as_recovery =
-            accept_with_recovery(&device_grant.bytes, &device_grant.name, id(50), &scene.devices[..], &scene.recovery);
+            accept_with_recovery(&device_grant.bytes, &device_grant.name, WP, &scene.devices[..], &scene.recovery);
         assert_eq!(as_recovery.map(|_| ()), Err(FOR_ANOTHER_RECIPIENT));
     }
 
@@ -585,7 +592,7 @@ mod tests {
         let scene = scene();
         let grant = scene.grant_to(&scene.member);
         let json: serde_json::Value = serde_json::from_slice(&grant.bytes).unwrap();
-        let check = |bytes: &[u8]| verify(bytes, &grant.name, id(50), &scene.devices[..]).map(|_| ());
+        let check = |bytes: &[u8]| verify(bytes, &grant.name, WP, &scene.devices[..]).map(|_| ());
 
         assert_eq!(check(&grant.bytes), Ok(()));
         assert_eq!(check(&[&grant.bytes[..], &b"\n"[..]].concat()), Err(NOT_CANONICAL));
@@ -616,7 +623,7 @@ mod tests {
         ];
         for (case, bytes) in cases {
             assert_ne!(bytes, grant.bytes, "{case}");
-            assert_eq!(verify(&bytes, &grant.name, id(50), &scene.devices[..]), Err(MALFORMED), "{case}");
+            assert_eq!(verify(&bytes, &grant.name, WP, &scene.devices[..]), Err(MALFORMED), "{case}");
         }
     }
 
@@ -627,7 +634,7 @@ mod tests {
         for position in 0..grant.bytes.len() {
             let mut changed = grant.bytes.clone();
             changed[position] ^= 0x01;
-            let verified = verify(&changed, &grant.name, id(50), &scene.devices[..]).map(|_| ());
+            let verified = verify(&changed, &grant.name, WP, &scene.devices[..]).map(|_| ());
             assert!(verified.is_err(), "byte {position}");
             assert_eq!(scene.accept(&changed, &grant.name, &scene.member).map(|_| ()), verified, "byte {position}");
         }
@@ -637,15 +644,15 @@ mod tests {
     fn verify_reads_the_clear_fields_without_any_private_key() {
         let scene = scene();
         let grant = scene.recovery_grant();
-        let meta = verify(&grant.bytes, &grant.name, id(50), &scene.devices[..]).unwrap();
+        let meta = verify(&grant.bytes, &grant.name, WP, &scene.devices[..]).unwrap();
         assert_eq!(
             meta,
             GrantMeta {
-                workpack_id: id(50),
+                workpack_id: WP,
                 epoch: 1,
                 recipient: Recipient::Recovery,
                 granted_by: scene.authority.device_id(),
-                creation_nonce: None,
+                creation: None,
             }
         );
         assert_eq!(meta.name(), grant.name);
@@ -680,50 +687,52 @@ mod tests {
     fn c_the_first_key_comes_from_the_creator_or_the_authority_and_a_later_key_only_from_the_authority() {
         let scene = scene();
         let directory = directory_of(&scene);
-        let nonce = CreationNonce::from_bytes([3; 16]);
-        // The lead on PC 103 opened this Work Pack, so its ID is the one that PC derives.
-        let created = creation::workpack_id(id(103), &nonce, kotev_testkit::fixtures::ts("2027-01-10T09:00:00Z"));
-        let grant = |epoch, granted_by, creation_nonce| GrantMeta {
+        let content = ContentHash::from_bytes([3; 32]);
+        // The lead on PC 103 opened this Work Pack, so its ID is the name of that PC's creation event.
+        let created = names::creation_workpack(1, id(103), content);
+        let grant = |epoch, granted_by, creation| GrantMeta {
             workpack_id: created,
             epoch,
             recipient: Recipient::Recovery,
             granted_by,
-            creation_nonce,
+            creation,
         };
         let (authority, creator, inactive, stranger) = (id(101), id(103), id(104), id(900));
-        let allowed = |epoch: u32, creation_nonce| {
+        let allowed = |epoch: u32, creation| {
             [authority, creator, inactive, stranger]
-                .map(|device| may_grant(&directory, &grant(epoch, device, creation_nonce)))
+                .map(|device| may_grant(&directory, &grant(epoch, device, creation)))
         };
 
-        assert_eq!(allowed(1, Some(nonce)), [true, true, false, false], "epoch 1: its creator, and the Authority");
+        assert_eq!(allowed(1, Some(content)), [true, true, false, false], "epoch 1: its creator, and the Authority");
         assert_eq!(allowed(1, None), [true, false, false, false], "a member that cannot show it created the Work Pack");
-        let another = Some(CreationNonce::from_bytes([4; 16]));
-        assert_eq!(allowed(1, another), [true, false, false, false], "a nonce the Work Pack ID is not derived from");
-        assert_eq!(allowed(2, Some(nonce)), [true, false, false, false], "a rotated epoch: the Authority only");
-        assert_eq!(allowed(u32::MAX, Some(nonce)), [true, false, false, false]);
-        assert_eq!(allowed(0, Some(nonce)), [false; 4], "no tender has an epoch 0");
+        let another = Some(ContentHash::from_bytes([4; 32]));
+        assert_eq!(allowed(1, another), [true, false, false, false], "a creation event the Work Pack is not named by");
+        assert_eq!(allowed(2, Some(content)), [true, false, false, false], "a rotated epoch: the Authority only");
+        assert_eq!(allowed(u32::MAX, Some(content)), [true, false, false, false]);
+        assert_eq!(allowed(0, Some(content)), [false; 4], "no tender has an epoch 0");
     }
 
     #[test]
-    fn c_a_first_key_grant_carries_the_creation_nonce_under_the_signature() {
+    fn c_a_first_key_grant_carries_the_creation_hash_under_the_signature() {
         let scene = scene();
-        let nonce = CreationNonce::from_bytes([3; 16]);
+        let content = ContentHash::from_bytes([3; 32]);
         let member = scene.member.public().unwrap();
-        let grant = issue(&scene.key, GrantTo::Device(&member), &scene.other, Some(nonce), &scene.entropy).unwrap();
+        let grant = issue(&scene.key, GrantTo::Device(&member), &scene.other, Some(content), &scene.entropy).unwrap();
         let text = String::from_utf8(grant.bytes.clone()).unwrap();
-        assert!(text.contains(&format!(
-            "\"granted_by\":\"{}\",\"creation_nonce\":\"{nonce}\",\"signature\"",
-            id::<DeviceId>(104)
-        )));
+        assert!(
+            text.contains(&format!(
+                "\"granted_by\":\"{}\",\"creation\":\"{content}\",\"signature\"",
+                id::<DeviceId>(104)
+            ))
+        );
 
-        let (_, signed) = accept(&grant.bytes, &grant.name, id(50), &scene.devices[..], &scene.member).unwrap();
-        assert_eq!(signed.creation_nonce, Some(nonce));
+        let (_, signed) = accept(&grant.bytes, &grant.name, WP, &scene.devices[..], &scene.member).unwrap();
+        assert_eq!(signed.creation, Some(content));
 
-        // Another member's nonce put in its place, or the nonce taken out, breaks the signature.
-        let swapped = text.replace(&nonce.to_string(), &CreationNonce::from_bytes([4; 16]).to_string());
-        let stripped = text.replace(&format!(",\"creation_nonce\":\"{nonce}\""), "");
-        let spelled_null = text.replace(&format!("\"{nonce}\""), "null");
+        // Another member's hash put in its place, or the hash taken out, breaks the signature.
+        let swapped = text.replace(&content.to_string(), &ContentHash::from_bytes([4; 32]).to_string());
+        let stripped = text.replace(&format!(",\"creation\":\"{content}\""), "");
+        let spelled_null = text.replace(&format!("\"{content}\""), "null");
         for (case, bytes, refusal) in [
             ("swapped", swapped, BAD_SIGNATURE),
             ("stripped", stripped, BAD_SIGNATURE),

@@ -16,9 +16,9 @@ use crate::canonical;
 /// (`kotev_app::ports::ObjectName`); a test pins the two together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjectName {
-    /// `events/<event uuid>.json`: one signed, encrypted event envelope.
+    /// `events/<event hash>.json`: one signed, encrypted event envelope.
     Event(EventId),
-    /// `objects/<version uuid>.bin`: one sealed section version.
+    /// `objects/<version hash>.bin`: one sealed section version.
     SectionVersion(VersionId),
     /// `keys/<epoch>-<device uuid>.json`: a content key sealed to one device.
     KeyGrant { epoch: u32, device_id: DeviceId },
@@ -220,7 +220,7 @@ impl Store for MemoryStore {
 #[cfg(test)]
 mod tests {
     use kotev_app::ports::{ObjectKind, ObjectName as ClientName};
-    use kotev_testkit::fixtures::id;
+    use kotev_testkit::fixtures::{event, id, version};
 
     use super::*;
 
@@ -228,8 +228,8 @@ mod tests {
     fn each_name_is_spelled_exactly_as_the_client_spells_it() {
         let device_id: DeviceId = id(103);
         let pairs = [
-            (ObjectName::Event(id(1)), ClientName::of(ObjectKind::Event(id(1)))),
-            (ObjectName::SectionVersion(id(2)), ClientName::of(ObjectKind::SectionVersion(id(2)))),
+            (ObjectName::Event(event(1)), ClientName::of(ObjectKind::Event(event(1)))),
+            (ObjectName::SectionVersion(version(2)), ClientName::of(ObjectKind::SectionVersion(version(2)))),
             (
                 ObjectName::KeyGrant { epoch: 0, device_id },
                 ClientName::of(ObjectKind::KeyGrant { epoch: 0, device_id }),
@@ -241,7 +241,7 @@ mod tests {
             assert_eq!(ObjectName::parse(theirs.as_str()), Some(ours));
         }
         // Restated from the specification, so a change on both sides at once still shows.
-        let event = "events/0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11.json";
+        let event = "events/975b0725ec64839e11537b60211ba57958d3fb6257961a2354c828a3888ae08c.json";
         assert_eq!(ObjectName::parse(event).map(|name| name.to_string()).as_deref(), Some(event));
         assert_eq!(ObjectName::KeyGrant { epoch: 3, device_id }.to_string(), format!("keys/3-{device_id}.json"));
         assert_eq!(ObjectName::RecoveryGrant { epoch: 3 }.to_string(), "keys/3-recovery.json");
@@ -251,11 +251,14 @@ mod tests {
     #[test]
     fn a_stored_name_of_any_other_shape_is_not_ours() {
         let uuid = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11";
+        let hash = "975b0725ec64839e11537b60211ba57958d3fb6257961a2354c828a3888ae08c";
         for hostile in [
             "events/../../secrets.json".to_owned(),
-            format!("events/{uuid}.json.tmp"),
-            format!("events/{}.json", uuid.to_uppercase()),
-            format!("objects/{uuid}.json"),
+            format!("events/{hash}.json.tmp"),
+            format!("events/{}.json", hash.to_uppercase()),
+            format!("events/{uuid}.json"),
+            format!("objects/{uuid}.bin"),
+            format!("objects/{hash}.json"),
             format!("keys/03-{uuid}.json"),
             "keys/3-Recovery.json".to_owned(),
             "keys/3.json".to_owned(),
@@ -274,8 +277,10 @@ mod tests {
     #[test]
     fn a_route_names_an_object_in_one_spelling_only() {
         let uuid = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11";
+        let hash = "975b0725ec64839e11537b60211ba57958d3fb6257961a2354c828a3888ae08c";
         let device_id: DeviceId = uuid.parse().unwrap();
-        assert_eq!(ObjectName::from_route(&format!("events/{uuid}")), Some(ObjectName::Event(uuid.parse().unwrap())));
+        assert_eq!(ObjectName::from_route(&format!("events/{hash}")), Some(ObjectName::Event(hash.parse().unwrap())));
+        assert_eq!(ObjectName::from_route(&format!("events/{uuid}")), None, "an event is named by a hash");
         assert_eq!(
             ObjectName::from_route(&format!("keys/12/{uuid}")),
             Some(ObjectName::KeyGrant { epoch: 12, device_id })
@@ -293,8 +298,8 @@ mod tests {
 
     #[test]
     fn each_kind_has_its_size_limit() {
-        assert_eq!(ObjectName::Event(id(1)).max_bytes(), 8 * 1024 * 1024);
-        assert_eq!(ObjectName::SectionVersion(id(1)).max_bytes(), 128 * 1024 * 1024);
+        assert_eq!(ObjectName::Event(event(1)).max_bytes(), 8 * 1024 * 1024);
+        assert_eq!(ObjectName::SectionVersion(version(1)).max_bytes(), 128 * 1024 * 1024);
         assert_eq!(ObjectName::RecoveryGrant { epoch: 1 }.max_bytes(), 2048);
         assert_eq!(ObjectName::KeyGrant { epoch: 1, device_id: id(1) }.max_bytes(), 2048);
         assert_eq!(ObjectName::Directory { serial: 1 }.max_bytes(), 64 * 1024);

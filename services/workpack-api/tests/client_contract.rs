@@ -12,7 +12,7 @@ use kotev_app::ports::{ObjectName, Transport};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::hosted::client::{HostedTransport, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT};
 use kotev_testkit::fakes::ManualClock;
-use kotev_testkit::fixtures::id;
+
 use kotev_workpack_api::MemoryStore;
 
 fn client(base_url: &str, device: &Device) -> HostedTransport {
@@ -54,7 +54,7 @@ async fn fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contrac
         assert_eq!(hse_lead.get(wp, &event_name), Ok(sealed));
         assert_eq!(hse_lead.get(wp, &grant), Ok(grant_bytes));
         assert_eq!(hse_lead.get(wp, &directory), Ok(signed_directory));
-        assert_eq!(hse_lead.get(wp, &ObjectName::event(id(9_999))), Err(NOT_ON_SERVER));
+        assert_eq!(hse_lead.get(wp, &ObjectName::event(kotev_testkit::fixtures::event(9_999))), Err(NOT_ON_SERVER));
 
         let outsider = client(&base_url, &org.outsider);
         assert_eq!(outsider.list(wp), Err(NOT_AUTHORISED));

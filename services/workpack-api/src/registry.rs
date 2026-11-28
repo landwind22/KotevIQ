@@ -144,7 +144,7 @@ impl DeviceDirectory for WorkpackDevices<'_> {
 mod tests {
     use kotev_crypto::DeviceIdentity;
     use kotev_crypto::entropy::SeededEntropy;
-    use kotev_testkit::fixtures::id;
+    use kotev_testkit::fixtures::{id, workpack};
     use serde_json::{Value, json};
 
     use super::*;
@@ -157,7 +157,7 @@ mod tests {
     fn file() -> Value {
         json!({
             "devices": [device(101), device(102), device(201)],
-            "workpacks": [{ "workpack_id": id::<WorkpackId>(50), "authority_device_id": id::<DeviceId>(101), "team_device_ids": [id::<DeviceId>(102)] }],
+            "workpacks": [{ "workpack_id": workpack(50), "authority_device_id": id::<DeviceId>(101), "team_device_ids": [id::<DeviceId>(102)] }],
         })
     }
 
@@ -168,10 +168,10 @@ mod tests {
     #[test]
     fn a_device_has_a_role_only_in_the_workpacks_that_list_it() {
         let registry = load(&file()).unwrap();
-        assert_eq!(registry.role(id(50), id(101)), Some(Role::Authority));
-        assert_eq!(registry.role(id(50), id(102)), Some(Role::Team));
-        assert_eq!(registry.role(id(50), id(201)), None, "registered, but not in this Work Pack");
-        assert_eq!(registry.role(id(52), id(101)), None, "an unknown Work Pack");
+        assert_eq!(registry.role(workpack(50), id(101)), Some(Role::Authority));
+        assert_eq!(registry.role(workpack(50), id(102)), Some(Role::Team));
+        assert_eq!(registry.role(workpack(50), id(201)), None, "registered, but not in this Work Pack");
+        assert_eq!(registry.role(workpack(52), id(101)), None, "an unknown Work Pack");
         assert!(registry.device(id(201)).is_some());
         assert!(registry.device(id(999)).is_none());
     }

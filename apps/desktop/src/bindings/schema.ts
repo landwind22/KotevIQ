@@ -5,13 +5,16 @@
 import { z } from "zod";
 
 const uuid7 = z.uuid({ version: "v7" });
-export const TenderId = uuid7.brand<"TenderId">();
+// A name made from content: 64 lower-case hex characters of SHA-256. A tender's ID is its
+// Work Pack's, the name of its creation event; a section version is named by its sealed file.
+const hashName = z.string().regex(/^[0-9a-f]{64}$/);
+export const TenderId = hashName.brand<"TenderId">();
 const SectionId = uuid7.brand<"SectionId">();
 const ReqId = uuid7.brand<"ReqId">();
 const KeyId = uuid7.brand<"KeyId">();
 export const DocId = uuid7.brand<"DocId">();
 const OrgId = uuid7.brand<"OrgId">();
-const VersionId = uuid7.brand<"VersionId">();
+const VersionId = hashName.brand<"VersionId">();
 const MissingItemId = uuid7.brand<"MissingItemId">();
 const EvidenceId = uuid7.brand<"EvidenceId">();
 const DeviceId = uuid7.brand<"DeviceId">();
@@ -92,7 +95,6 @@ const SectionVersion = z.strictObject({
   version_id: VersionId,
   seq: z.int().min(1),
   author_key_id: KeyId,
-  sha256: Sha256Hex,
   parent_version_id: VersionId.nullable(),
   created_at: UtcMillis,
 });

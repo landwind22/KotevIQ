@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::hlc::Hlc;
 use crate::ids::{
-    ApprovalId, CreationNonce, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId,
-    ReqId, SectionId, TenderId, VersionId, WorkpackId,
+    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, Salt,
+    SectionId, VersionId, WorkpackId,
 };
 use crate::org::Department;
 use crate::tender::{
@@ -23,25 +23,27 @@ use crate::time::{Deadline, PlainDate, UtcMillis};
 /// The fields of the sync envelope that travel in the clear, outside the ciphertext.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EventMeta {
+    /// The hash of the other three fields and of the payload's exact bytes. Nobody chooses it.
     pub event_id: EventId,
     pub workpack_id: WorkpackId,
     pub key_epoch: u32,
     pub device_id: DeviceId,
-    /// The author device's count of its own events in this Work Pack, starting at 1. A PC's
-    /// events apply only in this order, and a removal names the last number accepted.
-    pub seq: u64,
-    pub hlc: Hlc,
 }
 
 /// The payload schema version this build writes and reads. A build refuses a payload with any
 /// other version, so an old app never misreads an event from a newer one.
 pub const PAYLOAD_SCHEMA_VERSION: u16 = 1;
 
-/// What the ciphertext decrypts to.
+/// What the ciphertext decrypts to. Its exact bytes are part of the event's name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventPayload {
     /// Schema version of the body.
     pub v: u16,
+    pub salt: Salt,
+    /// The author device's count of its own events in this Work Pack, starting at 1. A PC's
+    /// events apply only in this order, and a removal names the last number accepted.
+    pub seq: u64,
+    pub hlc: Hlc,
     pub author_key_id: KeyId,
     /// The author's own clock when the event was written.
     pub created_at: UtcMillis,
@@ -56,6 +58,24 @@ pub struct EventPayload {
 pub struct RecordedEvent {
     pub meta: EventMeta,
     pub payload: EventPayload,
+}
+
+/// An event its author has written and not yet named. The domain cannot hash, so only the
+/// `EventNames` port turns a draft into a [`RecordedEvent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub workpack_id: WorkpackId,
+    pub key_epoch: u32,
+    pub device_id: DeviceId,
+    pub payload: EventPayload,
+}
+
+impl Draft {
+    /// The event under `event_id`, the name `EventNames` gives this draft.
+    pub fn named(self, event_id: EventId) -> RecordedEvent {
+        let Self { workpack_id, key_epoch, device_id, payload } = self;
+        RecordedEvent { meta: EventMeta { event_id, workpack_id, key_epoch, device_id }, payload }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,12 +151,11 @@ pub struct SectionSeed {
     pub owner_key_id: KeyId,
 }
 
+/// Opens a Work Pack. Its Work Pack ID, which is also the tender's ID, is the name of this
+/// event under the all-zero Work Pack field, so it covers the creating device and the whole
+/// body. An envelope with this body opens only in that Work Pack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenderCreated {
-    /// Binds the Work Pack ID to the creating PC. An envelope with this body opens only when
-    /// the Work Pack ID is the one derived from this value and the signing device.
-    pub nonce: CreationNonce,
-    pub tender_id: TenderId,
     pub org_id: OrgId,
     pub title: NonEmptyText,
     pub buyer: Option<String>,
@@ -219,15 +238,14 @@ pub struct CriticalFlagSet {
     pub critical: bool,
 }
 
-/// A new immutable version of a section. The encrypted draft travels as a separate object,
-/// addressed by `version_id`.
+/// A new immutable version of a section. The encrypted draft travels as a separate object
+/// named by `version_id`, the SHA-256 of its stored bytes, so any holder can check it before
+/// decrypting and a host can check it with no key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionVersionPublished {
     pub version_id: VersionId,
     pub section_id: SectionId,
     pub seq: u32,
-    /// SHA-256 of the stored, encrypted object, so any holder can check it before decrypting.
-    pub sha256: Sha256Hex,
     pub parent_version_id: Option<VersionId>,
 }
 

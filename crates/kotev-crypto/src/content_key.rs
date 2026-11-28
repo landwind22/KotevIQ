@@ -135,7 +135,7 @@ pub(crate) fn secret_array<const N: usize>(bytes: &[u8]) -> Option<Zeroizing<[u8
 
 #[cfg(test)]
 mod tests {
-    use kotev_testkit::fixtures::id;
+    use kotev_testkit::fixtures::workpack;
 
     use super::*;
     use crate::entropy::tests::NoEntropy;
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn every_message_gets_its_own_nonce() {
         let entropy = SeededEntropy::new(5);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let associated = Framed::new("test", &[]);
         let (first_nonce, first) = key.encrypt(&associated, b"same text", &entropy).unwrap();
         let (second_nonce, second) = key.encrypt(&associated, b"same text", &entropy).unwrap();
@@ -201,24 +201,24 @@ mod tests {
     #[test]
     fn a_new_tender_starts_in_epoch_one_with_a_key_of_its_own() {
         let entropy = SeededEntropy::new(6);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
-        let other = ContentKey::first(id(51), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
+        let other = ContentKey::first(workpack(51), &entropy).unwrap();
 
-        assert_eq!(key.id(), ContentKeyId { workpack_id: id(50), epoch: 1 });
+        assert_eq!(key.id(), ContentKeyId { workpack_id: workpack(50), epoch: 1 });
         assert_ne!(key.secret(), other.secret());
         assert_ne!(key.secret(), &[0u8; 32]);
     }
 
     #[test]
     fn a_content_key_survives_the_keystore_round_trip_under_the_same_name() {
-        let key = ContentKey::first(id(50), &SeededEntropy::new(8)).unwrap();
+        let key = ContentKey::first(workpack(50), &SeededEntropy::new(8)).unwrap();
         let restored = ContentKey::from_keystore_bytes(key.id(), &key.to_keystore_bytes());
         assert!(restored.same_as(&key));
     }
 
     #[test]
     fn a_content_key_prints_as_redacted() {
-        let key = ContentKey::from_secret(ContentKeyId { workpack_id: id(50), epoch: 3 }, &[0xab; 32]);
+        let key = ContentKey::from_secret(ContentKeyId { workpack_id: workpack(50), epoch: 3 }, &[0xab; 32]);
         let shown = format!("{key:?}");
         assert!(shown.contains("epoch: 3") && shown.contains("<redacted>"), "{shown}");
         assert!(!shown.contains("171") && !shown.to_lowercase().contains("ab, ab"), "{shown}");
@@ -232,8 +232,8 @@ mod tests {
 
     #[test]
     fn no_key_and_no_ciphertext_is_made_when_the_entropy_source_fails() {
-        assert_eq!(ContentKey::first(id(50), &NoEntropy).map(|_| ()), Err(ENTROPY_UNAVAILABLE));
-        let key = ContentKey::first(id(50), &SeededEntropy::new(7)).unwrap();
+        assert_eq!(ContentKey::first(workpack(50), &NoEntropy).map(|_| ()), Err(ENTROPY_UNAVAILABLE));
+        let key = ContentKey::first(workpack(50), &SeededEntropy::new(7)).unwrap();
         assert_eq!(key.encrypt(&Framed::new("test", &[]), b"text", &NoEntropy), Err(ENTROPY_UNAVAILABLE));
     }
 }

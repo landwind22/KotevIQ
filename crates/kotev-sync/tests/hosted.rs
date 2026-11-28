@@ -20,14 +20,14 @@ use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
 use kotev_crypto::request::request_message;
 use kotev_crypto::{DeviceIdentity, DevicePublic, Signature};
-use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::hosted::HostedTransport;
 use kotev_sync::hosted::client::{
     BAD_BASE_URL, BAD_INDEX, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT, SERVER_UNAVAILABLE, TOO_LARGE,
 };
 use kotev_testkit::fakes::ManualClock;
-use kotev_testkit::fixtures::{id, ts};
+use kotev_testkit::fixtures::{event, id, ts, version, workpack};
 
 /// A reply the server gives to every request instead of following the contract.
 #[derive(Debug, Clone)]
@@ -223,7 +223,7 @@ fn uc_06_pcs_exchange_a_scripted_tender_through_the_hosted_api_with_every_reques
     }
     let version_id = folds[0].state.sections[&world.hse_section].versions.last().unwrap().version_id;
     for peer in team.peers.values() {
-        assert!(peer.files.draft(version_id).is_some());
+        assert!(peer.files.draft(team.workpack_id(), version_id).is_some());
     }
     assert!(server.requests().iter().any(|r| r.contains("/index?after=")), "the index was followed past one page");
 }
@@ -234,10 +234,10 @@ fn objects_are_stored_under_the_contract_paths_and_never_replaced() {
     let device = one_device();
     server.register(&[device.public().unwrap()]);
     let client = server.client(&device);
-    let pack: WorkpackId = id(50);
+    let pack: WorkpackId = workpack(50);
     let names = [
-        ObjectName::event(id::<EventId>(1)),
-        ObjectName::section_version(id::<VersionId>(2)),
+        ObjectName::event(event(1)),
+        ObjectName::section_version(version(2)),
         ObjectName::key_grant(3, id::<DeviceId>(101)),
         ObjectName::recovery_grant(3),
         ObjectName::directory(7),
@@ -251,19 +251,19 @@ fn objects_are_stored_under_the_contract_paths_and_never_replaced() {
     let stored: Vec<String> = server.state.lock().unwrap().objects.keys().cloned().collect();
     let expected = [
         format!("/v1/workpacks/{pack}/directory/7"),
-        format!("/v1/workpacks/{pack}/events/{}", id::<EventId>(1)),
+        format!("/v1/workpacks/{pack}/events/{}", event(1)),
         format!("/v1/workpacks/{pack}/keys/3/{}", id::<DeviceId>(101)),
         format!("/v1/workpacks/{pack}/keys/3/recovery"),
-        format!("/v1/workpacks/{pack}/objects/{}", id::<VersionId>(2)),
+        format!("/v1/workpacks/{pack}/objects/{}", version(2)),
     ];
     assert_eq!(stored, expected);
-    assert_eq!(client.get(pack, &ObjectName::event(id(9))), Err(NOT_ON_SERVER));
+    assert_eq!(client.get(pack, &ObjectName::event(event(9))), Err(NOT_ON_SERVER));
 
     server.state.lock().unwrap().extra_names = vec![
         "events/../../etc/passwd".to_owned(),
         "desktop.ini".to_owned(),
         format!("{}.tmp", names[3].as_str()),
-        format!("events/{}.json", id::<EventId>(4).to_string().to_uppercase()),
+        format!("events/{}.json", event(4).to_string().to_uppercase()),
     ];
     let mut listed = names.to_vec();
     listed.sort();
@@ -276,7 +276,7 @@ fn status_codes_map_to_the_refusals_the_contract_names() {
     let device = one_device();
     server.register(&[device.public().unwrap()]);
     let client = server.client(&device);
-    let name = ObjectName::event(id(1));
+    let name = ObjectName::event(event(1));
     for (status, expected) in [
         (400, REFUSED),
         (401, NOT_AUTHORISED),
@@ -287,12 +287,12 @@ fn status_codes_map_to_the_refusals_the_contract_names() {
         (503, SERVER_UNAVAILABLE),
     ] {
         server.reply_always(status, Vec::new(), Vec::new());
-        assert_eq!(client.put(id(50), &name, b"x"), Err(expected), "{status}");
+        assert_eq!(client.put(workpack(50), &name, b"x"), Err(expected), "{status}");
     }
     server.reply_always(404, Vec::new(), Vec::new());
-    assert_eq!(client.get(id(50), &name), Err(NOT_ON_SERVER));
+    assert_eq!(client.get(workpack(50), &name), Err(NOT_ON_SERVER));
     server.reply_always(200, Vec::new(), b"{\"items\":[{\"name\":7}],\"next\":null}".to_vec());
-    assert_eq!(client.list(id(50)), Err(BAD_INDEX));
+    assert_eq!(client.list(workpack(50)), Err(BAD_INDEX));
 }
 
 #[test]
@@ -301,10 +301,10 @@ fn a_redirect_is_not_followed() {
     let device = one_device();
     server.register(&[device.public().unwrap()]);
     let client = server.client(&device);
-    let location = format!("{}/v1/workpacks/{}/events/{}", server.base, id::<WorkpackId>(50), id::<EventId>(2));
+    let location = format!("{}/v1/workpacks/{}/events/{}", server.base, workpack(50), event(2));
     server.reply_always(307, vec![("Location", location)], Vec::new());
 
-    assert_eq!(client.put(id(50), &ObjectName::event(id(1)), b"x"), Err(SERVER_UNAVAILABLE));
+    assert_eq!(client.put(workpack(50), &ObjectName::event(event(1)), b"x"), Err(SERVER_UNAVAILABLE));
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -316,9 +316,12 @@ fn a_reply_larger_than_the_object_kind_allows_is_refused() {
     let client = server.client(&device);
     server.reply_always(200, Vec::new(), vec![b' '; MAX_ENVELOPE_BYTES + 1]);
 
-    assert_eq!(client.get(id(50), &ObjectName::event(id(1))), Err(TOO_LARGE));
-    assert_eq!(client.list(id(50)), Err(TOO_LARGE));
-    assert_eq!(client.get(id(50), &ObjectName::section_version(id(2))).unwrap().len(), MAX_ENVELOPE_BYTES + 1);
+    assert_eq!(client.get(workpack(50), &ObjectName::event(event(1))), Err(TOO_LARGE));
+    assert_eq!(client.list(workpack(50)), Err(TOO_LARGE));
+    assert_eq!(
+        client.get(workpack(50), &ObjectName::section_version(version(2))).unwrap().len(),
+        MAX_ENVELOPE_BYTES + 1
+    );
     // A key grant and a device directory are small, and a reply is bounded as such.
     for (name, limit) in [
         (ObjectName::key_grant(1, id(101)), MAX_GRANT_BYTES),
@@ -326,14 +329,18 @@ fn a_reply_larger_than_the_object_kind_allows_is_refused() {
         (ObjectName::directory(1), MAX_DIRECTORY_BYTES),
     ] {
         server.reply_always(200, Vec::new(), vec![b' '; limit + 1]);
-        assert_eq!(client.get(id(50), &name), Err(TOO_LARGE), "{}", name.as_str());
+        assert_eq!(client.get(workpack(50), &name), Err(TOO_LARGE), "{}", name.as_str());
         server.reply_always(200, Vec::new(), vec![b' '; limit]);
-        assert_eq!(client.get(id(50), &name).map(|bytes| bytes.len()), Ok(limit), "{}", name.as_str());
+        assert_eq!(client.get(workpack(50), &name).map(|bytes| bytes.len()), Ok(limit), "{}", name.as_str());
     }
     server.reply_always(200, Vec::new(), vec![b' '; MAX_ENVELOPE_BYTES + 1]);
 
     server.state.lock().unwrap().canned.as_mut().unwrap().with_length = false;
-    assert_eq!(client.get(id(50), &ObjectName::event(id(1))), Err(TOO_LARGE), "a reply with no length is cut off");
+    assert_eq!(
+        client.get(workpack(50), &ObjectName::event(event(1))),
+        Err(TOO_LARGE),
+        "a reply with no length is cut off"
+    );
 }
 
 #[test]
@@ -344,8 +351,8 @@ fn a_device_the_server_does_not_know_is_refused() {
     let impostor = Arc::new(DeviceIdentity::from_keystore_bytes(registered.device_id(), &[8; 64]));
 
     let client = server.client(&impostor);
-    assert_eq!(client.put(id(50), &ObjectName::event(id(1)), b"x"), Err(NOT_AUTHORISED));
-    assert_eq!(client.list(id(50)), Err(NOT_AUTHORISED));
+    assert_eq!(client.put(workpack(50), &ObjectName::event(event(1)), b"x"), Err(NOT_AUTHORISED));
+    assert_eq!(client.list(workpack(50)), Err(NOT_AUTHORISED));
 }
 
 #[test]

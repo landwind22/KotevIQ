@@ -13,8 +13,9 @@
 //!   stored beside the events ([`grant`]). Grants are the only way a key travels. Removing a
 //!   PC means a new epoch whose key is not granted to it, and an event in the tender's
 //!   stream that names the PC removed ([`rotation`]).
-//! - A Work Pack's ID is derived from the PC that creates it ([`creation`]), so only that PC
-//!   can write the creation event and grant the first key.
+//! - Events, Work Packs and section versions are named by the hash of their content
+//!   ([`names`]). A Work Pack's ID is the name of its creation event, so only the PC that
+//!   wrote that event can grant the first key, and a second creation event opens another one.
 //! - A PC keeps its content keys in a [`vault::KeyVault`]. Deleting a tender's keys is how
 //!   the tender is destroyed.
 //! - The organisation's recovery key is split two-of-three into a printed kit ([`recovery`]).
@@ -34,7 +35,6 @@
 
 mod b64;
 pub mod content_key;
-pub mod creation;
 pub mod device;
 pub mod digest;
 pub mod directory;
@@ -43,6 +43,7 @@ pub mod entropy;
 pub mod envelope;
 pub mod framing;
 pub mod grant;
+pub mod names;
 pub mod object;
 pub mod readable;
 pub mod recovery;
@@ -57,6 +58,7 @@ pub use device::{DeviceDirectory, DeviceIdentity, DevicePublic};
 pub use digest::Sha256Digest;
 pub use entropy::{Entropy, OsEntropy};
 pub use framing::Framed;
+pub use names::Sha256Names;
 pub use signature::{Signature, SigningKey, VerifyingKey};
 // The hosted Work Pack API may depend on this crate and the domain only. It has to name these
 // to implement `DeviceDirectory`, to read a refusal, and to say which object it is checking.

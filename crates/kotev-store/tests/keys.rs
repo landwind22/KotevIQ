@@ -14,18 +14,17 @@ use kotev_crypto::enrolment::{PinStore, Pinned};
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::vault::KEY_CONFLICT;
 use kotev_crypto::{ContentKey, DeviceIdentity, KeyVault, VerifyingKey};
-use kotev_domain::ids::WorkpackId;
 use kotev_store::Store;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::id;
+use kotev_testkit::fixtures::{id, workpack};
 
 fn reopen(path: &Path) -> Store {
     Store::open(path, &KEY, Arc::new(FakeDigest)).unwrap()
 }
 
-fn key(workpack: u64, epoch: u32, entropy: &SeededEntropy) -> ContentKey {
-    let first = ContentKey::first(id(workpack), entropy).unwrap();
-    ContentKey::from_keystore_bytes(ContentKeyId { workpack_id: id(workpack), epoch }, &first.to_keystore_bytes())
+fn key(n: u64, epoch: u32, entropy: &SeededEntropy) -> ContentKey {
+    let first = ContentKey::first(workpack(n), entropy).unwrap();
+    ContentKey::from_keystore_bytes(ContentKeyId { workpack_id: workpack(n), epoch }, &first.to_keystore_bytes())
 }
 
 fn holds(haystack: &[u8], key: &ContentKey) -> bool {
@@ -48,8 +47,8 @@ fn a_content_key_is_still_held_after_the_app_restarts() {
         assert_eq!(*loaded.to_keystore_bytes(), *held.to_keystore_bytes());
         assert_eq!(loaded.id(), held.id());
     }
-    assert!(reopened.load(ContentKeyId { workpack_id: id(50), epoch: 3 }).unwrap().is_none());
-    assert!(reopened.load(ContentKeyId { workpack_id: id(51), epoch: 1 }).unwrap().is_none());
+    assert!(reopened.load(ContentKeyId { workpack_id: workpack(50), epoch: 3 }).unwrap().is_none());
+    assert!(reopened.load(ContentKeyId { workpack_id: workpack(51), epoch: 1 }).unwrap().is_none());
 }
 
 #[test]
@@ -92,7 +91,7 @@ fn fr_23_after_a_shred_no_page_of_the_store_file_and_no_log_frame_holds_the_key(
     let before = decrypted_pages(&temp.path);
     assert!(shredded.iter().all(|held| holds(&before, held)), "the page reader finds a key that is stored");
 
-    temp.store.shred(id(50), 2).unwrap();
+    temp.store.shred(workpack(50), 2).unwrap();
 
     assert_eq!(wal_len(&temp.path), 0, "the log, which held the pages as they were, is cut to nothing");
     let after = decrypted_pages(&temp.path);
@@ -101,7 +100,7 @@ fn fr_23_after_a_shred_no_page_of_the_store_file_and_no_log_frame_holds_the_key(
         assert!(temp.store.load(held.id()).unwrap().is_none());
     }
     assert!(holds(&after, &kept), "another tender's key is untouched");
-    assert_eq!(temp.store.shred(id(50), 2), Ok(()), "a second run after a crash is safe");
+    assert_eq!(temp.store.shred(workpack(50), 2), Ok(()), "a second run after a crash is safe");
 
     let path = temp.path.clone();
     drop(temp.store);
@@ -168,6 +167,6 @@ fn a_store_in_memory_keeps_keys_and_shreds_them() {
     let held = key(50, 1, &SeededEntropy::new(46));
     store.store(&held).unwrap();
     assert!(store.load(held.id()).unwrap().is_some());
-    store.shred(id::<WorkpackId>(50), 1).unwrap();
+    store.shred(workpack(50), 1).unwrap();
     assert!(store.load(held.id()).unwrap().is_none());
 }

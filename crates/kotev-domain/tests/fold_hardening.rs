@@ -8,15 +8,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    CriticalFlagSet, CutOff, EventBody, EventMeta, EventPayload, KeyEpochRotated, OutcomeRecorded,
-    PAYLOAD_SCHEMA_VERSION, RecordedEvent, RequirementsExtracted, ShredReason, Superseded, TenderShredRequested,
+    CriticalFlagSet, CutOff, DeadlineConfirmed, Draft, EventBody, EventPayload, KeyEpochRotated, OutcomeRecorded,
+    RequirementsExtracted, ShredReason, Superseded, TenderShredRequested,
 };
 use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::{DeviceId, EventId};
 use kotev_domain::org::Actor;
 use kotev_domain::state::Fold;
 use kotev_domain::tender::{DocKind, Outcome, Supersession, TenderStatus};
-use kotev_testkit::fixtures::id;
+use kotev_domain::time::Deadline;
+use kotev_testkit::fixtures::{self, id, text, ts, tz};
 use kotev_testkit::{ReqSpec, World};
 
 fn flag(critical: bool) -> EventBody {
@@ -26,17 +27,9 @@ fn flag(critical: bool) -> EventBody {
 /// An event exactly as a modified client signs it: any number, clock value and parents.
 /// It is added to the world's events as if it had arrived from the Work Pack.
 fn forge(w: &mut World, actor: Actor, seq: u64, hlc: Hlc, parents: Vec<EventId>, body: EventBody) -> EventId {
-    let event_id: EventId = w.fresh();
-    w.events.push(RecordedEvent {
-        meta: EventMeta { event_id, workpack_id: w.workpack_id, key_epoch: 1, device_id: actor.device_id, seq, hlc },
-        payload: EventPayload {
-            v: PAYLOAD_SCHEMA_VERSION,
-            author_key_id: actor.key_id,
-            created_at: w.now,
-            prev_event_ids: parents,
-            body,
-        },
-    });
+    let event = w.forge(actor, seq, hlc, parents, body);
+    let event_id = event.meta.event_id;
+    w.events.push(event);
     event_id
 }
 
@@ -54,11 +47,11 @@ fn heads(w: &World) -> Vec<EventId> {
 
 /// A clock value a little after the tender was created, before every later event.
 fn just_after_creation(w: &World) -> Hlc {
-    Hlc::new(w.events[0].meta.hlc.wall_ms(), 1)
+    Hlc::new(w.events[0].payload.hlc.wall_ms(), 1)
 }
 
 fn after_everything(w: &World) -> Hlc {
-    Hlc::new(w.events.iter().map(|e| e.meta.hlc.wall_ms()).max().unwrap() + 1_000, 0)
+    Hlc::new(w.events.iter().map(|e| e.payload.hlc.wall_ms()).max().unwrap() + 1_000, 0)
 }
 
 fn in_any_arrival_order(w: &World) -> Fold {
@@ -71,7 +64,7 @@ fn in_any_arrival_order(w: &World) -> Fold {
 fn a_a_pc_cannot_slip_an_event_in_before_its_own_earlier_ones() {
     let (mut w, _) = World::open_tender(|_| vec![]);
     let authority = w.actor(w.authority);
-    let own_first = w.events.iter().find(|e| e.meta.device_id == authority.device_id).unwrap().meta.hlc;
+    let own_first = w.events.iter().find(|e| e.meta.device_id == authority.device_id).unwrap().payload.hlc;
     let created = w.events[0].meta.event_id;
 
     let back_dated = just_after_creation(&w);
@@ -94,11 +87,11 @@ fn a_of_two_events_with_one_pc_and_number_only_the_first_in_the_order_applies() 
 
     let mut second_version = w.version_body(w.hse_section);
     (second_version.seq, second_version.parent_version_id) = (1, None);
-    let later = Hlc::new(original.meta.hlc.wall_ms() + 500, 0);
+    let later = Hlc::new(original.payload.hlc.wall_ms() + 500, 0);
     let duplicate = forge(
         &mut w,
         hse,
-        original.meta.seq,
+        original.payload.seq,
         later,
         original.payload.prev_event_ids.clone(),
         EventBody::SectionVersionPublished(second_version),
@@ -108,7 +101,7 @@ fn a_of_two_events_with_one_pc_and_number_only_the_first_in_the_order_applies() 
     assert_eq!(refusals(&fold), [(duplicate, DomainError::SequenceReused)]);
     let versions: Vec<_> = fold.state.sections[&w.hse_section].versions.iter().map(|v| v.version_id).collect();
     assert_eq!(versions, [first]);
-    assert_eq!(fold.seqs[&hse.device_id], original.meta.seq);
+    assert_eq!(fold.seqs[&hse.device_id], original.payload.seq);
 }
 
 #[test]
@@ -163,8 +156,8 @@ fn b_a_removed_pc_cannot_fill_the_number_of_an_event_of_its_own_that_was_refused
     // After its removal the PC signs number 2 again: a version the rules would allow, dated
     // right after its first.
     let mut version = w.version_body(w.finance_section);
-    version.version_id = w.fresh();
-    let at = Hlc::new(first.meta.hlc.wall_ms(), 1);
+    version.version_id = fixtures::version(9_001);
+    let at = Hlc::new(first.payload.hlc.wall_ms(), 1);
     let forged = forge(&mut w, finance, 2, at, vec![first.meta.event_id], EventBody::SectionVersionPublished(version));
 
     let fold = in_any_arrival_order(&w);
@@ -196,7 +189,7 @@ fn b_once_its_successor_has_rotated_a_lost_authority_pc_cannot_back_date_a_withd
     let hse_pc = w.device(w.hse_lead);
     let lost = w.replace_device(w.authority, id(199));
     let successor = w.device(w.authority);
-    let before_the_rotation = w.events.last().unwrap().meta.hlc.wall_ms();
+    let before_the_rotation = w.events.last().unwrap().payload.hlc.wall_ms();
     let rotation = w.rotation(2, [lost.device_id]);
     let cut_off = rotation.cut_offs[0].last_seq;
     w.write(w.authority, EventBody::KeyEpochRotated(rotation));
@@ -460,4 +453,47 @@ fn e_the_authority_withdraws_a_requirement_with_an_addendum() {
     w.write(w.authority, EventBody::RequirementsExtracted(withdrawal));
     let today = w.state().today(w.now);
     assert_eq!(w.state().blocking_gaps(today), BTreeSet::new());
+}
+
+/// F3 (independent review). The thief of a lost Authority PC signs a second deadline
+/// confirmation, three weeks later, to stand where the one its removal had seen stood. A name
+/// is the hash of what it names, so the copy is another event under another name: the
+/// removal, which keeps the first by its name, refuses it, and a PC served the copy in the
+/// first one's place never shows the copy's deadline.
+#[test]
+fn f3_a_removed_pcs_copy_of_an_event_is_another_event_and_its_removal_refuses_it() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let lost = w.replace_device(w.authority, id(199));
+    let rotation = w.rotation(2, [lost.device_id]);
+    w.write(w.authority, EventBody::KeyEpochRotated(rotation));
+    let honest = w.fold();
+    let at = |e: &kotev_domain::event::RecordedEvent| {
+        e.meta.device_id == lost.device_id && matches!(e.payload.body, EventBody::DeadlineConfirmed(_))
+    };
+    let original = w.events.iter().position(at).unwrap();
+
+    let first = w.events[original].clone();
+    let three_weeks_late = Deadline { at: ts("2027-03-31T15:00:00Z"), tz: tz("Africa/Lagos") };
+    let body = EventBody::DeadlineConfirmed(DeadlineConfirmed {
+        deadline: three_weeks_late.clone(),
+        submission_method: text("electronicSubmission"),
+    });
+    let copy = w.name(Draft {
+        workpack_id: first.meta.workpack_id,
+        key_epoch: first.meta.key_epoch,
+        device_id: first.meta.device_id,
+        payload: EventPayload { body, ..first.payload.clone() },
+    });
+    assert_ne!(copy.meta.event_id, first.meta.event_id, "one name, one content");
+
+    let mut late_pc = w.clone();
+    late_pc.events[original] = copy.clone();
+    let late = late_pc.fold();
+    let refused: Vec<_> = late.rejected.iter().map(|r| (r.event_id, r.reason.clone())).collect();
+    assert_eq!(refused, [(copy.meta.event_id, DomainError::NotAllowed)], "the removal had not seen this name");
+    let shown = late.state.tender.as_ref().and_then(|t| t.confirmed.as_ref()).map(|c| c.deadline.clone());
+    assert_ne!(shown, Some(three_weeks_late), "the copy never stands");
+
+    late_pc.events.push(first);
+    assert_eq!(late_pc.fold().state, honest.state, "once the original arrives, every PC agrees");
 }

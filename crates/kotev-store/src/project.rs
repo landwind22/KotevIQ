@@ -41,7 +41,7 @@ struct Table {
     columns: &'static str,
     /// The first `key` columns identify a row.
     key: usize,
-    /// Selects the rows of one tender. `?1` is the tender ID, or the Work Pack ID for `tender`.
+    /// Selects the rows of one tender. `?1` is the tender's ID, its Work Pack ID.
     scope: &'static str,
     frozen: Frozen,
 }
@@ -52,114 +52,78 @@ impl Table {
     }
 }
 
+/// Every table holds the rows of one tender under its Work Pack ID first, so no key spans
+/// tenders: the other IDs are chosen by authors, and a decoy Work Pack may reuse them.
 const TENDER_ROWS: &str = "tender_id = ?1";
-const SECTION_ROWS: &str = "section_id IN (SELECT section_id FROM section WHERE tender_id = ?1)";
-const REQUIREMENT_ROWS: &str = "req_id IN (SELECT req_id FROM requirement WHERE tender_id = ?1)";
 
-const TENDER: Table = Table {
-    name: "tender",
-    columns: "tender_id, workpack_id, org_id, title, buyer, reference_no, jurisdiction, submission_method,
-              deadline_at, tz_name, status, critical, confirmed_by, confirmed_at, outcome, round_in_progress,
-              round_imported_at, submitted_at, closed_at, retention_until, shredded_at, key_epoch, created_at",
-    key: 1,
-    scope: "workpack_id = ?1",
-    frozen: Frozen::Never,
-};
-const REMOVED_DEVICE: Table = Table {
-    name: "removed_device",
-    columns: "tender_id, device_id",
-    key: 2,
-    scope: TENDER_ROWS,
-    frozen: Frozen::Never,
-};
-const DOCUMENT: Table = Table {
-    name: "tender_document",
-    columns: "doc_id, tender_id, file_name, sha256, pages, kind, addendum_no, readability, received_at",
-    key: 1,
-    scope: TENDER_ROWS,
-    frozen: Frozen::Never,
-};
-const DEADLINE_CHANGE: Table = Table {
-    name: "deadline_change",
-    columns: "change_id, tender_id, old_deadline_at, old_tz_name, new_deadline_at, new_tz_name, source_doc_id,
-              changed_by, changed_at",
-    key: 1,
-    scope: TENDER_ROWS,
-    frozen: Frozen::Never,
-};
-const SECTION: Table = Table {
-    name: "section",
-    columns: "section_id, tender_id, department, owner_key_id, status",
-    key: 1,
-    scope: TENDER_ROWS,
-    frozen: Frozen::Never,
-};
-const SECTION_VERSION: Table = Table {
-    name: "section_version",
-    columns: "version_id, section_id, seq, author_key_id, object_uri, sha256, parent_version_id, created_at",
-    key: 1,
-    scope: SECTION_ROWS,
-    frozen: Frozen::Always,
-};
-const MILESTONE: Table = Table {
-    name: "milestone",
-    columns: "milestone_id, tender_id, name, due_at, channels",
-    key: 1,
-    scope: TENDER_ROWS,
-    frozen: Frozen::Never,
-};
-const APPROVAL: Table = Table {
-    name: "approval",
-    columns: "approval_id, tender_id, round, approved_by, imported_at, approved_at, change_count,
-              acknowledged_gaps, outputs",
-    key: 1,
-    scope: TENDER_ROWS,
-    frozen: Frozen::Never,
-};
-const REVIEW: Table = Table {
-    name: "review_decision",
-    columns: "approval_id, section_id, decision",
-    key: 2,
-    scope: "approval_id IN (SELECT approval_id FROM approval WHERE tender_id = ?1)",
-    frozen: Frozen::Never,
-};
-const REQUIREMENT: Table = Table {
-    name: "requirement",
-    columns: "req_id, tender_id, doc_id, section_id, clause_ref, page, quote, kind, mandatory, pass_fail, condition,
-              weight_thousandths, confidence, status, override_reason, superseded, superseded_by, extracted_at",
-    key: 1,
-    scope: TENDER_ROWS,
-    frozen: Frozen::WhenSet("superseded"),
-};
-const SHARE: Table = Table {
-    name: "requirement_share",
-    columns: "req_id, section_id",
-    key: 2,
-    scope: REQUIREMENT_ROWS,
-    frozen: Frozen::Never,
-};
-const EVIDENCE: Table = Table {
-    name: "evidence_link",
-    columns: "req_id, ord, evidence_id, form, content_hash, doc_date, expires_on",
-    key: 2,
-    scope: REQUIREMENT_ROWS,
-    frozen: Frozen::Never,
-};
-const MISSING_ITEM: Table = Table {
-    name: "missing_item",
-    columns: "item_id, req_id, brief, required_format, standard_ref, source_hint, owner_key_id, due_date, status,
-              resolved_at, resolved_evidence, waived_reason, waived_by",
-    key: 1,
-    scope: REQUIREMENT_ROWS,
-    frozen: Frozen::Never,
-};
-const READINESS_LINE: Table = Table {
-    name: "readiness_line",
-    columns: "section_id, req_id, weight_thousandths, score, reason, blocks_gate",
-    key: 2,
-    scope: SECTION_ROWS,
-    frozen: Frozen::Never,
-};
+const fn table(name: &'static str, columns: &'static str, key: usize, frozen: Frozen) -> Table {
+    Table { name, columns, key, scope: TENDER_ROWS, frozen }
+}
+
+const TENDER: Table = table(
+    "tender",
+    "tender_id, org_id, title, buyer, reference_no, jurisdiction, submission_method, deadline_at, tz_name, status,
+     critical, confirmed_by, confirmed_at, outcome, round_in_progress, round_imported_at, submitted_at, closed_at,
+     retention_until, shredded_at, key_epoch, created_at",
+    1,
+    Frozen::Never,
+);
+const REMOVED_DEVICE: Table = table("removed_device", "tender_id, device_id", 2, Frozen::Never);
+const DOCUMENT: Table = table(
+    "tender_document",
+    "tender_id, doc_id, file_name, sha256, pages, kind, addendum_no, readability, received_at",
+    2,
+    Frozen::Never,
+);
+const DEADLINE_CHANGE: Table = table(
+    "deadline_change",
+    "tender_id, change_id, old_deadline_at, old_tz_name, new_deadline_at, new_tz_name, source_doc_id, changed_by,
+     changed_at",
+    2,
+    Frozen::Never,
+);
+const SECTION: Table = table("section", "tender_id, section_id, department, owner_key_id, status", 2, Frozen::Never);
+const SECTION_VERSION: Table = table(
+    "section_version",
+    "tender_id, version_id, section_id, seq, author_key_id, object_uri, parent_version_id, created_at",
+    2,
+    Frozen::Always,
+);
+const MILESTONE: Table = table("milestone", "tender_id, milestone_id, name, due_at, channels", 2, Frozen::Never);
+const APPROVAL: Table = table(
+    "approval",
+    "tender_id, approval_id, round, approved_by, imported_at, approved_at, change_count, acknowledged_gaps, outputs",
+    2,
+    Frozen::Never,
+);
+const REVIEW: Table = table("review_decision", "tender_id, approval_id, section_id, decision", 3, Frozen::Never);
+const REQUIREMENT: Table = table(
+    "requirement",
+    "tender_id, req_id, doc_id, section_id, clause_ref, page, quote, kind, mandatory, pass_fail, condition,
+     weight_thousandths, confidence, status, override_reason, superseded, superseded_by, extracted_at",
+    2,
+    Frozen::WhenSet("superseded"),
+);
+const SHARE: Table = table("requirement_share", "tender_id, req_id, section_id", 3, Frozen::Never);
+const EVIDENCE: Table = table(
+    "evidence_link",
+    "tender_id, req_id, ord, evidence_id, form, content_hash, doc_date, expires_on",
+    3,
+    Frozen::Never,
+);
+const MISSING_ITEM: Table = table(
+    "missing_item",
+    "tender_id, item_id, req_id, brief, required_format, standard_ref, source_hint, owner_key_id, due_date, status,
+     resolved_at, resolved_evidence, waived_reason, waived_by",
+    2,
+    Frozen::Never,
+);
+const READINESS_LINE: Table = table(
+    "readiness_line",
+    "tender_id, section_id, req_id, weight_thousandths, score, reason, blocks_gate",
+    3,
+    Frozen::Never,
+);
 
 /// Brings the read models of one Work Pack in line with `state` and `readiness`.
 pub(crate) fn write(
@@ -168,32 +132,34 @@ pub(crate) fn write(
     state: &TenderState,
     readiness: &TenderReadiness,
 ) -> PortResult<()> {
-    let workpack = workpack_id.to_string();
+    let tid = workpack_id.to_string();
     let Some(tender) = &state.tender else {
         // No tender yet, or its creation was refused: nothing of it may remain.
-        return sync(conn, &TENDER, &workpack, Vec::new());
+        return sync(conn, &TENDER, &tid, Vec::new());
     };
-    sync(conn, &TENDER, &workpack, vec![tender_row(&workpack, tender, state.round_in_progress)?])?;
-    let tid = tender.tender_id.to_string();
+    sync(conn, &TENDER, &tid, vec![tender_row(&tid, tender, state.round_in_progress)?])?;
     sync(conn, &REMOVED_DEVICE, &tid, state.removed_devices.keys().map(|d| vec![text(&tid), text(d)]).collect())?;
     sync(conn, &DOCUMENT, &tid, document_rows(&tid, state)?)?;
     sync(conn, &DEADLINE_CHANGE, &tid, deadline_change_rows(&tid, state))?;
     sync(conn, &SECTION, &tid, section_rows(&tid, state)?)?;
-    sync(conn, &SECTION_VERSION, &tid, version_rows(state))?;
+    sync(conn, &SECTION_VERSION, &tid, version_rows(&tid, state))?;
     sync(conn, &MILESTONE, &tid, milestone_rows(&tid, state)?)?;
     sync(conn, &APPROVAL, &tid, approval_rows(&tid, state)?)?;
-    sync(conn, &REVIEW, &tid, review_rows(state)?)?;
+    sync(conn, &REVIEW, &tid, review_rows(&tid, state)?)?;
     // Evidence goes in before a requirement can turn "met" (T-03), and again afterwards to
     // restore the links of any superseded requirement that was replaced.
-    let evidence = evidence_rows(state)?;
+    let evidence = evidence_rows(&tid, state)?;
     sync(conn, &EVIDENCE, &tid, evidence.clone())?;
     sync(conn, &REQUIREMENT, &tid, requirement_rows(&tid, state)?)?;
     sync(conn, &EVIDENCE, &tid, evidence)?;
-    let shares = state.requirements.values().flat_map(|r| r.shared_with.iter().map(|s| vec![text(r.req_id), text(s)]));
+    let shares = state
+        .requirements
+        .values()
+        .flat_map(|r| r.shared_with.iter().map(|s| vec![text(&tid), text(r.req_id), text(s)]));
     sync(conn, &SHARE, &tid, shares.collect())?;
-    sync(conn, &MISSING_ITEM, &tid, missing_item_rows(state)?)?;
-    sync(conn, &READINESS_LINE, &tid, readiness_line_rows(readiness)?)?;
-    append_snapshots(conn, readiness)
+    sync(conn, &MISSING_ITEM, &tid, missing_item_rows(&tid, state)?)?;
+    sync(conn, &READINESS_LINE, &tid, readiness_line_rows(&tid, readiness)?)?;
+    append_snapshots(conn, &tid, readiness)
 }
 
 /// Deletes the rows of `table` in scope that `rows` lacks, updates the ones that differ and
@@ -294,11 +260,10 @@ fn is_frozen(table: &Table, row: &[Value]) -> bool {
     }
 }
 
-fn tender_row(workpack: &str, t: &Tender, round: Option<RoundInProgress>) -> PortResult<Row> {
+fn tender_row(tid: &str, t: &Tender, round: Option<RoundInProgress>) -> PortResult<Row> {
     let confirmed = t.confirmed.as_ref();
     Ok(vec![
-        text(t.tender_id),
-        text(workpack),
+        text(tid),
         text(t.org_id),
         text(&t.title),
         opt_text(t.buyer.as_deref()),
@@ -334,8 +299,8 @@ fn document_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
                 DocKind::Addendum { addendum_no } => ("addendum", Some(addendum_no)),
             };
             Ok(vec![
-                text(d.doc_id),
                 text(tid),
+                text(d.doc_id),
                 text(&d.file_name),
                 text(d.sha256.as_str()),
                 opt_int(d.pages),
@@ -351,8 +316,8 @@ fn document_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
 fn deadline_change_rows(tid: &str, state: &TenderState) -> Vec<Row> {
     let rows = state.deadline_changes.iter().map(|c| {
         vec![
-            text(c.change_id),
             text(tid),
+            text(c.change_id),
             at(c.old.at),
             text(&c.old.tz),
             at(c.new.at),
@@ -369,20 +334,20 @@ fn section_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     let rows = state
         .sections
         .values()
-        .map(|s| Ok(vec![text(s.section_id), text(tid), name(&s.department)?, text(s.owner_key_id), name(&s.status)?]));
+        .map(|s| Ok(vec![text(tid), text(s.section_id), name(&s.department)?, text(s.owner_key_id), name(&s.status)?]));
     rows.collect()
 }
 
-fn version_rows(state: &TenderState) -> Vec<Row> {
+fn version_rows(tid: &str, state: &TenderState) -> Vec<Row> {
     let rows = state.sections.values().flat_map(|s| {
         s.versions.iter().map(|v| {
             vec![
+                text(tid),
                 text(v.version_id),
                 text(s.section_id),
                 int(v.seq),
                 text(v.author_key_id),
                 text(ObjectName::section_version(v.version_id).as_str()),
-                text(v.sha256.as_str()),
                 opt_text(v.parent_version_id),
                 at(v.created_at),
             ]
@@ -395,15 +360,15 @@ fn milestone_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     let rows = state
         .milestones
         .values()
-        .map(|m| Ok(vec![text(m.milestone_id), text(tid), text(&m.name), at(m.due_at), json(&m.channels)?]));
+        .map(|m| Ok(vec![text(tid), text(m.milestone_id), text(&m.name), at(m.due_at), json(&m.channels)?]));
     rows.collect()
 }
 
 fn approval_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     let rows = state.approvals.iter().map(|a| {
         Ok(vec![
-            text(a.approval_id),
             text(tid),
+            text(a.approval_id),
             int(a.round),
             text(a.approved_by),
             at(a.imported_at),
@@ -416,9 +381,11 @@ fn approval_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     rows.collect()
 }
 
-fn review_rows(state: &TenderState) -> PortResult<Vec<Row>> {
+fn review_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     let rows = state.approvals.iter().flat_map(|a| {
-        a.reviews.iter().map(|(section, decision)| Ok(vec![text(a.approval_id), text(section), name(decision)?]))
+        a.reviews
+            .iter()
+            .map(|(section, decision)| Ok(vec![text(tid), text(a.approval_id), text(section), name(decision)?]))
     });
     rows.collect()
 }
@@ -431,8 +398,8 @@ fn requirement_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
             Some(Supersession::Withdrawn) => (text("withdrawn"), Value::Null),
         };
         Ok(vec![
-            text(r.req_id),
             text(tid),
+            text(r.req_id),
             text(r.doc_id),
             text(r.section_id),
             opt_text(r.clause_ref.as_deref()),
@@ -454,10 +421,11 @@ fn requirement_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     rows.collect()
 }
 
-fn evidence_rows(state: &TenderState) -> PortResult<Vec<Row>> {
+fn evidence_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     let rows = state.requirements.values().flat_map(|r| {
         r.evidence.iter().enumerate().map(|(ord, e)| {
             Ok(vec![
+                text(tid),
                 text(r.req_id),
                 Value::Integer(i64::try_from(ord).map_err(|_| encoding_error())?),
                 text(e.evidence_id),
@@ -471,7 +439,7 @@ fn evidence_rows(state: &TenderState) -> PortResult<Vec<Row>> {
     rows.collect()
 }
 
-fn missing_item_rows(state: &TenderState) -> PortResult<Vec<Row>> {
+fn missing_item_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
     let rows = state.missing_items.values().map(|i| {
         let null = || Value::Null;
         let (status, resolved_at, resolved_evidence, waived_reason, waived_by) = match &i.status {
@@ -485,6 +453,7 @@ fn missing_item_rows(state: &TenderState) -> PortResult<Vec<Row>> {
             }
         };
         Ok(vec![
+            text(tid),
             text(i.item_id),
             text(i.req_id),
             text(&i.brief),
@@ -503,7 +472,7 @@ fn missing_item_rows(state: &TenderState) -> PortResult<Vec<Row>> {
     rows.collect()
 }
 
-fn readiness_line_rows(readiness: &TenderReadiness) -> PortResult<Vec<Row>> {
+fn readiness_line_rows(tid: &str, readiness: &TenderReadiness) -> PortResult<Vec<Row>> {
     let rows = readiness.sections.iter().flat_map(|s| {
         s.lines.iter().map(|line| {
             let score = match line.score {
@@ -512,6 +481,7 @@ fn readiness_line_rows(readiness: &TenderReadiness) -> PortResult<Vec<Row>> {
                 Score::Full => 1.0,
             };
             Ok(vec![
+                text(tid),
                 text(s.section_id),
                 text(line.req_id),
                 int(line.weight.thousandths()),
@@ -526,7 +496,7 @@ fn readiness_line_rows(readiness: &TenderReadiness) -> PortResult<Vec<Row>> {
 
 /// Appends a snapshot for each scored section whose score, band or gate differs from its last
 /// snapshot, so the table is the readiness trend and not one row per commit.
-fn append_snapshots(conn: &Connection, readiness: &TenderReadiness) -> PortResult<()> {
+fn append_snapshots(conn: &Connection, tid: &str, readiness: &TenderReadiness) -> PortResult<()> {
     for section in &readiness.sections {
         // A section with nothing to score has no band; it is not a point on the trend.
         let (Some(score_bp), Some(band)) = (section.tally.basis_points(), section.band) else { continue };
@@ -535,17 +505,17 @@ fn append_snapshots(conn: &Connection, readiness: &TenderReadiness) -> PortResul
         let latest = conn
             .query_row(
                 "SELECT score_bp, band, gate_open FROM readiness_snapshot
-                 WHERE section_id = ?1 ORDER BY snapshot_id DESC LIMIT 1",
-                [&section_id],
+                 WHERE tender_id = ?1 AND section_id = ?2 ORDER BY snapshot_id DESC LIMIT 1",
+                [tid, &section_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Value>(1)?, row.get::<_, i64>(2)?)),
             )
             .optional()
             .map_err(db("read the last readiness snapshot"))?;
         if latest.as_ref() != Some(&current) {
             conn.execute(
-                "INSERT INTO readiness_snapshot (section_id, score_bp, band, gate_open, computed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![section_id, current.0, current.1, current.2, readiness.computed_at.get()],
+                "INSERT INTO readiness_snapshot (tender_id, section_id, score_bp, band, gate_open, computed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tid, section_id, current.0, current.1, current.2, readiness.computed_at.get()],
             )
             .map_err(db("append a readiness snapshot"))?;
         }

@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use axum::http::{Method, StatusCode};
 use common::{Org, bytes, team_workpack};
 use kotev_crypto::object::seal_object;
-use kotev_domain::event::EventBody;
-use kotev_domain::ids::VersionId;
-use kotev_testkit::fixtures::{id, text};
+use kotev_domain::event::{DocumentAdded, EventBody};
+use kotev_domain::tender::{DocKind, ReadabilityReport};
+use kotev_testkit::fixtures::{id, sha, text};
 use kotev_workpack_api::FsStore;
 
 /// A string that appears only in plaintext.
@@ -57,16 +57,22 @@ async fn nothing_the_server_writes_or_logs_holds_a_byte_of_plaintext() {
     let org = Org::new(Arc::new(FsStore::open(data.path()).unwrap()));
     let wp = team_workpack();
 
-    let mut event = org.first_event();
-    let EventBody::TenderCreated(created) = &mut event.payload.body else {
-        panic!("the first event creates the tender")
-    };
-    created.title = text(&format!("{MARKER} Lot 2"));
+    let mut world = org.world.clone();
+    let added = EventBody::DocumentAdded(DocumentAdded {
+        doc_id: id(8_000),
+        file_name: text(&format!("{MARKER} Lot 2.pdf")),
+        sha256: sha(9),
+        pages: Some(3),
+        kind: DocKind::Main,
+        readability: ReadabilityReport::default(),
+    });
+    world.write(world.bid_manager, added);
+    let event = world.events.last().unwrap().clone();
     assert!(contains(&serde_json::to_vec(&event.payload).unwrap(), MARKER), "the plaintext carries the marker");
     let envelope = org.seal(&event);
-    let version_id: VersionId = id(77);
     let draft = format!("Method statement. {MARKER}. Section 4.2 complies.");
-    let object = seal_object(version_id, draft.as_bytes(), &org.key, &org.entropy).unwrap();
+    let object = seal_object(draft.as_bytes(), &org.key, &org.entropy).unwrap();
+    let version_id = object.version_id;
 
     let event_path = format!("/v1/workpacks/{wp}/events/{}", event.meta.event_id);
     let object_path = format!("/v1/workpacks/{wp}/objects/{version_id}");

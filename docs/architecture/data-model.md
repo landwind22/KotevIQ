@@ -56,8 +56,8 @@ These two tables hold the local copy of each Work Pack's log. Every PC holds the
 
 | Table | Key | Holds |
 |---|---|---|
-| `sync_event` | `event_id` (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `workpack_id`, `device_id`, `hlc` and `event_type` for queries. Immutable (T-01) until the purge on shred deletes it. |
-| `outbox` | `event_id` (`seq` gives age) | Events written on this PC and not yet confirmed uploaded. `mark_uploaded` deletes the row. |
+| `sync_event` | unique (`workpack_id`, `event_id`) (`seq` gives arrival order) | Each `RecordedEvent` as JSON, plus `device_id`, `hlc` and `event_type` for queries. `event_id` is the event's SHA-256 name (ADR-0030). Immutable (T-01) until the purge on shred deletes it. |
+| `outbox` | (`workpack_id`, `event_id`) (`seq` gives age) | Events written on this PC and not yet confirmed uploaded. `mark_uploaded` deletes the row. |
 
 The `seq` column of `sync_event` is this PC's arrival order. It is not `EventMeta.seq`. Three
 fields that ADR-0024 added travel inside the event JSON and have no column of their own:
@@ -135,8 +135,9 @@ Nothing in these tables is synced.
 1. Set `defer_foreign_keys`, so foreign keys are checked once, at `COMMIT`.
 2. Refuse new events for a Work Pack that has a tombstone, with `SHREDDED`.
 3. Refuse an event whose `workpack_id` differs from the commit's, with `Invalid`.
-4. Insert each event unless its `event_id` is held. An `event_id` held for another Work Pack
-   fails with `Conflict`. A new event gets an outbox row when `upload` is true.
+4. Insert each event unless its (`workpack_id`, `event_id`) is held. A name is a hash that covers
+   its Work Pack, so another Work Pack cannot hold it. A new event gets an outbox row when
+   `upload` is true.
 5. Bring the read models in line with `fold.state` and the readiness (see below).
 6. Append a readiness snapshot for each section that changed.
 7. Seal each audit entry after the current last record and append it.
@@ -316,3 +317,19 @@ of the store file. Those are ciphertext under the store key.
 - An event that reuses an identifier of another Work Pack's tender fails the whole commit with
   `Conflict`. Its batch is not stored, so the same receive fails again until the event is
   removed from the batch.
+
+## Names and keys (migration 0007, ADR-0030)
+
+- `event_id`, `workpack_id` and `version_id` are 32-byte SHA-256 names written as 64 lower-case
+  hex characters. A tender's ID is its Work Pack ID; there is no separate tender ID.
+- `sync_event` and `outbox` are keyed by (`workpack_id`, `event_id`), and `section_file` by
+  (`workpack_id`, `version_id`). No key spans Work Packs.
+- Every read-model table is keyed by `tender_id` first, with composite foreign keys: documents,
+  deadline changes, sections, versions, requirements, shares, evidence, missing items,
+  milestones, approvals, reviews, readiness lines and snapshots. So are the local tables that
+  hang off them: `suggestion`, `notification`, `reminder_log` and `staged_trigger`.
+- `shredded_work_pack` holds `workpack_id` and `shredded_at` only.
+- Migration 0007 copies events, outbox rows, section files and tombstones, and leaves the read
+  models and the rows that hang off them empty; the next commit rebuilds the read models.
+  Suggestions, reminder logs and readiness history on a developer store are lost. Nothing has
+  been released.

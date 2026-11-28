@@ -6,16 +6,16 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Rail, count, dump, raw, scripted_tender, service, temp_store};
-use kotev_app::ports::{Commit, PortError, PortErrorKind, ReadinessCalculator, WorkPackStore};
+use kotev_app::ports::{Commit, PortError, PortErrorKind, ReadinessCalculator, SectionFiles as _, WorkPackStore};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
-    EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, Superseded,
+    EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, Superseded, TenderCreated,
 };
 use kotev_domain::readiness::BandThresholds;
 use kotev_domain::state::Fold;
 use kotev_domain::tender::{DocKind, Outcome, RequirementStatus, Supersession};
 use kotev_domain::time::UtcMillis;
-use kotev_testkit::fixtures::{evidence, id, sha, text, ts};
+use kotev_testkit::fixtures::{event, evidence, sha, text, ts, workpack};
 use kotev_testkit::{ReqSpec, World};
 
 fn now() -> UtcMillis {
@@ -247,7 +247,7 @@ fn the_outbox_returns_local_events_oldest_first_until_each_is_uploaded() {
 
     t.store.mark_uploaded(local_ids[0]).unwrap();
     t.store.mark_uploaded(local_ids[0]).unwrap();
-    t.store.mark_uploaded(id(999_999)).unwrap();
+    t.store.mark_uploaded(event(999_999)).unwrap();
     assert_eq!(ids(t.store.outbox(100).unwrap()), local_ids[1..]);
 }
 
@@ -256,7 +256,7 @@ fn an_event_of_another_work_pack_is_refused() {
     let world = scripted_tender();
     let t = temp_store();
     let mut stray = world.events[0].clone();
-    stray.meta.workpack_id = id(77);
+    stray.meta.workpack_id = workpack(77);
     let fold = Fold::default();
     let readiness = Rail.compute(&fold.state, BandThresholds::default(), now());
     let err = t
@@ -273,37 +273,73 @@ fn an_event_of_another_work_pack_is_refused() {
     assert_eq!(err, PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));
 }
 
+/// F5 (independent review), the tender face. A key holder opens a Work Pack of its own that
+/// copies a real tender's author-chosen IDs: its sections, documents and requirements. Every
+/// read-model row is keyed by its tender first, and a tender's ID is its Work Pack's, the hash
+/// of its creation event, so the decoy, held first, keeps no row of the real tender out.
 #[test]
-fn an_id_already_used_by_another_tender_is_refused_not_moved() {
-    let world = scripted_tender();
-    let t = temp_store();
-    commit_after(t.store.as_ref(), &world, &[], &world.events, false);
+fn f5_a_decoy_work_pack_reusing_a_tenders_ids_keeps_none_of_the_real_tender_out() {
+    let real = scripted_tender();
+    let mut decoy = World::new();
+    let created = match real.events[0].payload.body.clone() {
+        EventBody::TenderCreated(created) => created,
+        other => panic!("the script starts with {}", other.type_name()),
+    };
+    decoy.write(decoy.bid_manager, EventBody::TenderCreated(TenderCreated { title: text("Decoy"), ..created }));
+    let doc_id = decoy.add_document(DocKind::Main, 120);
+    decoy.extract(doc_id, &[ReqSpec::pass_fail(decoy.hse_section)]);
+    assert_ne!(decoy.workpack_id, real.workpack_id, "another creation event, another Work Pack");
+    let real_state = real.state();
+    assert!(real_state.documents.contains_key(&doc_id), "the decoy reuses the real document's ID");
+    assert!(decoy.state().requirements.keys().all(|r| real_state.requirements.contains_key(r)));
 
-    // A second Work Pack whose events reuse the first tender's section IDs.
-    let mut copy = World::new();
-    copy.workpack_id = id(51);
-    for _ in 0..5_000 {
-        copy.fresh_uuid();
-    }
-    copy.create_tender();
-    let events = copy.events.clone();
-    let mut fold = Fold::of(&copy.roster, &events);
-    if let Some(tender) = fold.state.tender.as_mut() {
-        tender.tender_id = id(72);
-    }
-    let readiness = Rail.compute(&fold.state, BandThresholds::default(), now());
-    let err = t
-        .store
-        .commit(Commit {
-            workpack_id: copy.workpack_id,
-            new_events: &events,
-            upload: false,
-            fold: &fold,
-            readiness: &readiness,
-            audit: &[],
-        })
-        .unwrap_err();
-    assert_eq!(err, PortError::new(PortErrorKind::Conflict, "insert a read model row"));
+    let t = temp_store();
+    let pc = service(t.store.clone(), &real, now());
+    pc.receive(decoy.workpack_id, decoy.events.clone()).unwrap();
+    pc.receive(real.workpack_id, real.events.clone()).unwrap();
+
+    assert_eq!(t.store.events(real.workpack_id).unwrap().len(), real.events.len(), "the real tender is stored");
+    assert_eq!(pc.view(real.workpack_id).unwrap().state, real_state);
     let conn = raw(&t.path);
-    assert_eq!(count(&conn, "SELECT count(*) FROM section"), 2, "the first tender keeps its sections");
+    assert_eq!(count(&conn, "SELECT count(*) FROM tender"), 2);
+    let both = format!("SELECT count(*) FROM tender_document WHERE doc_id = '{doc_id}'");
+    assert_eq!(count(&conn, &both), 2, "one row of the document for each tender");
+}
+
+/// F5 (independent review), the event face, at the store key. An envelope's name is the hash
+/// of its Work Pack and content, so no other Work Pack can hold the real event's name; and
+/// even a row under that very name in another Work Pack keeps the real event out of nothing,
+/// because events are keyed by Work Pack and name.
+#[test]
+fn f5_an_event_name_held_in_another_work_pack_never_keeps_the_real_event_out() {
+    let real = scripted_tender();
+    let t = temp_store();
+    let pc = service(t.store.clone(), &real, now());
+    let mut squat = real.events[1].clone();
+    squat.meta.workpack_id = workpack(51);
+    pc.receive(workpack(51), vec![squat]).unwrap();
+
+    pc.receive(real.workpack_id, real.events.clone()).unwrap();
+    assert_eq!(t.store.events(real.workpack_id).unwrap(), real.events);
+    assert_eq!(pc.view(real.workpack_id).unwrap().state, real.state());
+}
+
+/// F6 (independent review), at the store key. A version's name is the hash of its sealed
+/// file, and the pull and the host check it before anything is kept. Even so, section files
+/// are keyed by Work Pack and name, so a copy kept first in another Work Pack never shows in
+/// this one.
+#[test]
+fn f6_a_version_name_kept_in_another_work_pack_never_shows_that_packs_draft() {
+    let mut real = World::new();
+    real.create_tender();
+    let version = real.version_body(real.hse_section).version_id;
+    let t = temp_store();
+    t.store.keep(workpack(51), version, b"sealed by the insider", b"THE INSIDER'S TEXT").unwrap();
+    t.store.keep(real.workpack_id, version, b"sealed by the HSE lead", b"the HSE lead's method statement").unwrap();
+
+    assert!(t.store.holds(real.workpack_id, version).unwrap());
+    let shown = t.store.section_draft(real.workpack_id, version).unwrap();
+    assert_eq!(shown.as_deref(), Some(&b"the HSE lead's method statement"[..]));
+    let theirs = t.store.section_draft(workpack(51), version).unwrap();
+    assert_eq!(theirs.as_deref(), Some(&b"THE INSIDER'S TEXT"[..]), "each Work Pack keeps its own");
 }

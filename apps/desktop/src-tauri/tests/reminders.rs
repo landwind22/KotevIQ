@@ -14,7 +14,7 @@ use kotev_app::ports::{NotificationRoute, PortError, PortErrorKind, PortResult};
 use kotev_deadline::delivery::Route;
 use kotev_desktop::reminders::{Addresses, Delivery, NO_ROUTE};
 use kotev_domain::event::{DeadlineChanged, DeadlineConfirmed, EventBody, SectionSeed, TenderCreated};
-use kotev_domain::ids::{CreationNonce, WorkpackId};
+use kotev_domain::ids::WorkpackId;
 use kotev_domain::notification::{CLAIM_LEASE_MS, ExternalPayload, NotificationStatus};
 use kotev_domain::org::Department;
 use kotev_domain::tender::Channel;
@@ -111,8 +111,6 @@ fn log(pc: &Pc, delivery: &Delivery) -> Vec<LoggedAttempt> {
 /// A second tender, in its own Work Pack, with its deadline confirmed by the Authority.
 fn open_second_tender(team: &Team, deadline_at: &str) -> WorkpackId {
     let created = TenderCreated {
-        nonce: CreationNonce::from_bytes([8; 16]),
-        tender_id: id(20),
         title: text("Water Treatment Works"),
         sections: vec![
             SectionSeed { section_id: id(40), department: Department::Hse, owner_key_id: id(3) },

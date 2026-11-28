@@ -21,10 +21,12 @@ use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::object::seal_object;
-use kotev_crypto::{DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, creation, envelope};
+use kotev_crypto::{
+    DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, envelope,
+};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested};
-use kotev_domain::ids::{DeviceId, DocId, EventId, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
 use kotev_domain::tender::TenderStatus;
 use kotev_domain::time::{TzName, UtcMillis};
@@ -146,7 +148,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// Fresh UUIDv7 identifiers (C-20), monotonic within a millisecond.
+/// Fresh UUIDv7 identifiers (C-20), monotonic within a millisecond, and event salts from the
+/// operating system's random source.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Uuid7Ids;
 
@@ -159,6 +162,12 @@ impl IdGenerator for Uuid7Ids {
             random.copy_from_slice(&uuid.as_bytes()[6..]);
             Uuid7::from_parts(jiff::Timestamp::now().as_millisecond().unsigned_abs(), &random)
         })
+    }
+
+    fn salt(&self) -> PortResult<Salt> {
+        let mut bytes = [0u8; 16];
+        OsEntropy.fill(&mut bytes)?;
+        Ok(Salt::from_bytes(bytes))
     }
 }
 
@@ -265,6 +274,7 @@ impl App {
             store: store.clone(),
             clock: platform.clock.clone(),
             ids: platform.ids.clone(),
+            names: Arc::new(Sha256Names),
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
             rosters: org.clone(),
@@ -343,11 +353,10 @@ impl App {
     /// Opens a new Work Pack for a tender and makes its first content key. Works offline: the
     /// next sync grants the key to every active PC before it uploads the tender.
     ///
-    /// The Work Pack ID is derived from this PC, the tender's nonce and the time, so no other
-    /// PC can write a creation event for it. Draw the nonce with `creation::new_nonce`.
+    /// The Work Pack ID is the name of the tender's creation event, a hash of its content and
+    /// of this PC, so no other PC can write a creation event for it.
     pub fn open_work_pack(&self, tender: TenderCreated) -> Result<WorkpackId, AppError> {
-        let workpack_id = creation::workpack_id(self.identity.device_id(), &tender.nonce, self.clock.now());
-        self.sync.open_work_pack(workpack_id, &self.actor()?, tender)?;
+        let workpack_id = self.sync.open_work_pack(&self.actor()?, tender)?;
         self.remember(workpack_id)?;
         Ok(workpack_id)
     }
@@ -383,8 +392,8 @@ impl App {
     }
 
     /// Publishes the next version of a section this key owns: seals the draft under the
-    /// tender's current key, keeps both copies, then writes the event that fingerprints the
-    /// sealed bytes. Works offline; the next sync uploads the file before its event.
+    /// tender's current key, keeps both copies, then writes the event that names the sealed
+    /// bytes by their hash. Works offline; the next sync uploads the file before its event.
     pub fn publish_version(
         &self,
         workpack_id: WorkpackId,
@@ -395,13 +404,12 @@ impl App {
         let epoch = state.tender.as_ref().map(|t| t.key_epoch).ok_or(DomainError::NoTender)?;
         let key = self.store.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
         let last = state.sections.get(&section_id).ok_or(DomainError::UnknownReference)?.versions.last();
-        let version_id: VersionId = self.ids.next().into();
-        let sealed = seal_object(version_id, draft, &key, self.entropy.as_ref())?;
+        let sealed = seal_object(draft, &key, self.entropy.as_ref())?;
+        let version_id = sealed.version_id;
         let body = SectionVersionPublished {
             version_id,
             section_id,
             seq: last.map_or(1, |v| v.seq.saturating_add(1)),
-            sha256: sealed.sha256,
             parent_version_id: last.map(|v| v.version_id),
         };
         // The push refuses a version whose sealed file is missing, so the file comes first.
@@ -409,7 +417,7 @@ impl App {
         match self.service.execute(workpack_id, &self.actor()?, EventBody::SectionVersionPublished(body)) {
             Ok(_) => Ok(version_id),
             Err(error) => {
-                self.store.forget_section(version_id)?;
+                self.store.forget_section(workpack_id, version_id)?;
                 Err(error)
             }
         }
@@ -417,8 +425,8 @@ impl App {
 
     /// The decrypted draft of a section version this PC holds. It is read from the encrypted
     /// store, the only place a draft is kept.
-    pub fn section_draft(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
-        self.store.section_draft(version_id)
+    pub fn section_draft(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+        self.store.section_draft(workpack_id, version_id)
     }
 
     /// Pushes this PC's outbox, then pulls every Work Pack it takes part in and every one in

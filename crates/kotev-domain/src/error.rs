@@ -12,10 +12,10 @@ pub enum DomainError {
     UnknownTimeZone,
     #[error("a hybrid logical clock value is malformed")]
     MalformedHlc,
-    #[error("a SHA-256 fingerprint must be 64 lowercase hex characters")]
+    #[error("a SHA-256 fingerprint or a name made from one must be 64 lowercase hex characters")]
     MalformedDigest,
-    #[error("a creation nonce must be 32 lowercase hex characters")]
-    MalformedNonce,
+    #[error("a salt must be 32 lowercase hex characters")]
+    MalformedSalt,
     #[error("a required text field is empty")]
     EmptyText,
     #[error("a weight must be greater than zero (C-05)")]

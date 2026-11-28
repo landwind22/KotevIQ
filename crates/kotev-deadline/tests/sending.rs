@@ -16,7 +16,7 @@ use kotev_domain::notification::NotificationStatus;
 use kotev_domain::tender::{Channel, TenderStatus};
 use kotev_domain::time::UtcMillis;
 use kotev_testkit::World;
-use kotev_testkit::fixtures::{id, ts, tz};
+use kotev_testkit::fixtures::{id, ts, tz, workpack};
 
 const LAGOS: &str = "Africa/Lagos";
 const NOTHING: [DueRow; 0] = [];
@@ -294,7 +294,7 @@ fn due_sends_only_to_recipients_still_in_the_audience() {
 fn due_ignores_rows_of_another_tender() {
     let (world, audience, mut table) = lagos_table();
     for row in &mut table.rows {
-        row.slot.tender_id = id(999);
+        row.slot.tender_id = workpack(999);
     }
     assert_eq!(tick(&table.rows, &world.state(), &audience, true, ts("2027-03-08T12:00:00Z")).send, NOTHING);
 }

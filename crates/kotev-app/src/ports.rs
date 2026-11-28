@@ -7,8 +7,8 @@
 use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
-use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{DeviceId, EventId, KeyId, SectionId, TenderId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::event::{Draft, RecordedEvent};
+use kotev_domain::ids::{DeviceId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::org::Roster;
 use kotev_domain::policy::OrgPolicy;
@@ -69,6 +69,29 @@ pub trait Clock: Send + Sync {
 
 pub trait IdGenerator: Send + Sync {
     fn next(&self) -> Uuid7;
+    /// Sixteen fresh random bytes for an event's payload.
+    fn salt(&self) -> PortResult<Salt>;
+}
+
+/// Names events by their content, so one name never carries two contents. The real one is
+/// SHA-256 in `kotev-crypto`; the domain holds names and never makes one.
+pub trait EventNames: Send + Sync {
+    /// The one name `draft` can have: a hash over its Work Pack, its key epoch, its author
+    /// device and the exact bytes of its payload.
+    fn event_id(&self, draft: &Draft) -> EventId;
+
+    fn name(&self, draft: Draft) -> RecordedEvent {
+        let event_id = self.event_id(&draft);
+        draft.named(event_id)
+    }
+
+    /// Names an event that opens a Work Pack. The Work Pack's ID is the event's name under
+    /// [`WorkpackId::ZERO`]; the event is then named again inside that Work Pack.
+    fn name_creation(&self, mut draft: Draft) -> RecordedEvent {
+        draft.workpack_id = WorkpackId::ZERO;
+        draft.workpack_id = WorkpackId::from_bytes(self.event_id(&draft).to_bytes());
+        self.name(draft)
+    }
 }
 
 pub trait Digest: Send + Sync {
@@ -79,7 +102,7 @@ pub trait Digest: Send + Sync {
 #[derive(Debug, Clone, Copy)]
 pub struct Commit<'a> {
     pub workpack_id: WorkpackId,
-    /// Events to append. The store skips any `event_id` it already holds.
+    /// Events to append. The store skips any `event_id` it already holds for this Work Pack.
     pub new_events: &'a [RecordedEvent],
     /// True for events written on this PC: each also gets an outbox row for upload.
     pub upload: bool,
@@ -90,11 +113,10 @@ pub struct Commit<'a> {
     pub audit: &'a [AuditEntry],
 }
 
-/// What stays of a Work Pack once its tender was shredded on this PC: identifiers and a
-/// time, so the app can say the tender was shredded. Nothing of the tender's content.
+/// What stays of a Work Pack once its tender was shredded on this PC: its ID, which is the
+/// tender's, and a time, so the app can say the tender was shredded. Nothing of its content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tombstone {
-    pub tender_id: TenderId,
     pub shredded_at: UtcMillis,
 }
 
@@ -125,11 +147,11 @@ pub trait WorkPackStore: Send + Sync {
 /// keeps both inside the encrypted store, where shredding the tender deletes them.
 pub trait SectionFiles: Send + Sync {
     /// The stored bytes `seal_object` returned for a version written on this PC.
-    fn sealed(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>>;
-    /// Whether this PC already holds the version.
-    fn holds(&self, version_id: VersionId) -> PortResult<bool>;
-    /// Keeps a version of a Work Pack: the stored bytes, already checked against the signed
-    /// event, and the draft they decrypt to. Keeping the same version again changes nothing.
+    fn sealed(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<Option<Vec<u8>>>;
+    /// Whether this PC already holds the version in this Work Pack.
+    fn holds(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<bool>;
+    /// Keeps a version of a Work Pack: the stored bytes, already checked against their name,
+    /// and the draft they decrypt to. Keeping the same version again changes nothing.
     fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()>;
 }
 
@@ -221,10 +243,10 @@ impl ObjectName {
     fn read_kind(name: &str) -> Option<ObjectKind> {
         let id = |stem: &str| stem.parse::<Uuid7>().ok();
         if let Some(stem) = name.strip_prefix("events/").and_then(|rest| rest.strip_suffix(".json")) {
-            return Some(ObjectKind::Event(id(stem)?.into()));
+            return Some(ObjectKind::Event(stem.parse().ok()?));
         }
         if let Some(stem) = name.strip_prefix("objects/").and_then(|rest| rest.strip_suffix(".bin")) {
-            return Some(ObjectKind::SectionVersion(id(stem)?.into()));
+            return Some(ObjectKind::SectionVersion(stem.parse().ok()?));
         }
         if let Some(stem) = name.strip_prefix("directory/").and_then(|rest| rest.strip_suffix(".json")) {
             return Some(ObjectKind::Directory { serial: stem.parse().ok()? });
@@ -302,7 +324,7 @@ pub trait TextGenerator: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalSendRecord {
     pub send_id: Uuid7,
-    pub tender_id: TenderId,
+    pub tender_id: WorkpackId,
     pub provider: String,
     pub excerpt_hash: Sha256Hex,
     /// How many spans redaction replaced before the send.
@@ -347,13 +369,14 @@ mod tests {
     use super::*;
 
     const ID: &str = "0193c5e2-7b1a-7c3e-9a1f-4b2d6e8f0a11";
+    const NAME: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
     #[test]
     fn c_19_an_object_name_is_built_only_from_identifiers() {
         let id: Uuid7 = ID.parse().unwrap();
         let kinds = [
-            (ObjectKind::Event(id.into()), format!("events/{ID}.json")),
-            (ObjectKind::SectionVersion(id.into()), format!("objects/{ID}.bin")),
+            (ObjectKind::Event(NAME.parse().unwrap()), format!("events/{NAME}.json")),
+            (ObjectKind::SectionVersion(NAME.parse().unwrap()), format!("objects/{NAME}.bin")),
             (ObjectKind::KeyGrant { epoch: 3, device_id: id.into() }, format!("keys/3-{ID}.json")),
             (ObjectKind::RecoveryGrant { epoch: 3 }, "keys/3-recovery.json".to_owned()),
             (ObjectKind::Directory { serial: 7 }, "directory/7.json".to_owned()),
@@ -371,10 +394,13 @@ mod tests {
     fn a_listed_name_with_any_other_shape_is_ignored() {
         let hostile = [
             "events/../../secrets.json".to_owned(),
-            format!("events/{ID}.json.tmp"),
+            format!("events/{NAME}.json.tmp"),
             "events/not-a-uuid.json".to_owned(),
-            format!("objects/{ID}.json"),
-            format!("events/{}.json", ID.to_uppercase()),
+            format!("events/{ID}.json"),
+            format!("objects/{ID}.bin"),
+            format!("objects/{NAME}.json"),
+            format!("events/{}.json", NAME.to_uppercase()),
+            format!("events/{}.json", &NAME[1..]),
             format!("keys/03-{ID}.json"),
             format!("keys/+3-{ID}.json"),
             format!("keys/-3-{ID}.json"),

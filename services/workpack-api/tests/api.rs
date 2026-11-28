@@ -10,8 +10,8 @@ use axum::http::{Method, Request, StatusCode, header};
 use common::{NOW, Org, bytes, json, signed, team_workpack, workpack};
 use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
-use kotev_domain::ids::{EventId, VersionId, WorkpackId};
-use kotev_testkit::fixtures::id;
+use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
+use kotev_testkit::fixtures::{self, id};
 use kotev_workpack_api::auth::{DEVICE_HEADER, MAX_CLOCK_SKEW_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 use kotev_workpack_api::{IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError};
 
@@ -56,7 +56,7 @@ async fn fr_103_a_member_device_stores_and_fetches_an_event() {
 #[tokio::test]
 async fn a_missing_object_is_404_for_a_member() {
     let org = org();
-    let path = event_path(team_workpack(), id(9_999));
+    let path = event_path(team_workpack(), fixtures::event(9_999));
     assert_eq!(org.call(&org.hse_lead, Method::GET, &path, Vec::new()).await.status(), StatusCode::NOT_FOUND);
 }
 
@@ -70,9 +70,8 @@ async fn objects_are_immutable_an_identical_upload_is_200_and_different_bytes_ar
     // Sealing a grant draws fresh randomness too, so a second grant for a slot has other bytes.
     let device_grant = |()| org.grant(wp, 3, &org.bid_manager, Some(&org.hse_lead));
     let recovery_grant = |()| org.grant(wp, 3, &org.bid_manager, None);
-    let cases: [(String, Vec<u8>, Vec<u8>); 4] = [
+    let cases: [(String, Vec<u8>, Vec<u8>); 3] = [
         (event_path(wp, event.meta.event_id), first, resealed),
-        (format!("/v1/workpacks/{wp}/objects/{}", id::<VersionId>(77)), b"sealed v1".to_vec(), b"sealed v2".to_vec()),
         (device_grant(()).0, device_grant(()).1, device_grant(()).1),
         (recovery_grant(()).0, recovery_grant(()).1, recovery_grant(()).1),
     ];
@@ -86,6 +85,42 @@ async fn objects_are_immutable_an_identical_upload_is_200_and_different_bytes_ar
         let stored = org.call(&org.bid_manager, Method::GET, &path, Vec::new()).await;
         assert_eq!(bytes(stored).await, original, "{path}");
     }
+}
+
+/// A section object is named by the hash of its bytes, so other bytes under a held name are
+/// not a conflict to resolve: the host refuses them with no key, as it refuses any bytes under a
+/// name they do not hash to. So does an envelope stored under another event's name.
+#[tokio::test]
+async fn f6_f3_a_host_refuses_bytes_under_a_name_that_is_not_their_hash() {
+    let org = org();
+    let wp = team_workpack();
+    let named = kotev_crypto::names::version_id(b"sealed v1");
+    let object_path = format!("/v1/workpacks/{wp}/objects/{named}");
+    assert_eq!(
+        org.call(&org.bid_manager, Method::PUT, &object_path, b"sealed v1".to_vec()).await.status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        org.call(&org.bid_manager, Method::PUT, &object_path, b"sealed v1".to_vec()).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        org.call(&org.bid_manager, Method::PUT, &object_path, b"sealed v2".to_vec()).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let decoy = format!("/v1/workpacks/{wp}/objects/{}", fixtures::version(77));
+    assert_eq!(
+        org.call(&org.bid_manager, Method::PUT, &decoy, b"THE INSIDER'S TEXT".to_vec()).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(org.call(&org.bid_manager, Method::GET, &decoy, Vec::new()).await.status(), StatusCode::NOT_FOUND);
+    let stored = org.call(&org.bid_manager, Method::GET, &object_path, Vec::new()).await;
+    assert_eq!(bytes(stored).await, b"sealed v1");
+
+    let envelope = org.seal(&org.first_event());
+    let elsewhere = event_path(wp, fixtures::event(9_999));
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &elsewhere, envelope).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(org.call(&org.bid_manager, Method::GET, &elsewhere, Vec::new()).await.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -119,7 +154,7 @@ async fn a_non_member_gets_the_same_refusal_whether_or_not_the_workpack_exists()
         for (method, path) in [
             (Method::GET, index_path(wp)),
             (Method::GET, event_path(wp, event.meta.event_id)),
-            (Method::PUT, format!("/v1/workpacks/{wp}/objects/{}", id::<VersionId>(77))),
+            (Method::PUT, format!("/v1/workpacks/{wp}/objects/{}", fixtures::version(77))),
             (Method::DELETE, format!("/v1/workpacks/{wp}")),
         ] {
             let response = org.call(&org.outsider, method, &path, Vec::new()).await;
@@ -146,7 +181,7 @@ async fn a_request_without_valid_credentials_is_refused() {
     let mut other_key = signed(&org.finance_lead, Method::GET, &path, Vec::new(), NOW);
     other_key.headers_mut().insert(DEVICE_HEADER, org.hse_lead.id().to_string().parse().unwrap());
     let mut unknown_device = good();
-    unknown_device.headers_mut().insert(DEVICE_HEADER, id::<EventId>(4_242).to_string().parse().unwrap());
+    unknown_device.headers_mut().insert(DEVICE_HEADER, id::<DeviceId>(4_242).to_string().parse().unwrap());
     let mut doubled = good();
     doubled.headers_mut().append(TIMESTAMP_HEADER, NOW.to_string().parse().unwrap());
     let mut upper_case_device = good();
@@ -189,7 +224,7 @@ async fn a_timestamp_more_than_five_minutes_from_the_server_clock_is_refused() {
 #[tokio::test]
 async fn a_replayed_request_with_an_altered_body_is_refused() {
     let org = org();
-    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), id::<VersionId>(77));
+    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), fixtures::version(77));
     let original = signed(&org.hse_lead, Method::PUT, &path, b"sealed v1".to_vec(), NOW);
     let (parts, _) = original.into_parts();
     let altered = Request::from_parts(parts, Body::from("sealed v2"));
@@ -215,7 +250,7 @@ async fn a_request_signed_for_another_path_query_or_method_is_refused() {
         Request::from_parts(parts, body)
     };
     for (case, request) in [
-        ("another object", resend(Method::GET, &event_path(wp, id(9_999)), Method::GET, &stored)),
+        ("another object", resend(Method::GET, &event_path(wp, fixtures::event(9_999)), Method::GET, &stored)),
         ("another query", resend(Method::GET, &format!("{}?after=1", index_path(wp)), Method::GET, &index_path(wp))),
         (
             "another method",
@@ -251,7 +286,7 @@ async fn an_envelope_is_refused_unless_the_uploading_device_signed_it_for_this_w
         (
             "under another event ID",
             &org.bid_manager,
-            event_path(team_workpack(), id(9_999)),
+            event_path(team_workpack(), fixtures::event(9_999)),
             sealed.clone(),
             StatusCode::BAD_REQUEST,
         ),
@@ -425,8 +460,8 @@ async fn the_index_pages_oldest_first_and_never_repeats_or_skips_an_entry() {
     let mut stored = Vec::new();
     for n in 0..2_001u64 {
         let name = match n % 3 {
-            0 => ObjectName::Event(id(10_000 + n)),
-            1 => ObjectName::SectionVersion(id(10_000 + n)),
+            0 => ObjectName::Event(fixtures::event(10_000 + n)),
+            1 => ObjectName::SectionVersion(fixtures::version(10_000 + n)),
             _ => ObjectName::RecoveryGrant { epoch: u32::try_from(n).unwrap() },
         };
         assert_eq!(store.put(wp, name, b"x", NOW - (n % 7) * 3).unwrap(), Put::Created);
@@ -480,11 +515,11 @@ impl Store for CountingStore {
 }
 
 #[tokio::test]
-async fn a_path_with_dot_dot_or_a_non_uuid_segment_never_reaches_storage() {
+async fn a_path_with_dot_dot_or_a_segment_that_is_not_a_name_never_reaches_storage() {
     let store = Arc::new(CountingStore::default());
     let org = Org::new(store.clone());
     let wp = team_workpack();
-    let uuid = id::<EventId>(5);
+    let uuid = fixtures::event(5);
     let upper = uuid.to_string().to_uppercase();
     let version_4 = "6f1c8e0a-1b2c-4d3e-8f40-5a6b7c8d9e0f";
     for path in [
@@ -578,7 +613,7 @@ async fn a_device_over_its_rate_is_told_to_slow_down() {
 
 /// A signed upload whose body never arrives.
 fn stalled_upload(org: &Org, n: u64) -> Request<Body> {
-    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), id::<VersionId>(n));
+    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), fixtures::version(n));
     let (parts, _) = signed(&org.bid_manager, Method::PUT, &path, Vec::new(), NOW).into_parts();
     Request::from_parts(
         parts,

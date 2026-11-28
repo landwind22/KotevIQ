@@ -10,19 +10,19 @@ use std::sync::Arc;
 
 use common::{Peer, Team, scripted, shared_folder, team_on};
 use kotev_app::AppError;
-use kotev_app::ports::{AuditLog as _, ObjectKind, ObjectName, Transport as _, WorkPackStore as _};
+use kotev_app::ports::{AuditLog as _, EventNames as _, ObjectKind, ObjectName, Transport as _, WorkPackStore as _};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::{self, PinStore as _, RePin};
 use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::RecoveryKey;
-use kotev_crypto::{ContentKey, DeviceIdentity, KeyVault as _, envelope, readable, rotation};
+use kotev_crypto::{ContentKey, DeviceIdentity, KeyVault as _, Sha256Names, envelope, readable, rotation};
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    CriticalFlagSet, EventBody, EventMeta, EventPayload, KeyEpochRotated, OutcomeRecorded, RecordedEvent, ShredReason,
+    CriticalFlagSet, Draft, EventBody, EventPayload, KeyEpochRotated, OutcomeRecorded, ShredReason,
     TenderShredRequested,
 };
-use kotev_domain::ids::{DeviceId, EventId, VersionId};
+use kotev_domain::ids::{DeviceId, EventId, Salt, VersionId};
 use kotev_domain::org::Role;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{DocKind, Outcome, TenderStatus};
@@ -143,8 +143,11 @@ fn uc_16_a_successor_pc_reads_the_whole_history_and_the_replaced_pc_is_cut_off_f
     assert!(pulled[&hse].refused.is_empty() && pulled[&hse].waiting.is_empty(), "{:?}", pulled[&hse]);
     assert_eq!(successor.fold(wp).state, team.fold(authority).state);
     assert_eq!(successor.fold(wp).rejected, Vec::new(), "the old PC's events replay in full");
-    assert_eq!(successor.files.draft(written_on_the_old_pc), team.peer(authority).files.draft(written_on_the_old_pc));
-    assert!(successor.files.draft(written_on_the_old_pc).is_some());
+    assert_eq!(
+        successor.files.draft(team.workpack_id(), written_on_the_old_pc),
+        team.peer(authority).files.draft(team.workpack_id(), written_on_the_old_pc)
+    );
+    assert!(successor.files.draft(team.workpack_id(), written_on_the_old_pc).is_some());
     // Every other PC learned of the successor from the Work Pack, with no manual step.
     assert_eq!(team.peer(team.world.bid_manager).org.current().unwrap().serial(), 2);
 
@@ -253,23 +256,21 @@ fn c_10_a_rotation_event_from_anyone_but_the_authority_is_stored_refused_and_mov
     let (wp, bid_manager) = (team.workpack_id(), team.peer(team.world.bid_manager));
     let fold = bid_manager.fold(wp);
     let now = later(&team, 60);
-    let forged = RecordedEvent {
-        meta: EventMeta {
-            event_id: id(8_000_001),
-            workpack_id: wp,
-            key_epoch: 1,
-            device_id: bid_manager.device_id(),
-            seq: fold.seqs[&bid_manager.device_id()] + 1,
-            hlc: fold.clock.tick(now).unwrap(),
-        },
+    let forged = Sha256Names.name(Draft {
+        workpack_id: wp,
+        key_epoch: 1,
+        device_id: bid_manager.device_id(),
         payload: EventPayload {
             v: 1,
+            salt: Salt::from_bytes([8; 16]),
+            seq: fold.seqs[&bid_manager.device_id()] + 1,
+            hlc: fold.clock.tick(now).unwrap(),
             author_key_id: bid_manager.key_id,
             created_at: now,
             prev_event_ids: fold.heads.iter().copied().collect(),
             body: EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, cut_offs: Vec::new() }),
         },
-    };
+    });
     let key = bid_manager.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
     let sealed = envelope::seal(&forged, &key, &bid_manager.identity, team.entropy.as_ref()).unwrap();
     transport.put(wp, &ObjectName::event(forged.meta.event_id), &sealed).unwrap();
@@ -518,8 +519,11 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
     assert!(report.refused.is_empty() && report.waiting.is_empty(), "{report:?}");
     assert_eq!(new_pc.fold(wp).state, expected, "the tender's events decrypt on the new PC");
     assert_eq!(new_pc.fold(wp).rejected, Vec::new());
-    assert_eq!(new_pc.files.draft(version), team.peer(bid_manager).files.draft(version));
-    assert!(new_pc.files.draft(version).is_some(), "and so do its section files");
+    assert_eq!(
+        new_pc.files.draft(team.workpack_id(), version),
+        team.peer(bid_manager).files.draft(team.workpack_id(), version)
+    );
+    assert!(new_pc.files.draft(team.workpack_id(), version).is_some(), "and so do its section files");
 
     // The team re-pins the new Authority key, and the new PC rotates the lost one out.
     let code = team.authority_code();
@@ -561,13 +565,12 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_hold
     let (wp, authority, hse) = (team.workpack_id(), team.peer(team.world.authority), team.peer(team.world.hse_lead));
     assert_eq!(authority.sync.shred(wp), Err(AppError::Port(SHRED_NOT_REQUESTED)), "an open tender keeps its key");
     let version = hse_version(&team);
-    let tender_id = hse.fold(wp).state.tender.unwrap().tender_id;
     let holds_nothing = |pc: &Peer| {
         assert_eq!(pc.store.events(wp).unwrap(), Vec::new(), "no event of the tender is left to fold");
         assert_eq!(pc.fold(wp).state, TenderState::default(), "so no title and no requirement can be read back");
-        assert_eq!(pc.files.draft(version), None, "nor a section draft");
+        assert_eq!(pc.files.draft(team.workpack_id(), version), None, "nor a section draft");
         assert!(!pc.holds_key(wp, 1), "the vault holds no key for the tender");
-        assert_eq!(pc.store.shredded(wp).unwrap().map(|gone| gone.tender_id), Some(tender_id), "only the tombstone");
+        assert!(pc.store.shredded(wp).unwrap().is_some(), "only the tombstone");
     };
 
     team.set_clocks(later(&team, 60));
@@ -579,7 +582,7 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_hold
 
     // The shred event is sealed under the tender's key, so it has to leave first.
     assert_eq!(authority.sync.shred(wp), Err(AppError::Port(SHRED_WAITS_FOR_PUSH)));
-    assert!(authority.holds_key(wp, 1) && authority.files.draft(version).is_some());
+    assert!(authority.holds_key(wp, 1) && authority.files.draft(team.workpack_id(), version).is_some());
     assert_eq!(authority.sync.push().stopped, None);
     assert_eq!(authority.sync.shred(wp), Ok(()));
     assert_eq!(authority.sync.shred(wp), Ok(()), "running it again is safe");
@@ -594,13 +597,13 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_hold
     let envelope_bytes = fs::read(stored_file(&dir, &team, &ObjectName::event(shredded))).unwrap();
     let directory = authority.org.current().unwrap();
     assert_eq!(
-        envelope::open(&envelope_bytes, wp, &directory, authority.store.as_ref()),
+        envelope::open(&envelope_bytes, wp, shredded, &directory, authority.store.as_ref()),
         Err(envelope::UNKNOWN_EPOCH),
         "nothing of the Work Pack decrypts on this PC"
     );
 
     // Every other PC removes the tender in the commit that applies the shred event.
-    assert!(hse.holds_key(wp, 1) && hse.files.draft(version).is_some());
+    assert!(hse.holds_key(wp, 1) && hse.files.draft(team.workpack_id(), version).is_some());
     assert!(!hse.fold(wp).state.requirements.is_empty());
     let report = hse.pull(wp);
     assert!(report.stored.contains(&shredded));

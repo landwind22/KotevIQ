@@ -12,12 +12,12 @@ use kotev_deadline::plan::{Audience, NewRow, Recipient, Reminder, Slot, deadline
 use kotev_deadline::quiet::sms_time;
 use kotev_deadline::schedule::{Tick, tick};
 use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, EventBody, MilestoneSet};
-use kotev_domain::ids::{DeadlineChangeId, MilestoneId, TenderId};
+use kotev_domain::ids::{DeadlineChangeId, MilestoneId, WorkpackId};
 use kotev_domain::notification::NotificationStatus;
 use kotev_domain::tender::{Channel, TenderStatus};
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_testkit::World;
-use kotev_testkit::fixtures::{id, text, ts, tz};
+use kotev_testkit::fixtures::{id, text, ts, tz, workpack};
 use proptest::prelude::*;
 
 const LAGOS: &str = "Africa/Lagos";
@@ -519,7 +519,7 @@ fn dedupe_a_deadline_moved_away_and_back_gets_fresh_keys() {
 
 #[test]
 fn dedupe_key_has_a_fixed_format() {
-    let tender_id: TenderId = id(70);
+    let tender_id: WorkpackId = workpack(70);
     let recipient = id(1);
     let milestone: MilestoneId = id(90);
     let slot = Slot {

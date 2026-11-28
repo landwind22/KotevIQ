@@ -7,17 +7,17 @@ use kotev_app::ports::{ObjectName, Transport};
 use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
-use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_sync::folder::{FOLDER_UNAVAILABLE, FolderTransport, OBJECT_EXISTS, OBJECT_MISSING, OBJECT_TOO_LARGE};
-use kotev_testkit::fixtures::id;
+use kotev_testkit::fixtures::{event, id, version, workpack};
 
 fn every_kind() -> [ObjectName; 5] {
     [
         ObjectName::directory(7),
-        ObjectName::event(id::<EventId>(1)),
+        ObjectName::event(event(1)),
         ObjectName::key_grant(3, id::<DeviceId>(101)),
         ObjectName::recovery_grant(3),
-        ObjectName::section_version(id::<VersionId>(2)),
+        ObjectName::section_version(version(2)),
     ]
 }
 
@@ -25,7 +25,7 @@ fn every_kind() -> [ObjectName; 5] {
 fn objects_are_immutable_the_same_bytes_succeed_and_other_bytes_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
-    let pack: WorkpackId = id(50);
+    let pack: WorkpackId = workpack(50);
     for name in every_kind() {
         folder.put(pack, &name, b"first").unwrap();
         assert_eq!(folder.put(pack, &name, b"first"), Ok(()), "{}", name.as_str());
@@ -36,9 +36,9 @@ fn objects_are_immutable_the_same_bytes_succeed_and_other_bytes_conflict() {
     let mut expected = every_kind().to_vec();
     expected.sort();
     assert_eq!(folder.list(pack).unwrap(), expected);
-    assert_eq!(folder.list(id(51)).unwrap(), Vec::new(), "another Work Pack sees none of them");
-    assert_eq!(folder.get(id(51), &every_kind()[0]), Err(OBJECT_MISSING));
-    assert_eq!(folder.get(pack, &ObjectName::event(id(9))), Err(OBJECT_MISSING));
+    assert_eq!(folder.list(workpack(51)).unwrap(), Vec::new(), "another Work Pack sees none of them");
+    assert_eq!(folder.get(workpack(51), &every_kind()[0]), Err(OBJECT_MISSING));
+    assert_eq!(folder.get(pack, &ObjectName::event(event(9))), Err(OBJECT_MISSING));
 }
 
 #[test]
@@ -50,9 +50,9 @@ fn a_missing_shared_folder_is_unavailable_and_never_created_on_the_local_disk() 
     fs::create_dir(&share).unwrap();
     let folder = FolderTransport::new(share.clone()).unwrap();
     fs::remove_dir(&share).unwrap();
-    let name = ObjectName::event(id(1));
-    assert_eq!(folder.put(id(50), &name, b"x"), Err(FOLDER_UNAVAILABLE));
-    assert_eq!(folder.list(id(50)), Err(FOLDER_UNAVAILABLE));
+    let name = ObjectName::event(event(1));
+    assert_eq!(folder.put(workpack(50), &name, b"x"), Err(FOLDER_UNAVAILABLE));
+    assert_eq!(folder.list(workpack(50)), Err(FOLDER_UNAVAILABLE));
     assert!(!share.exists(), "an unmounted share is not recreated");
 }
 
@@ -60,30 +60,35 @@ fn a_missing_shared_folder_is_unavailable_and_never_created_on_the_local_disk() 
 fn reads_and_writes_are_bounded_by_the_largest_object_of_the_kind() {
     let dir = tempfile::tempdir().unwrap();
     let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
-    let name = ObjectName::event(id(1));
+    let name = ObjectName::event(event(1));
     let oversized = vec![b' '; MAX_ENVELOPE_BYTES + 1];
-    assert_eq!(folder.put(id(50), &name, &oversized), Err(OBJECT_TOO_LARGE));
+    assert_eq!(folder.put(workpack(50), &name, &oversized), Err(OBJECT_TOO_LARGE));
 
-    folder.put(id(50), &ObjectName::event(id(2)), b"x").unwrap();
-    fs::write(dir.path().join(id::<WorkpackId>(50).to_string()).join(name.as_str()), &oversized).unwrap();
-    assert_eq!(folder.get(id(50), &name), Err(OBJECT_TOO_LARGE));
+    folder.put(workpack(50), &ObjectName::event(event(2)), b"x").unwrap();
+    fs::write(dir.path().join(workpack(50).to_string()).join(name.as_str()), &oversized).unwrap();
+    assert_eq!(folder.get(workpack(50), &name), Err(OBJECT_TOO_LARGE));
     // A section file may be larger than an envelope.
-    let version = ObjectName::section_version(id(3));
-    folder.put(id(50), &version, &oversized).unwrap();
-    assert_eq!(folder.get(id(50), &version).unwrap().len(), oversized.len());
+    let version = ObjectName::section_version(version(3));
+    folder.put(workpack(50), &version, &oversized).unwrap();
+    assert_eq!(folder.get(workpack(50), &version).unwrap().len(), oversized.len());
     // A key grant and a device directory are small, and are bounded as such.
     for (small, limit) in [
         (ObjectName::key_grant(1, id(101)), MAX_GRANT_BYTES),
         (ObjectName::recovery_grant(1), MAX_GRANT_BYTES),
         (ObjectName::directory(1), MAX_DIRECTORY_BYTES),
     ] {
-        assert_eq!(folder.put(id(50), &small, &vec![b' '; limit + 1]), Err(OBJECT_TOO_LARGE), "{}", small.as_str());
-        let path = dir.path().join(id::<WorkpackId>(50).to_string()).join(small.as_str());
+        assert_eq!(
+            folder.put(workpack(50), &small, &vec![b' '; limit + 1]),
+            Err(OBJECT_TOO_LARGE),
+            "{}",
+            small.as_str()
+        );
+        let path = dir.path().join(workpack(50).to_string()).join(small.as_str());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, vec![b' '; limit + 1]).unwrap();
-        assert_eq!(folder.get(id(50), &small), Err(OBJECT_TOO_LARGE), "{}", small.as_str());
+        assert_eq!(folder.get(workpack(50), &small), Err(OBJECT_TOO_LARGE), "{}", small.as_str());
         fs::write(&path, vec![b' '; limit]).unwrap();
-        assert_eq!(folder.get(id(50), &small).map(|bytes| bytes.len()), Ok(limit), "{}", small.as_str());
+        assert_eq!(folder.get(workpack(50), &small).map(|bytes| bytes.len()), Ok(limit), "{}", small.as_str());
     }
 }
 
@@ -99,13 +104,13 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     let secret = outside.path().join("secret.json");
     fs::write(&secret, b"a file the sync must never read").unwrap();
     let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
-    let pack_id: WorkpackId = id(50);
-    let real = ObjectName::event(id(1));
+    let pack_id: WorkpackId = workpack(50);
+    let real = ObjectName::event(event(1));
     folder.put(pack_id, &real, b"x").unwrap();
     let pack = dir.path().join(pack_id.to_string());
 
     // A link with a valid object name, and names that spell a way out.
-    let linked = ObjectName::event(id(2));
+    let linked = ObjectName::event(event(2));
     symlink(&secret, pack.join(linked.as_str())).unwrap();
     for hostile in ["..\\..\\secret.json", "..json", ".json"] {
         fs::write(pack.join("events").join(hostile), b"x").unwrap();
@@ -117,7 +122,7 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
 
     // A whole kind folder replaced by a link to somewhere else.
     symlink(outside.path(), pack.join("objects")).unwrap();
-    let version = ObjectName::section_version(id(3));
+    let version = ObjectName::section_version(version(3));
     assert_eq!(folder.list(pack_id), Err(NOT_PLAIN));
     assert_eq!(folder.put(pack_id, &version, b"x"), Err(NOT_PLAIN));
     assert_eq!(folder.get(pack_id, &version), Err(NOT_PLAIN));

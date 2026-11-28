@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_audit::{export, verify_export, verify_log};
-use kotev_crypto::{DeviceIdentity, Sha256Digest};
+use kotev_crypto::{DeviceIdentity, Sha256Digest, Sha256Names};
+use kotev_domain::event::EventBody;
 use kotev_domain::tender::DocKind;
 use kotev_readiness::Rail;
 use kotev_store::Store;
@@ -27,15 +28,23 @@ fn c_14_an_export_of_a_scripted_tender_holds_fingerprints_and_no_tender_content(
         store: store.clone(),
         clock: clock.clone(),
         ids: Arc::new(SeqIds::from(5_000_000)),
+        names: Arc::new(Sha256Names),
         digest: Arc::new(Sha256Digest),
         readiness: Arc::new(Rail),
         rosters: Arc::new(FixedRoster(world.roster.clone())),
         policy: Arc::new(MemoryPolicy::default()),
     };
     let service = WorkPackService::new(deps, Bus::default());
+    let actor = world.actor(world.bid_manager);
+    let mut workpack_id = world.workpack_id;
     for event in &world.events {
         clock.set(event.payload.created_at);
-        service.execute(world.workpack_id, &world.actor(world.bid_manager), event.payload.body.clone()).unwrap();
+        match event.payload.body.clone() {
+            EventBody::TenderCreated(tender) => workpack_id = service.create(&actor, tender, |_| Ok(())).unwrap(),
+            body => {
+                service.execute(workpack_id, &actor, body).unwrap();
+            }
+        }
     }
     assert_eq!(verify_log(store.as_ref()), Ok(()));
 

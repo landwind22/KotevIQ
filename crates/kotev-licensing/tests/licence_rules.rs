@@ -13,7 +13,7 @@ use kotev_licensing::{
     ActivationChallenge, DeviceHash, KeyRingRoster, Licence, LicenceError, LicenceStanding, MAX_LICENCE_BYTES,
     VerifiedLicence, issue, verify,
 };
-use kotev_testkit::fixtures::{id, ts};
+use kotev_testkit::fixtures::{id, ts, workpack};
 use proptest::prelude::*;
 
 const DAY: i64 = 86_400_000;
@@ -307,16 +307,20 @@ fn ring(package: Package) -> KeyRing {
 fn the_roster_is_every_pc_the_key_ring_ever_bound_and_follows_every_change() {
     let roster = KeyRingRoster::new(ring(Package::Core), &verified(&licence())).unwrap();
     let (key, pc): (KeyId, DeviceId) = (id(3), this_pc());
-    assert!(roster.roster(id(50)).unwrap().author(key, pc).is_none(), "issued, not yet activated");
+    assert!(roster.roster(workpack(50)).unwrap().author(key, pc).is_none(), "issued, not yet activated");
 
     roster.edit(|ring| ring.activate(key, pc, ts("2027-01-10T09:00:00Z"))).unwrap().unwrap();
-    let actor = roster.roster(id(50)).unwrap().author(key, pc).unwrap();
+    let actor = roster.roster(workpack(50)).unwrap().author(key, pc).unwrap();
     assert_eq!((actor.role, actor.device_id), (Role::DepartmentLead, pc));
-    assert_eq!(roster.roster(id(51)).unwrap(), roster.roster(id(50)).unwrap(), "one roster for every Work Pack");
+    assert_eq!(
+        roster.roster(workpack(51)).unwrap(),
+        roster.roster(workpack(50)).unwrap(),
+        "one roster for every Work Pack"
+    );
 
     let rotation = roster.edit(|ring| ring.revoke(key, ts("2027-02-01T09:00:00Z"))).unwrap().unwrap();
     assert_eq!(rotation.removed_device, Some(pc));
-    let after = roster.roster(id(50)).unwrap();
+    let after = roster.roster(workpack(50)).unwrap();
     assert_eq!(after.author(key, pc), Some(actor), "revoked, and still the author of what it wrote before");
     assert!(after.author(id(1), pc).is_none(), "and of nothing under another key");
 }

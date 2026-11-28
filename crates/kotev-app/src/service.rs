@@ -2,16 +2,18 @@
 //!
 //! Every path ends in one `WorkPackStore::commit`, so the event, its outbox row, the read
 //! models and the audit entry are written together or not at all. Retries are safe because
-//! the store skips an `event_id` it already holds.
+//! the store skips an `event_id` it already holds, and an event's name is the hash of its
+//! content, so a name it holds is this very event.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::event::{EventBody, RecordedEvent};
+use kotev_domain::event::{EventBody, RecordedEvent, TenderCreated};
+use kotev_domain::hlc::Hlc;
 use kotev_domain::ids::{EventId, WorkpackId};
-use kotev_domain::org::Actor;
+use kotev_domain::org::{Actor, Roster};
 use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::state::{Authoring, Fold, Rejection};
 use kotev_domain::tender::NonEmptyText;
@@ -19,7 +21,8 @@ use thiserror::Error;
 
 use crate::bus::{Bus, Notice};
 use crate::ports::{
-    Clock, Commit, Digest, IdGenerator, LocalPolicy, PortError, ReadinessCalculator, RosterSource, WorkPackStore,
+    Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, PortError, ReadinessCalculator, RosterSource,
+    WorkPackStore,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -32,6 +35,8 @@ pub enum AppError {
     SectionPrivate,
     #[error("an event could not be encoded")]
     Encoding,
+    #[error("a creation event opens a Work Pack of its own; it is written with `create`")]
+    CreatesAWorkPack,
 }
 
 /// The adapters a `WorkPackService` is wired to at the composition root.
@@ -41,6 +46,7 @@ pub struct Deps {
     pub store: Arc<dyn WorkPackStore>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGenerator>,
+    pub names: Arc<dyn EventNames>,
     pub digest: Arc<dyn Digest>,
     pub readiness: Arc<dyn ReadinessCalculator>,
     pub rosters: Arc<dyn RosterSource>,
@@ -90,6 +96,9 @@ impl WorkPackService {
     /// is committed with its outbox row, the read models and an audit entry. The actor must
     /// be on the roster as given, because every peer refuses an event whose author is not.
     pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
+        if matches!(body, EventBody::TenderCreated(_)) {
+            return Err(AppError::CreatesAWorkPack);
+        }
         if let EventBody::SectionVersionPublished(version) = &body
             && !self.deps.policy.section_publishable(version.section_id)?
         {
@@ -98,32 +107,78 @@ impl WorkPackService {
         if self.deps.store.shredded(workpack_id)?.is_some() {
             return Err(DomainError::Shredded.into());
         }
+        let roster = self.roster_with(workpack_id, actor)?;
+        let events = self.deps.store.events(workpack_id)?;
+        let before = Fold::of(&roster, &events);
+        let local_clock = events
+            .iter()
+            .filter(|e| e.meta.device_id == actor.device_id)
+            .map(|e| e.payload.hlc)
+            .max()
+            .unwrap_or_default();
+        let draft = before.author(&self.authoring(workpack_id, actor, local_clock)?, body)?;
+        let event = self.deps.names.name(draft);
+        self.commit_local(&roster, events, &before, event)
+    }
+
+    /// Writes the event that opens a new Work Pack, and returns the Work Pack's ID: the name
+    /// of that event under [`WorkpackId::ZERO`]. `before_commit` runs with that ID before
+    /// anything is stored, so the tender's first key can exist before its creation event.
+    pub fn create(
+        &self,
+        actor: &Actor,
+        tender: TenderCreated,
+        before_commit: impl FnOnce(WorkpackId) -> Result<(), AppError>,
+    ) -> Result<WorkpackId, AppError> {
+        let ctx = self.authoring(WorkpackId::ZERO, actor, Hlc::default())?;
+        let draft = Fold::default().author(&ctx, EventBody::TenderCreated(tender))?;
+        let event = self.deps.names.name_creation(draft);
+        let workpack_id = event.meta.workpack_id;
+        let roster = self.roster_with(workpack_id, actor)?;
+        before_commit(workpack_id)?;
+        self.commit_local(&roster, Vec::new(), &Fold::default(), event)?;
+        Ok(workpack_id)
+    }
+
+    /// The roster of the Work Pack, which must list `actor` as given.
+    fn roster_with(&self, workpack_id: WorkpackId, actor: &Actor) -> Result<Roster, AppError> {
         let roster = self.deps.rosters.roster(workpack_id)?;
         if roster.author(actor.key_id, actor.device_id) != Some(*actor) {
             return Err(DomainError::UnknownAuthor.into());
         }
-        let mut events = self.deps.store.events(workpack_id)?;
-        let before = Fold::of(&roster, &events);
-        let now = self.deps.clock.now();
-        let local_clock =
-            events.iter().filter(|e| e.meta.device_id == actor.device_id).map(|e| e.meta.hlc).max().unwrap_or_default();
-        let ctx = Authoring { workpack_id, actor, now, local_clock };
-        let event = before.author(&ctx, self.deps.ids.next().into(), body)?;
-        let event_id = event.meta.event_id;
+        Ok(roster)
+    }
 
+    fn authoring<'a>(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &'a Actor,
+        local_clock: Hlc,
+    ) -> Result<Authoring<'a>, AppError> {
+        Ok(Authoring { workpack_id, actor, now: self.deps.clock.now(), local_clock, salt: self.deps.ids.salt()? })
+    }
+
+    /// Commits one event written on this PC after `events`, with its audit entry.
+    fn commit_local(
+        &self,
+        roster: &Roster,
+        mut events: Vec<RecordedEvent>,
+        before: &Fold,
+        event: RecordedEvent,
+    ) -> Result<EventId, AppError> {
+        let (workpack_id, event_id) = (event.meta.workpack_id, event.meta.event_id);
         let payload = serde_json::to_vec(&event.payload).map_err(|_| AppError::Encoding)?;
         let audit = AuditEntry {
-            ts: now,
-            actor_key_id: actor.key_id,
+            ts: event.payload.created_at,
+            actor_key_id: event.payload.author_key_id,
             event_type: NonEmptyText::new(event.payload.body.type_name())?,
             object_id: Some(event_id.to_string()),
             payload_hash: self.deps.digest.sha256(&payload),
         };
-
         events.push(event);
-        let after = Fold::of(&roster, &events);
+        let after = Fold::of(roster, &events);
         let new_events = &events[events.len() - 1..];
-        self.commit(workpack_id, new_events, true, &before, &after, &[audit])?;
+        self.commit(workpack_id, new_events, true, before, &after, &[audit])?;
         Ok(event_id)
     }
 
@@ -151,7 +206,7 @@ impl WorkPackService {
         let (fresh, ahead): (Vec<RecordedEvent>, Vec<RecordedEvent>) = incoming
             .into_iter()
             .filter(|e| e.meta.workpack_id == workpack_id && known.insert(e.meta.event_id))
-            .partition(|e| e.meta.hlc.wall_ms() <= latest_clock);
+            .partition(|e| e.payload.hlc.wall_ms() <= latest_clock);
         let held: Vec<EventId> = ahead.iter().map(|e| e.meta.event_id).collect();
         if fresh.is_empty() {
             return Ok(ReceiveReport { held, ..ReceiveReport::default() });

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_app::ports::{LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
-use kotev_domain::ids::{DocId, KeyId, SectionId, TenderId, WorkpackId};
+use kotev_domain::ids::{DocId, KeyId, SectionId, WorkpackId};
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
 use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
@@ -30,7 +30,7 @@ pub struct SessionView {
     pub role: Role,
     pub department: Option<Department>,
     pub time_zone: TzName,
-    pub current_tender_id: Option<TenderId>,
+    pub current_tender_id: Option<WorkpackId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -142,7 +142,7 @@ impl App {
     }
 
     /// The whole tender, for the Authority and the Bid Manager only.
-    pub fn authority_desk(&self, tender_id: TenderId) -> Result<AuthorityDeskView, CommandError> {
+    pub fn authority_desk(&self, tender_id: WorkpackId) -> Result<AuthorityDeskView, CommandError> {
         if !self.actor()?.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
@@ -162,7 +162,7 @@ impl App {
 
     /// The section the signed-in key owns, its requirements and the documents they cite. The
     /// section is chosen here from the key, never from the interface (C-11).
-    pub fn my_section(&self, tender_id: TenderId) -> Result<SectionWorkspaceView, CommandError> {
+    pub fn my_section(&self, tender_id: WorkpackId) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         workspace(&state, key_id)
@@ -191,20 +191,22 @@ impl App {
         Err(NOT_FOUND)
     }
 
-    /// The tender with this ID among the Work Packs this PC holds. Of a shredded tender the
-    /// store keeps only a tombstone, which is how the interface can say what happened to it.
-    fn tender(&self, tender_id: TenderId) -> Result<(WorkpackId, TenderState), CommandError> {
-        for workpack_id in self.workpacks()? {
-            if self.store.shredded(workpack_id)?.is_some_and(|gone| gone.tender_id == tender_id) {
-                return Err(CommandError::new(ErrorCode::Shredded));
-            }
-            let state = self.service.view(workpack_id)?.state;
-            if state.tender.as_ref().is_some_and(|t| t.tender_id == tender_id) {
-                live(&state).ok_or(CommandError::new(ErrorCode::Shredded))?;
-                return Ok((workpack_id, state));
-            }
+    /// The tender with this ID among the Work Packs this PC holds; its ID is its Work Pack's.
+    /// Of a shredded tender the store keeps only a tombstone, which is how the interface can
+    /// say what happened to it.
+    fn tender(&self, tender_id: WorkpackId) -> Result<(WorkpackId, TenderState), CommandError> {
+        if !self.workpacks()?.contains(&tender_id) {
+            return Err(NOT_FOUND);
         }
-        Err(NOT_FOUND)
+        if self.store.shredded(tender_id)?.is_some() {
+            return Err(CommandError::new(ErrorCode::Shredded));
+        }
+        let state = self.service.view(tender_id)?.state;
+        if state.tender.is_none() {
+            return Err(NOT_FOUND);
+        }
+        live(&state).ok_or(CommandError::new(ErrorCode::Shredded))?;
+        Ok((tender_id, state))
     }
 
     /// The newest tender on this PC that is not shredded.

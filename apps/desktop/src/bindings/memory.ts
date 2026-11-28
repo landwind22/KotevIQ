@@ -24,7 +24,7 @@ const hash = (byte: string) => byte.repeat(32);
 const ms = (iso: string) => Date.parse(iso);
 
 export const ids = {
-  tender: id(1),
+  tender: hash("01"),
   org: id(2),
   doc: { itt: id(10), addendum: id(11) },
   key: {

@@ -7,51 +7,53 @@ mod common;
 
 use std::fs;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::{Peer, scripted, shared_folder, team_on};
-use kotev_app::AppError;
-use kotev_app::ports::{Clock as _, ObjectName, Transport as _};
+use kotev_app::ports::{Clock as _, EventNames as _, ObjectName, Transport as _, WorkPackStore as _};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
-use kotev_crypto::{ContentKey, KeyVault as _, envelope};
+use kotev_crypto::names::payload_hash;
+use kotev_crypto::{ContentKey, KeyVault as _, Sha256Names, envelope};
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    CriticalFlagSet, EventBody, EventMeta, EventPayload, MissingItemOpened, PAYLOAD_SCHEMA_VERSION, RecordedEvent,
-    SectionSeed, TenderCreated,
+    CriticalFlagSet, DocumentAdded, Draft, EventBody, EventPayload, MissingItemOpened, PAYLOAD_SCHEMA_VERSION,
+    RecordedEvent, SectionSeed, TenderCreated,
 };
 use kotev_domain::hlc::Hlc;
-use kotev_domain::ids::{CreationNonce, EventId, ReqId, WorkpackId};
+use kotev_domain::ids::{ContentHash, EventId, ReqId, Salt, WorkpackId};
 use kotev_domain::org::Department;
+use kotev_domain::tender::{DocKind, ReadabilityReport};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::FolderTransport;
 use kotev_testkit::World;
-use kotev_testkit::fixtures::{id, text};
+use kotev_testkit::fixtures::{id, sha, text};
 
 fn flag(critical: bool) -> EventBody {
     EventBody::CriticalFlagSet(CriticalFlagSet { critical })
 }
 
-/// An event as a PC's modified client writes it: any number, clock value and parents.
+/// An event as a PC's modified client writes it: any number, clock value and parents. Its
+/// name is still the hash of what it says, because no PC opens one that is not.
 fn signed_by(pc: &Peer, wp: WorkpackId, seq: u64, hlc: Hlc, parents: Vec<EventId>, body: EventBody) -> RecordedEvent {
-    RecordedEvent {
-        meta: EventMeta {
-            event_id: id(9_900_000 + seq),
-            workpack_id: wp,
-            key_epoch: 1,
-            device_id: pc.device_id(),
-            seq,
-            hlc,
-        },
-        payload: EventPayload {
-            v: PAYLOAD_SCHEMA_VERSION,
-            author_key_id: pc.key_id,
-            created_at: pc.clock.now(),
-            prev_event_ids: parents,
-            body,
-        },
-    }
+    let payload = EventPayload {
+        v: PAYLOAD_SCHEMA_VERSION,
+        salt: Salt::from_bytes([9; 16]),
+        seq,
+        hlc,
+        author_key_id: pc.key_id,
+        created_at: pc.clock.now(),
+        prev_event_ids: parents,
+        body,
+    };
+    Sha256Names.name(Draft { workpack_id: wp, key_epoch: 1, device_id: pc.device_id(), payload })
+}
+
+/// The team's creation event, as a PC holds it.
+fn creation(pc: &Peer, wp: WorkpackId) -> RecordedEvent {
+    let events = pc.store.events(wp).unwrap();
+    events.into_iter().find(|e| matches!(e.payload.body, EventBody::TenderCreated(_))).unwrap()
 }
 
 /// A missing item its section's owner may open, so only the fold's order rules can refuse it.
@@ -68,12 +70,76 @@ fn missing_item(owner: &Peer, req_id: ReqId) -> EventBody {
     })
 }
 
-/// Seals the event under the first key, which the PC holds, and puts it into the Work Pack.
+/// Seals the event under the first key, which the PC holds.
+fn sealed(pc: &Peer, event: &RecordedEvent) -> Vec<u8> {
+    let key = pc.store.load(ContentKeyId { workpack_id: event.meta.workpack_id, epoch: 1 }).unwrap().unwrap();
+    envelope::seal(event, &key, &pc.identity, &SeededEntropy::new(3)).unwrap()
+}
+
+/// Seals the event and puts it into the Work Pack under its name.
 fn put_sealed(pc: &Peer, transport: &FolderTransport, event: &RecordedEvent) {
-    let wp = event.meta.workpack_id;
-    let key = pc.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
-    let sealed = envelope::seal(event, &key, &pc.identity, &SeededEntropy::new(3)).unwrap();
-    transport.put(wp, &ObjectName::event(event.meta.event_id), &sealed).unwrap();
+    transport.put(event.meta.workpack_id, &ObjectName::event(event.meta.event_id), &sealed(pc, event)).unwrap();
+}
+
+fn document(n: u64, fingerprint: u8) -> EventBody {
+    EventBody::DocumentAdded(DocumentAdded {
+        doc_id: id(8_000_000 + n),
+        file_name: text("Addendum 1.pdf"),
+        sha256: sha(fingerprint),
+        pages: Some(4),
+        kind: DocKind::Annex,
+        readability: ReadabilityReport::default(),
+    })
+}
+
+/// F3 end to end (independent review). The transport refuses to overwrite an object, so a
+/// key holder with write access to the shared folder overwrites the file itself with a second
+/// envelope it signed. That envelope does not hash to the name it sits under, so every PC
+/// refuses it there, and no PC holds two bodies under one name. Once the first envelope is
+/// back where it was, every PC holds and folds the same events.
+#[test]
+fn f3_an_overwritten_file_in_the_shared_folder_is_refused_and_no_name_holds_two_events() {
+    let (dir, transport) = shared_folder();
+    let world = scripted();
+    let team = team_on(world.clone(), &transport);
+    team.replay(&world.events);
+    let wp = team.workpack_id();
+    let insider = team.peer(world.finance_lead);
+    let fold = insider.fold(wp);
+    let seq = fold.seqs.get(&insider.device_id()).copied().unwrap_or(0) + 1;
+    let parents: Vec<EventId> = fold.heads.iter().copied().collect();
+    let hlc = Hlc::new(u64::try_from(insider.clock.now().get()).unwrap() + 1, 0);
+    let first = signed_by(insider, wp, seq, hlc, parents.clone(), document(1, 201));
+    let second = signed_by(insider, wp, seq, hlc, parents, document(2, 202));
+    assert_ne!(first.meta.event_id, second.meta.event_id, "one header, two payloads, two names");
+
+    put_sealed(insider, &transport, &first);
+    team.peer(world.hse_lead).pull(wp);
+    let name = ObjectName::event(first.meta.event_id);
+    let file = dir.path().join(wp.to_string()).join(name.as_str());
+    let original = fs::read(&file).unwrap();
+    assert!(transport.put(wp, &name, &sealed(insider, &second)).is_err(), "the transport refuses the overwrite");
+    fs::write(&file, sealed(insider, &second)).unwrap();
+
+    let report = team.peer(world.authority).pull(wp);
+    assert_eq!(report.refused, [(name, envelope::WRONG_NAME)], "the second body under the first name");
+    let held = |key| {
+        let events = team.peer(key).store.events(wp).unwrap();
+        events.into_iter().map(|e| (e.meta.event_id, e)).collect::<BTreeMap<_, _>>()
+    };
+    for key in [world.authority, world.hse_lead] {
+        let event = held(key).get(&first.meta.event_id).cloned();
+        assert!(event.is_none_or(|e| e == first), "{key}: under the first name only the first body");
+    }
+
+    fs::write(&file, original).unwrap();
+    put_sealed(insider, &transport, &second);
+    for peer in team.peers.values() {
+        peer.pull(wp);
+    }
+    let documents = |key| team.fold(key).state.documents.into_keys().collect::<BTreeSet<_>>();
+    assert_eq!(held(world.authority), held(world.hse_lead), "every PC holds the same events");
+    assert_eq!(documents(world.authority), documents(world.hse_lead), "and folds them alike");
 }
 
 #[test]
@@ -93,8 +159,8 @@ fn b_a_removed_pc_that_back_dates_an_event_under_its_old_key_is_refused_on_every
 
     // The old PC still holds the first key. It writes one more event, dated just after the
     // tender was created, long before the rotation that removed it.
-    let created = world.events[0].clone();
-    let back_dated = Hlc::new(created.meta.hlc.wall_ms(), 1);
+    let created = creation(team.peer(authority), wp);
+    let back_dated = Hlc::new(created.payload.hlc.wall_ms(), 1);
     let forged =
         signed_by(&old_pc, wp, last_seq + 1, back_dated, vec![created.meta.event_id], missing_item(&old_pc, hse_req));
     put_sealed(&old_pc, &transport, &forged);
@@ -150,8 +216,6 @@ fn d_an_event_with_the_largest_clock_value_is_held_by_every_pc_and_the_tender_go
 
 fn tender(world: &World) -> TenderCreated {
     TenderCreated {
-        nonce: World::creation_nonce(),
-        tender_id: id(70),
         org_id: id(71),
         title: text("Gas Pipeline EPC, Lot 2"),
         buyer: None,
@@ -170,22 +234,22 @@ fn c_a_key_of_an_insiders_own_making_in_another_pcs_first_slot_is_refused_and_re
     let (dir, transport) = shared_folder();
     let world = World::new();
     let team = team_on(world.clone(), &transport);
-    let wp = team.workpack_id();
     let (creator, attacker, victim) =
         (team.peer(world.bid_manager), team.peer(world.finance_lead), team.peer(world.hse_lead));
-    let created = creator.sync.open_work_pack(wp, &creator.actor(), tender(&world)).unwrap();
+    let wp = creator.sync.open_work_pack(&creator.actor(), tender(&world)).unwrap();
+    let created = creation(creator, wp).meta.event_id;
 
     // The finance lead wins the HSE lead's slot before the creator delivers: a key of its
-    // own, with a nonce of its own, signed as itself.
+    // own, with no proof, a hash of its own, or the creation event's own hash, signed as itself.
     let own_key = ContentKey::first(wp, &SeededEntropy::new(77)).unwrap();
     let victim_public = victim.identity.public().unwrap();
-    let own_nonce = Some(CreationNonce::from_bytes([9; 16]));
-    for (seed, nonce) in [(78, None), (79, own_nonce), (80, Some(World::creation_nonce()))] {
+    let the_creations = payload_hash(&creation(creator, wp).payload);
+    for (seed, proof) in [(78, None), (79, Some(ContentHash::from_bytes([9; 32]))), (80, the_creations)] {
         let forged = grant::issue(
             &own_key,
             GrantTo::Device(&victim_public),
             &attacker.identity,
-            nonce,
+            proof,
             &SeededEntropy::new(seed),
         )
         .unwrap();
@@ -194,7 +258,7 @@ fn c_a_key_of_an_insiders_own_making_in_another_pcs_first_slot_is_refused_and_re
         assert_eq!(creator.sync.push().stopped, None, "the creator's push treats the taken slot as delivered");
 
         let report = victim.pull(wp);
-        assert_eq!(report.refused, vec![(forged.name.clone(), grant::GRANTER_NOT_ALLOWED)], "{nonce:?}");
+        assert_eq!(report.refused, vec![(forged.name.clone(), grant::GRANTER_NOT_ALLOWED)], "{proof:?}");
         assert_eq!(victim.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().map(|_| ()), None);
         fs::remove_file(slot).unwrap();
     }
@@ -209,24 +273,30 @@ fn c_a_key_of_an_insiders_own_making_in_another_pcs_first_slot_is_refused_and_re
     assert!(victim.fold(wp).state.tender.is_some());
 }
 
+/// F7, the creation half, end to end: another key holder writes the creator's very creation
+/// body, and so does the creator a second time. Each event is named by what it is and who
+/// wrote it, so each opens a Work Pack of its own and none can stand in the first one's place.
 #[test]
-fn c_only_the_pc_that_derives_a_work_pack_id_opens_that_work_pack() {
+fn c_a_second_creation_event_opens_a_work_pack_of_its_own_never_the_first_ones() {
     let (_dir, transport) = shared_folder();
     let world = World::new();
     let team = team_on(world.clone(), &transport);
-    let wp = team.workpack_id();
     let (creator, second) = (team.peer(world.bid_manager), team.peer(world.finance_lead));
 
-    // The ID is derived from the Bid Manager's PC, so no other PC can open it, whatever nonce it names.
-    for nonce in [World::creation_nonce(), CreationNonce::from_bytes([9; 16])] {
-        let taken_over = second.sync.open_work_pack(wp, &second.actor(), TenderCreated { nonce, ..tender(&world) });
-        assert_eq!(taken_over, Err(AppError::Port(envelope::NOT_THE_CREATOR)));
+    let wp = creator.sync.open_work_pack(&creator.actor(), tender(&world)).unwrap();
+    let hijacked = TenderCreated { title: text("Hijacked"), ..tender(&world) };
+    for pc in [second, creator] {
+        let other = pc.sync.open_work_pack(&pc.actor(), hijacked.clone()).unwrap();
+        assert_ne!(other, wp, "a second creation event names another Work Pack");
+        assert!(
+            pc.store.events(wp).unwrap().iter().all(|e| e.payload.body != EventBody::TenderCreated(hijacked.clone()))
+        );
     }
-    assert!(!second.holds_key(wp, 1), "and no first key is left behind");
-    assert_eq!(second.queued(), Vec::new());
+    assert!(!second.holds_key(wp, 1), "no key of the first Work Pack is made elsewhere");
 
-    creator.sync.open_work_pack(wp, &creator.actor(), tender(&world)).unwrap();
     assert_eq!(creator.sync.push().stopped, None);
     assert_eq!(second.pull(wp).refused, Vec::new());
-    assert_eq!(second.fold(wp).state.sections[&world.hse_section].owner_key_id, world.hse_lead);
+    let fold = second.fold(wp);
+    assert_eq!(fold.state.tender.as_ref().map(|t| t.title.as_str()), Some("Gas Pipeline EPC, Lot 2"));
+    assert_eq!(fold.state.sections[&world.hse_section].owner_key_id, world.hse_lead);
 }

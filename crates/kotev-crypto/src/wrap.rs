@@ -174,12 +174,12 @@ pub(crate) fn unwrap_with_recovery(
 fn info(id: ContentKeyId, recipient: DeviceId) -> Framed {
     Framed::new(
         INFO_DOMAIN,
-        &[&id.workpack_id.get().get().into_bytes(), &id.epoch.to_be_bytes(), &recipient.get().get().into_bytes()],
+        &[&id.workpack_id.to_bytes(), &id.epoch.to_be_bytes(), &recipient.get().get().into_bytes()],
     )
 }
 
 fn recovery_info(id: ContentKeyId) -> Framed {
-    Framed::new(RECOVERY_INFO_DOMAIN, &[&id.workpack_id.get().get().into_bytes(), &id.epoch.to_be_bytes()])
+    Framed::new(RECOVERY_INFO_DOMAIN, &[&id.workpack_id.to_bytes(), &id.epoch.to_be_bytes()])
 }
 
 /// The sealed key as base64. `info` is what ties it to one Work Pack, epoch and recipient.
@@ -230,7 +230,7 @@ fn hpke_open(secret: &AgreementSecret, info: &[u8], associated: &[u8], sealed: &
 
 #[cfg(test)]
 mod tests {
-    use kotev_testkit::fixtures::id;
+    use kotev_testkit::fixtures::{id, workpack};
 
     use super::*;
     use crate::entropy::tests::NoEntropy;
@@ -298,12 +298,12 @@ mod tests {
     fn a_key_sealed_to_the_recovery_slot_is_bound_to_its_work_pack_and_epoch() {
         let entropy = SeededEntropy::new(16);
         let recovery = AgreementSecret::derive(b"keying material of a test recovery key");
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let sealed = wrap_for_recovery(&key, &recovery.public().unwrap(), &entropy).unwrap();
 
         assert!(unwrap_with_recovery(&sealed, key.id(), &recovery).unwrap().same_as(&key));
-        let other_pack = ContentKeyId { workpack_id: id(51), epoch: 1 };
-        let other_epoch = ContentKeyId { workpack_id: id(50), epoch: 2 };
+        let other_pack = ContentKeyId { workpack_id: workpack(51), epoch: 1 };
+        let other_epoch = ContentKeyId { workpack_id: workpack(50), epoch: 2 };
         assert_eq!(unwrap_with_recovery(&sealed, other_pack, &recovery).map(|_| ()), Err(WRAPPED_REJECTED));
         assert_eq!(unwrap_with_recovery(&sealed, other_epoch, &recovery).map(|_| ()), Err(WRAPPED_REJECTED));
         let another = AgreementSecret::derive(b"keying material of another recovery key");
@@ -315,7 +315,7 @@ mod tests {
         let entropy = SeededEntropy::new(17);
         // One key pair playing both parts, so only the purpose tag can tell the two apart.
         let pc = device(101, &entropy);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let for_device = wrap_key(&key, &pc.public().unwrap(), &entropy).unwrap();
         let for_recovery = wrap_for_recovery(&key, &pc.public().unwrap().x25519_public, &entropy).unwrap();
 
@@ -335,7 +335,7 @@ mod tests {
     fn a_wrapped_key_opens_for_its_device_as_the_same_key() {
         let entropy = SeededEntropy::new(10);
         let pc = device(101, &entropy);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
 
         let wrapped = wrap_key(&key, &pc.public().unwrap(), &entropy).unwrap();
         let opened = unwrap_key(&wrapped, key.id(), &pc).unwrap();
@@ -348,7 +348,7 @@ mod tests {
     fn a_wrapped_key_does_not_open_for_another_device() {
         let entropy = SeededEntropy::new(11);
         let (pc, other) = (device(101, &entropy), device(102, &entropy));
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let wrapped = wrap_key(&key, &pc.public().unwrap(), &entropy).unwrap();
 
         assert_eq!(unwrap_key(&wrapped, key.id(), &other).map(|_| ()), Err(WRAPPED_FOR_ANOTHER_DEVICE));
@@ -361,11 +361,11 @@ mod tests {
     fn a_wrapped_key_is_bound_to_its_work_pack_and_epoch() {
         let entropy = SeededEntropy::new(12);
         let pc = device(101, &entropy);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let wrapped = wrap_key(&key, &pc.public().unwrap(), &entropy).unwrap();
 
-        let other_pack = ContentKeyId { workpack_id: id(51), epoch: 1 };
-        let other_epoch = ContentKeyId { workpack_id: id(50), epoch: 2 };
+        let other_pack = ContentKeyId { workpack_id: workpack(51), epoch: 1 };
+        let other_epoch = ContentKeyId { workpack_id: workpack(50), epoch: 2 };
         assert_eq!(unwrap_key(&wrapped, other_pack, &pc).map(|_| ()), Err(WRAPPED_REJECTED));
         assert_eq!(unwrap_key(&wrapped, other_epoch, &pc).map(|_| ()), Err(WRAPPED_REJECTED));
     }
@@ -374,7 +374,7 @@ mod tests {
     fn a_damaged_wrapped_key_is_refused() {
         let entropy = SeededEntropy::new(13);
         let pc = device(101, &entropy);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let wrapped = wrap_key(&key, &pc.public().unwrap(), &entropy).unwrap();
         let sealed = b64::decode(&wrapped.sealed).unwrap();
         assert_eq!(sealed.len(), SEALED_LEN);
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn a_low_order_recipient_key_is_refused_instead_of_leaking_the_key() {
         let entropy = SeededEntropy::new(14);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         let hostile =
             DevicePublic { x25519_public: AgreementPublic([0; 32]), ..device(101, &entropy).public().unwrap() };
         assert_eq!(wrap_key(&key, &hostile, &entropy), Err(WRAP_FAILED));
@@ -404,7 +404,7 @@ mod tests {
     fn nothing_is_wrapped_when_the_entropy_source_fails() {
         let entropy = SeededEntropy::new(15);
         let pc = device(101, &entropy);
-        let key = ContentKey::first(id(50), &entropy).unwrap();
+        let key = ContentKey::first(workpack(50), &entropy).unwrap();
         assert_eq!(wrap_key(&key, &pc.public().unwrap(), &NoEntropy), Err(ENTROPY_UNAVAILABLE));
     }
 

@@ -8,7 +8,7 @@
 use std::str::FromStr;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{KeyId, MilestoneId, NotificationId, TenderId, Uuid7, WorkpackId};
+use kotev_domain::ids::{KeyId, MilestoneId, NotificationId, Uuid7, WorkpackId};
 use kotev_domain::notification::{DeliveryStep, NotificationStatus};
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
@@ -20,7 +20,7 @@ use crate::{Store, db, project};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReminderSlot {
     pub scheduled_at: UtcMillis,
-    pub tender_id: TenderId,
+    pub tender_id: WorkpackId,
     pub deadline_at: UtcMillis,
     /// `None` for the deadline reminder (N-01), the milestone for N-03.
     pub milestone_id: Option<MilestoneId>,
@@ -84,8 +84,7 @@ impl Store {
             .prepare_cached(
                 "SELECT n.notification_id, n.tender_id, n.milestone_id, n.channel, n.recipient_key, n.deadline_at,
                         n.scheduled_at, n.generation, n.status, n.claimed_at, n.retry_at
-                 FROM notification n JOIN tender t ON t.tender_id = n.tender_id
-                 WHERE t.workpack_id = ?1 ORDER BY n.scheduled_at, n.notification_id",
+                 FROM notification n WHERE n.tender_id = ?1 ORDER BY n.scheduled_at, n.notification_id",
             )
             .map_err(db("read reminders"))?;
         let rows = stmt.query_map([workpack_id.to_string()], |row| Ok(parse_row(row))).map_err(db("read reminders"))?;

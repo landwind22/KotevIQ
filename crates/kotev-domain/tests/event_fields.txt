@@ -94,17 +94,14 @@ ReviewDecided.section_id
 SectionVersionPublished.parent_version_id
 SectionVersionPublished.section_id
 SectionVersionPublished.seq
-SectionVersionPublished.sha256
 SectionVersionPublished.version_id
 TenderCreated.buyer
 TenderCreated.jurisdiction
-TenderCreated.nonce
 TenderCreated.org_id
 TenderCreated.reference_no
 TenderCreated.sections
 TenderCreated.sections.department
 TenderCreated.sections.owner_key_id
 TenderCreated.sections.section_id
-TenderCreated.tender_id
 TenderCreated.title
 TenderShredRequested.reason

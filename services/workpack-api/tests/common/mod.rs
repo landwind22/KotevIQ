@@ -12,7 +12,7 @@ use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic};
 use kotev_crypto::request::request_message;
-use kotev_crypto::{ContentKey, DeviceIdentity, envelope};
+use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Names, envelope};
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_domain::org::Role;
@@ -58,18 +58,24 @@ pub(crate) struct Org {
 }
 
 pub(crate) fn workpack(n: u64) -> WorkpackId {
-    id(n)
+    kotev_testkit::fixtures::workpack(n)
+}
+
+/// The scripted world with its tender, named as the real PCs name it.
+fn world() -> World {
+    let mut world = World::with_names(Arc::new(Sha256Names));
+    world.create_tender();
+    world
 }
 
 /// The team's Work Pack: the one the scripted world's Bid Manager PC creates.
 pub(crate) fn team_workpack() -> WorkpackId {
-    World::new().workpack_id
+    world().workpack_id
 }
 
 impl Org {
     pub(crate) fn new(store: Arc<dyn Store>) -> Self {
-        let mut world = World::new();
-        world.create_tender();
+        let world = world();
         let entropy = SeededEntropy::new(7);
         let [authority, bid_manager, hse_lead, finance_lead, outsider] =
             [101, 102, 103, 104, 201].map(|n| Device::new(n, &entropy));

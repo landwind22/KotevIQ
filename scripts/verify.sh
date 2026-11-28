@@ -16,10 +16,15 @@ cargo fmt --all -- --check
 
 step "rust lint (warnings are errors)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
+# Optional features are off in the workspace build, so lint and test each one on its own crate.
+cargo clippy -p kotev-ai --all-targets --features mode-b --locked -- -D warnings
+cargo clippy -p kotev-sync --all-targets --features hosted --locked -- -D warnings
 
 step "rust tests"
 # Every failing test binary is reported, not only the first.
 cargo test --workspace --locked --no-fail-fast
+cargo test -p kotev-ai --features mode-b --locked
+cargo test -p kotev-sync --features hosted --locked
 
 # The privacy claim as a test: the end-to-end walk across four PCs must pass with no network
 # interface except loopback. The control inside the suite fails if an outside address answers.

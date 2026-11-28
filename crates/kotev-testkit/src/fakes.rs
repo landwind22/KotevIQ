@@ -7,13 +7,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kotev_app::ports::{
-    AuditLog, Clock, Commit, Digest, IdGenerator, LocalPolicy, ObjectName, PortError, PortErrorKind, PortResult,
-    ReadinessCalculator, RosterSource, Tombstone, Transport, WorkPackStore,
+    AuditLog, Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, ObjectName, PortError, PortErrorKind,
+    PortResult, ReadinessCalculator, RosterSource, Tombstone, Transport, WorkPackStore,
 };
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_domain::audit::{AuditEntry, AuditRecord, seal};
-use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{DeviceId, EventId, SectionId, Uuid7, WorkpackId};
+use kotev_domain::event::{Draft, RecordedEvent};
+use kotev_domain::ids::{DeviceId, EventId, Salt, SectionId, Uuid7, WorkpackId};
 use kotev_domain::org::Roster;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::TenderReadiness;
@@ -48,20 +48,35 @@ impl Clock for ManualClock {
     }
 }
 
-/// Identifiers that count up from a base, so two fake PCs never collide.
+/// Identifiers and salts that count up from a base, so two fake PCs never collide. Salts
+/// count on their own, so drawing one moves no identifier.
 #[derive(Debug)]
-pub struct SeqIds(AtomicU64);
+pub struct SeqIds {
+    next: AtomicU64,
+    salts: AtomicU64,
+}
 
 impl SeqIds {
     pub fn from(base: u64) -> Self {
-        Self(AtomicU64::new(base))
+        Self { next: AtomicU64::new(base), salts: AtomicU64::new(base) }
     }
 }
 
 impl IdGenerator for SeqIds {
     fn next(&self) -> Uuid7 {
-        uuid7(self.0.fetch_add(1, Ordering::Relaxed))
+        uuid7(self.next.fetch_add(1, Ordering::Relaxed))
     }
+
+    fn salt(&self) -> PortResult<Salt> {
+        Ok(counted_salt(self.salts.fetch_add(1, Ordering::Relaxed)))
+    }
+}
+
+/// The `n`th salt of a test.
+pub fn counted_salt(n: u64) -> Salt {
+    let mut bytes = [0u8; 16];
+    bytes[8..].copy_from_slice(&n.to_be_bytes());
+    Salt::from_bytes(bytes)
 }
 
 /// A repeatable stand-in for SHA-256. It tells inputs apart; it is not cryptography.
@@ -69,7 +84,7 @@ impl IdGenerator for SeqIds {
 pub struct FakeDigest;
 
 impl FakeDigest {
-    pub fn hash(bytes: &[u8]) -> Sha256Hex {
+    pub fn bytes(bytes: &[u8]) -> [u8; 32] {
         let mut state =
             [0xcbf2_9ce4_8422_2325_u64, 0x8422_2325_cbf2_9ce4, 0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321];
         for (i, byte) in bytes.iter().enumerate() {
@@ -77,11 +92,31 @@ impl FakeDigest {
             state[slot] = (state[slot] ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3).rotate_left(13);
             state[(slot + 1) % 4] ^= state[slot];
         }
-        let hex = state.iter().fold(String::new(), |mut hex, word| {
-            let _ = write!(hex, "{word:016x}");
+        let mut out = [0u8; 32];
+        for (chunk, word) in out.chunks_mut(8).zip(state) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    pub fn hash(bytes: &[u8]) -> Sha256Hex {
+        let hex = Self::bytes(bytes).iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
             hex
         });
         Sha256Hex::parse(&hex).expect("64 hex characters")
+    }
+}
+
+/// Event names for tests, which link no hash: equal content gets an equal name, and
+/// different content a different one. Every field of the draft goes in, by its debug text.
+/// `kotev-crypto` tests pin the real names.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FakeNames;
+
+impl EventNames for FakeNames {
+    fn event_id(&self, draft: &Draft) -> EventId {
+        EventId::from_bytes(FakeDigest::bytes(format!("{draft:?}").as_bytes()))
     }
 }
 
@@ -151,12 +186,8 @@ impl WorkPackStore for MemoryStore {
         let held: BTreeSet<EventId> =
             inner.events.get(&commit.workpack_id).into_iter().flatten().map(|e| e.meta.event_id).collect();
         let waiting = inner.outbox.iter().any(|id| held.contains(id) && !inner.uploaded.contains(id));
-        let tombstone = commit
-            .fold
-            .state
-            .tender
-            .as_ref()
-            .and_then(|tender| Some(Tombstone { tender_id: tender.tender_id, shredded_at: tender.shredded_at? }));
+        let tombstone =
+            commit.fold.state.tender.as_ref().and_then(|tender| Some(Tombstone { shredded_at: tender.shredded_at? }));
         if let Some(tombstone) = tombstone
             && !waiting
         {
@@ -318,11 +349,64 @@ impl Pc {
             store: store.clone(),
             clock: clock.clone(),
             ids: Arc::new(SeqIds::from(id_base)),
+            names: Arc::new(FakeNames),
             digest: Arc::new(FakeDigest),
             readiness,
             rosters: Arc::new(FixedRoster(roster)),
             policy: policy.clone(),
         };
         Self { service: WorkPackService::new(deps, bus.clone()), store, clock, policy, bus, device_id }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kotev_domain::event::{EventBody, EventPayload, TenderSubmitted};
+    use kotev_domain::hlc::Hlc;
+
+    use super::*;
+    use crate::fixtures::{id, ts, workpack};
+
+    fn draft() -> Draft {
+        Draft {
+            workpack_id: workpack(1),
+            key_epoch: 1,
+            device_id: id(102),
+            payload: EventPayload {
+                v: 1,
+                salt: counted_salt(1),
+                seq: 1,
+                hlc: Hlc::new(1, 0),
+                author_key_id: id(2),
+                created_at: ts("2027-01-10T09:00:00Z"),
+                prev_event_ids: Vec::new(),
+                body: EventBody::TenderSubmitted(TenderSubmitted {}),
+            },
+        }
+    }
+
+    #[test]
+    fn the_fake_names_equal_content_alike_and_every_change_of_content_apart() {
+        let names = FakeNames;
+        let base = names.event_id(&draft());
+        assert_eq!(names.event_id(&draft()), base);
+        let mut changed = vec![
+            Draft { workpack_id: workpack(2), ..draft() },
+            Draft { key_epoch: 2, ..draft() },
+            Draft { device_id: id(103), ..draft() },
+        ];
+        for edit in [
+            |p: &mut EventPayload| p.salt = counted_salt(2),
+            |p: &mut EventPayload| p.seq = 2,
+            |p: &mut EventPayload| p.hlc = Hlc::new(1, 1),
+            |p: &mut EventPayload| p.prev_event_ids.push(crate::fixtures::event(1)),
+        ] {
+            let mut other = draft();
+            edit(&mut other.payload);
+            changed.push(other);
+        }
+        let names_of: BTreeSet<EventId> = changed.iter().map(|d| names.event_id(d)).collect();
+        assert_eq!(names_of.len(), changed.len(), "each change gives its own name");
+        assert!(!names_of.contains(&base));
     }
 }

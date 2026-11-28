@@ -1,13 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
-use kotev_domain::ids::{MilestoneId, TenderId};
+use kotev_domain::ids::MilestoneId;
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_notify::email::compose_email;
 use kotev_notify::ics::{CalendarRequest, MilestoneEntry, calendar};
 use kotev_notify::sms::{SMS_MAX_SEPTETS, SmsCharset, compose_sms, gsm7_septets};
 use kotev_testkit::World;
-use kotev_testkit::fixtures::{id, ts, tz};
+use kotev_testkit::fixtures::{id, ts, tz, workpack};
 use proptest::prelude::*;
 
 fn payload(title: &str, days_remaining: i32) -> ExternalPayload {
@@ -246,7 +246,7 @@ fn request<'a>(
     sequence: u32,
 ) -> CalendarRequest<'a> {
     CalendarRequest {
-        tender_id: id(70),
+        tender_id: workpack(70),
         payload,
         deadline_alarms: alarms,
         milestones,
@@ -306,7 +306,7 @@ fn e_02_a_moved_deadline_replaces_the_entry_under_the_same_uid() {
     let before = parse(&calendar(&request(&first, &alarms, &[], 0)));
     let after = parse(&calendar(&request(&moved, &alarms, &[], 1)));
     assert_eq!(values(&before, "UID"), values(&after, "UID"));
-    assert_eq!(values(&before, "UID"), [format!("{}-deadline@kotev-iq", id::<TenderId>(70))]);
+    assert_eq!(values(&before, "UID"), [format!("{}-deadline@kotev-iq", workpack(70))]);
     assert_eq!((values(&before, "SEQUENCE"), values(&after, "SEQUENCE")), (vec!["0"], vec!["1"]));
     assert_eq!(values(&after, "DTSTART"), ["20270317T150000Z"]);
 }
@@ -321,7 +321,7 @@ fn c_12_a_milestone_entry_carries_no_milestone_detail() {
         alarms: vec![ts("2027-03-02T08:00:00Z"), ts("2027-03-03T08:00:00Z")],
     }];
     let properties = parse(&calendar(&request(&payload, &[], &milestones, 0)));
-    assert_eq!(values(&properties, "UID")[1], format!("{}-{milestone}@kotev-iq", id::<TenderId>(70)));
+    assert_eq!(values(&properties, "UID")[1], format!("{}-{milestone}@kotev-iq", workpack(70)));
     assert_eq!(values(&properties, "DTSTART")[1], "20270303T080000Z");
     assert_eq!(unescape(values(&properties, "SUMMARY")[1]), "Lot 2: Action needed in KotevIQ");
     let texts: Vec<String> = properties

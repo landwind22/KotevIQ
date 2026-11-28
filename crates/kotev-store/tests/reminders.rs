@@ -10,18 +10,17 @@ use std::sync::{Arc, Barrier};
 use common::{KEY, TempStore, raw, service, temp_store};
 use kotev_app::ports::{PortError, PortErrorKind};
 use kotev_domain::event::{EventBody, MilestoneSet};
-use kotev_domain::ids::{MilestoneId, NotificationId, TenderId, WorkpackId};
+use kotev_domain::ids::{MilestoneId, NotificationId, WorkpackId};
 use kotev_domain::notification::{CLAIM_LEASE_MS, NotificationStatus};
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, Store};
 use kotev_testkit::World;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{id, text, ts};
+use kotev_testkit::fixtures::{id, text, ts, workpack};
 
 const TENDER: u64 = 70;
 const OTHER_TENDER: u64 = 80;
-const OTHER_WORKPACK: u64 = 81;
 const PLANNED_AT: &str = "2027-02-01T09:00:00Z";
 const D7: &str = "2027-03-03T15:00:00Z";
 
@@ -48,22 +47,27 @@ fn two_tenders() -> (TempStore, World, MilestoneId) {
     service(t.store.clone(), &world, world.now).receive(world.workpack_id, world.events.clone()).unwrap();
     raw(&t.path)
         .execute(
-            "INSERT INTO tender (tender_id, workpack_id, org_id, title, status, critical, key_epoch, created_at)
-             VALUES (?1, ?2, ?3, 'Water Treatment Works', 'draft', 0, 1, 0)",
-            [id::<TenderId>(OTHER_TENDER).to_string(), other_workpack().to_string(), id::<TenderId>(71).to_string()],
+            "INSERT INTO tender (tender_id, org_id, title, status, critical, key_epoch, created_at)
+             VALUES (?1, ?2, 'Water Treatment Works', 'draft', 0, 1, 0)",
+            [other_workpack().to_string(), id::<kotev_domain::ids::OrgId>(71).to_string()],
         )
         .unwrap();
     (t, world, milestone_id)
 }
 
 fn other_workpack() -> WorkpackId {
-    id(OTHER_WORKPACK)
+    workpack(OTHER_TENDER)
+}
+
+/// A tender's ID is its Work Pack's: the scripted world's for `TENDER`, the other one else.
+fn tender(n: u64) -> WorkpackId {
+    if n == TENDER { World::new().create_tender().workpack_id } else { workpack(n) }
 }
 
 fn slot(tender: u64, at: &str, channel: Channel, milestone_id: Option<MilestoneId>) -> ReminderSlot {
     ReminderSlot {
         scheduled_at: ts(at),
-        tender_id: id(tender),
+        tender_id: self::tender(tender),
         deadline_at: World::deadline().at,
         milestone_id,
         channel,
@@ -246,11 +250,11 @@ fn uc_02_a_work_pack_lists_only_its_own_reminders_and_a_tick_moves_only_its_rows
     let create: Vec<NewReminder> = ours.iter().chain(&theirs).map(|s| new(*s, 0)).collect();
     store.apply_reminder_tick(&[], &[], &create, ts(PLANNED_AT)).unwrap();
 
-    let tenders = |workpack: WorkpackId| -> Vec<TenderId> {
+    let tenders = |workpack: WorkpackId| -> Vec<WorkpackId> {
         store.reminders(workpack).unwrap().iter().map(|r| r.slot.tender_id).collect()
     };
-    assert_eq!(tenders(world.workpack_id), [id(TENDER), id(TENDER)]);
-    assert_eq!(tenders(other_workpack()), [id(OTHER_TENDER), id(OTHER_TENDER)]);
+    assert_eq!(tenders(world.workpack_id), [tender(TENDER), tender(TENDER)]);
+    assert_eq!(tenders(other_workpack()), [tender(OTHER_TENDER), tender(OTHER_TENDER)]);
 
     let our_ids: Vec<_> = store.reminders(world.workpack_id).unwrap().iter().map(|r| r.notification_id).collect();
     store.apply_reminder_tick(&our_ids, &[], &[], ts(D7)).unwrap();

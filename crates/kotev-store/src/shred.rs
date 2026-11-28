@@ -20,12 +20,8 @@ use crate::{Store, db};
 
 /// Whether an event of the Work Pack still waits to be uploaded.
 fn waits_in_the_outbox(conn: &Connection, workpack: &str) -> PortResult<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM outbox o JOIN sync_event e ON e.event_id = o.event_id WHERE e.workpack_id = ?1)",
-        [workpack],
-        |row| row.get(0),
-    )
-    .map_err(db("read the outbox of a shredded work pack"))
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM outbox WHERE workpack_id = ?1)", [workpack], |row| row.get(0))
+        .map_err(db("read the outbox of a shredded work pack"))
 }
 
 /// Deletes everything held for a shredded Work Pack and leaves its tombstone, unless events
@@ -40,60 +36,65 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, tombstone: Tombs
     }
     for (step, sql) in [
         ("delete a shredded work pack's events", "DELETE FROM sync_event WHERE workpack_id = ?1"),
-        ("delete a shredded work pack's read models", "DELETE FROM tender WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's read models", "DELETE FROM tender WHERE tender_id = ?1"),
         ("delete a shredded work pack's keys", "DELETE FROM content_key WHERE workpack_id = ?1"),
         ("delete a shredded work pack's section files", "DELETE FROM section_file WHERE workpack_id = ?1"),
     ] {
         conn.execute(sql, [&workpack]).map_err(db(step))?;
     }
     conn.execute(
-        "INSERT INTO shredded_work_pack (workpack_id, tender_id, shredded_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT (workpack_id) DO NOTHING",
-        params![workpack, tombstone.tender_id.to_string(), tombstone.shredded_at.get()],
+        "INSERT INTO shredded_work_pack (workpack_id, shredded_at) VALUES (?1, ?2) ON CONFLICT (workpack_id) DO NOTHING",
+        params![workpack, tombstone.shredded_at.get()],
     )
     .map_err(db("write a tombstone"))?;
     Ok(true)
 }
 
 pub(crate) fn tombstone(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
-    let row: Option<(String, i64)> = conn
+    let row: Option<i64> = conn
         .query_row(
-            "SELECT tender_id, shredded_at FROM shredded_work_pack WHERE workpack_id = ?1",
+            "SELECT shredded_at FROM shredded_work_pack WHERE workpack_id = ?1",
             [workpack_id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()
         .map_err(db("read a tombstone"))?;
-    row.map(|(tender_id, shredded_at)| {
-        let corrupt = || PortError::new(PortErrorKind::Corrupt, "tombstone row");
-        Ok(Tombstone {
-            tender_id: tender_id.parse().map_err(|_| corrupt())?,
-            shredded_at: UtcMillis::new(shredded_at).map_err(|_| corrupt())?,
-        })
+    row.map(|shredded_at| {
+        let shredded_at =
+            UtcMillis::new(shredded_at).map_err(|_| PortError::new(PortErrorKind::Corrupt, "tombstone row"))?;
+        Ok(Tombstone { shredded_at })
     })
     .transpose()
 }
 
 impl Store {
-    /// The decrypted draft of a section version this PC holds.
-    pub fn section_draft(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
-        self.section_column("draft", version_id)
+    /// The decrypted draft of a section version this PC holds for a Work Pack.
+    pub fn section_draft(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+        self.section_column("draft", workpack_id, version_id)
     }
 
     /// Deletes this PC's copy of a version whose event was never written. Deleting a version
     /// that is not here succeeds.
-    pub fn forget_section(&self, version_id: VersionId) -> PortResult<()> {
+    pub fn forget_section(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<()> {
         let conn = self.conn()?;
-        conn.execute("DELETE FROM section_file WHERE version_id = ?1", [version_id.to_string()])
-            .map_err(db("delete a section file"))?;
+        conn.execute(
+            "DELETE FROM section_file WHERE workpack_id = ?1 AND version_id = ?2",
+            [workpack_id.to_string(), version_id.to_string()],
+        )
+        .map_err(db("delete a section file"))?;
         Ok(())
     }
 
-    fn section_column(&self, column: &'static str, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+    fn section_column(
+        &self,
+        column: &'static str,
+        workpack_id: WorkpackId,
+        version_id: VersionId,
+    ) -> PortResult<Option<Vec<u8>>> {
         let conn = self.conn()?;
         conn.query_row(
-            &format!("SELECT {column} FROM section_file WHERE version_id = ?1"),
-            [version_id.to_string()],
+            &format!("SELECT {column} FROM section_file WHERE workpack_id = ?1 AND version_id = ?2"),
+            [workpack_id.to_string(), version_id.to_string()],
             |row| row.get(0),
         )
         .optional()
@@ -102,15 +103,15 @@ impl Store {
 }
 
 impl SectionFiles for Store {
-    fn sealed(&self, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
-        self.section_column("sealed", version_id)
+    fn sealed(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
+        self.section_column("sealed", workpack_id, version_id)
     }
 
-    fn holds(&self, version_id: VersionId) -> PortResult<bool> {
+    fn holds(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<bool> {
         let conn = self.conn()?;
         conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM section_file WHERE version_id = ?1)",
-            [version_id.to_string()],
+            "SELECT EXISTS (SELECT 1 FROM section_file WHERE workpack_id = ?1 AND version_id = ?2)",
+            [workpack_id.to_string(), version_id.to_string()],
             |row| row.get(0),
         )
         .map_err(db("look for a section file"))
@@ -122,7 +123,7 @@ impl SectionFiles for Store {
         conn.execute(
             "INSERT INTO section_file (version_id, workpack_id, sealed, draft)
              SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
-             ON CONFLICT (version_id) DO NOTHING",
+             ON CONFLICT (workpack_id, version_id) DO NOTHING",
             params![version_id.to_string(), workpack_id.to_string(), sealed, draft],
         )
         .map_err(db("keep a section file"))?;

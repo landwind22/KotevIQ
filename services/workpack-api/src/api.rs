@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use kotev_crypto::request::request_message;
-use kotev_crypto::{DevicePublic, directory, envelope, grant};
+use kotev_crypto::{DevicePublic, directory, envelope, grant, object};
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use tokio::sync::Semaphore;
@@ -275,11 +275,14 @@ fn check_contents(
     match name {
         // The author is the only device in the directory, so an envelope signed by any other
         // device does not verify: a device cannot upload another device's envelope.
-        ObjectName::Event(event_id) => match envelope::verify(bytes, workpack_id, std::slice::from_ref(uploader)) {
-            Ok(meta) if meta.event_id == event_id => Ok(()),
-            Err(error) if error == envelope::UNKNOWN_DEVICE => Err(ApiError::Forbidden),
-            _ => Err(ApiError::BadRequest),
-        },
+        // The fields must hash to the name in the path, so one name never holds two events.
+        ObjectName::Event(event_id) => {
+            match envelope::verify(bytes, workpack_id, event_id, std::slice::from_ref(uploader)) {
+                Ok(_) => Ok(()),
+                Err(error) if error == envelope::UNKNOWN_DEVICE => Err(ApiError::Forbidden),
+                Err(_) => Err(ApiError::BadRequest),
+            }
+        }
         // A grant names its own slot. It is stored only under the path its signed fields give,
         // and only when a device of this Work Pack signed it.
         ObjectName::KeyGrant { .. } | ObjectName::RecoveryGrant { .. } => {
@@ -300,8 +303,10 @@ fn check_contents(
                 _ => Err(ApiError::BadRequest),
             }
         }
-        // Readers check a section version against the fingerprint in its signed event.
-        ObjectName::SectionVersion(_) => Ok(()),
+        // A section version is named by the hash of its bytes, which needs no key to check.
+        ObjectName::SectionVersion(version_id) => {
+            object::check_name(bytes, version_id).map_err(|_| ApiError::BadRequest)
+        }
     }
 }
 

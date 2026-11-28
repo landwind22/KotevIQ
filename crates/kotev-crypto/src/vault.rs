@@ -80,13 +80,13 @@ impl KeyVault for MemoryKeyVault {
 
 #[cfg(test)]
 mod tests {
-    use kotev_testkit::fixtures::id;
+    use kotev_testkit::fixtures::workpack;
 
     use super::*;
     use crate::entropy::SeededEntropy;
 
-    fn key(workpack: u64, epoch: u32, entropy: &SeededEntropy) -> ContentKey {
-        ContentKey::generate(ContentKeyId { workpack_id: id(workpack), epoch }, entropy).unwrap()
+    fn key(n: u64, epoch: u32, entropy: &SeededEntropy) -> ContentKey {
+        ContentKey::generate(ContentKeyId { workpack_id: workpack(n), epoch }, entropy).unwrap()
     }
 
     #[test]
@@ -96,8 +96,8 @@ mod tests {
         vault.store(&key).unwrap();
 
         assert!(vault.load(key.id()).unwrap().is_some_and(|loaded| loaded.same_as(&key)));
-        assert!(vault.load(ContentKeyId { workpack_id: id(50), epoch: 2 }).unwrap().is_none());
-        assert!(vault.load(ContentKeyId { workpack_id: id(51), epoch: 1 }).unwrap().is_none());
+        assert!(vault.load(ContentKeyId { workpack_id: workpack(50), epoch: 2 }).unwrap().is_none());
+        assert!(vault.load(ContentKeyId { workpack_id: workpack(51), epoch: 1 }).unwrap().is_none());
     }
 
     #[test]
@@ -120,11 +120,11 @@ mod tests {
             vault.store(key).unwrap();
         }
 
-        vault.shred(id(50), 2).unwrap();
+        vault.shred(workpack(50), 2).unwrap();
 
         assert!(vault.load(first.id()).unwrap().is_none());
         assert!(vault.load(second.id()).unwrap().is_none());
         assert!(vault.load(other.id()).unwrap().is_some());
-        assert_eq!(vault.shred(id(50), 2), Ok(()), "a second run after a crash is safe");
+        assert_eq!(vault.shred(workpack(50), 2), Ok(()), "a second run after a crash is safe");
     }
 }
