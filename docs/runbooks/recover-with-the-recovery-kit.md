@@ -4,6 +4,11 @@ Use this guide when the organisation needs its tender keys back and no PC that h
 available. The usual case is a lost Authority PC, as one part of
 [how to replace the Authority's PC](replace-the-authority-pc.md).
 
+Two share holders are also needed for two more acts, once the new fold is built
+([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md)): taking
+over the Authority role from a lost or stolen PC, and deleting a tender before its retention
+period ends (FR-88). No single PC can do either.
+
 The organisation's recovery key is split into three printed shares. Any two of them rebuild it.
 One share alone reveals nothing. Every tender key of every epoch is also granted to the recovery
 key, so the rebuilt key opens them all.
@@ -20,7 +25,15 @@ You need:
 - the last device directory the lost PC signed, checked as
   [how to replace the Authority's PC](replace-the-authority-pc.md) describes.
 
-Who holds the shares is the client's choice. Agree it before the first pilot.
+Who holds the shares is the client's choice. Agree it before the first pilot. KotevIQ recommends
+this default:
+
+- Give the three shares to three different people in three different places: the Authority; a
+  second senior person, such as a director; and a sealed copy in the organisation's safe or with
+  its lawyer.
+- Never give two shares to one person, and never keep two shares in one place.
+- Once a year, check that two holders can be reached within one working day. If the Authority's
+  PC is lost and two holders cannot be reached, no tender can be taken over.
 
 ## Rebuild the recovery key
 

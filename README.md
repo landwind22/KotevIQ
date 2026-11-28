@@ -102,6 +102,10 @@ What works today, and what does not:
   ([ADR-0022](docs/adr/ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md)). Three of
   them are gated: the default model on the three-laptop benchmark, Mode B on counsel's opinion,
   and the pilot countries on the start of Phase 3.
+- **Decided on 2026-11-28 (delegated by the owner):** every take-over of the Authority role and
+  every early deletion need two shares of the recovery kit; a role belongs to a key, so a person
+  who changes role moves to the new role's key; names of content are SHA-256 hashes
+  ([ADR-0031](docs/adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md)).
 - **Not decided:** the items listed in the
   [security specification](docs/security/security-specification.md#open-items).
 

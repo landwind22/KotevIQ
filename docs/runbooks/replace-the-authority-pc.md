@@ -20,6 +20,14 @@ every open tender immediately after the team has re-pinned.
 **Status.** The operations are built and tested end to end. The screens are not. A step that
 needs a screen says **not available in the app yet** and names the function that does the work.
 
+**Decided, not yet built.** Under the new event fold
+([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md)), the
+steps change in two ways. If the old PC is still trusted, it writes a hand-over to the new PC and
+no recovery kit is needed. If the old PC is lost or stolen, the new PC writes a take-over in each
+tender, attested by the recovery key from two shares, and the person names the last event of the
+old PC to keep, from before the time it was lost. Every event the old PC wrote after that is
+refused on every PC. Until the new fold lands, follow the steps below.
+
 ## Before you start
 
 You need:

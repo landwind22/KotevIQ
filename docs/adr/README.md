@@ -40,7 +40,8 @@ it.
 | [ADR-0027](ADR-0027-say-who-made-each-recorded-decision.md) | Say who made each recorded decision, and mark the records the owner has not reviewed | accepted | lead, not reviewed |
 | [ADR-0028](ADR-0028-one-reminder-tick-and-a-mode-b-send-bound-to-its-provider.md) | Plan and send reminders in one tick, and bind a Mode B send to its provider, its minute and its log row | accepted | lead, not reviewed |
 | [ADR-0029](ADR-0029-store-reminder-rows-and-claim-each-send.md) | Store reminder rows, claim each send before it leaves, and log every attempt | accepted | lead, not reviewed |
-| [ADR-0030](ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md) | Name every event, Work Pack and section version by the hash of what it names | accepted | lead, not reviewed |
+| [ADR-0030](ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md) | Name every event, Work Pack and section version by the hash of what it names | accepted | delegated (ADR-0031) |
+| [ADR-0031](ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md) | Settle four open questions: who takes over, who deletes early, how a role changes, and what names content | accepted | delegated |
 
 ## Write a new record
 

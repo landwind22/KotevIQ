@@ -90,11 +90,14 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
   and revokes or reassigns keys (C-10).
 - Only the Bid Manager or the Authority may supersede or withdraw a requirement, and only for an
   addendum document. Any key holder may add a document and extract new requirements (FR-01).
-- Any key holder may create a tender. Its Work Pack ID is a UUIDv7 whose timestamp is the
-  creation time and whose other 74 bits come from a SHA-256 over the creating device's ID, a
-  random nonce in `TenderCreated` and that timestamp. Every PC refuses a `TenderCreated` unless
-  its signing device derives the Work Pack ID, so no second key holder can write a creation
-  event for a tender that exists.
+- Any key holder may create a tender. Every event, Work Pack and section version is named by the
+  SHA-256 hash of what it names, and a Work Pack's name is its creation event's name. So a second,
+  different creation event names another Work Pack, and no key holder can write a creation event
+  for a tender that exists. Every PC and the host check each name
+  ([ADR-0030](../adr/ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md)).
+- A role belongs to a key, and a key's directory entry never changes. A person who changes role
+  is moved to the new role's key
+  ([runbook](../runbooks/change-a-key-holders-role.md)).
 - A PC trusts one Authority key. Its key holder pins that key by comparing a short code with
   the Authority, and replacing a pinned key is written to the audit log
   ([runbook](../runbooks/enrol-a-pc.md)).
@@ -109,7 +112,10 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
 - If the Authority's PC is lost, two shares of the recovery kit give back every tender key on a
   new PC ([runbook](../runbooks/replace-the-authority-pc.md)). Until the new PC has rotated a
   tender, the lost PC can still write and rotate in it as the Authority. That rotation closes
-  the window for everything written after it.
+  the window for everything written after it. Decided for the new event fold, not yet built:
+  taking over the Authority role from a lost or stolen PC, and deleting a tender before its
+  retention period ends, each need two shares of the recovery kit, so no single PC can do either
+  ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md)).
 - Destroying a tender's content keys makes its Work Pack unreadable (crypto-shredding, C-15).
   Each PC also removes the tender. Once none of its events waits in the outbox, one store
   transaction deletes its events, outbox rows, read models, content keys and section files,
@@ -230,7 +236,12 @@ These are not decided. Each needs the named owner before this document goes into
 4. **Audit status of the key-wrapping and secret-sharing crates.** ADR-0013 records the
    constructions. Neither `hpke` nor `vsss-rs` states a paid audit of the release in use.
    Owner: the technical founders.
-5. **Who holds the recovery kit** if the Authority leaves or loses their PC. The specification
-   lists this as an open question. Owner: each client, with guidance from KotevIQ.
+5. **Who holds the recovery kit** if the Authority leaves or loses their PC. Each client decides.
+   KotevIQ's default guidance: three different people in three different places (the Authority,
+   a second senior person, and a sealed copy in the organisation's safe or with its lawyer), never
+   two shares with one person or in one place, and a yearly check that two holders can be reached
+   within one working day ([runbook](../runbooks/recover-with-the-recovery-kit.md)). The guidance
+   matters more now: two holders are needed to replace a lost Authority PC and to delete a tender
+   early (ADR-0031). Owner: each client.
 6. **Disk-encryption check, app lock and the outgoing-traffic test.** Designed, not built.
 7. **Support period for security fixes.** See the [disclosure policy](disclosure-policy.md).
