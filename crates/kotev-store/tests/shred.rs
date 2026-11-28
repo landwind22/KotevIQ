@@ -6,20 +6,23 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{KEY, READ_MODELS, count, decrypted_pages, raw, scripted_tender, service, temp_store, wal_len};
+use common::{KEY, READ_MODELS, count, decrypted_pages, dump, raw, scripted_tender, service, temp_store, wal_len};
 use kotev_app::ports::{Commit, PortErrorKind, ReadinessCalculator, SectionFiles as _, Tombstone, WorkPackStore as _};
 use kotev_app::{AppError, ReceiveReport};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::{ContentKey, KeyVault as _};
 use kotev_domain::DomainError;
-use kotev_domain::event::{CriticalFlagSet, EventBody, ShredReason, TenderShredRequested};
+use kotev_domain::event::{
+    CriticalFlagSet, EventBody, OutcomeRecorded, ShredConfirmed, ShredReason, TenderShredRequested,
+};
 use kotev_domain::ids::{VersionId, WorkpackId};
 use kotev_domain::readiness::BandThresholds;
+use kotev_domain::tender::Outcome;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{SHREDDED, Store};
 use kotev_testkit::World;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{self, ts, workpack};
+use kotev_testkit::fixtures::{self, id, ts, workpack};
 
 const TITLE: &[u8] = b"Gas Pipeline EPC, Lot 2";
 const QUOTE: &[u8] = b"The bidder shall provide a valid certificate.";
@@ -39,15 +42,19 @@ fn key(workpack_id: WorkpackId, byte: u8) -> ContentKey {
     ContentKey::from_keystore_bytes(ContentKeyId { workpack_id, epoch: 1 }, &[byte; 32])
 }
 
-fn shred(world: &mut World) -> EventBody {
+/// The Authority's early shred (FR-88), co-signed by the organisation's recovery key, which
+/// makes it final on its own.
+fn shred(world: &mut World) -> kotev_domain::event::RecordedEvent {
     world.now = now();
-    EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested })
+    let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
+    world.write_attested(world.authority, body);
+    world.events.last().unwrap().clone()
 }
 
 /// A closed tender held in full: its events and read models, a content key and a section
 /// version with its draft. Beside it, a key and a section file of another Work Pack.
 fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
-    let pc = service(store.clone(), world, now());
+    let pc = service(store.clone(), now());
     pc.receive(world.workpack_id, world.events.clone()).unwrap();
     let version = pc.view(world.workpack_id).unwrap().state.sections[&world.hse_section].versions[0].version_id;
     store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
@@ -66,15 +73,13 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let mut world = scripted_tender();
     let temp = temp_store();
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
-    let pc = service(temp.store.clone(), &world, now());
+    let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
     let secrets: [&[u8]; 5] = [TITLE, QUOTE, DRAFT, SEALED, &tender_key.to_keystore_bytes()[..]];
     let before = decrypted_pages(&temp.path);
     assert!(secrets.iter().all(|secret| holds(&before, secret)), "the page reader finds what is stored");
 
-    let body = shred(&mut world);
-    world.write(world.authority, body);
-    let shredded = world.events.last().unwrap().clone();
+    let shredded = shred(&mut world);
     let report = pc.receive(world.workpack_id, vec![shredded.clone()]).unwrap();
     assert_eq!(report.stored, [shredded.meta.event_id]);
 
@@ -111,14 +116,26 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
 }
 
 #[test]
-fn fr_88_the_pc_that_writes_the_shred_keeps_the_tender_until_the_event_is_uploaded_and_then_holds_nothing() {
-    let world = scripted_tender();
+fn fr_23_the_pc_that_writes_the_shred_keeps_the_tender_until_the_event_is_uploaded_and_then_holds_nothing() {
+    let mut world = scripted_tender();
     let temp = temp_store();
     a_pc_that_holds_the_tender(&temp.store, &world);
-    let pc = service(temp.store.clone(), &world, now());
+    let after_retention = world.state().tender.unwrap().retention_until.unwrap().plus_days(1);
+    let pc = service(temp.store.clone(), after_retention);
 
-    let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
+    let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached });
     let shredded = pc.execute(world.workpack_id, &world.actor(world.authority), body).unwrap();
+    assert_eq!(temp.store.shredded(world.workpack_id), Ok(None), "a retention request alone shreds nothing");
+
+    // Another PC confirms once its own clock is past retention.
+    world.now = after_retention;
+    let confirmation = world.forge(
+        world.actor(world.bid_manager),
+        None,
+        [shredded],
+        EventBody::ShredConfirmed(ShredConfirmed { request: shredded }),
+    );
+    pc.receive(world.workpack_id, vec![confirmation]).unwrap();
 
     // The shred event is sealed under the tender's key, so it and that key wait for the upload.
     assert_eq!(temp.store.shredded(world.workpack_id), Ok(None));
@@ -142,10 +159,9 @@ fn a_tombstoned_work_pack_refuses_new_events_at_the_store_itself() {
     let mut world = scripted_tender();
     let temp = temp_store();
     a_pc_that_holds_the_tender(&temp.store, &world);
-    let pc = service(temp.store.clone(), &world, now());
-    let body = shred(&mut world);
-    world.write(world.authority, body);
-    pc.receive(world.workpack_id, vec![world.events.last().unwrap().clone()]).unwrap();
+    let pc = service(temp.store.clone(), now());
+    let shredded = shred(&mut world);
+    pc.receive(world.workpack_id, vec![shredded]).unwrap();
 
     let fold = world.fold();
     let readiness = ReadinessCalculator::compute(&common::Rail, &fold.state, BandThresholds::default(), now());
@@ -159,4 +175,39 @@ fn a_tombstoned_work_pack_refuses_new_events_at_the_store_itself() {
     };
     assert_eq!(temp.store.commit(commit).map_err(|e| e.kind), Err(PortErrorKind::Denied));
     assert_eq!(rows(&temp.path, "sync_event"), 0);
+}
+
+/// F4 on the real store (independent review), on the new shape. The thief of the lost
+/// sequencer PC withdraws and asks for an early shred it cannot attest; the successor's PC
+/// takes over with the recovery key. One store takes everything in one pull, another takes the
+/// thief's events a pull before the take-over. The store purges only on the fold's proof, so
+/// neither purges and both hold the same rows.
+#[test]
+fn f4_the_real_store_purges_only_on_a_set_every_superset_shreds_so_the_pulls_do_not_matter() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let lost = w.actor(w.authority);
+    let keep = w.events.iter().rev().find(|e| e.meta.device_id == lost.device_id).map(|e| e.meta.event_id);
+    let before_the_theft = w.events.clone();
+    let withdrawn = EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 });
+    w.write(w.authority, withdrawn);
+    let early = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
+    w.write(w.authority, early);
+    let theft = w.events[before_the_theft.len()..].to_vec();
+    w.replace_device(w.authority, id(199));
+    w.take_over(w.authority, lost.device_id, keep);
+    let take_over = w.events.last().unwrap().clone();
+    let late = UtcMillis::new(w.now.get() + 86_400_000).unwrap();
+
+    let (one_pull, two_pulls) = (temp_store(), temp_store());
+    let together = service(one_pull.store.clone(), late);
+    together.receive(w.workpack_id, w.events.clone()).unwrap();
+    let early_pc = service(two_pulls.store.clone(), late);
+    early_pc.receive(w.workpack_id, before_the_theft.into_iter().chain(theft).collect()).unwrap();
+    assert_eq!(two_pulls.store.shredded(w.workpack_id), Ok(None), "an unattested early request is never final");
+    early_pc.receive(w.workpack_id, vec![take_over]).unwrap();
+
+    for store in [&one_pull, &two_pulls] {
+        assert_eq!(store.store.shredded(w.workpack_id), Ok(None));
+    }
+    assert_eq!(dump(&raw(&one_pull.path)), dump(&raw(&two_pulls.path)), "the same events leave the same rows");
 }

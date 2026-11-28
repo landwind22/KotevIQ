@@ -14,7 +14,7 @@
 //! and the key grants before the event that needs them, and a pull takes directories first,
 //! then grants, then events, then section files.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kotev_app::ports::{
@@ -27,10 +27,9 @@ use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, TenderCreated};
+use kotev_domain::fold::{Fold, Rejection};
 use kotev_domain::ids::{ContentHash, DeviceId, EventId, VersionId, WorkpackId};
 use kotev_domain::org::Actor;
-use kotev_domain::state::{Fold, Rejection};
-use kotev_domain::tender::TenderStatus;
 use kotev_domain::time::UtcMillis;
 
 use crate::directory::OrgDirectory;
@@ -99,11 +98,8 @@ pub struct PullReport {
     pub stored: Vec<EventId>,
     /// Stored events the tender rules refuse. Every PC refuses them for the same reason.
     pub rejected: Vec<Rejection>,
-    /// Stored events still waiting for a parent event, or for an earlier event of their PC.
+    /// Stored events still waiting for an event in their causal past.
     pub pending: Vec<EventId>,
-    /// Events not stored, because their clock value is more than ten minutes ahead of this
-    /// PC's clock (`kotev_app::MAX_CLOCK_AHEAD_MS`). A later pull takes them.
-    pub held: Vec<EventId>,
     /// Section versions fetched, checked against their event and kept.
     pub section_files: Vec<VersionId>,
     /// Objects not taken this round for a reason that clears later: the epoch key or the
@@ -133,7 +129,7 @@ impl PullReport {
 #[derive(Clone)]
 #[expect(missing_debug_implementations, reason = "most fields are trait objects with nothing useful to print")]
 pub struct WorkPackSync {
-    /// Its roster source must be the same [`OrgDirectory`] as `directory`.
+    /// Takes in what this round opens against `directory`.
     pub service: WorkPackService,
     /// The same store the service writes to: the outbox is read from it.
     pub store: Arc<dyn WorkPackStore>,
@@ -190,10 +186,7 @@ impl WorkPackSync {
         let fold = self.service.view(workpack_id)?;
         let epoch = fold.state.tender.as_ref().map(|tender| tender.key_epoch).ok_or(DomainError::NoTender)?;
         let current = self.vault.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
-        // Each removed PC is cut off at the last of its events this PC has settled in order.
-        let last_seq = |device_id| fold.seqs.get(&device_id).copied().unwrap_or(0);
-        let removed: BTreeMap<DeviceId, u64> = removed.into_iter().map(|d| (d, last_seq(d))).collect();
-        let rotation = rotation::rotate(&current, &self.directory.current()?, &removed, self.entropy.as_ref())?;
+        let rotation = rotation::rotate(&current, &self.directory.current()?, removed, self.entropy.as_ref())?;
         self.execute_with_key(workpack_id, actor, &rotation.next_key, EventBody::KeyEpochRotated(rotation.event))
     }
 
@@ -240,7 +233,7 @@ impl WorkPackSync {
             return Ok(Destroyed::Yes);
         }
         let fold = self.service.view(workpack_id)?;
-        let Some(tender) = fold.state.tender.as_ref().filter(|tender| tender.status == TenderStatus::Shredded) else {
+        let (Some(_), Some(tender)) = (fold.shredded, fold.state.tender.as_ref()) else {
             return Ok(Destroyed::NotShredded);
         };
         if self.store.outbox(usize::MAX)?.iter().any(|event| event.meta.workpack_id == workpack_id) {
@@ -479,8 +472,8 @@ impl WorkPackSync {
 
         let fold = self.service.view(workpack_id)?;
         let stored: BTreeSet<EventId> = report.stored.iter().copied().collect();
-        report.rejected = fold.rejected.iter().filter(|r| stored.contains(&r.event_id)).cloned().collect();
-        report.pending = fold.pending.iter().copied().filter(|id| stored.contains(id)).collect();
+        report.rejected = fold.rejected().filter(|r| stored.contains(&r.event_id)).collect();
+        report.pending = fold.waiting.iter().copied().filter(|id| stored.contains(id)).collect();
 
         if self.purge_if_shredded(workpack_id)? == Destroyed::NotShredded {
             self.fetch_section_files(workpack_id, &listed, &fold, &mut report)?;
@@ -569,7 +562,6 @@ impl WorkPackSync {
         match self.service.receive(workpack_id, events) {
             Ok(received) => {
                 report.stored.extend(received.stored);
-                report.held.extend(received.held);
             }
             Err(error) => report.failed.extend(names.into_iter().map(|event_id| (event_id, error.clone()))),
         }
@@ -586,7 +578,7 @@ impl WorkPackSync {
         report: &mut PullReport,
     ) -> Result<(), AppError> {
         let listed: BTreeSet<&ObjectName> = listed.iter().collect();
-        let applied: BTreeSet<EventId> = fold.applied.iter().copied().collect();
+        let applied: BTreeSet<EventId> = fold.applied().collect();
         for event in self.store.events(workpack_id)? {
             let EventBody::SectionVersionPublished(version) = &event.payload.body else { continue };
             if !applied.contains(&event.meta.event_id) || self.files.holds(workpack_id, version.version_id)? {

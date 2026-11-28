@@ -8,12 +8,11 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::hlc::Hlc;
 use crate::ids::{
     ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, Salt,
     SectionId, VersionId, WorkpackId,
 };
-use crate::org::Department;
+use crate::org::{Actor, Department, Role};
 use crate::tender::{
     Channel, Confidence, DocKind, EvidenceRef, NonEmptyText, Outcome, OutputFile, PageNo, ReadabilityReport,
     RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
@@ -30,27 +29,38 @@ pub struct EventMeta {
     pub device_id: DeviceId,
 }
 
-/// The payload schema version this build writes and reads. A build refuses a payload with any
-/// other version, so an old app never misreads an event from a newer one.
-pub const PAYLOAD_SCHEMA_VERSION: u16 = 1;
+/// The rules version this build writes and reads. A build refuses an event under any other
+/// version, so an old app never folds an event by rules it does not know.
+pub const RULES_VERSION: u16 = 1;
 
-/// What the ciphertext decrypts to. Its exact bytes are part of the event's name.
+/// The most events a statement names in `after`, so folding stays near linear in the events.
+pub const MAX_AFTER: usize = 64;
+
+/// What the ciphertext decrypts to: one statement. Its exact bytes are part of the event's name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventPayload {
-    /// Schema version of the body.
-    pub v: u16,
+    pub rules: u16,
     pub salt: Salt,
-    /// The author device's count of its own events in this Work Pack, starting at 1. A PC's
-    /// events apply only in this order, and a removal names the last number accepted.
-    pub seq: u64,
-    pub hlc: Hlc,
+    /// With the envelope's device and `office`, the author as the signed directory lists it.
     pub author_key_id: KeyId,
-    /// The author's own clock when the event was written.
-    pub created_at: UtcMillis,
-    /// The newest events the author had seen. An event is applied only after these.
-    pub prev_event_ids: Vec<EventId>,
+    pub office: Role,
+    /// The author device's previous event in this Work Pack. It is also in `after`.
+    pub own_prev: Option<EventId>,
+    /// The heads the author held when it wrote. The event waits until all of them are held.
+    pub after: BTreeSet<EventId>,
+    /// The author's own clock when it wrote.
+    pub written_at: UtcMillis,
+    /// Written by the sequencer: the batch this event closes, without itself, in apply order.
+    pub order: Vec<EventId>,
     #[serde(flatten)]
     pub body: EventBody,
+}
+
+impl EventPayload {
+    /// At most [`MAX_AFTER`] links, and the previous own event among them. `open` refuses any other.
+    pub fn links_are_valid(&self) -> bool {
+        self.after.len() <= MAX_AFTER && self.own_prev.is_none_or(|own| self.after.contains(&own))
+    }
 }
 
 /// One event as a PC stores it after verifying the signature and decrypting.
@@ -58,6 +68,14 @@ pub struct EventPayload {
 pub struct RecordedEvent {
     pub meta: EventMeta,
     pub payload: EventPayload,
+    /// Set by `open` when the organisation's recovery key co-signed the event. Not part of its name.
+    pub attested: bool,
+}
+
+impl RecordedEvent {
+    pub fn author(&self) -> Actor {
+        Actor { key_id: self.payload.author_key_id, device_id: self.meta.device_id, role: self.payload.office }
+    }
 }
 
 /// An event its author has written and not yet named. The domain cannot hash, so only the
@@ -74,7 +92,7 @@ impl Draft {
     /// The event under `event_id`, the name `EventNames` gives this draft.
     pub fn named(self, event_id: EventId) -> RecordedEvent {
         let Self { workpack_id, key_epoch, device_id, payload } = self;
-        RecordedEvent { meta: EventMeta { event_id, workpack_id, key_epoch, device_id }, payload }
+        RecordedEvent { meta: EventMeta { event_id, workpack_id, key_epoch, device_id }, payload, attested: false }
     }
 }
 
@@ -106,15 +124,13 @@ pub enum EventBody {
     TenderSubmitted(TenderSubmitted),
     OutcomeRecorded(OutcomeRecorded),
     KeyEpochRotated(KeyEpochRotated),
+    HandOver(HandOver),
+    TakeOver(TakeOver),
     TenderShredRequested(TenderShredRequested),
+    ShredConfirmed(ShredConfirmed),
 }
 
 impl EventBody {
-    /// The schema version this build writes for the body.
-    pub const fn schema_version(&self) -> u16 {
-        PAYLOAD_SCHEMA_VERSION
-    }
-
     /// The event type as it appears in the payload and the audit log.
     pub const fn type_name(&self) -> &'static str {
         match self {
@@ -139,7 +155,10 @@ impl EventBody {
             Self::TenderSubmitted(_) => "TenderSubmitted",
             Self::OutcomeRecorded(_) => "OutcomeRecorded",
             Self::KeyEpochRotated(_) => "KeyEpochRotated",
+            Self::HandOver(_) => "HandOver",
+            Self::TakeOver(_) => "TakeOver",
             Self::TenderShredRequested(_) => "TenderShredRequested",
+            Self::ShredConfirmed(_) => "ShredConfirmed",
         }
     }
 }
@@ -157,6 +176,8 @@ pub struct SectionSeed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenderCreated {
     pub org_id: OrgId,
+    /// The Authority-office device whose own events close batches, until a hand-over or a take-over.
+    pub sequencer: DeviceId,
     pub title: NonEmptyText,
     pub buyer: Option<String>,
     pub reference_no: Option<String>,
@@ -331,23 +352,28 @@ pub struct OutcomeRecorded {
     pub retention_days: u32,
 }
 
-/// The last event the Authority accepts from a PC it removes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CutOff {
-    pub device_id: DeviceId,
-    /// The highest sequence number the Authority's PC had settled from that PC when it
-    /// rotated. Zero when it held none.
-    pub last_seq: u64,
-}
-
-/// The Authority moves the tender to a new content key. The key itself travels in key grants
+/// The sequencer moves the tender to a new content key. The key itself travels in key grants
 /// beside the event stream, never inside an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEpochRotated {
     pub new_epoch: u32,
-    /// PCs that leave the tender here. Whatever each wrote up to its `last_seq` stays applied.
-    /// Every event it numbers higher is refused, whatever clock value that event carries.
-    pub cut_offs: Vec<CutOff>,
+    /// PCs that leave the tender here. Each keeps exactly the events in this rotation's past.
+    pub removed: BTreeSet<DeviceId>,
+}
+
+/// The sequencer passes its role to another Authority device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOver {
+    pub to: DeviceId,
+}
+
+/// The writer becomes the sequencer in place of `from`, which leaves the tender. Valid only
+/// with the organisation's recovery key. `from` keeps `keep` and its past, and nothing at all
+/// when `keep` is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeOver {
+    pub from: DeviceId,
+    pub keep: Option<EventId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,4 +387,10 @@ pub enum ShredReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenderShredRequested {
     pub reason: ShredReason,
+}
+
+/// A second device confirms a retention shred request once its own clock is past retention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShredConfirmed {
+    pub request: EventId,
 }

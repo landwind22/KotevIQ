@@ -219,7 +219,7 @@ fn uc_06_pcs_exchange_a_scripted_tender_through_the_hosted_api_with_every_reques
     let folds: Vec<_> = team.peers.keys().map(|key| team.fold(*key)).collect();
     for fold in &folds {
         assert_eq!(fold.state, folds[0].state);
-        assert_eq!(fold.applied.len(), world.events.len());
+        assert_eq!(fold.applied().count(), world.events.len());
     }
     let version_id = folds[0].state.sections[&world.hse_section].versions.last().unwrap().version_id;
     for peer in team.peers.values() {

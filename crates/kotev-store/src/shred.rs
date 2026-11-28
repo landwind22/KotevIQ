@@ -12,6 +12,7 @@
 //! file, and earlier copies of it.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult, SectionFiles, Tombstone};
+use kotev_domain::fold::Shredded;
 use kotev_domain::ids::{VersionId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -25,11 +26,12 @@ fn waits_in_the_outbox(conn: &Connection, workpack: &str) -> PortResult<bool> {
 }
 
 /// Deletes everything held for a shredded Work Pack and leaves its tombstone, unless events
-/// of it still wait to be uploaded. Returns whether it purged.
+/// of it still wait to be uploaded. Returns whether it purged. It takes the fold's proof, so
+/// it cannot run on a set of events that the whole set would not shred.
 ///
 /// The events go first: the trigger that guards them lets an event go only while its tender
 /// row says shredded, and that row is deleted next, with every read model below it.
-pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, tombstone: Tombstone) -> PortResult<bool> {
+pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shredded) -> PortResult<bool> {
     let workpack = workpack_id.to_string();
     if waits_in_the_outbox(conn, &workpack)? {
         return Ok(false);
@@ -44,7 +46,7 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, tombstone: Tombs
     }
     conn.execute(
         "INSERT INTO shredded_work_pack (workpack_id, shredded_at) VALUES (?1, ?2) ON CONFLICT (workpack_id) DO NOTHING",
-        params![workpack, tombstone.shredded_at.get()],
+        params![workpack, shredded.at().get()],
     )
     .map_err(db("write a tombstone"))?;
     Ok(true)

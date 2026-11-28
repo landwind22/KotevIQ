@@ -11,18 +11,16 @@ use std::sync::Arc;
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{EventBody, RecordedEvent, TenderCreated};
-use kotev_domain::hlc::Hlc;
+use kotev_domain::fold::{Fold, Rejection};
 use kotev_domain::ids::{EventId, WorkpackId};
-use kotev_domain::org::{Actor, Roster};
+use kotev_domain::org::Actor;
 use kotev_domain::readiness::TenderReadiness;
-use kotev_domain::state::{Authoring, Fold, Rejection};
 use kotev_domain::tender::NonEmptyText;
 use thiserror::Error;
 
 use crate::bus::{Bus, Notice};
 use crate::ports::{
-    Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, PortError, ReadinessCalculator, RosterSource,
-    WorkPackStore,
+    Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, PortError, ReadinessCalculator, WorkPackStore,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -49,23 +47,17 @@ pub struct Deps {
     pub names: Arc<dyn EventNames>,
     pub digest: Arc<dyn Digest>,
     pub readiness: Arc<dyn ReadinessCalculator>,
-    pub rosters: Arc<dyn RosterSource>,
     pub policy: Arc<dyn LocalPolicy>,
 }
 
-/// How far ahead of this PC's clock a synced event's clock value may be and still be stored.
-pub const MAX_CLOCK_AHEAD_MS: i64 = 10 * 60 * 1000;
-
-/// What happened to a batch of synced events.
+/// What happened to a batch of synced events, in the fold of everything the Work Pack holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiveReport {
     /// Events this PC had not seen before.
     pub stored: Vec<EventId>,
     pub rejected: Vec<Rejection>,
-    pub pending: Vec<EventId>,
-    /// Events not stored, because their clock value is more than [`MAX_CLOCK_AHEAD_MS`] ahead
-    /// of this PC's clock. Offer them again later.
-    pub held: Vec<EventId>,
+    /// New events whose causal past this PC does not hold yet.
+    pub waiting: Vec<EventId>,
 }
 
 #[derive(Clone)]
@@ -88,13 +80,12 @@ impl WorkPackService {
     /// The current state of a Work Pack, for queries. A Work Pack this PC has shredded has
     /// no events left and folds to nothing. `shredded` tells the two apart.
     pub fn view(&self, workpack_id: WorkpackId) -> Result<Fold, AppError> {
-        let roster = self.deps.rosters.roster(workpack_id)?;
-        Ok(Fold::of(&roster, &self.deps.store.events(workpack_id)?))
+        Ok(Fold::of(&self.deps.store.events(workpack_id)?))
     }
 
     /// Runs one local command: the domain allows or refuses the event, and an allowed event
-    /// is committed with its outbox row, the read models and an audit entry. The actor must
-    /// be on the roster as given, because every peer refuses an event whose author is not.
+    /// is committed with its outbox row, the read models and an audit entry. The actor must be
+    /// this PC as the signed directory lists it, because every peer's `open` refuses any other.
     pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
         if matches!(body, EventBody::TenderCreated(_)) {
             return Err(AppError::CreatesAWorkPack);
@@ -107,18 +98,11 @@ impl WorkPackService {
         if self.deps.store.shredded(workpack_id)?.is_some() {
             return Err(DomainError::Shredded.into());
         }
-        let roster = self.roster_with(workpack_id, actor)?;
         let events = self.deps.store.events(workpack_id)?;
-        let before = Fold::of(&roster, &events);
-        let local_clock = events
-            .iter()
-            .filter(|e| e.meta.device_id == actor.device_id)
-            .map(|e| e.payload.hlc)
-            .max()
-            .unwrap_or_default();
-        let draft = before.author(&self.authoring(workpack_id, actor, local_clock)?, body)?;
+        let before = Fold::of(&events);
+        let draft = before.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
         let event = self.deps.names.name(draft);
-        self.commit_local(&roster, events, &before, event)
+        self.commit_local(events, &before, event)
     }
 
     /// Writes the event that opens a new Work Pack, and returns the Work Pack's ID: the name
@@ -130,38 +114,24 @@ impl WorkPackService {
         tender: TenderCreated,
         before_commit: impl FnOnce(WorkpackId) -> Result<(), AppError>,
     ) -> Result<WorkpackId, AppError> {
-        let ctx = self.authoring(WorkpackId::ZERO, actor, Hlc::default())?;
-        let draft = Fold::default().author(&ctx, EventBody::TenderCreated(tender))?;
+        let now = self.deps.clock.now();
+        let draft = Fold::default().draft(
+            WorkpackId::ZERO,
+            actor,
+            now,
+            self.deps.ids.salt()?,
+            EventBody::TenderCreated(tender),
+        )?;
         let event = self.deps.names.name_creation(draft);
         let workpack_id = event.meta.workpack_id;
-        let roster = self.roster_with(workpack_id, actor)?;
         before_commit(workpack_id)?;
-        self.commit_local(&roster, Vec::new(), &Fold::default(), event)?;
+        self.commit_local(Vec::new(), &Fold::default(), event)?;
         Ok(workpack_id)
-    }
-
-    /// The roster of the Work Pack, which must list `actor` as given.
-    fn roster_with(&self, workpack_id: WorkpackId, actor: &Actor) -> Result<Roster, AppError> {
-        let roster = self.deps.rosters.roster(workpack_id)?;
-        if roster.author(actor.key_id, actor.device_id) != Some(*actor) {
-            return Err(DomainError::UnknownAuthor.into());
-        }
-        Ok(roster)
-    }
-
-    fn authoring<'a>(
-        &self,
-        workpack_id: WorkpackId,
-        actor: &'a Actor,
-        local_clock: Hlc,
-    ) -> Result<Authoring<'a>, AppError> {
-        Ok(Authoring { workpack_id, actor, now: self.deps.clock.now(), local_clock, salt: self.deps.ids.salt()? })
     }
 
     /// Commits one event written on this PC after `events`, with its audit entry.
     fn commit_local(
         &self,
-        roster: &Roster,
         mut events: Vec<RecordedEvent>,
         before: &Fold,
         event: RecordedEvent,
@@ -169,62 +139,51 @@ impl WorkPackService {
         let (workpack_id, event_id) = (event.meta.workpack_id, event.meta.event_id);
         let payload = serde_json::to_vec(&event.payload).map_err(|_| AppError::Encoding)?;
         let audit = AuditEntry {
-            ts: event.payload.created_at,
+            ts: event.payload.written_at,
             actor_key_id: event.payload.author_key_id,
             event_type: NonEmptyText::new(event.payload.body.type_name())?,
             object_id: Some(event_id.to_string()),
             payload_hash: self.deps.digest.sha256(&payload),
         };
         events.push(event);
-        let after = Fold::of(roster, &events);
+        let after = Fold::of(&events);
         let new_events = &events[events.len() - 1..];
         self.commit(workpack_id, new_events, true, before, &after, &[audit])?;
         Ok(event_id)
     }
 
-    /// Takes in events the sync adapter has already verified and decrypted.
-    /// Receiving the same event twice changes nothing.
-    ///
-    /// An event whose clock value is more than [`MAX_CLOCK_AHEAD_MS`] ahead of this PC's
-    /// clock is not stored. It is reported as held, and the next pull offers it again. Once
-    /// stored, an applied event's clock value is one every later event must sort after, so
-    /// one far in the future would drag the whole tender's clock there. This check reads the
-    /// local clock, which is why it stands here at the boundary and not in the fold: the
-    /// fold stays a pure function of the stored events. The cost is that a PC whose own
-    /// clock runs far ahead has its events held by its peers until their clocks catch up.
-    /// Alert N-19 warns that key holder about the clock.
+    /// Takes in events the sync adapter has already verified and decrypted, and commits the
+    /// fold of everything the Work Pack then holds. Receiving the same event twice changes
+    /// nothing. No event is held back for its clock: the fold bounds every time by the spine.
     ///
     /// A Work Pack this PC has shredded takes nothing.
     pub fn receive(&self, workpack_id: WorkpackId, incoming: Vec<RecordedEvent>) -> Result<ReceiveReport, AppError> {
         if self.deps.store.shredded(workpack_id)?.is_some() {
             return Ok(ReceiveReport::default());
         }
-        let roster = self.deps.rosters.roster(workpack_id)?;
         let mut events = self.deps.store.events(workpack_id)?;
         let mut known: BTreeSet<EventId> = events.iter().map(|e| e.meta.event_id).collect();
-        let latest_clock = u64::try_from(self.deps.clock.now().get().saturating_add(MAX_CLOCK_AHEAD_MS)).unwrap_or(0);
-        let (fresh, ahead): (Vec<RecordedEvent>, Vec<RecordedEvent>) = incoming
+        let fresh: Vec<RecordedEvent> = incoming
             .into_iter()
             .filter(|e| e.meta.workpack_id == workpack_id && known.insert(e.meta.event_id))
-            .partition(|e| e.payload.hlc.wall_ms() <= latest_clock);
-        let held: Vec<EventId> = ahead.iter().map(|e| e.meta.event_id).collect();
+            .collect();
         if fresh.is_empty() {
-            return Ok(ReceiveReport { held, ..ReceiveReport::default() });
+            return Ok(ReceiveReport::default());
         }
-        let before = Fold::of(&roster, &events);
+        let before = Fold::of(&events);
         let first_new = events.len();
         events.extend(fresh);
-        let after = Fold::of(&roster, &events);
+        let after = Fold::of(&events);
         self.commit(workpack_id, &events[first_new..], false, &before, &after, &[])?;
 
         let stored: Vec<EventId> = events[first_new..].iter().map(|e| e.meta.event_id).collect();
         let is_new = |id: &EventId| stored.contains(id);
-        let rejected: Vec<Rejection> = after.rejected.iter().filter(|r| is_new(&r.event_id)).cloned().collect();
+        let rejected: Vec<Rejection> = after.rejected().filter(|r| is_new(&r.event_id)).collect();
         if !rejected.is_empty() {
             let event_ids = rejected.iter().map(|r| r.event_id).collect();
             self.bus.publish(Notice::EventsRejected { workpack_id, event_ids });
         }
-        Ok(ReceiveReport { pending: after.pending.iter().copied().filter(is_new).collect(), stored, rejected, held })
+        Ok(ReceiveReport { waiting: after.waiting.iter().copied().filter(is_new).collect(), stored, rejected })
     }
 
     /// Rewrites the read models from the stored events alone. Any projection can be dropped

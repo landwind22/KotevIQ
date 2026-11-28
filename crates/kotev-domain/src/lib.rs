@@ -5,13 +5,14 @@
 //! outside world arrives as an argument, so every rule can be tested without a PC, a model
 //! or a network.
 //!
-//! The central idea is in [`state`]: the state of a tender is a pure function of its set of
-//! events, and one function applies every rule to local commands and synced events alike.
+//! The central idea is in [`fold`]: the state of a tender is a pure function of its set of
+//! events, and one function, in [`state`], applies every rule to local commands and synced
+//! events alike.
 
 pub mod audit;
 pub mod error;
 pub mod event;
-pub mod hlc;
+pub mod fold;
 pub mod ids;
 pub mod notification;
 pub mod org;

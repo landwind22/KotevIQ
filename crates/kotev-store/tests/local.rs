@@ -70,9 +70,7 @@ fn rowids(hits: &[kotev_app::ports::IndexHit]) -> Vec<i64> {
 fn the_file_on_disk_is_unreadable_without_the_key() {
     let world = scripted_tender();
     let t = temp_store();
-    service(t.store.clone(), &world, ts("2027-02-01T12:00:00Z"))
-        .receive(world.workpack_id, world.events.clone())
-        .unwrap();
+    service(t.store.clone(), ts("2027-02-01T12:00:00Z")).receive(world.workpack_id, world.events.clone()).unwrap();
     index(&t.store, uuid7(800), "C:/Records/iso.pdf", &[MARKER]);
     let common::TempStore { dir, path, store } = t;
     drop(store);

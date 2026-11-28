@@ -4,31 +4,44 @@ Use this guide when the Authority's PC is lost, stolen or broken, or the Authori
 new PC. At the end the new PC holds every tender key, each team PC trusts the new PC's key, the
 old PC can read nothing published afterwards, and nothing it writes afterwards counts.
 
-The Authority's PC cannot be removed like any other PC, because it is the PC that removes the
-others. The organisation gets its keys back with the recovery kit, and every key holder confirms
-the new Authority key. [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md),
-[ADR-0015](../adr/ADR-0015-enrol-a-pc-by-fingerprint.md) and
-[ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md) explain the
-design.
+The Authority's PC cannot be removed like any other PC, because it orders every tender's events
+(it is each tender's sequencer) and it is the PC that removes the others. If the old PC is still
+trusted, it hands the role over. If it is lost or stolen, the organisation gets its keys back
+with the recovery kit, every key holder confirms the new Authority key, and the new PC takes over
+each tender with a take-over that two share holders attest
+([ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md),
+[ADR-0015](../adr/ADR-0015-enrol-a-pc-by-fingerprint.md),
+[ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
+[ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md)).
 
-Until the new PC has rotated a tender, the old PC can still write and rotate in that tender as
-the Authority. Every PC accepts the old PC's events as the Authority's until a rotation by the
-new PC is in that tender. That rotation closes the window for everything written after it.
-What the old PC wrote before it, and the new PC had pulled, stays in the tender. So rotate
-every open tender immediately after the team has re-pinned.
+Until the new PC has taken over a tender, the old PC is still that tender's sequencer, and every
+PC accepts what it writes there. The take-over names the last event of the old PC to keep. Every
+event the old PC wrote after it counts for nothing on every PC.
 
-**Status.** The operations are built and tested end to end. The screens are not. A step that
-needs a screen says **not available in the app yet** and names the function that does the work.
+**Status.** Getting the keys back and re-pinning the new key are built and tested end to end. The
+take-over is built in the fold, but the envelope does not yet read the recovery attestation, so a
+take-over cannot pass from the new PC to the other PCs. **Until that lands, a lost or stolen
+Authority PC cannot be replaced in a tender.** Do not run a pilot before it does. The screens are
+not built either. A step that needs a screen says **not available in the app yet** and names the
+function that does the work.
 
-**Decided, not yet built.** Under the new event fold
-([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md)), the
-steps change in two ways. If the old PC is still trusted, it writes a hand-over to the new PC and
-no recovery kit is needed. If the old PC is lost or stolen, the new PC writes a take-over in each
-tender, attested by the recovery key from two shares, and the person names the last event of the
-old PC to keep, from before the time it was lost. Every event the old PC wrote after that is
-refused on every PC. Until the new fold lands, follow the steps below.
+## If the old PC is still trusted
 
-## Before you start
+Use this when the Authority moves to a new PC and the old one still works and is under your
+control.
+
+1. Enrol the new PC under the Authority key. Follow [how to enrol a PC](enrol-a-pc.md).
+2. On the old PC, pull each open tender, then write a hand-over to the new PC in each one. **Not
+   available in the app yet:** the hand-over is an event the fold accepts from the sequencer.
+3. Sync the old PC, then the new PC. The new PC is now each tender's sequencer.
+4. Retire the old PC as [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
+   describes for a departing key holder.
+
+No recovery kit is needed for a hand-over.
+
+## If the old PC is lost or stolen
+
+### Before you start
 
 You need:
 
@@ -38,13 +51,15 @@ You need:
 - one team PC that is still enrolled;
 - a phone call or a meeting with each key holder.
 
-The new PC's clock matters. A PC holds an event whose clock value is more than ten minutes ahead
-of its own clock until its clock catches up, and that includes the rotation that cuts the old PC
-off.
+Set the new PC's clock right. A wrong clock does not hold any event back, but the clock alert
+(N-19) warns about it, and the take-over's time bounds the events it closes.
+
+Agree with the other people who could take over that only this PC does. Two take-overs at once
+are both reported, and the one with the smaller name wins.
 
 If the old PC is lost or stolen, tell your IT team first and ask them to lock or wipe it.
 
-## Get the last directory the old PC signed
+### Get the last directory the old PC signed
 
 1. On the team PC, read aloud the code of the Authority key that PC has pinned. **Not
    available in the app yet:** the operation exists as `PinStore::pinned` and
@@ -53,7 +68,7 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
    it against that code. **Not available in the app yet:** the operations exist as
    `directory::claimed_authority`, `VerifyingKey::has_fingerprint_code` and `directory::verify`.
 
-## Take the tender keys back
+### Take the tender keys back
 
 1. Rebuild the recovery key from two shares. Follow
    [how to recover with the recovery kit](recover-with-the-recovery-kit.md).
@@ -68,7 +83,7 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
    `WorkPackSync::recover_keys(workpack_id, recovery, granted_under)` and `WorkPackSync::pull`.
 5. Check that each tender opens on the new PC with its whole history.
 
-## Re-pin the new key on each team PC
+### Re-pin the new key on each team PC
 
 Until a team PC is re-pinned, it reports the new directory as refused on every sync. That is
 expected. It keeps working with the old directory, in which the old PC is still the Authority.
@@ -80,29 +95,26 @@ expected. It keeps working with the old directory, in which the old PC is still 
 3. Repeat for each active key holder. The team PC writes the replacement to its audit log as
    `AuthorityKeyRePinned`.
 
-## Cut the old PC off
+### Take over each tender
 
 Do these steps as soon as the last team PC is re-pinned.
 
-1. On the new PC, pull each open tender, so the new PC holds the old PC's last events. The
-   rotation cuts the old PC off at the last of its events the new PC has settled. Anything the
-   old PC numbers higher is refused on every PC. **Not available in the app yet:** the
-   operation exists as `WorkPackSync::pull`.
-2. On the new PC, rotate every open tender at once and name the old Authority PC as removed.
-   The directory you signed already lists the old PC as inactive. **Not available in the app
-   yet:** the operation exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
-3. Sync the new PC, then each team PC.
-4. If a share of the kit was exposed or a share holder has left, print a new kit. **Not
+1. Find out when the old PC was lost or stolen. The take-over keeps the old PC's events written
+   before that time, and nothing after it.
+2. On the new PC, pull each open tender, so the new PC holds the old PC's last events.
+3. On the new PC, write a take-over in every open tender at once. Choose as the event to keep the
+   last event of the old PC written before the loss. Two share holders attest each take-over with
+   the rebuilt recovery key. **Not available yet:** the fold accepts an attested take-over, but
+   the envelope does not yet read the attestation.
+4. Sync the new PC, then each team PC.
+5. If a share of the kit was exposed or a share holder has left, print a new kit. **Not
    available in the app yet.** A new kit covers only the keys granted after it. Keep the old
    shares until every tender opened before the change is closed.
 
 ## Check that it worked
 
-- On a team PC, each tender's key epoch went up by one after the sync.
+- On a team PC, each tender shows the new PC as its sequencer.
 - The sync report on each team PC lists no object as refused. If the old PC writes after the
-  rotation, the report lists those events as rejected by the tender rules. That is the
-  rotation working.
+  take-over, its events change nothing. That is the take-over working.
+- Each tender reports the take-over as cutting the old PC's events after the one you kept.
 - The audit log on each team PC has one `AuthorityKeyRePinned` entry.
-- If a sync report lists events as held, their clock values are more than ten minutes ahead of
-  that PC's clock. Either the PC that wrote them runs ahead or that PC runs behind. It takes
-  them on a later pull, once its clock has caught up.

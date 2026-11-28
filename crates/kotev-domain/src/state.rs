@@ -1,9 +1,8 @@
-//! The state of one tender, as a pure function of its set of events.
+//! The state of one tender, and the one function that applies an event to it.
 //!
-//! Every PC folds the same events in the same order and reaches the same state, whatever
-//! order they arrived in. One function, `TenderState::apply`, holds every rule: a local
-//! command is checked by applying it to a copy, and a synced event is applied or rejected
-//! by the same code. An event is validated completely before anything is changed.
+//! `TenderState::apply` holds every tender rule: a local command is checked by applying it to
+//! a copy, and a synced event is applied or refused by the same code, in the order
+//! [`crate::fold`] gives. An event is validated completely before anything is changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,15 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::event::{
-    ApprovalReleased, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, Draft, EventBody, EventMeta,
-    EventPayload, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened,
-    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RecordedEvent, RequirementOverridden,
-    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionVersionPublished, ShredReason, TenderCreated,
-    TenderShredRequested,
+    ApprovalReleased, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish, KeyEpochRotated,
+    ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved, MissingItemWaived, OutcomeRecorded,
+    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionVersionPublished,
+    ShredReason, TenderCreated, TenderShredRequested,
 };
-use crate::hlc::Hlc;
-use crate::ids::{DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, Salt, SectionId, WorkpackId};
-use crate::org::{Actor, Roster};
+use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, WorkpackId};
+use crate::org::{Actor, Role};
 use crate::tender::{
     Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, Milestone, MissingItem, MissingItemStatus,
     Outcome, Requirement, RequirementStatus, ReviewDecision, Section, SectionStatus, SectionVersion, Tender,
@@ -49,10 +46,47 @@ pub struct TenderState {
     pub deadline_changes: Vec<DeadlineChange>,
     pub approvals: Vec<Approval>,
     pub round_in_progress: Option<RoundInProgress>,
-    /// PCs a key rotation removed, each with the last sequence number accepted from it. The
-    /// fold fills this in before it applies any event (see [`Fold::of`]). `apply` never
+    /// PCs a counted rotation or a take-over removed. The fold fills this in; `apply` never
     /// changes it.
-    pub removed_devices: BTreeMap<DeviceId, u64>,
+    pub removed_devices: BTreeSet<DeviceId>,
+}
+
+/// Where the fold placed an event, which decides whether it may act for the Authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Any event that is not on the spine. An Authority act here is refused.
+    Ordinary,
+    /// An event on the sequencer's spine.
+    Spine,
+    /// A hand-over or a take-over the spine accepted.
+    Succession,
+}
+
+/// Who wrote an event, and where the fold placed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Author {
+    pub key_id: KeyId,
+    pub device_id: DeviceId,
+    pub role: Role,
+    pub place: Place,
+    /// The organisation's recovery key co-signed the event.
+    pub attested: bool,
+}
+
+impl Author {
+    pub const fn new(actor: &Actor, place: Place, attested: bool) -> Self {
+        Self { key_id: actor.key_id, device_id: actor.device_id, role: actor.role, place, attested }
+    }
+
+    /// The sequencer acting on its spine: the only way an Authority act counts.
+    fn is_authority(&self) -> bool {
+        self.role == Role::Authority && self.place != Place::Ordinary
+    }
+
+    /// The Bid Manager and the Authority both run the tender set-up (FR-03).
+    fn runs_the_bid(&self) -> bool {
+        self.role == Role::BidManager || self.is_authority()
+    }
 }
 
 impl TenderState {
@@ -60,7 +94,7 @@ impl TenderState {
     pub fn check(
         &self,
         workpack_id: WorkpackId,
-        author: &Actor,
+        author: &Author,
         at: UtcMillis,
         body: &EventBody,
     ) -> Result<(), DomainError> {
@@ -72,18 +106,16 @@ impl TenderState {
     pub fn apply(
         &mut self,
         workpack_id: WorkpackId,
-        author: &Actor,
+        author: &Author,
         at: UtcMillis,
         body: &EventBody,
     ) -> Result<(), DomainError> {
         if let EventBody::TenderCreated(e) = body {
             return self.create(workpack_id, at, e);
         }
-        if self.tender()?.status == TenderStatus::Shredded {
-            return Err(DomainError::Shredded);
-        }
+        self.tender()?;
         match body {
-            EventBody::TenderCreated(_) => Err(DomainError::TenderExists),
+            EventBody::TenderCreated(_) => Err(DomainError::WrongTenderState),
             EventBody::DocumentAdded(e) => self.add_document(at, e),
             EventBody::RequirementsExtracted(e) => self.extract_requirements(author, at, e),
             EventBody::RequirementReassigned(e) => self.reassign_requirement(author, e),
@@ -116,7 +148,15 @@ impl TenderState {
             }
             EventBody::OutcomeRecorded(e) => self.record_outcome(author, at, *e),
             EventBody::KeyEpochRotated(e) => self.rotate_key_epoch(author, e),
-            EventBody::TenderShredRequested(e) => self.shred(author, at, *e),
+            EventBody::HandOver(_) | EventBody::TakeOver(_) => {
+                if author.place == Place::Succession {
+                    Ok(())
+                } else {
+                    Err(DomainError::NotSequencer)
+                }
+            }
+            EventBody::TenderShredRequested(e) => self.request_shred(author, at, *e),
+            EventBody::ShredConfirmed(_) => self.require_status(&[TenderStatus::Closed]),
         }
     }
 
@@ -151,12 +191,12 @@ impl TenderState {
     }
 
     /// A team key writes only into its own section (C-11).
-    fn own_section(&self, section_id: SectionId, author: &Actor) -> Result<&Section, DomainError> {
+    fn own_section(&self, section_id: SectionId, author: &Author) -> Result<&Section, DomainError> {
         let section = self.sections.get(&section_id).ok_or(DomainError::UnknownReference)?;
         if section.owner_key_id == author.key_id { Ok(section) } else { Err(DomainError::NotAllowed) }
     }
 
-    fn may_manage_gap(&self, author: &Actor, section_id: SectionId, item_owner: Option<KeyId>) -> bool {
+    fn may_manage_gap(&self, author: &Author, section_id: SectionId, item_owner: Option<KeyId>) -> bool {
         author.runs_the_bid()
             || item_owner == Some(author.key_id)
             || self.sections.get(&section_id).is_some_and(|s| s.owner_key_id == author.key_id)
@@ -164,7 +204,7 @@ impl TenderState {
 
     fn create(&mut self, workpack_id: WorkpackId, at: UtcMillis, e: &TenderCreated) -> Result<(), DomainError> {
         if self.tender.is_some() {
-            return Err(DomainError::TenderExists);
+            return Err(DomainError::WrongTenderState);
         }
         let (mut departments, mut ids) = (BTreeSet::new(), BTreeSet::new());
         for seed in &e.sections {
@@ -235,7 +275,7 @@ impl TenderState {
 
     fn extract_requirements(
         &mut self,
-        author: &Actor,
+        author: &Author,
         at: UtcMillis,
         e: &RequirementsExtracted,
     ) -> Result<(), DomainError> {
@@ -317,7 +357,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn reassign_requirement(&mut self, author: &Actor, e: &RequirementReassigned) -> Result<(), DomainError> {
+    fn reassign_requirement(&mut self, author: &Author, e: &RequirementReassigned) -> Result<(), DomainError> {
         if !author.runs_the_bid() {
             return Err(DomainError::NotAllowed);
         }
@@ -341,7 +381,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn confirm_deadline(&mut self, author: &Actor, at: UtcMillis, e: &DeadlineConfirmed) -> Result<(), DomainError> {
+    fn confirm_deadline(&mut self, author: &Author, at: UtcMillis, e: &DeadlineConfirmed) -> Result<(), DomainError> {
         require_authority(author)?;
         let tender = self.tender_mut()?;
         if tender.confirmed.is_some() {
@@ -360,7 +400,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn change_deadline(&mut self, author: &Actor, at: UtcMillis, e: &DeadlineChanged) -> Result<(), DomainError> {
+    fn change_deadline(&mut self, author: &Author, at: UtcMillis, e: &DeadlineChanged) -> Result<(), DomainError> {
         require_authority(author)?;
         self.require_status(DEADLINE_CONFIRMED)?;
         let old = self.tender()?.confirmed.as_ref().ok_or(DomainError::DeadlineNotConfirmed)?.deadline.clone();
@@ -390,7 +430,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn set_milestone(&mut self, author: &Actor, e: &MilestoneSet) -> Result<(), DomainError> {
+    fn set_milestone(&mut self, author: &Author, e: &MilestoneSet) -> Result<(), DomainError> {
         require_authority(author)?;
         let confirmed = self.tender()?.confirmed.as_ref().ok_or(DomainError::DeadlineNotConfirmed)?;
         if e.due_at >= confirmed.deadline.at {
@@ -411,7 +451,7 @@ impl TenderState {
 
     fn publish_version(
         &mut self,
-        author: &Actor,
+        author: &Author,
         at: UtcMillis,
         e: &SectionVersionPublished,
     ) -> Result<(), DomainError> {
@@ -439,7 +479,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn publish_manifest(&mut self, author: &Actor, at: UtcMillis, e: &ManifestPublished) -> Result<(), DomainError> {
+    fn publish_manifest(&mut self, author: &Author, at: UtcMillis, e: &ManifestPublished) -> Result<(), DomainError> {
         self.require_status(&[TenderStatus::Open])?;
         let section = self
             .sections
@@ -486,7 +526,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn override_requirement(&mut self, author: &Actor, e: &RequirementOverridden) -> Result<(), DomainError> {
+    fn override_requirement(&mut self, author: &Author, e: &RequirementOverridden) -> Result<(), DomainError> {
         require_authority(author)?;
         self.require_status(BEFORE_SUBMISSION)?;
         self.live_requirement(e.req_id)?;
@@ -503,7 +543,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn open_missing_item(&mut self, author: &Actor, e: &MissingItemOpened) -> Result<(), DomainError> {
+    fn open_missing_item(&mut self, author: &Author, e: &MissingItemOpened) -> Result<(), DomainError> {
         self.require_status(BEFORE_SUBMISSION)?;
         let req = self.live_requirement(e.req_id)?;
         if !self.may_manage_gap(author, req.section_id, None) {
@@ -532,7 +572,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn open_item_managed_by(&self, author: &Actor, item_id: MissingItemId) -> Result<&MissingItem, DomainError> {
+    fn open_item_managed_by(&self, author: &Author, item_id: MissingItemId) -> Result<&MissingItem, DomainError> {
         let item = self.missing_items.get(&item_id).ok_or(DomainError::UnknownReference)?;
         if !item.status.is_open() {
             return Err(DomainError::MissingItemClosed);
@@ -545,7 +585,7 @@ impl TenderState {
         }
     }
 
-    fn request_missing_item(&mut self, author: &Actor, item_id: MissingItemId) -> Result<(), DomainError> {
+    fn request_missing_item(&mut self, author: &Author, item_id: MissingItemId) -> Result<(), DomainError> {
         if self.open_item_managed_by(author, item_id)?.status != MissingItemStatus::Open {
             return Err(DomainError::MissingItemClosed);
         }
@@ -557,7 +597,7 @@ impl TenderState {
 
     fn resolve_missing_item(
         &mut self,
-        author: &Actor,
+        author: &Author,
         at: UtcMillis,
         e: &MissingItemResolved,
     ) -> Result<(), DomainError> {
@@ -574,7 +614,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn waive_missing_item(&mut self, author: &Actor, e: &MissingItemWaived) -> Result<(), DomainError> {
+    fn waive_missing_item(&mut self, author: &Author, e: &MissingItemWaived) -> Result<(), DomainError> {
         require_authority(author)?;
         self.open_item_managed_by(author, e.item_id)?;
         if let Some(item) = self.missing_items.get_mut(&e.item_id) {
@@ -587,7 +627,7 @@ impl TenderState {
         u32::try_from(self.approvals.len()).unwrap_or(u32::MAX).saturating_add(1)
     }
 
-    fn import_for_polish(&mut self, author: &Actor, at: UtcMillis, e: ImportedForPolish) -> Result<(), DomainError> {
+    fn import_for_polish(&mut self, author: &Author, at: UtcMillis, e: ImportedForPolish) -> Result<(), DomainError> {
         require_authority(author)?;
         self.require_status(&[TenderStatus::Open])?;
         if e.round != self.next_round() {
@@ -601,7 +641,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn release_approval(&mut self, author: &Actor, at: UtcMillis, e: &ApprovalReleased) -> Result<(), DomainError> {
+    fn release_approval(&mut self, author: &Author, at: UtcMillis, e: &ApprovalReleased) -> Result<(), DomainError> {
         require_authority(author)?;
         self.require_status(&[TenderStatus::WithAuthority])?;
         let round = self.round_in_progress.filter(|r| r.round == e.round).ok_or(DomainError::WrongRound)?;
@@ -628,7 +668,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn decide_review(&mut self, author: &Actor, e: ReviewDecided) -> Result<(), DomainError> {
+    fn decide_review(&mut self, author: &Author, e: ReviewDecided) -> Result<(), DomainError> {
         self.require_status(&[TenderStatus::Approved])?;
         self.own_section(e.section_id, author)?;
         if self.approvals.last().is_none_or(|a| a.approval_id != e.approval_id) {
@@ -648,7 +688,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn record_outcome(&mut self, author: &Actor, at: UtcMillis, e: OutcomeRecorded) -> Result<(), DomainError> {
+    fn record_outcome(&mut self, author: &Author, at: UtcMillis, e: OutcomeRecorded) -> Result<(), DomainError> {
         require_authority(author)?;
         let status = self.tender()?.status;
         // Before submission the only outcome is to withdraw, which is how a client closes early (FR-88).
@@ -667,347 +707,39 @@ impl TenderState {
         Ok(())
     }
 
-    fn rotate_key_epoch(&mut self, author: &Actor, e: &KeyEpochRotated) -> Result<(), DomainError> {
+    fn rotate_key_epoch(&mut self, author: &Author, e: &KeyEpochRotated) -> Result<(), DomainError> {
         require_authority(author)?;
         if e.new_epoch != self.tender()?.key_epoch.saturating_add(1) {
             return Err(DomainError::WrongKeyEpoch);
-        }
-        // The Authority's own PC is replaced with the recovery kit, never by its own rotation (UC-13).
-        if e.cut_offs.iter().any(|cut| cut.device_id == author.device_id) {
-            return Err(DomainError::NotAllowed);
         }
         self.tender_mut()?.key_epoch = e.new_epoch;
         Ok(())
     }
 
-    fn shred(&mut self, author: &Actor, at: UtcMillis, e: TenderShredRequested) -> Result<(), DomainError> {
-        require_authority(author)?;
+    /// A valid request changes no state: whether the set shreds is the fold's to say.
+    fn request_shred(&self, author: &Author, at: UtcMillis, e: TenderShredRequested) -> Result<(), DomainError> {
+        match e.reason {
+            ShredReason::RetentionReached => require_authority(author)?,
+            ShredReason::ClientRequested if author.role != Role::Authority => return Err(DomainError::NotAllowed),
+            ShredReason::ClientRequested if !author.attested => return Err(DomainError::NotAttested),
+            ShredReason::ClientRequested => {}
+        }
         // Closed means the outcome is recorded, so the Success Log entry exists (C-15).
         self.require_status(&[TenderStatus::Closed])?;
         let retention_until = self.tender()?.retention_until;
         if e.reason == ShredReason::RetentionReached && retention_until.is_none_or(|until| at < until) {
             return Err(DomainError::RetentionNotReached);
         }
-        let tender = self.tender_mut()?;
-        tender.status = TenderStatus::Shredded;
-        tender.shredded_at = Some(at);
         Ok(())
     }
 }
 
-/// Only the Authority key confirms deadlines, sets milestones, approves, waives and rotates (C-10).
-fn require_authority(author: &Actor) -> Result<(), DomainError> {
-    if author.is_authority() { Ok(()) } else { Err(DomainError::NotAllowed) }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rejection {
-    pub event_id: EventId,
-    pub reason: DomainError,
-}
-
-/// The result of folding a Work Pack's events.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Fold {
-    pub state: TenderState,
-    pub applied: Vec<EventId>,
-    /// Events every PC refuses for the same reason, kept so the user can be told (N-17).
-    pub rejected: Vec<Rejection>,
-    /// Events that wait for a parent, or for an earlier event of their own PC, that this PC
-    /// has not received yet.
-    pub pending: Vec<EventId>,
-    /// The newest clock value among the applied events, so the next local event sorts after
-    /// everything its author has seen. A refused or pending event does not move it.
-    pub clock: Hlc,
-    /// Applied events that no other applied event names as a parent.
-    pub heads: BTreeSet<EventId>,
-    /// The last sequence number settled for each PC. Its next event carries the number after.
-    pub seqs: BTreeMap<DeviceId, u64>,
-}
-
-/// Who is writing the next local event, and when. The actor names the PC.
-#[derive(Debug, Clone, Copy)]
-pub struct Authoring<'a> {
-    /// [`WorkpackId::ZERO`] for a creation event, which is named before its Work Pack exists.
-    pub workpack_id: WorkpackId,
-    pub actor: &'a Actor,
-    pub now: UtcMillis,
-    /// The last clock value this device wrote.
-    pub local_clock: Hlc,
-    /// Fresh random bytes for the payload.
-    pub salt: Salt,
-}
-
-impl Fold {
-    /// Folds a set of events into state. The result does not depend on the order given,
-    /// and a duplicate event changes nothing.
-    ///
-    /// Events are taken in the order of their clock value, then device, then event ID. Four
-    /// rules decide what each one does, and none of them trusts a clock value:
-    ///
-    /// 1. **Removal.** `cut_offs`, below in this module, reads every rotation first. From a removed PC, only the
-    ///    events its removal had seen apply: those numbered up to the cut-off that the
-    ///    rotation names, directly or through its parents, as events it was written after.
-    ///    Every other event of that PC is refused. So a removed PC can write nothing new, and
-    ///    can replace nothing it wrote, wherever a clock value would sort the event.
-    /// 2. **Sequence.** A PC's events apply in the order of `EventMeta::seq`, from 1. The
-    ///    next number is settled. A higher one waits as pending until the numbers before it
-    ///    are settled earlier in the order. A lower or repeated one is refused, so of two
-    ///    events with one device and number only one can apply: the one another PC has built
-    ///    on (`displaced`, below), and failing that the first in the order.
-    /// 3. **Parents.** An event waits as pending until every parent it names is settled.
-    /// 4. **The tender rules.** A settled event is applied by [`TenderState::apply`] or
-    ///    refused by it.
-    ///
-    /// A refused event counts as settled, so events that name it are not held up. It does not
-    /// move the fold's clock and is not a head, so no later event has to sort after it or
-    /// name it. A pending event does neither as well.
-    pub fn of<'a>(roster: &Roster, events: impl IntoIterator<Item = &'a RecordedEvent>) -> Self {
-        let mut ordered: Vec<&RecordedEvent> = events.into_iter().collect();
-        ordered.sort_by_key(|e| (e.payload.hlc, e.meta.device_id, e.meta.event_id));
-        let mut known = BTreeSet::new();
-        ordered.retain(|e| known.insert(e.meta.event_id));
-
-        let mut fold = Self::default();
-        let removals = cut_offs(roster, &ordered);
-        let displaced = displaced(&ordered, &removals);
-        fold.state.removed_devices =
-            removals.iter().map(|(device_id, removal)| (*device_id, removal.last_seq)).collect();
-        let mut settled = BTreeSet::new();
-        let mut device_clock: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
-
-        for event in ordered {
-            let EventMeta { event_id, device_id, .. } = event.meta;
-            let EventPayload { seq, hlc, .. } = event.payload;
-            let last_seq = fold.seqs.get(&device_id).copied().unwrap_or(0);
-            let refusal = if removals.get(&device_id).is_some_and(|removal| !removal.admits(event)) {
-                Some(DomainError::NotAllowed)
-            } else if seq <= last_seq || displaced.contains(&event_id) {
-                Some(DomainError::SequenceReused)
-            } else {
-                None
-            };
-            if let Some(reason) = refusal {
-                settled.insert(event_id);
-                fold.rejected.push(Rejection { event_id, reason });
-                continue;
-            }
-            let next_in_sequence = last_seq.checked_add(1) == Some(seq);
-            if !next_in_sequence || !event.payload.prev_event_ids.iter().all(|parent| settled.contains(parent)) {
-                fold.pending.push(event_id);
-                continue;
-            }
-            settled.insert(event_id);
-            fold.seqs.insert(device_id, seq);
-
-            let in_order = device_clock.insert(device_id, hlc).is_none_or(|last| hlc > last);
-            let verdict = if in_order {
-                roster.author(event.payload.author_key_id, device_id).ok_or(DomainError::UnknownAuthor).and_then(
-                    |actor| {
-                        fold.state.apply(event.meta.workpack_id, &actor, event.payload.created_at, &event.payload.body)
-                    },
-                )
-            } else {
-                Err(DomainError::ClockNotIncreasing)
-            };
-            match verdict {
-                Ok(()) => {
-                    fold.applied.push(event_id);
-                    fold.clock = fold.clock.max(hlc);
-                    for parent in &event.payload.prev_event_ids {
-                        fold.heads.remove(parent);
-                    }
-                    fold.heads.insert(event_id);
-                }
-                Err(reason) => fold.rejected.push(Rejection { event_id, reason }),
-            }
-        }
-        fold
+/// Only the Authority confirms deadlines, sets milestones, approves, waives and rotates (C-10),
+/// and only as the sequencer on its spine: the same act from any other device is refused.
+fn require_authority(author: &Author) -> Result<(), DomainError> {
+    match author.role {
+        Role::Authority if author.is_authority() => Ok(()),
+        Role::Authority => Err(DomainError::NotSequencer),
+        _ => Err(DomainError::NotAllowed),
     }
-
-    /// Writes the next local event, or refuses it by the same rules that judge synced events.
-    /// The event has no name yet: the `EventNames` port gives it one from its content.
-    pub fn author(&self, ctx: &Authoring<'_>, body: EventBody) -> Result<Draft, DomainError> {
-        let device_id = ctx.actor.device_id;
-        let seq = self.seqs.get(&device_id).copied().unwrap_or(0).checked_add(1).ok_or(DomainError::SequenceReused)?;
-        if self.state.removed_devices.get(&device_id).is_some_and(|cut_off| seq > *cut_off) {
-            return Err(DomainError::NotAllowed);
-        }
-        self.state.check(ctx.workpack_id, ctx.actor, ctx.now, &body)?;
-        Ok(Draft {
-            workpack_id: ctx.workpack_id,
-            key_epoch: self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
-            device_id,
-            payload: EventPayload {
-                v: body.schema_version(),
-                salt: ctx.salt,
-                seq,
-                hlc: ctx.local_clock.merge(self.clock, ctx.now)?,
-                author_key_id: ctx.actor.key_id,
-                created_at: ctx.now,
-                prev_event_ids: self.heads.iter().copied().collect(),
-                body,
-            },
-        })
-    }
-}
-
-/// What a removal leaves standing of a removed PC's events.
-#[derive(Debug, Default)]
-struct Removal {
-    /// The last sequence number accepted from the PC.
-    last_seq: u64,
-    /// Every event the rotations that removed the PC were written after.
-    seen: BTreeSet<EventId>,
-}
-
-impl Removal {
-    fn admits(&self, event: &RecordedEvent) -> bool {
-        event.payload.seq <= self.last_seq && self.seen.contains(&event.meta.event_id)
-    }
-}
-
-/// What stands of each removed PC's events: the one place that says whose removal counts.
-///
-/// A removal is a [`CutOff`] in a `KeyEpochRotated` event. It is read here, before any event
-/// is applied, because a removed PC can give a new event any clock value, including one
-/// that sorts before the rotation that removes it. Only a rotation whose author the roster
-/// lists with the Authority role is read at all. The cut-offs are then settled outward from
-/// the PC the Authority key is on now:
-///
-/// 1. Every cut-off the active Authority's PC declared counts, without condition.
-/// 2. A PC that held the Authority key earlier and was itself cut off in a step before
-///    this one: its rotations count when its own removal admits them, and no others. So
-///    what a lost Authority PC rotated while it was the Authority still stands in a replay,
-///    and what a thief rotates with it afterwards does not.
-/// 3. A cut-off, once settled, is not changed by a PC settled in a later step. Within one
-///    step the lowest number declared for a PC wins. The active Authority's PC is never cut
-///    off, and no PC cuts itself off.
-/// 4. An earlier Authority PC that no step has cut off still counts in full. This is the
-///    time between losing the Authority's PC and the successor's first rotation: until
-///    that rotation is folded, the lost PC writes and rotates as the Authority.
-///
-/// A sequence number alone would not pin what the removed PC wrote: it could sign a number
-/// again, with an earlier clock value, and the copy would apply in place of the original.
-/// So each removal also carries the events its rotation was written after, which are the
-/// rotation's parents and theirs in turn. Those are signed by the Authority's PC inside the
-/// rotation, and they are exactly the removed PC's events that had applied on that PC.
-///
-/// The result depends only on the roster and the set of events, never on the order they
-/// arrived in, and not on whether a rotation went on to move the key epoch.
-fn cut_offs(roster: &Roster, events: &[&RecordedEvent]) -> BTreeMap<DeviceId, Removal> {
-    let by_id: BTreeMap<EventId, &RecordedEvent> = events.iter().map(|e| (e.meta.event_id, *e)).collect();
-    let mut declared: BTreeMap<DeviceId, Vec<(&RecordedEvent, &[CutOff])>> = BTreeMap::new();
-    for event in events {
-        if let EventBody::KeyEpochRotated(rotation) = &event.payload.body
-            && roster.author(event.payload.author_key_id, event.meta.device_id).is_some_and(|a| a.is_authority())
-        {
-            declared.entry(event.meta.device_id).or_default().push((event, &rotation.cut_offs));
-        }
-    }
-    let active = roster.active_authority();
-    let mut unheard: BTreeSet<DeviceId> = declared.keys().copied().collect();
-    let mut settled: BTreeMap<DeviceId, Removal> = BTreeMap::new();
-    let mut step: Vec<DeviceId> = active.into_iter().collect();
-    loop {
-        if step.is_empty() {
-            step = std::mem::take(&mut unheard).into_iter().collect();
-            if step.is_empty() {
-                return settled;
-            }
-        }
-        let mut found: BTreeMap<DeviceId, Removal> = BTreeMap::new();
-        for declarer in &step {
-            unheard.remove(declarer);
-            let own = settled.get(declarer);
-            let counted = declared
-                .get(declarer)
-                .into_iter()
-                .flatten()
-                .filter(|(rotation, _)| own.is_none_or(|removal| removal.admits(rotation)));
-            for (rotation, cuts) in counted {
-                let seen = ancestors(rotation, &by_id);
-                for cut in *cuts {
-                    let open = Some(cut.device_id) != active
-                        && cut.device_id != *declarer
-                        && !settled.contains_key(&cut.device_id);
-                    if open {
-                        let removal =
-                            found.entry(cut.device_id).or_insert(Removal { last_seq: u64::MAX, seen: BTreeSet::new() });
-                        removal.last_seq = removal.last_seq.min(cut.last_seq);
-                        removal.seen.extend(&seen);
-                    }
-                }
-            }
-        }
-        step = found.keys().filter(|device_id| unheard.contains(device_id)).copied().collect();
-        settled.extend(found);
-    }
-}
-
-/// Every event `event` was written after: its parents, and theirs in turn.
-fn ancestors(event: &RecordedEvent, by_id: &BTreeMap<EventId, &RecordedEvent>) -> BTreeSet<EventId> {
-    let mut seen = BTreeSet::new();
-    let mut open = event.payload.prev_event_ids.clone();
-    while let Some(event_id) = open.pop() {
-        if seen.insert(event_id)
-            && let Some(parent) = by_id.get(&event_id)
-        {
-            open.extend(&parent.payload.prev_event_ids);
-        }
-    }
-    seen
-}
-
-/// The events that lose their sequence number to another event of the same PC.
-///
-/// A PC's modified client can sign one number twice and give the second event an earlier
-/// clock value, to put it in the place of the first. Where exactly one of the events with a
-/// number has been built on by another PC, that one keeps the number and the others are
-/// refused wherever they sort. "Built on" means that an event signed by a different PC,
-/// and one its own removal admits, names it as a parent directly or through its parents.
-/// Its author cannot make that true after the fact, so what the team has seen and worked on
-/// top of cannot be exchanged underneath it.
-///
-/// Where none or several have been built on, nothing is settled here and the first in the
-/// fold's order takes the number. That leaves two cases open: an event no other PC has
-/// built on yet, and two key holders who sign for each other.
-fn displaced(events: &[&RecordedEvent], removals: &BTreeMap<DeviceId, Removal>) -> BTreeSet<EventId> {
-    let mut numbered: BTreeMap<(DeviceId, u64), Vec<&RecordedEvent>> = BTreeMap::new();
-    for event in events {
-        numbered.entry((event.meta.device_id, event.payload.seq)).or_default().push(event);
-    }
-    numbered.retain(|_, sharing| sharing.len() > 1);
-    if numbered.is_empty() {
-        return BTreeSet::new();
-    }
-    let mut children: BTreeMap<EventId, Vec<&RecordedEvent>> = BTreeMap::new();
-    for event in events {
-        for parent in &event.payload.prev_event_ids {
-            children.entry(*parent).or_default().push(event);
-        }
-    }
-    let counts = |event: &RecordedEvent| removals.get(&event.meta.device_id).is_none_or(|r| r.admits(event));
-    let built_on = |event: &RecordedEvent| {
-        let (mut seen, mut open) = (BTreeSet::new(), vec![event.meta.event_id]);
-        while let Some(event_id) = open.pop() {
-            for child in children.get(&event_id).into_iter().flatten() {
-                if child.meta.device_id != event.meta.device_id && counts(child) {
-                    return true;
-                }
-                if seen.insert(child.meta.event_id) {
-                    open.push(child.meta.event_id);
-                }
-            }
-        }
-        false
-    };
-    let mut displaced = BTreeSet::new();
-    for sharing in numbered.values() {
-        let kept: Vec<EventId> = sharing.iter().filter(|e| built_on(e)).map(|e| e.meta.event_id).collect();
-        if let [kept] = kept[..] {
-            displaced.extend(sharing.iter().map(|e| e.meta.event_id).filter(|event_id| *event_id != kept));
-        }
-    }
-    displaced
 }

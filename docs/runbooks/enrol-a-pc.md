@@ -53,11 +53,10 @@ You need:
 ## Give the PC the tender keys
 
 1. If the PC replaces another, sync the Authority's PC first, then rotate every open tender
-   on it at once and name the old PC as removed. The rotation cuts the old PC off at the last
-   of its events the Authority's PC holds. Whatever the old PC numbers higher is refused on
-   every PC, so what was not pulled before the rotation is lost
-   ([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)). The
-   rotation grants the new PC every epoch. **Not available in the app yet:** the operation
+   on it at once and name the old PC as removed. The rotation keeps exactly the old PC's events
+   the Authority's PC holds, so what was not pulled before the rotation counts for nothing
+   ([ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md)). The rotation
+   grants the new PC every epoch. **Not available in the app yet:** the operation
    exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
 2. If the PC is an addition and no PC leaves, grant it the keys in use on the Authority's PC.
    **Not available in the app yet:** the operation exists as

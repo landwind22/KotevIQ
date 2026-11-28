@@ -2,16 +2,17 @@
 //! domain allows or refuses each one.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
     CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, ImportedForPolish, KeyEpochRotated,
     ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived,
-    OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, ShredReason,
-    Superseded, TenderShredRequested, TenderSubmitted,
+    OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
+    ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
 };
-use kotev_domain::ids::{MissingItemId, ReqId};
+use kotev_domain::fold::Rejection;
+use kotev_domain::ids::{EventId, MissingItemId, ReqId};
 use kotev_domain::tender::{
     DocKind, MissingItemStatus, Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession,
     TenderStatus,
@@ -57,6 +58,19 @@ fn shred(reason: ShredReason) -> EventBody {
     EventBody::TenderShredRequested(TenderShredRequested { reason })
 }
 
+fn confirm(request: EventId) -> EventBody {
+    EventBody::ShredConfirmed(ShredConfirmed { request })
+}
+
+/// The sequencer asks for the retention shred once retention has run, and the Bid Manager's
+/// PC confirms it.
+fn shred_after_retention(w: &mut World) -> EventId {
+    w.now = w.state().tender.unwrap().retention_until.unwrap();
+    let request = w.write(w.authority, shred(ShredReason::RetentionReached));
+    w.write(w.bid_manager, confirm(request));
+    request
+}
+
 #[test]
 fn a_tender_runs_from_load_to_shred() {
     let (mut w, hse_req, fin_req) = two_section_tender();
@@ -87,9 +101,10 @@ fn a_tender_runs_from_load_to_shred() {
     assert_eq!(closed.status, TenderStatus::Closed);
     assert_eq!(closed.retention_until, closed.closed_at.map(|at| at.plus_days(90)));
 
-    w.write(w.authority, shred(ShredReason::ClientRequested));
+    let request = shred_after_retention(&mut w);
     assert_eq!(status(&w), TenderStatus::Shredded);
-    assert_eq!(w.fold().rejected, [] as [kotev_domain::state::Rejection; 0]);
+    assert_eq!(w.fold().shredded.map(|s| s.request()), Some(request));
+    assert_eq!(w.fold().rejected().collect::<Vec<_>>(), [] as [Rejection; 0]);
 }
 
 #[test]
@@ -142,7 +157,7 @@ fn c_10_only_the_authority_key_takes_authority_decisions() {
         EventBody::ApprovalReleased(approval),
         EventBody::TenderSubmitted(TenderSubmitted {}),
         outcome(Outcome::Withdrawn),
-        EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, cut_offs: Vec::new() }),
+        EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, removed: BTreeSet::new() }),
         shred(ShredReason::ClientRequested),
     ];
     for body in authority_only {
@@ -460,17 +475,35 @@ fn c_15_a_tender_is_shredded_only_after_close_and_retention() {
     assert_eq!(w.try_write(w.authority, shred(ShredReason::RetentionReached)), Err(DomainError::RetentionNotReached));
 
     w.now = w.state().tender.unwrap().retention_until.unwrap();
-    w.write(w.authority, shred(ShredReason::RetentionReached));
+    let request = w.write(w.authority, shred(ShredReason::RetentionReached));
+    assert_eq!(w.fold().shredded, None, "a retention request alone shreds nothing");
+    assert_eq!(status(&w), TenderStatus::Closed);
+    w.write(w.authority, confirm(request));
+    assert_eq!(w.fold().shredded, None, "the requester cannot confirm its own request");
+    w.write(w.hse_lead, confirm(request));
     let tender = w.state().tender.unwrap();
     assert_eq!(tender.status, TenderStatus::Shredded);
     assert!(tender.shredded_at.is_some());
 }
 
 #[test]
+fn fr_88_an_early_shred_counts_only_with_the_recovery_key() {
+    let (mut w, _, _) = two_section_tender();
+    w.write(w.authority, outcome(Outcome::Withdrawn));
+    let unattested = w.write(w.authority, shred(ShredReason::ClientRequested));
+    let refusal = w.fold().verdict(unattested).map(|j| j.verdict.clone());
+    assert_eq!(refusal, Some(Err(DomainError::NotAttested)));
+    assert_eq!(w.fold().shredded, None);
+
+    let attested = w.write_attested(w.authority, shred(ShredReason::ClientRequested));
+    assert_eq!(w.fold().shredded.map(|s| s.request()), Some(attested), "final on its own");
+}
+
+#[test]
 fn a_shredded_tender_accepts_nothing_more() {
     let (mut w, hse_req, _) = two_section_tender();
     w.write(w.authority, outcome(Outcome::Withdrawn));
-    w.write(w.authority, shred(ShredReason::ClientRequested));
+    w.write_attested(w.authority, shred(ShredReason::ClientRequested));
     let (_, item) = missing_item(&mut w, hse_req);
     for (key, body) in [
         (w.hse_lead, item),
@@ -485,20 +518,23 @@ fn a_shredded_tender_accepts_nothing_more() {
 #[test]
 fn e_07_a_device_rotated_out_can_no_longer_write() {
     let (mut w, _, _) = two_section_tender();
-    let skip = KeyEpochRotated { new_epoch: 3, cut_offs: Vec::new() };
+    let skip = KeyEpochRotated { new_epoch: 3, removed: BTreeSet::new() };
     assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(skip)), Err(DomainError::WrongKeyEpoch));
 
-    let oust_self = w.rotation(2, [w.device(w.authority)]);
-    assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(oust_self)), Err(DomainError::NotAllowed));
+    // A rotation entry naming the sequencer is ignored: it is replaced only by a take-over.
+    let oust_self = World::rotation(2, [w.device(w.authority)]);
+    w.write(w.authority, EventBody::KeyEpochRotated(oust_self));
+    assert!(w.state().removed_devices.is_empty());
+    assert_eq!(w.fold().sequencer, Some(w.device(w.authority)));
 
-    let rotation = w.rotation(2, [w.device(w.finance_lead)]);
+    let rotation = World::rotation(3, [w.device(w.finance_lead)]);
     w.write(w.authority, EventBody::KeyEpochRotated(rotation));
-    assert_eq!(w.state().tender.unwrap().key_epoch, 2);
+    assert_eq!(w.state().tender.unwrap().key_epoch, 3);
 
     let version = w.version_body(w.finance_section);
     assert_eq!(w.try_write(w.finance_lead, EventBody::SectionVersionPublished(version)), Err(DomainError::NotAllowed));
     let next = w.draft(w.hse_lead, EventBody::SectionVersionPublished(w.clone().version_body(w.hse_section))).unwrap();
-    assert_eq!(next.meta.key_epoch, 2, "new events are written under the new epoch");
+    assert_eq!(next.meta.key_epoch, 3, "new events are written under the new epoch");
 }
 
 #[test]
@@ -506,7 +542,7 @@ fn uc_16_a_successor_pc_writes_on_the_key_whose_old_pc_was_removed() {
     let (mut w, _, _) = two_section_tender();
     let first = w.publish(w.finance_lead, w.finance_section);
     let old_pc = w.replace_device(w.finance_lead, id(204));
-    let rotation = w.rotation(2, [old_pc.device_id]);
+    let rotation = World::rotation(2, [old_pc.device_id]);
     w.write(w.authority, EventBody::KeyEpochRotated(rotation));
 
     let from_old_pc = w.version_body(w.finance_section);
@@ -518,10 +554,10 @@ fn uc_16_a_successor_pc_writes_on_the_key_whose_old_pc_was_removed() {
     let second = w.publish(w.finance_lead, w.finance_section);
 
     let fold = w.fold();
-    assert!(fold.rejected.is_empty(), "the old PC's earlier version still replays: {:?}", fold.rejected);
+    assert_eq!(fold.rejected().count(), 0, "the old PC's earlier version still replays");
     let versions: Vec<_> = fold.state.sections[&w.finance_section].versions.iter().map(|v| v.version_id).collect();
     assert_eq!(versions, [first, second], "one section, written from the old PC and then from its successor");
-    assert_eq!(fold.state.removed_devices, BTreeMap::from([(old_pc.device_id, 1)]), "cut off after its one event");
+    assert_eq!(fold.state.removed_devices, BTreeSet::from([old_pc.device_id]));
 }
 
 #[test]
@@ -529,9 +565,57 @@ fn only_one_tender_lives_in_a_work_pack() {
     let mut w = World::new();
     w.create_tender();
     let first = w.events[0].payload.body.clone();
-    assert_eq!(w.try_write(w.bid_manager, first), Err(DomainError::TenderExists));
+    assert_eq!(w.try_write(w.bid_manager, first), Err(DomainError::WrongTenderState));
 
     let mut empty = World::new();
     let orphan = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     assert_eq!(empty.try_write(empty.authority, orphan), Err(DomainError::NoTender));
+}
+
+#[test]
+fn e_only_those_who_run_the_bid_take_a_requirement_off_the_list_and_only_for_an_addendum() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section)]);
+    let gate = BTreeSet::from([reqs[0]]);
+    let main_doc = w.state().requirements[&reqs[0]].doc_id;
+    let addendum = w.add_document(DocKind::Addendum { addendum_no: 1 }, 4);
+    let withdraw = |doc_id| {
+        EventBody::RequirementsExtracted(RequirementsExtracted {
+            doc_id,
+            requirements: Vec::new(),
+            superseded: vec![Superseded { req_id: reqs[0], by: Supersession::Withdrawn }],
+        })
+    };
+
+    for lead in [w.finance_lead, w.hse_lead] {
+        for doc_id in [main_doc, addendum] {
+            assert_eq!(w.try_write(lead, withdraw(doc_id)), Err(DomainError::NotAllowed), "a department lead");
+        }
+    }
+    for key in [w.bid_manager, w.authority] {
+        assert_eq!(w.try_write(key, withdraw(main_doc)), Err(DomainError::AddendumRequired), "not an addendum");
+    }
+    let today = w.state().today(w.now);
+    assert_eq!(w.state().blocking_gaps(today), gate, "the pass/fail requirement still blocks the gate");
+
+    // FR-01: any key holder still adds requirements from any document.
+    let added = w.new_requirement(ReqSpec::weighted(w.finance_section, 1_000));
+    let extraction = RequirementsExtracted { doc_id: main_doc, requirements: vec![added], superseded: Vec::new() };
+    w.write(w.finance_lead, EventBody::RequirementsExtracted(extraction));
+
+    w.write(w.bid_manager, withdraw(addendum));
+    assert_eq!(w.state().requirements[&reqs[0]].superseded, Some(Supersession::Withdrawn));
+}
+
+#[test]
+fn e_the_authority_withdraws_a_requirement_with_an_addendum() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section)]);
+    let addendum = w.add_document(DocKind::Addendum { addendum_no: 1 }, 4);
+    let withdrawal = RequirementsExtracted {
+        doc_id: addendum,
+        requirements: Vec::new(),
+        superseded: vec![Superseded { req_id: reqs[0], by: Supersession::Withdrawn }],
+    };
+    w.write(w.authority, EventBody::RequirementsExtracted(withdrawal));
+    let today = w.state().today(w.now);
+    assert_eq!(w.state().blocking_gaps(today), BTreeSet::new());
 }

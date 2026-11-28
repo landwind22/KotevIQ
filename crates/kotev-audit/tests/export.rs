@@ -10,7 +10,7 @@ use kotev_domain::event::EventBody;
 use kotev_domain::tender::DocKind;
 use kotev_readiness::Rail;
 use kotev_store::Store;
-use kotev_testkit::fakes::{FixedRoster, ManualClock, MemoryPolicy, SeqIds};
+use kotev_testkit::fakes::{ManualClock, MemoryPolicy, SeqIds};
 use kotev_testkit::fixtures::ts;
 use kotev_testkit::{ReqSpec, World};
 
@@ -31,14 +31,13 @@ fn c_14_an_export_of_a_scripted_tender_holds_fingerprints_and_no_tender_content(
         names: Arc::new(Sha256Names),
         digest: Arc::new(Sha256Digest),
         readiness: Arc::new(Rail),
-        rosters: Arc::new(FixedRoster(world.roster.clone())),
         policy: Arc::new(MemoryPolicy::default()),
     };
     let service = WorkPackService::new(deps, Bus::default());
     let actor = world.actor(world.bid_manager);
     let mut workpack_id = world.workpack_id;
     for event in &world.events {
-        clock.set(event.payload.created_at);
+        clock.set(event.payload.written_at);
         match event.payload.body.clone() {
             EventBody::TenderCreated(tender) => workpack_id = service.create(&actor, tender, |_| Ok(())).unwrap(),
             body => {

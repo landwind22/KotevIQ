@@ -333,3 +333,17 @@ of the store file. Those are ciphertext under the store key.
   models and the rows that hang off them empty; the next commit rebuilds the read models.
   Suggestions, reminder logs and readiness history on a developer store are lost. Nothing has
   been released.
+
+## The statement and the fold (migration 0008, ADR-0032)
+
+- An event's payload is `{rules, salt, author_key_id, office, own_prev, after, written_at,
+  order, body}`. `own_prev` names the author device's previous event; `after` names up to 64
+  heads the author held; `order` is the sequencer's apply order for the batch a spine event
+  closes, and empty otherwise. There is no sequence number and no logical clock, so migration
+  0008 drops `sync_event.hlc`. Stores written under the earlier statement shape do not parse.
+- New bodies: `HandOver { to }`, `TakeOver { from, keep }` and `ShredConfirmed { request }`.
+  `TenderCreated` names the `sequencer`; `KeyEpochRotated` carries `{ new_epoch, removed }`.
+- A stored event carries `attested`, set when the recovery key attests it, outside its name.
+- `Commit::fold` carries the fold, and with it `fold.shredded`, the `Shredded` proof. The store
+  purges a Work Pack only with that proof.
+- The read model's `removed_devices` is a set of devices; no cut-off numbers are stored.

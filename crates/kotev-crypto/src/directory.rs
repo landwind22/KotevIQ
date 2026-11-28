@@ -45,10 +45,10 @@ use std::collections::BTreeSet;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{DeviceId, KeyId, OrgId};
-use kotev_domain::org::{Package, Role, Roster, RosterEntry};
+use kotev_domain::org::{Package, Role};
 use serde::{Deserialize, Serialize};
 
-use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic};
+use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic, Offices};
 use crate::framing::Framed;
 use crate::recovery::RecoveryPublic;
 use crate::signature::{Signature, VerifyingKey};
@@ -292,19 +292,6 @@ impl VerifiedDirectory {
         self.active().find(|entry| entry.role == Role::Authority).map(|entry| entry.device.device_id)
     }
 
-    /// Every listed device with its key, active or not, as the domain's roster. A replay
-    /// needs the inactive ones too: what a PC wrote while it was a member stays applied. Each
-    /// entry says whether the PC is active, because the fold takes a removal as final only
-    /// from the Authority's active PC.
-    pub fn roster(&self) -> Roster {
-        Roster::new(self.0.devices.iter().map(|entry| RosterEntry {
-            key_id: entry.key_id,
-            role: entry.role,
-            device_id: entry.device.device_id,
-            active: entry.status == DeviceStatus::Active,
-        }))
-    }
-
     fn active(&self) -> impl Iterator<Item = &DirectoryEntry> {
         self.0.devices.iter().filter(|entry| entry.status == DeviceStatus::Active)
     }
@@ -314,7 +301,26 @@ impl VerifiedDirectory {
 /// events it wrote while it was active must still verify.
 impl DeviceDirectory for VerifiedDirectory {
     fn device(&self, device_id: DeviceId) -> PortResult<Option<DevicePublic>> {
-        Ok(self.0.devices.iter().find(|entry| entry.device.device_id == device_id).map(|entry| entry.device))
+        self.0.devices.device(device_id)
+    }
+}
+
+impl Offices for VerifiedDirectory {
+    fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>> {
+        self.0.devices.office(device_id)
+    }
+}
+
+/// A list of entries, as a signed directory holds them, is a directory.
+impl DeviceDirectory for [DirectoryEntry] {
+    fn device(&self, device_id: DeviceId) -> PortResult<Option<DevicePublic>> {
+        Ok(self.iter().find(|entry| entry.device.device_id == device_id).map(|entry| entry.device))
+    }
+}
+
+impl Offices for [DirectoryEntry] {
+    fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>> {
+        Ok(self.iter().find(|entry| entry.device.device_id == device_id).map(|entry| (entry.key_id, entry.role)))
     }
 }
 
@@ -390,10 +396,10 @@ mod tests {
         assert_eq!(verified.device(id(102)), Ok(Some(org.bid_manager.public().unwrap())));
         assert_eq!(verified.device(id(999)), Ok(None));
         assert_eq!(verified.active_devices().len(), 3);
-        let roster = verified.roster();
-        assert_eq!(roster.author(id(1), id(101)).map(|actor| actor.role), Some(Role::Authority));
-        assert_eq!(roster.author(id(3), id(103)).map(|actor| actor.role), Some(Role::DepartmentLead));
-        assert!(roster.author(id(3), id(102)).is_none(), "a key is bound to its own PC");
+        assert_eq!(verified.office(id(101)), Ok(Some((id(1), Role::Authority))));
+        assert_eq!(verified.office(id(103)), Ok(Some((id(3), Role::DepartmentLead))));
+        assert_eq!(verified.office(id(102)).unwrap().map(|(key, _)| key), Some(id(2)), "a key is bound to its own PC");
+        assert_eq!(verified.office(id(999)), Ok(None));
     }
 
     #[test]
@@ -479,10 +485,8 @@ mod tests {
         org.directory.devices.push(entry(&successor, 3, Role::DepartmentLead));
         let verified = org.verify(&org.signed()).unwrap();
 
-        let roster = verified.roster();
-        assert_eq!(roster.author(id(3), id(104)).map(|actor| actor.device_id), Some(id(104)));
-        assert!(roster.author(id(3), id(103)).is_some(), "what the old PC wrote must still replay");
-        assert!(roster.author(id(3), id(102)).is_none());
+        assert_eq!(verified.office(id(104)), Ok(Some((id(3), Role::DepartmentLead))));
+        assert!(verified.office(id(103)).unwrap().is_some(), "what the old PC wrote must still open");
         assert_eq!((verified.is_active(id(104)), verified.is_active(id(103))), (true, false));
         assert_eq!(verified.active_devices().len(), 3);
         assert_eq!(verified.authority_device(), Some(id(101)));

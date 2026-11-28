@@ -18,11 +18,10 @@ needs a screen says **not available in the app yet** and names the function that
   published after the rotation.
 - The removal takes effect through the rotation, tender by tender. Until you rotate a tender,
   the old PC can still write to it, even though the directory lists it as inactive.
-- The rotation cuts the old PC off at the last of its events that the Authority's PC has
-  settled when it rotates. Every PC refuses each event the old PC numbers higher, whatever date
-  or clock value it carries. Everything up to the cut-off stays in the tender. So pull before
-  you rotate. An event of the old PC that has not reached your PC when you rotate is refused
-  everywhere.
+- The rotation keeps exactly the old PC's events that the Authority's PC holds when it rotates,
+  refused or applied. Every later event of the old PC counts for nothing, whatever date it
+  carries. So pull before you rotate. An event of the old PC that has not reached your PC when
+  you rotate counts for nothing everywhere.
 - What the old PC wrote before your rotation, and your PC had pulled, stays in the tender. That
   includes anything written after the laptop was lost, so rotate as soon as the directory is
   signed ([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)).
@@ -41,7 +40,7 @@ needs a screen says **not available in the app yet** and names the function that
    (C-01). **Not available in the app yet:** the operation exists as `KeyRing::revoke`, which
    returns the PC to remove.
 3. On your PC, pull each open tender, so your PC holds the last events the lost PC wrote. The
-   cut-off is the last event of that PC your PC has settled. **Not available in the app yet:**
+   rotation keeps exactly the lost PC's events your PC holds. **Not available in the app yet:**
    the operation exists as `WorkPackSync::pull`.
 4. Mark that PC inactive in the device list, sign the list with the next serial and take it up.
    The signing refuses a list with more active devices than your package has keys (C-01).
@@ -61,9 +60,9 @@ needs a screen says **not available in the app yet** and names the function that
    archive (UC-16).
 2. Reassign the key to the successor. **Not available in the app yet:** the operation exists
    as `KeyRing::reassign`, which returns the PC to remove.
-3. On your PC, pull each open tender, so your PC holds the last events the old PC wrote.
-   Anything the old PC numbers above the last event your PC has settled is refused on every PC
-   after the rotation.
+3. On your PC, pull each open tender, so your PC holds the last events the old PC wrote. The
+   rotation keeps exactly the events your PC holds when you write it. Anything the old PC writes
+   that the rotation has not seen counts for nothing on every PC.
 4. Enrol the successor's PC. Follow [how to enrol a PC](enrol-a-pc.md). Its steps mark the old
    PC inactive and rotate each tender. Rotate every open tender at once.
 5. On the successor's PC, import the Proven Set list.
@@ -75,7 +74,6 @@ needs a screen says **not available in the app yet** and names the function that
 
 - On a remaining PC, the tender's key epoch went up by one after the sync.
 - The successor's PC opens the tender with what the old PC wrote.
-- If the old PC syncs again, the remaining PCs list its new events as refused.
-- If a sync report lists events as held, their clock values are more than ten minutes ahead of
-  this PC's clock. Either the PC that wrote them runs ahead or this PC runs behind. This PC
-  takes them on a later pull, once its clock has caught up.
+- If the old PC syncs again, its new events change nothing on the remaining PCs.
+- Only the tender's sequencer, normally the Authority's PC, can rotate. A rotation written on
+  any other PC is refused.

@@ -10,8 +10,6 @@ pub enum DomainError {
     TimestampOutOfRange,
     #[error("the time zone is not a named IANA zone")]
     UnknownTimeZone,
-    #[error("a hybrid logical clock value is malformed")]
-    MalformedHlc,
     #[error("a SHA-256 fingerprint or a name made from one must be 64 lowercase hex characters")]
     MalformedDigest,
     #[error("a salt must be 32 lowercase hex characters")]
@@ -27,12 +25,12 @@ pub enum DomainError {
 
     #[error("this key may not do that (C-10, C-11)")]
     NotAllowed,
-    #[error("the key or its device is not on the tender's roster")]
-    UnknownAuthor,
+    #[error("only the tender's sequencer acts for the Authority, and only on its spine")]
+    NotSequencer,
+    #[error("this act needs the organisation's recovery key")]
+    NotAttested,
     #[error("the tender does not exist yet")]
     NoTender,
-    #[error("the tender already exists")]
-    TenderExists,
     #[error("the tender is in the wrong state for this step")]
     WrongTenderState,
     #[error("the tender was shredded and accepts nothing more")]
@@ -53,12 +51,6 @@ pub enum DomainError {
     DuplicateDocument,
     #[error("each department has exactly one section per tender")]
     DuplicateDepartment,
-    #[error("a device's clock value must increase with every event (C-08)")]
-    ClockNotIncreasing,
-    #[error("a device numbers its events in order and uses each number once (C-08)")]
-    SequenceReused,
-    #[error("the hybrid logical clock has no later value")]
-    ClockExhausted,
     #[error("a superseded requirement is read-only (C-16)")]
     Superseded,
     #[error("only an addendum supersedes or withdraws a requirement (C-16)")]

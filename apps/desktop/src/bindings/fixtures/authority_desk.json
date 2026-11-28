@@ -1,6 +1,6 @@
 {
   "tender": {
-    "tender_id": "82741580994927f847bf653b6b0092409909374dcd16cc2fb9e2d7aad3be8676",
+    "tender_id": "2471be8c42d83c4971e933db3535443c0f7d2caa2d997e68633e39bdd6c7af4a",
     "org_id": "01a0c450-6c05-7005-8000-000000000005",
     "title": "Gas Pipeline EPC, Lot 2",
     "buyer": "National Energy Authority",
@@ -96,7 +96,7 @@
       "status": "published",
       "versions": [
         {
-          "version_id": "04d34e6c40af9db64be799e5a36e38e1e41acf9f12fbbccfb1de1894ca3a5a60",
+          "version_id": "188d3d60c8a49d5e2485a6bda620936ee2595118e256f73bd3e2bf55e8e58f04",
           "seq": 1,
           "author_key_id": "01a0c450-6c03-7003-8000-000000000003",
           "parent_version_id": null,

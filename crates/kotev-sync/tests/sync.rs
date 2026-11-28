@@ -45,7 +45,7 @@ fn event_file(dir: &TempDir, team: &Team, event_id: EventId) -> PathBuf {
 
 /// Runs one scripted event on its author's PC without syncing.
 fn write(team: &Team, event: &RecordedEvent) -> EventId {
-    team.set_clocks(event.payload.created_at);
+    team.set_clocks(event.payload.written_at);
     team.write(event.payload.author_key_id, event.payload.body.clone())
 }
 
@@ -64,8 +64,8 @@ fn uc_06_pcs_exchange_a_scripted_tender_through_a_shared_folder_and_reach_the_sa
     let folds: Vec<_> = team.peers.keys().map(|key| team.fold(*key)).collect();
     for fold in &folds {
         assert_eq!(fold.state, folds[0].state);
-        assert_eq!(fold.applied.len(), world.events.len());
-        assert!(fold.rejected.is_empty() && fold.pending.is_empty());
+        assert_eq!(fold.applied().count(), world.events.len());
+        assert!(fold.rejected().next().is_none() && fold.waiting.is_empty());
     }
     let version_id: VersionId = folds[0].state.sections[&world.hse_section].versions.last().unwrap().version_id;
     let draft = team.peer(world.hse_lead).files.draft(team.workpack_id(), version_id).unwrap();
@@ -157,7 +157,7 @@ fn n_17_a_tampered_envelope_is_refused_and_reported_while_the_others_still_apply
     assert_eq!(refused, expected, "names are hashes, so the listing has no time order");
     assert_eq!(sorted(&report.stored), sorted(&[docs[0], docs[2]]));
     assert_eq!(report.pending, vec![docs[2]], "the last document waits for the refused one, its parent");
-    assert!(team.fold(hse).applied.contains(&docs[0]));
+    assert!(team.fold(hse).applied().any(|e| e == docs[0]));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn delivery_a_batch_the_store_refuses_is_reported_and_taken_by_the_next_pull() {
     let report = hse.sync.pull(team.workpack_id()).unwrap();
     assert_eq!(sorted(&report.stored), sorted(&written));
     assert_eq!(report.failed, Vec::new());
-    assert_eq!(team.fold(script.hse_lead).applied.len(), written.len());
+    assert_eq!(team.fold(script.hse_lead).applied().count(), written.len());
 }
 
 #[test]

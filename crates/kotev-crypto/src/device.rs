@@ -6,7 +6,8 @@
 use std::fmt;
 
 use kotev_app::ports::PortResult;
-use kotev_domain::ids::DeviceId;
+use kotev_domain::ids::{DeviceId, KeyId};
+use kotev_domain::org::Role;
 use serde::{Deserialize, Serialize};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -99,10 +100,17 @@ pub struct DevicePublic {
 ///
 /// The directory answers one question: which public keys belong to a device ID. It keeps a
 /// removed device's keys, because that device's earlier events must still verify. Whether a
-/// device may write now is the roster's decision, not the directory's.
+/// device may write now is the tender's own decision: a rotation on its spine removes it.
 pub trait DeviceDirectory: Send + Sync {
     /// `None` when no device with this ID was ever registered.
     fn device(&self, device_id: DeviceId) -> PortResult<Option<DevicePublic>>;
+}
+
+/// The key and office the signed directory lists each device with. Entries never change once
+/// listed, so an event's author and the devices a body names are checked against this alone.
+pub trait Offices: DeviceDirectory {
+    /// `None` when no device with this ID was ever registered.
+    fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>>;
 }
 
 /// A fixed list of devices is a directory. An organisation has at most seven.

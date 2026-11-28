@@ -1,0 +1,721 @@
+//! The fold's invariants (design section 12), each a property over generated histories: honest
+//! PCs drafting through `Fold::draft` from their own partial views and syncing at random, a
+//! sequencer that hands over, rotates, closes, asks for shreds and sometimes writes a bad
+//! `order`, successors that take over with the recovery key, and one insider that forks its own
+//! history, links to events nobody holds, picks its own times and keeps writing once removed.
+//! The model's generators (`model-v3/src/sim.py`) found bugs with these shapes.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+#![allow(clippy::many_single_char_names, reason = "events are named as the model's scenarios name them")]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use common::{Mini, checkpoint, confirm, hand_over, rotate, shred, take_over};
+use kotev_domain::event::{
+    EventBody, KeyEpochRotated, MissingItemRequested, OutcomeRecorded, RecordedEvent, ShredReason,
+};
+use kotev_domain::fold::{Fold, Standing};
+use kotev_domain::ids::{DeviceId, EventId};
+use kotev_domain::org::{Actor, Role};
+use kotev_domain::tender::Outcome;
+use kotev_testkit::fixtures::{event, id};
+use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
+
+const SEQ: usize = 0;
+const A2: usize = 1;
+const AN: usize = 2;
+const BM: usize = 3;
+const X: usize = 6;
+
+/// One step of a history: who acts, what it does, and three numbers its choices read.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    who: u8,
+    what: u8,
+    a: u16,
+    b: u16,
+    c: u16,
+}
+
+fn steps(len: std::ops::Range<usize>) -> impl Strategy<Value = Vec<Step>> {
+    prop::collection::vec(
+        (0u8..8, any::<u8>(), any::<u16>(), any::<u16>(), any::<u16>()).prop_map(|(who, what, a, b, c)| Step {
+            who,
+            what,
+            a,
+            b,
+            c,
+        }),
+        len,
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Act {
+    Sync,
+    Doc,
+    Checkpoint,
+    Rotate,
+    HandOver,
+    TakeOver,
+    Close,
+    Request,
+    Confirm,
+    BadOrder,
+}
+
+/// A history as it was built: every event, each PC's view, and who the insider is.
+struct History {
+    w: Mini,
+    actors: Vec<Actor>,
+    views: Vec<BTreeSet<EventId>>,
+    t: i64,
+    missing: u64,
+}
+
+fn close() -> EventBody {
+    EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 2 })
+}
+
+impl History {
+    fn new() -> Self {
+        let mut w = Mini::new();
+        let roles = [
+            Role::Authority,
+            Role::Authority,
+            Role::Authority,
+            Role::BidManager,
+            Role::DepartmentLead,
+            Role::DepartmentLead,
+            Role::DepartmentLead,
+        ];
+        let actors: Vec<Actor> = roles.into_iter().map(|role| w.dev(role)).collect();
+        let c = w.create(&actors[BM], &actors[SEQ], (&actors[4], &actors[5]));
+        let views = vec![BTreeSet::from([c]); actors.len()];
+        Self { w, actors, views, t: 0, missing: 0 }
+    }
+
+    fn build(steps: &[Step], adversary: bool) -> Self {
+        let mut h = Self::new();
+        for step in steps {
+            h.t += 1;
+            let who = match step.who {
+                0 | 1 => SEQ,
+                2 => A2,
+                3 => AN,
+                4 => BM,
+                5 => 4 + usize::from(step.a % 2),
+                _ => X,
+            };
+            if who != X {
+                h.honest(who, *step);
+            } else if adversary {
+                h.insider(*step);
+            }
+        }
+        h
+    }
+
+    fn all(&self) -> Vec<EventId> {
+        self.w.all()
+    }
+
+    fn of_kind(&self, view: &BTreeSet<EventId>, kind: impl Fn(&EventBody) -> bool) -> Vec<EventId> {
+        view.iter().copied().filter(|n| kind(&self.w.event(*n).payload.body)).collect()
+    }
+
+    fn pick<T: Copy>(items: &[T], n: u16) -> Option<T> {
+        (!items.is_empty()).then(|| items[usize::from(n) % items.len()])
+    }
+
+    fn honest(&mut self, who: usize, s: Step) {
+        use Act::{BadOrder, Checkpoint, Close, Confirm, Doc, HandOver, Request, Rotate, Sync, TakeOver};
+        let actor = self.actors[who];
+        let view = self.views[who].clone();
+        let fold = self.w.fold(view.iter().copied());
+        let acts: &[Act] = match who {
+            _ if fold.sequencer == Some(actor.device_id) => {
+                &[Doc, Checkpoint, Rotate, HandOver, Close, Request, Request, BadOrder, Sync, Sync, Sync]
+            }
+            A2 | AN => &[TakeOver, Doc, Sync, Sync, Checkpoint, Doc],
+            _ => &[Doc, Doc, Sync, Sync, Confirm],
+        };
+        let body = match acts[usize::from(s.what) % acts.len()] {
+            Sync => {
+                let from = usize::from(s.a) % self.actors.len();
+                let theirs = self.views[from].clone();
+                self.views[who].extend(theirs);
+                return;
+            }
+            Doc => self.w.doc(1 + u8::try_from(s.b % 4).unwrap()),
+            Checkpoint => checkpoint(),
+            Rotate => {
+                let epoch = fold.state.tender.as_ref().map_or(1, |t| t.key_epoch) + 1;
+                // Prefer a device with a refused event in view: invariant 5 is about that removal.
+                let refused: Vec<usize> = [X, 5, A2]
+                    .into_iter()
+                    .filter(|d| {
+                        fold.rejected().any(|r| self.w.event(r.event_id).meta.device_id == self.actors[*d].device_id)
+                    })
+                    .collect();
+                let held: Vec<usize> = [X, 5, A2]
+                    .into_iter()
+                    .filter(|d| view.iter().any(|n| self.w.event(*n).meta.device_id == self.actors[*d].device_id))
+                    .collect();
+                let out = Self::pick(&refused, s.b)
+                    .or_else(|| Self::pick(&held, s.b))
+                    .unwrap_or([X, 5, A2][usize::from(s.b) % 3]);
+                EventBody::KeyEpochRotated(KeyEpochRotated {
+                    new_epoch: epoch,
+                    removed: [self.actors[out].device_id].into(),
+                })
+            }
+            HandOver => hand_over(&self.actors[[A2, AN][usize::from(s.b) % 2]]),
+            TakeOver => {
+                let Some(from) = fold.sequencer.and_then(|d| self.actors.iter().find(|a| a.device_id == d).copied())
+                else {
+                    return;
+                };
+                let theirs: Vec<EventId> =
+                    view.iter().copied().filter(|n| self.w.event(*n).meta.device_id == from.device_id).collect();
+                let keep = if s.c.is_multiple_of(4) { None } else { Self::pick(&theirs, s.b) };
+                if let Ok(n) = self.w.draft(&actor, &view, take_over(&from, keep), self.t) {
+                    self.w.set_attested(n);
+                    self.views[who].insert(n);
+                }
+                return;
+            }
+            Close => close(),
+            Request => shred(ShredReason::RetentionReached),
+            Confirm => {
+                // A PC confirms only after a pull: here, from the sequencer its view names.
+                let from =
+                    fold.sequencer.and_then(|d| self.actors.iter().position(|a| a.device_id == d)).unwrap_or(SEQ);
+                let theirs = self.views[from].clone();
+                self.views[who].extend(theirs);
+                let view = self.views[who].clone();
+                let requests = self.of_kind(&view, |b| matches!(b, EventBody::TenderShredRequested(_)));
+                let Some(request) = Self::pick(&requests, s.b) else { return };
+                confirm(request)
+            }
+            BadOrder => {
+                // A sequencer whose software writes no `order`: the fold falls back and reports it.
+                if let Some(n) = self.w.draft_without_order(&actor, &view, checkpoint(), self.t) {
+                    self.views[who].insert(n);
+                }
+                return;
+            }
+        };
+        let view = self.views[who].clone();
+        if let Ok(n) = self.w.draft(&actor, &view, body, self.t) {
+            self.views[who].insert(n);
+        }
+    }
+
+    /// The insider knows every event, forks its own history, names events nobody holds and
+    /// writes at any time it likes, before and after any removal.
+    fn insider(&mut self, s: Step) {
+        let x = self.actors[X];
+        let all = self.all();
+        let own: Vec<EventId> =
+            all.iter().copied().filter(|n| self.w.event(*n).meta.device_id == x.device_id).collect();
+        let own_prev = if s.a.is_multiple_of(3) { None } else { Self::pick(&own, s.a) };
+        let mut after: Vec<EventId> =
+            [s.b, s.c, s.a ^ s.b].iter().filter_map(|n| Self::pick(&all, *n)).take(1 + usize::from(s.c % 3)).collect();
+        if s.c.is_multiple_of(7) {
+            self.missing += 1;
+            after.push(event(10_000 + self.missing));
+        }
+        let requests =
+            self.of_kind(&all.iter().copied().collect(), |b| matches!(b, EventBody::TenderShredRequested(_)));
+        let body = match s.what % 8 {
+            0 | 7 => self.w.doc(1 + u8::try_from(s.b % 4).unwrap()),
+            1 => checkpoint(),
+            2 => close(),
+            3 => take_over(&self.actors[SEQ], None),
+            4 => rotate(2, &[&self.actors[4]]),
+            5 => shred(ShredReason::RetentionReached),
+            _ => Self::pick(&requests, s.b).map_or_else(checkpoint, confirm),
+        };
+        let at = self.t + i64::from(s.c % 300) - 150;
+        let n = self.w.write(&x, &after, own_prev, body, at, false, false, |_| true);
+        self.views[X].extend(all);
+        self.views[X].insert(n);
+    }
+
+    /// The insider's further events, written into a finished history.
+    fn insider_burst(&mut self, burst: &[Step]) -> Vec<EventId> {
+        let before: BTreeSet<EventId> = self.all().into_iter().collect();
+        for s in burst {
+            self.t += 1;
+            self.insider(*s);
+        }
+        self.all().into_iter().filter(|n| !before.contains(n)).collect()
+    }
+}
+
+fn mask(all: &[EventId], bits: u64) -> Vec<EventId> {
+    all.iter().enumerate().filter(|(i, _)| (bits >> (i % 64)) & 1 == 1).map(|(_, n)| *n).collect()
+}
+
+fn verdicts(fold: &Fold) -> BTreeMap<EventId, Result<(), kotev_domain::DomainError>> {
+    fold.judged.iter().map(|j| (j.event_id, j.verdict.clone())).collect()
+}
+
+fn order(fold: &Fold) -> Vec<EventId> {
+    fold.judged.iter().map(|j| j.event_id).collect()
+}
+
+fn is_final(fold: &Fold, n: EventId) -> bool {
+    fold.verdict(n).is_some_and(|j| matches!(j.standing, Standing::Final { .. }))
+}
+
+/// Whether `a` and `b` are concurrent: neither in the other's past.
+fn concurrent(w: &Mini, a: EventId, b: EventId) -> bool {
+    a != b && !w.closure([a]).contains(&b) && !w.closure([b]).contains(&a)
+}
+
+fn changes(w: &Mini, set: &[EventId]) -> Vec<EventId> {
+    set.iter()
+        .copied()
+        .filter(|n| matches!(w.event(*n).payload.body, EventBody::HandOver(_) | EventBody::TakeOver(_)))
+        .collect()
+}
+
+/// Seeded, so every run checks the same histories; `PROPTEST_RNG_SEED` picks others.
+fn cases() -> ProptestConfig {
+    let mut config = ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() };
+    if config.rng_seed == RngSeed::Random {
+        config.rng_seed = RngSeed::Fixed(2026);
+    }
+    config
+}
+
+/// Invariant 1: any permutation, split and duplication of a set gives the same fold, and a PC
+/// that purges on a part of it purges on the whole.
+fn i1_convergence(history: &[Step], cut: u64) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let whole = h.w.fold(all.iter().copied());
+    let mut shuffled: Vec<EventId> = all.iter().rev().copied().collect();
+    shuffled.rotate_left(usize::try_from(cut % (all.len() as u64)).unwrap());
+    shuffled.extend(all.iter().step_by(3));
+    prop_assert_eq!(&h.w.fold(shuffled.iter().copied()), &whole);
+    let mut held = BTreeSet::new();
+    for chunk in shuffled.chunks(1 + usize::try_from(cut % 5).unwrap()) {
+        held.extend(chunk);
+        if h.w.fold(held.iter().copied()).shredded.is_some() {
+            prop_assert!(whole.shredded.is_some(), "a part shredded and the whole did not");
+        }
+    }
+    Ok(())
+}
+
+/// Invariant 2: More events never clear a shred.
+fn i2_monotone_shred(history: &[Step], bits: &[u64]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let whole = h.w.fold(all.iter().copied());
+    let parts = bits.iter().map(|b| mask(&all, *b)).chain(h.views.iter().map(|v| v.iter().copied().collect()));
+    for part in parts {
+        let fold = h.w.fold(part.iter().copied());
+        if fold.shredded.is_some() {
+            prop_assert!(whole.shredded.is_some(), "a subset shredded, the superset not");
+            let more: Vec<EventId> = part.iter().chain(all.iter().take(5)).copied().collect();
+            prop_assert!(h.w.fold(more).shredded.is_some());
+        }
+    }
+    Ok(())
+}
+
+/// Invariant 3: For a spine event with no change of sequencer or spine fork concurrent with it, the
+/// order and verdicts of its past are the same in every superset.
+fn i3_final_past(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let whole = h.w.fold(all.iter().copied());
+    prop_assume!(whole.reports.anchor_forked.is_empty());
+    for &a in &whole.spine {
+        if changes(&h.w, &all).iter().any(|c| concurrent(&h.w, a, *c)) {
+            continue;
+        }
+        let past = h.w.closure([a]);
+        let own = h.w.fold(past.iter().copied());
+        let in_past = |fold: &Fold| order(fold).into_iter().filter(|n| past.contains(n)).collect::<Vec<_>>();
+        prop_assert_eq!(in_past(&own), in_past(&whole), "order of the past of a spine event changed");
+        for n in &past {
+            prop_assert_eq!(own.verdict(*n).map(|j| &j.verdict), whole.verdict(*n).map(|j| &j.verdict));
+        }
+    }
+    Ok(())
+}
+
+/// Invariant 4: Events added by one non-sequencer PC never change a batch's verdicts or order, never
+/// make a held event wait, and never move one of its own events ahead of another device's
+/// Final or relied event.
+fn i4_no_self_serving_choice(history: &[Step], burst: &[Step]) -> Result<(), TestCaseError> {
+    let mut h = History::build(history, true);
+    let x = h.actors[X].device_id;
+    let s: Vec<EventId> = h.all();
+    let fs = h.w.fold(s.iter().copied());
+    prop_assume!(fs.waiting.iter().all(|n| h.w.event(*n).meta.device_id == x), "the additions unblock nothing");
+    let added = h.insider_burst(burst);
+    let ft = h.w.fold(s.iter().chain(&added).copied());
+    for n in &s {
+        prop_assert!(fs.waiting.contains(n) || !ft.waiting.contains(n), "a held event was made to wait");
+        if is_final(&fs, *n) {
+            prop_assert_eq!(fs.verdict(*n).map(|j| &j.verdict), ft.verdict(*n).map(|j| &j.verdict));
+        }
+    }
+    let finals: Vec<EventId> = order(&fs).into_iter().filter(|n| is_final(&fs, *n)).collect();
+    let kept: Vec<EventId> = order(&ft).into_iter().filter(|n| finals.contains(n)).collect();
+    prop_assert_eq!(kept, finals.clone(), "order inside batches changed");
+
+    let live: Vec<EventId> = order(&fs);
+    let relied = |e: EventId| {
+        let by = h.w.event(e).meta.device_id;
+        live.iter().any(|j| {
+            h.w.event(*j).meta.device_id != by && h.w.closure(h.w.event(*j).payload.after.iter().copied()).contains(&e)
+        })
+    };
+    let protected: Vec<EventId> = live
+        .iter()
+        .copied()
+        .filter(|e| h.w.event(*e).meta.device_id != x && (finals.contains(e) || relied(*e)))
+        .collect();
+    let ps: BTreeMap<EventId, usize> = order(&fs).into_iter().enumerate().map(|(i, n)| (n, i)).collect();
+    let pt: BTreeMap<EventId, usize> = order(&ft).into_iter().enumerate().map(|(i, n)| (n, i)).collect();
+    for e in &protected {
+        prop_assert!(pt.contains_key(e), "another PC's protected event left the order");
+    }
+    for (xe, at) in pt.iter().filter(|(n, _)| h.w.event(**n).meta.device_id == x) {
+        for e in &protected {
+            let was_ahead = ps.get(xe).is_some_and(|before| before < &ps[e]);
+            prop_assert!(*at > pt[e] || was_ahead, "the insider's event moved ahead of another PC's");
+        }
+    }
+    Ok(())
+}
+
+/// Invariant 5: A removed device keeps exactly what the rotation's past holds, an ordinary refused
+/// event of its own included, and, with no change of sequencer or spine fork concurrent with
+/// the rotation (invariant 3's premise), each with the verdict it has there.
+fn i5_removal_keeps_the_past(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let whole = h.w.fold(all.iter().copied());
+    let settled = |r: EventId| {
+        whole.reports.anchor_forked.is_empty() && !changes(&h.w, &all).iter().any(|c| concurrent(&h.w, r, *c))
+    };
+    // Walk the spine as the fold does: a rotation removes a device only if it is not the
+    // sequencer then and no earlier rotation or take-over removed it.
+    let mut out = BTreeSet::new();
+    let mut cur = h.actors[SEQ].device_id;
+    for &r in &whole.spine {
+        let event = h.w.event(r);
+        match &event.payload.body {
+            EventBody::HandOver(hand_over) if hand_over.to != cur && !out.contains(&hand_over.to) => {
+                cur = hand_over.to;
+                continue;
+            }
+            EventBody::TakeOver(take_over) => {
+                out.insert(take_over.from);
+                cur = event.meta.device_id;
+                continue;
+            }
+            _ => {}
+        }
+        let EventBody::KeyEpochRotated(rotation) = &event.payload.body else { continue };
+        let past = h.w.closure([r]);
+        let own = h.w.fold(past.iter().copied());
+        for device in rotation.removed.iter().filter(|d| **d != cur && out.insert(**d)) {
+            for n in past.iter().filter(|n| h.w.event(**n).meta.device_id == *device) {
+                prop_assert!(!whole.removed.contains(n), "an event in the rotation's past was removed");
+                if settled(r) {
+                    prop_assert_eq!(own.verdict(*n).map(|j| &j.verdict), whole.verdict(*n).map(|j| &j.verdict));
+                }
+            }
+        }
+        for n in &past {
+            prop_assert!(own.waiting.contains(n) || !whole.waiting.contains(n));
+        }
+    }
+    Ok(())
+}
+
+/// Invariant 6: An event waits if and only if something in its past is missing, and with an honest
+/// sequencer and honest syncing every honest event becomes Final.
+fn i6_liveness(history: &[Step], bits: u64) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    for part in [mask(&all, bits), mask(&all, !bits), all.clone()] {
+        let held: BTreeSet<EventId> = part.iter().copied().collect();
+        let fold = h.w.fold(part.iter().copied());
+        for n in &part {
+            let past = h.w.closure(h.w.event(*n).payload.after.iter().copied());
+            prop_assert_eq!(fold.waiting.contains(n), !past.is_subset(&held), "waiting is not 'past missing'");
+        }
+    }
+
+    let mut h = History::build(history, false);
+    let everything: BTreeSet<EventId> = h.all().into_iter().collect();
+    let sequencer = h.w.fold(everything.iter().copied()).sequencer.unwrap();
+    let by = *h.actors.iter().find(|a| a.device_id == sequencer).unwrap();
+    let epoch = h.w.fold(everything.iter().copied()).state.tender.as_ref().map_or(1, |t| t.key_epoch) + 1;
+    let last = EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: epoch, removed: BTreeSet::new() });
+    h.t += 1;
+    if h.w.draft(&by, &everything, last, h.t).is_err() {
+        prop_assert!(h.w.fold(h.all()).shredded.is_some(), "an honest sequencer could not write");
+        return Ok(());
+    }
+    let fold = h.w.fold(h.all());
+    prop_assert!(fold.waiting.is_empty());
+    for j in &fold.judged {
+        prop_assert!(matches!(j.standing, Standing::Final { .. }), "an honest event never became Final");
+    }
+    Ok(())
+}
+
+/// Invariant 7: A refused event changes no other verdict: with any other refused body under its name,
+/// every other event is judged the same.
+fn i7_no_cascade(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let base = h.w.fold(all.iter().copied());
+    let structural = |b: &EventBody| {
+        matches!(
+            b,
+            EventBody::TenderCreated(_)
+                | EventBody::KeyEpochRotated(_)
+                | EventBody::HandOver(_)
+                | EventBody::TakeOver(_)
+                | EventBody::TenderShredRequested(_)
+                | EventBody::ShredConfirmed(_)
+        )
+    };
+    for rejection in base.rejected().filter(|r| !structural(&h.w.event(r.event_id).payload.body)) {
+        let mut events: Vec<RecordedEvent> = all.iter().map(|n| h.w.event(*n).clone()).collect();
+        if let Some(e) = events.iter_mut().find(|e| e.meta.event_id == rejection.event_id) {
+            e.payload.body = EventBody::MissingItemRequested(MissingItemRequested { item_id: id(77_777) });
+        }
+        let swapped = Fold::of(&events);
+        let mut a = verdicts(&base);
+        let mut b = verdicts(&swapped);
+        a.remove(&rejection.event_id);
+        b.remove(&rejection.event_id);
+        prop_assert_eq!(a, b, "a refused event changed another verdict");
+    }
+    Ok(())
+}
+
+/// Invariant 8: One name, one content: copies of a name differ at most in whether `open` saw the
+/// attestation, and the fold does not depend on which copy came first.
+fn i8_one_name_one_content(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let mut events: Vec<RecordedEvent> = h.all().iter().map(|n| h.w.event(*n).clone()).collect();
+    let contents: BTreeSet<String> =
+        events.iter().map(|e| format!("{:?}{:?}", e.meta.workpack_id, e.payload)).collect();
+    prop_assert_eq!(contents.len(), events.len(), "two events share a content");
+    let whole = Fold::of(&events);
+    let copies: Vec<RecordedEvent> =
+        events.iter().map(|e| RecordedEvent { attested: !e.attested, ..e.clone() }).collect();
+    let first = Fold::of(copies.iter().chain(&events));
+    events.extend(copies);
+    let last = Fold::of(&events);
+    prop_assert_eq!(&first, &last);
+    let merged: Vec<RecordedEvent> =
+        h.all().iter().map(|n| RecordedEvent { attested: true, ..h.w.event(*n).clone() }).collect();
+    prop_assert_eq!(&first, &Fold::of(&merged));
+    prop_assert_eq!(whole.judged.len(), first.judged.len());
+    Ok(())
+}
+
+/// Invariant 9: Link visits stay under a fixed multiple of events times 64.
+fn i9_cost(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let fold = h.w.fold(h.all());
+    let bound = 4 * 64 * u64::try_from(h.all().len()).unwrap();
+    prop_assert!(fold.link_visits <= bound, "{} link visits for {} events", fold.link_visits, h.all().len());
+    Ok(())
+}
+
+/// Invariant 10: An attested take-over that is valid in its own past wins, whatever hand-over is
+/// concurrent with it, when it is the only take-over and the spine does not fork.
+fn i10_an_attested_take_over_wins(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let whole = h.w.fold(all.iter().copied());
+    let take_overs: Vec<EventId> = all
+        .iter()
+        .copied()
+        .filter(|n| matches!(h.w.event(*n).payload.body, EventBody::TakeOver(_)) && h.w.event(*n).attested)
+        .collect();
+    prop_assume!(take_overs.len() == 1 && whole.reports.anchor_forked.is_empty());
+    let t = take_overs[0];
+    prop_assume!(!whole.waiting.contains(&t));
+    let own = h.w.fold(h.w.closure([t]));
+    prop_assume!(own.spine.contains(&t));
+    prop_assert!(whole.spine.contains(&t), "a valid attested take-over did not win");
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(cases())]
+
+    #[test]
+    fn i1_convergence_holds(history in steps(8..36), cut in any::<u64>()) {
+        i1_convergence(&history, cut)?;
+    }
+
+    #[test]
+    fn i2_monotone_shred_holds(history in steps(8..36), bits in prop::collection::vec(any::<u64>(), 4)) {
+        i2_monotone_shred(&history, &bits)?;
+    }
+
+    #[test]
+    fn i3_final_past_holds(history in steps(8..36)) {
+        i3_final_past(&history)?;
+    }
+
+    #[test]
+    fn i4_no_self_serving_choice_holds(history in steps(8..36), burst in steps(1..5)) {
+        i4_no_self_serving_choice(&history, &burst)?;
+    }
+
+    #[test]
+    fn i5_removal_keeps_the_past_holds(history in steps(8..36)) {
+        i5_removal_keeps_the_past(&history)?;
+    }
+
+    #[test]
+    fn i6_liveness_holds(history in steps(8..36), bits in any::<u64>()) {
+        i6_liveness(&history, bits)?;
+    }
+
+    #[test]
+    fn i7_no_cascade_holds(history in steps(8..36)) {
+        i7_no_cascade(&history)?;
+    }
+
+    #[test]
+    fn i8_one_name_one_content_holds(history in steps(8..36)) {
+        i8_one_name_one_content(&history)?;
+    }
+
+    #[test]
+    fn i9_cost_holds(history in steps(8..36)) {
+        i9_cost(&history)?;
+    }
+
+    #[test]
+    fn i10_an_attested_take_over_wins_holds(history in steps(8..36)) {
+        i10_an_attested_take_over_wins(&history)?;
+    }
+}
+
+/// Guards the generator: the shapes each property needs do occur.
+#[test]
+fn the_generated_histories_reach_every_shape_the_properties_need() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let mut runner = TestRunner::deterministic();
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for _ in 0..200 {
+        let history = steps(8..36).new_tree(&mut runner).unwrap().current();
+        let h = History::build(&history, true);
+        let fold = h.w.fold(h.all());
+        let x = h.actors[X].device_id;
+        let mut count = |shape, hit: bool| *seen.entry(shape).or_default() += usize::from(hit);
+        count("waiting", !fold.waiting.is_empty());
+        count("removed", !fold.removed.is_empty());
+        count("forked insider", fold.reports.forked.contains_key(&x));
+        count(
+            "rotation on the spine",
+            fold.spine.iter().any(|n| matches!(h.w.event(*n).payload.body, EventBody::KeyEpochRotated(_))),
+        );
+        count(
+            "hand-over on the spine",
+            fold.spine.iter().any(|n| matches!(h.w.event(*n).payload.body, EventBody::HandOver(_))),
+        );
+        count(
+            "take-over on the spine",
+            fold.spine.iter().any(|n| matches!(h.w.event(*n).payload.body, EventBody::TakeOver(_))),
+        );
+        count("order invalid", !fold.reports.order_invalid.is_empty());
+        count("shredded", fold.shredded.is_some());
+        count("refused", fold.rejected().next().is_some());
+        count("removed device with a refused event in the rotation's past", {
+            let removed: BTreeSet<DeviceId> = fold.state.removed_devices.clone();
+            fold.rejected()
+                .any(|r| removed.contains(&h.w.event(r.event_id).meta.device_id) && !fold.removed.contains(&r.event_id))
+        });
+    }
+    let missing: Vec<_> = seen.iter().filter(|(_, n)| **n == 0).map(|(s, _)| *s).collect();
+    assert!(missing.is_empty(), "never generated: {missing:?} (counts {seen:?})");
+}
+
+/// Invariant 9, storms: a confirmation storm and a take-over storm stay near linear.
+#[test]
+fn i9_a_confirmation_storm_and_a_take_over_storm_stay_near_linear() {
+    let mut costs = Vec::new();
+    for k in [50u64, 200] {
+        let mut w = Mini::new();
+        let (seq, bm) = (w.dev(Role::Authority), w.dev(Role::BidManager));
+        let c = w.create(&bm, &seq, (&bm, &bm));
+        let o = w.seq(&seq, &[c], None, close(), 1);
+        let q = w.seq(&seq, &[o], Some(o), shred(ShredReason::RetentionReached), 10);
+        let confirmers: Vec<Actor> = (0..k).map(|_| w.dev(Role::DepartmentLead)).collect();
+        for by in &confirmers {
+            w.ev(by, &[q], None, confirm(q), 1);
+        }
+        let successors: Vec<Actor> = (0..k).map(|_| w.dev(Role::Authority)).collect();
+        for by in &successors {
+            w.write(by, &[o], None, take_over(&seq, Some(o)), 2, false, true, |_| true);
+        }
+        let n = u64::try_from(w.all().len()).unwrap();
+        let started = Instant::now();
+        let fold = w.fold(w.all());
+        let seconds = started.elapsed().as_secs_f64();
+        assert!(fold.link_visits <= 4 * 64 * n, "{} link visits for {n} events", fold.link_visits);
+        eprintln!(
+            "storm of {k} confirmations and {k} take-overs: {n} events, {} link visits, {seconds:.3} s",
+            fold.link_visits
+        );
+        costs.push((n, fold.link_visits));
+    }
+    let ((n1, v1), (n2, v2)) = (costs[0], costs[1]);
+    assert!(v2 * n1 <= 2 * v1 * n2, "link visits grew faster than the events: {v1} for {n1}, {v2} for {n2}");
+}
+
+/// The deep variant: every invariant over many more histories. Run with `--ignored`.
+#[test]
+#[ignore = "slow: thousands of generated histories per invariant"]
+fn deep_every_invariant_over_many_histories() {
+    use proptest::test_runner::{Config, TestRunner};
+
+    // A history a premise does not fit is not a failure here.
+    let fits = |checked: Result<(), TestCaseError>| match checked {
+        Err(TestCaseError::Reject(_)) => Ok(()),
+        other => other,
+    };
+    let config = Config { cases: 2_000, failure_persistence: None, rng_seed: RngSeed::Fixed(42), ..Config::default() };
+    let inputs = (steps(8..48), steps(1..5), any::<u64>(), prop::collection::vec(any::<u64>(), 4));
+    TestRunner::new(config)
+        .run(&inputs, |(history, burst, cut, bits)| {
+            fits(i1_convergence(&history, cut))?;
+            fits(i2_monotone_shred(&history, &bits))?;
+            fits(i3_final_past(&history))?;
+            fits(i4_no_self_serving_choice(&history, &burst))?;
+            fits(i5_removal_keeps_the_past(&history))?;
+            fits(i6_liveness(&history, cut))?;
+            fits(i7_no_cascade(&history))?;
+            fits(i8_one_name_one_content(&history))?;
+            fits(i9_cost(&history))?;
+            fits(i10_an_attested_take_over_wins(&history))
+        })
+        .unwrap();
+}

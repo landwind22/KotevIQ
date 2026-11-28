@@ -124,7 +124,7 @@ impl Org {
     /// The author's PC seals the latest event and uploads it.
     fn upload_latest_event(&mut self) -> ObjectName {
         let event = self.world.events.last().unwrap().clone();
-        let author = self.world.roster.entries().find(|e| e.device_id == event.meta.device_id).unwrap().key_id;
+        let author = event.payload.author_key_id;
         let key = self.held_key(author, event.meta.key_epoch);
         let name = ObjectName::event(event.meta.event_id);
         self.host.insert(name.clone(), envelope::seal(&event, &key, &self.pcs[&author], &self.entropy).unwrap());
@@ -181,7 +181,7 @@ impl Org {
     fn rotate(&mut self) -> ObjectName {
         let authority = self.world.authority;
         let current = self.held_key(authority, self.world.state().tender.unwrap().key_epoch);
-        let rotation = rotate(&current, &self.directory(0), &BTreeMap::new(), &self.entropy).unwrap();
+        let rotation = rotate(&current, &self.directory(0), std::collections::BTreeSet::new(), &self.entropy).unwrap();
         self.world.write(authority, EventBody::KeyEpochRotated(rotation.event));
         let rotated = self.upload_latest_event();
         self.vaults[&authority].store(&rotation.next_key).unwrap();

@@ -17,9 +17,9 @@ use kotev_crypto::object::seal_object;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{DeviceIdentity, KeyVault as _, Sha256Digest, Sha256Names};
 use kotev_domain::event::{EventBody, ManifestPublished, RecordedEvent, SectionVersionPublished};
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, EventId, KeyId, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Role};
-use kotev_domain::state::Fold;
 use kotev_domain::tender::{RequirementStatus, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
@@ -143,7 +143,10 @@ impl Peer {
 
     /// This PC's key holder, as its own directory names them.
     pub fn actor(&self) -> Actor {
-        self.org.current().unwrap().roster().author(self.key_id, self.device_id()).expect("a PC in its directory")
+        let directory = self.org.current().unwrap();
+        let entry =
+            directory.entries().iter().find(|e| e.device.device_id == self.device_id()).expect("a PC in its directory");
+        Actor { key_id: entry.key_id, device_id: self.device_id(), role: entry.role }
     }
 
     pub fn fold(&self, workpack_id: WorkpackId) -> Fold {
@@ -251,7 +254,6 @@ impl Team {
             names: Arc::new(Sha256Names),
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
-            rosters: org.clone(),
             policy: store.clone(),
         };
         let service = WorkPackService::new(deps, Bus::default());
@@ -396,7 +398,7 @@ impl Team {
     pub fn replay(&self, history: &[RecordedEvent]) {
         for event in history {
             let author = event.payload.author_key_id;
-            self.set_clocks(event.payload.created_at);
+            self.set_clocks(event.payload.written_at);
             self.write(author, event.payload.body.clone());
             for (key, report) in self.round(author) {
                 assert!(report.refused.is_empty() && report.waiting.is_empty(), "{key}: {report:?}");

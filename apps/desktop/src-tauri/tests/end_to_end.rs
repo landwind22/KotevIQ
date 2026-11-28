@@ -61,7 +61,10 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     // 2. The Bid Manager loads the tender with the sectionaliser and no model; 3. the Authority
     // confirms the deadline. Every PC now holds the same tender.
     let workpack_id = open_tender(&team);
-    let reopened = team.bid_manager.app().execute(workpack_id, EventBody::TenderCreated(common::tender()));
+    let reopened = team
+        .bid_manager
+        .app()
+        .execute(workpack_id, EventBody::TenderCreated(common::tender(team.authority.app().device_id())));
     assert_eq!(reopened, Err(AppError::Port(USE_A_DEDICATED_COMMAND)), "a tender needs its key first");
     for pc in team.pcs() {
         assert_eq!(pc.app().workpacks().unwrap(), vec![workpack_id], "{:?}", pc.role);
@@ -195,7 +198,10 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     authority.execute(workpack_id, EventBody::TenderSubmitted(TenderSubmitted {})).unwrap();
     let outcome = OutcomeRecorded { outcome: Outcome::Won, retention_days: 0 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(outcome)).unwrap();
-    authority.shred(workpack_id, ShredReason::ClientRequested).unwrap();
+    authority.shred(workpack_id, ShredReason::RetentionReached).unwrap();
+    team.sync_all();
+    assert!(team.bid_manager.app().holds_key(workpack_id, 1).unwrap(), "a request alone shreds nothing");
+    team.bid_manager.app().confirm_shred(workpack_id).unwrap();
     team.sync_all();
 
     // After the shred no PC holds a key of the tender or a copy of a section, and none shows it.
@@ -265,7 +271,7 @@ fn uc_06_a_tender_opened_offline_is_still_there_after_a_restart() {
     let mut team = Team::enrolled();
     let unmounted = team.root.path().join("share-not-mounted");
     team.bid_manager.restart_with_workpack_dir(&unmounted);
-    let workpack_id = team.bid_manager.app().open_work_pack(common::tender()).unwrap();
+    let workpack_id = team.bid_manager.app().open_work_pack(common::tender(team.authority.app().device_id())).unwrap();
     team.bid_manager.restart();
     assert_eq!(team.bid_manager.app().workpacks().unwrap(), vec![workpack_id]);
     assert_eq!(team.bid_manager.app().session().unwrap().current_tender_id, Some(workpack_id));

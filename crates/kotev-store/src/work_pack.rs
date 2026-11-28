@@ -1,6 +1,6 @@
 //! `WorkPackStore`: the event log, the outbox and the commit that writes them with the read
-//! models and the audit entries in one transaction. A commit whose fold is shredded also
-//! purges the Work Pack ([`crate::shred`]).
+//! models and the audit entries in one transaction. A commit whose fold carries a `Shredded`
+//! proof also purges the Work Pack ([`crate::shred`]). Only the fold makes one.
 
 use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, Tombstone, WorkPackStore};
 use kotev_domain::event::RecordedEvent;
@@ -46,10 +46,8 @@ impl WorkPackStore for Store {
         for entry in commit.audit {
             audit::append(&tx, self.digest.as_ref(), entry.clone())?;
         }
-        let tombstone =
-            commit.fold.state.tender.as_ref().and_then(|tender| Some(Tombstone { shredded_at: tender.shredded_at? }));
-        let purged = match tombstone {
-            Some(tombstone) => shred::purge(&tx, commit.workpack_id, tombstone)?,
+        let purged = match &commit.fold.shredded {
+            Some(shredded) => shred::purge(&tx, commit.workpack_id, shredded)?,
             None => false,
         };
         tx.commit().map_err(db("commit"))?;
@@ -87,13 +85,12 @@ fn append_event(conn: &Connection, event: &RecordedEvent) -> PortResult<bool> {
     let json = serde_json::to_string(event).map_err(|_| encoding_error())?;
     let added = conn
         .execute(
-            "INSERT INTO sync_event (event_id, workpack_id, device_id, hlc, event_type, event)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (workpack_id, event_id) DO NOTHING",
+            "INSERT INTO sync_event (event_id, workpack_id, device_id, event_type, event)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (workpack_id, event_id) DO NOTHING",
             rusqlite::params![
                 event.meta.event_id.to_string(),
                 event.meta.workpack_id.to_string(),
                 event.meta.device_id.to_string(),
-                event.payload.hlc.to_string(),
                 event.payload.body.type_name(),
                 json,
             ],

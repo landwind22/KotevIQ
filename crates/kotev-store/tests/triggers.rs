@@ -16,9 +16,7 @@ use rusqlite::Connection;
 fn committed() -> (TempStore, World) {
     let world = scripted_tender();
     let t = temp_store();
-    service(t.store.clone(), &world, ts("2027-02-01T12:00:00Z"))
-        .receive(world.workpack_id, world.events.clone())
-        .unwrap();
+    service(t.store.clone(), ts("2027-02-01T12:00:00Z")).receive(world.workpack_id, world.events.clone()).unwrap();
     (t, world)
 }
 
@@ -51,14 +49,12 @@ fn t_01_a_stored_event_cannot_be_edited_or_deleted() {
 #[test]
 fn t_01_events_leave_only_with_their_shredded_tender() {
     let mut world = scripted_tender();
-    world.write(
+    world.write_attested(
         world.authority,
         EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested }),
     );
     let t = temp_store();
-    service(t.store.clone(), &world, ts("2027-04-01T12:00:00Z"))
-        .receive(world.workpack_id, world.events.clone())
-        .unwrap();
+    service(t.store.clone(), ts("2027-04-01T12:00:00Z")).receive(world.workpack_id, world.events.clone()).unwrap();
     let conn = raw(&t.path);
     conn.execute_batch("DELETE FROM sync_event").unwrap();
     assert_eq!(count(&conn, "SELECT count(*) FROM sync_event"), 0);
@@ -141,9 +137,7 @@ fn c_06_a_draft_withdrawn_before_it_opens_closes_without_a_deadline() {
         EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 30 }),
     );
     let t = temp_store();
-    service(t.store.clone(), &world, ts("2027-01-11T09:00:00Z"))
-        .receive(world.workpack_id, world.events.clone())
-        .unwrap();
+    service(t.store.clone(), ts("2027-01-11T09:00:00Z")).receive(world.workpack_id, world.events.clone()).unwrap();
     let conn = raw(&t.path);
     assert_eq!(count(&conn, "SELECT count(*) FROM tender WHERE status = 'closed' AND deadline_at IS NULL"), 1);
 }

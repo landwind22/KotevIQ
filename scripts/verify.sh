@@ -11,6 +11,14 @@ node --test "scripts/*.test.mjs"
 step "module boundaries"
 node scripts/check-boundaries.mjs
 
+step "spelling"
+# CI runs typos too; locally it is skipped only when the tool is not installed.
+if command -v typos >/dev/null 2>&1; then
+  typos
+else
+  printf 'SKIPPED: typos is not installed\n'
+fi
+
 step "rust format"
 cargo fmt --all -- --check
 

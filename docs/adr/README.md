@@ -34,7 +34,7 @@ it.
 | [ADR-0021](ADR-0021-licence-exceptions-accepted.md) | Accept five licences outside the specification's allow-list, each for a named reason | accepted | lead, not reviewed |
 | [ADR-0022](ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md) | Adopt the specification's recommendation for each of the nine founder decisions | accepted | owner |
 | [ADR-0023](ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md) | Build the desktop composition root as plain Rust, with the Tauri shell behind a feature | accepted | lead, not reviewed |
-| [ADR-0024](ADR-0024-harden-the-event-fold-against-a-modified-client.md) | Harden the event fold against a modified client: sequence cut-offs, a creator-bound Work Pack ID, bounded clocks and a purge on shred | accepted; rule C replaced by ADR-0030 | lead, not reviewed |
+| [ADR-0024](ADR-0024-harden-the-event-fold-against-a-modified-client.md) | Harden the event fold against a modified client: sequence cut-offs, a creator-bound Work Pack ID, bounded clocks and a purge on shred | accepted; rule C replaced by ADR-0030, rules A, B and D by ADR-0032 | lead, not reviewed |
 | [ADR-0025](ADR-0025-rules-decided-while-fixing-the-second-review.md) | Decide the open rules the second independent review exposed | accepted | lead, not reviewed |
 | [ADR-0026](ADR-0026-ci-on-github-hosted-runners-for-now.md) | Run CI on GitHub-hosted runners for now, with the nightly mutation run started by hand | accepted | lead, not reviewed |
 | [ADR-0027](ADR-0027-say-who-made-each-recorded-decision.md) | Say who made each recorded decision, and mark the records the owner has not reviewed | accepted | lead, not reviewed |
@@ -42,6 +42,7 @@ it.
 | [ADR-0029](ADR-0029-store-reminder-rows-and-claim-each-send.md) | Store reminder rows, claim each send before it leaves, and log every attempt | accepted | lead, not reviewed |
 | [ADR-0030](ADR-0030-name-every-event-work-pack-and-version-by-its-hash.md) | Name every event, Work Pack and section version by the hash of what it names | accepted | delegated (ADR-0031) |
 | [ADR-0031](ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md) | Settle four open questions: who takes over, who deletes early, how a role changes, and what names content | accepted | delegated |
+| [ADR-0032](ADR-0032-fold-a-tender-along-the-sequencers-spine.md) | Fold a tender along one sequencer's spine, with removal by causal past and a shred only the fold can prove | accepted | lead, not reviewed |
 
 ## Write a new record
 

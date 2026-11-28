@@ -54,7 +54,7 @@ pub mod vault;
 pub mod wrap;
 
 pub use content_key::{ContentKey, ContentKeyId};
-pub use device::{DeviceDirectory, DeviceIdentity, DevicePublic};
+pub use device::{DeviceDirectory, DeviceIdentity, DevicePublic, Offices};
 pub use digest::Sha256Digest;
 pub use entropy::{Entropy, OsEntropy};
 pub use framing::Framed;

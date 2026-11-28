@@ -14,9 +14,7 @@ use kotev_crypto::names;
 use kotev_crypto::object::{self, MAX_OBJECT_BYTES, open_object, seal_object};
 use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::rotation::rotate;
-use kotev_crypto::{
-    ContentKey, ContentKeyId, DeviceIdentity, DevicePublic, KeyVault, MemoryKeyVault, Sha256Digest, Sha256Names,
-};
+use kotev_crypto::{ContentKey, ContentKeyId, DeviceIdentity, KeyVault, MemoryKeyVault, Sha256Digest, Sha256Names};
 use kotev_domain::event::{EventBody, RecordedEvent};
 use kotev_domain::ids::{DeviceId, EventId, KeyId, VersionId, WorkpackId};
 use kotev_domain::org::Role;
@@ -30,7 +28,7 @@ struct Org {
     world: World,
     entropy: SeededEntropy,
     pcs: BTreeMap<DeviceId, (DeviceIdentity, MemoryKeyVault)>,
-    directory: Vec<DevicePublic>,
+    directory: Vec<DirectoryEntry>,
 }
 
 impl Org {
@@ -39,7 +37,8 @@ impl Org {
         world.create_tender();
         let entropy = SeededEntropy::new(7);
         let first_key = ContentKey::first(world.workpack_id, &entropy).unwrap();
-        let pcs: BTreeMap<_, _> = [world.authority, world.bid_manager, world.hse_lead, world.finance_lead]
+        let keys = [world.authority, world.bid_manager, world.hse_lead, world.finance_lead];
+        let pcs: BTreeMap<_, _> = keys
             .into_iter()
             .map(|key| {
                 let identity = DeviceIdentity::generate(world.device(key), &entropy).unwrap();
@@ -48,7 +47,15 @@ impl Org {
                 (identity.device_id(), (identity, vault))
             })
             .collect();
-        let directory = pcs.values().map(|(identity, _)| identity.public().unwrap()).collect();
+        let directory = keys
+            .into_iter()
+            .map(|key| DirectoryEntry {
+                device: pcs[&world.device(key)].0.public().unwrap(),
+                key_id: key,
+                role: world.actor(key).role,
+                status: DeviceStatus::Active,
+            })
+            .collect();
         Self { world, entropy, pcs, directory }
     }
 
@@ -159,7 +166,7 @@ fn an_oversized_input_is_refused_before_it_is_parsed() {
 fn an_envelope_from_an_unregistered_device_is_refused() {
     let org = Org::new();
     let author = org.world.events[0].meta.device_id;
-    let without_author: Vec<_> = org.directory.iter().copied().filter(|d| d.device_id != author).collect();
+    let without_author: Vec<_> = org.directory.iter().copied().filter(|d| d.device.device_id != author).collect();
     let vault = &org.pc(org.world.authority).1;
     let opened = envelope::open(&org.first_sealed(), org.world.workpack_id, org.first(), &without_author[..], vault);
     assert_eq!(opened, Err(envelope::UNKNOWN_DEVICE));
@@ -286,7 +293,7 @@ fn a_host_with_no_content_key_verifies_an_envelope_and_learns_only_its_clear_fie
 }
 
 /// A name for a case, the bytes, where they were found, and the refusal they get.
-type Case<'a> = (&'a str, &'a [u8], WorkpackId, EventId, &'a [DevicePublic], kotev_app::ports::PortError);
+type Case<'a> = (&'a str, &'a [u8], WorkpackId, EventId, &'a [DirectoryEntry], kotev_app::ports::PortError);
 
 #[test]
 fn verify_refuses_what_open_refuses_before_any_key_is_used_with_the_same_error() {
@@ -294,7 +301,7 @@ fn verify_refuses_what_open_refuses_before_any_key_is_used_with_the_same_error()
     let sealed = org.first_sealed();
     let workpack_id = org.world.workpack_id;
     let author = org.world.events[0].meta.device_id;
-    let without_author: Vec<_> = org.directory.iter().copied().filter(|d| d.device_id != author).collect();
+    let without_author: Vec<_> = org.directory.iter().copied().filter(|d| d.device.device_id != author).collect();
     let impostor = DeviceIdentity::generate(author, &SeededEntropy::new(99)).unwrap();
     let forged = envelope::seal(&org.world.events[0], &org.key(1), &impostor, &org.entropy).unwrap();
     let mut oversized = sealed.clone();
@@ -390,8 +397,8 @@ fn directory_without_the_finance_lead(org: &Org) -> VerifiedDirectory {
 fn rotate_out_the_finance_lead(org: &mut Org) -> (RecordedEvent, VerifiedDirectory, Vec<Grant>) {
     let directory = directory_without_the_finance_lead(org);
     let finance_pc = org.world.device(org.world.finance_lead);
-    let removed = BTreeMap::from([(finance_pc, org.world.fold().seqs.get(&finance_pc).copied().unwrap_or(0))]);
-    let rotation = rotate(&org.key(1), &directory, &removed, &org.entropy).unwrap();
+    let removed = BTreeSet::from([finance_pc]);
+    let rotation = rotate(&org.key(1), &directory, removed, &org.entropy).unwrap();
     let authority = &org.pc(org.world.authority).0;
     let grants = grant::issue_to_all(&rotation.next_key, &directory, authority, None, &org.entropy).unwrap();
 

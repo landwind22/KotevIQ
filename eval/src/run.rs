@@ -194,6 +194,7 @@ fn create_tender(world: &mut World) -> Result<BTreeMap<Department, SectionId>, D
             buyer: None,
             reference_no: None,
             jurisdiction: None,
+            sequencer: world.device(world.authority),
             sections: seeds,
         }),
     )?;

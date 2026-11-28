@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 //! The licensing rules, through the public interface: FR-70, FR-104, C-01, C-02, E-11 and N-14.
 
-use kotev_app::ports::RosterSource as _;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::{SigningKey, VerifyingKey};
 use kotev_domain::DomainError;
@@ -13,7 +12,7 @@ use kotev_licensing::{
     ActivationChallenge, DeviceHash, KeyRingRoster, Licence, LicenceError, LicenceStanding, MAX_LICENCE_BYTES,
     VerifiedLicence, issue, verify,
 };
-use kotev_testkit::fixtures::{id, ts, workpack};
+use kotev_testkit::fixtures::{id, ts};
 use proptest::prelude::*;
 
 const DAY: i64 = 86_400_000;
@@ -301,28 +300,6 @@ fn ring(package: Package) -> KeyRing {
     ring.issue(id(1), "authority", Role::Authority, None).unwrap();
     ring.issue(id(3), "hse lead", Role::DepartmentLead, Some(Department::Hse)).unwrap();
     ring
-}
-
-#[test]
-fn the_roster_is_every_pc_the_key_ring_ever_bound_and_follows_every_change() {
-    let roster = KeyRingRoster::new(ring(Package::Core), &verified(&licence())).unwrap();
-    let (key, pc): (KeyId, DeviceId) = (id(3), this_pc());
-    assert!(roster.roster(workpack(50)).unwrap().author(key, pc).is_none(), "issued, not yet activated");
-
-    roster.edit(|ring| ring.activate(key, pc, ts("2027-01-10T09:00:00Z"))).unwrap().unwrap();
-    let actor = roster.roster(workpack(50)).unwrap().author(key, pc).unwrap();
-    assert_eq!((actor.role, actor.device_id), (Role::DepartmentLead, pc));
-    assert_eq!(
-        roster.roster(workpack(51)).unwrap(),
-        roster.roster(workpack(50)).unwrap(),
-        "one roster for every Work Pack"
-    );
-
-    let rotation = roster.edit(|ring| ring.revoke(key, ts("2027-02-01T09:00:00Z"))).unwrap().unwrap();
-    assert_eq!(rotation.removed_device, Some(pc));
-    let after = roster.roster(workpack(50)).unwrap();
-    assert_eq!(after.author(key, pc), Some(actor), "revoked, and still the author of what it wrote before");
-    assert!(after.author(id(1), pc).is_none(), "and of nothing under another key");
 }
 
 #[test]

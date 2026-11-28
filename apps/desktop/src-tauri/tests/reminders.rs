@@ -116,7 +116,7 @@ fn open_second_tender(team: &Team, deadline_at: &str) -> WorkpackId {
             SectionSeed { section_id: id(40), department: Department::Hse, owner_key_id: id(3) },
             SectionSeed { section_id: id(41), department: Department::Finance, owner_key_id: id(4) },
         ],
-        ..tender()
+        ..tender(team.authority.app().device_id())
     };
     let workpack_id = team.bid_manager.app().open_work_pack(created).unwrap();
     team.sync_all();

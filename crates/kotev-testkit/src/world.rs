@@ -1,7 +1,8 @@
-//! A small organisation and one tender, driven through the same `Fold::author` the app uses.
+//! A small organisation and one tender, driven through the same `Fold::draft` the app uses.
 //!
 //! `World` keeps the events each key holder writes, so a test reads as the steps of a bid.
-//! It names events with [`FakeNames`] unless a test hands it the real names.
+//! It names events with [`FakeNames`] unless a test hands it the real names. The Authority's
+//! PC is the sequencer the creation event names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -10,16 +11,16 @@ use std::sync::Arc;
 use kotev_app::ports::EventNames;
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, CutOff, DeadlineConfirmed, DocumentAdded, Draft, EventBody, EventPayload, ImportedForPolish,
-    KeyEpochRotated, ManifestEntry, ManifestPublished, NewRequirement, PAYLOAD_SCHEMA_VERSION, RecordedEvent,
-    RequirementsExtracted, SectionSeed, SectionVersionPublished, TenderCreated,
+    ApprovalReleased, DeadlineConfirmed, DocumentAdded, Draft, EventBody, EventPayload, HandOver, ImportedForPolish,
+    KeyEpochRotated, ManifestEntry, ManifestPublished, NewRequirement, RULES_VERSION, RecordedEvent,
+    RequirementsExtracted, SectionSeed, SectionVersionPublished, TakeOver, TenderCreated,
 };
-use kotev_domain::hlc::Hlc;
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{
     ApprovalId, DeviceId, DocId, EventId, KeyId, ReqId, Salt, SectionId, Uuid7, VersionId, WorkpackId,
 };
-use kotev_domain::org::{Actor, Department, Role, Roster, RosterEntry};
-use kotev_domain::state::{Authoring, Fold, TenderState};
+use kotev_domain::org::{Actor, Department, Role};
+use kotev_domain::state::TenderState;
 use kotev_domain::tender::{
     Confidence, DocKind, PageNo, ReadabilityReport, RequirementKind, RequirementStatus, Weight,
 };
@@ -62,7 +63,6 @@ pub struct World {
     /// The Work Pack of the first creation event this world records, and
     /// [`WorkpackId::ZERO`] before it has one.
     pub workpack_id: WorkpackId,
-    pub roster: Roster,
     /// Every event written so far, in the order written.
     pub events: Vec<RecordedEvent>,
     /// The shared wall clock. Each write moves it on by one second.
@@ -73,9 +73,9 @@ pub struct World {
     pub finance_lead: KeyId,
     pub hse_section: SectionId,
     pub finance_section: SectionId,
-    /// The PC each key is on now. A replaced PC stays on the roster.
+    /// The PC each key is on now. A replaced PC keeps its directory entry.
     devices: BTreeMap<KeyId, DeviceId>,
-    clocks: BTreeMap<DeviceId, Hlc>,
+    roles: BTreeMap<KeyId, Role>,
     next_id: u64,
     salts: u64,
     names: Names,
@@ -97,16 +97,8 @@ impl World {
     pub fn with_names(names: Arc<dyn EventNames>) -> Self {
         let keys: [(u64, Role); 4] =
             [(1, Role::Authority), (2, Role::BidManager), (3, Role::DepartmentLead), (4, Role::DepartmentLead)];
-        let devices: BTreeMap<KeyId, DeviceId> = keys.iter().map(|(n, _)| (id(*n), id(100 + n))).collect();
-        let roster = Roster::new(keys.iter().map(|(n, role)| RosterEntry {
-            key_id: id(*n),
-            role: *role,
-            device_id: id(100 + n),
-            active: true,
-        }));
         Self {
             workpack_id: WorkpackId::ZERO,
-            roster,
             events: Vec::new(),
             now: ts("2027-01-10T09:00:00Z"),
             authority: id(1),
@@ -115,8 +107,8 @@ impl World {
             finance_lead: id(4),
             hse_section: id(60),
             finance_section: id(61),
-            devices,
-            clocks: BTreeMap::new(),
+            devices: keys.iter().map(|(n, _)| (id(*n), id(100 + n))).collect(),
+            roles: keys.iter().map(|(n, role)| (id(*n), *role)).collect(),
             next_id: 1_000,
             salts: 0,
             names: Names(names),
@@ -137,20 +129,44 @@ impl World {
         }
     }
 
-    /// An event exactly as a modified client signs it in this world's Work Pack: any number,
-    /// clock value and parents, named correctly, because no PC opens one that is not.
-    pub fn forge(&mut self, actor: Actor, seq: u64, hlc: Hlc, parents: Vec<EventId>, body: EventBody) -> RecordedEvent {
-        let payload = EventPayload {
-            v: PAYLOAD_SCHEMA_VERSION,
+    /// A statement exactly as a modified client writes it: any previous own event and any
+    /// links, written now, with no `order`. `own_prev` is added to `after`.
+    pub fn statement(
+        &mut self,
+        actor: &Actor,
+        own_prev: Option<EventId>,
+        after: impl IntoIterator<Item = EventId>,
+        body: EventBody,
+    ) -> EventPayload {
+        EventPayload {
+            rules: RULES_VERSION,
             salt: self.salt(),
-            seq,
-            hlc,
             author_key_id: actor.key_id,
-            created_at: self.now,
-            prev_event_ids: parents,
+            office: actor.role,
+            own_prev,
+            after: after.into_iter().chain(own_prev).collect(),
+            written_at: self.now,
+            order: Vec::new(),
             body,
-        };
-        self.name(Draft { workpack_id: self.workpack_id, key_epoch: 1, device_id: actor.device_id, payload })
+        }
+    }
+
+    /// `payload` signed by `device_id` in this world's Work Pack, named correctly, because no
+    /// PC opens an event that is not.
+    pub fn sign(&self, device_id: DeviceId, payload: EventPayload) -> RecordedEvent {
+        self.name(Draft { workpack_id: self.workpack_id, key_epoch: 1, device_id, payload })
+    }
+
+    /// A statement of `actor` with these links, signed: what a modified client can send.
+    pub fn forge(
+        &mut self,
+        actor: Actor,
+        own_prev: Option<EventId>,
+        after: impl IntoIterator<Item = EventId>,
+        body: EventBody,
+    ) -> RecordedEvent {
+        let payload = self.statement(&actor, own_prev, after, body);
+        self.sign(actor.device_id, payload)
     }
 
     pub fn fresh_uuid(&mut self) -> Uuid7 {
@@ -163,7 +179,7 @@ impl World {
     }
 
     pub fn fold(&self) -> Fold {
-        Fold::of(&self.roster, &self.events)
+        Fold::of(&self.events)
     }
 
     pub fn state(&self) -> TenderState {
@@ -171,7 +187,11 @@ impl World {
     }
 
     pub fn actor(&self, key: KeyId) -> Actor {
-        self.roster.author(key, self.device(key)).expect("a key on the roster")
+        Actor {
+            key_id: key,
+            device_id: self.device(key),
+            role: self.roles.get(&key).copied().expect("a key of this world"),
+        }
     }
 
     /// The PC `key` is on now.
@@ -180,15 +200,34 @@ impl World {
     }
 
     /// Hands `key` to a successor's PC (UC-16) and returns the actor on the old PC, which
-    /// stays on the roster as it stays in the signed directory.
+    /// keeps its entry in the signed directory. The sequencer stays where it was.
     pub fn replace_device(&mut self, key: KeyId, successor: DeviceId) -> Actor {
         let old = self.actor(key);
-        let entry = RosterEntry { key_id: key, role: old.role, device_id: successor, active: true };
-        let kept =
-            self.roster.entries().map(|e| RosterEntry { active: e.active && e.device_id != old.device_id, ..*e });
-        self.roster = Roster::new(kept.chain([entry]));
         self.devices.insert(key, successor);
         old
+    }
+
+    /// The sequencer on `key`'s PC hands its role to a successor PC, which then holds the key.
+    pub fn hand_over(&mut self, key: KeyId, successor: DeviceId) -> EventId {
+        let old = self.actor(key);
+        let event_id = self.try_write_as(old, EventBody::HandOver(HandOver { to: successor })).expect("a hand-over");
+        self.devices.insert(key, successor);
+        event_id
+    }
+
+    /// `key`'s new PC takes over from its old PC with the recovery key, keeping `keep` and its
+    /// past of what the old PC wrote. The old PC must already be replaced.
+    pub fn take_over(&mut self, key: KeyId, from: DeviceId, keep: Option<EventId>) -> EventId {
+        self.write_attested(key, EventBody::TakeOver(TakeOver { from, keep }))
+    }
+
+    /// `key` writes an event the organisation's recovery key co-signs, as `open` would mark it.
+    pub fn write_attested(&mut self, key: KeyId, body: EventBody) -> EventId {
+        let mut event = self.draft(key, body).expect("the domain allows this event");
+        event.attested = true;
+        let event_id = event.meta.event_id;
+        self.events.push(event);
+        event_id
     }
 
     /// Builds the next event for `key` without recording it, as its PC would while offline.
@@ -199,15 +238,9 @@ impl World {
     /// Builds the next event for an actor on a named PC, which may be one that was replaced.
     pub fn draft_as(&mut self, actor: Actor, body: EventBody) -> Result<RecordedEvent, DomainError> {
         let creation = matches!(body, EventBody::TenderCreated(_));
-        let ctx = Authoring {
-            workpack_id: if creation { WorkpackId::ZERO } else { self.workpack_id },
-            actor: &actor,
-            now: self.now,
-            local_clock: self.clocks.get(&actor.device_id).copied().unwrap_or_default(),
-            salt: self.salt(),
-        };
-        let event = self.name(self.fold().author(&ctx, body)?);
-        self.clocks.insert(actor.device_id, event.payload.hlc);
+        let workpack_id = if creation { WorkpackId::ZERO } else { self.workpack_id };
+        let salt = self.salt();
+        let event = self.name(self.fold().draft(workpack_id, &actor, self.now, salt, body)?);
         self.now = UtcMillis::new(self.now.get() + 1_000).expect("a timestamp in range");
         Ok(event)
     }
@@ -233,12 +266,9 @@ impl World {
         self.try_write(key, body).expect("the domain allows this event")
     }
 
-    /// A rotation to `new_epoch` that removes these PCs, each cut off at the last event of
-    /// it this world has settled, as the Authority's PC does.
-    pub fn rotation(&self, new_epoch: u32, removed: impl IntoIterator<Item = DeviceId>) -> KeyEpochRotated {
-        let seqs = self.fold().seqs;
-        let cut_off = |device_id| CutOff { device_id, last_seq: seqs.get(&device_id).copied().unwrap_or(0) };
-        KeyEpochRotated { new_epoch, cut_offs: removed.into_iter().map(cut_off).collect() }
+    /// A rotation to `new_epoch` that removes these PCs. Each keeps what is in its past.
+    pub fn rotation(new_epoch: u32, removed: impl IntoIterator<Item = DeviceId>) -> KeyEpochRotated {
+        KeyEpochRotated { new_epoch, removed: removed.into_iter().collect() }
     }
 
     pub fn create_tender(&mut self) -> &mut Self {
@@ -248,6 +278,7 @@ impl World {
             buyer: Some("National Energy Authority".into()),
             reference_no: Some("NEA/2027/014".into()),
             jurisdiction: Some("NG".into()),
+            sequencer: self.device(self.authority),
             sections: vec![
                 SectionSeed { section_id: self.hse_section, department: Department::Hse, owner_key_id: self.hse_lead },
                 SectionSeed {

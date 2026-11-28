@@ -8,12 +8,12 @@ use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
 use kotev_domain::event::{Draft, RecordedEvent};
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
-use kotev_domain::org::Roster;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::{BandThresholds, TenderReadiness};
-use kotev_domain::state::{Fold, TenderState};
+use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Channel, PageNo, ReadabilityReport, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use thiserror::Error;
@@ -106,8 +106,9 @@ pub struct Commit<'a> {
     pub new_events: &'a [RecordedEvent],
     /// True for events written on this PC: each also gets an outbox row for upload.
     pub upload: bool,
-    /// The fold after these events. The store rewrites the tender's read models from it. When
-    /// it is shredded, see [`WorkPackStore::commit`].
+    /// The fold of everything the Work Pack holds after these events. The store rewrites the
+    /// tender's read models from it. Its `shredded` is the only proof a store purges on; see
+    /// [`WorkPackStore::commit`].
     pub fold: &'a Fold,
     pub readiness: &'a TenderReadiness,
     pub audit: &'a [AuditEntry],
@@ -126,8 +127,8 @@ pub trait WorkPackStore: Send + Sync {
     fn events(&self, workpack_id: WorkpackId) -> PortResult<Vec<RecordedEvent>>;
     /// Writes one command's events, outbox rows, read models and audit entries together.
     ///
-    /// Shredding removes the tender from the PC (FR-23, FR-88). When the committed fold is
-    /// shredded and none of the Work Pack's events waits in the outbox, the same transaction
+    /// Shredding removes the tender from the PC (FR-23, FR-88). When the committed fold carries
+    /// a `Shredded` proof and none of the Work Pack's events waits in the outbox, the same transaction
     /// deletes everything held for the Work Pack: its events, its read models, and in the
     /// encrypted store its content keys and section files too. Only a tombstone stays. While
     /// events still wait to be uploaded the purge waits with them, because the shred event
@@ -164,12 +165,6 @@ pub trait AuditLog: Send + Sync {
 /// The Compliance Rail: scores a tender from its state alone (FR-40, FR-41).
 pub trait ReadinessCalculator: Send + Sync {
     fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness;
-}
-
-/// Every PC registered to the organisation, with its key. The sync adapter serves this from the
-/// Authority's signed device directory.
-pub trait RosterSource: Send + Sync {
-    fn roster(&self, workpack_id: WorkpackId) -> PortResult<Roster>;
 }
 
 /// Settings that never leave this PC or the organisation.

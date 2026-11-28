@@ -249,65 +249,6 @@ impl KeyRing {
         self.retired.extend(removed_device.map(|device_id| (device_id, key_id)));
         Ok(RotationRequired { key_id, removed_device })
     }
-
-    /// Every PC a key of this organisation was ever bound to, whatever its status now.
-    ///
-    /// A roster feeds a replay, and a replay must accept what a since-removed PC wrote while
-    /// it was a member. So the ring remembers the PCs it retired and lists them here, as the
-    /// signed device directory does. Whether a PC may still write is decided in the event
-    /// stream, by the rotation that removes it.
-    pub fn roster(&self) -> Roster {
-        let bound = self.holders.values().filter_map(|h| Some((h.device_id?, h.key_id)));
-        let retired = self.retired.iter().map(|(device_id, key_id)| (*device_id, *key_id));
-        Roster::new(bound.chain(retired).filter_map(|(device_id, key_id)| {
-            let holder = self.holders.get(&key_id)?;
-            let active = holder.status == KeyStatus::Active && holder.device_id == Some(device_id);
-            Some(RosterEntry { key_id, role: holder.role, device_id, active })
-        }))
-    }
-}
-
-/// One PC and the key it is, or was, bound to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RosterEntry {
-    pub key_id: KeyId,
-    pub role: Role,
-    pub device_id: DeviceId,
-    /// Whether the PC takes part now, as the signed device directory lists it. Only the
-    /// Authority's entry is read for this: it says whose removals of other PCs are final.
-    pub active: bool,
-}
-
-/// Every PC the organisation has ever registered, with the key each was bound to.
-///
-/// A key can have an old PC and a new one (UC-16), so entries are held by device. The roster
-/// says who wrote an event. It does not say who may write now: a PC stops writing when a
-/// `KeyEpochRotated` event in the tender's own stream removes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Roster {
-    entries: BTreeMap<DeviceId, RosterEntry>,
-}
-
-impl Roster {
-    pub fn new(entries: impl IntoIterator<Item = RosterEntry>) -> Self {
-        Self { entries: entries.into_iter().map(|e| (e.device_id, e)).collect() }
-    }
-
-    /// The actor behind an event, if that PC is or ever was registered to that key.
-    pub fn author(&self, key_id: KeyId, device_id: DeviceId) -> Option<Actor> {
-        let entry = self.entries.get(&device_id).filter(|e| e.key_id == key_id)?;
-        Some(Actor { key_id, device_id, role: entry.role })
-    }
-
-    pub fn entries(&self) -> impl Iterator<Item = &RosterEntry> {
-        self.entries.values()
-    }
-
-    /// The PC the Authority key is on now. A PC it replaced keeps the Authority role on the
-    /// roster and is not active.
-    pub fn active_authority(&self) -> Option<DeviceId> {
-        self.entries.values().find(|e| e.active && e.role == Role::Authority).map(|e| e.device_id)
-    }
 }
 
 #[cfg(test)]
@@ -398,39 +339,7 @@ mod tests {
             Some((KeyStatus::Issued, None))
         );
         ring.activate(key(3), device(4), at(5)).unwrap();
-        assert_eq!(ring.roster().author(key(3), device(4)).map(|a| a.role), Some(Role::DepartmentLead));
-    }
-
-    #[test]
-    fn uc_16_the_roster_keeps_a_replaced_or_revoked_pc_so_its_earlier_events_still_replay() {
-        let mut ring = ring_with(Package::Core, 2);
-        ring.activate(key(3), device(3), at(1)).unwrap();
-        ring.activate(key(4), device(5), at(1)).unwrap();
-        let _ = ring.reassign(key(3), "successor").unwrap();
-        ring.activate(key(3), device(4), at(5)).unwrap();
-        let _ = ring.revoke(key(4), at(6)).unwrap();
-
-        let roster = ring.roster();
-        let old_pc = Actor { key_id: key(3), device_id: device(3), role: Role::DepartmentLead };
-        assert_eq!(roster.author(key(3), device(3)), Some(old_pc), "the PC that was replaced");
-        assert_eq!(roster.author(key(3), device(4)).map(|a| a.device_id), Some(device(4)), "its successor");
-        assert_eq!(roster.author(key(4), device(5)).map(|a| a.role), Some(Role::DepartmentLead), "a revoked key's PC");
-        assert_eq!(roster.entries().count(), 3);
-        let active: Vec<_> = roster.entries().filter(|e| e.active).map(|e| e.device_id).collect();
-        assert_eq!(active, [device(4)], "only the PC a live key is bound to now");
-    }
-
-    #[test]
-    fn the_roster_names_the_pc_the_authority_key_is_on_now() {
-        let mut ring = ring_with(Package::Core, 0);
-        assert_eq!(ring.roster().active_authority(), None, "issued, never activated");
-        ring.activate(key(1), device(1), at(1)).unwrap();
-        ring.activate(key(2), device(2), at(1)).unwrap();
-        assert_eq!(ring.roster().active_authority(), Some(device(1)));
-        let _ = ring.reassign(key(1), "next authority").unwrap();
-        assert_eq!(ring.roster().active_authority(), None, "the old PC keeps the role and is not active");
-        ring.activate(key(1), device(9), at(2)).unwrap();
-        assert_eq!(ring.roster().active_authority(), Some(device(9)));
+        assert_eq!(ring.holders().find(|h| h.key_id == key(3)).and_then(|h| h.device_id), Some(device(4)));
     }
 
     #[test]
@@ -439,19 +348,5 @@ mod tests {
         ring.activate(key(3), device(3), at(1)).unwrap();
         let _ = ring.revoke(key(3), at(2)).unwrap();
         assert_eq!(ring.activate(key(4), device(3), at(3)), Err(DomainError::DeviceAlreadyBound));
-    }
-
-    #[test]
-    fn the_roster_names_a_key_only_on_a_pc_it_was_bound_to() {
-        let mut ring = ring_with(Package::Core, 1);
-        ring.activate(key(1), device(1), at(1)).unwrap();
-        ring.activate(key(3), device(3), at(1)).unwrap();
-        ring.suspend(key(3)).unwrap();
-        let roster = ring.roster();
-        assert!(roster.author(key(1), device(1)).is_some_and(|a| a.is_authority()));
-        assert!(roster.author(key(1), device(9)).is_none(), "a PC nobody registered");
-        assert!(roster.author(key(1), device(3)).is_none(), "another key's PC");
-        assert!(roster.author(key(2), device(2)).is_none(), "issued, never activated");
-        assert!(roster.author(key(3), device(3)).is_some(), "suspended, and still the author of what it wrote");
     }
 }

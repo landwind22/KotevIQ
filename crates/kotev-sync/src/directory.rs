@@ -2,18 +2,17 @@
 //! directory it accepted under that key.
 //!
 //! The rules are `kotev_crypto::enrolment`. This type applies them to the pin kept in the
-//! local store, writes the audit entry when a pinned key is replaced, and serves the roster
-//! to the Work Pack service. Every device a sync round trusts comes from here.
+//! local store and writes the audit entry when a pinned key is replaced. Every device a sync
+//! round trusts comes from here.
 
 use std::sync::Arc;
 
-use kotev_app::ports::{AuditLog, Clock, Digest as _, PortError, PortErrorKind, PortResult, RosterSource};
+use kotev_app::ports::{AuditLog, Clock, Digest as _, PortError, PortErrorKind, PortResult};
 use kotev_crypto::Sha256Digest;
 use kotev_crypto::directory::VerifiedDirectory;
 use kotev_crypto::enrolment::{self, NOT_ENROLLED, PinStore, Pinned, RePin};
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::{DeviceId, WorkpackId};
-use kotev_domain::org::Roster;
+use kotev_domain::ids::DeviceId;
 use kotev_domain::tender::NonEmptyText;
 
 /// The audit entry written when the key holder confirms a new Authority key. Its object is
@@ -82,12 +81,5 @@ impl OrgDirectory {
     /// The pin, or [`NOT_ENROLLED`] before the PC has one.
     pub fn pinned(&self) -> PortResult<Pinned> {
         self.pins.pinned()?.ok_or(NOT_ENROLLED)
-    }
-}
-
-/// Every Work Pack of an organisation has the same roster: the devices of its directory.
-impl RosterSource for OrgDirectory {
-    fn roster(&self, _workpack_id: WorkpackId) -> PortResult<Roster> {
-        self.current().map(|directory| directory.roster())
     }
 }

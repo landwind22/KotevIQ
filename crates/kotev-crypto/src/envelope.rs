@@ -29,17 +29,22 @@
 //! that is its own name under the all-zero Work Pack field, so a second, different creation
 //! event cannot open in a Work Pack that exists. It opens a Work Pack of its own.
 //!
+//! The fold takes no roster, so [`open`] holds the directory's side of every event: the
+//! author must be listed with exactly the event's device, key and office, and a device a
+//! body names as the sequencer or its successor must be an Authority device.
+//!
 //! A host that holds no content key checks an upload with [`verify`]. A PC reads an event
 //! with [`open`], which runs the same checks first and then decrypts.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::event::{EventBody, EventMeta, EventPayload, PAYLOAD_SCHEMA_VERSION, RecordedEvent};
+use kotev_domain::event::{EventBody, EventMeta, EventPayload, RULES_VERSION, RecordedEvent};
 use kotev_domain::ids::{ContentHash, DeviceId, EventId, WorkpackId};
+use kotev_domain::org::Role;
 use serde::{Deserialize, Serialize};
 
 use crate::b64;
 use crate::content_key::{ContentKey, ContentKeyId, NONCE_LEN, TAG_LEN};
-use crate::device::{DeviceDirectory, DeviceIdentity};
+use crate::device::{DeviceDirectory, DeviceIdentity, Offices};
 use crate::entropy::Entropy;
 use crate::framing::Framed;
 use crate::names;
@@ -62,7 +67,7 @@ pub const NOT_CANONICAL: PortError = PortError::new(PortErrorKind::Corrupt, "env
 pub const WRONG_WORKPACK: PortError = PortError::new(PortErrorKind::Invalid, "envelope from another work pack");
 /// The envelope's fields do not hash to the name it is stored under.
 pub const WRONG_NAME: PortError = PortError::new(PortErrorKind::Corrupt, "envelope under another event's name");
-/// No device with this ID is registered. The roster may not have synced yet.
+/// No device with this ID is registered. The directory may not have synced yet.
 pub const UNKNOWN_DEVICE: PortError = PortError::new(PortErrorKind::Denied, "envelope device unknown");
 /// The signature does not match the envelope's fields and the device's registered key.
 pub const BAD_SIGNATURE: PortError = PortError::new(PortErrorKind::Corrupt, "envelope signature");
@@ -73,8 +78,15 @@ pub const UNKNOWN_EPOCH: PortError = PortError::new(PortErrorKind::NotFound, "en
 pub const BAD_CIPHERTEXT: PortError = PortError::new(PortErrorKind::Corrupt, "envelope ciphertext");
 /// The decrypted bytes are not the bytes `content_hash` names.
 pub const CONTENT_HASH: PortError = PortError::new(PortErrorKind::Corrupt, "envelope content hash");
-/// The payload was written with a schema version this build does not know. Update the app.
+/// The payload was written under a rules version this build does not know. Update the app.
 pub const UNKNOWN_SCHEMA: PortError = PortError::new(PortErrorKind::Invalid, "envelope schema version unknown");
+/// The statement names more than `MAX_AFTER` events, or its previous own event is not among them.
+pub const BAD_LINKS: PortError = PortError::new(PortErrorKind::Corrupt, "envelope statement links");
+/// The directory lists the signing device with another key or another office than the event names.
+pub const WRONG_AUTHOR: PortError = PortError::new(PortErrorKind::Denied, "envelope author not listed so");
+/// The body names a sequencer or a successor that the directory lists as no Authority device.
+pub const NOT_AN_AUTHORITY_DEVICE: PortError =
+    PortError::new(PortErrorKind::Denied, "envelope names a device that is not an authority device");
 /// The decrypted payload is not an event, or not in the one JSON form an event payload has.
 pub const BAD_PAYLOAD: PortError = PortError::new(PortErrorKind::Corrupt, "envelope payload");
 /// The signing device is not the device the event names as its author.
@@ -110,10 +122,10 @@ impl Wire {
     }
 }
 
-/// Only the version field of a decrypted payload. Every other field is ignored.
+/// Only the rules version of a decrypted payload. Every other field is ignored.
 #[derive(Deserialize)]
 struct PayloadVersion {
-    v: u16,
+    rules: u16,
 }
 
 /// The four clear fields an event's name is made of, framed under `domain` and followed by
@@ -147,7 +159,27 @@ fn body_fits_envelope(meta: &EventMeta, content: ContentHash, payload: &EventPay
 }
 
 fn schema_is_known(payload: &EventPayload) -> bool {
-    payload.v == PAYLOAD_SCHEMA_VERSION && payload.v == payload.body.schema_version()
+    payload.rules == RULES_VERSION
+}
+
+/// The directory's side of an event: its author listed exactly so, and every device its body
+/// names as sequencer or successor an Authority device. A device not listed yet may be listed
+/// by a later directory, so that refusal is [`UNKNOWN_DEVICE`], which clears later.
+fn listed_as_written<D: Offices + ?Sized>(devices: &D, meta: &EventMeta, payload: &EventPayload) -> PortResult<()> {
+    let author = devices.office(meta.device_id)?.ok_or(UNKNOWN_DEVICE)?;
+    if author != (payload.author_key_id, payload.office) {
+        return Err(WRONG_AUTHOR);
+    }
+    let named = match &payload.body {
+        EventBody::TenderCreated(created) => Some(created.sequencer),
+        EventBody::HandOver(hand_over) => Some(hand_over.to),
+        _ => None,
+    };
+    match named.map(|device_id| devices.office(device_id)).transpose()? {
+        Some(None) => Err(UNKNOWN_DEVICE),
+        Some(Some((_, role))) if role != Role::Authority => Err(NOT_AN_AUTHORITY_DEVICE),
+        _ => Ok(()),
+    }
 }
 
 /// Encrypts and signs one event written on this PC.
@@ -171,6 +203,9 @@ pub fn seal(
     // A PC must not write what its peers on the same build would refuse to read.
     if !schema_is_known(&event.payload) {
         return Err(UNKNOWN_SCHEMA);
+    }
+    if !event.payload.links_are_valid() {
+        return Err(BAD_LINKS);
     }
     let payload = names::payload_bytes(&event.payload).ok_or(BAD_PAYLOAD)?;
     let content = names::content_hash(&payload);
@@ -260,10 +295,11 @@ where
 /// device did not sign. Then the decrypted bytes must be the ones `content_hash` names and
 /// the payload's one JSON form. Each failure has its own constant in this module.
 /// [`UNKNOWN_DEVICE`] and [`UNKNOWN_EPOCH`] can clear up after more of the log has synced.
-/// Every other refusal is final for these bytes. The last check is [`NOT_ITS_WORK_PACK`]: a
-/// `TenderCreated` body opens only in the Work Pack it names.
+/// Every other refusal is final for these bytes. Then [`NOT_ITS_WORK_PACK`]: a
+/// `TenderCreated` body opens only in the Work Pack it names. Last, [`BAD_LINKS`] and the
+/// directory's side of the event: [`WRONG_AUTHOR`] and [`NOT_AN_AUTHORITY_DEVICE`].
 ///
-/// The domain still checks that the payload's author key is bound to the signing device.
+/// The recovery key's attestation is not read yet, so every event opens unattested.
 pub fn open<D, V>(
     bytes: &[u8],
     workpack_id: WorkpackId,
@@ -272,7 +308,7 @@ pub fn open<D, V>(
     vault: &V,
 ) -> PortResult<RecordedEvent>
 where
-    D: DeviceDirectory + ?Sized,
+    D: Offices + ?Sized,
     V: KeyVault + ?Sized,
 {
     let Signed { meta, content, nonce, ciphertext } = signed(bytes, workpack_id, event_id, devices)?;
@@ -286,7 +322,7 @@ where
     // The version is read on its own first: a newer build may have changed the body's shape,
     // and that must be reported as a version problem, not as corruption.
     let version: PayloadVersion = serde_json::from_slice(&plaintext).map_err(|_| BAD_PAYLOAD)?;
-    if version.v != PAYLOAD_SCHEMA_VERSION {
+    if version.rules != RULES_VERSION {
         return Err(UNKNOWN_SCHEMA);
     }
     let payload: EventPayload = serde_json::from_slice(&plaintext).map_err(|_| BAD_PAYLOAD)?;
@@ -300,7 +336,11 @@ where
     if !body_fits_envelope(&meta, content, &payload) {
         return Err(NOT_ITS_WORK_PACK);
     }
-    Ok(RecordedEvent { meta, payload })
+    if !payload.links_are_valid() {
+        return Err(BAD_LINKS);
+    }
+    listed_as_written(devices, &meta, &payload)?;
+    Ok(RecordedEvent { meta, payload, attested: false })
 }
 
 #[cfg(test)]
@@ -314,7 +354,7 @@ mod tests {
     use kotev_testkit::fixtures::{id, text};
 
     use super::*;
-    use crate::device::DevicePublic;
+    use crate::directory::{DeviceStatus, DirectoryEntry};
     use crate::entropy::SeededEntropy;
     use crate::names::Sha256Names;
     use crate::vault::MemoryKeyVault;
@@ -324,7 +364,7 @@ mod tests {
         entropy: SeededEntropy,
         author: DeviceIdentity,
         other: DeviceIdentity,
-        devices: Vec<DevicePublic>,
+        devices: Vec<DirectoryEntry>,
         key: ContentKey,
         vault: MemoryKeyVault,
         event: RecordedEvent,
@@ -340,7 +380,14 @@ mod tests {
         let key = ContentKey::first(world.workpack_id, &entropy).unwrap();
         let vault = MemoryKeyVault::new();
         vault.store(&key).unwrap();
-        let devices = vec![author.public().unwrap(), other.public().unwrap()];
+        let entry = |identity: &DeviceIdentity, key_id, role| DirectoryEntry {
+            device: identity.public().unwrap(),
+            key_id,
+            role,
+            status: DeviceStatus::Active,
+        };
+        let devices =
+            vec![entry(&author, world.bid_manager, Role::BidManager), entry(&other, world.authority, Role::Authority)];
         Scene { entropy, author, other, devices, key, vault, event }
     }
 
@@ -437,6 +484,8 @@ mod tests {
         // Any other event from that PC opens as before.
         let mut other = draft_of(&scene.event);
         other.device_id = scene.other.device_id();
+        other.payload.author_key_id = id(1);
+        other.payload.office = Role::Authority;
         other.payload.body = EventBody::TenderSubmitted(TenderSubmitted {});
         let other = Sha256Names.name(other);
         assert_eq!(scene.open(&scene.sealed_unchecked(&other, &scene.other)), Ok(other));
@@ -482,7 +531,7 @@ mod tests {
         renamed.meta.event_id = EventId::from_bytes([5; 32]);
         assert_eq!(seal(&renamed, &scene.key, &scene.author, &scene.entropy), Err(WRONG_NAME));
         let mut edited = scene.event.clone();
-        edited.payload.seq += 1;
+        edited.payload.order.push(EventId::from_bytes([6; 32]));
         assert_eq!(seal(&edited, &scene.key, &scene.author, &scene.entropy), Err(WRONG_NAME));
     }
 
@@ -593,13 +642,13 @@ mod tests {
     fn a_payload_with_an_unknown_schema_version_is_refused_by_name() {
         let scene = scene();
         let mut future = scene.event.clone();
-        future.payload.v = PAYLOAD_SCHEMA_VERSION + 1;
+        future.payload.rules = RULES_VERSION + 1;
         assert_eq!(seal(&future, &scene.key, &scene.author, &scene.entropy), Err(UNKNOWN_SCHEMA));
 
         // A newer build wrote this one: same envelope, a payload this build cannot know.
         for payload in [
             serde_json::to_vec(&future.payload).unwrap(),
-            br#"{"v":2,"type":"SomethingNew","body":{"field":true}}"#.to_vec(),
+            br#"{"rules":2,"type":"SomethingNew","body":{"field":true}}"#.to_vec(),
         ] {
             let wire = scene.sealed_raw(&scene.event.meta, names::content_hash(&payload), &payload, &scene.author);
             assert_eq!(scene.open(&wire), Err(UNKNOWN_SCHEMA));
@@ -610,7 +659,7 @@ mod tests {
     fn a_payload_that_is_not_an_event_is_refused() {
         let scene = scene();
         for payload in
-            [&b"not json"[..], br#"{"type":"TenderSubmitted","body":{}}"#, br#"{"v":1,"type":"Nope","body":{}}"#]
+            [&b"not json"[..], br#"{"type":"TenderSubmitted","body":{}}"#, br#"{"rules":1,"type":"Nope","body":{}}"#]
         {
             let wire = scene.sealed_raw(&scene.event.meta, names::content_hash(payload), payload, &scene.author);
             assert_eq!(scene.open(&wire), Err(BAD_PAYLOAD));
@@ -632,5 +681,74 @@ mod tests {
             alter(&mut wire);
             assert_eq!(scene.open(&wire), Err(MALFORMED), "{case}");
         }
+    }
+
+    /// Seals `draft` as `signer`, with none of the checks `seal` runs, and opens it.
+    fn opened(scene: &Scene, draft: Draft, signer: &DeviceIdentity) -> PortResult<RecordedEvent> {
+        scene.open(&scene.sealed_unchecked(&Sha256Names.name(draft), signer))
+    }
+
+    #[test]
+    fn open_refuses_an_author_the_directory_does_not_list_with_exactly_that_key_and_office() {
+        let scene = scene();
+        let mut flag = draft_of(&scene.event);
+        flag.workpack_id = scene.event.meta.workpack_id;
+        flag.payload.body = EventBody::TenderSubmitted(TenderSubmitted {});
+        assert!(opened(&scene, flag.clone(), &scene.author).is_ok(), "the Bid Manager's PC as listed");
+        for (key, office) in [(id(1), Role::BidManager), (id(2), Role::Authority), (id(9), Role::DepartmentLead)] {
+            let mut claimed = flag.clone();
+            claimed.payload.author_key_id = key;
+            claimed.payload.office = office;
+            assert_eq!(opened(&scene, claimed, &scene.author), Err(WRONG_AUTHOR), "{key} {office:?}");
+        }
+    }
+
+    #[test]
+    fn open_refuses_a_sequencer_or_a_successor_that_is_not_an_authority_device_in_the_directory() {
+        let scene = scene();
+        let mut hand_over = draft_of(&scene.event);
+        hand_over.device_id = scene.other.device_id();
+        hand_over.payload.author_key_id = id(1);
+        hand_over.payload.office = Role::Authority;
+        let to = |device_id| EventBody::HandOver(kotev_domain::event::HandOver { to: device_id });
+        hand_over.payload.body = to(scene.other.device_id());
+        assert!(opened(&scene, hand_over.clone(), &scene.other).is_ok(), "an Authority device");
+        hand_over.payload.body = to(scene.author.device_id());
+        assert_eq!(opened(&scene, hand_over.clone(), &scene.other), Err(NOT_AN_AUTHORITY_DEVICE));
+        hand_over.payload.body = to(id(777));
+        assert_eq!(opened(&scene, hand_over, &scene.other), Err(UNKNOWN_DEVICE), "a later directory may list it");
+
+        let mut creation = draft_of(&scene.event);
+        if let EventBody::TenderCreated(created) = &mut creation.payload.body {
+            created.sequencer = scene.author.device_id();
+        }
+        let named = Sha256Names.name_creation(creation);
+        let key = ContentKey::first(named.meta.workpack_id, &scene.entropy).unwrap();
+        scene.vault.store(&key).unwrap();
+        let sealed = seal(&named, &key, &scene.author, &scene.entropy).unwrap();
+        let opened = open(&sealed, named.meta.workpack_id, named.meta.event_id, &scene.devices[..], &scene.vault);
+        assert_eq!(opened, Err(NOT_AN_AUTHORITY_DEVICE), "the creation names a Bid Manager's PC as sequencer");
+    }
+
+    #[test]
+    fn a_statement_with_more_than_64_links_or_its_own_previous_event_outside_them_is_refused() {
+        let scene = scene();
+        let mut many = draft_of(&scene.event);
+        many.payload.body = EventBody::TenderSubmitted(TenderSubmitted {});
+        many.payload.after = (0..65u8).map(|n| EventId::from_bytes([n; 32])).collect();
+        let named = Sha256Names.name(many.clone());
+        assert_eq!(seal(&named, &scene.key, &scene.author, &scene.entropy), Err(BAD_LINKS));
+        assert_eq!(scene.open(&scene.sealed_unchecked(&named, &scene.author)), Err(BAD_LINKS));
+
+        many.payload.after = (0..64u8).map(|n| EventId::from_bytes([n; 32])).collect();
+        assert!(opened(&scene, many.clone(), &scene.author).is_ok(), "64 links is the limit");
+        many.payload.own_prev = Some(EventId::from_bytes([99; 32]));
+        assert_eq!(opened(&scene, many, &scene.author), Err(BAD_LINKS), "own_prev is one of the links");
+    }
+
+    #[test]
+    fn an_event_opens_unattested_until_the_recovery_key_is_read() {
+        let scene = scene();
+        assert!(!scene.open(&scene.sealed()).unwrap().attested);
     }
 }

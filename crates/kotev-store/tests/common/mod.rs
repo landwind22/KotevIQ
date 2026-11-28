@@ -22,7 +22,7 @@ use kotev_domain::tender::{
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::Store;
-use kotev_testkit::fakes::{FakeDigest, FakeNames, FixedRoster, ManualClock, MemoryPolicy, SeqIds};
+use kotev_testkit::fakes::{FakeDigest, FakeNames, ManualClock, MemoryPolicy, SeqIds};
 use kotev_testkit::fixtures::{date, evidence, sha, text, ts, tz};
 use kotev_testkit::{ReqSpec, World};
 use rusqlite::Connection;
@@ -168,7 +168,7 @@ fn reason(r: &Requirement, today: kotev_domain::time::PlainDate) -> ScoreReason 
 }
 
 /// A `WorkPackService` on top of `store`, for the key holders of `world`, with the clock at `now`.
-pub(crate) fn service(store: Arc<Store>, world: &World, now: UtcMillis) -> WorkPackService {
+pub(crate) fn service(store: Arc<Store>, now: UtcMillis) -> WorkPackService {
     let deps = Deps {
         store,
         clock: Arc::new(ManualClock::at(now)),
@@ -176,7 +176,6 @@ pub(crate) fn service(store: Arc<Store>, world: &World, now: UtcMillis) -> WorkP
         names: Arc::new(FakeNames),
         digest: Arc::new(FakeDigest),
         readiness: Arc::new(Rail),
-        rosters: Arc::new(FixedRoster(world.roster.clone())),
         policy: Arc::new(MemoryPolicy::default()),
     };
     WorkPackService::new(deps, Bus::default())
@@ -311,7 +310,7 @@ pub(crate) fn scripted_tender() -> World {
     }
     w.write(authority, EventBody::TenderSubmitted(TenderSubmitted {}));
     w.write(authority, EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Won, retention_days: 90 }));
-    let rotation = w.rotation(2, [w.device(finance)]);
+    let rotation = World::rotation(2, [w.device(finance)]);
     w.write(authority, EventBody::KeyEpochRotated(rotation));
     w
 }

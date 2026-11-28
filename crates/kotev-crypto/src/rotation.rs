@@ -1,18 +1,18 @@
 //! Key epochs. When a key holder leaves or a PC is lost, the tender gets a new content key
 //! that is shared only with the devices that remain (UC-13, UC-16, handler E-07).
 //!
-//! A rotation has two parts. The `KeyEpochRotated` event names the devices that leave, each
-//! with the last sequence number the Authority accepts from it. It is
+//! A rotation has two parts. The `KeyEpochRotated` event names the devices that leave. On the
+//! sequencer's spine it keeps exactly what is in its past of each. It is
 //! sealed under the old epoch, so every PC that could read the tender so far receives it,
 //! the removed ones included. The new key travels in key grants ([`crate::grant`]) to the
 //! active devices of the signed directory and to the recovery slot. A removed PC is inactive
 //! in that directory, gets no grant, and so cannot read anything written from the new epoch
 //! on. Rotation does not take back what that PC already holds.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::event::{CutOff, KeyEpochRotated};
+use kotev_domain::event::KeyEpochRotated;
 use kotev_domain::ids::DeviceId;
 
 use crate::content_key::{ContentKey, ContentKeyId};
@@ -41,17 +41,15 @@ pub struct Rotation {
 
 /// Makes the key of the next epoch and the event that removes `removed`.
 ///
-/// `current` is the key of the epoch being left. `removed` gives each device that leaves with
-/// the last sequence number accepted from it: the highest the Authority's PC has settled.
-/// Every removed device must already be inactive in `directory`, because the grants of the
-/// new key go to its active devices.
+/// `current` is the key of the epoch being left. Every removed device must already be
+/// inactive in `directory`, because the grants of the new key go to its active devices.
 pub fn rotate(
     current: &ContentKey,
     directory: &VerifiedDirectory,
-    removed: &BTreeMap<DeviceId, u64>,
+    removed: BTreeSet<DeviceId>,
     entropy: &dyn Entropy,
 ) -> PortResult<Rotation> {
-    for device_id in removed.keys() {
+    for device_id in &removed {
         match directory.entries().iter().find(|entry| entry.device.device_id == *device_id).map(|entry| entry.status) {
             Some(DeviceStatus::Inactive) => {}
             Some(DeviceStatus::Active) => return Err(REMOVED_DEVICE_ACTIVE),
@@ -61,8 +59,7 @@ pub fn rotate(
     let ContentKeyId { workpack_id, epoch } = current.id();
     let new_epoch = epoch.checked_add(1).ok_or(EPOCH_EXHAUSTED)?;
     let next_key = ContentKey::generate(ContentKeyId { workpack_id, epoch: new_epoch }, entropy)?;
-    let cut_offs = removed.iter().map(|(device_id, last_seq)| CutOff { device_id: *device_id, last_seq: *last_seq });
-    Ok(Rotation { next_key, event: KeyEpochRotated { new_epoch, cut_offs: cut_offs.collect() } })
+    Ok(Rotation { next_key, event: KeyEpochRotated { new_epoch, removed } })
 }
 
 #[cfg(test)]
@@ -121,10 +118,9 @@ mod tests {
         let (_, directory) = handed_over(&entropy);
         let current = ContentKey::first(WP, &entropy).unwrap();
 
-        let rotation = rotate(&current, &directory, &BTreeMap::from([(id(103), 7)]), &entropy).unwrap();
+        let rotation = rotate(&current, &directory, BTreeSet::from([id(103)]), &entropy).unwrap();
 
-        let cut_off = CutOff { device_id: id(103), last_seq: 7 };
-        assert_eq!(rotation.event, KeyEpochRotated { new_epoch: 2, cut_offs: vec![cut_off] });
+        assert_eq!(rotation.event, KeyEpochRotated { new_epoch: 2, removed: BTreeSet::from([id(103)]) });
         assert_eq!(rotation.next_key.id(), ContentKeyId { workpack_id: WP, epoch: 2 });
         assert!(!rotation.next_key.same_as(&ContentKey::from_secret(rotation.next_key.id(), current.secret())));
     }
@@ -134,8 +130,7 @@ mod tests {
         let entropy = SeededEntropy::new(73);
         let (_, directory) = handed_over(&entropy);
         let current = ContentKey::first(WP, &entropy).unwrap();
-        let refusal =
-            |device: u64| rotate(&current, &directory, &BTreeMap::from([(id(device), 0)]), &entropy).map(|_| ());
+        let refusal = |device: u64| rotate(&current, &directory, BTreeSet::from([id(device)]), &entropy).map(|_| ());
 
         assert_eq!(refusal(104), Err(REMOVED_DEVICE_ACTIVE), "the successor's PC is active");
         assert_eq!(refusal(999), Err(REMOVED_DEVICE_UNKNOWN));
@@ -158,9 +153,14 @@ mod tests {
         let entropy = SeededEntropy::new(70);
         let (_, directory) = handed_over(&entropy);
         let author = DeviceIdentity::generate(event.meta.device_id, &entropy).unwrap();
-        let devices = [author.public().unwrap()];
+        let devices = [DirectoryEntry {
+            device: author.public().unwrap(),
+            key_id: world.bid_manager,
+            role: Role::BidManager,
+            status: DeviceStatus::Active,
+        }];
         let old_key = ContentKey::first(world.workpack_id, &entropy).unwrap();
-        let rotation = rotate(&old_key, &directory, &BTreeMap::new(), &entropy).unwrap();
+        let rotation = rotate(&old_key, &directory, BTreeSet::new(), &entropy).unwrap();
         let sealed = envelope::seal(&event, &rotation.next_key, &author, &entropy).unwrap();
 
         // The removed PC still holds the old key, and files it under the new epoch.
@@ -178,6 +178,6 @@ mod tests {
         let entropy = SeededEntropy::new(71);
         let (_, directory) = handed_over(&entropy);
         let last = ContentKey::from_secret(ContentKeyId { workpack_id: WP, epoch: u32::MAX }, &[1; 32]);
-        assert_eq!(rotate(&last, &directory, &BTreeMap::new(), &entropy).map(|_| ()), Err(EPOCH_EXHAUSTED));
+        assert_eq!(rotate(&last, &directory, BTreeSet::new(), &entropy).map(|_| ()), Err(EPOCH_EXHAUSTED));
     }
 }

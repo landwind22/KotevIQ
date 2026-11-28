@@ -2,8 +2,8 @@
 //! the headless reminder run alike.
 //!
 //! The encrypted store is the event store, audit log, local policy, key vault and pin store.
-//! The roster the Work Pack service folds with is the same `OrgDirectory` the sync adapter
-//! trusts, because any other source would let the two disagree about who wrote an event.
+//! The fold takes no roster: the sync adapter's `OrgDirectory` checks who wrote each event
+//! when it opens it, and names this PC's own key holder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,10 +25,12 @@ use kotev_crypto::{
     DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, envelope,
 };
 use kotev_domain::DomainError;
-use kotev_domain::event::{EventBody, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested};
+use kotev_domain::event::{
+    EventBody, SectionVersionPublished, ShredConfirmed, ShredReason, TenderCreated, TenderShredRequested,
+};
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
-use kotev_domain::tender::TenderStatus;
 use kotev_domain::time::{TzName, UtcMillis};
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{Extraction, extract, scan};
@@ -277,7 +279,6 @@ impl App {
             names: Arc::new(Sha256Names),
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
-            rosters: org.clone(),
             policy: store.clone(),
         };
         let service = WorkPackService::new(deps, Bus::default());
@@ -342,7 +343,7 @@ impl App {
         let directory = self.org.current()?;
         let device_id = self.identity.device_id();
         let entry = directory.entries().iter().find(|e| e.device.device_id == device_id).ok_or(NOT_LISTED)?;
-        directory.roster().author(entry.key_id, device_id).ok_or(NOT_LISTED)
+        Ok(Actor { key_id: entry.key_id, device_id, role: entry.role })
     }
 
     /// This PC's device ID.
@@ -460,22 +461,44 @@ impl App {
         Ok(report)
     }
 
-    /// The Authority destroys a closed tender (FR-23, FR-88): writes the shred event if it is
-    /// not written yet, uploads it, and then removes the tender from this PC: its keys, its
-    /// events, its read models and its section copies. Every other PC does the same on its
-    /// next sync. Safe to run again after a failure.
+    /// The Authority asks to destroy a closed tender (FR-23, FR-88): writes the request if this
+    /// PC has none applied yet and uploads it. Once the set of events shreds the tender (a
+    /// retention request with another PC's confirmation, or an early request the recovery key
+    /// attests), this PC and every other remove it on their next sync: keys, events, read
+    /// models and section copies. Safe to run again after a failure.
     pub fn shred(&self, workpack_id: WorkpackId, reason: ShredReason) -> Result<(), AppError> {
         if self.store.shredded(workpack_id)?.is_some() {
             return Ok(());
         }
-        let state = self.service.view(workpack_id)?.state;
-        if state.tender.as_ref().is_none_or(|t| t.status != TenderStatus::Shredded) {
+        let fold = self.service.view(workpack_id)?;
+        if fold.shredded.is_none() && self.applied_shred_request(workpack_id, &fold)?.is_none() {
             self.execute(workpack_id, EventBody::TenderShredRequested(TenderShredRequested { reason }))?;
         }
         if let Some(error) = self.sync.push().stopped {
             return Err(error.into());
         }
-        self.sync.shred(workpack_id)
+        if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) }
+    }
+
+    /// Confirms the tender's applied retention shred request from this PC. The rule for when an
+    /// honest PC may (its own clock past retention from when it first held the close) is not
+    /// enforced here yet.
+    pub fn confirm_shred(&self, workpack_id: WorkpackId) -> Result<EventId, AppError> {
+        let fold = self.service.view(workpack_id)?;
+        let request = self.applied_shred_request(workpack_id, &fold)?.ok_or(DomainError::UnknownReference)?;
+        self.execute(workpack_id, EventBody::ShredConfirmed(ShredConfirmed { request }))
+    }
+
+    fn applied_shred_request(&self, workpack_id: WorkpackId, fold: &Fold) -> Result<Option<EventId>, AppError> {
+        let applied: BTreeSet<EventId> = fold.applied().collect();
+        Ok(self
+            .store
+            .events(workpack_id)?
+            .into_iter()
+            .find(|e| {
+                applied.contains(&e.meta.event_id) && matches!(e.payload.body, EventBody::TenderShredRequested(_))
+            })
+            .map(|e| e.meta.event_id))
     }
 
     /// Whether this PC still holds a tender's key of one epoch.

@@ -1,0 +1,857 @@
+//! The executable model's hand-built event sets (`.audit/evidence/fold-redesign/model-v3`), and
+//! the independent review's proving tests, each asserting what the final design gives: gone,
+//! reported, or admitted by the design's "what it still cannot do".
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+#![allow(clippy::many_single_char_names, reason = "events are named as the model's scenarios name them")]
+
+mod common;
+
+use common::{Mini, RETENTION, checkpoint, confirm, hand_over, is_final, outcome, rotate, shred, take_over, verdict};
+use kotev_domain::DomainError;
+use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, ShredReason};
+use kotev_domain::fold::Fold;
+use kotev_domain::ids::EventId;
+use kotev_domain::org::Role::{Authority, DepartmentLead};
+use kotev_domain::tender::{DocKind, ReadabilityReport};
+use kotev_testkit::World;
+use kotev_testkit::fixtures::{id, sha, text, ts};
+
+fn set(events: &[EventId]) -> Vec<EventId> {
+    events.to_vec()
+}
+
+fn with(base: &[EventId], more: &[EventId]) -> Vec<EventId> {
+    base.iter().chain(more).copied().collect()
+}
+
+#[test]
+fn a_another_authority_pcs_concurrent_checkpoint_is_an_ordinary_refused_event() {
+    let mut w = Mini::new();
+    let (a1, a2, m1, m2) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 2);
+    let d = w.doc(1);
+    let e2 = w.write(&m2, &[c], None, d, 3, false, false, |n| n < e1);
+    let k1 = w.seq(&a1, &[e1], Some(c), checkpoint(), 4);
+    let k2 = w.ev(&a2, &[e1, e2], None, checkpoint(), 5);
+    let s = set(&[c, e1, e2, k1]);
+    let (fs, ft) = (w.fold(s.clone()), w.fold(with(&s, &[k2])));
+    assert_eq!((verdict(&fs, e1).as_str(), is_final(&fs, e1)), ("A", true));
+    assert_eq!(verdict(&ft, e1), "A", "the other Authority PC changes no batch");
+    assert_eq!(verdict(&ft, k2), "R:NotSequencer");
+}
+
+#[test]
+fn a2_a_removal_keeps_the_verdicts_of_the_rotations_past_whatever_arrives_concurrently() {
+    let mut w = Mini::new();
+    let (a1, a2, m) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m, &m));
+    let d = w.doc(1);
+    let e = w.ev(&m, &[c], None, d, 1);
+    let r = w.seq(&a1, &[e], Some(c), rotate(2, &[&m]), 2);
+    let d = w.doc(1);
+    let x = w.ev(&a2, &[c], None, d, 3);
+    let past = w.fold(w.closure([r]));
+    let all = w.fold(w.all());
+    assert_eq!(verdict(&past, e), "A");
+    assert_eq!(verdict(&all, e), "A", "invariant 5");
+    assert_eq!(verdict(&all, x), "R:DuplicateDocument");
+    assert!(all.state.removed_devices.contains(&m.device_id));
+}
+
+#[test]
+fn b_an_insider_that_shows_two_copies_picks_which_stands_and_is_reported_forked_and_contested() {
+    let mut w = Mini::new();
+    let (a, m1, m2, m3, x) =
+        (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m1, &m2));
+    let k0 = w.seq(&a, &[c], Some(c), checkpoint(), 1);
+    let first = w.doc(1);
+    let ea = w.ev(&x, &[k0], None, first.clone(), 2);
+    let d = w.doc(1);
+    let eb = w.ev(&x, &[k0], None, d, 2);
+    let h1 = w.ev(&m1, &[ea], None, Mini::read(&first), 3);
+    let d = w.doc(2);
+    let h2 = w.ev(&m2, &[eb], None, d, 4);
+    let d = w.doc(3);
+    let h3 = w.ev(&m3, &[eb], None, d, 4);
+    let k1 = w.seq(&a, &[h1, h2, h3], Some(k0), checkpoint(), 6);
+    let ft = w.fold(w.all());
+    assert_eq!(verdict(&ft, ea), "R:DuplicateDocument", "the copy more devices relied on stands");
+    assert_eq!(verdict(&ft, h1), "R:UnknownReference", "admitted: honest work on the losing copy is refused");
+    assert!(is_final(&ft, ea) && is_final(&ft, h1));
+    assert!(ft.reports.forked.contains_key(&x.device_id));
+    assert!(ft.reports.contested.contains_key(&x.device_id));
+    assert_eq!(ft.spine.last(), Some(&k1));
+}
+
+#[test]
+fn c1_a_lost_authority_pcs_early_shred_after_the_take_over_is_removed_and_shreds_nothing() {
+    let mut w = Mini::new();
+    let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    w.write(&a2, &[c], None, take_over(&a1, Some(c)), 5, true, true, |_| true);
+    let q = w.seq(&a1, &[c], Some(c), shred(ShredReason::ClientRequested), 6);
+    w.ev(&m1, &[q], None, confirm(q), 7);
+    let f = w.fold(w.all());
+    assert_eq!(f.shredded, None);
+    assert_eq!(verdict(&f, q), "X");
+}
+
+#[test]
+fn c2_a_retention_shred_is_not_final_while_the_confirmation_is_written_before_retention() {
+    let mut w = Mini::new();
+    let (a1, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let o = w.seq(&a1, &[c], Some(c), outcome(), 10);
+    let q = w.seq(&a1, &[o], Some(o), shred(ShredReason::RetentionReached), 10 + i64::from(RETENTION));
+    w.ev(&m1, &[q], None, confirm(q), 12);
+    let f = w.fold(w.all());
+    assert_eq!(verdict(&f, q), "A", "the request is valid in its own past");
+    assert_eq!(f.shredded, None, "the confirmer's own clock is before retention");
+}
+
+#[test]
+fn c3_a_take_over_whose_keep_is_before_the_thiefs_back_dated_close_stops_the_shred() {
+    let mut w = Mini::new();
+    let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let m = w.ev(&m1, &[c], None, d, 20);
+    let o = w.seq(&a1, &[m], Some(c), outcome(), 20 - 1000);
+    let q = w.seq(&a1, &[o], Some(o), shred(ShredReason::RetentionReached), 21);
+    let s = set(&[c, m, o, q]);
+    let early = w.write(&a2, &[m], None, take_over(&a1, Some(c)), 23, true, true, |_| true);
+    let f1 = w.fold(with(&s, &[early]));
+    assert_eq!((verdict(&f1, o).as_str(), verdict(&f1, q).as_str(), f1.shredded), ("X", "X", None));
+
+    let k_late = w.ev(&m1, &[q], Some(m), confirm(q), 71);
+    let late = w.write(&a2, &[q], None, take_over(&a1, Some(q)), 23, true, true, |_| true);
+    let f2 = w.fold(with(&s, &[late, k_late]));
+    assert_eq!((verdict(&f2, o).as_str(), verdict(&f2, q).as_str()), ("A", "A"));
+    assert!(f2.shredded.is_some(), "admitted: a keep after the thief's acts keeps them (the keep window)");
+}
+
+#[test]
+fn d_a_sequencer_that_forks_its_chain_is_reported_and_the_branch_with_the_smaller_name_wins_a_tie() {
+    let mut w = Mini::new();
+    let (a, m1, m2, m4) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let c1 = w.seq(&a, &[e1], Some(c), checkpoint(), 2);
+    let d = w.doc(2);
+    let e2 = w.ev(&m2, &[c1], None, d, 3);
+    let d = w.doc(2);
+    let e4 = w.write(&m4, &[c1], None, d, 3, false, false, |n| n < e2);
+    let c2 = w.seq(&a, &[e2, e4], Some(c1), checkpoint(), 4);
+    let r1 = w.write(&a, &[e2], Some(c1), checkpoint(), 9, true, false, |n| n < c2);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.reports.anchor_forked.get(&c1), Some(&[c2, r1].into()));
+    assert!(ft.spine.contains(&r1) && !ft.spine.contains(&c2));
+    assert_eq!(verdict(&ft, c2), "R:NotSequencer", "the losing branch's Authority act is refused");
+}
+
+#[test]
+fn d2_an_honest_restore_plus_a_deleter_forks_the_spine_and_the_branch_more_devices_hold_wins() {
+    let mut w = Mini::new();
+    let (a, m1, m2, m3) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let c1 = w.seq(&a, &[e1], Some(c), checkpoint(), 2);
+    let d = w.doc(2);
+    let e3 = w.ev(&m3, &[c1], None, d, 3);
+    let d = w.doc(2);
+    let e2 = w.write(&m2, &[c1], None, d, 3, false, false, |n| n < e3);
+    let c2 = w.seq(&a, &[e3], Some(c1), checkpoint(), 4);
+    let d = w.doc(4);
+    w.ev(&m3, &[c2], Some(e3), d, 5);
+    // A larger name than c2, so only the count of devices holding it can pick it.
+    let r1 = w.write(&a, &[e2, e3], Some(c1), checkpoint(), 9, true, false, |n| n > c2);
+    let d = w.doc(5);
+    w.ev(&m2, &[r1], Some(e2), d, 10);
+    let d = w.doc(6);
+    w.ev(&m1, &[r1], Some(e1), d, 10);
+    let ft = w.fold(w.all());
+    assert!(ft.reports.anchor_forked.contains_key(&c1));
+    assert!(ft.spine.contains(&r1), "two devices hold r1 without c2, one holds c2");
+}
+
+#[test]
+fn e_withholding_an_event_the_sequencer_closed_makes_the_closing_spine_events_wait_until_it_is_held() {
+    let mut w = Mini::new();
+    let (a, m1, x) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m1, &m1));
+    let d = w.doc(1);
+    let xe = w.ev(&x, &[c], None, d, 1);
+    let k1 = w.seq(&a, &[xe], Some(c), checkpoint(), 2);
+    let d = w.doc(2);
+    let e = w.ev(&m1, &[c], None, d, 3);
+    let k2 = w.seq(&a, &[e], Some(k1), checkpoint(), 4);
+    let s = set(&[c, k1, e, k2]);
+    let fs = w.fold(s.clone());
+    assert_eq!((verdict(&fs, k1).as_str(), verdict(&fs, k2).as_str()), ("W", "W"));
+    assert!(w.fold(with(&s, &[xe])).waiting.is_empty());
+}
+
+#[test]
+fn f_and_g_grinding_a_relier_name_does_not_pick_between_two_other_pcs_relied_adds() {
+    let mut w = Mini::new();
+    let a = w.dev(Authority);
+    let (m1, m2, m3, m4, x) = (
+        w.dev(DepartmentLead),
+        w.dev(DepartmentLead),
+        w.dev(DepartmentLead),
+        w.dev(DepartmentLead),
+        w.dev(DepartmentLead),
+    );
+    let c = w.create(&a, &a, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let d = w.doc(1);
+    let e2 = w.ev(&m2, &[c], None, d, 1);
+    let d = w.doc(3);
+    let r1 = w.ev(&m3, &[e1], None, d, 2);
+    let d = w.doc(4);
+    let r2 = w.write(&m4, &[e2], None, d, 2, false, false, |n| n > r1);
+    let d = w.doc(5);
+    let x0 = w.write(&x, &[e1, e2], None, d, 3, false, false, |n| n > r1.max(r2));
+    let s = set(&[c, e1, e2, r1, r2, x0]);
+    let d = w.doc(6);
+    let x1 = w.write(&x, &[e2], Some(x0), d, 4, false, false, |n| n < r1.min(r2));
+    let k = w.seq(&a, &[r1, r2, x1], Some(c), checkpoint(), 5);
+    let (fs, ft) = (w.fold(s.clone()), w.fold(with(&s, &[x1, k])));
+    assert_eq!(verdict(&fs, e1), "A");
+    assert_eq!((verdict(&ft, e1).as_str(), is_final(&ft, e1)), ("A", true));
+}
+
+#[test]
+fn n1_two_attested_take_overs_at_once_the_smaller_name_wins_and_the_loser_is_reported() {
+    let mut w = Mini::new();
+    let (a1, a2, a3) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (m1, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 2);
+    let d = w.doc(1);
+    let e2 = w.write(&m2, &[c], None, d, 2, false, false, |n| n < e1);
+    let t2 = w.write(&a2, &[e1], None, take_over(&a1, Some(c)), 3, true, true, |_| true);
+    let t3 = w.write(&a3, &[e2], None, take_over(&a1, Some(c)), 3, true, true, |n| n < t2);
+    let s = set(&[c, e1, e2, t2]);
+    let (fs, ft) = (w.fold(s.clone()), w.fold(with(&s, &[t3])));
+    assert_eq!((verdict(&fs, e1).as_str(), is_final(&fs, e1)), ("A", true));
+    assert_eq!(ft.sequencer, Some(a3.device_id));
+    assert_eq!(verdict(&ft, e1), "R:DuplicateDocument", "admitted: two concurrent changes can flip Final");
+    assert_eq!(ft.reports.succession_conflict.get(&t2), Some(&[t3].into()), "and it is flagged");
+}
+
+#[test]
+fn n2_a_hand_over_concurrent_with_an_attested_take_over_loses_and_is_reported() {
+    let mut w = Mini::new();
+    let (a1, a2, a3) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (m1, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 2);
+    let h = w.seq(&a1, &[e1], Some(c), hand_over(&a2), 3);
+    let d = w.doc(1);
+    let e2 = w.write(&m2, &[c], None, d, 3, false, false, |n| n < e1);
+    w.seq(&a2, &[h, e2], None, checkpoint(), 4);
+    let t3 = w.write(&a3, &[c], None, take_over(&a1, Some(c)), 4, true, true, |_| true);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.sequencer, Some(a3.device_id), "a take-over beats a hand-over");
+    assert_eq!(verdict(&ft, h), "X");
+    assert_eq!(ft.reports.succession_conflict.get(&h), Some(&[t3].into()));
+}
+
+#[test]
+fn n3_a_sequencer_fork_with_a_ground_name_is_reported() {
+    let mut w = Mini::new();
+    let (s_, m1, m2, m3) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let d = w.doc(1);
+    let e2 = w.ev(&m2, &[c], None, d, 1);
+    let k1 = w.seq(&s_, &[e1], Some(c), checkpoint(), 2);
+    let d = w.doc(3);
+    let h1 = w.ev(&m3, &[k1], None, d, 3);
+    let k1b = w.write(&s_, &[e2], Some(c), checkpoint(), 3, true, false, |n| n < k1);
+    for (by, own, n) in [(&m1, e1, 4), (&m2, e2, 5)] {
+        let d = w.doc(n);
+        w.ev(by, &[h1, k1b], Some(own), d, 4);
+    }
+    let d = w.doc(6);
+    w.ev(&m3, &[k1b], Some(h1), d, 4);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.reports.anchor_forked.get(&c), Some(&[k1, k1b].into()), "admitted, and always flagged");
+}
+
+#[test]
+fn n4_a_sequencer_clock_a_month_ahead_bounds_later_events_below_and_the_creation_bounds_none() {
+    let mut w = Mini::new();
+    let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let k1 = w.seq(&s_, &[c], Some(c), checkpoint(), 1100);
+    let d = w.doc(1);
+    let p = w.ev(&m1, &[k1], None, d, 50);
+    let fs = w.fold(set(&[c, k1, p]));
+    assert_eq!(fs.verdict(p).map(|j| j.at), Some(Mini::at(1100)), "admitted until the clock alert is acted on");
+    w.seq(&s_, &[p], Some(k1), checkpoint(), 1101);
+    assert_eq!(w.fold(w.all()).verdict(p).map(|j| j.at), Some(Mini::at(1100)));
+
+    let mut w = Mini::new();
+    let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create_at(&s_, &s_, (&m1, &m1), 1000);
+    let d = w.doc(1);
+    let p = w.ev(&m1, &[c], None, d, 30);
+    assert_eq!(w.fold(w.all()).verdict(p).map(|j| j.at), Some(Mini::at(30)), "N4b: the creation bounds no time");
+    w.seq(&s_, &[p], Some(c), checkpoint(), 130);
+    assert_eq!(w.fold(w.all()).verdict(p).map(|j| j.at), Some(Mini::at(30)));
+}
+
+#[test]
+fn n5_a_sequencer_clock_behind_at_the_close_lets_an_honest_confirmation_shred_early_in_the_fold() {
+    let mut w = Mini::new();
+    let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let o = w.seq(&s_, &[c], Some(c), outcome(), 10 - 1000);
+    let q = w.seq(&s_, &[o], Some(o), shred(ShredReason::RetentionReached), 12);
+    w.ev(&m1, &[q], None, confirm(q), 13);
+    // Admitted in the fold. The confirmation software rule (unit 2b) counts retention from the
+    // moment this PC first held the close, so an honest PC does not write this confirmation.
+    assert!(w.fold(w.all()).shredded.is_some());
+}
+
+#[test]
+fn n6_a_take_over_keeps_what_keep_names_and_removes_the_thiefs_later_rotation() {
+    let mut w = Mini::new();
+    let (a1, a2, an) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (m1, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let k0 = w.seq(&a1, &[e1], Some(c), checkpoint(), 2);
+    let r = w.seq(&a1, &[k0], Some(k0), rotate(2, &[&a2, &m1]), 5);
+    let d = w.doc(7);
+    let e1b = w.ev(&m1, &[e1], Some(e1), d, 6);
+    let t = w.write(&a2, &[r, e1b], None, take_over(&a1, Some(k0)), 7, true, true, |_| true);
+    let by_removed = w.fold(w.all());
+    assert_eq!(verdict(&by_removed, t), "X", "the thief's rotation in its past removed A2");
+    assert_eq!(by_removed.sequencer, Some(a1.device_id));
+
+    w.write(&an, &[r, e1b], None, take_over(&a1, Some(k0)), 7, true, true, |_| true);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.sequencer, Some(an.device_id), "a device the thief never removed takes over");
+    assert_eq!(verdict(&ft, r), "X");
+    assert!(!ft.state.removed_devices.contains(&m1.device_id));
+    assert_eq!(verdict(&ft, e1b), "A");
+}
+
+#[test]
+fn n7_a_stolen_authority_pc_cannot_seize_the_tender_without_the_recovery_key_and_can_be_removed() {
+    let mut w = Mini::new();
+    let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let t = w.write(&a2, &[e1], None, take_over(&a1, Some(c)), 2, true, false, |_| true);
+    let r = w.seq(&a1, &[t], Some(c), rotate(2, &[&a2]), 3);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.sequencer, Some(a1.device_id));
+    assert_eq!(verdict(&ft, t), "R:NotSequencer");
+    assert_eq!(verdict(&ft, r), "A");
+    assert!(ft.state.removed_devices.contains(&a2.device_id));
+}
+
+#[test]
+fn n8_a_stolen_non_sequencer_authority_pc_cannot_close_the_tender() {
+    let mut w = Mini::new();
+    let (a1, al, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let o = w.ev(&al, &[c], None, outcome(), 3);
+    let d = w.doc(1);
+    let p = w.ev(&m1, &[o], None, d, 4);
+    w.seq(&a1, &[o, p], Some(c), checkpoint(), 5);
+    let ft = w.fold(w.all());
+    assert_eq!(verdict(&ft, o), "R:NotSequencer");
+    assert_eq!(verdict(&ft, p), "A");
+}
+
+#[test]
+fn n9_the_spine_event_that_closes_a_batch_bounds_its_events_above() {
+    let mut w = Mini::new();
+    let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let k1 = w.seq(&s_, &[c], Some(c), checkpoint(), 90);
+    let d = w.doc(1);
+    let p = w.ev(&m1, &[k1], None, d, 99);
+    w.seq(&s_, &[p], Some(k1), checkpoint(), 95);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.verdict(p).map(|j| j.at), Some(Mini::at(95)), "admitted: the sequencer's clock decides");
+    assert!(is_final(&ft, p));
+}
+
+#[test]
+fn n10_an_offline_members_event_keeps_its_own_time_when_no_later_spine_event_is_in_its_past() {
+    let mut w = Mini::new();
+    let (s_, m1, m2) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let d = w.doc(1);
+    let p = w.ev(&m1, &[c], None, d, 90);
+    let d = w.doc(2);
+    let e2 = w.ev(&m2, &[c], None, d, 105);
+    let k1 = w.seq(&s_, &[e2], Some(c), checkpoint(), 110);
+    w.seq(&s_, &[p], Some(k1), checkpoint(), 130);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.verdict(p).map(|j| j.at), Some(Mini::at(90)));
+    assert!(is_final(&ft, p));
+}
+
+#[test]
+fn v1_an_unattested_take_over_naming_only_the_creation_changes_nothing() {
+    let mut w = Mini::new();
+    let (a1, at, an, m1) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let p = w.ev(&m1, &[c], None, d, 10);
+    let o = w.seq(&a1, &[p], Some(c), outcome(), 20);
+    let d = w.doc(2);
+    let p2 = w.ev(&m1, &[o], Some(p), d, 30);
+    let k = w.seq(&a1, &[p2], Some(o), checkpoint(), 31);
+    let s = set(&[c, p, o, p2, k]);
+    let tt = w.write(&at, &[c], None, take_over(&a1, Some(c)), 40, true, false, |_| true);
+    let ta = w.write(&an, &[tt, k], None, take_over(&at, Some(tt)), 41, true, true, |_| true);
+    let (fs, ft) = (w.fold(s.clone()), w.fold(with(&s, &[tt, ta])));
+    for e in [o, p2] {
+        assert_eq!(verdict(&fs, e), verdict(&ft, e));
+    }
+    assert_eq!(verdict(&ft, p2), "R:WrongTenderState", "the close stands");
+    assert_eq!(ft.sequencer, Some(a1.device_id));
+}
+
+#[test]
+fn v2_an_accomplice_cannot_take_the_role_back_without_the_recovery_key() {
+    let mut w = Mini::new();
+    let (a1, a2, ac, m1) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let m = w.ev(&m1, &[c], None, d, 1);
+    let h = w.seq(&a1, &[m], Some(c), hand_over(&ac), 2);
+    let t2 = w.write(&a2, &[m], None, take_over(&a1, Some(c)), 3, true, true, |_| true);
+    let k2 = w.seq(&a2, &[t2], Some(t2), checkpoint(), 4);
+    let ts = w.write(&ac, &[t2], None, take_over(&a2, Some(t2)), 5, true, false, |_| true);
+    let ft = w.fold(w.all());
+    assert_eq!(ft.sequencer, Some(a2.device_id));
+    assert_eq!(verdict(&ft, ts), "R:NotSequencer");
+    assert_eq!(verdict(&ft, k2), "A");
+    assert!(ft.reports.succession_conflict.contains_key(&h));
+}
+
+#[test]
+fn v3_a_take_over_that_cuts_a_spine_event_it_never_saw_is_reported() {
+    let mut w = Mini::new();
+    let (a1, a2, m1, m2) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let d = w.doc(1);
+    let e2 = w.write(&m2, &[c], None, d, 1, false, false, |n| n < e1);
+    let k1 = w.seq(&a1, &[e1], Some(c), checkpoint(), 2);
+    let s = set(&[c, e1, k1, e2]);
+    let t = w.write(&a2, &[e2], None, take_over(&a1, Some(c)), 3, true, true, |_| true);
+    let (fs, ft) = (w.fold(s.clone()), w.fold(with(&s, &[t])));
+    assert_eq!((verdict(&fs, e1).as_str(), is_final(&fs, e1)), ("A", true));
+    assert_eq!(verdict(&ft, e1), "R:DuplicateDocument", "admitted: a take-over can change Final verdicts");
+    assert_eq!(ft.reports.spine_cut.get(&t), Some(&[k1].into()), "and it is flagged");
+}
+
+#[test]
+fn v4_a_confirmation_from_a_device_removed_in_its_own_past_never_counts_so_the_shred_stays_monotone() {
+    let mut w = Mini::new();
+    let (a1, a2, a3) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (m1, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m2));
+    let o = w.seq(&a1, &[c], Some(c), outcome(), 0);
+    let r = w.seq(&a1, &[o], Some(o), rotate(2, &[&m1]), 1);
+    let q = w.seq(&a1, &[r], Some(r), shred(ShredReason::RetentionReached), 60);
+    let k = w.ev(&m1, &[q], None, confirm(q), 60);
+    let tb = w.write(&a2, &[o], None, take_over(&a1, Some(o)), 61, true, true, |_| true);
+    let s = set(&[c, o, r, q, k, tb]);
+    let ta = w.write(&a3, &[q], None, take_over(&a1, Some(q)), 62, true, true, |_| true);
+    assert_eq!(w.fold(s.clone()).shredded, None);
+    assert_eq!(w.fold(with(&s, &[ta])).shredded, None);
+}
+
+#[test]
+fn v5_an_honest_sequencer_closes_a_batch_whatever_the_other_pcs_clocks_say() {
+    let mut w = Mini::new();
+    let s_ = w.dev(Authority);
+    let ms: Vec<_> = (0..4).map(|_| w.dev(DepartmentLead)).collect();
+    let c = w.create(&s_, &s_, (&ms[0], &ms[1]));
+    let mut heads = Vec::new();
+    for (n, m) in (10u8..).zip(&ms) {
+        let d = w.doc(n);
+        heads.push(w.ev(m, &[c], None, d, 10));
+    }
+    let k = w.seq(&s_, &heads, Some(c), checkpoint(), 70);
+    let ft = w.fold(w.all());
+    assert_eq!((verdict(&ft, k).as_str(), is_final(&ft, k)), ("A", true), "no write guard reads other clocks");
+}
+
+// ---- The independent review's proving tests, on the new statement shape.
+
+fn flag(critical: bool) -> EventBody {
+    EventBody::CriticalFlagSet(CriticalFlagSet { critical })
+}
+
+fn document(w: &mut World, fingerprint: u8) -> EventBody {
+    EventBody::DocumentAdded(DocumentAdded {
+        doc_id: w.fresh(),
+        file_name: text("Addendum 1.pdf"),
+        sha256: sha(fingerprint),
+        pages: Some(4),
+        kind: DocKind::Annex,
+        readability: ReadabilityReport::default(),
+    })
+}
+
+fn reversed(w: &World) -> Fold {
+    Fold::of(w.events.iter().rev())
+}
+
+/// F1. Two key holders add the same file offline, so one copy is refused on every PC. That
+/// lead works on. Then the lead's PC is replaced and rotated out. Its work stays, the rotation
+/// applies, nothing waits and the Authority can still write.
+#[test]
+fn f1_rotating_out_a_pc_that_once_had_an_event_refused_keeps_everything_it_wrote() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let first = document(&mut w, 200);
+    let first = w.draft(w.bid_manager, first).unwrap();
+    let second = document(&mut w, 200);
+    let second = w.draft(w.hse_lead, second).unwrap();
+    w.events.extend([first, second]);
+    let refused: Vec<_> = w.fold().rejected().map(|r| r.reason).collect();
+    assert_eq!(refused, [DomainError::DuplicateDocument], "an ordinary conflict between two offline PCs");
+
+    let v1 = w.publish(w.hse_lead, w.hse_section);
+    let v2 = w.publish(w.hse_lead, w.hse_section);
+    let flagged = w.write(w.authority, flag(true));
+    let old_pc = w.replace_device(w.hse_lead, id(198));
+    let rotated = w.write(w.authority, EventBody::KeyEpochRotated(World::rotation(2, [old_pc.device_id])));
+    let after = w.fold();
+    assert_eq!(reversed(&w), after, "every PC agrees on the result");
+    let versions: Vec<_> = after.state.sections[&w.hse_section].versions.iter().map(|v| v.version_id).collect();
+    assert_eq!(versions, [v1, v2], "what the PC wrote before its removal stays applied");
+    assert!(after.applied().any(|e| e == flagged) && after.applied().any(|e| e == rotated));
+    assert_eq!(after.state.tender.as_ref().unwrap().key_epoch, 2);
+    assert!(after.waiting.is_empty(), "nothing waits for ever");
+    for _ in 0..3 {
+        let next = w.write(w.authority, flag(false));
+        assert!(w.fold().applied().any(|e| e == next), "the Authority's PC can still write");
+    }
+    let again = w.write(w.authority, EventBody::KeyEpochRotated(World::rotation(3, [old_pc.device_id])));
+    let twice = w.fold();
+    assert!(twice.applied().any(|e| e == again));
+    let versions: Vec<_> = twice.state.sections[&w.hse_section].versions.iter().map(|v| v.version_id).collect();
+    assert_eq!(versions, [v1, v2], "a second rotation removes nothing more");
+}
+
+/// F2. One insider signs two statements after the same previous own event, `x` and `a`, and
+/// `b` after `a`. One PC sees `x` alone and builds on it; the others see all three. Once
+/// everything is held, no honest event waits, nothing applied is undone and the Authority
+/// writes on. The insider is reported forked.
+#[test]
+fn f2_a_fork_of_one_pcs_history_leaves_no_honest_event_waiting_and_never_silences_the_authority() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let insider = w.actor(w.finance_lead);
+    let heads: Vec<EventId> = w.fold().heads.into_iter().collect();
+    let body = document(&mut w, 201);
+    let x = w.forge(insider, None, heads.clone(), body);
+    let a = w.forge(insider, None, heads.clone(), flag(true));
+    let body = document(&mut w, 202);
+    let b = w.forge(insider, Some(a.meta.event_id), heads, body);
+    w.now = ts("2027-01-10T10:00:00Z");
+
+    let mut hse_pc = w.clone();
+    hse_pc.events.push(x.clone());
+    hse_pc.publish(hse_pc.hse_lead, hse_pc.hse_section);
+    let c = hse_pc.events.last().unwrap().clone();
+    assert!(c.payload.after.contains(&x.meta.event_id));
+
+    w.events.extend([x, a, b]);
+    let flagged = w.write(w.authority, flag(true));
+    let body = document(&mut w, 203);
+    let annex = w.write(w.bid_manager, body);
+    w.events.push(c);
+    let merged = w.fold();
+    assert_eq!(reversed(&w), merged, "every PC agrees on the result");
+    assert!(merged.applied().any(|e| e == flagged) && merged.applied().any(|e| e == annex));
+    assert!(merged.waiting.is_empty(), "no honest event waits for ever");
+    assert!(merged.reports.forked.contains_key(&insider.device_id));
+    for _ in 0..3 {
+        let next = w.write(w.authority, flag(true));
+        assert!(w.fold().applied().any(|e| e == next), "the Authority's PC can still write");
+    }
+}
+
+/// F2 with a second PC on the insider's key, or a parent link to its late fork: a week of
+/// honest work stays applied.
+#[test]
+fn f2_a_late_fork_named_by_the_insiders_other_pc_or_its_own_next_event_withdraws_nothing() {
+    for second_pc in [true, false] {
+        let (mut w, _) = World::open_tender(|_| vec![]);
+        let old_pc = w.replace_device(w.finance_lead, id(197));
+        let insider = w.actor(w.finance_lead);
+        let heads: Vec<EventId> = w.fold().heads.into_iter().collect();
+        let a = w.forge(insider, None, heads.clone(), flag(true));
+        let body = document(&mut w, 202);
+        let b = w.forge(insider, Some(a.meta.event_id), heads.clone(), body);
+        w.events.extend([a, b]);
+        w.now = ts("2027-01-10T10:00:00Z");
+        let mut honest = vec![w.write(w.authority, flag(true))];
+        let body = document(&mut w, 203);
+        honest.push(w.write(w.bid_manager, body));
+        w.publish(w.hse_lead, w.hse_section);
+        honest.push(w.events.last().unwrap().meta.event_id);
+        let before = w.fold();
+        assert!(honest.iter().all(|e| before.applied().any(|a| a == *e)) && before.waiting.is_empty());
+
+        w.now = ts("2027-01-17T10:00:00Z");
+        let body = document(&mut w, 201);
+        let x = w.forge(insider, None, heads, body);
+        let x_id = x.meta.event_id;
+        let link = if second_pc {
+            w.forge(old_pc, None, [x_id], flag(true))
+        } else {
+            let mut after: Vec<EventId> = w.fold().heads.into_iter().collect();
+            after.push(x_id);
+            let body = document(&mut w, 204);
+            w.forge(insider, Some(x_id), after, body)
+        };
+        w.events.extend([x, link]);
+        w.now = ts("2027-01-17T11:00:00Z");
+        w.publish(w.hse_lead, w.hse_section);
+        let after = w.fold();
+        assert_eq!(reversed(&w), after);
+        let lost: Vec<_> = honest.iter().filter(|e| !after.applied().any(|a| a == **e)).collect();
+        assert!(lost.is_empty(), "second_pc={second_pc}: {} honest events no longer applied", lost.len());
+    }
+}
+
+/// F7, the parent-link half. The creator signs a second statement after the same previous own
+/// event as one the team built on, then names it from its next event, which the Authority
+/// names in turn. The event the team built on keeps its place: no rule hands it to the copy.
+#[test]
+fn f7_a_copy_an_honest_pc_was_made_to_build_on_never_takes_the_originals_place() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let creator = w.actor(w.bid_manager);
+    let target = w.events.iter().rev().find(|e| e.meta.device_id == creator.device_id).unwrap().clone();
+    let honest = w.fold();
+    let body = document(&mut w, 211);
+    let copy = w.forge(creator, target.payload.own_prev, target.payload.after.clone(), body);
+    let copy_id = copy.meta.event_id;
+    w.events.push(copy);
+    let mut after: Vec<EventId> = w.fold().heads.into_iter().collect();
+    after.push(copy_id);
+    let body = document(&mut w, 210);
+    let link = w.forge(creator, Some(copy_id), after, body);
+    w.events.push(link);
+    w.now = ts("2027-01-10T10:00:00Z");
+    w.write(w.authority, flag(true));
+    let fold = w.fold();
+    assert_eq!(reversed(&w), fold);
+    assert!(fold.applied().any(|e| e == target.meta.event_id), "the event the team built on keeps its place");
+    assert_eq!(fold.state.requirements, honest.state.requirements, "and what it extracted stands");
+    assert!(fold.reports.forked.contains_key(&creator.device_id));
+}
+
+/// The tail puts first the event more other devices rely on. An insider's own later events
+/// are not reliance, so naming its own copy from its next event does not move that copy ahead
+/// of a team member's event another PC relied on.
+#[test]
+fn an_insiders_own_later_events_are_not_reliance_in_the_tail() {
+    let mut w = Mini::new();
+    let s_ = w.dev(Authority);
+    let (m1, x, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m2));
+    let d = w.doc(1);
+    let m = w.ev(&m1, &[c], None, d, 1);
+    let d = w.doc(1);
+    let xe = w.ev(&x, &[c], None, d, 1);
+    let d = w.doc(2);
+    w.ev(&m2, &[m], None, d, 2);
+    let d = w.doc(3);
+    w.ev(&x, &[xe], Some(xe), d, 2);
+    let fold = w.fold(w.all());
+    assert_eq!(verdict(&fold, m), "A", "relied on by another PC");
+    assert_eq!(verdict(&fold, xe), "R:DuplicateDocument");
+}
+
+/// The same for a removed device: what it writes outside its rotation's past is removed, and
+/// a removed event relies on nothing.
+#[test]
+fn a_removed_devices_later_events_are_not_reliance_in_the_tail() {
+    let mut w = Mini::new();
+    let s_ = w.dev(Authority);
+    let (m1, r, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m2));
+    let rot = w.seq(&s_, &[c], Some(c), rotate(2, &[&r]), 1);
+    let d = w.doc(1);
+    let xe = w.ev(&m2, &[rot], None, d, 2);
+    let d = w.doc(1);
+    let m = w.write(&m1, &[rot], None, d, 2, false, false, |n| n < xe);
+    let d = w.doc(2);
+    w.ev(&m1, &[m], Some(m), d, 3);
+    let d = w.doc(3);
+    let late = w.ev(&r, &[xe], None, d, 3);
+    let d = w.doc(4);
+    w.ev(&r, &[xe], Some(late), d, 4);
+    let fold = w.fold(w.all());
+    assert_eq!(verdict(&fold, late), "X");
+    assert_eq!(verdict(&fold, m), "A", "no reliance either way, so the smaller name; the removed PC's counts nothing");
+    assert_eq!(verdict(&fold, xe), "R:DuplicateDocument");
+}
+
+/// A spine event's `order` counts only when it lists exactly its batch in an order that keeps
+/// every link. Then it decides the apply order; otherwise the fallback applies and the event is
+/// reported.
+#[test]
+fn an_order_list_counts_only_as_exactly_the_batch_in_link_order() {
+    let mut w = Mini::new();
+    let (s_, m1, m2) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m2));
+    let d = w.doc(1);
+    let e1 = w.ev(&m1, &[c], None, d, 1);
+    let d = w.doc(2);
+    let e2 = w.ev(&m1, &[e1], Some(e1), d, 2);
+    let d = w.doc(1);
+    let b = w.ev(&m2, &[c], None, d, 2);
+    let batch = [e1, e2, b];
+    let place = |fold: &Fold, n: EventId| fold.judged.iter().position(|j| j.event_id == n).unwrap();
+    let cases: [(&str, Vec<EventId>, bool); 4] = [
+        ("b first, a valid list", vec![b, e1, e2], true),
+        ("e2 before the e1 it names", vec![b, e2, e1], false),
+        ("e2 left out", vec![b, e1], false),
+        ("an event of no batch named", vec![b, e1, e2, c], false),
+    ];
+    for (case, order, valid) in cases {
+        let mut v = w.clone();
+        let k = v.seq_with(&s_, &batch, Some(c), checkpoint(), 3, order.clone());
+        let fold = v.fold(v.all());
+        assert_eq!(fold.reports.order_invalid.contains(&k), !valid, "{case}");
+        assert!(batch.iter().all(|n| is_final(&fold, *n)), "{case}: every member is applied in the batch");
+        assert!(place(&fold, e1) < place(&fold, e2), "{case}: links hold either way");
+        if valid {
+            assert_eq!(verdict(&fold, b), "A", "{case}: the listed order decides which copy stands");
+            assert_eq!(verdict(&fold, e1), "R:DuplicateDocument", "{case}");
+        }
+    }
+}
+
+/// A take-over counts only where `from` is the sequencer in the take-over's own past. One
+/// written from a device that became the sequencer by a hand-over the writer never saw does
+/// not take over.
+#[test]
+fn a_take_over_from_a_device_that_is_not_the_sequencer_in_its_own_past_does_not_count() {
+    let mut w = Mini::new();
+    let (a1, a2, a3, m1) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let e = w.ev(&m1, &[c], None, d, 1);
+    let h = w.seq(&a1, &[e], Some(c), hand_over(&a2), 2);
+    let k2 = w.seq(&a2, &[h], None, checkpoint(), 3);
+    let t = w.write(&a3, &[e], None, take_over(&a2, None), 4, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.sequencer, Some(a2.device_id));
+    assert_eq!(verdict(&fold, t), "R:NotSequencer");
+    assert_eq!(verdict(&fold, k2), "A");
+}
+
+/// `keep` must be an event of `from` in the take-over's own past; any other makes the
+/// take-over invalid.
+#[test]
+fn a_take_over_whose_keep_is_not_an_event_of_from_in_its_past_is_not_valid() {
+    let mut w = Mini::new();
+    let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let e = w.ev(&m1, &[c], None, d, 1);
+    let k = w.seq(&a1, &[e], Some(c), checkpoint(), 2);
+    for keep in [k, e] {
+        let mut v = w.clone();
+        let t = v.write(&a2, &[e], None, take_over(&a1, Some(keep)), 3, true, true, |_| true);
+        let fold = v.fold(v.all());
+        assert_eq!(fold.sequencer, Some(a1.device_id), "keep {keep} is not of `from` in the take-over's past");
+        assert_eq!(verdict(&fold, t), "R:NotSequencer");
+    }
+}
+
+/// A take-over that keeps nothing of `from` still keeps the creation event, which roots every
+/// spine whoever wrote it.
+#[test]
+fn a_take_over_that_keeps_nothing_of_the_creator_keeps_the_creation() {
+    let mut w = Mini::new();
+    let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let k = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let t = w.write(&a2, &[c], None, take_over(&a1, None), 2, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.sequencer, Some(a2.device_id));
+    assert_eq!((verdict(&fold, c).as_str(), verdict(&fold, k).as_str(), verdict(&fold, t).as_str()), ("A", "X", "A"));
+    assert!(fold.state.tender.is_some());
+}
+
+/// A confirmation counts only for a request in its own past.
+#[test]
+fn a_confirmation_that_never_held_the_request_does_not_count() {
+    let mut w = Mini::new();
+    let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let o = w.seq(&s_, &[c], Some(c), outcome(), 1);
+    let q = w.seq(&s_, &[o], Some(o), shred(ShredReason::RetentionReached), 1 + i64::from(RETENTION));
+    let blind = w.ev(&m1, &[o], None, confirm(q), 2 + i64::from(RETENTION));
+    assert_eq!(w.fold(w.all()).shredded, None, "the confirmation names a request it never held");
+    w.ev(&m1, &[q], Some(blind), confirm(q), 3 + i64::from(RETENTION));
+    assert!(w.fold(w.all()).shredded.is_some());
+}
+
+/// A sequencer whose own history forked (a restore, say) drafts after the spine tip, not after
+/// its newest own event on the branch the spine left, so its next act still counts.
+#[test]
+fn a_forked_sequencer_drafts_after_the_spine_tip() {
+    let mut w = Mini::new();
+    let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let k1 = w.seq(&s_, &[c], Some(c), checkpoint(), 1);
+    let k2 = w.seq(&s_, &[k1], Some(k1), checkpoint(), 2);
+    let d = w.doc(1);
+    w.ev(&m1, &[k2], None, d, 3);
+    let f = w.seq(&s_, &[k1], Some(k1), checkpoint(), 9);
+    let before = w.fold(w.all());
+    assert!(before.spine.contains(&k2) && !before.spine.contains(&f), "the branch another PC holds");
+    let next = w.draft(&s_, &w.all().into_iter().collect(), checkpoint(), 10).unwrap();
+    let after = w.fold(w.all());
+    assert_eq!(w.event(next).payload.own_prev, Some(k2));
+    assert_eq!(after.spine.last(), Some(&next), "its next act is on the spine");
+    assert_eq!(verdict(&after, next), "A");
+}
+
+/// A removed device's later events are not heads, so honest drafts never name them.
+#[test]
+fn a_removed_event_is_never_a_head_for_an_honest_draft() {
+    let mut w = Mini::new();
+    let (s_, m1, r) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&s_, &s_, (&m1, &m1));
+    let rot = w.seq(&s_, &[c], Some(c), rotate(2, &[&r]), 1);
+    let d = w.doc(1);
+    let late = w.ev(&r, &[rot], None, d, 2);
+    let fold = w.fold(w.all());
+    assert_eq!(verdict(&fold, late), "X");
+    assert!(!fold.heads.contains(&late));
+    let d = w.doc(2);
+    let next = w.draft(&m1, &w.all().into_iter().collect(), d, 3).unwrap();
+    assert!(!w.event(next).payload.after.contains(&late));
+}

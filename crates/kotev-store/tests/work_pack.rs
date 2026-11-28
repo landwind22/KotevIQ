@@ -11,8 +11,8 @@ use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
     EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, Superseded, TenderCreated,
 };
+use kotev_domain::fold::Fold;
 use kotev_domain::readiness::BandThresholds;
-use kotev_domain::state::Fold;
 use kotev_domain::tender::{DocKind, Outcome, RequirementStatus, Supersession};
 use kotev_domain::time::UtcMillis;
 use kotev_testkit::fixtures::{event, evidence, sha, text, ts, workpack};
@@ -24,7 +24,7 @@ fn now() -> UtcMillis {
 
 /// Commits `new` on top of `held`, as the service would after folding both.
 fn commit_after(store: &dyn WorkPackStore, world: &World, held: &[RecordedEvent], new: &[RecordedEvent], upload: bool) {
-    let fold = Fold::of(&world.roster, held.iter().chain(new));
+    let fold = Fold::of(held.iter().chain(new));
     let readiness = Rail.compute(&fold.state, BandThresholds::default(), now());
     store
         .commit(Commit {
@@ -43,10 +43,10 @@ fn replay_rebuilding_the_read_models_from_events_gives_the_live_state() {
     let world = scripted_tender();
     assert_eq!(world.events.len(), 30);
     let live = temp_store();
-    let pc = service(live.store.clone(), &world, now());
+    let pc = service(live.store.clone(), now());
     for event in &world.events {
         let report = pc.receive(world.workpack_id, vec![event.clone()]).unwrap();
-        assert!(report.rejected.is_empty() && report.pending.is_empty(), "every scripted event applies");
+        assert!(report.rejected.is_empty() && report.waiting.is_empty(), "every scripted event applies");
     }
     let conn = raw(&live.path);
     let live_dump = dump(&conn);
@@ -78,7 +78,7 @@ fn replay_rebuilding_the_read_models_from_events_gives_the_live_state() {
     assert_eq!(dump(&conn), live_dump);
 
     let other = temp_store();
-    service(other.store.clone(), &world, now()).receive(world.workpack_id, world.events.clone()).unwrap();
+    service(other.store.clone(), now()).receive(world.workpack_id, world.events.clone()).unwrap();
     assert_eq!(dump(&raw(&other.path)), live_dump, "a PC that receives the whole log at once agrees");
 }
 
@@ -86,7 +86,7 @@ fn replay_rebuilding_the_read_models_from_events_gives_the_live_state() {
 fn the_readiness_trend_gets_a_row_only_when_a_section_changes() {
     let world = scripted_tender();
     let t = temp_store();
-    let pc = service(t.store.clone(), &world, now());
+    let pc = service(t.store.clone(), now());
     for event in &world.events {
         pc.receive(world.workpack_id, vec![event.clone()]).unwrap();
     }
@@ -119,7 +119,7 @@ fn t_01_a_version_refused_after_a_late_event_leaves_the_read_model() {
     let publish = w.draft(w.hse_lead, EventBody::SectionVersionPublished(body)).unwrap();
 
     let t = temp_store();
-    let pc = service(t.store.clone(), &w, now());
+    let pc = service(t.store.clone(), now());
     pc.receive(w.workpack_id, w.events.clone()).unwrap();
     pc.receive(w.workpack_id, vec![publish.clone()]).unwrap();
     let conn = raw(&t.path);
@@ -132,7 +132,7 @@ fn t_01_a_version_refused_after_a_late_event_leaves_the_read_model() {
 
     let other = temp_store();
     let all: Vec<RecordedEvent> = w.events.iter().cloned().chain([import, publish]).collect();
-    service(other.store.clone(), &w, now()).receive(w.workpack_id, all).unwrap();
+    service(other.store.clone(), now()).receive(w.workpack_id, all).unwrap();
     assert_eq!(dump(&raw(&other.path)), dump(&conn));
 }
 
@@ -160,7 +160,7 @@ fn t_07_a_supersession_refused_after_a_late_event_is_undone_without_an_update() 
         .unwrap();
 
     let t = temp_store();
-    let pc = service(t.store.clone(), &w, now());
+    let pc = service(t.store.clone(), now());
     pc.receive(w.workpack_id, w.events.clone()).unwrap();
     pc.receive(w.workpack_id, vec![retire.clone()]).unwrap();
     let conn = raw(&t.path);
@@ -172,7 +172,7 @@ fn t_07_a_supersession_refused_after_a_late_event_is_undone_without_an_update() 
 
     let other = temp_store();
     let all: Vec<RecordedEvent> = w.events.iter().cloned().chain([withdraw, retire]).collect();
-    service(other.store.clone(), &w, now()).receive(w.workpack_id, all).unwrap();
+    service(other.store.clone(), now()).receive(w.workpack_id, all).unwrap();
     assert_eq!(dump(&raw(&other.path)), dump(&conn));
 }
 
@@ -294,7 +294,7 @@ fn f5_a_decoy_work_pack_reusing_a_tenders_ids_keeps_none_of_the_real_tender_out(
     assert!(decoy.state().requirements.keys().all(|r| real_state.requirements.contains_key(r)));
 
     let t = temp_store();
-    let pc = service(t.store.clone(), &real, now());
+    let pc = service(t.store.clone(), now());
     pc.receive(decoy.workpack_id, decoy.events.clone()).unwrap();
     pc.receive(real.workpack_id, real.events.clone()).unwrap();
 
@@ -314,7 +314,7 @@ fn f5_a_decoy_work_pack_reusing_a_tenders_ids_keeps_none_of_the_real_tender_out(
 fn f5_an_event_name_held_in_another_work_pack_never_keeps_the_real_event_out() {
     let real = scripted_tender();
     let t = temp_store();
-    let pc = service(t.store.clone(), &real, now());
+    let pc = service(t.store.clone(), now());
     let mut squat = real.events[1].clone();
     squat.meta.workpack_id = workpack(51);
     pc.receive(workpack(51), vec![squat]).unwrap();

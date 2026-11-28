@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_shred.sql"),
     include_str!("../migrations/0006_reminders.sql"),
     include_str!("../migrations/0007_names.sql"),
+    include_str!("../migrations/0008_fold.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -74,9 +75,13 @@ mod tests {
             to_version(&mut conn, start).unwrap();
             assert_eq!(version(&conn), i64::try_from(start).unwrap());
             if start >= 1 {
+                // The clock column went with version 8.
+                let (columns, values) = if start < 8 { (", hlc", ", '1:0000'") } else { ("", "") };
                 conn.execute(
-                    "INSERT INTO sync_event (event_id, workpack_id, device_id, hlc, event_type, event)
-                     VALUES ('e1', 'w1', 'd1', '1:0000', 'TenderCreated', '{}')",
+                    &format!(
+                        "INSERT INTO sync_event (event_id, workpack_id, device_id{columns}, event_type, event)
+                         VALUES ('e1', 'w1', 'd1'{values}, 'TenderCreated', '{{}}')"
+                    ),
                     [],
                 )
                 .unwrap();

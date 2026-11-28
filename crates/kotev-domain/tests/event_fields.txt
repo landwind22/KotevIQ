@@ -26,11 +26,10 @@ DocumentAdded.readability.pages_scanned
 DocumentAdded.readability.pages_unreadable
 DocumentAdded.readability.password_protected
 DocumentAdded.sha256
+HandOver.to
 ImportedForPolish.round
-KeyEpochRotated.cut_offs
-KeyEpochRotated.cut_offs.device_id
-KeyEpochRotated.cut_offs.last_seq
 KeyEpochRotated.new_epoch
+KeyEpochRotated.removed
 ManifestPublished.entries
 ManifestPublished.entries.evidence
 ManifestPublished.entries.evidence.content_hash
@@ -95,6 +94,9 @@ SectionVersionPublished.parent_version_id
 SectionVersionPublished.section_id
 SectionVersionPublished.seq
 SectionVersionPublished.version_id
+ShredConfirmed.request
+TakeOver.from
+TakeOver.keep
 TenderCreated.buyer
 TenderCreated.jurisdiction
 TenderCreated.org_id
@@ -103,5 +105,6 @@ TenderCreated.sections
 TenderCreated.sections.department
 TenderCreated.sections.owner_key_id
 TenderCreated.sections.section_id
+TenderCreated.sequencer
 TenderCreated.title
 TenderShredRequested.reason

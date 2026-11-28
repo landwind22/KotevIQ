@@ -44,7 +44,7 @@ fn two_tenders() -> (TempStore, World, MilestoneId) {
         }),
     );
     let t = temp_store();
-    service(t.store.clone(), &world, world.now).receive(world.workpack_id, world.events.clone()).unwrap();
+    service(t.store.clone(), world.now).receive(world.workpack_id, world.events.clone()).unwrap();
     raw(&t.path)
         .execute(
             "INSERT INTO tender (tender_id, org_id, title, status, critical, key_epoch, created_at)

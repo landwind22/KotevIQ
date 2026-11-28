@@ -1,4 +1,4 @@
-//! Licensing: signed licence files, offline activation and the roster.
+//! Licensing: signed licence files, offline activation and the key ring.
 //!
 //! A licence is a small file signed by the vendor with Ed25519. It ties one key to one PC
 //! and carries the organisation's package and an expiry time. A PC checks it offline against

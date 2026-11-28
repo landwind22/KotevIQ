@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use kotev_app::ports::{
     AuditLog, Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, ObjectName, PortError, PortErrorKind,
-    PortResult, ReadinessCalculator, RosterSource, Tombstone, Transport, WorkPackStore,
+    PortResult, ReadinessCalculator, Tombstone, Transport, WorkPackStore,
 };
 use kotev_app::{Bus, Deps, WorkPackService};
 use kotev_domain::audit::{AuditEntry, AuditRecord, seal};
 use kotev_domain::event::{Draft, RecordedEvent};
 use kotev_domain::ids::{DeviceId, EventId, Salt, SectionId, Uuid7, WorkpackId};
-use kotev_domain::org::Roster;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::state::TenderState;
@@ -186,8 +185,7 @@ impl WorkPackStore for MemoryStore {
         let held: BTreeSet<EventId> =
             inner.events.get(&commit.workpack_id).into_iter().flatten().map(|e| e.meta.event_id).collect();
         let waiting = inner.outbox.iter().any(|id| held.contains(id) && !inner.uploaded.contains(id));
-        let tombstone =
-            commit.fold.state.tender.as_ref().and_then(|tender| Some(Tombstone { shredded_at: tender.shredded_at? }));
+        let tombstone = commit.fold.shredded.map(|shredded| Tombstone { shredded_at: shredded.at() });
         if let Some(tombstone) = tombstone
             && !waiting
         {
@@ -224,16 +222,6 @@ impl AuditLog for MemoryStore {
 
     fn records(&self) -> PortResult<Vec<AuditRecord>> {
         Ok(self.inner.lock().expect("store lock").audit.clone())
-    }
-}
-
-/// The same roster for every Work Pack.
-#[derive(Debug, Clone)]
-pub struct FixedRoster(pub Roster);
-
-impl RosterSource for FixedRoster {
-    fn roster(&self, _workpack_id: WorkpackId) -> PortResult<Roster> {
-        Ok(self.0.clone())
     }
 }
 
@@ -334,13 +322,7 @@ pub struct Pc {
 
 impl Pc {
     /// `id_base` must differ between PCs in one test, so their identifiers never collide.
-    pub fn new(
-        device_id: DeviceId,
-        roster: Roster,
-        now: UtcMillis,
-        id_base: u64,
-        readiness: Arc<dyn ReadinessCalculator>,
-    ) -> Self {
+    pub fn new(device_id: DeviceId, now: UtcMillis, id_base: u64, readiness: Arc<dyn ReadinessCalculator>) -> Self {
         let store = Arc::new(MemoryStore::default());
         let clock = Arc::new(ManualClock::at(now));
         let policy = Arc::new(MemoryPolicy::default());
@@ -352,7 +334,6 @@ impl Pc {
             names: Arc::new(FakeNames),
             digest: Arc::new(FakeDigest),
             readiness,
-            rosters: Arc::new(FixedRoster(roster)),
             policy: policy.clone(),
         };
         Self { service: WorkPackService::new(deps, bus.clone()), store, clock, policy, bus, device_id }
@@ -362,7 +343,7 @@ impl Pc {
 #[cfg(test)]
 mod tests {
     use kotev_domain::event::{EventBody, EventPayload, TenderSubmitted};
-    use kotev_domain::hlc::Hlc;
+    use kotev_domain::org::Role;
 
     use super::*;
     use crate::fixtures::{id, ts, workpack};
@@ -373,13 +354,14 @@ mod tests {
             key_epoch: 1,
             device_id: id(102),
             payload: EventPayload {
-                v: 1,
+                rules: 1,
                 salt: counted_salt(1),
-                seq: 1,
-                hlc: Hlc::new(1, 0),
                 author_key_id: id(2),
-                created_at: ts("2027-01-10T09:00:00Z"),
-                prev_event_ids: Vec::new(),
+                office: Role::BidManager,
+                own_prev: None,
+                after: BTreeSet::new(),
+                written_at: ts("2027-01-10T09:00:00Z"),
+                order: Vec::new(),
                 body: EventBody::TenderSubmitted(TenderSubmitted {}),
             },
         }
@@ -397,9 +379,11 @@ mod tests {
         ];
         for edit in [
             |p: &mut EventPayload| p.salt = counted_salt(2),
-            |p: &mut EventPayload| p.seq = 2,
-            |p: &mut EventPayload| p.hlc = Hlc::new(1, 1),
-            |p: &mut EventPayload| p.prev_event_ids.push(crate::fixtures::event(1)),
+            |p: &mut EventPayload| p.office = Role::Authority,
+            |p: &mut EventPayload| p.own_prev = Some(crate::fixtures::event(1)),
+            |p: &mut EventPayload| _ = p.after.insert(crate::fixtures::event(1)),
+            |p: &mut EventPayload| p.written_at = ts("2027-01-10T09:00:01Z"),
+            |p: &mut EventPayload| p.order.push(crate::fixtures::event(1)),
         ] {
             let mut other = draft();
             edit(&mut other.payload);

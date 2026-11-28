@@ -1,24 +1,25 @@
-//! Properties of the event fold: every PC converges on the same state, a refused event
-//! changes nothing, and the tender invariants hold after any sequence of events.
+//! Properties of the tender rules: a refused event changes nothing, the tender invariants hold
+//! after any sequence of events, and the synced schema is exactly the reviewed field list. The
+//! fold's own invariants are in `fold_invariants.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use kotev_domain::DomainError;
 use kotev_domain::event::{
-    ApprovalReleased, CriticalFlagSet, CutOff, DeadlineChanged, DeadlineConfirmed, DocumentAdded, Draft, EventBody,
-    EventPayload, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet,
-    MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded,
-    RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed,
-    SectionVersionPublished, ShredReason, Superseded, TenderCreated, TenderShredRequested, TenderSubmitted,
+    ApprovalReleased, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, HandOver,
+    ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet, MissingItemOpened,
+    MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded, RecordedEvent,
+    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed,
+    SectionVersionPublished, ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
+    TenderSubmitted,
 };
-use kotev_domain::hlc::Hlc;
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{
-    ApprovalId, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, ReqId, Salt, SectionId,
-    Uuid7, VersionId, WorkpackId,
+    ApprovalId, DeadlineChangeId, DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
+    VersionId, WorkpackId,
 };
 use kotev_domain::org::{Actor, Department, Role};
-use kotev_domain::state::{Fold, Rejection, TenderState};
+use kotev_domain::state::{Author, Place, TenderState};
 use kotev_domain::tender::{
     Confidence, DocKind, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport, RequirementKind,
     RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
@@ -50,77 +51,6 @@ fn history() -> World {
     w
 }
 
-#[test]
-fn two_owners_writing_offline_converge_whichever_arrives_first() {
-    let (mut w, _) = World::open_tender(|_| vec![]);
-    let hse = w.version_body(w.hse_section);
-    let fin = w.version_body(w.finance_section);
-    let a = w.draft(w.hse_lead, EventBody::SectionVersionPublished(hse)).unwrap();
-    let b = w.draft(w.finance_lead, EventBody::SectionVersionPublished(fin)).unwrap();
-    assert_eq!(a.payload.prev_event_ids, b.payload.prev_event_ids, "neither had seen the other");
-
-    let base = w.events.clone();
-    let hse_first = Fold::of(&w.roster, base.iter().chain([&a, &b]));
-    let fin_first = Fold::of(&w.roster, base.iter().chain([&b, &a]));
-    assert_eq!(hse_first, fin_first);
-    assert_eq!(hse_first.heads, BTreeSet::from([a.meta.event_id, b.meta.event_id]));
-    assert_eq!(hse_first.rejected, [] as [kotev_domain::state::Rejection; 0]);
-    assert_eq!(hse_first.state.sections.values().filter(|s| s.versions.len() == 1).count(), 2);
-}
-
-#[test]
-fn an_event_waits_until_its_parents_arrive() {
-    let w = history();
-    let (last, earlier) = w.events.split_last().unwrap();
-    let (parent, rest) = earlier.split_last().unwrap();
-
-    let without_parent = Fold::of(&w.roster, rest.iter().chain([last]));
-    assert_eq!(without_parent.pending, [last.meta.event_id]);
-    assert!(!without_parent.applied.contains(&last.meta.event_id));
-    assert_eq!(without_parent.state, Fold::of(&w.roster, rest).state);
-    assert_eq!(without_parent.clock, Fold::of(&w.roster, rest).clock, "a pending event does not move the clock");
-
-    let complete = Fold::of(&w.roster, rest.iter().chain([last, parent]));
-    assert_eq!(complete.pending, [] as [kotev_domain::ids::EventId; 0]);
-    assert_eq!(complete, w.fold());
-}
-
-#[test]
-fn c_08_a_device_cannot_reuse_a_clock_value() {
-    let w = history();
-    let original = w.events.last().unwrap();
-    let mut replay: RecordedEvent = original.clone();
-    replay.meta.event_id = event(9_999_999);
-    replay.payload.seq += 1;
-    replay.payload.body = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
-
-    let fold = Fold::of(&w.roster, w.events.iter().chain([&replay]));
-    let refused: Vec<_> = fold.rejected.iter().map(|r| r.reason.clone()).collect();
-    assert_eq!(refused, [DomainError::ClockNotIncreasing]);
-    assert_eq!(fold.applied.len(), w.events.len());
-}
-
-#[test]
-fn an_event_from_an_unregistered_pc_is_refused() {
-    let mut w = history();
-    let mut forged = w.draft(w.authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true })).unwrap();
-    forged.meta.device_id = w.device(w.hse_lead);
-    forged.payload.seq = w.fold().seqs[&forged.meta.device_id] + 1;
-
-    let fold = Fold::of(&w.roster, w.events.iter().chain([&forged]));
-    let refused: Vec<_> = fold.rejected.iter().map(|r| (r.event_id, r.reason.clone())).collect();
-    assert_eq!(refused, [(forged.meta.event_id, DomainError::UnknownAuthor)]);
-    assert!(!fold.state.tender.unwrap().critical);
-}
-
-#[test]
-fn a_locally_written_event_sorts_after_everything_its_author_had_seen() {
-    let w = history();
-    for (earlier, later) in w.events.iter().zip(w.events.iter().skip(1)) {
-        assert!(later.payload.hlc > earlier.payload.hlc);
-    }
-}
-
 /// Key, PC and role. The finance lead's key has a second PC, the successor's (UC-16), so
 /// random sequences keep writing on a key after a rotation removes its first PC.
 const ACTORS: [(u64, u64, Role); 5] = [
@@ -131,50 +61,13 @@ const ACTORS: [(u64, u64, Role); 5] = [
     (4, 204, Role::DepartmentLead),
 ];
 
-fn actor() -> impl Strategy<Value = Actor> {
-    (0usize..ACTORS.len()).prop_map(|i| {
+/// An actor, wherever the fold may place its event, attested by the recovery key or not.
+fn actor() -> impl Strategy<Value = Author> {
+    let place = prop_oneof![Just(Place::Ordinary), Just(Place::Spine), Just(Place::Succession)];
+    (0usize..ACTORS.len(), place, any::<bool>()).prop_map(|(i, place, attested)| {
         let (key, device, role) = ACTORS[i];
-        Actor { key_id: id(key), device_id: id(device), role }
+        Author::new(&Actor { key_id: id(key), device_id: id(device), role }, place, attested)
     })
-}
-
-/// UC-16 as a history. The finance lead publishes from the old PC. The Authority hands the
-/// key to a successor's PC and removes the old one in a rotation. The old PC, which has not
-/// seen that, publishes once more. Then the successor publishes on the same key.
-/// Returns the world, the old PC's late event and the two versions that stand.
-fn handover() -> (World, EventId, [VersionId; 2]) {
-    let (mut w, _) = World::open_tender(|_| vec![]);
-    let from_old_pc = w.publish(w.finance_lead, w.finance_section);
-    let mut offline = w.clone();
-    let old_pc = w.replace_device(w.finance_lead, id(204));
-    let rotation = w.rotation(2, [old_pc.device_id]);
-    w.write(w.authority, EventBody::KeyEpochRotated(rotation));
-
-    let body = EventBody::SectionVersionPublished(w.version_body(w.finance_section));
-    offline.now = w.now;
-    let late = offline.draft_as(old_pc, body).expect("the old PC's own view still allows it");
-    let late_id = late.meta.event_id;
-    w.events.push(late);
-    w.now = UtcMillis::new(w.now.get() + 1_000).unwrap();
-
-    let from_successor = w.publish(w.finance_lead, w.finance_section);
-    (w, late_id, [from_old_pc, from_successor])
-}
-
-#[test]
-fn uc_16_everything_a_pc_wrote_before_its_removal_stays_applied_and_its_later_event_is_refused() {
-    let (w, late, versions) = handover();
-    let fold = w.fold();
-
-    let refused: Vec<_> = fold.rejected.iter().map(|r| (r.event_id, r.reason.clone())).collect();
-    assert_eq!(refused, [(late, DomainError::NotAllowed)], "only the removed PC's later event");
-    assert_eq!(fold.applied.len(), w.events.len() - 1);
-    assert_eq!(fold.pending, [] as [EventId; 0]);
-    let section = &fold.state.sections[&w.finance_section];
-    assert_eq!(section.versions.iter().map(|v| v.version_id).collect::<Vec<_>>(), versions);
-    assert!(section.versions.iter().all(|v| v.author_key_id == w.finance_lead), "one key, two PCs");
-    assert_eq!(fold.state.removed_devices, BTreeMap::from([(id::<DeviceId>(104), 1)]));
-    assert_eq!(fold.state.tender.unwrap().key_epoch, 2);
 }
 
 /// Picks one of the identifiers the scripted history uses, or one of two it has never seen,
@@ -299,6 +192,7 @@ fn set_up() -> impl Strategy<Value = EventBody> {
             buyer: None,
             reference_no: None,
             jurisdiction: None,
+            sequencer: id(101),
             sections: vec![
                 SectionSeed { section_id: id(60), department: Department::Hse, owner_key_id: id(3) },
                 SectionSeed { section_id: id(61), department: Department::Finance, owner_key_id: id(4) },
@@ -408,14 +302,16 @@ fn rounds_and_close() -> impl Strategy<Value = EventBody> {
             let outcome = if withdrawn { Outcome::Withdrawn } else { Outcome::Lost };
             EventBody::OutcomeRecorded(OutcomeRecorded { outcome, retention_days })
         }),
-        (1u32..4, prop::collection::vec((device(), 0u64..4), 0..2)).prop_map(|(new_epoch, removed)| {
-            let cut_offs = removed.into_iter().map(|(device_id, last_seq)| CutOff { device_id, last_seq }).collect();
-            EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, cut_offs })
-        }),
+        (1u32..4, prop::collection::btree_set(device(), 0..2))
+            .prop_map(|(new_epoch, removed)| EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, removed })),
+        device().prop_map(|to| EventBody::HandOver(HandOver { to })),
+        (device(), proptest::option::of((1u64..4).prop_map(event)))
+            .prop_map(|(from, keep)| EventBody::TakeOver(TakeOver { from, keep })),
         any::<bool>().prop_map(|retention| {
             let reason = if retention { ShredReason::RetentionReached } else { ShredReason::ClientRequested };
             EventBody::TenderShredRequested(TenderShredRequested { reason })
         }),
+        (1u64..4).prop_map(|n| EventBody::ShredConfirmed(ShredConfirmed { request: event(n) })),
     ]
 }
 
@@ -426,58 +322,13 @@ fn body() -> impl Strategy<Value = EventBody> {
 /// A state part-way through the seeded history, so random steps start from every stage of a bid.
 fn starting_state() -> impl Strategy<Value = TenderState> {
     let w = seeded();
-    (0..=w.events.len()).prop_map(move |prefix| Fold::of(&w.roster, &w.events[..prefix]).state)
+    (0..=w.events.len()).prop_map(move |prefix| Fold::of(&w.events[..prefix]).state)
 }
 
 fn any_subset() -> impl Strategy<Value = Vec<RecordedEvent>> {
     let events = history().events;
     let len = events.len();
     subsequence(events, 0..=len)
-}
-
-/// Any clock value a modified client might sign: the smallest, one among the real events,
-/// and the largest.
-fn any_clock() -> impl Strategy<Value = Hlc> {
-    let start = World::new().now.get().unsigned_abs();
-    prop_oneof![
-        (0u64..10, any::<u16>()).prop_map(|(wall, counter)| Hlc::new(wall, counter)),
-        (0u64..30_000, any::<u16>()).prop_map(move |(ms, counter)| Hlc::new(start + ms, counter)),
-        any::<u16>().prop_map(|counter| Hlc::new(u64::MAX, counter)),
-    ]
-}
-
-/// Events signed by a modified client on one of `devices` (a key and its PC): any sequence
-/// number in `seqs`, any clock value, any body, and any of the real events as parents.
-fn forged(
-    base: &World,
-    devices: &'static [(u64, u64)],
-    seqs: std::ops::Range<u64>,
-) -> impl Strategy<Value = Vec<RecordedEvent>> + use<> {
-    let known: Vec<EventId> = base.events.iter().map(|e| e.meta.event_id).collect();
-    let (workpack_id, now) = (base.workpack_id, base.now);
-    let one = (proptest::sample::select(devices), seqs, any_clock(), subsequence(known, 0..=3), body());
-    let names = base.clone();
-    prop::collection::vec(one, 1..6).prop_map(move |events| {
-        let signed = (8_000_000u64..).zip(events).map(|(n, ((key, device), seq, hlc, parents, body))| {
-            let payload = EventPayload {
-                v: 1,
-                salt: Salt::from_bytes(u128::from(n).to_be_bytes()),
-                seq,
-                hlc,
-                author_key_id: id(key),
-                created_at: now,
-                prev_event_ids: parents,
-                body,
-            };
-            names.name(Draft { workpack_id, key_epoch: 1, device_id: id(device), payload })
-        });
-        signed.collect()
-    })
-}
-
-/// The events of `base` with the forged ones, in a random arrival order.
-fn delivered(base: &World, forged: Vec<RecordedEvent>) -> impl Strategy<Value = Vec<RecordedEvent>> + use<> {
-    Just(base.events.iter().cloned().chain(forged).collect::<Vec<_>>()).prop_shuffle()
 }
 
 fn step_time(step: usize) -> UtcMillis {
@@ -528,71 +379,9 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
 
     #[test]
-    fn the_fold_does_not_depend_on_arrival_order_or_duplicates(
-        shuffled in Just(history().events).prop_shuffle(),
-        duplicates in subsequence(history().events, 0..6),
-    ) {
-        let w = history();
-        let delivered: Vec<&RecordedEvent> = shuffled.iter().chain(&duplicates).collect();
-        prop_assert_eq!(Fold::of(&w.roster, delivered), w.fold());
-    }
-
-    #[test]
-    fn uc_16_a_handover_replays_in_full_in_any_arrival_order(
-        shuffled in Just(handover().0.events).prop_shuffle(),
-        duplicates in subsequence(handover().0.events, 0..4),
-    ) {
-        let (w, late, versions) = handover();
-        let fold = Fold::of(&w.roster, shuffled.iter().chain(&duplicates));
-        prop_assert_eq!(&fold, &w.fold());
-        let refused: Vec<_> = fold.rejected.iter().map(|r| r.event_id).collect();
-        prop_assert_eq!(refused, vec![late]);
-        let standing: Vec<_> = fold.state.sections[&w.finance_section].versions.iter().map(|v| v.version_id).collect();
-        prop_assert_eq!(standing, versions.to_vec());
-    }
-
-    #[test]
-    fn b_no_number_clock_value_or_arrival_order_lets_a_removed_pc_apply_an_event_its_removal_had_not_seen(
-        (forged, delivered) in forged(&handover().0, &[(4, 104)], 1..9)
-            .prop_flat_map(|forged| (Just(forged.clone()), delivered(&handover().0, forged))),
-    ) {
-        let (w, _, _) = handover();
-        let honest = w.fold();
-        let fold = Fold::of(&w.roster, &delivered);
-        for event in &forged {
-            let refusal = Rejection { event_id: event.meta.event_id, reason: DomainError::NotAllowed };
-            prop_assert!(fold.rejected.contains(&refusal), "seq {} at {}", event.payload.seq, event.payload.hlc);
-        }
-        // Nothing else moves: not the state, the clock, the heads or any PC's place in its sequence.
-        prop_assert_eq!(Fold { rejected: honest.rejected.clone(), ..fold }, honest);
-    }
-
-    #[test]
-    fn a_each_pc_applies_its_events_in_sequence_whatever_a_modified_client_signs_and_in_any_arrival_order(
-        (forged, delivered) in forged(&history(), &[(1, 101), (2, 102), (3, 103), (4, 104)], 1..12)
-            .prop_flat_map(|forged| (Just(forged.clone()), delivered(&history(), forged))),
-    ) {
-        let w = history();
-        let fold = Fold::of(&w.roster, &delivered);
-        prop_assert_eq!(&fold, &Fold::of(&w.roster, w.events.iter().chain(&forged)), "the arrival order changed the fold");
-        prop_assert_eq!(fold.applied.len() + fold.rejected.len() + fold.pending.len(), delivered.len());
-
-        let author: BTreeMap<EventId, (DeviceId, u64)> =
-            delivered.iter().map(|e| (e.meta.event_id, (e.meta.device_id, e.payload.seq))).collect();
-        let mut last: BTreeMap<DeviceId, u64> = BTreeMap::new();
-        for event_id in &fold.applied {
-            let (device_id, seq) = author[event_id];
-            let earlier = last.insert(device_id, seq);
-            prop_assert!(earlier.is_none_or(|earlier| seq > earlier), "{} applied seq {} after {:?}", device_id, seq, earlier);
-        }
-        assert_invariants(&fold.state)?;
-    }
-
-    #[test]
     fn any_subset_of_events_folds_without_inventing_state(subset in any_subset()) {
-        let w = history();
-        let fold = Fold::of(&w.roster, &subset);
-        prop_assert_eq!(fold.applied.len() + fold.rejected.len() + fold.pending.len(), subset.len());
+        let fold = Fold::of(&subset);
+        prop_assert_eq!(fold.judged.len() + fold.waiting.len() + fold.removed.len(), subset.len());
         assert_invariants(&fold.state)?;
     }
 
@@ -663,7 +452,10 @@ fn the_random_sequences_get_every_event_type_accepted() {
         "TenderSubmitted",
         "OutcomeRecorded",
         "KeyEpochRotated",
+        "HandOver",
+        "TakeOver",
         "TenderShredRequested",
+        "ShredConfirmed",
     ];
     let never: Vec<_> = all.iter().filter(|name| !accepted.contains(*name)).collect();
     assert!(never.is_empty(), "never accepted in 600 random sequences: {never:?}");

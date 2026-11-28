@@ -102,10 +102,9 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
   the Authority, and replacing a pinned key is written to the audit log
   ([runbook](../runbooks/enrol-a-pc.md)).
 - Revoking or reassigning a key rotates the tender keys. The removed PC is granted no key for
-  the new epoch, so it cannot read anything published after the next sync. The rotation cuts
-  the PC off at the last of its events the Authority's PC has settled. Every PC refuses each
-  event that PC numbers higher, whatever clock value it carries. What it wrote up to the cut-off
-  stays in the tender. Until a tender is rotated, the removed PC can still write to it
+  the new epoch, so it cannot read anything published after the next sync. It keeps exactly the
+  events the rotation had seen, and every PC counts each of its later events for nothing,
+  whatever time it claims. Until a tender is rotated, the removed PC can still write to it
   ([runbook](../runbooks/lost-or-departed-laptop.md)).
 - A PC that leaves keeps the keys it was granted. There is no forward secrecy
   ([ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md)).
@@ -127,27 +126,28 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
 
 ## How every PC reaches the same tender
 
-Each PC folds a tender's events into its state with one function (`Fold::of`). The events are
-sorted by hybrid logical clock, then device, then event ID. A key holder with a modified client
-can sign any clock value, so four rules decide what an event does, and none of them trusts a
-clock value (ADR-0024):
+Each PC folds a tender's events into its state with one function (`Fold::of`), and the result
+depends only on the set of events it holds, never on the order they arrived in or on any clock
+([ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md)). A key holder with a
+modified client can sign any content, so the rules read only data the party they judge cannot
+steer:
 
-1. **Removal.** The fold reads every key rotation before it applies any event. From a removed
-   PC, only the events the rotation was written after, numbered up to its cut-off, apply.
-   Every other event of that PC is refused.
-2. **Sequence.** A PC's events apply in the order of their sequence number. A higher number
-   waits as pending. A lower or repeated number is refused. Of two events with one device and
-   number, the one another PC has built on keeps the number.
-3. **Parents.** An event waits as pending until every event it names as a parent is settled.
-4. **Tender rules.** A settled event is applied or refused by the rules that judge a local
-   command, so a PC cannot accept locally what its peers would refuse.
+1. **Names.** Every event is named by the hash of its content, so one name holds one content
+   (ADR-0030).
+2. **The sequencer.** One Authority PC per tender orders events. Its own chain of events is the
+   spine. Each spine event closes a batch and lists that batch's events in the order they apply.
+   No other PC can change a closed batch. Every act the specification gives the Authority counts
+   only from the sequencer.
+3. **Removal.** A PC removed by a rotation keeps exactly the events that rotation had seen, refused
+   or applied, and every later event of it counts for nothing, whatever time it claims.
+4. **Waiting.** An event waits only while an event it names is missing.
+5. **Tender rules.** Each event is applied or refused by the rules that judge a local command, so a
+   PC cannot accept locally what its peers would refuse.
+6. **Time.** An event's time is its own claim, bounded by the spine events around it, so one
+   event's claim never moves another's.
 
-A refused or pending event does not move the fold's clock, so a clock value cannot freeze a
-tender. A PC does not store a synced event whose clock value is more than ten minutes ahead of
-its own clock. It holds the event, and a later pull takes it. That check reads the PC's clock,
-so it runs where events are received and not in the fold. The fold stays a function of the
-stored events alone. A PC whose clock runs more than ten minutes ahead has its events held by
-its peers until their clocks catch up. Alert N-19 warns its key holder.
+A verdict is Final once a spine event has closed its batch, and Provisional before. A PC whose
+clock is wrong raises alert N-19; a wrong clock never holds another PC's event back.
 
 Deadlines and dates depend on time zones. Every PC parses a zone name, and computes a date, from
 the zone database bundled with the app, never from the operating system's. So two PCs judge one

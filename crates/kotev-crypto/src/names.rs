@@ -75,9 +75,11 @@ impl EventNames for Sha256Names {
 mod tests {
     use std::sync::Arc;
 
+    use std::collections::BTreeSet;
+
     use kotev_domain::event::{EventBody, TenderSubmitted};
-    use kotev_domain::hlc::Hlc;
     use kotev_domain::ids::Salt;
+    use kotev_domain::org::Role;
     use kotev_testkit::World;
     use kotev_testkit::fixtures::{id, ts};
     use proptest::prelude::*;
@@ -90,13 +92,14 @@ mod tests {
             key_epoch: 1,
             device_id: id(102),
             payload: EventPayload {
-                v: 1,
+                rules: 1,
                 salt: Salt::from_bytes([salt; 16]),
-                seq: 1,
-                hlc: Hlc::new(1_799_571_600_000, 0),
                 author_key_id: id(2),
-                created_at: ts("2027-01-10T09:00:00Z"),
-                prev_event_ids: Vec::new(),
+                office: Role::BidManager,
+                own_prev: None,
+                after: BTreeSet::new(),
+                written_at: ts("2027-01-10T09:00:00Z"),
+                order: Vec::new(),
                 body: EventBody::TenderSubmitted(TenderSubmitted {}),
             },
         }
@@ -111,22 +114,23 @@ mod tests {
         assert_eq!(
             String::from_utf8(plaintext.clone()).unwrap(),
             concat!(
-                r#"{"v":1,"salt":"07070707070707070707070707070707","seq":1,"hlc":"1799571600000:0000","#,
-                r#""author_key_id":"01a0c450-6c02-7002-8000-000000000002","created_at":1799571600000,"#,
-                r#""prev_event_ids":[],"type":"TenderSubmitted","body":{}}"#
+                r#"{"rules":1,"salt":"07070707070707070707070707070707","#,
+                r#""author_key_id":"01a0c450-6c02-7002-8000-000000000002","office":"bid_manager","#,
+                r#""own_prev":null,"after":[],"written_at":1799571600000,"order":[],"#,
+                r#""type":"TenderSubmitted","body":{}}"#
             )
         );
         assert_eq!(
             content_hash(&plaintext).to_string(),
-            "975b0725ec64839e11537b60211ba57958d3fb6257961a2354c828a3888ae08c"
+            "3a980f6aff420c4bceabb2e9217759dd05bd3c36a274d55951b01e731a0b5337"
         );
         assert_eq!(
             Sha256Names.event_id(&draft).to_string(),
-            "10e1dca252c348d36a738ba28cb3e9bb86d216dc999fd1c3a82c0005fccfbbe9"
+            "d2a56349cf949b28060a1b47ed550170533e6b07e1f88618726b4e7e843cf8fc"
         );
         assert_eq!(
             Sha256Names.name_creation(draft).meta.workpack_id.to_string(),
-            "83e3d577b4ed9f50a8e85098ce90d4149fd2884cc5a76a6120345af2e9c4c721"
+            "14fe930ecce1ef25c56b413a9a5464b1acbc2c1127b4a1983b0a571f30ac0e03"
         );
     }
 
@@ -156,12 +160,12 @@ mod tests {
         fn two_different_payloads_never_share_a_name(
             a in any::<[u8; 16]>(),
             b in any::<[u8; 16]>(),
-            seq in 1u64..u64::MAX,
+            at in 0i64..4_000_000_000_000,
         ) {
             let (mut first, mut second) = (draft(0), draft(0));
             first.payload.salt = Salt::from_bytes(a);
             second.payload.salt = Salt::from_bytes(b);
-            second.payload.seq = seq;
+            second.payload.written_at = kotev_domain::time::UtcMillis::new(at).unwrap();
             prop_assume!(first.payload != second.payload);
             prop_assert_ne!(Sha256Names.event_id(&first), Sha256Names.event_id(&second));
         }

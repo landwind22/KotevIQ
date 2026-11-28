@@ -15,7 +15,7 @@ use kotev_desktop::{App, Config, Platform};
 use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
 };
-use kotev_domain::ids::{DocId, KeyId, ReqId, SectionId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Requirement, RequirementStatus};
 use kotev_domain::time::{Deadline, UtcMillis};
@@ -115,7 +115,7 @@ pub fn finance_section() -> SectionId {
 /// The tender `open_tender` opens: the name of the Bid Manager PC's creation event. The run
 /// is the same every time, so its name is too, and `open_tender` checks it.
 pub fn tender_id() -> WorkpackId {
-    "82741580994927f847bf653b6b0092409909374dcd16cc2fb9e2d7aad3be8676".parse().unwrap()
+    "2471be8c42d83c4971e933db3535443c0f7d2caa2d997e68633e39bdd6c7af4a".parse().unwrap()
 }
 
 pub fn itt() -> DocId {
@@ -210,13 +210,15 @@ pub fn itt_pages() -> ParsedDocument {
     }
 }
 
-pub fn tender() -> TenderCreated {
+/// The scripted tender, with `sequencer`, the Authority's PC, closing its batches.
+pub fn tender(sequencer: DeviceId) -> TenderCreated {
     TenderCreated {
         org_id: id(5),
         title: text("Gas Pipeline EPC, Lot 2"),
         buyer: Some("National Energy Authority".into()),
         reference_no: Some("NEA/2027/014".into()),
         jurisdiction: Some("NG".into()),
+        sequencer,
         sections: vec![
             SectionSeed { section_id: hse_section(), department: Department::Hse, owner_key_id: id(3) },
             SectionSeed { section_id: finance_section(), department: Department::Finance, owner_key_id: id(4) },
@@ -233,7 +235,7 @@ pub fn deadline() -> Deadline {
 pub fn open_tender(team: &Team) -> WorkpackId {
     team.set_clocks("2027-02-01T09:00:00Z");
     let bm = team.bid_manager.app();
-    let workpack_id = bm.open_work_pack(tender()).unwrap();
+    let workpack_id = bm.open_work_pack(tender(team.authority.app().device_id())).unwrap();
     assert_eq!(workpack_id, tender_id(), "the scripted tender's name");
     let pages = itt_pages();
     bm.execute(

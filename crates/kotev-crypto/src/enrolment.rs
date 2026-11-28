@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{DeviceId, KeyId, OrgId};
 
-use crate::directory::{self, VerifiedDirectory};
+use crate::directory::{self, DirectoryEntry, VerifiedDirectory};
 use crate::signature::VerifyingKey;
 
 /// The directory's Authority key is not the key whose code the key holder confirmed.
@@ -34,6 +34,10 @@ pub const WRONG_ORGANISATION: PortError = PortError::new(PortErrorKind::Denied, 
 /// This PC has not pinned an Authority key yet.
 pub const NOT_ENROLLED: PortError = PortError::new(PortErrorKind::Denied, "no authority key is pinned on this device");
 /// The pin cannot be read or written now.
+/// A newer directory drops a device the pinned one lists, or lists it with other keys, another
+/// licence key or another office. Entries never change once listed, so every PC reads an
+/// event's author the same; a role change is a new entry.
+pub const ENTRY_CHANGED: PortError = PortError::new(PortErrorKind::Invalid, "directory changes an entry it listed");
 pub const PIN_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "pinned directory");
 
 /// What a PC remembers about its organisation.
@@ -128,11 +132,19 @@ pub fn enrol(
 }
 
 /// Decides whether an enrolled PC takes a directory it was sent: only when it verifies under
-/// the pinned key, for the same organisation, with a serial not below the one stored.
+/// the pinned key, for the same organisation, with a serial not below the one stored, and
+/// keeps every entry the stored one lists, whose status alone may change.
 pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, VerifiedDirectory)> {
     let verified = directory::verify(directory_bytes, &pinned.authority, pinned.serial)?;
     if verified.org_id() != pinned.org_id {
         return Err(WRONG_ORGANISATION);
+    }
+    let held = directory::verify(&pinned.directory, &pinned.authority, 0)?;
+    let unchanged = |old: &DirectoryEntry| {
+        verified.entries().iter().any(|new| (new.device, new.key_id, new.role) == (old.device, old.key_id, old.role))
+    };
+    if !held.entries().iter().all(unchanged) {
+        return Err(ENTRY_CHANGED);
     }
     let next = Pinned { serial: verified.serial(), directory: directory_bytes.to_vec(), ..pinned.clone() };
     Ok((next, verified))
@@ -284,6 +296,21 @@ mod tests {
         assert_eq!(enrol(None, &signed, &org.code(), id(999), RePin::Refuse), Err(NOT_LISTED));
         org.directory.devices[1].status = DeviceStatus::Inactive;
         assert_eq!(enrol(None, &org.signed(2), &org.code(), id(LEAD_PC), RePin::Refuse), Err(NOT_LISTED));
+    }
+
+    #[test]
+    fn a_newer_directory_may_change_only_the_status_of_a_listed_entry() {
+        let mut org = org(121);
+        let pinned = org.pinned(1);
+        org.directory.devices[1].status = DeviceStatus::Inactive;
+        assert!(adopt(&pinned, &org.signed(2)).is_ok(), "a removed PC stays listed, inactive");
+        org.directory.devices[1].role = Role::BidManager;
+        assert_eq!(adopt(&pinned, &org.signed(3)), Err(ENTRY_CHANGED), "a role change is a new entry");
+        org.directory.devices[1].role = Role::DepartmentLead;
+        org.directory.devices[1].key_id = id(4);
+        assert_eq!(adopt(&pinned, &org.signed(3)), Err(ENTRY_CHANGED));
+        org.directory.devices.truncate(1);
+        assert_eq!(adopt(&pinned, &org.signed(3)), Err(ENTRY_CHANGED), "a listed PC is never dropped");
     }
 
     #[test]
