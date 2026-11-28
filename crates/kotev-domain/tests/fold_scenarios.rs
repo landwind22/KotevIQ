@@ -11,6 +11,7 @@ use kotev_domain::DomainError;
 use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, ShredReason};
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::EventId;
+use kotev_domain::org::Actor;
 use kotev_domain::org::Role::{Authority, DepartmentLead};
 use kotev_domain::tender::{DocKind, ReadabilityReport};
 use kotev_testkit::World;
@@ -110,6 +111,21 @@ fn c2_a_retention_shred_is_not_final_while_the_confirmation_is_written_before_re
     let f = w.fold(w.all());
     assert_eq!(verdict(&f, q), "A", "the request is valid in its own past");
     assert_eq!(f.shredded, None, "the confirmer's own clock is before retention");
+}
+
+#[test]
+fn c15_a_retention_shred_needs_a_confirmation_from_another_person_not_only_another_device() {
+    let mut w = Mini::new();
+    let (a1, m1) = (w.dev(Authority), w.dev(DepartmentLead));
+    // The Authority's own key, active on a second device it holds, confirms its own request.
+    let a1_second = Actor { device_id: m1.device_id, ..a1 };
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let o = w.seq(&a1, &[c], Some(c), outcome(), 10);
+    let q = w.seq(&a1, &[o], Some(o), shred(ShredReason::RetentionReached), 10 + i64::from(RETENTION));
+    w.ev(&a1_second, &[q], None, confirm(q), 20 + i64::from(RETENTION));
+    assert_eq!(w.fold(w.all()).shredded, None, "one person cannot request and confirm a shred");
+    w.ev(&m1, &[q], None, confirm(q), 20 + i64::from(RETENTION));
+    assert!(w.fold(w.all()).shredded.is_some(), "a second person's confirmation makes it final");
 }
 
 #[test]

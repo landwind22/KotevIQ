@@ -960,8 +960,9 @@ impl<'a> Graph<'a> {
         None
     }
 
-    /// A confirmation naming the request `r`, with `r` in its past, from another device not
-    /// removed by the spine of its own past, written at or after `until`.
+    /// A confirmation naming the request `r`, with `r` in its past, from another device and
+    /// another key (another person) not removed by the spine of its own past, written at or
+    /// after `until`.
     fn confirmed(&self, r: usize, until: UtcMillis) -> bool {
         let request = self.name(r);
         self.topo.iter().copied().any(|c| {
@@ -969,6 +970,7 @@ impl<'a> Graph<'a> {
             matches!(&event.payload.body, EventBody::ShredConfirmed(confirm) if confirm.request == request)
                 && self.past[c].has(r)
                 && self.device(c) != self.device(r)
+                && event.payload.author_key_id != self.events[r].payload.author_key_id
                 && event.payload.written_at >= until
                 && !self.walk(Scope::Before(c)).kept.contains_key(&self.device(c))
         })

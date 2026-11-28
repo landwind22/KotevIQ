@@ -28,7 +28,7 @@ use kotev_domain::DomainError;
 use kotev_domain::event::{
     EventBody, SectionVersionPublished, ShredConfirmed, ShredReason, TenderCreated, TenderShredRequested,
 };
-use kotev_domain::fold::Fold;
+use kotev_domain::fold::{Fold, Standing};
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
 use kotev_domain::time::{TzName, UtcMillis};
@@ -480,12 +480,18 @@ impl App {
         if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) }
     }
 
-    /// Confirms the tender's applied retention shred request from this PC. The rule for when an
-    /// honest PC may (its own clock past retention from when it first held the close) is not
-    /// enforced here yet.
+    /// Confirms the tender's applied retention shred request from this PC. A valid request is a
+    /// spine event and so Final at once; the check stays as a second guard on an act that
+    /// destroys the tender.
+    // shortcut: the rule that this PC's own clock is past retention counted from when it first
+    // held the close is not enforced, so a back-dated close is not caught here; nothing in the
+    // shell calls this yet, and unit 2b adds the rule before anything does.
     pub fn confirm_shred(&self, workpack_id: WorkpackId) -> Result<EventId, AppError> {
         let fold = self.service.view(workpack_id)?;
         let request = self.applied_shred_request(workpack_id, &fold)?.ok_or(DomainError::UnknownReference)?;
+        if !fold.verdict(request).is_some_and(|judged| matches!(judged.standing, Standing::Final { .. })) {
+            return Err(DomainError::NotAllowed.into());
+        }
         self.execute(workpack_id, EventBody::ShredConfirmed(ShredConfirmed { request }))
     }
 
