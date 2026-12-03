@@ -6,7 +6,7 @@
 //! when it opens it, and names this PC's own key holder.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -68,6 +68,7 @@ pub const ALREADY_THE_SEQUENCER: PortError =
 const STORE_FILE: &str = "kotev.db";
 const LOCAL_FILE: &str = "local.json";
 const SETTINGS_FILE: &str = "settings.json";
+const LOCK_FILE: &str = "kotev.lock";
 const MAX_LOCAL_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Where one PC keeps its data, and where its organisation keeps the Work Packs.
@@ -127,6 +128,9 @@ pub enum StartError {
     /// back to keeping its keys in a file (ADR-0020).
     #[error("this operating system has no secret store the app supports")]
     NoSecretStore,
+    /// The window or the headless reminder run already has this data folder open (ADR-0045).
+    #[error("another KotevIQ process is using this data folder")]
+    DataFolderInUse,
     #[error(transparent)]
     Port(#[from] PortError),
 }
@@ -298,6 +302,7 @@ pub struct App {
     entropy: Arc<dyn Entropy>,
     pub(crate) time_zone: TzName,
     local: Mutex<LocalState>,
+    _data_dir_lock_released_after_the_store: File,
 }
 
 impl App {
@@ -309,11 +314,16 @@ impl App {
 
     /// Opens, or on the first run creates, this PC's store and identity.
     ///
+    /// Refused with [`StartError::DataFolderInUse`] while another `App`, in this process or
+    /// another, has the data folder open, before a secret, the store or any file but the lock
+    /// file is touched.
+    ///
     /// The first run makes the store key and the device identity from the platform's random
     /// source and keeps them in its secret store. Later runs load them. A store file that the
     /// stored key does not open is refused, never replaced.
     pub fn open(config: &Config, platform: Platform) -> Result<Self, StartError> {
         fs::create_dir_all(&config.data_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+        let data_dir_lock = lock_data_dir(&config.data_dir)?;
         let db_key = store_key(platform.secrets.as_ref(), platform.entropy.as_ref())?;
         let identity =
             Arc::new(device_identity(platform.secrets.as_ref(), platform.ids.as_ref(), platform.entropy.as_ref())?);
@@ -359,6 +369,7 @@ impl App {
             entropy: platform.entropy,
             time_zone: platform.time_zone,
             local: Mutex::new(local),
+            _data_dir_lock_released_after_the_store: data_dir_lock,
         })
     }
 
@@ -496,9 +507,10 @@ impl App {
         let now = self.clock.now();
         let mut report = SyncReport { pushed: self.sync.push(), ..SyncReport::default() };
         report.offline = report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable);
-        let mut candidates = self.lock_local()?.workpacks.clone();
-        candidates.extend(discover(&self.workpack_dir));
-        for workpack_id in candidates {
+        let remembered = self.lock_local()?.workpacks.clone();
+        let new_workpacks: BTreeSet<WorkpackId> =
+            discover(&self.workpack_dir).into_iter().filter(|id| !remembered.contains(id)).collect();
+        for workpack_id in remembered.union(&new_workpacks).copied() {
             match self.sync.pull(workpack_id) {
                 Ok(pulled) => {
                     report.pulled.insert(workpack_id, pulled);
@@ -506,7 +518,7 @@ impl App {
                 Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => report.offline = true,
                 Err(error) => return Err(error),
             }
-            if self.service.view(workpack_id)?.state.tender.is_some() {
+            if new_workpacks.contains(&workpack_id) && self.service.view(workpack_id)?.state.tender.is_some() {
                 self.remember(workpack_id)?;
             }
         }
@@ -868,6 +880,23 @@ fn discover(root: &Path) -> Vec<WorkpackId> {
             name.parse::<WorkpackId>().ok().filter(|id| id.to_string() == name)
         })
         .collect()
+}
+
+/// One process per data folder: the own-history record lives in the OS secret store, which has
+/// no compare-and-set (ADR-0045). The operating system releases the lock when the process ends,
+/// so a crash never leaves the folder locked.
+fn lock_data_dir(data_dir: &Path) -> Result<File, StartError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(data_dir.join(LOCK_FILE))
+        .map_err(|_| DATA_DIR_UNAVAILABLE)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(StartError::DataFolderInUse),
+        Err(TryLockError::Error(_)) => Err(DATA_DIR_UNAVAILABLE.into()),
+    }
 }
 
 fn store_key(secrets: &dyn SecretStore, entropy: &dyn Entropy) -> PortResult<Zeroizing<[u8; 32]>> {

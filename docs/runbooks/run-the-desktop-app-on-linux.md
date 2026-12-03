@@ -91,7 +91,11 @@ The packages hold a debug build: an optimised build is refused while the updater
 ## What the first start creates
 
 - The data folder: `$XDG_DATA_HOME/KotevIQ`, or `~/.local/share/KotevIQ` when that is unset. It
-  holds the encrypted store `kotev.db`, `settings.json`, and the Work Pack folder `workpacks/`.
+  holds the encrypted store `kotev.db`, `settings.json`, the Work Pack folder `workpacks/`, and
+  the empty file `kotev.lock`. The KotevIQ process that has the folder open holds a lock on
+  `kotev.lock`, so only one process uses the folder at a time
+  ([ADR-0045](../adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md)).
+  Do not delete `kotev.lock` while the app runs: a second process would then lock a new file.
 - Two items in the login keyring, labelled `KotevIQ store-key` and `KotevIQ device-identity`,
   each with the attribute `application=KotevIQ`.
 
@@ -116,6 +120,7 @@ key does not open, and does not start until the data folder is gone too.
 |---|---|---|
 | The app exits at once with `NoSecretStore` | No Secret Service answers on the session bus, for example over SSH or in a container | Start it from a desktop session with the keyring unlocked |
 | A start fails with `os secret store` | The keyring took longer than two seconds or is locked | Unlock the keyring and start again |
+| A start fails with `another KotevIQ process is using this data folder` | The app is already open, or a `--deliver-due` reminder run is using the same data folder | Use the window that is already open. If none is open, wait a minute and start again. A process that crashed does not cause this: the operating system releases its lock when it ends |
 | The window is blank | A build from before ADR-0036, whose CSP blocked Tauri's isolation frame | Rebuild from the current tree |
 | The window shows "Could not connect to localhost" | Built without `tauri/custom-protocol` | Rebuild as in step 2 |
 | The window shows **Enrol this PC** | This PC is not enrolled | Expected on a new PC. Enrol it as in [how to enrol a PC](enrol-a-pc.md), or use `pnpm dev` to look at the other screens |

@@ -52,9 +52,10 @@ it.
 | [ADR-0039](ADR-0039-enrol-a-new-pc-from-the-app.md) | Enrol a new PC from the app: show its keys, then pin the Authority's key by a code read aloud | accepted | lead, not reviewed |
 | [ADR-0040](ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md) | Package the desktop app for Linux, build its shell in CI, and make the shipped bundle the default build | accepted | lead, not reviewed |
 | [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted; extended by ADR-0044 | lead, not reviewed |
-| [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted | lead, not reviewed |
+| [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted; its two desktop consequences closed by ADR-0045 | lead, not reviewed |
 | [ADR-0043](ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md) | The app takes over from the sequencer it sees, re-anchors with two shares, pulls before its first write and wipes a ceremony's stack | accepted | lead, not reviewed |
 | [ADR-0044](ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md) | Only the creator's PC confirms a retention shred, a take-over names further PCs, and no key epoch is used twice | accepted | lead, not reviewed |
+| [ADR-0045](ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md) | One process per data folder, and a sync folds only the Work Packs it does not remember | accepted | lead, not reviewed |
 
 ## Write a new record
 

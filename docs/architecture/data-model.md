@@ -360,7 +360,12 @@ of the store file. Those are ciphertext under the store key.
   `{agreement, attesting}`: the first wraps tender keys for the recovery slot, the second checks
   attestations. A directory that changes it is refused.
 - The OS key store holds, per Work Pack, the last own event a listing showed as uploaded
-  (`SecretName::OwnHistory`).
+  (`SecretName::OwnHistory`). The key store has no compare-and-set, so one process at a time
+  writes the record: `App::open` takes an exclusive lock on `kotev.lock` in the data folder and
+  holds it while the app runs, and a second process, the window or the headless reminder run, is
+  refused with `StartError::DataFolderInUse`. The operating system releases the lock when the
+  process ends, a crash included
+  ([ADR-0045](../adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md)).
 
 ## Narrow sync reads (migration 0011, ADR-0042)
 
@@ -379,4 +384,6 @@ narrow read for each:
 A pull reads every event only when it takes a new one, because `receive` folds the whole Work
 Pack. Measured at 50,000 events in the encrypted store: a sync that brings nothing new went from
 about nine full reads and three folds (9 to 35 seconds on a loaded test machine) to the names
-(about 0.1 seconds) and index lookups.
+(about 0.1 seconds) and index lookups. The desktop's `App::sync` also folds a Work Pack, but
+only while this PC does not remember it yet, to learn whether it now holds the tender
+(ADR-0045).

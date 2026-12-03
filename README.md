@@ -97,6 +97,10 @@ What works today, and what does not:
   reads no Work Pack in full, the clock alert discounts a PC's own absence and flags the
   Authority's clock on every PC, and one deleted or overwritten file in the folder is put back
   or granted again ([ADR-0042](docs/adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)).
+  The desktop app opens its data folder in one process at a time, so the window and the headless
+  reminder run can no longer undo each other's own-history record, and a sync that brings nothing
+  new no longer folds the tenders this PC already holds
+  ([ADR-0045](docs/adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md)).
   An independent review of the new take-over rules proved further attacks by a thief who keeps the
   stolen PC's keys and lists PCs of its own. They are fixed: only the PC that created a tender
   confirms its deletion after retention, a take-over names the PCs it removes, a rotation never

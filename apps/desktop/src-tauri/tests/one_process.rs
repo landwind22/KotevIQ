@@ -1,0 +1,89 @@
+//! One process per data folder (ADR-0045): the window and the headless reminder run never have
+//! one data folder open at once, because the own-history record in the OS key store has no
+//! compare-and-set.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::Pc;
+use kotev_crypto::entropy::SeededEntropy;
+use kotev_desktop::secrets::{MemorySecretStore, SecretName, SecretStore as _};
+use kotev_desktop::{App, Config, Platform, StartError};
+use kotev_domain::org::Role;
+use kotev_testkit::fakes::{ManualClock, SeqIds};
+use kotev_testkit::fixtures::{id, ts, tz};
+
+const HOLDER: &str = "a_process_that_holds_a_data_folder_until_it_is_killed";
+const DATA_DIR: &str = "KOTEV_TEST_HELD_DATA_DIR";
+const HOLDING: &str = "holding the data folder";
+
+#[test]
+fn adr_0045_a_second_app_on_one_data_folder_is_refused_until_the_first_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut pc = Pc::new(root.path(), "pc", id(1), Role::Authority, root.path(), 1);
+    let empty = Arc::new(MemorySecretStore::default());
+    let second = App::open(&pc.config(), Platform { secrets: empty.clone(), ..pc.platform() });
+    assert_eq!(second.err(), Some(StartError::DataFolderInUse));
+    assert_eq!(empty.load(SecretName::StoreKey).unwrap(), None, "the refused app made no key");
+    pc.app = None;
+    assert!(App::open(&pc.config(), pc.platform()).is_ok(), "the folder is free once the first app closes");
+}
+
+fn same_seeded_platform() -> Platform {
+    Platform {
+        secrets: Arc::new(MemorySecretStore::default()),
+        clock: Arc::new(ManualClock::at(ts("2027-02-01T08:00:00Z"))),
+        ids: Arc::new(SeqIds::from(1_000_000)),
+        entropy: Arc::new(SeededEntropy::new(1)),
+        time_zone: tz("Africa/Lagos"),
+    }
+}
+
+fn config(data_dir: &Path) -> Config {
+    Config { data_dir: data_dir.to_path_buf(), workpack_dir: data_dir.join("workpacks") }
+}
+
+#[test]
+fn adr_0045_another_process_is_refused_while_one_holds_the_data_folder_and_a_crash_frees_it() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("data");
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args([HOLDER, "--exact", "--ignored", "--nocapture"])
+        .env(DATA_DIR, &data_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(holder.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(said.any(|line| line == HOLDING), "the holder did not open the data folder");
+    assert_eq!(App::open(&config(&data_dir), same_seeded_platform()).err(), Some(StartError::DataFolderInUse));
+
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    // Windows may release a dead process's locks a little after it ends.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reopened = loop {
+        match App::open(&config(&data_dir), same_seeded_platform()) {
+            Err(StartError::DataFolderInUse) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            reopened => break reopened,
+        }
+    };
+    assert!(reopened.is_ok(), "the crashed holder still blocks the folder: {:?}", reopened.err());
+}
+
+#[test]
+#[ignore = "run by adr_0045_another_process_is_refused_while_one_holds_the_data_folder_and_a_crash_frees_it"]
+fn a_process_that_holds_a_data_folder_until_it_is_killed() {
+    let Some(data_dir) = std::env::var_os(DATA_DIR).map(PathBuf::from) else { return };
+    let _app = App::open(&config(&data_dir), same_seeded_platform()).unwrap();
+    println!("{HOLDING}");
+    std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+}

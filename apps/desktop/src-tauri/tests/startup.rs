@@ -90,17 +90,18 @@ fn adr_0020_a_store_the_stored_key_does_not_open_is_refused_and_left_as_it_was()
     let root = tempfile::tempdir().unwrap();
     let mut pc = Pc::new(root.path(), "pc", id(1), Role::Authority, root.path(), 1);
     let config = pc.config();
+    pc.app = None;
     let lost_keystore = Platform { secrets: Arc::new(MemorySecretStore::default()), ..pc.platform() };
     let denied = PortError::new(PortErrorKind::Denied, "the store key does not open the file");
     assert_eq!(App::open(&config, lost_keystore).err(), Some(StartError::Port(denied)));
-    pc.app = None;
     assert!(App::open(&config, pc.platform()).is_ok(), "the store still opens with its own key");
 }
 
 #[test]
 fn a_stored_secret_of_the_wrong_shape_is_refused() {
     let root = tempfile::tempdir().unwrap();
-    let pc = Pc::new(root.path(), "pc", id(1), Role::Authority, root.path(), 1);
+    let mut pc = Pc::new(root.path(), "pc", id(1), Role::Authority, root.path(), 1);
+    pc.app = None;
     let platform = pc.platform();
     platform.secrets.store(SecretName::DeviceIdentity, &[7; 79]).unwrap();
     assert_eq!(App::open(&pc.config(), platform).err(), Some(StartError::Port(kotev_desktop::app::SECRET_CORRUPT)));

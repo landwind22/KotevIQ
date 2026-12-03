@@ -24,6 +24,10 @@ use crate::error::CommandError;
 /// The argument the scheduled task passes.
 pub const DELIVER_DUE_FLAG: &str = "--deliver-due";
 
+/// The exit code of a run that found the data folder in use, by the app's window or another run:
+/// sysexits' `EX_TEMPFAIL`, try again later. That run synced and sent nothing (ADR-0045).
+pub const DATA_FOLDER_IN_USE: u8 = 75;
+
 /// No route is configured for the row's channel, or no address for its recipient.
 pub const NO_ROUTE: PortError = PortError::new(PortErrorKind::NotFound, "no route or address for this channel");
 
@@ -246,7 +250,11 @@ pub(crate) fn run_headless() -> ExitCode {
         .ok_or(StartError::Port(DATA_DIR_UNAVAILABLE))
         .and_then(|dir| Config::load(&dir).map_err(StartError::from))
         .and_then(|config| App::start(&config));
-    let Ok(app) = started else { return ExitCode::FAILURE };
+    let app = match started {
+        Ok(app) => app,
+        Err(StartError::DataFolderInUse) => return ExitCode::from(DATA_FOLDER_IN_USE),
+        Err(_) => return ExitCode::FAILURE,
+    };
     // A sync first: it also writes each retention confirmation that has come due (FR-23).
     let synced = app.sync();
     // shortcut: the routes' settings and the key holders' addresses are not stored yet, so this

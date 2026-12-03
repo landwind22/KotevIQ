@@ -12,6 +12,14 @@ every due email, push or SMS reminder is escalated on its first run. The screens
 A step that needs a screen says **not available in the app yet** and names the function that
 does the work.
 
+Reminders are sent by the headless run, `KotevIQ.exe --deliver-due`. The run needs the data
+folder to itself. While the app's window is open on the same PC, the run sends nothing and
+exits with code 75, which means try again later. The window does not send reminders yet, so a
+reminder that comes due while the window is open waits for the first run after the window
+closes. If the deadline passes first, that reminder is never sent. No scheduled task starts
+the run yet, so today no reminder is sent by itself
+([ADR-0045](../adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md)).
+
 ## Why a reminder is escalated
 
 The app escalates a reminder in four cases:
@@ -35,7 +43,8 @@ tender closes.
 
 1. Read the attempt log for the reminder. It shows each attempt's time, the route tried and a
    fixed error text. It never shows the message or the address. **Not available in the app
-   yet:** `App::reminder_log(notification_id)`.
+   yet:** `App::reminder_log(notification_id)`. An attempt marked late was sent after its time,
+   for example because the app's window was open when the reminder came due.
 2. If no route was tried, a route or an address is missing. Set it up in the organisation's
    settings. **Not available in the app yet.**
 3. If a route was tried and failed, check that route: the mail server's sign-in, the ntfy
