@@ -1,6 +1,7 @@
 // Every date, time and number the interface shows goes through here. Each formatter takes
 // an explicit IANA zone, so nothing ever renders in the browser's default zone.
 import { PlainDate, TzName, type UtcMillis } from "../../bindings/schema";
+import frenchZoneCities from "./zone-cities.fr.json";
 
 export type Language = "en" | "fr";
 const INTL_LOCALE: Record<Language, string> = { en: "en-GB", fr: "fr-FR" };
@@ -47,6 +48,14 @@ export function dateIn(at: UtcMillis | number, zone: TzName): PlainDate {
   return PlainDate.parse(new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "short" }).format(at));
 }
 
+export function formatRecent(at: UtcMillis, now: number, zone: TzName, lng: Language): string {
+  return dateIn(at, zone) === dateIn(now, zone) ? formatClock(at, zone, lng) : formatDayClock(at, zone, lng);
+}
+
+export function formatDaysAgo(at: UtcMillis, now: number, lng: Language): string {
+  return new Intl.RelativeTimeFormat(INTL_LOCALE[lng]).format(-Math.floor((now - at) / DAY), "day");
+}
+
 const UTC = TzName.parse("UTC");
 
 /** The day the core counts in (`TenderState::today`): the tender's zone, or UTC before the deadline is confirmed. */
@@ -70,8 +79,14 @@ export function formatPlainDate(date: PlainDate, lng: Language): string {
   }).format(Date.parse(`${date}T00:00:00Z`));
 }
 
-/** "Lagos" from "Africa/Lagos". */
-export const zoneCity = (zone: TzName): string => (zone.split("/").pop() ?? zone).replaceAll("_", " ");
+const FRENCH_CITIES: Readonly<Record<string, string>> = frenchZoneCities.cities;
+
+/**
+ * shortcut: CLDR keys a few renamed zones by their old IANA names (Asia/Calcutta, Europe/Kiev), so
+ * the new names read in English in French; add CLDR's zone aliases if a user reports one.
+ */
+export const zoneCity = (zone: TzName, lng: Language): string =>
+  (lng === "fr" ? FRENCH_CITIES[zone] : undefined) ?? (zone.split("/").pop() ?? zone).replaceAll("_", " ");
 
 /** Whole percent, rounded down from the core's basis points: 9899 shows 98%, never 99%. */
 export function formatPercent(basisPoints: number, lng: Language): string {
@@ -96,17 +111,22 @@ const DAY = 24 * HOUR;
 export type Countdown =
   | { kind: "days"; days: number; hours: number }
   | { kind: "hours"; hours: number; minutes: number }
-  | { kind: "passed"; hours: number; minutes: number };
+  | { kind: "passed"; hours: number; minutes: number }
+  | { kind: "passed_days"; days: number; hours: number };
 
-/** Time left to the deadline. The final 24 hours show hours and minutes, never "1 day". */
+const daysAndHours = (span: number) => ({ days: Math.floor(span / DAY), hours: Math.floor((span % DAY) / HOUR) });
+const hoursAndMinutes = (span: number) => ({
+  hours: Math.floor(span / HOUR),
+  minutes: Math.floor((span % HOUR) / MINUTE),
+});
+
 export function countdown(deadline: UtcMillis, now: number): Countdown {
   const left = deadline - now;
   if (left <= 0) {
     const over = now - deadline;
-    return { kind: "passed", hours: Math.floor(over / HOUR), minutes: Math.floor((over % HOUR) / MINUTE) };
+    return over < DAY ? { kind: "passed", ...hoursAndMinutes(over) } : { kind: "passed_days", ...daysAndHours(over) };
   }
-  if (left < DAY) return { kind: "hours", hours: Math.floor(left / HOUR), minutes: Math.floor((left % HOUR) / MINUTE) };
-  return { kind: "days", days: Math.floor(left / DAY), hours: Math.floor((left % DAY) / HOUR) };
+  return left < DAY ? { kind: "hours", ...hoursAndMinutes(left) } : { kind: "days", ...daysAndHours(left) };
 }
 
 function unit(n: number, u: "day" | "hour" | "minute", lng: Language): string {
@@ -119,7 +139,7 @@ function unit(n: number, u: "day" | "hour" | "minute", lng: Language): string {
 
 /** The two amounts of a countdown, already localised: ["12 days", "6 hr"]. */
 export function countdownParts(c: Countdown, lng: Language): [string, string] {
-  return c.kind === "days"
+  return "days" in c
     ? [unit(c.days, "day", lng), unit(c.hours, "hour", lng)]
     : [unit(c.hours, "hour", lng), unit(c.minutes, "minute", lng)];
 }

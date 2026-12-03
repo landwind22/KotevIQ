@@ -184,7 +184,8 @@ never appear without their word.
 - **Go Green** (`go-green`) on **Go Wash** (`go-wash`): the GO verdict, met requirements, bars at
   or above the GO threshold.
 - **Caution Amber** (`caution-amber`) on **Caution Wash** (`caution-wash`): INTERMEDIATE, partly
-  met, in progress, out-of-date material, and the offline notice.
+  met, in progress, out-of-date material, the offline notice, "Stale" when the PC has not synced
+  for a day, and a section with no requirements assigned.
 - **No-Go Red** (`nogo-red`) on **No-Go Wash** (`nogo-wash`): NO-GO, BLOCKED, open mandatory
   gates, unmet requirements, a passed deadline. The wash also tints a whole row or bucket item
   that blocks the bid.
@@ -201,6 +202,7 @@ never appear without their word.
 
 The `night-*` tokens are the same roles in the dark theme. `src/shared/ui/theme.css` switches them
 on `prefers-color-scheme` unless the person chose a theme (`data-theme` on the root).
+`public/theme-boot.js` sets that choice before the first paint, so it never flashes.
 
 ### Named Rules
 **The Word-Shape-Colour Rule.** A state hue never appears alone. Every verdict carries its word
@@ -286,13 +288,22 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 - **Focus:** 3px Focus Blue outline, 2px offset, on every focusable element.
 - **Source button** (workspace): same shape with a page icon; opens the tender document at the
   cited page.
+- **One component:** `src/shared/ui/button.tsx` draws every outlined button (the theme toggle,
+  Try again, the drawer's Close, the source button). There is one size.
 
 ### Verdict chips (signature)
 - **Style:** 24px tall, 4px radius, 1px border in the state hue, the state wash behind, a 16px
   icon and the word in Label type. BLOCKED uses a 2px border; Not scored uses a dashed Border
   Rule border.
 - **Rule:** an open mandatory gate shows BLOCKED whatever the band says; nothing to score shows
-  "Not scored", never GO.
+  "Not scored", never GO, and the section's row adds "No requirements assigned" in Caution Amber,
+  because an empty section is a gap in the bid.
+
+### Status chips (workspace)
+- **Style:** the verdict chip's shape and Label type (`src/shared/ui/chip.tsx` draws both) with no
+  wash, so a lead's claim never reads as the core's verdict. Each status carries the shape of its
+  state: tick for Met, half disc for Partly met and In progress, cross for Not met and Not found,
+  dashed ring for Assigned and Awaiting assignment.
 
 ### Tiles
 - **Style:** four cells in one Clean Sheet strip with a Border Rule outline and rules between

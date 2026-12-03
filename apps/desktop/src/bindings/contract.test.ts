@@ -59,6 +59,24 @@ describe("the bindings contract", () => {
     expect(error.issues.map((i) => i.message)).toEqual(["open gates disagree with lines"]);
   });
 
+  it("c_11_refuses_a_workspace_scored_for_another_section", async () => {
+    const world = leadWorld();
+    const workspace = world.sections[ids.key.hse];
+    if (!workspace) throw new Error("fixture changed");
+    workspace.readiness.section_id = ids.section.legal;
+    const error = await refusal(apiFor(world).mySection({ tenderId }));
+    expect(error.issues.map((i) => i.message)).toEqual(["readiness is for another section"]);
+  });
+
+  it("fr_41_refuses_a_workspace_whose_gate_count_disagrees_with_its_lines", async () => {
+    const world = leadWorld();
+    const workspace = world.sections[ids.key.hse];
+    if (!workspace) throw new Error("fixture changed");
+    workspace.readiness.gate_open = 0;
+    const error = await refusal(apiFor(world).mySection({ tenderId }));
+    expect(error.issues.map((i) => i.message)).toEqual(["open gates disagree with lines"]);
+  });
+
   it("c_19_refuses_a_field_it_does_not_know_such_as_a_path", async () => {
     const world = leadWorld();
     const section = world.sections[ids.key.hse];

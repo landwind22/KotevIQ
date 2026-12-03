@@ -1,21 +1,24 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { PlainDate, Requirement, SectionWorkspace, TenderId } from "../../bindings/schema";
+import type { PlainDate, Requirement, ScoreLine, SectionWorkspace, TenderId } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import { tenderToday } from "../../shared/i18n/format";
+import { VerdictChip } from "../../shared/ui/band";
+import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
+import { Chip, type ChipLook } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
-import { BlockedIcon, PageIcon } from "../../shared/ui/icons";
+import { BlockedIcon, GoIcon, IntermediateIcon, NoGoIcon, PageIcon, UnscoredIcon } from "../../shared/ui/icons";
 import { MaterialItem } from "../../shared/ui/material";
 
-const STATUS_TONE: Record<Requirement["status"], string> = {
-  extracted: "text-ink-2 border-rule-strong border-dashed",
-  assigned: "text-ink-2 border-rule-strong",
-  in_progress: "text-mid border-mid",
-  met: "text-go border-go",
-  partly_met: "text-mid border-mid",
-  not_met: "text-nogo border-nogo",
-  not_found: "text-nogo border-nogo",
+const STATUS_LOOK: Record<Requirement["status"], ChipLook> = {
+  extracted: { icon: UnscoredIcon, className: "text-ink-2 border-rule-strong border-dashed" },
+  assigned: { icon: UnscoredIcon, className: "text-ink-2 border-rule-strong" },
+  in_progress: { icon: IntermediateIcon, className: "text-mid border-mid" },
+  met: { icon: GoIcon, className: "text-go border-go" },
+  partly_met: { icon: IntermediateIcon, className: "text-mid border-mid" },
+  not_met: { icon: NoGoIcon, className: "text-nogo border-nogo" },
+  not_found: { icon: NoGoIcon, className: "text-nogo border-nogo" },
 };
 
 function SourceButton({ requirement, workspace }: { requirement: Requirement; workspace: SectionWorkspace }) {
@@ -28,68 +31,59 @@ function SourceButton({ requirement, workspace }: { requirement: Requirement; wo
     document: doc?.file_name ?? t("workspace.unknownDocument"),
   });
   return (
-    <button
-      type="button"
-      onClick={() => api.openSource({ docId: requirement.doc_id, page: requirement.page })}
-      className="inline-flex min-h-8 items-center gap-1.5 rounded-sm border border-rule-strong bg-sheet px-2.5 text-left text-sm hover:bg-paper"
-    >
+    <Button onClick={() => api.openSource({ docId: requirement.doc_id, page: requirement.page })}>
       <PageIcon />
       {label}
-    </button>
+    </Button>
   );
 }
 
-/**
- * The core's own rule (kotev-readiness `explain`, `Requirement::blocks_gate`): a "met" claim whose
- * every document has expired scores nothing, and a pass/fail requirement short of full blocks the bid.
- * shortcut: the workspace re-derives this one reason from the core's rule; send each requirement's
- * score line in SectionWorkspace (src-tauri views.rs) and read it here instead.
- */
-function expiredClaim(requirement: Requirement, today: PlainDate): boolean {
-  return (
-    requirement.status === "met" &&
-    !requirement.override_reason &&
-    requirement.evidence.length > 0 &&
-    requirement.evidence.every((e) => e.expires_on !== null && e.expires_on < today)
-  );
-}
+const QUALIFIES_A_MET_CLAIM: Record<ScoreLine["reason"], boolean> = {
+  met_with_evidence: false,
+  met_by_authority_reason: true,
+  met_but_evidence_expired: true,
+  met_without_evidence: true,
+  partly_met: false,
+  not_met: false,
+  not_found: false,
+  not_answered_yet: false,
+};
 
 function RequirementRow({
   requirement,
+  line,
   workspace,
   today,
 }: {
   requirement: Requirement;
+  line: ScoreLine | undefined;
   workspace: SectionWorkspace;
   today: PlainDate;
 }) {
   const { t } = useTranslation();
   const material = workspace.material.filter((m) => m.req_id === requirement.req_id);
-  const expired = expiredClaim(requirement, today);
+  const blocks = line?.blocks_gate === true;
+  const reason = line && QUALIFIES_A_MET_CLAIM[line.reason] ? line.reason : null;
   return (
     <li
-      className={`flex flex-col gap-2 border-rule border-b py-3 last:border-b-0 ${expired ? "-mx-4 bg-nogo-wash px-4" : ""}`}
+      className={`flex flex-col gap-2 border-rule border-b py-3 last:border-b-0 ${blocks ? "-mx-4 bg-nogo-wash px-4" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span
-          className={`inline-flex min-h-6 items-center rounded-sm border px-2 font-semibold text-xs ${STATUS_TONE[requirement.status]}`}
-        >
-          {t(`requirementStatus.${requirement.status}`)}
-        </span>
+        <Chip look={STATUS_LOOK[requirement.status]}>{t(`requirementStatus.${requirement.status}`)}</Chip>
         {requirement.pass_fail && (
           <span className="font-semibold text-ink text-xs tracking-wide">{t("workspace.passFail")}</span>
         )}
         <SourceButton requirement={requirement} workspace={workspace} />
       </div>
-      {expired && (
+      {(blocks || reason) && (
         <p className="flex flex-wrap items-center gap-x-2 text-sm">
-          {requirement.pass_fail && (
+          {blocks && (
             <span className="inline-flex items-center gap-1 font-semibold text-nogo">
               <BlockedIcon />
               {t("bucket.blocker")}
             </span>
           )}
-          <span className="font-medium">{t("reason.met_but_evidence_expired")}</span>
+          {reason && <span className="font-medium">{t(`reason.${reason}`)}</span>}
         </p>
       )}
       <p className="max-w-[75ch]">{requirement.quote}</p>
@@ -129,6 +123,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
     queryFn: () => api.mySection({ tenderId }),
   });
   const live = workspace.requirements.filter((r) => r.superseded === null);
+  const lines = new Map(workspace.readiness.lines.map((l) => [l.req_id, l]));
   const deadline = workspace.tender.confirmed?.deadline ?? null;
   const today = tenderToday(now, deadline?.tz);
   return (
@@ -138,7 +133,10 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
         <h1 className="font-semibold text-2xl">
           {t("workspace.title", { section: t(`department.${workspace.section.department}`) })}
         </h1>
-        <p className="text-ink-2 text-sm">{t(`sectionStatus.${workspace.section.status}`)}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
+          {t(`sectionStatus.${workspace.section.status}`)}
+          <VerdictChip score={workspace.readiness.score} blocked={workspace.readiness.gate_open > 0} />
+        </p>
       </header>
       <Countdown deadline={deadline} userZone={session.time_zone} />
       <section aria-labelledby="requirements-title" className="border border-rule-strong bg-sheet px-4 pt-3">
@@ -150,7 +148,13 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
         ) : (
           <ul>
             {live.map((r) => (
-              <RequirementRow key={r.req_id} requirement={r} workspace={workspace} today={today} />
+              <RequirementRow
+                key={r.req_id}
+                requirement={r}
+                line={lines.get(r.req_id)}
+                workspace={workspace}
+                today={today}
+              />
             ))}
           </ul>
         )}

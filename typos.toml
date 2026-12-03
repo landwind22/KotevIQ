@@ -8,6 +8,8 @@ extend-exclude = [
   "pnpm-lock.yaml",
   # Translations into languages other than English.
   "apps/desktop/src/shared/i18n/fr.json",
+  # French city names generated from CLDR (scripts/zone-cities.mjs).
+  "apps/desktop/src/shared/i18n/zone-cities.fr.json",
   # Opengrep fixtures are deliberately wrong code.
   ".opengrep/fixtures/",
   # Synthetic tender text: invented place names, and words a PDF hyphenated across lines.

@@ -2,8 +2,8 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, TenderId } from "../../bindings/schema";
-import { useApi, useSession } from "../../shared/core";
-import { asLanguage, formatCount, formatPercent } from "../../shared/i18n/format";
+import { useApi, useNow, useSession } from "../../shared/core";
+import { asLanguage, formatCount, formatPercent, formatRecent } from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
 import { Countdown } from "../../shared/ui/Countdown";
 import { BlockedIcon } from "../../shared/ui/icons";
@@ -75,6 +75,7 @@ function Tile({
   target,
   value,
   tone = "",
+  note,
   children,
 }: {
   label: string;
@@ -82,13 +83,13 @@ function Tile({
   target: string;
   value: string;
   tone?: string;
+  note?: string;
   children?: ReactNode;
 }) {
-  // The tiles share two rows of the strip, so every value sits on one line whatever its label wraps to.
   return (
-    <div className="row-span-2 grid grid-rows-subgrid gap-1 bg-sheet px-4 py-3">
+    <div className="row-span-3 grid grid-rows-subgrid gap-1 bg-sheet px-4 py-3">
       <dt className="text-ink-2 text-sm">{label}</dt>
-      <dd className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <dd className="flex flex-wrap content-start items-center gap-x-3 gap-y-1">
         <button
           type="button"
           aria-label={show}
@@ -99,6 +100,7 @@ function Tile({
         </button>
         {children}
       </dd>
+      {note && <dd className="text-ink-2 text-xs">{note}</dd>}
     </div>
   );
 }
@@ -106,6 +108,8 @@ function Tile({
 function Tiles({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
+  const now = useNow();
+  const zone = useSession().time_zone;
   const { readiness } = desk;
   const gates = readiness.sections.reduce((sum, s) => sum + s.gate_open, 0);
   const missing = desk.missing_items.filter((m) => m.status === "open" || m.status === "requested").length;
@@ -123,6 +127,7 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
         show={t("desk.tiles.show.overall", { value: overall })}
         target={TARGET.sections}
         value={overall}
+        note={t("desk.tiles.computed", { time: formatRecent(readiness.computed_at, now, zone, lng) })}
       >
         <VerdictChip score={readiness.score} blocked={readiness.blocked} />
       </Tile>

@@ -27,4 +27,12 @@ describe("the Rust core's committed replies", () => {
     const hse = desk.readiness.sections.find((s) => s.section_id === mySection.section.section_id);
     expect(hse).toMatchObject({ score: { basis_points: 8333, band: "intermediate" }, gate_open: 1 });
   });
+
+  it("c_05_gives_the_lead_the_same_score_lines_the_desk_shows_for_their_section", () => {
+    const desk = AuthorityDesk.parse(authorityDesk);
+    const workspace = SectionWorkspace.parse(mySection);
+    const hse = desk.readiness.sections.find((s) => s.section_id === workspace.section.section_id);
+    expect(workspace.readiness).toEqual(hse);
+    expect(workspace.readiness.lines.filter((l) => l.blocks_gate)).toHaveLength(1);
+  });
 });

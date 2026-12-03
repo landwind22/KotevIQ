@@ -14,7 +14,9 @@
   },
   "header": {
     "lastSynced": "Dernière synchronisation {{time}}, heure de {{city}}",
+    "lastSyncedAgo": "Dernière synchronisation {{time}}, heure de {{city}} ({{age}})",
     "neverSynced": "Pas encore synchronisé",
+    "stale": "Pas à jour",
     "offline": "Hors ligne. Tout fonctionne sur ce PC ; les changements se synchronisent au retour de la connexion.",
     "language": "Langue",
     "theme": "Thème sombre",
@@ -53,6 +55,7 @@
       "missing": "Documents manquants",
       "published": "Sections publiées",
       "publishedValue": "{{published}} sur {{total}}",
+      "computed": "Calculée {{time}}",
       "show": {
         "overall": "Préparation globale {{value}} : afficher les sections qui la composent",
         "gates": "Conditions obligatoires ouvertes {{value}} : afficher chaque condition",
@@ -69,6 +72,7 @@
       "verdict": "Verdict",
       "explain": "{{section}} {{score}} : afficher les exigences derrière cette note",
       "gates": "Conditions obligatoires ouvertes : {{n}}",
+      "noRequirements": "Aucune exigence affectée",
       "unknown": "Section inconnue"
     }
   },

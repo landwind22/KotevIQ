@@ -40,6 +40,39 @@
       }
     ]
   },
+  "readiness": {
+    "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+    "basis_points": 8333,
+    "band": "intermediate",
+    "gate_open": 1,
+    "lines": [
+      {
+        "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+        "weight": 1000,
+        "score": "half",
+        "reason": "partly_met",
+        "blocks_gate": true
+      },
+      {
+        "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+        "weight": 1000,
+        "score": "full",
+        "reason": "met_with_evidence",
+        "blocks_gate": false
+      },
+      {
+        "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+        "weight": 1000,
+        "score": "full",
+        "reason": "met_with_evidence",
+        "blocks_gate": false
+      }
+    ]
+  },
+  "thresholds": {
+    "go_bp": 9900,
+    "intermediate_bp": 6000
+  },
   "requirements": [
     {
       "req_id": "01a0c46e-f081-7481-8000-0000001e8481",

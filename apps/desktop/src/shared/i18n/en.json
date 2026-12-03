@@ -14,7 +14,9 @@
   },
   "header": {
     "lastSynced": "Last synced {{time}}, {{city}} time",
+    "lastSyncedAgo": "Last synced {{time}}, {{city}} time ({{age}})",
     "neverSynced": "Not synced yet",
+    "stale": "Stale",
     "offline": "Offline. Everything on this PC still works; changes sync when the connection returns.",
     "language": "Language",
     "theme": "Dark theme",
@@ -53,6 +55,7 @@
       "missing": "Missing documents",
       "published": "Sections published",
       "publishedValue": "{{published}} of {{total}}",
+      "computed": "Computed {{time}}",
       "show": {
         "overall": "Overall readiness {{value}}: show the sections behind it",
         "gates": "Open mandatory gates {{value}}: show each gate",
@@ -69,6 +72,7 @@
       "verdict": "Verdict",
       "explain": "{{section}} {{score}}: show the requirements behind this score",
       "gates": "Open mandatory gates: {{n}}",
+      "noRequirements": "No requirements assigned",
       "unknown": "Unknown section"
     }
   },

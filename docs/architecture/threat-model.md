@@ -63,7 +63,7 @@ disclosure, **D** denial of service, **E** elevation of privilege.
 |---|---|---|---|
 | E | Script in the web view, for example from rendered document text, calls privileged commands | One capability file per window with explicit labels, a strict CSP with no remote origins and no `frame-src` of its own (frames fall back to `default-src` plus Tauri's isolation origin, ADR-0036), `freezePrototype`, the isolation pattern, and calls only through generated bindings | Capability lint: no test yet. The shell has run only on Linux (ADR-0036); on Windows and macOS it is not built. |
 | I | A path or file name reaches the web view | The web view gets display strings, never raw paths. The interface refuses unknown fields. | `no_type_in_the_bindings_has_a_path_field`, `c_19_refuses_a_field_it_does_not_know_such_as_a_path`, `c_19_refuses_a_display_name_that_is_a_path` |
-| T | The interface shows data that contradicts the core | Replies are validated against the contract before display. The section workspace derives one reason itself, an expired "met" claim, from the core's rule until its reply carries score lines (ADR-0037) | `refuses a reply that breaks the contract instead of showing it`, `fr_40_refuses_a_band_that_disagrees_with_its_score`, `fr_41_refuses_an_unblocked_tender_with_an_open_gate`, `c_05_a_lead_sees_that_an_expired_certificate_blocks_the_bid_as_the_authority_does` |
+| T | The interface shows data that contradicts the core | Replies are validated against the contract before display. The section workspace receives its section's score lines from the core, exactly as the desk does, and derives no reason of its own (ADR-0038) | `refuses a reply that breaks the contract instead of showing it`, `fr_40_refuses_a_band_that_disagrees_with_its_score`, `fr_41_refuses_an_unblocked_tender_with_an_open_gate`, `c_05_a_lead_sees_their_section_scored_exactly_as_the_desk_scores_it`, `c_05_the_workspace_shows_the_cores_verdict_even_where_a_date_looks_expired`, `c_11_refuses_a_workspace_scored_for_another_section` |
 | R | The interface makes a privacy claim the product cannot keep | One constant holds the approved sentence. Retired claims fail a test. | `the privacy claim lives in one constant and nowhere else`, `no locale file or component uses a retired claim` |
 
 ## B5. PC to the Work Pack host
@@ -179,6 +179,7 @@ fold was built and could not remove it:
 
 | | Threat | Control | Proof |
 |---|---|---|---|
+| T | A tampered CLDR download changes the French city names | The generator pins cldr-dates-full 49.0.0 and its npm SHA-512 and refuses any other tarball; it reads JSON in memory, runs nothing, and its output is committed for review (ADR-0038) | `refuses a tarball whose hash is not the pinned one` |
 | T | A compromised action or dependency enters the build | Actions pinned by commit SHA. cargo-deny, OSV-Scanner over three lockfiles, monthly reviewed updates. | CI jobs `supply-chain` and `static-analysis` (zizmor, actionlint) |
 | I | A secret is committed | gitleaks before each commit and over the whole history in CI | `.gitleaks.toml`, CI job `supply-chain` |
 | E | A pull request reaches the signing key | No `pull_request_target`. No secrets in pull-request jobs. Signing runs in the protected `release` environment on tags only. | zizmor in CI. The environment rule is a repository setting. |

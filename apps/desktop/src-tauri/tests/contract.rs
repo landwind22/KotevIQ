@@ -9,9 +9,11 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Team, answer, finance_section, gate, hse_section, open_tender, tender_id};
-use kotev_domain::event::{EventBody, MissingItemOpened};
+use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
 use kotev_domain::ids::ReqId;
-use kotev_testkit::fixtures::{date, id, text};
+use kotev_domain::readiness::ScoreReason;
+use kotev_domain::tender::RequirementStatus;
+use kotev_testkit::fixtures::{date, evidence, id, text};
 use serde::Serialize;
 
 fn fixture(name: &str) -> PathBuf {
@@ -70,6 +72,34 @@ fn the_committed_fixtures_are_exactly_what_the_core_replies() {
             assert!(committed == json, "{name}.json drifted from the core's reply; rerun with KOTEV_BLESS_FIXTURES=1");
         }
     }
+}
+
+#[test]
+fn c_05_a_lead_sees_their_section_scored_exactly_as_the_desk_scores_it() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let hse_gate = gate(&team.hse_lead, hse_section());
+    let lead = team.hse_lead.app();
+    team.set_clocks("2027-02-02T09:00:00Z");
+    lead.set_section_publishable(hse_section(), true).unwrap();
+    let version_id = lead.publish_version(workpack_id, hse_section(), b"HSE plan").unwrap();
+    let certificate = ManifestEntry {
+        req_id: hse_gate,
+        status: RequirementStatus::Met,
+        evidence: vec![evidence(1, Some("2027-02-10"))],
+    };
+    let manifest = ManifestPublished { version_id, entries: vec![certificate] };
+    lead.execute(workpack_id, EventBody::ManifestPublished(manifest)).unwrap();
+    team.sync_all();
+    team.set_clocks("2027-02-26T09:00:00Z");
+
+    let desk = team.authority.app().authority_desk(tender_id()).unwrap();
+    let mine = lead.my_section(tender_id()).unwrap();
+    let on_desk = desk.readiness.sections.iter().find(|s| s.section_id == hse_section()).unwrap();
+    assert_eq!(&mine.readiness, on_desk);
+    assert_eq!(mine.thresholds, desk.readiness.thresholds);
+    let line = mine.readiness.lines.iter().find(|l| l.req_id == hse_gate).unwrap();
+    assert_eq!((line.reason, line.blocks_gate), (ScoreReason::MetButEvidenceExpired, true));
 }
 
 #[test]

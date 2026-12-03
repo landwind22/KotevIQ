@@ -11,6 +11,7 @@ import {
   tenderToday,
 } from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
+import { Button } from "../../shared/ui/button";
 import { Expiry } from "../../shared/ui/expiry";
 import { BlockedIcon } from "../../shared/ui/icons";
 
@@ -91,8 +92,8 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
               ? t("explain.titleUnscored", { section: name })
               : t("explain.title", { section: name, score: formatPercent(row.score.basis_points, lng) })}
           </Dialog.Title>
-          <Dialog.Close className="min-h-8 rounded-sm border border-rule-strong px-3 text-sm hover:bg-paper">
-            {t("explain.close")}
+          <Dialog.Close asChild>
+            <Button>{t("explain.close")}</Button>
           </Dialog.Close>
         </div>
         <Dialog.Description className="mt-1 text-ink-2 text-sm">
@@ -211,6 +212,9 @@ export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
                     <VerdictChip score={row.score} blocked={row.gate_open > 0} />
                     {row.gate_open > 0 && (
                       <span className="text-nogo text-xs">{t("desk.sections.gates", { n: row.gate_open })}</span>
+                    )}
+                    {row.lines.length === 0 && (
+                      <span className="font-semibold text-mid text-xs">{t("desk.sections.noRequirements")}</span>
                     )}
                   </span>
                 </td>

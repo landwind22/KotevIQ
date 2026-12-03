@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, sampleWorld } from "../bindings/memory";
@@ -36,11 +36,35 @@ describe("App shell", () => {
     await renderApp({ world });
     expect(await screen.findByText("Last synced 08:52, London time")).toBeTruthy();
     expect(screen.getByText(/^Offline\. Everything on this PC still works/)).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
   });
 
   it("dates a last sync from another day, so a stale verdict does not look fresh", async () => {
-    await renderApp({ now: Date.parse("2027-03-09T10:00:00Z") });
+    await renderApp({ now: Date.parse("2027-02-27T07:00:00Z") });
     expect(await screen.findByText("Last synced 26 Feb, 08:52, London time")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it("says stale in words, with the age, once the last sync is more than a day old", async () => {
+    const now = Date.parse("2027-03-09T10:00:00Z");
+    const { unmount } = await renderApp({ now });
+    const status = await screen.findByRole("status");
+    expect(within(status).getByText("Stale")).toBeTruthy();
+    expect(status.textContent).toContain("Last synced 26 Feb, 08:52, London time (11 days ago)");
+    unmount();
+    await renderApp({ now, language: "fr" });
+    const statut = await screen.findByRole("status");
+    expect(within(statut).getByText("Pas à jour")).toBeTruthy();
+    expect(statut.textContent).toContain("heure de Londres (il y a 11 jours)");
+  });
+
+  it("says stale when this PC has never synced", async () => {
+    const world = sampleWorld();
+    world.sync.last_synced_at = null;
+    await renderApp({ world });
+    const status = await screen.findByRole("status");
+    expect(within(status).getByText("Stale")).toBeTruthy();
+    expect(status.textContent).toContain("Not synced yet");
   });
 
   it("switches to French and to the dark theme by keyboard-reachable controls", async () => {

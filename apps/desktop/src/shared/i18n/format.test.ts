@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { PlainDate, TzName, UtcMillis } from "../../bindings/schema";
-import { countdown, dateIn, formatDayClock, formatInstant, formatPercent, formatPlainDate } from "./format";
+import {
+  countdown,
+  countdownParts,
+  dateIn,
+  formatDayClock,
+  formatInstant,
+  formatPercent,
+  formatPlainDate,
+  zoneCity,
+} from "./format";
 
 const at = (iso: string) => UtcMillis.parse(Date.parse(iso));
 const lagos = TzName.parse("Africa/Lagos");
@@ -37,6 +46,17 @@ describe("formatting", () => {
     expect(countdown(deadline, deadline)).toEqual({ kind: "passed", hours: 0, minutes: 0 });
     expect(countdown(deadline, deadline + 90 * 60_000)).toEqual({ kind: "passed", hours: 1, minutes: 30 });
   });
+
+  it("fr_89_counts_a_deadline_passed_a_day_or_more_ago_in_days_and_hours", () => {
+    const deadline = at("2027-03-10T15:00:00Z");
+    expect(countdown(deadline, deadline + 24 * HOUR - 60_000)).toEqual({ kind: "passed", hours: 23, minutes: 59 });
+    expect(countdown(deadline, deadline + 24 * HOUR)).toEqual({ kind: "passed_days", days: 1, hours: 0 });
+    const late = countdown(deadline, deadline + 51 * HOUR + 59 * 60_000);
+    expect(late).toEqual({ kind: "passed_days", days: 2, hours: 3 });
+    expect(countdownParts(late, "en")).toEqual(["2 days", "3 hrs"]);
+    // French keeps each amount on one line with no-break spaces.
+    expect(countdownParts(late, "fr").map((part) => part.replace(/\s/gu, " "))).toEqual(["2 jours", "3 h"]);
+  });
 });
 
 describe("days", () => {
@@ -45,6 +65,15 @@ describe("days", () => {
     const late = at("2027-02-28T23:30:00Z");
     expect(dateIn(late, lagos)).toBe("2027-03-01");
     expect(dateIn(late, TzName.parse("Europe/London"))).toBe("2027-02-28");
+  });
+
+  it("names a zone's city in the reader's language, as CLDR spells it", () => {
+    const london = TzName.parse("Europe/London");
+    expect(zoneCity(london, "en")).toBe("London");
+    expect(zoneCity(london, "fr")).toBe("Londres");
+    expect(zoneCity(lagos, "fr")).toBe("Lagos");
+    expect(zoneCity(TzName.parse("America/Argentina/Rio_Gallegos"), "en")).toBe("Rio Gallegos");
+    expect(zoneCity(TzName.parse("America/Argentina/Rio_Gallegos"), "fr")).toBe("Río Gallegos");
   });
 
   it("names the day with the time when it is not today", () => {

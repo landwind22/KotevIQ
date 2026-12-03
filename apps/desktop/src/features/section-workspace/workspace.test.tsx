@@ -56,6 +56,47 @@ describe("Section workspace", () => {
     expect(within(plan).queryByText("Blocks the bid")).toBeNull();
   });
 
+  it("c_05_the_workspace_shows_the_cores_verdict_even_where_a_date_looks_expired", async () => {
+    const world = leadWorld();
+    const workspace = world.sections[ids.key.hse];
+    const gate = workspace?.readiness.lines[0];
+    if (!(workspace && gate?.req_id === ids.req.iso45001)) throw new Error("fixture changed");
+    Object.assign(gate, { score: "full", reason: "met_with_evidence", blocks_gate: false });
+    Object.assign(workspace.readiness, { basis_points: 8750, band: "intermediate", gate_open: 0 });
+    await renderApp({ world });
+    const quote = await screen.findByText("The bidder shall hold a valid ISO 45001 certificate.");
+    const row = quote.closest("li");
+    if (!row) throw new Error("requirement not in a list item");
+    expect(row.textContent).toContain("expired 31 Jan 2027");
+    expect(within(row).queryByText("Blocks the bid")).toBeNull();
+    expect(row.textContent).not.toContain("Claimed met, but every attached document has expired");
+    expect(screen.getByText("INTERMEDIATE")).toBeTruthy();
+  });
+
+  it("fr_41_a_lead_sees_their_section_blocked_with_the_verdict_the_desk_shows", async () => {
+    await renderApp({ world: leadWorld() });
+    const heading = await screen.findByRole("heading", { level: 1, name: "HSE section" });
+    const header = heading.closest("header");
+    if (!header) throw new Error("heading outside the header");
+    expect(within(header).getByText("BLOCKED")).toBeTruthy();
+    expect(within(header).queryByText("NO-GO")).toBeNull();
+  });
+
+  it("gives each requirement status a shape as well as its word and colour", async () => {
+    await renderApp({ world: leadWorld() });
+    const chip = (quote: string, word: string) => {
+      const row = screen.getByText(quote).closest("li");
+      if (!row) throw new Error("requirement not in a list item");
+      return within(row).getByText(word).querySelector("svg")?.innerHTML;
+    };
+    await screen.findByRole("region", { name: "Your requirements" });
+    const met = chip("Submit a project HSE plan covering pipeline construction.", "Met");
+    const partly = chip("State lost-time injury statistics for the last five years.", "Partly met");
+    expect(met).toBeTruthy();
+    expect(partly).toBeTruthy();
+    expect(met).not.toBe(partly);
+  });
+
   it("fr_89_a_lead_sees_the_tender_countdown_in_both_zones", async () => {
     await renderApp({ world: leadWorld() });
     expect(await screen.findByText("12 days 6 hrs left")).toBeTruthy();

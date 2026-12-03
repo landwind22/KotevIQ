@@ -246,21 +246,30 @@ function scored(
     : "inconsistent";
 }
 
+function checkedSection(s: z.infer<typeof SectionReadinessWire>, t: z.infer<typeof BandThresholds>) {
+  const score = scored(s, t);
+  if (score === "inconsistent") return { refusal: "section band disagrees with its score" };
+  if (s.gate_open !== s.lines.filter((l) => l.blocks_gate).length) return { refusal: "open gates disagree with lines" };
+  return { section: { section_id: s.section_id, score, gate_open: s.gate_open, lines: s.lines } };
+}
+
+function refuse(ctx: z.RefinementCtx, input: unknown, message: string): never {
+  ctx.issues.push({ code: "custom", message, input });
+  return z.NEVER;
+}
+
 const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
-  const fail = (message: string) => {
-    ctx.issues.push({ code: "custom", message, input: raw });
-    return z.NEVER;
-  };
   const overall = scored(raw, raw.thresholds);
-  if (overall === "inconsistent") return fail("overall band disagrees with its score");
+  if (overall === "inconsistent") return refuse(ctx, raw, "overall band disagrees with its score");
   const sections = [];
   for (const s of raw.sections) {
-    const score = scored(s, raw.thresholds);
-    if (score === "inconsistent") return fail("section band disagrees with its score");
-    if (s.gate_open !== s.lines.filter((l) => l.blocks_gate).length) return fail("open gates disagree with lines");
-    sections.push({ section_id: s.section_id, score, gate_open: s.gate_open, lines: s.lines });
+    const checked = checkedSection(s, raw.thresholds);
+    if ("refusal" in checked) return refuse(ctx, raw, checked.refusal);
+    sections.push(checked.section);
   }
-  if (raw.blocked !== raw.sections.some((s) => s.gate_open > 0)) return fail("blocked disagrees with open gates");
+  if (raw.blocked !== raw.sections.some((s) => s.gate_open > 0)) {
+    return refuse(ctx, raw, "blocked disagrees with open gates");
+  }
   return { score: overall, blocked: raw.blocked, sections, computed_at: raw.computed_at, thresholds: raw.thresholds };
 });
 
@@ -299,13 +308,24 @@ export const AuthorityDesk = z.strictObject({
   key_holders: z.array(KeyHolder),
 });
 
-export const SectionWorkspace = z.strictObject({
-  tender: Tender,
-  section: Section,
-  requirements: z.array(Requirement),
-  documents: z.array(TenderDocument),
-  material: z.array(Material),
-});
+export const SectionWorkspace = z
+  .strictObject({
+    tender: Tender,
+    section: Section,
+    readiness: SectionReadinessWire,
+    thresholds: BandThresholds,
+    requirements: z.array(Requirement),
+    documents: z.array(TenderDocument),
+    material: z.array(Material),
+  })
+  .transform((raw, ctx) => {
+    const checked = checkedSection(raw.readiness, raw.thresholds);
+    if ("refusal" in checked) return refuse(ctx, raw, checked.refusal);
+    if (checked.section.section_id !== raw.section.section_id) {
+      return refuse(ctx, raw, "readiness is for another section");
+    }
+    return { ...raw, readiness: checked.section };
+  });
 
 export type TenderId = z.infer<typeof TenderId>;
 export type PageNo = z.infer<typeof PageNo>;

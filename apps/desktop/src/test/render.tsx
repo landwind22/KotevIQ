@@ -4,17 +4,14 @@ import axe from "axe-core";
 import { expect } from "vitest";
 import { App } from "../app/App";
 import { createApi } from "../bindings/api";
-import { type MemoryWorld, memoryCore, sampleWorld } from "../bindings/memory";
+import { type MemoryWorld, memoryCore, SAMPLE_NOW, sampleWorld } from "../bindings/memory";
 import type { Language } from "../shared/i18n/format";
-
-/** 26 February 2027, 09:00 UTC: 12 days and 6 hours before the sample deadline. */
-export const NOW = Date.parse("2027-02-26T09:00:00Z");
 
 export async function renderApp({
   world = sampleWorld(),
   path = "/",
   language = "en",
-  now = NOW,
+  now = SAMPLE_NOW,
 }: {
   world?: MemoryWorld;
   path?: string;

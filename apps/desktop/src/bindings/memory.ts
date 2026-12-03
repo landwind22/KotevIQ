@@ -55,6 +55,8 @@ export const ids = {
 
 const created = ms("2027-02-02T08:00:00Z");
 
+export const SAMPLE_NOW = ms("2027-02-26T09:00:00Z");
+
 function evidence(n: number, expiresOn: string | null = null) {
   return {
     evidence_id: id(100 + n),
@@ -157,9 +159,24 @@ function requirements(): Req[] {
   ];
 }
 
-type Line = WireDesk["readiness"]["sections"][number]["lines"][number];
+type SectionReadiness = WireDesk["readiness"]["sections"][number];
+type Line = SectionReadiness["lines"][number];
 function line(reqId: string, weight: number, score: Line["score"], reason: Line["reason"], blocks = false): Line {
   return { req_id: reqId, weight, score, reason, blocks_gate: blocks };
+}
+
+function hseReadiness(): SectionReadiness {
+  return {
+    section_id: s.hse,
+    basis_points: 3750,
+    band: "no_go",
+    gate_open: 1,
+    lines: [
+      line(r.iso45001, 2000, "zero", "met_but_evidence_expired", true),
+      line(r.hsePlan, 1000, "full", "met_with_evidence"),
+      line(r.ltiStats, 1000, "half", "partly_met"),
+    ],
+  };
 }
 
 // The numbers the core's Tally produces for these requirements on 26 February 2027.
@@ -184,17 +201,7 @@ function readiness(): WireDesk["readiness"] {
           line(r.wpsPqr, 1000, "full", "met_with_evidence"),
         ],
       },
-      {
-        section_id: s.hse,
-        basis_points: 3750,
-        band: "no_go",
-        gate_open: 1,
-        lines: [
-          line(r.iso45001, 2000, "zero", "met_but_evidence_expired", true),
-          line(r.hsePlan, 1000, "full", "met_with_evidence"),
-          line(r.ltiStats, 1000, "half", "partly_met"),
-        ],
-      },
+      hseReadiness(),
       { section_id: s.finance, basis_points: null, band: null, gate_open: 0, lines: [] },
       {
         section_id: s.core,
@@ -334,6 +341,8 @@ export function sampleWorld(): MemoryWorld {
   const hseWorkspace: WireSection = {
     tender: theTender,
     section: hseSection,
+    readiness: hseReadiness(),
+    thresholds: desk.readiness.thresholds,
     requirements: reqs.filter((q) => q.section_id === s.hse),
     documents: [
       {

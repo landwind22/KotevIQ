@@ -3,11 +3,13 @@ import { type ErrorComponentProps, Link, Outlet, useRouter } from "@tanstack/rea
 import { Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContractError } from "../bindings/api";
-import type { UtcMillis } from "../bindings/schema";
 import { useApi, useNow, useSession } from "../shared/core";
-import { asLanguage, dateIn, formatClock, formatDayClock, zoneCity } from "../shared/i18n/format";
+import { asLanguage, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
+import { Button } from "../shared/ui/button";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
+
+const STALE_AFTER = 24 * 3_600_000;
 
 function SyncIndicator() {
   const { t, i18n } = useTranslation();
@@ -17,17 +19,21 @@ function SyncIndicator() {
   const { data } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus(), refetchInterval: 30_000 });
   const lng = asLanguage(i18n.language);
   const zone = session.time_zone;
-  // A clock time alone makes a sync from days ago look fresh, so another day carries its date.
-  const synced = (at: UtcMillis) =>
-    dateIn(at, zone) === dateIn(now, zone) ? formatClock(at, zone, lng) : formatDayClock(at, zone, lng);
+  const at = data?.last_synced_at ?? null;
+  const stale = data !== undefined && (at === null || now - at > STALE_AFTER);
   // Always rendered, so a screen reader hears it when the PC goes offline (WCAG 4.1.3).
   return (
     <p role="status" className="text-ink-2 text-sm">
       {data && !data.online && <span className="mr-3 font-semibold text-mid">{t("header.offline")}</span>}
+      {stale && <span className="mr-2 font-semibold text-mid">{t("header.stale")}</span>}
       {data &&
-        (data.last_synced_at === null
+        (at === null
           ? t("header.neverSynced")
-          : t("header.lastSynced", { time: synced(data.last_synced_at), city: zoneCity(zone) }))}
+          : t(stale ? "header.lastSyncedAgo" : "header.lastSynced", {
+              time: formatRecent(at, now, zone, lng),
+              city: zoneCity(zone, lng),
+              age: formatDaysAgo(at, now, lng),
+            }))}
     </p>
   );
 }
@@ -96,14 +102,9 @@ function ThemeToggle() {
     }
   };
   return (
-    <button
-      type="button"
-      aria-pressed={dark}
-      onClick={pick}
-      className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-3 text-sm hover:bg-paper aria-pressed:bg-ink aria-pressed:text-sheet"
-    >
+    <Button aria-pressed={dark} onClick={pick}>
       {t("header.theme")}
-    </button>
+    </Button>
   );
 }
 
@@ -191,13 +192,7 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
         {t("error.title")}
       </h1>
       <p className="max-w-prose">{error instanceof ContractError ? t("error.contract") : t("error.generic")}</p>
-      <button
-        type="button"
-        onClick={() => router.invalidate()}
-        className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-3"
-      >
-        {t("error.retry")}
-      </button>
+      <Button onClick={() => router.invalidate()}>{t("error.retry")}</Button>
     </section>
   );
 }

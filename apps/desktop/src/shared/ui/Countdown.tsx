@@ -24,7 +24,7 @@ export function Countdown({ deadline, userZone }: { deadline: Deadline | null; u
   }
   const left = countdown(deadline.at, now);
   const [a, b] = countdownParts(left, lng);
-  const passed = left.kind === "passed";
+  const passed = left.kind === "passed" || left.kind === "passed_days";
   const final = left.kind === "hours";
   return (
     <p className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
@@ -37,14 +37,17 @@ export function Countdown({ deadline, userZone }: { deadline: Deadline | null; u
         {t(passed ? "countdown.passed" : "countdown.left", { a, b })}
       </span>
       <span className="text-base">
-        {t("countdown.tender", { time: formatInstant(deadline.at, deadline.tz, lng), city: zoneCity(deadline.tz) })}
+        {t("countdown.tender", {
+          time: formatInstant(deadline.at, deadline.tz, lng),
+          city: zoneCity(deadline.tz, lng),
+        })}
       </span>
       <span className="text-base text-ink-2">
         {t("countdown.yours", {
           time: sameCalendarDay(deadline.at, deadline.tz, userZone)
             ? formatClock(deadline.at, userZone, lng, true)
             : formatInstant(deadline.at, userZone, lng),
-          city: zoneCity(userZone),
+          city: zoneCity(userZone, lng),
         })}
       </span>
     </p>

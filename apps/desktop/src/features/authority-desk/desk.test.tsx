@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, type MemoryWorld, sampleWorld } from "../../bindings/memory";
-import { expectNoAxeViolations, NOW, renderApp } from "../../test/render";
+import { expectNoAxeViolations, renderApp } from "../../test/render";
 
 const DESK = `/tenders/${ids.tender}/desk`;
 const HOUR = 3_600_000;
@@ -56,7 +56,7 @@ describe("Authority Desk home", () => {
     const deadline = Date.parse("2027-03-10T15:00:00Z");
     await renderApp({ path: DESK, now: deadline - 23 * HOUR - 59 * 60_000 });
     expect(screen.getByText("23 hrs 59 mins left")).toBeTruthy();
-    expect(screen.queryByText(/1 day/)).toBeNull();
+    expect(screen.queryByText(/\b1 day/)).toBeNull();
   });
 
   it("fr_89_names_the_final_24_hours_in_words_not_only_in_colour", async () => {
@@ -71,6 +71,15 @@ describe("Authority Desk home", () => {
   it("says when the deadline has passed", async () => {
     await renderApp({ path: DESK, now: Date.parse("2027-03-10T17:30:00Z") });
     expect(screen.getByText("Deadline passed 2 hrs 30 mins ago")).toBeTruthy();
+  });
+
+  it("fr_89_counts_a_deadline_passed_days_ago_in_days_in_both_languages", async () => {
+    const now = Date.parse("2027-03-12T18:10:00Z");
+    const { unmount } = await renderApp({ path: DESK, now });
+    expect(screen.getByText("Deadline passed 2 days 3 hrs ago")).toBeTruthy();
+    unmount();
+    await renderApp({ path: DESK, now, language: "fr" });
+    expect(screen.getByText("Échéance dépassée de 2 jours 3 h")).toBeTruthy();
   });
 
   it("c_06_says_plainly_when_the_deadline_is_not_confirmed", async () => {
@@ -138,6 +147,16 @@ describe("Authority Desk home", () => {
     expect(within(finance).queryByText(/^(GO|INTERMEDIATE|NO-GO)$/)).toBeNull();
   });
 
+  it("flags in words a section with no requirements, as a risk, in both languages", async () => {
+    const { unmount } = await renderApp({ path: DESK });
+    expect(within(sectionRow("Finance")).getByText("No requirements assigned")).toBeTruthy();
+    expect(within(sectionRow("HSE")).queryByText("No requirements assigned")).toBeNull();
+    unmount();
+    await renderApp({ path: DESK, language: "fr" });
+    const flag = screen.getByText("Aucune exigence affectée");
+    expect(flag.closest("tr")?.querySelector("th")?.textContent).toMatch(/^Finances/);
+  });
+
   it("fr_42_a_percentage_opens_the_requirements_behind_it_unmet_gates_first", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
@@ -164,6 +183,8 @@ describe("Authority Desk home", () => {
     );
     const dialog = screen.getByRole("dialog", { name: "Why Finance has no score" });
     expect(dialog.textContent).toContain("No requirements are assigned to this section yet");
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("works by keyboard: the explanation opens with Enter and Escape returns focus", async () => {
@@ -200,6 +221,15 @@ describe("Authority Desk home", () => {
     expect(bucket.textContent).not.toContain("HSE plan signed by the HSE manager");
   });
 
+  it("says when the core computed the verdict, in the user's zone", async () => {
+    const overall = () => screen.getByText("Overall readiness", { selector: "dt" }).closest("div") ?? document.body;
+    const { unmount } = await renderApp({ path: DESK });
+    expect(within(overall()).getByText("Computed 08:55")).toBeTruthy();
+    unmount();
+    await renderApp({ path: DESK, now: Date.parse("2027-03-02T09:00:00Z") });
+    expect(within(overall()).getByText("Computed 26 Feb, 08:55")).toBeTruthy();
+  });
+
   it("fr_42_each_tile_number_takes_the_user_to_its_inputs", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
@@ -232,8 +262,9 @@ describe("Authority Desk home", () => {
   });
 
   it("renders the countdown in French with French time formats", async () => {
-    await renderApp({ path: DESK, language: "fr", now: NOW });
+    await renderApp({ path: DESK, language: "fr" });
     expect(screen.getByText("Encore 12 jours 6 h")).toBeTruthy();
     expect(screen.getByText(/^Échéance mer\. 10 mars 2027.* 16:00 .* à Lagos$/)).toBeTruthy();
+    expect(screen.getByText(/chez vous \(Londres\)$/)).toBeTruthy();
   });
 });

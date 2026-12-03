@@ -100,11 +100,14 @@ pub struct AuthorityDeskView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Material {}
 
-/// A department lead's own section and nothing else (C-11).
+/// A department lead's own section and nothing else (C-11). Its readiness is the desk's for
+/// this section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SectionWorkspaceView {
     pub tender: Tender,
     pub section: Section,
+    pub readiness: SectionReadinessView,
+    pub thresholds: BandThresholds,
     pub requirements: Vec<Requirement>,
     pub documents: Vec<TenderDocument>,
     pub material: Vec<Material>,
@@ -148,11 +151,9 @@ impl App {
         }
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
-        let thresholds = self.store.org_policy()?.bands;
-        let readiness = Rail.compute(&state, thresholds, self.clock.now());
         Ok(AuthorityDeskView {
             tender,
-            readiness: ReadinessView::of(&readiness, thresholds),
+            readiness: self.readiness(&state)?,
             sections: state.sections.values().cloned().collect(),
             requirements: state.requirements.values().cloned().collect(),
             missing_items: state.missing_items.values().cloned().collect(),
@@ -165,7 +166,24 @@ impl App {
     pub fn my_section(&self, tender_id: WorkpackId) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        workspace(&state, key_id)
+        let tender = state.tender.clone().ok_or(NOT_FOUND)?;
+        let Workspace { section, requirements, documents } = workspace(&state, key_id)?;
+        let ReadinessView { sections, thresholds, .. } = self.readiness(&state)?;
+        let readiness = sections.into_iter().find(|s| s.section_id == section.section_id).ok_or(NOT_FOUND)?;
+        Ok(SectionWorkspaceView {
+            tender,
+            section,
+            readiness,
+            thresholds,
+            requirements,
+            documents,
+            material: Vec::new(),
+        })
+    }
+
+    fn readiness(&self, state: &TenderState) -> Result<ReadinessView, CommandError> {
+        let thresholds = self.store.org_policy()?.bands;
+        Ok(ReadinessView::of(&Rail.compute(state, thresholds, self.clock.now()), thresholds))
     }
 
     /// Checks that this key may open a page of a tender document. The shell's viewer opens it;
@@ -277,15 +295,20 @@ fn person(role: Role, department: Option<Department>) -> Result<NonEmptyText, Co
     NonEmptyText::new(label).map_err(|_| CommandError::new(ErrorCode::Invalid))
 }
 
-fn workspace(state: &TenderState, key_id: KeyId) -> Result<SectionWorkspaceView, CommandError> {
-    let tender = live(state).ok_or(CommandError::new(ErrorCode::Shredded))?.clone();
+struct Workspace {
+    section: Section,
+    requirements: Vec<Requirement>,
+    documents: Vec<TenderDocument>,
+}
+
+fn workspace(state: &TenderState, key_id: KeyId) -> Result<Workspace, CommandError> {
     let section = state.sections.values().find(|s| s.owner_key_id == key_id).ok_or(NOT_FOUND)?.clone();
     let mine = |r: &&Requirement| r.section_id == section.section_id || r.shared_with.contains(&section.section_id);
     let requirements: Vec<Requirement> = state.requirements.values().filter(mine).cloned().collect();
     let cited: BTreeSet<DocId> = requirements.iter().map(|r| r.doc_id).collect();
     let documents =
         cited.iter().filter_map(|id| state.documents.get(id)).map(display_only).collect::<Result<_, _>>()?;
-    Ok(SectionWorkspaceView { tender, section, requirements, documents, material: Vec::new() })
+    Ok(Workspace { section, requirements, documents })
 }
 
 /// A document as the interface may see it: its name without any folder. A peer's event is

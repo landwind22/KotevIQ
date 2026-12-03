@@ -37,6 +37,8 @@ const TEXT: [string, string][] = [
   ["nogo", "paper"],
   ["ink", "nogo-wash"],
   ["ink-2", "nogo-wash"],
+  ["go", "nogo-wash"],
+  ["mid", "nogo-wash"],
   ["ext", "ext-wash"],
 ];
 // Focus rings, control borders and bar fills: WCAG 1.4.11 asks 3:1.
