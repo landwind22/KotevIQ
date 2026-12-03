@@ -154,7 +154,8 @@ product builds and runs in tests on a machine that cannot build a web view.
 
 The shell module is the Tauri window around the same functions: command wrappers, the CSP, the
 isolation pattern, one capability per window, the navigation lock, the two named sidecars and the
-updater. It is built only by the Windows CI job.
+updater. The `linux-shell` CI job builds and tests it on every pull request
+([ADR-0040](../adr/ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md)).
 
 ## Synchronous core, asynchronous edge
 

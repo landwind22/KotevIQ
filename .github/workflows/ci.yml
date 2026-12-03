@@ -4,9 +4,6 @@
 # The evaluation smoke set runs inside the workspace tests (`eval/tests/smoke.rs`): it pins every
 # known miss by ID, so a new miss or a silent fix fails the gate. `kotev-eval --set smoke` itself
 # exits non-zero today, because the rule-based engine misses two of the four targets.
-#
-# Not in the gate yet: the bindings drift check. It needs the Tauri layer to build, which first
-# happens on a Windows runner with `--features shell`.
 name: ci
 
 on:
@@ -87,6 +84,37 @@ jobs:
           KOTEV_REQUIRE_NETNS: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: bash scripts/verify.sh
 
+  linux-shell:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the WebKitGTK and D-Bus headers and GNOME Keyring
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install --yes --no-install-recommends
+          libwebkit2gtk-4.1-dev libdbus-1-dev gnome-keyring dbus-daemon
+      - name: Clippy on the shell (warnings are errors)
+        run: cargo clippy -p kotev-desktop --all-targets --features shell --locked -- -D warnings
+      - name: Shell tests
+        run: cargo test -p kotev-desktop --features shell --locked --no-fail-fast
+      # An empty password makes no login keyring, so the store would find no default collection.
+      - name: Secret Service tests against a throwaway GNOME Keyring
+        run: >-
+          dbus-run-session -- bash -c
+          "printf throwaway | gnome-keyring-daemon --unlock --components=secrets > /dev/null &&
+          cargo test -p kotev-desktop --features shell --locked --test secret_service -- --ignored"
+
   coverage:
     runs-on: ubuntu-24.04
     permissions:
@@ -143,14 +171,13 @@ jobs:
           bash .github/scripts/fetch-pinned.sh
           https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gitleaks
-      # The shell never ships on Linux, so its Linux-only GTK tree is left out (deny.toml).
       - name: cargo-deny, desktop targets with every feature
         run: >-
           cargo deny --locked --all-features
           --target x86_64-pc-windows-msvc --target aarch64-apple-darwin --target x86_64-apple-darwin
           check
-      - name: cargo-deny, Linux host with default features
-        run: cargo deny --locked --target x86_64-unknown-linux-gnu check
+      - name: cargo-deny, Linux with every feature
+        run: cargo deny --locked --all-features --target x86_64-unknown-linux-gnu check
       - name: cargo-machete (unused dependencies)
         run: cargo machete
       # An accepted vulnerability needs a VEX statement in docs/security/vex/ (ADR-0010).

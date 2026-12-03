@@ -5,4 +5,4 @@ allow-panic-in-tests = true
 allow-print-in-tests = true
 allow-dbg-in-tests = true
 
-doc-valid-idents = ["KotevIQ", "SQLite", "SQLCipher", "OpenSSL", "iCalendar", "UUIDv7", ".."]
+doc-valid-idents = ["KotevIQ", "SQLite", "SQLCipher", "OpenSSL", "iCalendar", "UUIDv7", "WebKitGTK", ".."]

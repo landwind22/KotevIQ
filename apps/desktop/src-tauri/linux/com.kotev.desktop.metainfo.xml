@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.kotev.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>KotevIQ</name>
+  <summary>Local-first bid preparation</summary>
+  <description>
+    <p>
+      KotevIQ splits an Invitation to Tender by department and searches each key holder's own PC
+      for proof. The most senior person finishes the bid privately and releases it only when they
+      approve.
+    </p>
+    <p>
+      Your files and search index never leave your PC. Only what you choose to publish goes to your
+      organisation's Work Pack, encrypted so that KotevIQ cannot read it.
+    </p>
+  </description>
+  <developer id="com.kotev">
+    <name>KotevIQ</name>
+  </developer>
+  <launchable type="desktop-id">KotevIQ.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+</component>

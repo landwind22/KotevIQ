@@ -179,9 +179,14 @@ pub fn run() -> ExitCode {
     // shortcut: this export has never succeeded, because `serde_json::Value` holds i64 and u64,
     // which specta-typescript refuses, so a failure is reported and the window opens anyway; make
     // it stop the debug build again once the replies are remapped or typed (ADR-0023).
+    // Anchored to the source tree this binary was built from, so a packaged debug build started
+    // from any other folder never writes beside it.
     #[cfg(debug_assertions)]
-    if let Err(error) = commands.export(specta_typescript::Typescript::default(), "../src/bindings/commands.ts") {
-        say(&format!("KotevIQ did not write ../src/bindings/commands.ts: {error}"));
+    {
+        const BINDINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings/commands.ts");
+        if let Err(error) = commands.export(specta_typescript::Typescript::default(), BINDINGS) {
+            say(&format!("KotevIQ did not write {BINDINGS}: {error}"));
+        }
     }
     // shortcut: a start failure exits without a window, with the reason on stderr only; show it
     // in a window once first-run onboarding is built.

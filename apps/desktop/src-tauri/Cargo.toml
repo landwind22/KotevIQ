@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # The Tauri window. Off by default, because building a web view needs WebView2 on Windows,
-# WebKit on macOS or WebKitGTK headers on Linux (ADR-0023). The Windows CI job turns it on.
+# WebKit on macOS or WebKitGTK headers on Linux (ADR-0023).
 shell = [
   "dep:tauri",
   "dep:tauri-build",

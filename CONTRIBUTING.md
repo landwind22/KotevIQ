@@ -20,9 +20,13 @@ reasons behind it are in [`docs/adr/`](docs/adr/README.md).
 
 Run `scripts/verify.sh`. It runs what CI's `verify` job runs: the boundary script and its tests,
 rustfmt, clippy with warnings as errors, the workspace tests, the worker's ruff, mypy and pytest,
-and the interface checks. CI adds coverage, cargo-deny, OSV-Scanner, gitleaks, typos, zizmor,
-actionlint, Opengrep, jscpd and the requirement-to-test report
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+and the interface checks. CI adds the desktop shell's clippy and tests on Linux, coverage,
+cargo-deny, OSV-Scanner, gitleaks, typos, zizmor, actionlint, Opengrep, jscpd and the
+requirement-to-test report ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+In `apps/desktop`, `pnpm run build` builds the interface the app ships, which talks to the Rust
+core and carries no sample data. `pnpm dev` and `pnpm run build:sample` use the sample data, for
+a browser.
 
 ## Commits and history
 

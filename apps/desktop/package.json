@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build --mode shell",
+    "build:sample": "vite build",
     "dev:shell": "vite --mode shell",
-    "build:shell": "vite build --mode shell",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "biome ci .",

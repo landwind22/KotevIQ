@@ -1,8 +1,4 @@
-# cargo-deny configuration. CI runs it twice on every pull request (see the supply-chain job):
-# once for the desktop targets with every feature on, and once for the Linux host with default
-# features. The desktop shell does not ship on Linux: it runs there only as a developer build
-# (ADR-0036), so Tauri's Linux-only GTK crates and the Secret Service crate are not audited as if
-# they shipped. A Linux run with every feature fails today on the GTK tree.
+# cargo-deny configuration. CI runs it in the supply-chain job.
 # The licence allow-list is fixed by the specification (section 9, "Maintainability").
 # Widening it, or adding an exception, needs an ADR note in the same pull request.
 
@@ -27,6 +23,9 @@ ignore = [
   # paste is unmaintained, with no reported vulnerability. It is a procedural macro that specta
   # uses at build time, so none of its code ships. Remove this entry when specta drops paste.
   { id = "RUSTSEC-2024-0436", reason = "build-time macro under specta; docs/security/vex/RUSTSEC-2024-0436.cdx.json" },
+  # Tauri's GTK 3 tree (gtk-rs 0.18). Remove both when Tauri leaves gtk-rs 0.18.
+  { id = "RUSTSEC-2024-0429", reason = "glib in the Linux-only GTK tree; docs/security/vex/RUSTSEC-2024-0429.cdx.json" },
+  { id = "RUSTSEC-2024-0370", reason = "build-time macro in the Linux-only GTK tree; docs/security/vex/RUSTSEC-2024-0370.cdx.json" },
 ]
 
 [licenses]
@@ -57,6 +56,9 @@ exceptions = [
   { allow = ["blessing", "WTFPL"], crate = "sqlcipher-src" },
   # MIT without the attribution clause.
   { allow = ["MIT-0"], crate = "borrow-or-share" },
+  # Apache-2.0 with the LLVM exception, which only relaxes Apache's terms for code compiled into a
+  # binary. A build-time dependency of system-deps in the Linux GTK tree, so none of it ships (ADR-0040).
+  { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
 ]
 
 [licenses.private]

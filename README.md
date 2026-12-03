@@ -44,7 +44,10 @@ What works today, and what does not:
   ([ADR-0036](docs/adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md),
   [ADR-0039](docs/adr/ADR-0039-enrol-a-new-pc-from-the-app.md),
   [how to run it](docs/runbooks/run-the-desktop-app-on-linux.md)). The Windows and macOS secret
-  stores type-check for their targets and have never run, and no installer exists.
+  stores type-check for their targets and have never run. No installer is released. On Linux a
+  developer can build a `.deb` and an AppImage of a debug build for their own machine, and CI's
+  `linux-shell` job builds, lints and tests the shell, Secret Service included, on every pull
+  request ([ADR-0040](docs/adr/ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md)).
 - **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority
   Desk and the section workspace on a fictional tender, on the tender's own date (26 February
   2027), with the clock running from there. The other screens are placeholders. Its users and

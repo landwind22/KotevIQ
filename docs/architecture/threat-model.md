@@ -163,7 +163,8 @@ fold was built and could not remove it:
 
 | | Threat | Control | Proof |
 |---|---|---|---|
-| T | A tampered update installs | The Tauri updater refuses an unsigned update | No test yet. The shell is not built. |
+| T | A tampered update installs | The Tauri updater refuses an unsigned update | No test yet. CI builds the shell on Linux (`linux-shell`, ADR-0040), but no test signs or applies an update. |
+| T | A tampered Linux package reaches a PC | KotevIQ releases no Linux package. The .deb and AppImage are unsigned debug builds for the builder's own machine, and the AppImage's tools download with no checksum check (ADR-0040) | None. Linux is not a release channel until a release job, pinned tool checksums, signing and a reachability analysis for glib exist. |
 | T | A tampered model pack or Reference Library bundle loads | Signed manifests with pinned hashes. The app refuses an unsigned pack or a hash mismatch. | Model files: the `owasp_llm03_*` tests in B3. Pack manifest signatures: no test yet. |
 | S | A client cannot tell who built an installer | Authenticode signatures, SHA-256 checksums, CycloneDX SBOMs and cosign-signed provenance ([ADR-0010](../adr/ADR-0010-supply-chain-and-release-signing.md)) | No release has been built. The cosign step is unconfirmed. |
 
@@ -180,8 +181,9 @@ fold was built and could not remove it:
 
 | | Threat | Control | Proof |
 |---|---|---|---|
+| T | The shell or its Secret Service store breaks unseen | The linux-shell job runs clippy and the tests of `kotev-desktop --features shell`, then the Secret Service tests against a throwaway GNOME Keyring (ADR-0040) | CI job `linux-shell` |
 | T | A tampered CLDR download changes the French city names | The generator pins cldr-dates-full 49.0.0 and its npm SHA-512 and refuses any other tarball; it reads JSON in memory, runs nothing, and its output is committed for review (ADR-0038) | `refuses a tarball whose hash is not the pinned one` |
-| T | A compromised action or dependency enters the build | Actions pinned by commit SHA. cargo-deny, OSV-Scanner over three lockfiles, monthly reviewed updates. | CI jobs `supply-chain` and `static-analysis` (zizmor, actionlint) |
+| T | A compromised action or dependency enters the build | Actions pinned by commit SHA. cargo-deny over the Windows and macOS targets and over Linux with every feature, the shell's GTK tree included (ADR-0040), OSV-Scanner over three lockfiles, monthly reviewed updates. | CI jobs `supply-chain` and `static-analysis` (zizmor, actionlint) |
 | I | A secret is committed | gitleaks before each commit and over the whole history in CI | `.gitleaks.toml`, CI job `supply-chain` |
 | E | A pull request reaches the signing key | No `pull_request_target`. No secrets in pull-request jobs. Signing runs in the protected `release` environment on tags only. | zizmor in CI. The environment rule is a repository setting. |
 | E | A crate gains network access it should not have | Only five crates may link a network client (ADR-0003) | `only the named crates may link a network client` in `scripts/check-boundaries.test.mjs`; Opengrep rule `kotev-network-outside-allowed-crates` |

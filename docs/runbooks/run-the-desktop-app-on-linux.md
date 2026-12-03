@@ -1,9 +1,11 @@
 # How to run the desktop app on a Linux workstation
 
 Use this guide to build and start KotevIQ on a Linux developer machine, for example to look at
-the screens against a real core. Linux is not a shipped platform: there is no package
-([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md)). A new PC
-opens on **Enrol this PC**, because it is not enrolled; to go past it you need a signed
+the screens against a real core. Linux is not a shipped platform: you can build a `.deb` or an
+AppImage for your own machine, but KotevIQ does not release one
+([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md),
+[ADR-0040](../adr/ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md)). A
+new PC opens on **Enrol this PC**, because it is not enrolled; to go past it you need a signed
 directory from the Authority's PC ([how to enrol a PC](enrol-a-pc.md)). To look at the other
 screens with sample data instead, run `pnpm dev` in `apps/desktop`.
 
@@ -24,11 +26,13 @@ You need:
 
 ## Build and start
 
-1. Build the interface for the shell, from `apps/desktop`:
+1. Build the interface, from `apps/desktop`. `pnpm run build` builds the bundle the app ships,
+   which talks to the Rust core and carries no sample data. `pnpm run build:sample` builds the
+   sample-data bundle for a browser instead; never put it in the app.
 
    ```
    pnpm install
-   pnpm run build:shell
+   pnpm run build
    ```
 
 2. Build the app with the interface inside it, from the repository root. Without
@@ -47,6 +51,42 @@ You need:
 
    On stderr it prints its data folder and its Work Pack folder. A start that fails prints its
    reason there.
+
+## Build a .deb or an AppImage
+
+The packages hold a debug build: an optimised build is refused while the updater key in
+`tauri.conf.json` is a placeholder. They are for your own machine; do not hand them out.
+
+1. Install the Tauri CLI that matches the Tauri crates in `Cargo.lock`, once:
+
+   ```
+   cargo install tauri-cli --version 2.12.6 --locked
+   ```
+
+2. Build both packages, from `apps/desktop`. The CLI builds the interface first with
+   `pnpm run build`. `--no-sign` skips the updater signature, which needs the release key. The
+   first AppImage build downloads its tools from GitHub, with no checksum check.
+
+   ```
+   cargo tauri build --debug --features shell --bundles deb,appimage --no-sign
+   ```
+
+   The packages are in `target/debug/bundle/deb/` and `target/debug/bundle/appimage/` under
+   the repository root.
+
+3. Install the `.deb`, from the repository root. apt installs the WebKitGTK, GTK and D-Bus
+   libraries it needs.
+
+   ```
+   sudo apt install ./target/debug/bundle/deb/KotevIQ_0.1.0_amd64.deb
+   ```
+
+   KotevIQ appears in the applications menu. Remove it with `sudo apt remove kotev-iq`; that
+   keeps the data folder and the keyring items (see "Reset this PC").
+
+   Or run the AppImage without installing it:
+   `./target/debug/bundle/appimage/KotevIQ_0.1.0_amd64.AppImage`. If it cannot mount itself,
+   which needs FUSE, add `--appimage-extract-and-run`.
 
 ## What the first start creates
 
