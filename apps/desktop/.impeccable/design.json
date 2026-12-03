@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-28T15:01:51+00:00",
+  "generatedAt": "2026-11-28T21:00:00+00:00",
   "title": "Design System: KotevIQ",
   "extensions": {
     "colorMeta": {
@@ -566,6 +566,22 @@
       "description": "Marks material from outside the organisation's records.",
       "html": "<span class=\"ds-ext\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v4h-9.5V4h4\"/></svg>External</span>",
       "css": ".ds-ext{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border:1px solid var(--ext);border-radius:4px;background:var(--ext-wash);color:var(--ext);font-size:.75rem;font-weight:600}"
+    },
+    {
+      "name": "Problem summary",
+      "kind": "custom",
+      "refersTo": "panel",
+      "description": "Opens a refused form and takes focus: octagon, words, one linked line per problem.",
+      "html": "<section class=\"ds-problems\" tabindex=\"-1\" aria-labelledby=\"p\"><h3 id=\"p\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M5.3 1.5h5.4l3.8 3.8v5.4l-3.8 3.8H5.3l-3.8-3.8V5.3z\"/><path d=\"M4.5 8h7\" stroke-width=\"2.2\"/></svg>There is a problem</h3><ul><li><a href=\"#code\">The code has a typing error.</a></li></ul></section>",
+      "css": ".ds-problems{display:flex;flex-direction:column;gap:8px;padding:16px;border:2px solid var(--nogo);background:var(--sheet);color:var(--ink)}.ds-problems h3{display:flex;align-items:center;gap:8px;margin:0;font-size:1rem;font-weight:600;color:var(--nogo)}.ds-problems ul{margin:0;padding:0;list-style:none;font-size:.875rem}.ds-problems a{color:var(--ink);text-underline-offset:2px}"
+    },
+    {
+      "name": "Text field",
+      "kind": "input",
+      "refersTo": "select",
+      "description": "Visible label, grey hint, red message in words when refused; codes in monospace with wide tracking.",
+      "html": "<div class=\"ds-text\"><label for=\"code\">The Authority's code</label><p id=\"code-hint\">32 letters and digits, typed as you hear them.</p><p id=\"code-error\" class=\"ds-error\">The code has a typing error.</p><input id=\"code\" aria-describedby=\"code-hint code-error\" aria-invalid=\"true\" autocomplete=\"off\" spellcheck=\"false\"></div>",
+      "css": ".ds-text{display:flex;flex-direction:column;gap:4px;font-size:.875rem;color:var(--ink)}.ds-text label{font-weight:600}.ds-text p{margin:0;color:var(--ink-2)}.ds-text .ds-error{color:var(--nogo);font-weight:600}.ds-text input{min-height:32px;max-width:28rem;padding:0 8px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font-family:ui-monospace,monospace;letter-spacing:.05em}.ds-text input[aria-invalid=true]{border:2px solid var(--nogo)}.ds-text input:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
     }
   ],
   "narrative": {

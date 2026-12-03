@@ -178,5 +178,40 @@
   "noTender": {
     "title": "Aucun appel d’offres ouvert",
     "body": "Quand un appel d’offres est partagé avec votre clé, il apparaît ici."
+  },
+  "enrol": {
+    "title": "Inscrire ce PC",
+    "intro": "Ce PC n’est pas encore inscrit auprès de votre organisation. Faites ces deux étapes avec l’Autorité, en personne ou au téléphone. L’appel fait partie de la sécurité : ce PC ne fait confiance à la clé de l’Autorité qu’une fois que vous avez comparé un code tous les deux.",
+    "keys": {
+      "title": "1. Envoyer les clés de ce PC à l’Autorité",
+      "body": "Voici les clés publiques de ce PC. Elles ne sont pas secrètes : envoyez-les à l’Autorité par courriel ou par tout autre moyen.",
+      "label": "Clés publiques de ce PC",
+      "copy": "Copier les clés",
+      "copied": "Copié. Collez les clés dans votre message à l’Autorité.",
+      "failed": "KotevIQ n’a pas pu copier. Sélectionnez les clés et copiez-les vous-même.",
+      "code": "Code de ce PC",
+      "codeHelp": "Quand l’Autorité ajoute ce PC, lisez-lui ce code à voix haute, pour qu’elle vérifie que les clés lui sont parvenues intactes. Ne l’envoyez pas avec les clés."
+    },
+    "pin": {
+      "title": "2. Épingler la clé de l’Autorité",
+      "body": "Quand l’Autorité vous envoie le fichier de l’annuaire signé, choisissez-le ici. Puis l’Autorité lit à voix haute le code de sa clé et vous le tapez.",
+      "file": "Fichier de l’annuaire signé",
+      "fileHint": "Le fichier que l’Autorité vous a envoyé. Il n’est pas secret.",
+      "code": "Code de l’Autorité",
+      "codeHint": "32 lettres et chiffres, tapés tels que vous les entendez lus par l’Autorité. Majuscules, espaces et tirets n’ont pas d’importance. Ne prenez jamais le code dans un message arrivé avec le fichier : un code qui voyage avec le fichier ne prouve rien.",
+      "submit": "Épingler la clé de l’Autorité"
+    },
+    "problem": {
+      "title": "Il y a un problème",
+      "file_missing": "Choisissez le fichier de l’annuaire signé que l’Autorité a envoyé.",
+      "file_too_large": "Ce fichier est plus grand que tout annuaire d’appareils. Choisissez le fichier que l’Autorité a envoyé.",
+      "code_missing": "Tapez le code que l’Autorité lit à voix haute.",
+      "code_mistyped": "Le code contient une faute de frappe. Tapez-le de nouveau tel que l’Autorité le lit : 32 lettres et chiffres.",
+      "code_mismatch": "Arrêtez. Ce code n’est pas celui de la clé de l’Autorité de ce fichier : le fichier ne vient donc pas de votre Autorité. N’essayez pas un autre code. Prévenez l’Autorité et votre équipe informatique.",
+      "not_listed": "L’annuaire ne contient pas ce PC. Demandez à l’Autorité de refaire l’enregistrement avec les clés de ce PC et de vous envoyer le nouveau fichier.",
+      "already_pinned": "Ce PC fait déjà confiance à une autre clé de l’Autorité, et cet écran ne la remplace pas. Avec votre équipe informatique, suivez le guide « How to replace the Authority's PC » (en anglais).",
+      "directory_refused": "Ce fichier n’est pas un annuaire d’appareils signé, ou il a changé après la signature de l’Autorité. Demandez à l’Autorité de renvoyer le fichier.",
+      "failed": "KotevIQ n’a pas pu épingler la clé. Réessayez. Si cela se reproduit, prévenez votre administrateur informatique."
+    }
   }
 }

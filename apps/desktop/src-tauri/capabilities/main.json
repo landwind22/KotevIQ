@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window: the five read commands of the core and nothing else. No plugin, file or shell permission.",
+  "description": "The main window: the five read commands of the core and the two of the enrolment screen, and nothing else. No plugin, file or shell permission.",
   "windows": ["main"],
   "platforms": ["windows", "macOS", "linux"],
   "permissions": ["main-window"]

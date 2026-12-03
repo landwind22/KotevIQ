@@ -187,8 +187,8 @@ never appear without their word.
   met, in progress, out-of-date material, the offline notice, "Stale" when the PC has not synced
   for a day, and a section with no requirements assigned.
 - **No-Go Red** (`nogo-red`) on **No-Go Wash** (`nogo-wash`): NO-GO, BLOCKED, open mandatory
-  gates, unmet requirements, a passed deadline. The wash also tints a whole row or bucket item
-  that blocks the bid.
+  gates, unmet requirements, a passed deadline, and a form the app refused. The wash also tints
+  a whole row or bucket item that blocks the bid.
 - **External Violet** (`external-violet`) on **External Wash** (`external-wash`): material that
   comes from outside the organisation's own records (FR-60). It is never a state.
 - **Focus Blue** (`focus-blue`): the 3px focus outline and nothing else.
@@ -332,6 +332,16 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 ### External label
 - A violet-washed 4px tag with an external-link icon and the word "External", followed by source,
   jurisdiction and effective date.
+
+### Forms (enrolment)
+- Each field has a visible label, a Pencil Grey hint under it, and, when refused, a No-Go Red
+  message in words between hint and control; the control gets a 2px No-Go Red edge and
+  `aria-invalid`. Hint and message are its description.
+- On submit, a problem summary opens the form: a Clean Sheet panel with a 2px No-Go Red border,
+  the octagon and "There is a problem", and one line per problem, each linking to its field.
+  It takes focus.
+- Keys and codes are set in the system monospace face, codes with wide tracking, so that a
+  person reading one aloud keeps their place. The app still ships no font.
 
 ## Do's and Don'ts
 

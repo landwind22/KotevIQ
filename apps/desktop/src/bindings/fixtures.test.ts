@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import authorityDesk from "./fixtures/authority_desk.json";
+import errors from "./fixtures/errors.json";
 import mySection from "./fixtures/my_section.json";
 import session from "./fixtures/session.json";
 import syncStatus from "./fixtures/sync_status.json";
-import { AuthorityDesk, SectionWorkspace, Session, SyncStatus } from "./schema";
+import thisPc from "./fixtures/this_pc.json";
+import { AuthorityDesk, CommandError, SectionWorkspace, Session, SyncStatus, ThisPc } from "./schema";
 
 // The Rust test apps/desktop/src-tauri/tests/contract.rs writes these files from real replies
 // of the core and fails when they drift, so a pass here means both sides agree.
@@ -13,6 +15,8 @@ const replies: [string, z.ZodType, unknown][] = [
   ["sync_status", SyncStatus, syncStatus],
   ["authority_desk", AuthorityDesk, authorityDesk],
   ["my_section", SectionWorkspace, mySection],
+  ["this_pc", ThisPc, thisPc],
+  ["errors", z.array(CommandError), errors],
 ];
 
 describe("the Rust core's committed replies", () => {

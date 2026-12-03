@@ -64,8 +64,11 @@ deadline, no disqualifying gap discovered too late, and less time spent assembli
 - Two languages, English and French, through i18next.
 - Light and dark themes on the same accessible components.
 - The window may load only the app's own pages; external links open in the system browser.
-- Undecided: onboarding and enrolment screens, a settings screen, and the Final Polish review
-  are not designed yet.
+- A PC that is not enrolled opens on **Enrol this PC**: its public keys to send, then the
+  Authority's signed directory and the code read aloud (ADR-0039). It has no navigation rail,
+  because there is no key holder yet.
+- Undecided: onboarding, the Authority's side of enrolment, a settings screen, and the Final
+  Polish review are not designed yet.
 
 ## Brand Commitments
 

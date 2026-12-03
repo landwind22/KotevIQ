@@ -28,6 +28,16 @@ pub enum ErrorCode {
     Denied,
     Conflict,
     Invalid,
+    /// Enrolment: the typed code is not a code at all, or fails its own checksum.
+    CodeMistyped,
+    /// Enrolment: the code is not the code of the directory's Authority key.
+    CodeMismatch,
+    /// Enrolment: the directory does not list this PC as active.
+    NotListed,
+    /// Enrolment: this PC already trusts another Authority key.
+    AlreadyPinned,
+    /// Enrolment: the file is not a signed device directory, or it changed after signing.
+    DirectoryRefused,
 }
 
 /// A failed command, as the interface receives it.
@@ -52,6 +62,11 @@ impl CommandError {
             ErrorCode::Denied => "The operating system or a policy refused this.",
             ErrorCode::Conflict => "This was changed elsewhere first.",
             ErrorCode::Invalid => "KotevIQ cannot accept this input.",
+            ErrorCode::CodeMistyped => "The code has a typing error.",
+            ErrorCode::CodeMismatch => "The code is not the code of the Authority key in this directory.",
+            ErrorCode::NotListed => "The directory does not list this PC.",
+            ErrorCode::AlreadyPinned => "This PC already trusts another Authority key.",
+            ErrorCode::DirectoryRefused => "This file is not a signed device directory KotevIQ can read.",
         };
         Self { code, message }
     }

@@ -1,10 +1,11 @@
 # How to run the desktop app on a Linux workstation
 
 Use this guide to build and start KotevIQ on a Linux developer machine, for example to look at
-the screens against a real core. Linux is not a shipped platform: there is no package, and the
-app opens on "This screen could not load" until an enrolment screen exists, because a new PC is
-not enrolled ([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md)).
-To look at the screens with sample data instead, run `pnpm dev` in `apps/desktop`.
+the screens against a real core. Linux is not a shipped platform: there is no package
+([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md)). A new PC
+opens on **Enrol this PC**, because it is not enrolled; to go past it you need a signed
+directory from the Authority's PC ([how to enrol a PC](enrol-a-pc.md)). To look at the other
+screens with sample data instead, run `pnpm dev` in `apps/desktop`.
 
 ## Before you start
 
@@ -77,7 +78,7 @@ key does not open, and does not start until the data folder is gone too.
 | A start fails with `os secret store` | The keyring took longer than two seconds or is locked | Unlock the keyring and start again |
 | The window is blank | A build from before ADR-0036, whose CSP blocked Tauri's isolation frame | Rebuild from the current tree |
 | The window shows "Could not connect to localhost" | Built without `tauri/custom-protocol` | Rebuild as in step 2 |
-| The window shows "This screen could not load" | This PC is not enrolled, and there is no enrolment screen yet | Expected. Use `pnpm dev` to look at the screens |
+| The window shows **Enrol this PC** | This PC is not enrolled | Expected on a new PC. Enrol it as in [how to enrol a PC](enrol-a-pc.md), or use `pnpm dev` to look at the other screens |
 
 ## Check that it worked
 

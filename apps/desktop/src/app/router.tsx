@@ -6,16 +6,17 @@ import {
   type RouterHistory,
   redirect,
 } from "@tanstack/react-router";
-import type { Api } from "../bindings/api";
+import { type Api, CoreRefusal } from "../bindings/api";
 import { TenderId } from "../bindings/schema";
 import { AlertsScreen } from "../features/alerts/AlertsScreen";
 import { DeskScreen } from "../features/authority-desk/DeskScreen";
+import { EnrolScreen } from "../features/enrolment/EnrolScreen";
 import { FinalPolishScreen } from "../features/final-polish/FinalPolishScreen";
 import { PilotMetricsScreen } from "../features/pilot-metrics/PilotMetricsScreen";
 import { ReadinessScreen } from "../features/readiness/ReadinessScreen";
 import { SectionWorkspaceScreen } from "../features/section-workspace/SectionWorkspaceScreen";
 import { sessionQuery } from "../shared/core";
-import { ErrorScreen, NoTender, Shell } from "./Shell";
+import { BareShell, ErrorScreen, NoTender, Shell } from "./Shell";
 import { SCREENS_BY_ROLE, type Screen } from "./screens";
 
 interface RouterContext {
@@ -26,14 +27,42 @@ interface RouterContext {
 const loadSession = ({ context }: { context: RouterContext }) =>
   context.queryClient.ensureQueryData(sessionQuery(context.api));
 
-const rootRoute = createRootRouteWithContext<RouterContext>()({
-  loader: loadSession,
+async function enrolled(context: RouterContext): Promise<boolean> {
+  try {
+    await loadSession({ context });
+    return true;
+  } catch (error) {
+    if (error instanceof CoreRefusal && error.code === "not_enrolled") return false;
+    throw error;
+  }
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()({ errorComponent: ErrorScreen });
+
+const appRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "app",
+  beforeLoad: async ({ context }) => {
+    if (!(await enrolled(context))) throw redirect({ to: "/enrol" });
+  },
   component: Shell,
-  errorComponent: ErrorScreen,
+});
+
+const enrolRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "enrol",
+  beforeLoad: async ({ context }) => {
+    if (await enrolled(context)) throw redirect({ to: "/" });
+  },
+  component: () => (
+    <BareShell>
+      <EnrolScreen />
+    </BareShell>
+  ),
 });
 
 const indexRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/",
   beforeLoad: async ({ context }) => {
     const session = await loadSession({ context });
@@ -48,7 +77,7 @@ const indexRoute = createRoute({
 });
 
 const tenderRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "tenders/$tenderId",
   params: {
     parse: ({ tenderId }) => ({ tenderId: TenderId.parse(tenderId) }),
@@ -72,14 +101,17 @@ function screenRoute<P extends Screen>(path: P, Component: (props: { tenderId: T
 }
 
 const routeTree = rootRoute.addChildren([
-  indexRoute,
-  tenderRoute.addChildren([
-    screenRoute("desk", DeskScreen),
-    screenRoute("my-section", SectionWorkspaceScreen),
-    screenRoute("readiness", ReadinessScreen),
-    screenRoute("final-polish", FinalPolishScreen),
-    screenRoute("alerts", AlertsScreen),
-    screenRoute("pilot-metrics", PilotMetricsScreen),
+  enrolRoute,
+  appRoute.addChildren([
+    indexRoute,
+    tenderRoute.addChildren([
+      screenRoute("desk", DeskScreen),
+      screenRoute("my-section", SectionWorkspaceScreen),
+      screenRoute("readiness", ReadinessScreen),
+      screenRoute("final-polish", FinalPolishScreen),
+      screenRoute("alerts", AlertsScreen),
+      screenRoute("pilot-metrics", PilotMetricsScreen),
+    ]),
   ]),
 ]);
 

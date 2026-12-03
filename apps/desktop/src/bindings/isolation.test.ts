@@ -35,4 +35,38 @@ describe("the isolation hook", () => {
     expect(hook({ cmd: "open_source", payload: { docId, page: 0 } }).cmd).toBe("refused_by_isolation");
     expect(hook({ cmd: "open_source", payload: { docId: tenderId, page: 3 } }).cmd).toBe("refused_by_isolation");
   });
+
+  const fingerprintCode = "6T65MQW1FSRHSX74EX1GVZ1K90DXSS00";
+  const directory = [123, 34, 118, 34, 58, 49, 125];
+
+  it("adr_0039_passes_the_enrolment_commands_with_directory_bytes_and_a_32_symbol_code", () => {
+    for (const message of [
+      { cmd: "this_pc", payload: {} },
+      { cmd: "pin_authority", payload: { directory, fingerprintCode } },
+      { cmd: "pin_authority", payload: { directory, fingerprintCode: fingerprintCode.toLowerCase() } },
+      { cmd: "pin_authority", payload: { directory: new Array(64 * 1024).fill(0), fingerprintCode } },
+    ]) {
+      expect(hook(message)).toEqual(message);
+    }
+  });
+
+  it("adr_0039_reroutes_a_directory_that_is_not_bytes_or_is_over_64_kib_and_a_code_of_another_shape", () => {
+    for (const payload of [
+      { directory: new Array(64 * 1024 + 1).fill(0), fingerprintCode },
+      { directory: [...directory, 256], fingerprintCode },
+      { directory: [...directory, -1], fingerprintCode },
+      { directory: [...directory, 1.5], fingerprintCode },
+      { directory: "eyJ2IjoxfQ==", fingerprintCode },
+      { directory: new Uint8Array(directory), fingerprintCode },
+      { directory, fingerprintCode: `${fingerprintCode}0` },
+      { directory, fingerprintCode: fingerprintCode.slice(1) },
+      { directory, fingerprintCode: "6T65M-QW1FS-RHSX7-4EX1G-VZ1K9-0DXSS-00" },
+      { directory, fingerprintCode: "C:\\Users\\lead\\directory.json" },
+      { directory },
+      { directory, fingerprintCode, path: "/home/lead/directory.json" },
+    ]) {
+      expect(hook({ cmd: "pin_authority", payload }).cmd).toBe("refused_by_isolation");
+    }
+    expect(hook({ cmd: "this_pc", payload: { fingerprintCode } }).cmd).toBe("refused_by_isolation");
+  });
 });

@@ -1,0 +1,62 @@
+[
+  {
+    "code": "not_enrolled",
+    "message": "This PC is not enrolled with your organisation yet."
+  },
+  {
+    "code": "not_allowed",
+    "message": "Your key does not allow this."
+  },
+  {
+    "code": "not_found",
+    "message": "That item is not on this PC."
+  },
+  {
+    "code": "shredded",
+    "message": "This tender was shredded."
+  },
+  {
+    "code": "refused",
+    "message": "The tender rules do not allow this change."
+  },
+  {
+    "code": "unavailable",
+    "message": "Something KotevIQ needs is out of reach. Try again later."
+  },
+  {
+    "code": "corrupt",
+    "message": "Stored or received data failed a check."
+  },
+  {
+    "code": "denied",
+    "message": "The operating system or a policy refused this."
+  },
+  {
+    "code": "conflict",
+    "message": "This was changed elsewhere first."
+  },
+  {
+    "code": "invalid",
+    "message": "KotevIQ cannot accept this input."
+  },
+  {
+    "code": "code_mistyped",
+    "message": "The code has a typing error."
+  },
+  {
+    "code": "code_mismatch",
+    "message": "The code is not the code of the Authority key in this directory."
+  },
+  {
+    "code": "not_listed",
+    "message": "The directory does not list this PC."
+  },
+  {
+    "code": "already_pinned",
+    "message": "This PC already trusts another Authority key."
+  },
+  {
+    "code": "directory_refused",
+    "message": "This file is not a signed device directory KotevIQ can read."
+  }
+]

@@ -49,6 +49,7 @@ it.
 | [ADR-0036](ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md) | Run the desktop app on Linux, with its keys in the freedesktop Secret Service | accepted | lead, not reviewed |
 | [ADR-0037](ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md) | Record the interface's product and design rules, and show every date as the core counts it | accepted; the copied rule removed by ADR-0038 | lead, not reviewed |
 | [ADR-0038](ADR-0038-show-the-cores-verdict-in-the-workspace-and-close-the-design-review.md) | Show the core's own verdict in the section workspace, and close the design review's open findings | accepted | lead, not reviewed |
+| [ADR-0039](ADR-0039-enrol-a-new-pc-from-the-app.md) | Enrol a new PC from the app: show its keys, then pin the Authority's key by a code read aloud | accepted | lead, not reviewed |
 | [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted | lead, not reviewed |
 
 ## Write a new record

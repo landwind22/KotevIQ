@@ -2,10 +2,11 @@
 //! commands, and refuses a release build whose updater key is still the placeholder. Without
 //! it, nothing.
 
-/// The five commands the interface calls. Each gets an `allow-` permission, and a window may
-/// call only those its capability names.
+/// Each command gets an `allow-` permission, and a window may call only those its capability
+/// names.
 #[cfg(feature = "shell")]
-const COMMANDS: &[&str] = &["session", "sync_status", "authority_desk", "my_section", "open_source"];
+const COMMANDS: &[&str] =
+    &["session", "sync_status", "authority_desk", "my_section", "open_source", "this_pc", "pin_authority"];
 
 #[cfg(feature = "shell")]
 const PLACEHOLDER_UPDATER_KEY: &str = "REPLACE-WITH-THE-RELEASE-UPDATER-PUBLIC-KEY";

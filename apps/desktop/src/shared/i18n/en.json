@@ -178,5 +178,40 @@
   "noTender": {
     "title": "No open tender",
     "body": "When a tender is shared with your key, it appears here."
+  },
+  "enrol": {
+    "title": "Enrol this PC",
+    "intro": "This PC is not enrolled with your organisation yet. Do these two steps with the Authority, in person or on a phone call. The call is part of the security: this PC trusts the Authority's key only after the two of you compare a code.",
+    "keys": {
+      "title": "1. Send this PC's keys to the Authority",
+      "body": "These are this PC's public keys. They are not secret: send them to the Authority by email or any other channel.",
+      "label": "This PC's public keys",
+      "copy": "Copy the keys",
+      "copied": "Copied. Paste the keys into your message to the Authority.",
+      "failed": "KotevIQ could not copy. Select the keys and copy them yourself.",
+      "code": "This PC's code",
+      "codeHelp": "When the Authority adds this PC, read this code aloud to them, so that they can check the keys reached them unchanged. Do not send it with the keys."
+    },
+    "pin": {
+      "title": "2. Pin the Authority's key",
+      "body": "When the Authority sends you the signed directory file, choose it here. Then the Authority reads the code of their key aloud and you type it.",
+      "file": "Signed directory file",
+      "fileHint": "The file the Authority sent you. It is not secret.",
+      "code": "The Authority's code",
+      "codeHint": "32 letters and digits, typed as you hear the Authority read them. Case, spaces and dashes do not matter. Never take the code from a message that came with the file: a code that travels with the file proves nothing.",
+      "submit": "Pin the Authority's key"
+    },
+    "problem": {
+      "title": "There is a problem",
+      "file_missing": "Choose the signed directory file the Authority sent.",
+      "file_too_large": "This file is larger than any device directory. Choose the file the Authority sent.",
+      "code_missing": "Type the code the Authority reads aloud.",
+      "code_mistyped": "The code has a typing error. Type it again as the Authority reads it: 32 letters and digits.",
+      "code_mismatch": "Stop. This code is not the code of the Authority key in this file, so the file did not come from your Authority. Do not try another code. Tell the Authority and your IT team.",
+      "not_listed": "The directory does not list this PC. Ask the Authority to repeat the registration with this PC's keys and send you the new file.",
+      "already_pinned": "This PC already trusts another Authority key, and this screen does not replace it. With your IT team, follow the guide “How to replace the Authority's PC”.",
+      "directory_refused": "This file is not a signed device directory, or it changed after the Authority signed it. Ask the Authority to send the file again.",
+      "failed": "KotevIQ could not pin the key. Try again. If it happens again, tell your IT administrator."
+    }
   }
 }

@@ -1,7 +1,3 @@
-//! The Tauri window around the plain-Rust core: five command wrappers, the sidecar registry,
-//! the navigation lock and the builder. Compiled only with the `shell` feature (ADR-0023). It
-//! has run on Linux with WebKitGTK (ADR-0036); Windows and macOS builds are not yet run.
-
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -77,6 +73,22 @@ async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result
     // shortcut: the viewer window is not built, so the page is checked for this key and nothing
     // opens yet; open the viewer on the returned SourcePage once it exists.
     on_core(core, move |app| app.open_source(doc_id, page).map(|_| ())).await.map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn this_pc(core: State<'_, Core>) -> Result<Value, CommandError> {
+    on_core(core, App::this_pc).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn pin_authority(
+    core: State<'_, Core>,
+    directory: Vec<u8>,
+    fingerprint_code: String,
+) -> Result<(), CommandError> {
+    on_core(core, move |app| app.pin_authority(&directory, &fingerprint_code)).await.map(|_| ())
 }
 
 /// The only two programs the app may start.
@@ -160,7 +172,9 @@ pub fn run() -> ExitCode {
         sync_status,
         authority_desk,
         my_section,
-        open_source
+        open_source,
+        this_pc,
+        pin_authority
     ]);
     // shortcut: this export has never succeeded, because `serde_json::Value` holds i64 and u64,
     // which specta-typescript refuses, so a failure is reported and the window opens anyway; make

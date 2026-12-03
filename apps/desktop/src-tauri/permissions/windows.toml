@@ -3,8 +3,8 @@
 
 [[set]]
 identifier = "main-window"
-description = "The five read commands the interface calls: session, sync status, Authority Desk, own section, open a source page."
-permissions = ["allow-session", "allow-sync-status", "allow-authority-desk", "allow-my-section", "allow-open-source"]
+description = "The five read commands the interface calls (session, sync status, Authority Desk, own section, open a source page) and the two of the enrolment screen (this PC's keys, pin the Authority's key)."
+permissions = ["allow-session", "allow-sync-status", "allow-authority-desk", "allow-my-section", "allow-open-source", "allow-this-pc", "allow-pin-authority"]
 
 [[set]]
 identifier = "polish-window"

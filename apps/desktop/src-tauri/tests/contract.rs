@@ -9,6 +9,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Team, answer, finance_section, gate, hse_section, open_tender, tender_id};
+use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
 use kotev_domain::ids::ReqId;
 use kotev_domain::readiness::ScoreReason;
@@ -19,6 +20,24 @@ use serde::Serialize;
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/fixtures").join(format!("{name}.json"))
 }
+
+const ERROR_CODES: [ErrorCode; 15] = [
+    ErrorCode::NotEnrolled,
+    ErrorCode::NotAllowed,
+    ErrorCode::NotFound,
+    ErrorCode::Shredded,
+    ErrorCode::Refused,
+    ErrorCode::Unavailable,
+    ErrorCode::Corrupt,
+    ErrorCode::Denied,
+    ErrorCode::Conflict,
+    ErrorCode::Invalid,
+    ErrorCode::CodeMistyped,
+    ErrorCode::CodeMismatch,
+    ErrorCode::NotListed,
+    ErrorCode::AlreadyPinned,
+    ErrorCode::DirectoryRefused,
+];
 
 fn pretty(view: &impl Serialize) -> String {
     serde_json::to_string_pretty(view).unwrap() + "\n"
@@ -56,6 +75,8 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("sync_status", pretty(&lead.sync_status().unwrap())),
         ("authority_desk", pretty(&team.authority.app().authority_desk(tender_id()).unwrap())),
         ("my_section", pretty(&lead.my_section(tender_id()).unwrap())),
+        ("this_pc", pretty(&lead.this_pc().unwrap())),
+        ("errors", pretty(&ERROR_CODES.map(CommandError::new))),
     ]
 }
 

@@ -346,3 +346,58 @@ export type SectionReadiness = z.infer<typeof TenderReadiness>["sections"][numbe
 export type ScoreLine = SectionReadiness["lines"][number];
 export type AuthorityDesk = z.infer<typeof AuthorityDesk>;
 export type SectionWorkspace = z.infer<typeof SectionWorkspace>;
+
+export const ErrorCode = z.enum([
+  "not_enrolled",
+  "not_allowed",
+  "not_found",
+  "shredded",
+  "refused",
+  "unavailable",
+  "corrupt",
+  "denied",
+  "conflict",
+  "invalid",
+  "code_mistyped",
+  "code_mismatch",
+  "not_listed",
+  "already_pinned",
+  "directory_refused",
+]);
+export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
+
+const Base64Of32Bytes = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+const DevicePublic = z.strictObject({
+  device_id: DeviceId,
+  ed25519_public: Base64Of32Bytes,
+  x25519_public: Base64Of32Bytes,
+});
+
+function isDevicePublicJson(text: string): boolean {
+  try {
+    return DevicePublic.safeParse(JSON.parse(text)).success;
+  } catch {
+    return false;
+  }
+}
+
+const CROCKFORD_BASE32 = "[0-9A-HJKMNP-TV-Z]";
+const FingerprintCode = z
+  .string()
+  .regex(new RegExp(`^${CROCKFORD_BASE32}{5}(-${CROCKFORD_BASE32}{5}){5}-${CROCKFORD_BASE32}{2}$`));
+
+/** A code as the key holder typed it, without the spaces and dashes the core ignores. */
+export const CodeSymbols = z
+  .string()
+  .transform((typed) => typed.replace(/[\s-]/g, ""))
+  .pipe(z.string().regex(/^[0-9A-Za-z]{32}$/))
+  .brand<"CodeSymbols">();
+
+export const ThisPc = z.strictObject({
+  public_keys: z.string().refine(isDevicePublicJson, "not a PC's public keys"),
+  fingerprint_code: FingerprintCode,
+});
+
+export type ErrorCode = z.infer<typeof ErrorCode>;
+export type ThisPc = z.infer<typeof ThisPc>;
+export type CodeSymbols = z.infer<typeof CodeSymbols>;

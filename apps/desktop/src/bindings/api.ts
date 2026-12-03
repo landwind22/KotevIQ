@@ -3,7 +3,19 @@
 // It is the only place allowed to reach the core: a lint rule bans importing @tauri-apps/api
 // or calling invoke( anywhere else. Every reply is parsed before the interface sees it.
 import type { z } from "zod";
-import { AuthorityDesk, type DocId, type PageNo, SectionWorkspace, Session, SyncStatus, type TenderId } from "./schema";
+import {
+  AuthorityDesk,
+  type CodeSymbols,
+  CommandError,
+  type DocId,
+  type ErrorCode,
+  type PageNo,
+  SectionWorkspace,
+  Session,
+  SyncStatus,
+  type TenderId,
+  ThisPc,
+} from "./schema";
 
 /** Sends one named command to the core and resolves with its raw JSON reply. */
 export type Transport = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -16,6 +28,8 @@ export interface Api {
   mySection(args: { tenderId: TenderId }): Promise<SectionWorkspace>;
   /** Opens a tender document at a page in the core's viewer. The interface never sees the file. */
   openSource(args: { docId: DocId; page: PageNo }): Promise<void>;
+  thisPc(): Promise<ThisPc>;
+  pinAuthority(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
 }
 
 export class ContractError extends Error {
@@ -24,6 +38,15 @@ export class ContractError extends Error {
     readonly issues: readonly z.core.$ZodIssue[],
   ) {
     super(`The reply to ${command} did not match the contract`);
+  }
+}
+
+export class CoreRefusal extends Error {
+  constructor(
+    readonly command: string,
+    readonly code: ErrorCode,
+  ) {
+    super(`The core refused ${command}: ${code}`);
   }
 }
 
@@ -38,7 +61,12 @@ async function call<S extends z.ZodType>(
   return parsed.data;
 }
 
-export function createApi(transport: Transport): Api {
+export function createApi(raw: Transport): Api {
+  const transport: Transport = (command, args) =>
+    raw(command, args).catch((error: unknown) => {
+      const refusal = CommandError.safeParse(error);
+      throw refusal.success ? new CoreRefusal(command, refusal.data.code) : error;
+    });
   return {
     session: () => call(transport, Session, "session"),
     syncStatus: () => call(transport, SyncStatus, "sync_status"),
@@ -46,6 +74,10 @@ export function createApi(transport: Transport): Api {
     mySection: (args) => call(transport, SectionWorkspace, "my_section", args),
     openSource: async (args) => {
       await transport("open_source", args);
+    },
+    thisPc: () => call(transport, ThisPc, "this_pc"),
+    pinAuthority: async ({ directory, fingerprintCode }) => {
+      await transport("pin_authority", { directory: Array.from(new Uint8Array(directory)), fingerprintCode });
     },
   };
 }

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
-import { type Api, ContractError, createApi } from "./api";
-import { ids, leadWorld, type MemoryWorld, memoryCore, sampleWorld } from "./memory";
-import { AuthorityDesk, SectionWorkspace, Session, SyncStatus, TenderId } from "./schema";
+import { type Api, ContractError, CoreRefusal, createApi } from "./api";
+import { ids, leadWorld, type MemoryWorld, memoryCore, sampleWorld, unenrolledWorld } from "./memory";
+import { AuthorityDesk, SectionWorkspace, Session, SyncStatus, TenderId, ThisPc } from "./schema";
 
 const tenderId = TenderId.parse(ids.tender);
 const apiFor = (world: MemoryWorld): Api => createApi(memoryCore(world).transport);
@@ -116,8 +116,41 @@ describe("the bindings contract", () => {
       const nested = [def.element, def.innerType, def.in, def.out, ...options, ...shape.map(([, child]) => child)];
       nested.filter(isSchema).forEach(walk);
     };
-    [AuthorityDesk, SectionWorkspace, Session, SyncStatus].forEach(walk);
+    [AuthorityDesk, SectionWorkspace, Session, SyncStatus, ThisPc].forEach(walk);
     expect(keys.has("file_name")).toBe(true);
     expect([...keys].filter((k) => /path|dir|folder|location|url/i.test(k))).toEqual([]);
+  });
+});
+
+describe("the core's refusals", () => {
+  const failing = (error: unknown): Api => createApi(() => Promise.reject(error));
+
+  it("adr_0039_a_refusal_with_a_known_code_reaches_the_interface_as_that_code", async () => {
+    const error = await apiFor(unenrolledWorld())
+      .session()
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    expect(error).toBeInstanceOf(CoreRefusal);
+    expect(error).toMatchObject({ command: "session", code: "not_enrolled" });
+  });
+
+  it("adr_0039_anything_else_that_fails_is_passed_on_as_it_came", async () => {
+    for (const error of [{ code: "no_such_code", message: "?" }, "command this_pc not allowed", new Error("ipc")]) {
+      await expect(failing(error).thisPc()).rejects.toBe(error);
+    }
+  });
+
+  it("adr_0039_refuses_public_keys_that_are_not_a_pcs_and_a_code_of_another_shape", async () => {
+    const keys = { device_id: ids.org, ed25519_public: `${"A".repeat(43)}=`, x25519_public: `${"A".repeat(43)}=` };
+    const reply = (public_keys: string, fingerprint_code = "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S") =>
+      ThisPc.safeParse({ public_keys, fingerprint_code }).success;
+    expect(reply(JSON.stringify(keys))).toBe(true);
+    expect(reply(JSON.stringify({ ...keys, path: "C:\\keys.json" }))).toBe(false);
+    expect(reply(JSON.stringify({ ...keys, ed25519_public: "short=" }))).toBe(false);
+    expect(reply("not json")).toBe(false);
+    expect(reply(JSON.stringify(keys), "4F7KQ2M9XDR8TWB6HJNP3CVZA0YE5G1S")).toBe(false);
+    expect(reply(JSON.stringify(keys), "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1U")).toBe(false);
   });
 });

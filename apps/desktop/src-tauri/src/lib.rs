@@ -6,13 +6,14 @@
 //! - [`app::App`] is one PC's KotevIQ: the store, the identity, the directory, the Work Pack
 //!   service and the sync adapter, wired once.
 //! - [`secrets`] keeps the store key and the device identity with the operating system.
-//! - [`views`] holds the five commands the interface calls, and [`error`] what it is told
-//!   when one fails.
+//! - [`views`] and [`enrolment`] hold the commands the interface calls, and [`error`] what it
+//!   is told when one fails.
 //! - [`reminders`] is the headless `--deliver-due` run (reminder layer 3).
 //! - [`navigation`] is the rule that keeps the web view on the app's own bundle.
 //! - `shell`, behind the `shell` feature, is the Tauri window around the same functions.
 
 pub mod app;
+pub mod enrolment;
 pub mod error;
 pub mod files;
 pub mod navigation;

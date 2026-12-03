@@ -38,9 +38,11 @@ What works today, and what does not:
 - **The Tauri layer has run on Linux only.** It sits behind the cargo feature `shell`, which is
   off by default
   ([ADR-0023](docs/adr/ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md)).
-  On a Linux workstation the window opens, the keys go to the login keyring, and the core answers
-  the window, which then shows an error because there is no enrolment screen yet
+  On a Linux workstation the window opens, the keys go to the login keyring, and a new PC opens
+  on the enrolment screen, where it shows its public keys and pins the Authority's key from the
+  signed directory and the code read aloud
   ([ADR-0036](docs/adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md),
+  [ADR-0039](docs/adr/ADR-0039-enrol-a-new-pc-from-the-app.md),
   [how to run it](docs/runbooks/run-the-desktop-app-on-linux.md)). The Windows and macOS secret
   stores type-check for their targets and have never run, and no installer exists.
 - **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority

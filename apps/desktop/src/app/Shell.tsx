@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ErrorComponentProps, Link, Outlet, useRouter } from "@tanstack/react-router";
-import { Suspense, useEffect, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContractError } from "../bindings/api";
 import { useApi, useNow, useSession } from "../shared/core";
@@ -194,5 +194,32 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
       <p className="max-w-prose">{error instanceof ContractError ? t("error.contract") : t("error.generic")}</p>
       <Button onClick={() => router.invalidate()}>{t("error.retry")}</Button>
     </section>
+  );
+}
+
+export function BareShell({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex min-h-screen flex-col">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-10 focus:bg-sheet focus:p-2"
+      >
+        {t("app.skip")}
+      </a>
+      <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
+        <p className="font-bold text-lg tracking-tight">{t("app.name")}</p>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <LanguageSelect />
+          <ThemeToggle />
+        </div>
+      </header>
+      <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
+        {children}
+      </main>
+      <footer className="border-rule-strong border-t px-6 py-2 text-ink-2 text-xs">
+        <p lang="en">{APPROVED_PRIVACY_WORDING}</p>
+      </footer>
+    </div>
   );
 }

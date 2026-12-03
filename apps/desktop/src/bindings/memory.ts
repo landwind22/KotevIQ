@@ -3,7 +3,7 @@
 // The tender, people and organisations below are fictional.
 import type { z } from "zod";
 import type { Transport } from "./api";
-import type { AuthorityDesk, SectionWorkspace, Session, SyncStatus } from "./schema";
+import type { AuthorityDesk, ErrorCode, SectionWorkspace, Session, SyncStatus, ThisPc } from "./schema";
 
 type WireSession = z.input<typeof Session>;
 type WireSync = z.input<typeof SyncStatus>;
@@ -16,6 +16,7 @@ export interface MemoryWorld {
   desk: WireDesk;
   /** Keyed by the session's key ID: the core answers `my_section` for the signed-in key only. */
   sections: Record<string, WireSection>;
+  enrolment?: { refusal: ErrorCode | null };
 }
 
 /** A UUIDv7 with a fixed timestamp part, so fixtures stay readable and deterministic. */
@@ -413,6 +414,26 @@ export function leadWorld(): MemoryWorld {
   return world;
 }
 
+export function unenrolledWorld(): MemoryWorld {
+  return { ...sampleWorld(), enrolment: { refusal: null } };
+}
+
+const thisPc: z.input<typeof ThisPc> = {
+  public_keys: JSON.stringify(
+    {
+      device_id: id(90),
+      ed25519_public: "ETqoJkmhKiekw0VHVXeiUGoBGwBFCn+2HlWibNX2uNk=",
+      x25519_public: "zVOOjfOPSbPEbGqJinjB+p4rEHSXUpesa4M7MNNEi30=",
+    },
+    null,
+    2,
+  ),
+  fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+};
+
+const NEEDS_ENROLMENT = new Set(["session", "authority_desk", "my_section", "open_source"]);
+const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
+
 export interface MemoryCore {
   transport: Transport;
   /** Every command the interface sent, in order, so tests can assert what reached the core. */
@@ -427,11 +448,18 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     authority_desk: () => world.desk,
     my_section: () => world.sections[world.session.key_id] ?? null,
     open_source: () => null,
+    this_pc: () => thisPc,
+    pin_authority: () => {
+      if (world.enrolment?.refusal) throw refusal(world.enrolment.refusal);
+      delete world.enrolment;
+      return null;
+    },
   };
   const transport: Transport = async (command, args) => {
     calls.push({ command, args });
     const reply = replies[command];
     if (!reply) throw new Error(`unknown command ${command}`);
+    if (world.enrolment && NEEDS_ENROLMENT.has(command)) throw refusal("not_enrolled");
     return structuredClone(reply());
   };
   return { transport, calls };
