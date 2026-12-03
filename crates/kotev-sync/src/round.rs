@@ -9,8 +9,11 @@
 //! its author's signature, so no copy of a held name can carry one the held copy lacks.
 //!
 //! A pull also puts back every event and section file this PC holds that the listing lacks,
-//! from the bytes it kept, so whoever deletes from the Work Pack only delays the other PCs
-//! until the next sync of any PC that holds the object.
+//! from the bytes it kept, and the directory it holds. The Authority's PC grants again every
+//! key a listing lacks. A PC that fetches bytes no registered device signed for their name
+//! sets them aside, so the name is missing and the PCs that hold the right bytes put them
+//! back. Whoever deletes from the Work Pack, or overwrites a file, only delays the other PCs
+//! until the next sync of a PC that holds the object.
 //!
 //! # The order things travel in
 //!
@@ -28,11 +31,12 @@ use kotev_app::ports::{
 use kotev_app::{AppError, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::VerifiedDirectory;
+use kotev_crypto::grant::GrantTo;
 use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, ShredReason, TakeOver, TenderCreated, TenderShredRequested};
-use kotev_domain::fold::{Fold, Rejection, Reports};
+use kotev_domain::fold::{Rejection, Reports};
 use kotev_domain::ids::{ContentHash, DeviceId, EventId, VersionId, WorkpackId};
 use kotev_domain::org::Actor;
 use kotev_domain::time::UtcMillis;
@@ -53,6 +57,45 @@ pub const NAME_TAKEN: PortError = PortError::new(PortErrorKind::Conflict, "event
 /// The event is held, but its section file has not reached the Work Pack yet.
 pub const SECTION_FILE_NOT_LISTED: PortError =
     PortError::new(PortErrorKind::NotFound, "section file not in the work pack yet");
+/// The tender is in an epoch whose key this active PC lacks, and the Work Pack holds no grant
+/// of it to this PC: someone deleted the grant, or set aside one that did not open. The
+/// Authority's PC grants it again on its next sync. The shell raises N-17 for it.
+pub const KEY_NOT_GRANTED: PortError =
+    PortError::new(PortErrorKind::NotFound, "no grant of the tender's key to this pc");
+
+/// Refusals that prove an envelope is not what any author stored under its name: no
+/// registered device signed these bytes for it. The PC that meets one sets the bytes aside.
+const DAMAGED_EVENT: [PortError; 5] = [
+    envelope::MALFORMED,
+    envelope::NOT_CANONICAL,
+    envelope::WRONG_WORKPACK,
+    envelope::WRONG_NAME,
+    envelope::BAD_SIGNATURE,
+];
+/// A section file is named by the hash of its bytes.
+const DAMAGED_OBJECT: [PortError; 1] = [object::OBJECT_FINGERPRINT];
+/// A grant in this PC's own slot that it cannot use is of use to nobody, so it is set aside
+/// and the Authority's PC grants the slot again.
+const DAMAGED_GRANT: [PortError; 8] = [
+    grant::MALFORMED,
+    grant::NOT_CANONICAL,
+    grant::WRONG_WORKPACK,
+    grant::BAD_SIGNATURE,
+    grant::WRONG_SLOT,
+    grant::FOR_ANOTHER_RECIPIENT,
+    grant::SEALED_KEY,
+    grant::GRANTER_NOT_ALLOWED,
+];
+/// A recovery grant no device in the Authority's newest directory signed for its slot.
+const DAMAGED_RECOVERY_GRANT: [PortError; 6] = [
+    grant::MALFORMED,
+    grant::NOT_CANONICAL,
+    grant::WRONG_WORKPACK,
+    grant::UNKNOWN_GRANTER,
+    grant::BAD_SIGNATURE,
+    grant::WRONG_SLOT,
+];
+
 /// The tender has no applied shred event, so its keys are not destroyed.
 pub const SHRED_NOT_REQUESTED: PortError = PortError::new(PortErrorKind::Invalid, "the tender is not shredded");
 /// Events of the tender still wait in the outbox. They are sealed under the tender's key, so
@@ -115,11 +158,14 @@ pub struct PullReport {
     /// Objects refused for good: a directory the pinned Authority key did not sign or an
     /// older one, a bad signature, a malformed envelope, a key grant from a device that may
     /// not grant that epoch, or a section file that is not the one its event fingerprints.
+    /// Bytes no registered device signed for their name are also set aside. It also holds the
+    /// grant slot of the tender's key when no grant of it reaches this PC ([`KEY_NOT_GRANTED`]).
     /// The shell raises N-17 for these.
     pub refused: Vec<(ObjectName, PortError)>,
     /// Events that opened but could not be stored. They are fetched again on the next pull.
     pub failed: Vec<(EventId, AppError)>,
-    /// Events and section files this PC held that the listing lacked, put back from its copies.
+    /// Events, section files, the directory and key grants this PC held or granted that the
+    /// listing lacked, put back from its copies or granted again.
     pub put_back: Vec<ObjectName>,
     /// Stored events of a PC a rotation or a take-over removed: it is still writing (N-17).
     pub removed: Vec<EventId>,
@@ -300,6 +346,10 @@ impl WorkPackSync {
         if self.store.shredded(workpack_id)?.is_some() {
             return Ok(Destroyed::Yes);
         }
+        // Only a shred request can make the fold shred, so a Work Pack without one is not folded.
+        if self.store.events_of_type(workpack_id, "TenderShredRequested")?.is_empty() {
+            return Ok(Destroyed::NotShredded);
+        }
         let fold = self.service.view(workpack_id)?;
         let (Some(_), Some(tender)) = (fold.shredded, fold.state.tender.as_ref()) else {
             return Ok(Destroyed::NotShredded);
@@ -369,30 +419,66 @@ impl WorkPackSync {
     /// Pack its first key, with the creation event's hash that proves it, and the Authority's
     /// PC every epoch.
     pub fn deliver_keys(&self, workpack_id: WorkpackId, latest_epoch: u32) -> PortResult<()> {
-        let directory = self.directory.current()?;
-        let me = self.identity.device_id();
         let listed: BTreeSet<ObjectName> = self.transport.list(workpack_id)?.into_iter().collect();
-        self.publish_directory(workpack_id, &listed, &directory)?;
-        let is_authority = directory.authority_device() == Some(me);
-        let creation = self.creation_proof(workpack_id)?;
-        for epoch in 1..=latest_epoch {
-            let proof = creation.filter(|_| epoch == ContentKeyId::FIRST_EPOCH);
-            if !is_authority && proof.is_none() {
-                continue;
-            }
-            let Some(key) = self.vault.load(ContentKeyId { workpack_id, epoch })? else { continue };
-            for grant in grant::issue_to_all(&key, &directory, &self.identity, proof, self.entropy.as_ref())? {
-                self.put_once(workpack_id, &listed, &grant.name, &grant.bytes)?;
+        self.publish_directory(workpack_id, &listed, &self.directory.current()?)?;
+        for (_, put) in self.grant_missing(workpack_id, &listed, latest_epoch)? {
+            // A slot another PC filled first counts as delivered.
+            if let Err(error) = put
+                && error.kind != PortErrorKind::Conflict
+            {
+                return Err(error);
             }
         }
         Ok(())
     }
 
+    /// Grants each key this PC holds and may grant, up to `latest_epoch`, to each active device
+    /// and to the recovery slot whose grant the listing lacks, and returns each put. Sealing
+    /// draws fresh randomness, so only a missing slot gets a grant.
+    fn grant_missing(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &BTreeSet<ObjectName>,
+        latest_epoch: u32,
+    ) -> PortResult<Vec<(ObjectName, PortResult<()>)>> {
+        let directory = self.directory.current()?;
+        let is_authority = directory.authority_device() == Some(self.identity.device_id());
+        let creation = self.creation_proof(workpack_id)?;
+        let (devices, recovery) = (directory.active_devices(), directory.recovery_public());
+        let slot = |epoch, to: &GrantTo<'_>| match to {
+            GrantTo::Device(device) => ObjectName::key_grant(epoch, device.device_id),
+            GrantTo::Recovery(_) => ObjectName::recovery_grant(epoch),
+        };
+        let mut puts = Vec::new();
+        for epoch in 1..=latest_epoch {
+            let proof = creation.filter(|_| epoch == ContentKeyId::FIRST_EPOCH);
+            if !is_authority && proof.is_none() {
+                continue;
+            }
+            let missing: Vec<GrantTo<'_>> = devices
+                .iter()
+                .map(GrantTo::Device)
+                .chain([GrantTo::Recovery(&recovery)])
+                .filter(|to| !listed.contains(&slot(epoch, to)))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let Some(key) = self.vault.load(ContentKeyId { workpack_id, epoch })? else { continue };
+            for to in missing {
+                let grant = grant::issue(&key, to, &self.identity, proof, self.entropy.as_ref())?;
+                let put = self.transport.put(workpack_id, &grant.name, &grant.bytes);
+                puts.push((grant.name, put));
+            }
+        }
+        Ok(puts)
+    }
+
     /// The content hash of the Work Pack's creation event, when this PC wrote that event.
     fn creation_proof(&self, workpack_id: WorkpackId) -> PortResult<Option<ContentHash>> {
         let me = self.identity.device_id();
-        let events = self.store.events(workpack_id)?;
-        Ok(events.iter().find_map(|event| {
+        let created = self.store.events_of_type(workpack_id, "TenderCreated")?;
+        Ok(created.iter().find_map(|event| {
             let content = names::payload_hash(&event.payload)?;
             let opened_here = matches!(event.payload.body, EventBody::TenderCreated(_))
                 && event.meta.device_id == me
@@ -479,7 +565,7 @@ impl WorkPackSync {
         let sealed = envelope::seal(event, &key, &self.identity, self.entropy.as_ref())?;
         let name = ObjectName::event(event.meta.event_id);
         let stored = match self.transport.put(workpack_id, &name, &sealed) {
-            Err(error) if error.kind == PortErrorKind::Conflict => self.uploaded_before(event, &name)?,
+            Err(error) if error.kind == PortErrorKind::Conflict => self.uploaded_before(event, &name, sealed)?,
             done => done.map(|()| sealed)?,
         };
         self.envelopes.keep_envelope(workpack_id, event.meta.event_id, &stored)
@@ -488,12 +574,19 @@ impl WorkPackSync {
     /// `envelope::seal` draws a fresh random nonce, so sealing the same event again gives
     /// other bytes. After a crash between `put` and `mark_uploaded`, the retry meets its own
     /// earlier upload as a conflict. That upload counts when it opens as this very event, and
-    /// its bytes are the ones to keep.
-    fn uploaded_before(&self, event: &RecordedEvent, name: &ObjectName) -> PortResult<Vec<u8>> {
-        let stored = self.transport.get(event.meta.workpack_id, name)?;
+    /// its bytes are the ones to keep. Bytes no device signed for this name, as someone who
+    /// can write to the Work Pack left them, are set aside and `sealed` goes in their place.
+    fn uploaded_before(&self, event: &RecordedEvent, name: &ObjectName, sealed: Vec<u8>) -> PortResult<Vec<u8>> {
+        let workpack_id = event.meta.workpack_id;
+        let stored = self.transport.get(workpack_id, name)?;
         let directory = self.directory.current()?;
-        match envelope::open(&stored, event.meta.workpack_id, event.meta.event_id, &directory, self.vault.as_ref()) {
+        match envelope::open(&stored, workpack_id, event.meta.event_id, &directory, self.vault.as_ref()) {
             Ok(held) if held == *event => Ok(stored),
+            Err(error) if DAMAGED_EVENT.contains(&error) => {
+                self.transport.set_aside(workpack_id, name, &stored)?;
+                self.transport.put(workpack_id, name, &sealed)?;
+                Ok(sealed)
+            }
             _ => Err(NAME_TAKEN),
         }
     }
@@ -513,16 +606,18 @@ impl WorkPackSync {
         let listed = self.transport.list(workpack_id)?;
         let directory = self.take_directories(workpack_id, &listed, &mut report)?;
         self.take_key_grants(workpack_id, &listed, &directory, &mut report)?;
+        let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
+        self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
 
-        let stored = self.store.events(workpack_id)?;
-        let held: BTreeSet<EventId> = stored.iter().map(|e| e.meta.event_id).collect();
+        let mut held = self.store.event_ids(workpack_id)?;
         let mut opened = Vec::new();
         for name in &listed {
             if let Some(ObjectKind::Event(event_id)) = name.kind()
                 && !held.contains(&event_id)
             {
                 let event = self.transport.get(workpack_id, name).and_then(|bytes| {
-                    let event = envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref())?;
+                    let event = envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref())
+                        .map_err(|error| self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))?;
                     self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
                     Ok(event)
                 });
@@ -533,8 +628,11 @@ impl WorkPackSync {
             }
         }
         // Every stored event opened under a key this PC holds, so this bounds the epochs in its vault.
+        // Only a pull that takes something can purge, so only then is everything read.
+        let stored = if opened.is_empty() { Vec::new() } else { self.store.events(workpack_id)? };
         let latest_epoch = stored.iter().chain(&opened).map(|e| e.meta.key_epoch).max().unwrap_or(0).saturating_add(1);
         self.receive(workpack_id, opened, &mut report);
+        held.extend(report.stored.iter().copied());
         let listed_events: BTreeSet<EventId> = listed
             .iter()
             .filter_map(|name| match name.kind() {
@@ -549,16 +647,109 @@ impl WorkPackSync {
             return Ok(report);
         }
 
-        let fold = self.service.view(workpack_id)?;
-        let stored: BTreeSet<EventId> = report.stored.iter().copied().collect();
-        report.rejected = fold.rejected().filter(|r| stored.contains(&r.event_id)).collect();
-        report.pending = fold.waiting.iter().copied().filter(|id| stored.contains(id)).collect();
-
         if self.purge_if_shredded(workpack_id)? == Destroyed::NotShredded {
-            self.fetch_section_files(workpack_id, &listed, &fold, &mut report)?;
-            self.put_back(workpack_id, &listed, &mut report)?;
+            self.key_not_granted(workpack_id, &listed_set, &directory, &mut report)?;
+            let versions = self.store.events_of_type(workpack_id, "SectionVersionPublished")?;
+            self.fetch_section_files(workpack_id, &listed, &versions, &mut report)?;
+            self.put_back(workpack_id, &listed, &held, &versions, &mut report)?;
         }
         Ok(report)
+    }
+
+    /// The Authority's PC, and the PC that created the Work Pack for its first key, grants again
+    /// every key the listing lacks a grant of. The Authority's PC first sets aside each recovery
+    /// grant that no device of its directory signed for its slot: nothing else reads those
+    /// until the day the recovery kit is needed.
+    fn grant_again(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &mut BTreeSet<ObjectName>,
+        directory: &VerifiedDirectory,
+        report: &mut PullReport,
+    ) -> Result<(), AppError> {
+        if directory.authority_device() == Some(self.identity.device_id()) {
+            let recovery: Vec<ObjectName> = listed
+                .iter()
+                .filter(|name| matches!(name.kind(), Some(ObjectKind::RecoveryGrant { .. })))
+                .cloned()
+                .collect();
+            for name in recovery {
+                let checked = self.transport.get(workpack_id, &name).and_then(|bytes| {
+                    match grant::verify(&bytes, &name, workpack_id, directory) {
+                        Err(error) if DAMAGED_RECOVERY_GRANT.contains(&error) => {
+                            self.transport.set_aside(workpack_id, &name, &bytes).map(|()| false)
+                        }
+                        _ => Ok(true),
+                    }
+                });
+                match checked {
+                    Ok(true) => {}
+                    Ok(false) => _ = listed.remove(&name),
+                    Err(error) => report.not_taken(name, error),
+                }
+            }
+        }
+        let mut epochs = 0;
+        while self.vault.load(ContentKeyId { workpack_id, epoch: epochs + 1 })?.is_some() {
+            epochs += 1;
+        }
+        for (name, put) in self.grant_missing(workpack_id, listed, epochs)? {
+            report.put_back(name, put);
+        }
+        Ok(())
+    }
+
+    /// Reports [`KEY_NOT_GRANTED`] when this PC, active and not removed from the tender, lacks
+    /// the key of the tender's epoch and no grant of it to this PC is listed. Its events of that
+    /// epoch would otherwise wait in silence. A rotation is sealed under the epoch it leaves,
+    /// so this PC knows the new epoch.
+    fn key_not_granted(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &BTreeSet<ObjectName>,
+        directory: &VerifiedDirectory,
+        report: &mut PullReport,
+    ) -> Result<(), AppError> {
+        let me = self.identity.device_id();
+        if !directory.active_devices().iter().any(|device| device.device_id == me) {
+            return Ok(());
+        }
+        let lacks = |epoch| -> PortResult<bool> {
+            Ok(self.vault.load(ContentKeyId { workpack_id, epoch })?.is_none()
+                && !listed.contains(&ObjectName::key_grant(epoch, me)))
+        };
+        let mut rotated_to_a_lacking_key = false;
+        for event in self.store.events_of_type(workpack_id, "KeyEpochRotated")? {
+            if let EventBody::KeyEpochRotated(rotated) = &event.payload.body {
+                rotated_to_a_lacking_key |= lacks(rotated.new_epoch)?;
+            }
+        }
+        if !rotated_to_a_lacking_key {
+            return Ok(());
+        }
+        let fold = self.service.view(workpack_id)?;
+        if let Some(tender) = fold.state.tender
+            && !fold.state.removed_devices.contains(&me)
+            && lacks(tender.key_epoch)?
+        {
+            report.refused.push((ObjectName::key_grant(tender.key_epoch, me), KEY_NOT_GRANTED));
+        }
+        Ok(())
+    }
+
+    fn set_aside_if(
+        &self,
+        damaged: &[PortError],
+        workpack_id: WorkpackId,
+        name: &ObjectName,
+        bytes: &[u8],
+        error: PortError,
+    ) -> PortError {
+        if damaged.contains(&error) {
+            // The refusal is reported either way; a Work Pack that cannot set bytes aside keeps them.
+            let _ = self.transport.set_aside(workpack_id, name, bytes);
+        }
+        error
     }
 
     /// Puts back every event and section file this PC holds that the listing lacks. An event
@@ -568,25 +759,38 @@ impl WorkPackSync {
         &self,
         workpack_id: WorkpackId,
         listed: &[ObjectName],
+        held: &BTreeSet<EventId>,
+        versions: &[RecordedEvent],
         report: &mut PullReport,
     ) -> Result<(), AppError> {
         let listed: BTreeSet<&ObjectName> = listed.iter().collect();
-        let queued: BTreeSet<EventId> = self.store.outbox(usize::MAX)?.iter().map(|e| e.meta.event_id).collect();
-        for event in self.store.events(workpack_id)? {
-            if queued.contains(&event.meta.event_id) {
-                continue;
-            }
-            let name = ObjectName::event(event.meta.event_id);
-            if !listed.contains(&name) {
-                let put = match self.envelopes.envelope(workpack_id, event.meta.event_id)? {
-                    Some(bytes) => Some(self.transport.put(workpack_id, &name, &bytes)),
-                    None if event.meta.device_id == self.identity.device_id() => Some(self.upload(&event)),
-                    None => None,
-                };
-                if let Some(put) = put {
+        let lost: Vec<EventId> = held.iter().copied().filter(|id| !listed.contains(&ObjectName::event(*id))).collect();
+        let queued: BTreeSet<EventId> = if lost.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.store.outbox(usize::MAX)?.iter().map(|e| e.meta.event_id).collect()
+        };
+        let mut unkept = BTreeSet::new();
+        for event_id in lost.into_iter().filter(|id| !queued.contains(id)) {
+            let name = ObjectName::event(event_id);
+            match self.envelopes.envelope(workpack_id, event_id)? {
+                Some(bytes) => {
+                    let put = self.transport.put(workpack_id, &name, &bytes);
                     report.put_back(name, put);
                 }
+                None => {
+                    unkept.insert(event_id);
+                }
             }
+        }
+        if !unkept.is_empty() {
+            for event in self.store.events_of_device(workpack_id, self.identity.device_id())? {
+                if unkept.contains(&event.meta.event_id) {
+                    report.put_back(ObjectName::event(event.meta.event_id), self.upload(&event));
+                }
+            }
+        }
+        for event in versions {
             let EventBody::SectionVersionPublished(version) = &event.payload.body else { continue };
             let name = ObjectName::section_version(version.version_id);
             if !listed.contains(&name)
@@ -627,13 +831,38 @@ impl WorkPackSync {
                 Err(error) => report.not_taken(name, error),
             }
         }
-        let name = ObjectName::directory(current.serial());
-        if !listed.contains(&name)
-            && let Err(error) = self.publish_directory(workpack_id, &BTreeSet::new(), &current)
-        {
-            report.not_taken(name, error);
-        }
+        self.keep_directory(workpack_id, listed, report)?;
         Ok(current)
+    }
+
+    /// Every PC keeps the directory it holds in the Work Pack, so a PC that has not taken it
+    /// yet can: it puts the signed bytes back when the name is missing, and sets aside bytes
+    /// under the name that do not verify under the pinned Authority key and puts its own.
+    fn keep_directory(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        report: &mut PullReport,
+    ) -> Result<(), AppError> {
+        let pinned = self.directory.pinned()?;
+        let name = ObjectName::directory(pinned.serial);
+        let damaged = |stored: &Vec<u8>| {
+            *stored != pinned.directory && kotev_crypto::directory::verify(stored, &pinned.authority, 0).is_err()
+        };
+        let put = if listed.contains(&name) {
+            match self.transport.get(workpack_id, &name) {
+                Ok(stored) if damaged(&stored) => self
+                    .transport
+                    .set_aside(workpack_id, &name, &stored)
+                    .and_then(|()| self.transport.put(workpack_id, &name, &pinned.directory)),
+                Ok(_) => return Ok(()),
+                Err(error) => Err(error),
+            }
+        } else {
+            self.transport.put(workpack_id, &name, &pinned.directory)
+        };
+        report.put_back(name, put);
+        Ok(())
     }
 
     /// Takes the content keys granted to this device before any event is opened, because no
@@ -655,14 +884,14 @@ impl WorkPackSync {
             let taken = self
                 .transport
                 .get(workpack_id, name)
-                .and_then(|bytes| grant::accept(&bytes, name, workpack_id, directory, &self.identity))
-                .and_then(|(key, signed)| {
-                    if grant::may_grant(directory, &signed) {
-                        self.vault.store(&key)
-                    } else {
-                        Err(grant::GRANTER_NOT_ALLOWED)
-                    }
-                });
+                .and_then(|bytes| {
+                    grant::accept(&bytes, name, workpack_id, directory, &self.identity)
+                        .and_then(|(key, signed)| {
+                            if grant::may_grant(directory, &signed) { Ok(key) } else { Err(grant::GRANTER_NOT_ALLOWED) }
+                        })
+                        .map_err(|error| self.set_aside_if(&DAMAGED_GRANT, workpack_id, name, &bytes, error))
+                })
+                .and_then(|key| self.vault.store(&key));
             if let Err(error) = taken {
                 report.not_taken(name.clone(), error);
             }
@@ -680,6 +909,8 @@ impl WorkPackSync {
         match self.service.receive(workpack_id, events) {
             Ok(received) => {
                 report.stored.extend(received.stored);
+                report.rejected.extend(received.rejected);
+                report.pending.extend(received.waiting);
                 report.removed.extend(received.removed);
                 report.reports = received.reports;
             }
@@ -694,14 +925,23 @@ impl WorkPackSync {
         &self,
         workpack_id: WorkpackId,
         listed: &[ObjectName],
-        fold: &Fold,
+        versions: &[RecordedEvent],
         report: &mut PullReport,
     ) -> Result<(), AppError> {
         let listed: BTreeSet<&ObjectName> = listed.iter().collect();
-        let applied: BTreeSet<EventId> = fold.applied().collect();
-        for event in self.store.events(workpack_id)? {
+        let mut missing = Vec::new();
+        for event in versions {
             let EventBody::SectionVersionPublished(version) = &event.payload.body else { continue };
-            if !applied.contains(&event.meta.event_id) || self.files.holds(workpack_id, version.version_id)? {
+            if !self.files.holds(workpack_id, version.version_id)? {
+                missing.push((event.meta.event_id, version));
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let applied: BTreeSet<EventId> = self.service.view(workpack_id)?.applied().collect();
+        for (event_id, version) in missing {
+            if !applied.contains(&event_id) {
                 continue;
             }
             let name = ObjectName::section_version(version.version_id);
@@ -710,7 +950,8 @@ impl WorkPackSync {
                 continue;
             }
             let kept = self.transport.get(workpack_id, &name).and_then(|sealed| {
-                let draft = object::open_object(&sealed, workpack_id, version.version_id, self.vault.as_ref())?;
+                let draft = object::open_object(&sealed, workpack_id, version.version_id, self.vault.as_ref())
+                    .map_err(|error| self.set_aside_if(&DAMAGED_OBJECT, workpack_id, &name, &sealed, error))?;
                 self.files.keep(workpack_id, version.version_id, &sealed, &draft)
             });
             match kept {

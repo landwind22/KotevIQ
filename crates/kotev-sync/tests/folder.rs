@@ -128,3 +128,25 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     assert_eq!(folder.get(pack_id, &version), Err(NOT_PLAIN));
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1, "nothing was written outside");
 }
+
+#[test]
+fn set_aside_takes_a_damaged_file_out_of_the_listing_only_while_it_holds_the_bytes_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let pack: WorkpackId = workpack(52);
+    for name in every_kind() {
+        folder.put(pack, &name, b"damaged").unwrap();
+        assert_eq!(folder.set_aside(pack, &name, b"other"), Ok(()), "{}", name.as_str());
+        assert_eq!(folder.get(pack, &name).unwrap(), b"damaged", "other bytes than seen stay");
+        assert_eq!(folder.set_aside(pack, &name, b"damaged"), Ok(()));
+        assert_eq!(folder.get(pack, &name), Err(OBJECT_MISSING));
+        assert_eq!(folder.set_aside(pack, &name, b"damaged"), Ok(()), "again, the name is already gone");
+        folder.put(pack, &name, b"whole").unwrap();
+        assert_eq!(folder.get(pack, &name).unwrap(), b"whole", "the right bytes go back under the name");
+    }
+    let mut expected = every_kind().to_vec();
+    expected.sort();
+    assert_eq!(folder.list(pack).unwrap(), expected, "what was set aside is not listed");
+    let kept = fs::read_dir(dir.path().join(pack.to_string()).join("events")).unwrap().count();
+    assert_eq!(kept, 2, "the damaged file is kept beside the whole one");
+}

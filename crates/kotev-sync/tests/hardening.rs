@@ -276,7 +276,7 @@ fn c_a_key_of_an_insiders_own_making_in_another_pcs_first_slot_is_refused_and_re
         let report = victim.pull(wp);
         assert_eq!(report.refused, vec![(forged.name.clone(), grant::GRANTER_NOT_ALLOWED)], "{proof:?}");
         assert_eq!(victim.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().map(|_| ()), None);
-        fs::remove_file(slot).unwrap();
+        assert!(!slot.exists(), "the victim sets aside a grant it cannot use, freeing its slot");
     }
 
     // With the name freed, the creator's grant fills the slot and the victim reads the tender.

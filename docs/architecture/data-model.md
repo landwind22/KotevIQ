@@ -360,3 +360,22 @@ of the store file. Those are ciphertext under the store key.
   attestations. A directory that changes it is refused.
 - The OS key store holds, per Work Pack, the last own event a listing showed as uploaded
   (`SecretName::OwnHistory`).
+
+## Narrow sync reads (migration 0011, ADR-0042)
+
+A sync runs on every Work Pack every few minutes, so a sync that brings nothing new reads no
+Work Pack in full. Migration 0011 adds four indexes on `sync_event`, and `WorkPackStore` has a
+narrow read for each:
+
+| Index | Columns | Read |
+|---|---|---|
+| unique key | (`workpack_id`, `event_id`) | `event_ids`: the names held, compared with the listing |
+| `sync_event_by_type` | (`workpack_id`, `event_type`) | `events_of_type`: shred requests, section versions, the creation |
+| `sync_event_by_device` | (`workpack_id`, `device_id`) | `events_of_device`: this PC's own events, when it has no own-history record |
+| `sync_event_by_own_prev` | (`workpack_id`, `json_extract(event, '$.payload.own_prev')`) | `next_own_events`: the own events written after the own-history record |
+| `sync_event_by_first_held` | (`workpack_id`, `first_held_at`, `event_id`) | `held_since` for the clock alert, and `first_held` without reading the rows |
+
+A pull reads every event only when it takes a new one, because `receive` folds the whole Work
+Pack. Measured at 50,000 events in the encrypted store: a sync that brings nothing new went from
+about nine full reads and three folds (9 to 35 seconds on a loaded test machine) to the names
+(about 0.1 seconds) and index lookups.

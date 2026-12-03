@@ -88,8 +88,12 @@ What works today, and what does not:
   and a restored PC re-anchors with two shares
   ([ADR-0035](docs/adr/ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md),
   [ADR-0041](docs/adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
-  The review's cost and clock findings are not fixed yet, and nobody independent has reviewed
-  the new take-over rules. Known limit: the recovery kit cannot be changed, so an exposed share
+  The review's cost, clock and folder findings are fixed too: a sync that brings nothing new
+  reads no Work Pack in full, the clock alert discounts a PC's own absence and flags the
+  Authority's clock on every PC, and one deleted or overwritten file in the folder is put back
+  or granted again ([ADR-0042](docs/adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)).
+  An independent review of the new take-over rules proved four further attacks by a thief who
+  keeps the stolen PC's keys; they are not fixed yet. Known limit: the recovery kit cannot be changed, so an exposed share
   cannot be revoked.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-28T21:00:00+00:00",
+  "generatedAt": "2026-12-03T18:21:14+00:00",
   "title": "Design System: KotevIQ",
   "extensions": {
     "colorMeta": {
@@ -508,8 +508,8 @@
       "kind": "button",
       "refersTo": "button",
       "description": "The one button: outlined sheet, ink text; fills with ink when pressed.",
-      "html": "<button class=\"ds-btn\" type=\"button\">Retry</button> <button class=\"ds-btn\" type=\"button\" aria-pressed=\"true\">Dark theme</button>",
-      "css": ".ds-btn{min-height:32px;padding:0 12px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font:inherit;font-size:.875rem;cursor:pointer}.ds-btn:hover{background:var(--paper)}.ds-btn[aria-pressed=true]{background:var(--ink);color:var(--sheet)}.ds-btn:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
+      "html": "<button class=\"ds-btn\" type=\"button\">Retry</button> <button class=\"ds-btn\" type=\"button\" aria-pressed=\"true\">Dark theme</button> <button class=\"ds-btn\" type=\"button\" disabled>Pin the Authority's key</button>",
+      "css": ".ds-btn{min-height:32px;padding:0 12px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font:inherit;font-size:.875rem;cursor:pointer}.ds-btn:hover{background:var(--paper)}.ds-btn:disabled{opacity:.6;cursor:not-allowed}.ds-btn[aria-pressed=true]{background:var(--ink);color:var(--sheet)}.ds-btn:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
     },
     {
       "name": "Verdict chips",
@@ -518,6 +518,14 @@
       "description": "Word, shape and colour together; BLOCKED outranks any band.",
       "html": "<span class=\"ds-chip ds-go\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"><circle cx=\"8\" cy=\"8\" r=\"6.5\"/><path d=\"M5 8.2l2 2 4-4.4\"/></svg>GO</span> <span class=\"ds-chip ds-mid\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><circle cx=\"8\" cy=\"8\" r=\"6.5\"/><path d=\"M8 1.5a6.5 6.5 0 0 1 0 13z\" fill=\"currentColor\"/></svg>INTERMEDIATE</span> <span class=\"ds-chip ds-blocked\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linejoin=\"round\"><path d=\"M5.3 1.5h5.4l3.8 3.8v5.4l-3.8 3.8H5.3l-3.8-3.8V5.3z\"/><path d=\"M4.5 8h7\" stroke-width=\"2.2\"/></svg>BLOCKED</span> <span class=\"ds-chip ds-unscored\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><circle cx=\"8\" cy=\"8\" r=\"6.5\" stroke-dasharray=\"2.4 2.2\"/></svg>Not scored</span>",
       "css": ".ds-chip{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0 8px;border:1px solid;border-radius:4px;font-size:.75rem;font-weight:600;letter-spacing:.025em;white-space:nowrap}.ds-go{color:var(--go);background:var(--go-wash);border-color:var(--go)}.ds-mid{color:var(--mid);background:var(--mid-wash);border-color:var(--mid)}.ds-blocked{color:var(--nogo);background:var(--nogo-wash);border:2px solid var(--nogo)}.ds-unscored{color:var(--ink-2);background:var(--sheet);border:1px dashed var(--rule-strong)}"
+    },
+    {
+      "name": "Status chips",
+      "kind": "chip",
+      "refersTo": "verdict-unscored",
+      "description": "A lead's requirement status: the verdict chip's shape with no wash, and the shape of its state.",
+      "html": "<span class=\"ds-status ds-st-go\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"><circle cx=\"8\" cy=\"8\" r=\"6.5\"/><path d=\"M5 8.2l2 2 4-4.4\"/></svg>Met</span> <span class=\"ds-status ds-st-mid\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><circle cx=\"8\" cy=\"8\" r=\"6.5\"/><path d=\"M8 1.5a6.5 6.5 0 0 1 0 13z\" fill=\"currentColor\"/></svg>Partly met</span> <span class=\"ds-status ds-st-idle\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><circle cx=\"8\" cy=\"8\" r=\"6.5\" stroke-dasharray=\"2.4 2.2\"/></svg>Assigned</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:0 8px;border:1px solid;border-radius:4px;background:transparent;font-size:.75rem;font-weight:600;letter-spacing:.025em;white-space:nowrap}.ds-st-go{color:var(--go);border-color:var(--go)}.ds-st-mid{color:var(--mid);border-color:var(--mid)}.ds-st-idle{color:var(--ink-2);border-color:var(--rule-strong);border-style:dashed}"
     },
     {
       "name": "Tiles",
@@ -589,10 +597,10 @@
     "overview": "KotevIQ's people read engineering drawings for a living, so the interface is drawn like one. The light theme is drafting film and ink; the dark theme is the same drawing at night. Panels are sheets laid on the film, separated by ruled lines rather than shadows. A blocked bid is hatched the way a section drawing marks cut material, so the state reads in greyscale and on a projector. Nothing is decorative: every mark is a line, a word, a number or a state.\n\nDensity is a working density. The Authority's home answers the three questions in the first viewport of a 1366×768 laptop: how long is left (in two time zones), what the verdict is, and what is missing. Type is the operating system's own face with tabular figures, so numbers line up in columns and the app ships no font. Colour is held back for state: green, amber, red and violet each mean one thing, and each always travels with a word and a shape.\n\nThe system rejects dashboard theatre: no gauges, no pie charts, no gradients, no glass, no hero numbers without a source. A number that cannot open its inputs does not belong on screen.",
     "keyCharacteristics": [
       "Ruled, flat sheets on a tinted film; depth only for the explanation drawer.",
-      "One small radius (4px) everywhere; square panels.",
-      "State colour paired with a word and an icon shape, every time.",
-      "Tabular figures in every number.",
-      "Two complete themes from one token set, each held to WCAG 2.2 AA by a test."
+      "e small radius (4px) everywhere; square panels.",
+      "ate colour paired with a word and an icon shape, every time.",
+      "bular figures in every number.",
+      "o complete themes from one token set, each held to WCAG 2.2 AA by a test."
     ],
     "rules": [
       {

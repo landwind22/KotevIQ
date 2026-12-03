@@ -89,35 +89,37 @@ impl fmt::Debug for AgreementPublic {
     }
 }
 
-/// A device's X25519 private key. The bytes are kept here and wiped on drop; the library's
-/// key object is built only for the length of one call.
+/// A device's X25519 private key. The bytes are kept here, on the heap so that a move leaves no
+/// copy, and wiped on drop; the library's key object is built only for the length of one call.
 #[derive(ZeroizeOnDrop)]
-pub(crate) struct AgreementSecret([u8; 32]);
+pub(crate) struct AgreementSecret(Box<[u8; 32]>);
 
 impl AgreementSecret {
     pub(crate) fn generate(entropy: &dyn Entropy) -> PortResult<Self> {
-        let mut secret = Self([0; 32]);
-        entropy.fill(&mut secret.0)?;
+        let mut secret = Self(Box::new([0; 32]));
+        entropy.fill(secret.0.as_mut_slice())?;
         Ok(secret)
     }
 
     pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
-        Self(*bytes)
+        let mut secret = Self(Box::new([0; 32]));
+        secret.0.copy_from_slice(bytes);
+        secret
     }
 
     /// RFC 9180 `DeriveKeyPair`: a key that depends only on `keying_material`.
     pub(crate) fn derive(keying_material: &[u8]) -> Self {
-        let mut secret = Self([0; 32]);
-        Kem::derive_keypair(keying_material).0.write_exact(&mut secret.0);
+        let mut secret = Self(Box::new([0; 32]));
+        Kem::derive_keypair(keying_material).0.write_exact(secret.0.as_mut_slice());
         secret
     }
 
-    pub(crate) const fn as_bytes(&self) -> &[u8; 32] {
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
     fn key(&self) -> PortResult<<Kem as hpke::Kem>::PrivateKey> {
-        <Kem as hpke::Kem>::PrivateKey::from_bytes(&self.0).map_err(|_| BAD_AGREEMENT_KEY)
+        <Kem as hpke::Kem>::PrivateKey::from_bytes(self.0.as_slice()).map_err(|_| BAD_AGREEMENT_KEY)
     }
 
     pub(crate) fn public(&self) -> PortResult<AgreementPublic> {

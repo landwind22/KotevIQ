@@ -370,6 +370,16 @@ impl Transport for MemoryTransport {
             .cloned()
             .ok_or(PortError::new(PortErrorKind::NotFound, "no such object"))
     }
+
+    fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.check_online()?;
+        let mut objects = self.objects.lock().expect("transport lock");
+        let key = (workpack_id, name.clone());
+        if objects.get(&key).is_some_and(|stored| stored.as_slice() == seen) {
+            objects.remove(&key);
+        }
+        Ok(())
+    }
 }
 
 /// One simulated PC: a `WorkPackService` wired to fakes the test can reach.

@@ -5,6 +5,8 @@
 //! `directory/`.
 //! Files are immutable. A new file is written under a temporary name and linked into place,
 //! which fails if the name exists, so no writer and no sync tool's merge can replace a version.
+//! Bytes that no device stored under a name are set aside, renamed out of the listing, and the
+//! PCs that hold the right bytes put them back.
 //! A path is built only from the Work Pack ID and an [`ObjectName`], never from a listed name.
 
 use std::fs::{self, File, OpenOptions};
@@ -115,6 +117,18 @@ impl Transport for FolderTransport {
     fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
         let (_, path) = self.locate(workpack_id, name, false)?;
         read_bounded(&path, limit(name))
+    }
+
+    /// Renames the file to a name that never parses as an object, in the same folder, so whoever
+    /// looks after the Work Pack can still see what was left there.
+    fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        let (dir, path) = self.locate(workpack_id, name, false)?;
+        match read_bounded(&path, limit(name)) {
+            Err(e) if e == OBJECT_MISSING => return Ok(()),
+            Ok(stored) if stored != seen => return Ok(()),
+            read => read.map(|_| ())?,
+        }
+        fs::rename(&path, dir.join(format!(".set-aside{}", temp_name()))).map_err(|_| FOLDER_UNAVAILABLE)
     }
 }
 

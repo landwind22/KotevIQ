@@ -15,8 +15,8 @@ use kotev_crypto::{envelope, object};
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{EventId, VersionId};
 use kotev_domain::tender::DocKind;
-use kotev_sync::folder::{FolderTransport, OBJECT_EXISTS};
-use kotev_sync::round::{NAME_TAKEN, SECTION_FILE_MISSING, SECTION_FILE_NOT_LISTED};
+use kotev_sync::folder::FolderTransport;
+use kotev_sync::round::{SECTION_FILE_MISSING, SECTION_FILE_NOT_LISTED};
 use kotev_sync::{PullReport, PushReport};
 use kotev_testkit::World;
 use kotev_testkit::fixtures::event;
@@ -160,8 +160,10 @@ fn n_17_a_tampered_envelope_is_refused_and_reported_while_the_others_still_apply
     assert!(team.fold(hse).applied().any(|e| e == docs[0]));
 }
 
+/// Finding F8 of the unit 2b review, for a section file: one overwrite is caught before
+/// decrypting, set aside, and put back by the PC that holds the version.
 #[test]
-fn ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypting() {
+fn ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypting_and_put_back() {
     let (dir, transport) = shared_folder();
     let world = scripted();
     let team = team_on(world.clone(), &transport);
@@ -183,17 +185,12 @@ fn ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypti
     assert_eq!(report.refused, vec![(name.clone(), object::OBJECT_FINGERPRINT)]);
     assert_eq!(report.stored.len(), 2, "the events themselves still arrive");
     assert_eq!(bid_manager.files.draft(team.workpack_id(), version_id), None);
-    assert_eq!(
-        transport.put(team.workpack_id(), &name, &original),
-        Err(OBJECT_EXISTS),
-        "the overwrite cannot be hidden"
-    );
+    assert!(!file.exists(), "bytes that are not the version's are set aside");
 
-    // The malware deletes it; the author restores it from the copy its PC keeps.
-    fs::remove_file(&file).unwrap();
     let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
     assert_eq!(report.waiting, vec![(name.clone(), SECTION_FILE_NOT_LISTED)]);
-    transport.put(team.workpack_id(), &name, &original).unwrap();
+    assert_eq!(team.peer(world.hse_lead).pull(team.workpack_id()).put_back, vec![name.clone()]);
+    assert_eq!(fs::read(&file).unwrap(), original);
     let report = bid_manager.sync.pull(team.workpack_id()).unwrap();
     assert_eq!(report.section_files, vec![version_id]);
     assert_eq!(
@@ -281,12 +278,14 @@ fn a_push_retried_after_a_crash_finds_its_own_upload_although_sealing_draws_a_ne
     assert_eq!((retried.uploaded, retried.stopped), (vec![created], None));
     assert_eq!(fs::read(event_file(&dir, &team, created)).unwrap(), first_upload, "the stored envelope is untouched");
 
-    // Another envelope already sits under the next event's name: the drain stops there.
+    // Another envelope already sits under the next event's name. No device signed it for that
+    // name, so the push sets it aside and puts its own.
     let added = write(&team, &script.events[1]);
     fs::copy(event_file(&dir, &team, created), event_file(&dir, &team, added)).unwrap();
-    let blocked = bid_manager.sync.push();
-    assert_eq!((blocked.uploaded.len(), blocked.stopped), (0, Some(NAME_TAKEN)));
-    assert_eq!(bid_manager.queued().len(), 1, "the event stays queued");
+    let repaired = bid_manager.sync.push();
+    assert_eq!((repaired.uploaded, repaired.stopped), (vec![added], None));
+    assert_ne!(fs::read(event_file(&dir, &team, added)).unwrap(), first_upload, "the copy is set aside");
+    assert_eq!(team.peer(script.hse_lead).pull(team.workpack_id()).stored.len(), 2, "both events open");
 }
 
 /// A batch is stored keyed by its Work Pack and each event's name, so no other Work Pack can
@@ -332,4 +331,31 @@ fn uc_06_a_version_whose_local_file_is_altered_or_missing_does_not_leave() {
     let stored = content(&transport.list(team.workpack_id()).unwrap());
     assert_eq!(stored.len(), world.events.len() - 2, "nothing of it left");
     assert_eq!(hse.queued().len(), 1, "it stays queued");
+}
+
+/// Finding F11 of the unit 2b review: a sync runs on every Work Pack every few minutes, so one
+/// that brings nothing new reads only names, events of a type and events first held lately,
+/// never the whole Work Pack: not to pull, not to put back, not to measure the clock, not to ask
+/// whether a retention shred is due.
+#[test]
+fn f11_a_sync_that_brings_nothing_new_reads_no_work_pack_in_full() {
+    let (_dir, transport) = shared_folder();
+    let world = scripted();
+    let team = team_on(world.clone(), &transport);
+    team.replay(&world.events);
+    let wp = team.workpack_id();
+    for _ in 0..2 {
+        for peer in team.peers.values() {
+            assert_eq!(peer.sync.push().stopped, None);
+            peer.pull(wp);
+        }
+    }
+    for (key, peer) in &team.peers {
+        peer.events.full_reads.store(0, Ordering::SeqCst);
+        let report = peer.pull(wp);
+        assert!(report.stored.is_empty() && report.put_back.is_empty(), "{key}: nothing new: {report:?}");
+        peer.service.clock_offset(&[wp], peer.device_id()).unwrap();
+        assert!(peer.service.confirm_retention_shred(wp, &peer.actor()).is_err(), "no request");
+        assert_eq!(peer.events.full_reads.load(Ordering::SeqCst), 0, "{key}: whole Work Pack reads");
+    }
 }

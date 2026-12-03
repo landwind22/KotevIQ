@@ -49,8 +49,10 @@ You need:
 - one team PC that is still enrolled;
 - a phone call or a meeting with each key holder.
 
-Set the new PC's clock right. A wrong clock does not hold any event back, but the clock alert
-(N-19) warns about it, and the take-over's time bounds the events it closes. After any restart,
+Set the new PC's clock right. A wrong clock does not hold any event back, but the take-over's
+time bounds the events it closes. The clock alert (N-19) warns about it on this PC, and on
+every team PC once this PC, as the Authority, writes more than ten minutes ahead or more than a
+day behind. After any restart,
 the new PC must sync once before it can write: it is now the sequencer.
 
 Agree with the other people who could take over that only this PC does. Two take-overs at once

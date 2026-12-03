@@ -223,6 +223,10 @@ impl Transport for SharedFolder {
     fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
         self.folder()?.get(workpack_id, name)
     }
+
+    fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.folder()?.set_aside(workpack_id, name, seen)
+    }
 }
 
 /// What one sync round did.

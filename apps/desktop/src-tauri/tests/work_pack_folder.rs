@@ -25,6 +25,38 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// Whoever can delete from the folder can only delay the team: the next sync of any PC that
 /// holds an event or a section file puts back the very bytes, even of events it did not write.
 #[test]
+fn f8_an_overwritten_event_file_is_set_aside_by_the_pc_that_fetches_it_and_put_back_by_its_holder() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.sync_all();
+    let folder = team.workpack_dir.join(workpack_id.to_string());
+    let before = files(&folder);
+    answer(&team.hse_lead, workpack_id, hse_section(), "HSE plan, version 1", &[]);
+    team.hse_lead.app().sync().unwrap();
+    let written = files(&folder);
+    let event = written
+        .keys()
+        .find(|path| path.starts_with(folder.join("events")) && !before.contains_key(*path))
+        .unwrap()
+        .clone();
+    std::fs::write(&event, b"not an event").unwrap();
+
+    // The Finance lead fetches the damaged file and sets it aside; the HSE lead, who wrote it, puts it back.
+    team.finance_lead.app().sync().unwrap();
+    team.hse_lead.app().sync().unwrap();
+    team.finance_lead.app().sync().unwrap();
+    let (set_aside, listed): (BTreeMap<_, _>, BTreeMap<_, _>) = files(&folder)
+        .into_iter()
+        .partition(|(path, _)| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".set-aside.")));
+    assert_eq!(listed, written, "the same names with the same bytes");
+    assert_eq!(
+        set_aside.into_values().collect::<Vec<_>>(),
+        [b"not an event".to_vec()],
+        "the damaged bytes are kept aside"
+    );
+}
+
+#[test]
 fn an_object_deleted_from_the_folder_comes_back_at_the_next_sync_of_any_pc_that_holds_it() {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);

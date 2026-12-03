@@ -2,11 +2,11 @@
 //! models and the audit entries in one transaction. A commit whose fold carries a `Shredded`
 //! proof also purges the Work Pack ([`crate::shred`]). Only the fold makes one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, Tombstone, WorkPackStore};
 use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{EventId, WorkpackId};
+use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -76,6 +76,55 @@ impl WorkPackStore for Store {
         .collect()
     }
 
+    fn event_ids(&self, workpack_id: WorkpackId) -> PortResult<BTreeSet<EventId>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached("SELECT event_id FROM sync_event WHERE workpack_id = ?1")
+            .map_err(db("read the names held"))?;
+        let rows = stmt
+            .query_map([workpack_id.to_string()], |row| row.get::<_, String>(0))
+            .map_err(db("read the names held"))?;
+        rows.map(|id| {
+            id.map_err(db("read a name held"))?
+                .parse()
+                .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored event name does not parse"))
+        })
+        .collect()
+    }
+
+    fn events_of_type(&self, workpack_id: WorkpackId, type_name: &str) -> PortResult<Vec<RecordedEvent>> {
+        self.events_where(Indexed::Type, workpack_id, type_name)
+    }
+
+    fn events_of_device(&self, workpack_id: WorkpackId, device_id: DeviceId) -> PortResult<Vec<RecordedEvent>> {
+        self.events_where(Indexed::Device, workpack_id, &device_id.to_string())
+    }
+
+    fn next_own_events(&self, workpack_id: WorkpackId, own_prev: EventId) -> PortResult<Vec<RecordedEvent>> {
+        self.events_where(Indexed::OwnPrev, workpack_id, &own_prev.to_string())
+    }
+
+    fn held_since(&self, workpack_id: WorkpackId, since: UtcMillis) -> PortResult<Vec<(RecordedEvent, UtcMillis)>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT event, first_held_at FROM sync_event WHERE workpack_id = ?1 AND first_held_at >= ?2 ORDER BY seq",
+            )
+            .map_err(db("read the events held since a time"))?;
+        let rows = stmt
+            .query_map(rusqlite::params![workpack_id.to_string(), since.get()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(db("read the events held since a time"))?;
+        rows.map(|row| {
+            let (json, at) = row.map_err(db("read an event held since a time"))?;
+            let at = UtcMillis::new(at)
+                .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored first-held time does not parse"))?;
+            Ok((parse_event(&json)?, at))
+        })
+        .collect()
+    }
+
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
         shred::tombstone(&*self.conn()?, workpack_id)
     }
@@ -97,6 +146,38 @@ impl WorkPackStore for Store {
         conn.execute("DELETE FROM outbox WHERE event_id = ?1", [event_id.to_string()])
             .map_err(db("mark an event uploaded"))?;
         Ok(())
+    }
+}
+
+/// What a narrow read of `sync_event` selects by. Each has an index (migration 0011), and its
+/// expression must match that index's for `SQLite` to use it.
+#[derive(Debug, Clone, Copy)]
+enum Indexed {
+    Type,
+    Device,
+    OwnPrev,
+}
+
+impl Indexed {
+    const fn expression(self) -> &'static str {
+        match self {
+            Self::Type => "event_type",
+            Self::Device => "device_id",
+            Self::OwnPrev => "json_extract(event, '$.payload.own_prev')",
+        }
+    }
+}
+
+impl Store {
+    fn events_where(&self, by: Indexed, workpack_id: WorkpackId, value: &str) -> PortResult<Vec<RecordedEvent>> {
+        let conn = self.conn()?;
+        let sql =
+            format!("SELECT event FROM sync_event WHERE workpack_id = ?1 AND {} = ?2 ORDER BY seq", by.expression());
+        let mut stmt = conn.prepare_cached(&sql).map_err(db("read some events"))?;
+        let rows = stmt
+            .query_map([workpack_id.to_string(), value.to_owned()], |row| row.get::<_, String>(0))
+            .map_err(db("read some events"))?;
+        rows.map(|json| parse_event(&json.map_err(db("read an event"))?)).collect()
     }
 }
 

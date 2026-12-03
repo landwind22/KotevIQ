@@ -4,7 +4,7 @@
 //! inside one `SQLite` transaction on one writer, and the shell moves slow calls onto a
 //! blocking thread. That keeps every use case testable without an async runtime.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kotev_domain::audit::{AuditEntry, AuditRecord};
@@ -141,6 +141,37 @@ pub trait WorkPackStore: Send + Sync {
     /// When this PC first held each event of the Work Pack, by its own clock. A later copy of
     /// an event never moves it.
     fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>>;
+
+    /// The names of the events held for a Work Pack.
+    fn event_ids(&self, workpack_id: WorkpackId) -> PortResult<BTreeSet<EventId>> {
+        Ok(self.events(workpack_id)?.iter().map(|e| e.meta.event_id).collect())
+    }
+
+    /// The events of one body type, by [`kotev_domain::event::EventBody::type_name`].
+    fn events_of_type(&self, workpack_id: WorkpackId, type_name: &str) -> PortResult<Vec<RecordedEvent>> {
+        Ok(self.events(workpack_id)?.into_iter().filter(|e| e.payload.body.type_name() == type_name).collect())
+    }
+
+    /// The events one device wrote.
+    fn events_of_device(&self, workpack_id: WorkpackId, device_id: DeviceId) -> PortResult<Vec<RecordedEvent>> {
+        Ok(self.events(workpack_id)?.into_iter().filter(|e| e.meta.device_id == device_id).collect())
+    }
+
+    /// The events that name `own_prev` as their device's previous event.
+    fn next_own_events(&self, workpack_id: WorkpackId, own_prev: EventId) -> PortResult<Vec<RecordedEvent>> {
+        Ok(self.events(workpack_id)?.into_iter().filter(|e| e.payload.own_prev == Some(own_prev)).collect())
+    }
+
+    /// The events this PC first held at or after `since`, each with that time.
+    fn held_since(&self, workpack_id: WorkpackId, since: UtcMillis) -> PortResult<Vec<(RecordedEvent, UtcMillis)>> {
+        let held = self.first_held(workpack_id)?;
+        Ok(self
+            .events(workpack_id)?
+            .into_iter()
+            .filter_map(|e| held.get(&e.meta.event_id).copied().filter(|at| *at >= since).map(|at| (e, at)))
+            .collect())
+    }
+
     /// The tombstone, if this PC has purged the Work Pack. A purged Work Pack takes no event,
     /// key or file again.
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>>;
@@ -298,6 +329,10 @@ impl ObjectName {
     }
 }
 
+/// [`Transport::set_aside`] where a Work Pack has no way to do it.
+pub const CANNOT_SET_ASIDE: PortError =
+    PortError::new(PortErrorKind::Denied, "this work pack cannot set an object aside");
+
 /// Where a Work Pack's ciphertext lives: a shared folder in Phase 2, a hosted API in Phase 3.
 /// Objects are immutable. `put` of an existing name with the same bytes succeeds and with
 /// different bytes fails, so a sync tool can never merge or overwrite a version.
@@ -305,6 +340,14 @@ pub trait Transport: Send + Sync {
     fn put(&self, workpack_id: WorkpackId, name: &ObjectName, bytes: &[u8]) -> PortResult<()>;
     fn list(&self, workpack_id: WorkpackId) -> PortResult<Vec<ObjectName>>;
     fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>>;
+
+    /// Takes `name` out of the listing when it still holds exactly `seen`: bytes that are not
+    /// what any author stored under that name, as someone who can write to the Work Pack left
+    /// them. The name is then missing, and a PC that holds the right bytes puts them back.
+    /// Taking it out again, or a name already gone, succeeds.
+    fn set_aside(&self, _workpack_id: WorkpackId, _name: &ObjectName, _seen: &[u8]) -> PortResult<()> {
+        Err(CANNOT_SET_ASIDE)
+    }
 }
 
 /// One page of a parsed document. The text comes from the file or from OCR, never from a model.

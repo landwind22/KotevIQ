@@ -15,7 +15,7 @@ use kotev_domain::event::{
 };
 use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
 use kotev_domain::ids::{Attestation, DeviceId, EventId, WorkpackId};
-use kotev_domain::org::Actor;
+use kotev_domain::org::{Actor, Role};
 use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::tender::NonEmptyText;
 use kotev_domain::time::UtcMillis;
@@ -29,11 +29,44 @@ use crate::ports::{
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// N-19: whether a clock offset from [`WorkPackService::clock_offset`] says this PC's clock is
-/// wrong: the others wrote more than ten minutes ahead of it, or their events reached it more
-/// than an hour after they were written.
+const WEEK_MS: i64 = 7 * DAY_MS;
+const AHEAD_MS: i64 = 10 * 60 * 1000;
+
+/// N-19: whether a clock offset from [`WorkPackService::clock_offset`] says a clock is wrong:
+/// the others wrote more than ten minutes ahead of this PC's clock, or their events reached it
+/// more than an hour after they were written.
 pub const fn clock_looks_wrong(offset_ms: i64) -> bool {
-    offset_ms < -60 * 60 * 1000 || offset_ms > 10 * 60 * 1000
+    offset_ms < -60 * 60 * 1000 || offset_ms > AHEAD_MS
+}
+
+/// A clock offset two ways: as measured, and as judged, without the lag this PC's own absence
+/// explains. The judged one decides whether N-19 is raised.
+#[derive(Debug, Clone, Copy)]
+struct Offset {
+    measured: i64,
+    judged: i64,
+}
+
+impl Offset {
+    fn median(offsets: &[Offset]) -> Option<Self> {
+        let middle = |way: fn(&Offset) -> i64| {
+            let mut values: Vec<i64> = offsets.iter().map(way).collect();
+            values.sort_unstable();
+            let at = |k: usize| values.get(k).copied();
+            match values.len() {
+                0 => None,
+                n if n % 2 == 1 => at(n / 2),
+                n => at(n / 2 - 1).zip(at(n / 2)).map(|(low, high)| low + (high - low) / 2),
+            }
+        };
+        Some(Self { measured: middle(|o| o.measured)?, judged: middle(|o| o.judged)? })
+    }
+
+    /// The value to report once the judged offset is wrong: behind, as measured, which is at
+    /// least as far behind; ahead, as judged, which absence never changes.
+    const fn reported(self) -> i64 {
+        if self.judged < 0 { self.measured } else { self.judged }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -79,8 +112,8 @@ pub struct ReceiveReport {
     pub rejected: Vec<Rejection>,
     /// New events whose causal past this PC does not hold yet.
     pub waiting: Vec<EventId>,
-    /// New events of a PC that a rotation or a take-over removed: a sign that a removed PC is
-    /// still writing (N-17). They change nothing.
+    /// New events of a PC that a rotation or a take-over removed, waiting or not: a sign that a
+    /// removed PC is still writing (N-17). They change nothing.
     pub removed: Vec<EventId>,
     /// What the fold reports that it did not before this batch: forks, contested statements,
     /// sequencer forks, changes of sequencer, cut spine events and invalid orders.
@@ -218,28 +251,82 @@ impl WorkPackService {
     /// own chain, and that this PC has pulled the Work Pack since the app started. The record
     /// only moves forward along that chain, so a listing that lost an event changes nothing.
     pub fn listed(&self, workpack_id: WorkpackId, me: DeviceId, listed: &BTreeSet<EventId>) -> Result<(), AppError> {
-        let events = self.deps.store.events(workpack_id)?;
-        let mine: BTreeMap<EventId, Option<EventId>> =
-            events.iter().filter(|e| e.meta.device_id == me).map(|e| (e.meta.event_id, e.payload.own_prev)).collect();
-        let mine = &mine;
-        let chain = move |mut at: Option<EventId>| {
-            std::iter::from_fn(move || {
-                let id = at?;
-                at = mine.get(&id).copied().flatten();
-                Some(id)
-            })
-        };
         let recorded = self.deps.own_history.last_listed(workpack_id)?;
-        let newest = mine
-            .keys()
-            .filter(|id| listed.contains(id))
-            .filter(|id| recorded.is_none_or(|recorded| chain(Some(**id)).any(|past| past == recorded)))
-            .max_by_key(|id| (chain(Some(**id)).count(), **id));
-        if let Some(newest) = newest.copied().filter(|newest| Some(*newest) != recorded) {
+        let newest = match recorded {
+            Some(recorded) => self.newest_listed_after(workpack_id, me, recorded, listed)?,
+            None => self.newest_listed(workpack_id, me, listed)?,
+        };
+        if let Some(newest) = newest.filter(|newest| Some(*newest) != recorded) {
             self.deps.own_history.record_listed(workpack_id, Some(newest))?;
         }
         self.deps.own_history.mark_pulled(workpack_id)?;
         Ok(())
+    }
+
+    /// The listed own event furthest along this PC's own chain after `recorded`, or `recorded`
+    /// itself.
+    fn newest_listed_after(
+        &self,
+        workpack_id: WorkpackId,
+        me: DeviceId,
+        recorded: EventId,
+        listed: &BTreeSet<EventId>,
+    ) -> Result<Option<EventId>, AppError> {
+        let mut newest = listed.contains(&recorded).then_some((0, recorded));
+        let mut next = vec![(0_usize, recorded)];
+        while let Some((steps, at)) = next.pop() {
+            for event in self.deps.store.next_own_events(workpack_id, at)? {
+                if event.meta.device_id != me {
+                    continue;
+                }
+                let found = (steps + 1, event.meta.event_id);
+                if listed.contains(&found.1) {
+                    newest = newest.max(Some(found));
+                }
+                next.push(found);
+            }
+        }
+        Ok(newest.map(|(_, id)| id))
+    }
+
+    /// Without a record, the listed own event with the longest own chain: itself and every
+    /// `own_prev` back to the first or to a name not held.
+    fn newest_listed(
+        &self,
+        workpack_id: WorkpackId,
+        me: DeviceId,
+        listed: &BTreeSet<EventId>,
+    ) -> Result<Option<EventId>, AppError> {
+        let mine: BTreeMap<EventId, Option<EventId>> = self
+            .deps
+            .store
+            .events_of_device(workpack_id, me)?
+            .iter()
+            .map(|e| (e.meta.event_id, e.payload.own_prev))
+            .collect();
+        let mut length: BTreeMap<EventId, usize> = BTreeMap::new();
+        for &start in mine.keys() {
+            let mut path = Vec::new();
+            let mut at = Some(start);
+            let mut below = 0;
+            while let Some(id) = at {
+                if let Some(&known) = length.get(&id) {
+                    below = known;
+                    break;
+                }
+                path.push(id);
+                at = mine.get(&id).copied().flatten();
+            }
+            for id in path.into_iter().rev() {
+                below += 1;
+                length.insert(id, below);
+            }
+        }
+        Ok(length
+            .into_iter()
+            .filter(|(id, _)| mine.contains_key(id) && listed.contains(id))
+            .max_by_key(|&(id, n)| (n, id))
+            .map(|(id, _)| id))
     }
 
     /// After a pull found neither the event nor any copy of it, the key holder of a PC that is
@@ -293,11 +380,10 @@ impl WorkPackService {
                 EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached })
             )
         };
-        let events = self.deps.store.events(workpack_id)?;
-        // Every sync asks this of every Work Pack, so one without a request is not folded.
-        if !events.iter().any(is_request) {
+        if !self.deps.store.events_of_type(workpack_id, "TenderShredRequested")?.iter().any(is_request) {
             return Err(DomainError::UnknownReference.into());
         }
+        let events = self.deps.store.events(workpack_id)?;
         let fold = Fold::of(&events);
         let applied: BTreeSet<EventId> = fold.applied().collect();
         let mut applied_events = events.iter().filter(|e| applied.contains(&e.meta.event_id));
@@ -342,34 +428,60 @@ impl WorkPackService {
         self.execute(workpack_id, actor, EventBody::ShredConfirmed(ShredConfirmed { request: request_id }))
     }
 
-    /// N-19's measure, over the Work Packs given: for each other PC this PC first held an event
-    /// of in the last day, its freshest arrival, the event's `written_at` minus this PC's clock
-    /// when it first held it; then the median over those PCs. A PC that syncs late pulls it
-    /// down a little, and one wrong clock among the others cannot move it far. `None` when no
-    /// other PC wrote in the last day.
+    /// N-19's measure over the Work Packs given, from the events of other PCs that this PC first
+    /// held in the last day. Each event's offset is its `written_at` minus this PC's clock when
+    /// it first held it. Late delivery only lowers an offset, so each PC counts by its highest.
+    /// A lag that this PC's own absence explains is no evidence: an event written after the
+    /// last time before its arrival that this PC took anything from another PC counts as on
+    /// time, and one written before counts only by how much earlier.
+    ///
+    /// The measure is the median over those PCs, so one wrong clock among them cannot move it.
+    /// The sequencer's clock bounds every other event's time, so an Authority PC's own offset
+    /// counts too, when it is more than a day behind or more than ten minutes ahead. An offset
+    /// that is wrong and behind is returned as measured, lag from absence included. Otherwise
+    /// the value returned discounts that lag. [`clock_looks_wrong`] on it says whether to raise
+    /// N-19. `None` when no other PC wrote in the last day.
     pub fn clock_offset(&self, workpack_ids: &[WorkpackId], me: DeviceId) -> Result<Option<i64>, AppError> {
         let now = self.deps.clock.now().get();
-        let mut freshest: BTreeMap<DeviceId, (i64, i64)> = BTreeMap::new();
+        // A week back, for when this PC last took something before each arrival of the last day.
+        let week_ago = UtcMillis::new(now.saturating_sub(WEEK_MS))?;
+        let mut held = Vec::new();
         for &workpack_id in workpack_ids {
-            let held = self.deps.store.first_held(workpack_id)?;
-            for event in self.deps.store.events(workpack_id)? {
-                let Some(at) = held.get(&event.meta.event_id).map(|at| at.get()) else { continue };
-                if event.meta.device_id == me || now.saturating_sub(at) > DAY_MS {
-                    continue;
-                }
-                let arrival = (at, event.payload.written_at.get().saturating_sub(at));
-                let newest = freshest.entry(event.meta.device_id).or_insert(arrival);
-                *newest = (*newest).max(arrival);
-            }
+            held.extend(self.deps.store.held_since(workpack_id, week_ago)?);
         }
-        let mut offsets: Vec<i64> = freshest.into_values().map(|(_, offset)| offset).collect();
-        offsets.sort_unstable();
-        let middle = |k: usize| offsets.get(k).copied();
-        Ok(match offsets.len() {
-            0 => None,
-            n if n % 2 == 1 => middle(n / 2),
-            n => middle(n / 2 - 1).zip(middle(n / 2)).map(|(low, high)| low + (high - low) / 2),
-        })
+        held.retain(|(event, _)| event.meta.device_id != me);
+        let arrivals: BTreeSet<i64> = held.iter().map(|(_, at)| at.get()).collect();
+        let mut by_device: BTreeMap<DeviceId, (Offset, bool)> = BTreeMap::new();
+        for (event, at) in &held {
+            let (written, at) = (event.payload.written_at.get(), at.get());
+            if now.saturating_sub(at) > DAY_MS {
+                continue;
+            }
+            let measured = written.saturating_sub(at);
+            let unexplained = match arrivals.range(..at).next_back() {
+                Some(&before) if written < before => written.saturating_sub(before),
+                _ => 0,
+            };
+            let offset = Offset { measured, judged: if measured > 0 { measured } else { unexplained } };
+            let authority = event.payload.office == Role::Authority;
+            let (best, is_authority) = by_device.entry(event.meta.device_id).or_insert((offset, authority));
+            *best = Offset { measured: best.measured.max(offset.measured), judged: best.judged.max(offset.judged) };
+            *is_authority |= authority;
+        }
+        let offsets: Vec<Offset> = by_device.values().map(|(offset, _)| *offset).collect();
+        let Some(team) = Offset::median(&offsets) else { return Ok(None) };
+        let authority_wrong = by_device
+            .values()
+            .filter(|(offset, authority)| *authority && !(-DAY_MS..=AHEAD_MS).contains(&offset.judged))
+            .map(|(offset, _)| *offset)
+            .min_by_key(|offset| offset.judged);
+        Ok(Some(if clock_looks_wrong(team.judged) {
+            team.reported()
+        } else if let Some(authority) = authority_wrong {
+            authority.reported()
+        } else {
+            team.judged
+        }))
     }
 
     /// Writes the event that opens a new Work Pack, and returns the Work Pack's ID: the name
@@ -464,9 +576,19 @@ impl WorkPackService {
             let event_ids = rejected.iter().map(|r| r.event_id).collect();
             self.bus.publish(Notice::EventsRejected { workpack_id, event_ids });
         }
+        // A removed device's event that waits is outside what its removal keeps, whatever it names.
+        let waits_removed = events[first_new..].iter().filter(|e| {
+            after.waiting.contains(&e.meta.event_id) && after.state.removed_devices.contains(&e.meta.device_id)
+        });
         Ok(ReceiveReport {
             waiting: after.waiting.iter().copied().filter(is_new).collect(),
-            removed: after.removed.iter().copied().filter(is_new).collect(),
+            removed: after
+                .removed
+                .iter()
+                .copied()
+                .filter(is_new)
+                .chain(waits_removed.map(|e| e.meta.event_id))
+                .collect(),
             reports: after.reports.new_since(&before.reports),
             stored,
             rejected,

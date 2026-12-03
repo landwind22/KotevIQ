@@ -201,9 +201,9 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
 /// The creator is known by the hash, not by its status in the directory, so that a PC
 /// which takes the first key up late still accepts it after the creator's PC was removed.
 /// The cost: a removed creator PC that can still write to the Work Pack can fill the first
-/// slot of a PC added afterwards, for the tenders it created, before the Authority does. Names
-/// are immutable, so that PC then cannot read those tenders. Its pull reports every event of
-/// the epoch as refused. This denies access. It discloses nothing.
+/// slot of a PC added afterwards, for the tenders it created, before the Authority does. That
+/// PC's pull reports the grant as refused and sets it aside, and the Authority's PC grants the
+/// slot again on its next sync. This delays access. It discloses nothing.
 pub fn may_grant(directory: &VerifiedDirectory, grant: &GrantMeta) -> bool {
     let by_the_authority = directory.authority_device() == Some(grant.granted_by);
     let by_the_creator = grant.creation.is_some_and(|content| {

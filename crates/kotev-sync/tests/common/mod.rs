@@ -3,7 +3,7 @@
 #![allow(dead_code, unreachable_pub, reason = "each test file uses a different part of this scaffolding")]
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -84,12 +84,14 @@ impl<T: Transport> Transport for Flaky<T> {
 }
 
 /// The real store with two switches: lose the next `mark_uploaded`, as a crash right after
-/// an upload would, and fail the next commit, as a full disk would.
+/// an upload would, and fail the next commit, as a full disk would. It counts the reads of a
+/// whole Work Pack.
 #[derive(Debug)]
 pub struct Faulty {
     pub inner: Arc<Store>,
     pub lose_marks: AtomicUsize,
     pub fail_commits: AtomicUsize,
+    pub full_reads: AtomicUsize,
 }
 
 pub const CRASHED: PortError = PortError::new(PortErrorKind::Unavailable, "crashed before marking");
@@ -101,7 +103,28 @@ fn take_one(counter: &AtomicUsize) -> bool {
 
 impl WorkPackStore for Faulty {
     fn events(&self, workpack_id: WorkpackId) -> PortResult<Vec<RecordedEvent>> {
+        self.full_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.events(workpack_id)
+    }
+
+    fn event_ids(&self, workpack_id: WorkpackId) -> PortResult<BTreeSet<EventId>> {
+        self.inner.event_ids(workpack_id)
+    }
+
+    fn events_of_type(&self, workpack_id: WorkpackId, type_name: &str) -> PortResult<Vec<RecordedEvent>> {
+        self.inner.events_of_type(workpack_id, type_name)
+    }
+
+    fn events_of_device(&self, workpack_id: WorkpackId, device_id: DeviceId) -> PortResult<Vec<RecordedEvent>> {
+        self.inner.events_of_device(workpack_id, device_id)
+    }
+
+    fn next_own_events(&self, workpack_id: WorkpackId, own_prev: EventId) -> PortResult<Vec<RecordedEvent>> {
+        self.inner.next_own_events(workpack_id, own_prev)
+    }
+
+    fn held_since(&self, workpack_id: WorkpackId, since: UtcMillis) -> PortResult<Vec<(RecordedEvent, UtcMillis)>> {
+        self.inner.held_since(workpack_id, since)
     }
 
     fn commit(&self, commit: Commit<'_>) -> PortResult<()> {
@@ -244,7 +267,12 @@ impl Team {
         for section in [self.world.hse_section, self.world.finance_section] {
             store.set_section_publishable(section, true).unwrap();
         }
-        let events = Arc::new(Faulty { inner: store.clone(), lose_marks: 0.into(), fail_commits: 0.into() });
+        let events = Arc::new(Faulty {
+            inner: store.clone(),
+            lose_marks: 0.into(),
+            fail_commits: 0.into(),
+            full_reads: 0.into(),
+        });
         let clock = Arc::new(ManualClock::at(self.world.now));
         let org = Arc::new(OrgDirectory::new(store.clone(), store.clone(), clock.clone(), device_id));
         let deps = Deps {

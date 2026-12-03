@@ -39,6 +39,7 @@ product cannot be installed and run end to end.
 - [How to delete a tender early](runbooks/delete-a-tender-early.md), with two shares of the
   recovery kit.
 - [How to respond to an escalated reminder](runbooks/respond-to-an-escalated-reminder.md).
+- [How to respond to a sync alert or a clock alert](runbooks/respond-to-a-sync-or-clock-alert.md).
 - [How to run the desktop app on a Linux workstation](runbooks/run-the-desktop-app-on-linux.md),
   a developer build with its keys in the login keyring.
 

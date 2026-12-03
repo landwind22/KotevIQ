@@ -1,0 +1,48 @@
+# How to respond to a sync alert or a clock alert
+
+Use this guide when a PC shows alert N-17 (something synced was refused, or the Work Pack is out
+of reach) or alert N-19 (a clock looks wrong). The goal is that every PC reads every tender
+again, and that a wrong clock is set right before it moves a date.
+
+The key holder of the PC that shows the alert starts. Some steps need the Authority's PC.
+
+**Status.** The checks are built and tested in the crates (ADR-0042). The desktop app raises both
+alerts after each sync. It does not yet show which object an N-17 is about, and it does not yet
+set aside damaged files in the shared folder. The screens are not built.
+
+## N-17: what a PC repairs by itself
+
+Someone who can write to the shared folder can delete or overwrite a file in it. One such change
+no longer stops a PC for good:
+
+- A PC that fetches a file whose bytes no PC signed for its name refuses it, raises N-17 once, and
+  sets the file aside: it renames it to a name that starts with `.set-aside`, in the same
+  subfolder. The PCs that hold the right bytes put them back on their next sync.
+- Every PC puts back the device directory it holds when the folder lacks it.
+- The Authority's PC grants again every tender key whose grant the folder lacks.
+
+So most of these alerts clear after each PC, and the Authority's PC, has synced once.
+
+## N-17: when it does not clear
+
+1. Sync the Authority's PC. A PC that lacks a tender key reports its grant as missing until the
+   Authority's PC grants it again.
+2. Sync the PC of the person who wrote the refused event, or any PC that has the tender open.
+3. If the alert comes back on every sync, someone keeps changing the folder. Tell your IT team.
+   Ask them to keep the files whose names start with `.set-aside`: they show what was written.
+4. If the alert names a removed PC that is still writing, follow
+   [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md).
+
+## N-19: a clock looks wrong
+
+A PC raises N-19 when the others' recent events reach it from more than ten minutes in the
+future, or more than an hour after they were written while this PC was syncing. It also raises it
+when the Authority's PC writes more than ten minutes ahead or more than a day behind. Events that
+reached this PC late because it was switched off do not count.
+
+1. Check this PC's date, time and time zone against a phone or a time server, and correct them.
+2. If this PC's clock is right, ask the Authority to check the clock of the Authority's PC. A wrong
+   clock there moves the times of the events it closes, deadlines included.
+3. Sync again. The alert clears when the next events arrive with times that agree.
+
+The alert never blocks a write.

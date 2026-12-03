@@ -423,3 +423,35 @@ fn an_event_keeps_the_time_this_pc_first_held_it_whatever_copy_comes_later() {
             .any(|e| e.meta.event_id == attested.meta.event_id && e.attested())
     );
 }
+
+#[test]
+fn f11_each_narrow_read_returns_what_filtering_every_event_returns() {
+    let w = scripted_tender();
+    let temp = temp_store();
+    let (early, late) = (ts("2027-03-01T08:00:00Z"), ts("2027-03-02T08:00:00Z"));
+    let half = w.events.len() / 2;
+    service(temp.store.clone(), early).receive(w.workpack_id, w.events[..half].to_vec()).unwrap();
+    service(temp.store.clone(), late).receive(w.workpack_id, w.events[half..].to_vec()).unwrap();
+    let (store, wp) = (&temp.store, w.workpack_id);
+    let all = store.events(wp).unwrap();
+    let only = |keep: &dyn Fn(&RecordedEvent) -> bool| all.iter().filter(|e| keep(e)).cloned().collect::<Vec<_>>();
+
+    let ids: std::collections::BTreeSet<_> = all.iter().map(|e| e.meta.event_id).collect();
+    assert_eq!(store.event_ids(wp).unwrap(), ids);
+    for type_name in ["TenderCreated", "SectionVersionPublished", "CriticalFlagSet", "TenderShredRequested"] {
+        let expected = only(&|e| e.payload.body.type_name() == type_name);
+        assert_eq!(store.events_of_type(wp, type_name).unwrap(), expected, "{type_name}");
+    }
+    let device = w.device(w.hse_lead);
+    let own = only(&|e| e.meta.device_id == device);
+    assert!(own.len() > 1);
+    assert_eq!(store.events_of_device(wp, device).unwrap(), own);
+    for event in &own {
+        let next = only(&|e| e.payload.own_prev == Some(event.meta.event_id));
+        assert_eq!(store.next_own_events(wp, event.meta.event_id).unwrap(), next);
+    }
+    assert!(own.iter().any(|e| !store.next_own_events(wp, e.meta.event_id).unwrap().is_empty()), "a chain");
+    let since_late: Vec<_> = all[half..].iter().cloned().map(|e| (e, late)).collect();
+    assert_eq!(store.held_since(wp, late).unwrap(), since_late);
+    assert_eq!(store.held_since(wp, early).unwrap().len(), all.len());
+}

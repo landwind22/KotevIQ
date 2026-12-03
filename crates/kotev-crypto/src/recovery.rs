@@ -38,7 +38,6 @@ use kotev_domain::tender::Sha256Hex;
 use vsss_rs::Gf256;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-use crate::content_key::secret_array;
 use crate::digest::{sha256, sha256_hex};
 use crate::entropy::{Entropy, with_rng};
 use crate::framing::Framed;
@@ -67,21 +66,22 @@ pub const SHARE_MALFORMED: PortError = PortError::new(PortErrorKind::Invalid, "r
 /// The share was typed with an error.
 pub const SHARE_CHECKSUM: PortError = PortError::new(PortErrorKind::Corrupt, "recovery share checksum");
 
-/// The organisation's 32-byte recovery key. Wiped when dropped, never printed.
+/// The organisation's 32-byte recovery key. Wiped when dropped, never printed. The bytes are
+/// on the heap, so moving the key leaves no copy of them behind.
 #[derive(ZeroizeOnDrop)]
-pub struct RecoveryKey([u8; KEY_LEN]);
+pub struct RecoveryKey(Box<[u8; KEY_LEN]>);
 
 impl RecoveryKey {
     /// Makes the recovery key of a new organisation.
     pub fn generate(entropy: &dyn Entropy) -> PortResult<Self> {
-        let mut key = Self([0; KEY_LEN]);
-        entropy.fill(&mut key.0)?;
+        let mut key = Self(Box::new([0; KEY_LEN]));
+        entropy.fill(key.0.as_mut_slice())?;
         Ok(key)
     }
 
     /// The public fingerprint to store as the organisation's `recovery_key_fingerprint`.
     pub fn fingerprint(&self) -> Sha256Hex {
-        sha256_hex(Framed::new(FINGERPRINT_DOMAIN, &[&self.0]).as_bytes())
+        sha256_hex(Framed::new(FINGERPRINT_DOMAIN, &[self.0.as_slice()]).as_bytes())
     }
 
     /// The public half of the recovery key: the slot content keys are sealed to, which only this
@@ -101,7 +101,7 @@ impl RecoveryKey {
     /// The signing key of attestations, derived under its own tag, so it is neither the
     /// recovery key nor the slot's key.
     fn attesting(&self) -> SigningKey {
-        let seed = Zeroizing::new(sha256(Framed::new(ATTESTING_DOMAIN, &[&self.0]).as_bytes()));
+        let seed = Zeroizing::new(sha256(Framed::new(ATTESTING_DOMAIN, &[self.0.as_slice()]).as_bytes()));
         SigningKey::from_seed(&seed)
     }
 
@@ -109,7 +109,7 @@ impl RecoveryKey {
     /// so the recovery key itself is never used as an X25519 key and the fingerprint, which
     /// is public, says nothing about it.
     pub(crate) fn agreement_secret(&self) -> AgreementSecret {
-        AgreementSecret::derive(Framed::new(AGREEMENT_DOMAIN, &[&self.0]).as_bytes())
+        AgreementSecret::derive(Framed::new(AGREEMENT_DOMAIN, &[self.0.as_slice()]).as_bytes())
     }
 
     /// Splits the key into the three shares of the recovery kit.
@@ -150,7 +150,12 @@ impl RecoveryKey {
         }
         let raw = Zeroizing::new(vec![first.to_raw(), second.to_raw()]);
         let combined = Zeroizing::new(Gf256::combine_bytes(&*raw).map_err(|_| WRONG_FINGERPRINT)?);
-        secret_array(&combined).map(|secret| Self(*secret)).ok_or(WRONG_FINGERPRINT)
+        if combined.len() != KEY_LEN {
+            return Err(WRONG_FINGERPRINT);
+        }
+        let mut key = Self(Box::new([0; KEY_LEN]));
+        key.0.copy_from_slice(&combined);
+        Ok(key)
     }
 }
 
@@ -189,12 +194,13 @@ impl fmt::Debug for RecoveryKey {
     }
 }
 
-/// One of the three shares. A share is a secret: print it only onto the recovery kit.
+/// One of the three shares. A share is a secret: print it only onto the recovery kit. Its
+/// value is on the heap, so moving the share leaves no copy of it behind.
 #[derive(ZeroizeOnDrop)]
 pub struct RecoveryShare {
     #[zeroize(skip)]
     index: u8,
-    value: [u8; KEY_LEN],
+    value: Box<[u8; KEY_LEN]>,
 }
 
 impl RecoveryShare {
@@ -218,14 +224,18 @@ impl RecoveryShare {
     /// The library's form of a share: the share number, then one byte per key byte.
     fn from_raw(raw: &[u8]) -> Option<Self> {
         let (index, value) = raw.split_first()?;
-        let value = secret_array(value)?;
-        (1..=SHARES).contains(&usize::from(*index)).then(|| Self { index: *index, value: *value })
+        if value.len() != KEY_LEN || !(1..=SHARES).contains(&usize::from(*index)) {
+            return None;
+        }
+        let mut share = Self { index: *index, value: Box::new([0; KEY_LEN]) };
+        share.value.copy_from_slice(value);
+        Some(share)
     }
 
     fn to_raw(&self) -> Vec<u8> {
         let mut raw = Vec::with_capacity(RAW_SHARE_LEN);
         raw.push(self.index);
-        raw.extend_from_slice(&self.value);
+        raw.extend_from_slice(self.value.as_slice());
         raw
     }
 }
@@ -282,7 +292,7 @@ mod tests {
     #[test]
     fn a_share_with_a_wrong_value_is_detected_by_the_fingerprint() {
         let (key, shares) = kit(53);
-        let mut damaged = RecoveryShare { index: shares[1].index, value: shares[1].value };
+        let mut damaged = RecoveryShare { index: shares[1].index, value: shares[1].value.clone() };
         damaged.value[7] ^= 0x20;
         // The damaged share is well formed and prints with a valid checksum of its own.
         let damaged = RecoveryShare::parse(&damaged.to_printable()).unwrap();
@@ -351,7 +361,7 @@ mod tests {
         let (other, _) = kit(61);
         assert_eq!(key.fingerprint(), key.fingerprint());
         assert_ne!(key.fingerprint(), other.fingerprint());
-        assert_ne!(key.fingerprint(), sha256_hex(&key.0), "the fingerprint is taken under its own tag");
+        assert_ne!(key.fingerprint(), sha256_hex(key.0.as_slice()), "the fingerprint is taken under its own tag");
     }
 
     #[test]
@@ -406,6 +416,23 @@ mod tests {
         let (key, shares) = kit(62);
         assert_eq!(format!("{key:?}"), "RecoveryKey(<redacted>)");
         assert_eq!(format!("{:?}", shares[1]), "RecoveryShare { index: 2, value: \"<redacted>\" }");
+    }
+
+    /// Suspected in the unit 2b review: a moved key or share left an unwiped copy of its bytes
+    /// on the stack. The bytes live on the heap, so a move copies only the pointer to them, and
+    /// the one copy is wiped on drop.
+    #[test]
+    fn a_rebuilt_key_and_its_shares_keep_their_bytes_in_one_place_when_moved() {
+        let (key, shares) = kit(64);
+        let rebuilt = RecoveryKey::recover(&shares[0], &shares[2], &key.fingerprint()).unwrap();
+        let (key_at, share_at) = (rebuilt.0.as_ptr(), shares[1].value.as_ptr());
+        let slot = rebuilt.agreement_secret();
+        let slot_at = slot.as_bytes().as_ptr();
+        #[expect(clippy::useless_vec, reason = "on the heap the moved values surely get a new address")]
+        let moved = vec![(rebuilt, shares, slot)];
+        assert_eq!(moved[0].0.0.as_ptr(), key_at, "the key's bytes were copied by a move");
+        assert_eq!(moved[0].1[1].value.as_ptr(), share_at, "a share's bytes were copied by a move");
+        assert_eq!(moved[0].2.as_bytes().as_ptr(), slot_at, "the recovery slot's key was copied by a move");
     }
 
     #[test]

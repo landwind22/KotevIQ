@@ -132,14 +132,21 @@ author both relied on in one batch), `anchor_forked`, `succession_conflict`, `sp
 
 - `execute` and `receive` fold everything the Work Pack holds, never one batch alone.
 - Pull skips a held name, opens the rest and stores by Work Pack and name.
-- After each listing a PC uploads every event and section object it holds that the listing lacks.
+- After each listing a PC uploads every event and section object it holds that the listing lacks,
+  and the directory it holds. The PC that may grant an epoch grants each slot the listing lacks.
+  A PC that fetches bytes no registered device signed for their name sets them aside, so the
+  holders put them back (ADR-0042).
+- A sync that brings nothing new reads the names held and index entries, never every event.
 - Own history: each PC's key store records its last own event that a listing showed as uploaded.
   `draft` refuses only while the store lacks that event. If no PC and no folder holds it, a
   non-sequencer PC may continue without it after a warning. The sequencer's software writes a
   spine event only when it holds that event and has pulled once since it started.
 - Clock alert (N-19), never a write block: a PC raises it when the median, over other devices with
-  an event in the last 24 hours, of (`written_at` minus this PC's clock when it first held the
-  event) lies outside minus 60 to plus 10 minutes.
+  an event it first held in the last 24 hours, of each device's highest (`written_at` minus this
+  PC's clock when it first held the event) lies outside minus 60 to plus 10 minutes, or when an
+  Authority device's lies outside minus one day to plus 10 minutes. An event written after the
+  last time before its arrival that this PC took another PC's event counts as on time; one
+  written before counts by how much earlier (ADR-0042).
 - The successor's software proposes `keep` as the last event of `from` written before the time the
   person gives for the loss, and the person confirms it.
 
