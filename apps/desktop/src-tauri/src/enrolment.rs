@@ -45,7 +45,7 @@ impl App {
         if directory.len() > MAX_DIRECTORY_BYTES {
             return Err(CommandError::new(ErrorCode::Invalid));
         }
-        self.enrol(directory, code).map_err(|error| {
+        self.enrol(directory, code, enrolment::RePin::Refuse).map_err(|error| {
             REFUSALS
                 .iter()
                 .find(|(refusal, _)| *refusal == error)

@@ -19,7 +19,7 @@ use kotev_app::{AppError, Bus, Deps, WorkPackService};
 use kotev_audit::AuditError;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
-use kotev_crypto::enrolment::RePin;
+use kotev_crypto::enrolment::{self, RePin};
 use kotev_crypto::object::seal_object;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
@@ -37,7 +37,7 @@ use kotev_readiness::Rail;
 use kotev_sectionalizer::{Extraction, extract, scan};
 use kotev_store::Store;
 use kotev_sync::round::UNREACHABLE_AFTER_MS;
-use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, WorkPackSync};
+use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -57,6 +57,13 @@ pub const USE_A_DEDICATED_COMMAND: PortError =
     PortError::new(PortErrorKind::Invalid, "open a work pack and publish a version through their own commands");
 /// The tender has no section for any department.
 pub const NO_SECTIONS: PortError = PortError::new(PortErrorKind::Invalid, "the tender has no sections");
+/// The sequencer's PC does not go on without its last own event: it re-anchors with two shares
+/// of the recovery kit ([`App::reanchor`]).
+pub const REANCHOR_INSTEAD: PortError =
+    PortError::new(PortErrorKind::Denied, "the sequencer re-anchors with two shares of the recovery kit");
+/// A take-over on the PC that is already the tender's sequencer.
+pub const ALREADY_THE_SEQUENCER: PortError =
+    PortError::new(PortErrorKind::Invalid, "this PC is already the tender's sequencer");
 
 const STORE_FILE: &str = "kotev.db";
 const LOCAL_FILE: &str = "local.json";
@@ -241,6 +248,9 @@ pub struct SyncReport {
     /// The median over the other PCs that wrote in the last day of how far ahead of this PC's
     /// clock each wrote ([`WorkPackService::clock_offset`]). `None` when none did.
     pub clock_offset_ms: Option<i64>,
+    /// Pulls made since the last round outside one, before a first write or to confirm a shred.
+    /// What they found is raised with this round.
+    pub earlier_pulls: Vec<(WorkpackId, PullReport)>,
 }
 
 impl SyncReport {
@@ -250,7 +260,7 @@ impl SyncReport {
     /// more than an hour.
     pub fn raises_n_17(&self) -> bool {
         self.unreachable_for_over_an_hour
-            || self.pulled.values().any(|report| {
+            || self.pulled.values().chain(self.earlier_pulls.iter().map(|(_, report)| report)).any(|report| {
                 !report.refused.is_empty()
                     || !report.rejected.is_empty()
                     || !report.removed.is_empty()
@@ -281,6 +291,8 @@ pub struct App {
     pub(crate) org: Arc<OrgDirectory>,
     pub(crate) service: WorkPackService,
     sync: WorkPackSync,
+    history: Arc<KeyStoreHistory>,
+    earlier_pulls: Mutex<Vec<(WorkpackId, PullReport)>>,
     pub(crate) clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
     entropy: Arc<dyn Entropy>,
@@ -308,6 +320,7 @@ impl App {
         let store = Arc::new(Store::open(&config.data_dir.join(STORE_FILE), &db_key, Arc::new(Sha256Digest))?);
         let org =
             Arc::new(OrgDirectory::new(store.clone(), store.clone(), platform.clock.clone(), identity.device_id()));
+        let history = Arc::new(KeyStoreHistory { secrets: platform.secrets.clone(), pulled: Mutex::default() });
         let deps = Deps {
             store: store.clone(),
             clock: platform.clock.clone(),
@@ -316,7 +329,7 @@ impl App {
             digest: Arc::new(Sha256Digest),
             readiness: Arc::new(Rail),
             policy: store.clone(),
-            own_history: Arc::new(KeyStoreHistory { secrets: platform.secrets.clone(), pulled: Mutex::default() }),
+            own_history: history.clone(),
         };
         let service = WorkPackService::new(deps, Bus::default());
         let sync = WorkPackSync {
@@ -339,6 +352,8 @@ impl App {
             org,
             service,
             sync,
+            history,
+            earlier_pulls: Mutex::default(),
             clock: platform.clock,
             ids: platform.ids,
             entropy: platform.entropy,
@@ -372,8 +387,10 @@ impl App {
     }
 
     /// Pins the Authority's key, once the key holder has typed the code the Authority read out.
-    pub fn enrol(&self, directory_bytes: &[u8], fingerprint_code: &str) -> PortResult<()> {
-        self.org.enrol(directory_bytes, fingerprint_code, RePin::Refuse).map(|_| ())
+    /// `RePin::Confirmed` replaces the key this PC trusts, after the Authority's PC was replaced
+    /// and its key holder confirmed the new code (UC-13).
+    pub fn enrol(&self, directory_bytes: &[u8], fingerprint_code: &str, re_pin: RePin) -> PortResult<()> {
+        self.org.enrol(directory_bytes, fingerprint_code, re_pin).map(|_| ())
     }
 
     /// The key holder of this PC, as the directory in force names them.
@@ -406,7 +423,7 @@ impl App {
         if matches!(body, EventBody::TenderCreated(_) | EventBody::SectionVersionPublished(_)) {
             return Err(USE_A_DEDICATED_COMMAND.into());
         }
-        self.service.execute(workpack_id, &self.actor()?, body)
+        self.service.execute(workpack_id, &self.actor_after_first_pull(workpack_id)?, body)
     }
 
     /// Splits a parsed tender document into requirements with the rules alone, no model, and
@@ -439,6 +456,7 @@ impl App {
         section_id: SectionId,
         draft: &[u8],
     ) -> Result<VersionId, AppError> {
+        let actor = self.actor_after_first_pull(workpack_id)?;
         let state = self.service.view(workpack_id)?.state;
         let epoch = state.tender.as_ref().map(|t| t.key_epoch).ok_or(DomainError::NoTender)?;
         let key = self.store.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
@@ -453,7 +471,7 @@ impl App {
         };
         // The push refuses a version whose sealed file is missing, so the file comes first.
         self.store.keep(workpack_id, version_id, &sealed.bytes, draft)?;
-        match self.service.execute(workpack_id, &self.actor()?, EventBody::SectionVersionPublished(body)) {
+        match self.service.execute(workpack_id, &actor, EventBody::SectionVersionPublished(body)) {
             Ok(_) => Ok(version_id),
             Err(error) => {
                 self.store.forget_section(workpack_id, version_id)?;
@@ -499,6 +517,7 @@ impl App {
             report.pushed.uploaded.extend(again.uploaded);
             report.pushed.stopped = report.pushed.stopped.or(again.stopped);
         }
+        report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
         if report.offline || report.pushed.stopped.is_some() {
             let since = local.last_synced_at.unwrap_or(now);
@@ -553,8 +572,9 @@ impl App {
         first: &RecoveryShare,
         second: &RecoveryShare,
     ) -> Result<(), AppError> {
-        let recovery = self.recovery_key(first, second)?;
-        self.request_shred(workpack_id, |actor| self.sync.request_early_shred(workpack_id, actor, &recovery))
+        self.with_recovery_key(first, second, |recovery| {
+            self.request_shred(workpack_id, |actor| self.sync.request_early_shred(workpack_id, actor, recovery))
+        })
     }
 
     fn request_shred(
@@ -562,31 +582,63 @@ impl App {
         workpack_id: WorkpackId,
         write: impl FnOnce(&Actor) -> Result<EventId, AppError>,
     ) -> Result<(), AppError> {
+        let actor = self.actor_after_first_pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
             return Ok(());
         }
         let fold = self.service.view(workpack_id)?;
         if fold.shredded.is_none() && self.applied_shred_request(workpack_id, &fold)?.is_none() {
-            write(&self.actor()?)?;
+            write(&actor)?;
         }
         self.push()?;
         if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) }
     }
 
-    /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer from
-    /// `from`, a lost or stolen PC, with two shares of the recovery kit, and uploads it. `keep`
-    /// is the last event of `from` that stays, as the person confirmed it from
-    /// [`Self::proposed_keep`]. The rebuilt recovery key lives only for this call.
+    /// UC-13: this PC, the Authority key's new PC, takes back a tender's keys with two shares of
+    /// the recovery kit. `old_directory` is the last directory the lost PC signed, from the Work
+    /// Pack or a team PC, and `old_code` the code of the Authority key a team PC has pinned, read
+    /// aloud: a key is kept only from a grant that directory allows. The rebuilt recovery key
+    /// lives only for this call.
+    pub fn recover_keys(
+        &self,
+        workpack_id: WorkpackId,
+        old_directory: &[u8],
+        old_code: &str,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+    ) -> Result<Recovered, AppError> {
+        let old_authority = directory::claimed_authority(old_directory)?;
+        if !old_authority.has_fingerprint_code(old_code)? {
+            return Err(enrolment::CODE_MISMATCH.into());
+        }
+        let granted_under = directory::verify(old_directory, &old_authority, 0)?;
+        self.with_recovery_key(first, second, |recovery| {
+            Ok(self.sync.recover_keys(workpack_id, recovery, &granted_under)?)
+        })
+    }
+
+    /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer with two
+    /// shares of the recovery kit, and uploads it. It takes over from the sequencer of its own
+    /// view, to which a thief may have handed the role. `keep` is the lost PC's last event
+    /// before the loss, as the person confirmed it from [`Self::proposed_keep`]: everything on
+    /// the spine after it, and every PC that held the role after it, then changes nothing on any
+    /// PC (ADR-0041). Refused once this PC is the sequencer, because a second take-over would
+    /// cut back its own acts. The rebuilt recovery key lives only for this call.
     pub fn take_over(
         &self,
         workpack_id: WorkpackId,
-        from: DeviceId,
         keep: Option<EventId>,
         first: &RecoveryShare,
         second: &RecoveryShare,
     ) -> Result<EventId, AppError> {
-        let recovery = self.recovery_key(first, second)?;
-        let take_over = self.sync.take_over(workpack_id, &self.actor()?, from, keep, &recovery)?;
+        let actor = self.actor_after_first_pull(workpack_id)?;
+        let from = self.service.view(workpack_id)?.sequencer.ok_or(DomainError::NoTender)?;
+        if from == actor.device_id {
+            return Err(ALREADY_THE_SEQUENCER.into());
+        }
+        let take_over = self.with_recovery_key(first, second, |recovery| {
+            self.sync.take_over(workpack_id, &actor, from, keep, recovery)
+        })?;
         self.push()?;
         Ok(take_over)
     }
@@ -612,15 +664,72 @@ impl App {
 
     /// After a sync found the last of this PC's own events neither in the Work Pack nor on any
     /// other PC, the key holder chooses, once warned, to go on without it. The PC's next event
-    /// forks its own history and every PC reports it. The sequencer's PC may not.
+    /// forks its own history and every PC reports it. The sequencer's PC may not: it is refused
+    /// with [`REANCHOR_INSTEAD`] and re-anchors with [`Self::reanchor`].
     pub fn continue_without_own_event(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
-        self.service.continue_without_own_event(workpack_id, self.device_id())
+        match self.service.continue_without_own_event(workpack_id, self.device_id()) {
+            Err(AppError::Domain(DomainError::NotAllowed)) => Err(REANCHOR_INSTEAD.into()),
+            done => done,
+        }
     }
 
-    /// The organisation's recovery key from two shares, checked against the one the signed
-    /// directory lists. It is wiped when the caller drops it.
-    fn recovery_key(&self, first: &RecoveryShare, second: &RecoveryShare) -> PortResult<RecoveryKey> {
-        RecoveryKey::recover_listed(first, second, &self.org.current()?.recovery_public())
+    /// F9: this PC, the sequencer, restored from a backup that lacks its last own event, which no
+    /// PC and no folder holds any more, re-anchors with two shares of the recovery kit: a
+    /// take-over from itself that keeps the spine tip it holds, uploaded at once. A copy of the
+    /// lost event that turns up later changes nothing. The rebuilt recovery key lives only for
+    /// this call.
+    pub fn reanchor(
+        &self,
+        workpack_id: WorkpackId,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+    ) -> Result<EventId, AppError> {
+        let actor = self.actor_after_first_pull(workpack_id)?;
+        let anchor =
+            self.with_recovery_key(first, second, |recovery| self.sync.reanchor(workpack_id, &actor, recovery))?;
+        self.push()?;
+        Ok(anchor)
+    }
+
+    /// The key is wiped when the ceremony ends, and so is the stack the ceremony ran on, where
+    /// the rebuild leaves copies of the key that nothing else wipes.
+    fn with_recovery_key<T>(
+        &self,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+        ceremony: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let done = self.recovery_ceremony(first, second, ceremony);
+        zeroize::zeroize_stack::<{ 64 * 1024 }>();
+        done
+    }
+
+    /// In a frame of its own below the caller's, so the wipe that follows can reach its copies.
+    #[inline(never)]
+    fn recovery_ceremony<T>(
+        &self,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+        ceremony: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let recovery = RecoveryKey::recover_listed(first, second, &self.org.current()?.recovery_public())?;
+        ceremony(&recovery)
+    }
+
+    fn actor_after_first_pull(&self, workpack_id: WorkpackId) -> Result<Actor, AppError> {
+        if !self.history.pulled_since_start(workpack_id)? {
+            match self.pull(workpack_id) {
+                Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => {}
+                pulled => pulled?,
+            }
+        }
+        Ok(self.actor()?)
+    }
+
+    fn pull(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
+        let pulled = self.sync.pull(workpack_id)?;
+        self.lock_earlier_pulls()?.push((workpack_id, pulled));
+        Ok(())
     }
 
     fn push(&self) -> Result<(), AppError> {
@@ -633,7 +742,7 @@ impl App {
     /// by itself when the time comes; this runs it now, and before then it is refused with
     /// `RetentionNotReached`.
     pub fn confirm_shred(&self, workpack_id: WorkpackId) -> Result<EventId, AppError> {
-        self.sync.pull(workpack_id)?;
+        self.pull(workpack_id)?;
         let confirmation = self.service.confirm_retention_shred(workpack_id, &self.actor()?)?;
         self.push()?;
         Ok(confirmation)
@@ -673,6 +782,10 @@ impl App {
 
     pub(crate) fn lock_local(&self) -> PortResult<MutexGuard<'_, LocalState>> {
         self.local.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "local state lock poisoned"))
+    }
+
+    fn lock_earlier_pulls(&self) -> PortResult<MutexGuard<'_, Vec<(WorkpackId, PullReport)>>> {
+        self.earlier_pulls.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "pull report lock poisoned"))
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {

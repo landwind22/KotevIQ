@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
+use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_desktop::secrets::MemorySecretStore;
@@ -16,7 +17,7 @@ use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
 };
 use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, VersionId, WorkpackId};
-use kotev_domain::org::{Department, Role};
+use kotev_domain::org::{Department, Package, Role};
 use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Requirement, RequirementStatus};
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_testkit::fakes::{ManualClock, SeqIds};
@@ -99,9 +100,12 @@ pub struct Team {
     pub hse_lead: Pc,
     pub finance_lead: Pc,
     pub directory: Vec<u8>,
+    pub listed: Directory,
     /// The printed recovery kit: any two of its shares rebuild the organisation's recovery key.
     pub kit: [RecoveryShare; 3],
 }
+
+pub const RECOVERY_SEED: u64 = 99;
 
 pub const HSE_SECTION: u64 = 30;
 pub const FINANCE_SECTION: u64 = 31;
@@ -136,7 +140,7 @@ impl Team {
         let bid_manager = pc("bid-manager", 2, Role::BidManager, 2);
         let hse_lead = pc("hse-lead", 3, Role::DepartmentLead, 3);
         let finance_lead = pc("finance-lead", 4, Role::DepartmentLead, 4);
-        let recovery = RecoveryKey::generate(&SeededEntropy::new(99)).unwrap();
+        let recovery = RecoveryKey::generate(&SeededEntropy::new(RECOVERY_SEED)).unwrap();
         let kit = recovery.split(&SeededEntropy::new(98)).unwrap();
         let listed = Directory {
             org_id: id(5),
@@ -155,9 +159,9 @@ impl Team {
         let directory = authority.app().sign_directory(&listed, kotev_domain::org::Package::Core).unwrap();
         let code = authority.app().fingerprint_code().unwrap();
         for pc in [&bid_manager, &hse_lead, &finance_lead] {
-            pc.app().enrol(&directory, &code).unwrap();
+            pc.app().enrol(&directory, &code, RePin::Refuse).unwrap();
         }
-        Self { root, workpack_dir, authority, bid_manager, hse_lead, finance_lead, directory, kit }
+        Self { root, workpack_dir, authority, bid_manager, hse_lead, finance_lead, directory, listed, kit }
     }
 
     pub fn pcs(&self) -> [&Pc; 4] {
@@ -182,6 +186,11 @@ impl Team {
             assert!(!report.raises_n_17() && !report.offline, "{report:?}");
         }
     }
+}
+
+pub fn sign_next(signer: &App, listed: &mut Directory) -> Vec<u8> {
+    listed.serial += 1;
+    signer.sign_directory(listed, Package::Core).unwrap()
 }
 
 /// The parsed invitation to tender: two pages of clauses for HSE and for Finance.

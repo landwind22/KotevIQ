@@ -88,6 +88,11 @@ What works today, and what does not:
   and a restored PC re-anchors with two shares
   ([ADR-0035](docs/adr/ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md),
   [ADR-0041](docs/adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
+  The desktop app runs these ceremonies through its own functions: it takes over from the
+  sequencer it sees, re-anchors a restored sequencer, pulls each tender before its first write
+  after a start, so a Windows PC restored with its own-history record no longer forks, and wipes
+  the stack a recovery ceremony ran on
+  ([ADR-0043](docs/adr/ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md)).
   The review's cost, clock and folder findings are fixed too: a sync that brings nothing new
   reads no Work Pack in full, the clock alert discounts a PC's own absence and flags the
   Authority's clock on every PC, and one deleted or overwritten file in the folder is put back

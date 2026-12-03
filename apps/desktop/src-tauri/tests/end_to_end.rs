@@ -172,11 +172,7 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     // tender is submitted, closed and shredded.
     team.set_clocks("2027-03-01T09:00:00Z");
     let authority = team.authority.app();
-    let polish = EventBody::ImportedForPolish(ImportedForPolish { round: 1 });
-    let before_a_pull = authority.execute(workpack_id, polish.clone());
-    assert_eq!(before_a_pull, Err(AppError::NotPulledSinceStart), "the sequencer pulls first after a restart");
-    team.sync_all();
-    authority.execute(workpack_id, polish).unwrap();
+    authority.execute(workpack_id, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
     let finance_gate = gate(&team.finance_lead, finance_section());
     let approval_id: ApprovalId = id(900);
     let approve = |gaps: BTreeSet<ReqId>| {

@@ -18,10 +18,11 @@ Until the new PC has taken over a tender, the old PC is still that tender's sequ
 PC accepts what it writes there. The take-over names the last event of the old PC to keep. Every
 event the old PC wrote after it counts for nothing on every PC.
 
-**Status.** Every step is built and tested end to end across four PCs
-([ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md)). The
-screens are not. A step that needs a screen says **not available in the app yet** and names the
-function that does the work.
+**Status.** Every step is built and tested end to end across four PCs, through the app's own
+functions ([ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
+[ADR-0043](../adr/ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md)).
+The screens are not. A step that needs a screen says **not available in the app yet** and names
+the function that does the work.
 
 ## If the old PC is still trusted
 
@@ -52,8 +53,9 @@ You need:
 Set the new PC's clock right. A wrong clock does not hold any event back, but the take-over's
 time bounds the events it closes. The clock alert (N-19) warns about it on this PC, and on
 every team PC once this PC, as the Authority, writes more than ten minutes ahead or more than a
-day behind. After any restart,
-the new PC must sync once before it can write: it is now the sequencer.
+day behind. After a restart, the new PC pulls each tender by itself before its first write
+there. While the Work Pack folder is out of reach it cannot write, because it is now the
+sequencer.
 
 Agree with the other people who could take over that only this PC does. Two take-overs at once
 are both reported, and the one with the smaller name wins.
@@ -65,24 +67,23 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 1. On the team PC, read aloud the code of the Authority key that PC has pinned. **Not
    available in the app yet:** the operation exists as `PinStore::pinned` and
    `VerifyingKey::fingerprint_code`.
-2. On the new PC, load the newest directory from the Work Pack, or from the team PC, and check
-   it against that code. **Not available in the app yet:** the operations exist as
-   `directory::claimed_authority`, `VerifyingKey::has_fingerprint_code` and `directory::verify`.
+2. On the new PC, load the newest directory from the Work Pack, or from the team PC. The app
+   checks it against that code when it takes the tender keys back, below.
 
 ### Take the tender keys back
 
-1. Rebuild the recovery key from two shares. Follow
-   [how to recover with the recovery kit](recover-with-the-recovery-kit.md).
-2. On the new PC, write a new device list: the old Authority PC inactive, the new PC active
-   under the Authority key, and a serial above the last one. Sign it with the new PC. The
-   signing refuses a list with more active devices than your package has keys (C-01).
-   **Not available in the app yet:** the operation exists as `kotev_crypto::directory::sign`.
-3. On the new PC, pin its own key with that directory. **Not available in the app yet:** the
-   operation exists as `OrgDirectory::enrol(directory_bytes, fingerprint_code, RePin::Refuse)`.
-4. For each Work Pack, take back the keys with the recovery key and the old directory, then
-   sync. **Not available in the app yet:** the operations exist as
-   `WorkPackSync::recover_keys(workpack_id, recovery, granted_under)` and `WorkPackSync::pull`.
-5. Check that each tender opens on the new PC with its whole history.
+1. On the new PC, write a new device list: the old Authority PC inactive, the new PC active
+   under the Authority key, and a serial above the last one. Sign it with the new PC, which also
+   pins the new PC's own key. The signing refuses a list with more active devices than your
+   package has keys (C-01). **Not available in the app yet:** the operation exists as
+   `App::sign_directory(listed, package)`.
+2. For each Work Pack, take back the keys with the old directory, the code read on the team PC,
+   and two share holders typing their shares as
+   [how to recover with the recovery kit](recover-with-the-recovery-kit.md) describes. The
+   rebuilt recovery key exists only for that call. Then sync. **Not available in the app yet:**
+   the operations exist as `App::recover_keys(workpack_id, old_directory, old_code, shares)`
+   and `App::sync`.
+3. Check that each tender opens on the new PC with its whole history.
 
 ### Re-pin the new key on each team PC
 
@@ -92,7 +93,7 @@ expected. It keeps working with the old directory, in which the old PC is still 
 1. On the new PC, read the code of the new Authority key aloud to the key holder.
 2. On the team PC, import the new directory, type the code and confirm that the Authority key
    is being replaced. **Not available in the app yet:** the operation exists as
-   `OrgDirectory::enrol(directory_bytes, fingerprint_code, RePin::Confirmed)`.
+   `App::enrol(directory_bytes, fingerprint_code, RePin::Confirmed)`.
 3. Repeat for each active key holder. The team PC writes the replacement to its audit log as
    `AuthorityKeyRePinned`.
 
@@ -105,15 +106,16 @@ Do these steps as soon as the last team PC is re-pinned.
 2. On the new PC, pull each open tender, so the new PC holds the old PC's last events.
 3. On the new PC, for each open tender, ask the app which event of the old PC to keep: the last
    one written before the time of the loss. Check it with the person who knows when the PC was
-   lost. **Not available in the app yet:** `App::proposed_keep(workpack_id, from, lost_at)`.
-   Take over from the PC that is the sequencer now, as this PC sees it, but keep the lost PC's
-   last event before the loss. If the thief handed the role to another Authority device it
-   listed, or rotated this PC out of the tender, the take-over still cuts back to that event:
-   every device that held the role after it is removed, and everything they wrote after it
-   counts for nothing ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
+   lost. **Not available in the app yet:** `App::proposed_keep(workpack_id, lost_pc, lost_at)`.
+   The app takes over from the PC that is the sequencer now, as this PC sees it, and keeps the
+   lost PC's last event before the loss. If the thief handed the role to another Authority
+   device it listed, or rotated this PC out of the tender, the take-over still cuts back to that
+   event: every device that held the role after it is removed, and everything they wrote after
+   it counts for nothing ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
 4. On the new PC, write a take-over in every open tender at once, with two share holders typing
    their shares. The rebuilt recovery key attests each take-over and exists only for that call.
-   **Not available in the app yet:** `App::take_over(workpack_id, from, keep, shares)`.
+   Once this PC is a tender's sequencer, the app refuses a second take-over there.
+   **Not available in the app yet:** `App::take_over(workpack_id, keep, shares)`.
 5. Sync the new PC, then each team PC. Then rotate each tender's key on the new PC, naming no
    device: the take-over already removed the old PC, and the rotation stops it reading anything
    new.
@@ -126,13 +128,20 @@ Do these steps as soon as the last team PC is re-pinned.
 
 Use this when the Authority's PC is not lost but was restored from a backup, and its last own
 event was lost everywhere: no PC and no folder holds it. The PC then refuses to write, because
-writing would fork its own history.
+writing would fork its own history. It also refuses to go on without the event, as a team PC
+may: it answers that the sequencer re-anchors instead (`REANCHOR_INSTEAD` from
+`App::continue_without_own_event`).
+
+On Windows the PC may not refuse, because the record that tells it about its last event is kept
+in the data folder and came back with the backup. Re-anchor anyway when you know that the PC
+wrote an event after the backup and that the event is lost.
 
 1. Make sure no other copy of the PC's last event exists: sync every team PC and check the
    shared folder. If one turns up, sync this PC and stop; it can write again.
 2. On the Authority's PC, re-anchor each tender with two share holders typing their shares. The
-   PC stays the sequencer, and its lost event changes nothing if it turns up later.
-   **Not available in the app yet:** the operation exists as `WorkPackSync::reanchor`.
+   PC stays the sequencer, and its lost event changes nothing if it turns up later. The app
+   uploads the re-anchor at once. **Not available in the app yet:** the operation exists as
+   `App::reanchor(workpack_id, shares)`.
 3. Sync the Authority's PC, then each team PC.
 
 ## Check that it worked

@@ -53,6 +53,7 @@ it.
 | [ADR-0040](ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md) | Package the desktop app for Linux, build its shell in CI, and make the shipped bundle the default build | accepted | lead, not reviewed |
 | [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted | lead, not reviewed |
 | [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted | lead, not reviewed |
+| [ADR-0043](ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md) | The app takes over from the sequencer it sees, re-anchors with two shares, pulls before its first write and wipes a ceremony's stack | accepted | lead, not reviewed |
 
 ## Write a new record
 

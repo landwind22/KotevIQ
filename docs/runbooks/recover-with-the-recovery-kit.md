@@ -51,7 +51,10 @@ this default:
 
 1. For each Work Pack, open the recovery grants with the rebuilt key. **Not available in the
    app yet:** the operation exists as
-   `WorkPackSync::recover_keys(workpack_id, recovery, granted_under)`.
+   `WorkPackSync::recover_keys(workpack_id, recovery, granted_under)`. On a new Authority PC,
+   `App::recover_keys(workpack_id, old_directory, old_code, shares)` does this step with the
+   two shares and the last directory the old Authority PC signed
+   ([how to replace the Authority's PC](replace-the-authority-pc.md)).
 2. Read the result. It lists the epochs whose key the PC now holds, and any grant it refused
    with the reason. A grant that a PC other than the Authority's signed for a rotated epoch is
    refused.
