@@ -26,7 +26,8 @@ mod work_pack;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::time::Duration;
 
 use kotev_app::ports::{Digest, PortError, PortErrorKind, PortResult};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
@@ -55,6 +56,7 @@ impl Store {
     /// up to date. The key is used as key material directly, never stretched from a passphrase.
     /// A wrong key fails with `PortErrorKind::Denied`.
     pub fn open(path: &Path, key: &[u8; 32], digest: Arc<dyn Digest>) -> PortResult<Self> {
+        wait_for_sqlcipher();
         let conn = Connection::open(path).map_err(db("open the store file"))?;
         // SQLCipher writes failed page checks to stderr by default; the app keeps stderr clean.
         conn.pragma_update_and_check(None, "cipher_log_level", "NONE", |_| Ok(()))
@@ -108,6 +110,22 @@ impl Store {
 }
 
 /// `PRAGMA key` with the key as a raw hex blob, held in memory that is wiped on drop.
+/// SQLite 3.54 marks itself initialised and only then runs SQLCipher's own initialisation, so a
+/// key set on another thread in between is refused as "sqlcipher not initialized". Every store
+/// therefore waits, once per process, until a throwaway in-memory connection accepts a key.
+fn wait_for_sqlcipher() {
+    static READY: Once = Once::new();
+    READY.call_once(|| {
+        for _ in 0..1000 {
+            let keyed = Connection::open_in_memory().and_then(|conn| conn.execute_batch(&key_pragma(&[0; 32])));
+            if keyed.is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+}
+
 fn key_pragma(key: &[u8; 32]) -> Zeroizing<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     // Sized up front so the buffer never reallocates and leaves a copy of the key behind.

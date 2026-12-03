@@ -13,6 +13,7 @@ built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feat
 | Setting | Value | Why |
 |---|---|---|
 | Key | 32 raw bytes, passed as `PRAGMA key = "x'<64 hex>'"` | The caller holds key material, not a passphrase, so no key derivation runs. The hex text lives in a buffer that is wiped on drop. |
+| First open in a process | Waits until a throwaway in-memory connection accepts a key, once per process, for at most about a second | SQLite 3.54 marks itself initialised and only then runs SQLCipher's own initialisation, so a store keyed on another thread in that window was refused as "sqlcipher not initialized" (about 3% of runs that open stores on many threads at once). Proved by `stores_opened_on_many_threads_at_the_first_sqlite_use_in_a_process_all_open`. |
 | Cipher check | `PRAGMA cipher_version` must return a version | A build without SQLCipher would write plaintext. `Store::open` refuses with `Denied`. |
 | Wrong key | The first schema read fails | `Store::open` returns `Denied`, "the store key does not open the file". |
 | `cipher_log_level` | `NONE` | SQLCipher otherwise writes failed page checks to stderr. |
