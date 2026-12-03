@@ -249,6 +249,12 @@ fn any_file_holds(dir: &std::path::Path, needle: &[u8]) -> bool {
         if path.is_dir() {
             return any_file_holds(&path, needle);
         }
+        // A running app holds its lock file locked, and Windows lets no other handle read it.
+        // Its length can still be read, and an empty file holds nothing.
+        if entry.file_name() == "kotev.lock" {
+            assert_eq!(entry.metadata().unwrap().len(), 0, "the lock file is never written");
+            return false;
+        }
         std::fs::read(&path).unwrap().windows(needle.len()).any(|window| window == needle)
     })
 }
