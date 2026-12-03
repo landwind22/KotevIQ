@@ -57,7 +57,7 @@ for line in sys.stdin.buffer:
         marker = RECORD + ".late"
         if not os.path.exists(marker):
             open(marker, "w").close()
-            time.sleep(1.5)
+            time.sleep(6)
         reply(request_id, result)
     elif MODE == "crash-first":
         marker = RECORD + ".crashed"

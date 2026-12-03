@@ -115,7 +115,8 @@ fn a_crashed_worker_is_started_again_on_the_next_request() {
 fn a_timed_out_worker_is_replaced_so_its_late_reply_never_answers_the_next_request() {
     let dir = tempfile::tempdir().unwrap();
     let record = dir.path().join("requests.jsonl");
-    let Some(client) = fake("late-first", Some(&record), Duration::from_millis(300)) else { return };
+    // The first reply comes after 6 s; a fresh worker gets the rest of the 3 s, even on a loaded machine.
+    let Some(client) = fake("late-first", Some(&record), Duration::from_secs(3)) else { return };
     assert_eq!(client.parse(Path::new(FILE)).unwrap_err().context, "the worker did not answer in time");
     assert_eq!(client.parse(Path::new(FILE)).unwrap().pages.len(), 1);
 }
