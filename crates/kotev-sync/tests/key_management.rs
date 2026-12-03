@@ -589,14 +589,15 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_hold
     assert_eq!(authority.sync.shred(wp), Err(AppError::Port(SHRED_NOT_REQUESTED)), "a request alone shreds nothing");
     assert_eq!(authority.sync.push().stopped, None);
 
-    // The HSE lead's PC pulls the request and confirms it, its own clock past retention.
-    hse.pull(wp);
+    let bid_manager = team.peer(team.world.bid_manager);
+    bid_manager.pull(wp);
     team.set_clocks(later(&team, 180));
-    let confirmed = team.write(team.world.hse_lead, EventBody::ShredConfirmed(ShredConfirmed { request }));
+    let confirmed = team.write(team.world.bid_manager, EventBody::ShredConfirmed(ShredConfirmed { request }));
     // The confirmation is sealed under the tender's key, so it has to leave first.
-    assert_eq!(hse.sync.shred(wp), Err(AppError::Port(SHRED_WAITS_FOR_PUSH)));
+    assert_eq!(bid_manager.sync.shred(wp), Err(AppError::Port(SHRED_WAITS_FOR_PUSH)));
+    assert_eq!(bid_manager.sync.push().stopped, None);
     assert!(hse.holds_key(wp, 1) && hse.files.draft(team.workpack_id(), version).is_some());
-    assert_eq!(hse.sync.push().stopped, None);
+    assert!(hse.pull(wp).stored.contains(&confirmed));
     assert_eq!(hse.sync.shred(wp), Ok(()));
     assert_eq!(hse.sync.shred(wp), Ok(()), "running it again is safe");
     holds_nothing(hse);

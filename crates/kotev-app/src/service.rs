@@ -216,7 +216,7 @@ impl WorkPackService {
         let tip = Fold::of(&events).spine.last().copied();
         let keep =
             tip.filter(|tip| events.iter().any(|e| e.meta.event_id == *tip && e.meta.device_id == actor.device_id));
-        let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep });
+        let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep, removed: BTreeSet::new() });
         self.write(workpack_id, actor, body, Some(attest))
     }
 
@@ -367,12 +367,35 @@ impl WorkPackService {
             .map(|e| e.meta.event_id))
     }
 
+    /// The further PCs a successor's software proposes to remove with its take-over: `lost`,
+    /// and every PC but `me` whose first event here was written at or after `lost_at`, such as
+    /// a puppet a thief listed after the loss. The person confirms the list, and adds each
+    /// directory entry listed after the loss; a thief that back-dates its events is caught by
+    /// that confirmation only.
+    pub fn proposed_removals(
+        &self,
+        workpack_id: WorkpackId,
+        lost: DeviceId,
+        lost_at: UtcMillis,
+        me: DeviceId,
+    ) -> Result<BTreeSet<DeviceId>, AppError> {
+        let mut first: BTreeMap<DeviceId, UtcMillis> = BTreeMap::new();
+        for event in self.deps.store.events(workpack_id)? {
+            let at = first.entry(event.meta.device_id).or_insert(event.payload.written_at);
+            *at = (*at).min(event.payload.written_at);
+        }
+        let joined = first.into_iter().filter(|(device, at)| *device != me && *at >= lost_at).map(|(device, _)| device);
+        Ok(joined.chain([lost]).collect())
+    }
+
     /// Writes this PC's confirmation of the tender's retention shred request, when the software
-    /// rule allows it (FR-23, C-15): the request is Final, another device and another key wrote
+    /// rule allows it (FR-23, C-15): this PC wrote the tender's creation, the only device whose
+    /// confirmation the fold counts, the request is Final, another device and another key wrote
     /// it, and this PC's own clock is past retention counted from the moment this PC first held
     /// the close, and past the close's own retention date. So a sequencer whose clock was wrong
     /// at the close cannot shorten retention on this PC. Call it right after a pull. A
-    /// confirmation this PC already wrote is returned, not written twice.
+    /// confirmation this PC already wrote is returned, not written twice. Any other PC is
+    /// refused `NotAllowed`.
     pub fn confirm_retention_shred(&self, workpack_id: WorkpackId, actor: &Actor) -> Result<EventId, AppError> {
         let is_request = |e: &RecordedEvent| {
             matches!(
@@ -384,6 +407,12 @@ impl WorkPackService {
             return Err(DomainError::UnknownReference.into());
         }
         let events = self.deps.store.events(workpack_id)?;
+        let created_here = |e: &RecordedEvent| {
+            matches!(e.payload.body, EventBody::TenderCreated(_)) && e.meta.device_id == actor.device_id
+        };
+        if !events.iter().any(created_here) {
+            return Err(DomainError::NotAllowed.into());
+        }
         let fold = Fold::of(&events);
         let applied: BTreeSet<EventId> = fold.applied().collect();
         let mut applied_events = events.iter().filter(|e| applied.contains(&e.meta.event_id));

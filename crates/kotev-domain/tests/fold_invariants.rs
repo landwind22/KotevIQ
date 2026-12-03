@@ -498,7 +498,7 @@ fn i6_liveness(history: &[Step], bits: u64) -> Result<(), TestCaseError> {
     let everything: BTreeSet<EventId> = h.all().into_iter().collect();
     let sequencer = h.w.fold(everything.iter().copied()).sequencer.unwrap();
     let by = *h.actors.iter().find(|a| a.device_id == sequencer).unwrap();
-    let epoch = h.w.fold(everything.iter().copied()).state.tender.as_ref().map_or(1, |t| t.key_epoch) + 1;
+    let epoch = h.w.fold(everything.iter().copied()).next_epoch(|_| false).unwrap_or(2);
     let last = EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: epoch, removed: BTreeSet::new() });
     h.t += 1;
     if h.w.draft(&by, &everything, last, h.t).is_err() {

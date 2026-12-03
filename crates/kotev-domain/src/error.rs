@@ -69,7 +69,7 @@ pub enum DomainError {
     WrongRound,
     #[error("every blocking gap must be acknowledged before Approve (FR-41)")]
     GapsNotAcknowledged,
-    #[error("the key epoch must increase by exactly one")]
+    #[error("the key epoch must be above the tender's and named by no earlier rotation")]
     WrongKeyEpoch,
     #[error("a tender is shredded only after it is closed and its retention has run (C-15)")]
     RetentionNotReached,

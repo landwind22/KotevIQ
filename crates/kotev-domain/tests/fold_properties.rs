@@ -305,8 +305,8 @@ fn rounds_and_close() -> impl Strategy<Value = EventBody> {
         (1u32..4, prop::collection::btree_set(device(), 0..2))
             .prop_map(|(new_epoch, removed)| EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, removed })),
         device().prop_map(|to| EventBody::HandOver(HandOver { to })),
-        (device(), proptest::option::of((1u64..4).prop_map(event)))
-            .prop_map(|(from, keep)| EventBody::TakeOver(TakeOver { from, keep })),
+        (device(), proptest::option::of((1u64..4).prop_map(event)), prop::collection::btree_set(device(), 0..2))
+            .prop_map(|(from, keep, removed)| EventBody::TakeOver(TakeOver { from, keep, removed })),
         any::<bool>().prop_map(|retention| {
             let reason = if retention { ShredReason::RetentionReached } else { ShredReason::ClientRequested };
             EventBody::TenderShredRequested(TenderShredRequested { reason })

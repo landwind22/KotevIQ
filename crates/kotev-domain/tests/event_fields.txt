@@ -97,6 +97,7 @@ SectionVersionPublished.version_id
 ShredConfirmed.request
 TakeOver.from
 TakeOver.keep
+TakeOver.removed
 TenderCreated.buyer
 TenderCreated.jurisdiction
 TenderCreated.org_id

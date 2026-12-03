@@ -154,10 +154,12 @@ steer:
 A verdict is Final once a spine event has closed its batch, and Provisional before. A wrong clock
 never holds another PC's event back. Each PC raises alert N-19 when the other PCs' recent events
 suggest its own clock, or the sequencer's, is wrong. Alert N-17 tells the Authority when a removed
-PC keeps writing or the fold reports a fork or a conflict. A PC confirms a retention shred only
-after a sync, and only when its own clock is past the retention period counted from when it first
-held the close. After every start, each PC pulls a tender before its first write there when the
-Work Pack folder can be reached, and the sequencer's PC does not write there until it has.
+PC keeps writing or the fold reports a fork or a conflict. Only the PC that created a tender
+confirms its retention shred, because a stolen Authority PC can list a PC under any key but cannot
+change the creation (ADR-0044). It confirms only after a sync, and only when its own clock is past
+the retention period counted from when it first held the close. After every start, each PC pulls
+a tender before its first write there when the Work Pack folder can be reached, and the
+sequencer's PC does not write there until it has.
 
 Deadlines and dates depend on time zones. Every PC parses a zone name, and computes a date, from
 the zone database bundled with the app, never from the operating system's. So two PCs judge one

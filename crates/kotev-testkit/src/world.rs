@@ -218,7 +218,7 @@ impl World {
     /// `key`'s new PC takes over from its old PC with the recovery key, keeping `keep` and its
     /// past of what the old PC wrote. The old PC must already be replaced.
     pub fn take_over(&mut self, key: KeyId, from: DeviceId, keep: Option<EventId>) -> EventId {
-        self.write_attested(key, EventBody::TakeOver(TakeOver { from, keep }))
+        self.write_attested(key, EventBody::TakeOver(TakeOver { from, keep, removed: BTreeSet::new() }))
     }
 
     /// `key` writes an event the organisation's recovery key co-signs, as `open` would mark it.

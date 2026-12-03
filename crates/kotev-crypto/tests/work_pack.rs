@@ -398,7 +398,7 @@ fn rotate_out_the_finance_lead(org: &mut Org) -> (RecordedEvent, VerifiedDirecto
     let directory = directory_without_the_finance_lead(org);
     let finance_pc = org.world.device(org.world.finance_lead);
     let removed = BTreeSet::from([finance_pc]);
-    let rotation = rotate(&org.key(1), &directory, removed, &org.entropy).unwrap();
+    let rotation = rotate(&org.key(1), 2, &directory, removed, &org.entropy).unwrap();
     let authority = &org.pc(org.world.authority).0;
     let grants = grant::issue_to_all(&rotation.next_key, &directory, authority, None, &org.entropy).unwrap();
 

@@ -51,18 +51,37 @@ names only held events that do not wait. An event whose own previous event waits
 - The creation event names the sequencer: an Authority-office device in the directory.
 - `HandOver { to }`, written by the sequencer, passes the role to another non-removed Authority
   device. The new chain starts at `to`'s first event that has the hand-over in its past.
-- `TakeOver { from, keep }` makes its writer the sequencer and removes `from` from the tender. It
-  is valid only if it is attested by the organisation's recovery key (two of three shares), its
-  writer is an Authority device not removed in the take-over's own past, and `from` is the
-  sequencer in that past. `keep` is an event of `from` in the take-over's past; `from`'s events
-  in `keep`'s past stay, every other event of `from` is `Removed`. An invalid `keep` makes the
-  take-over invalid. There are no seats and no seat take-over.
+- `TakeOver { from, keep }` makes its writer the sequencer. It is valid only if it is attested by
+  the organisation's recovery key (two of three shares), its writer is an Authority device,
+  `from` is the sequencer in the take-over's own past, and `keep` is none, an event of `from` or
+  a spine event, in that past; anything else makes it invalid. A take-over belongs to `from`'s
+  tenure in its own past, never to an earlier tenure of `from`. A removal counts against the
+  writer only if the take-over keeps it: a rotation or take-over on the spine after the point the
+  take-over cuts back to does not count, in its own past or in the whole set. There are no seats
+  and no seat take-over.
+  - `keep` none, or within `from`'s tenure: `from` is removed. It keeps the spine event that
+    began its tenure, `keep` and their pasts; every other event of `from` is `Removed`.
+  - `keep` a spine event before `from`'s tenure: everything on the spine after `keep` is cut, and
+    the removals made there are undone. Every device that held the sequencer role after `keep`,
+    `from` included, is removed and keeps every batch up to `keep`. This is the organisation's
+    root of trust acting, so a take-over may cut back across an earlier take-over it saw, and
+    only across one it saw: two concurrent take-overs already have a winner.
+  - The writer is `from`, or held the role after `keep`: it is not removed but re-anchors. Its
+    events outside what it keeps that do not have the take-over in their past are `Removed`.
+    A re-anchor within the tenure needs the spine event that began the tenure in its past. A
+    sequencer whose last own event is lost everywhere re-anchors this way.
+  - The take-over is sealed under the key epoch of the state it leaves.
+  - `TakeOver { removed }` names further devices to remove with the same cut. Each leaves as
+    `from` does and keeps what `from` keeps, or every batch up to `keep` when the take-over cuts
+    back. An entry naming the writer is ignored.
 - The spine is the sequencer's own `own_prev` chain from the creation to a hand-over or
   take-over, then the next sequencer's chain. Only spine events close batches.
 - Two concurrent changes of sequencer (two take-overs, or a hand-over and a take-over): a
   take-over beats a hand-over, then the smaller name wins. The fold reports
-  `succession_conflict` with every change its own past accepts but the whole set does not.
-- The fold reports `spine_cut` for every take-over that removes a spine event of `from`.
+  `succession_conflict` with every change its own past accepts but the whole set does not, other
+  than one an accepted change has in its past.
+- The fold reports `spine_cut` for every take-over that cuts a spine event, with those events,
+  never the take-over itself or an event built on it.
 - A fork of the sequencer's chain: the spine follows the branch held, without the other, by more
   distinct non-removed devices, then the branch whose first event has the smaller name. The fold
   reports `anchor_forked`. The losing branch's spine events are ordinary events, and Authority
@@ -77,7 +96,9 @@ events. Another device's act is an ordinary refused event.
 
 ## 6. Removal
 
-A rotation `{ removed }` counts only on the spine. A device is removed by the first counted
+A rotation `{ new_epoch, removed }` counts only on the spine. Its epoch is above the tender's,
+and no rotation in its own past, removed or refused, named it; epochs may be skipped, so a key
+epoch a take-over cut is never used again. A device is removed by the first counted
 rotation on the spine that names it and keeps exactly the events in that rotation's causal past,
 each with the verdict it has there. A rotation entry naming the sequencer is ignored. Removal is
 structural: it holds whatever the rotation's own tender verdict. A `Removed` event has no place in
@@ -111,22 +132,25 @@ about an approval) wait for `Final`.
 - **After retention (FR-23, C-15).** The sequencer's `TenderShredRequested { kind: Retention }`
   is valid in its own causal past only if the tender is closed there, its Success Log entry
   exists and `retention_until` (the close's time in that past plus retention) has passed by the
-  request's time. It becomes final when the set also holds a `ShredConfirmed` naming it, from a
-  different device that is not removed according to the spine of the confirmation's own past,
-  whose own `written_at` is at or past `retention_until`.
+  request's time. It becomes final when the set also holds a `ShredConfirmed` naming it from
+  the device that wrote the creation, with another key than the request's, not removed according
+  to the spine of the confirmation's own past, never the sequencer on the spine of the request's
+  own past, and whose own `written_at` is at or past `retention_until`. A thief holding the
+  directory key can list a device under any key; only the creation names a device it cannot add.
 - **Early (FR-88).** A request attested by the recovery key is final on its own.
 - `Fold::of` returns `shredded: Option<Shredded>`; only the fold makes a `Shredded`, and
   `WorkPackStore::purge` takes one. More events never clear it.
-- **Software rule for confirmation.** A PC writes a confirmation only after a pull, and only when
-  its own clock is past retention counted from the moment this PC first held the outcome event.
+- **Software rule for confirmation.** Only the PC that wrote the creation confirms. It writes a
+  confirmation only after a pull, and only when its own clock is past retention counted from the
+  moment this PC first held the outcome event.
   A PC records its own clock when it first holds each event.
 
 ## 10. Reports (they change no verdict)
 
-`forked` (two branches of one device's history: a restore from a backup or a modified client; the
-shell asks the device's owner before anyone acts), `contested` (two forked statements of one
-author both relied on in one batch), `anchor_forked`, `succession_conflict`, `spine_cut`,
-`order_invalid`.
+`forked` (two branches of one device's history, among events not removed: a restore from a
+backup or a modified client; the shell asks the device's owner before anyone acts),
+`contested` (two forked statements of one author both relied on in one batch),
+`anchor_forked`, `succession_conflict`, `spine_cut`, `order_invalid`.
 
 ## 11. Service, store and sync
 
@@ -147,8 +171,13 @@ author both relied on in one batch), `anchor_forked`, `succession_conflict`, `sp
   Authority device's lies outside minus one day to plus 10 minutes. An event written after the
   last time before its arrival that this PC took another PC's event counts as on time; one
   written before counts by how much earlier (ADR-0042).
-- The successor's software proposes `keep` as the last event of `from` written before the time the
-  person gives for the loss, and the person confirms it.
+- The successor's software takes over from the sequencer of its own view, which a thief may have
+  moved to a puppet, and proposes `keep` as the lost PC's last event written before the time the
+  person gives for the loss, and the person confirms it. It proposes to remove the lost PC and
+  every PC whose first event came after the loss, and the person confirms the list. A take-over
+  the fold would not accept is refused, not written.
+- A rotation's software takes the first epoch above the tender's that no held event, no key grant
+  in the folder and no key in the PC's vault uses, and makes a fresh key for it.
 
 ## 12. Invariants (property tests in the crates)
 
@@ -185,6 +214,10 @@ author both relied on in one batch), `anchor_forked`, `succession_conflict`, `sp
   the event.
 - A wrong sequencer clock can move deadlines until someone acts on the clock alert.
 - A compromised recovery key can take over any tender.
+- A tender whose creator's PC is gone, or whose creator held the sequencer role, is deleted
+  after retention only with the recovery key.
+- A take-over that cuts back removes every device that held the role after `keep`, even one the
+  thief handed the role to that wrote honest work after `keep`.
 - Removal is per tender: a tender nobody rotates keeps accepting a stolen non-sequencer PC's
   events.
 
@@ -486,3 +519,201 @@ red runs on main, the variants they ran and the mutation check: `../../unit-2b/`
     sequencer cannot write a second one either. Its test is a guard and passes on main.
 48. **Errors.** `AppError::{OwnHistoryBehind, OwnEventWaits, NotPulledSinceStart}` map to the
     shell's `Unavailable` (each clears after a sync), so the interface contract did not change.
+
+Succession after the unit 2b review (by the succession delegate, 2026-11-28; none yet accepted by
+the lead). Findings F2, F3 and F9 of `../../review-2b/findings.md`. Model, generators, attack runs,
+red and green runs, the differential and deep property runs and the mutation checks:
+`../../succession/`. Each entry names the earlier entry it changes.
+
+49. **`keep` may name any spine event of the take-over's own past (finding F2; changes 6).** A thief
+    holding the sequencer could hand it to a puppet Authority device it listed, so `from` had to
+    be the puppet and `keep` an event of the puppet, and the thief's acts after the loss stayed.
+    Now `keep` is none, an event of `from` or a spine event, in the take-over's past. A `keep`
+    before `from`'s tenure cuts the spine back to it: every spine event after it goes, the
+    removals made there are undone, and every device that held the sequencer role after it,
+    `from` included, is removed. Each keeps every batch up to `keep`, not only `keep`'s past: a
+    take-over that beat a hand-over can be followed by one that rests on that hand-over, so a
+    batch on the spine need not be in `keep`'s past (`f2_a_cut_back_keeps_every_batch_up_to_keep`).
+    The devices it removes are the holder right after `keep`, each holder on the spine since, and
+    each device an earlier take-over removed since, so a device one cut back removed stays removed
+    after a later one (`f2_a_device_one_cut_back_removed_stays_removed_after_a_later_cut_back`).
+    Entry 6's reason, a later take-over cutting the take-over it relied on and leaving a removed
+    event on the spine, does not arise: the walk goes back to `keep` and takes the new take-over
+    from there, so nothing after `keep` stays on the spine. `spine_cut` lists every spine event cut.
+50. **A take-over belongs to `from`'s tenure in its own past (found while porting F2).** The walk
+    checks take-overs at the start of each tenure, so one from a device that held the role twice
+    matched its first tenure: a thief that hands to a puppet and takes the role back kept the
+    puppet, whose documents still counted. A take-over is now not valid in a tenure whose start
+    lies before the start of `from`'s tenure in the take-over's own past
+    (`f2_a_take_over_belongs_to_the_tenure_of_from_in_its_own_past`). The non-causal case of
+    entry 21 is unchanged: there the tenure's start is not in the take-over's past at all.
+51. **A removal the take-over cuts does not count against its writer (finding F3; changes 19
+    and 22).** The thief, still the sequencer, rotated the successor's device out; the
+    successor's honest draft had that rotation in its past, so its take-over was invalid, and the
+    thief could repeat it for every new PC. Now a rotation or take-over on the spine after the
+    point the take-over cuts to (`keep` on the spine of its past, else the start of `from`'s
+    tenure there) does not count against the writer, in the take-over's own past or in the walk.
+    The alternative, a draft that leaves the cut events out of the take-over's past, was not
+    taken: the fold would still judge by the take-over's past, so a thief rotation an honest
+    member's event built on could not be left out, and the rule would sit in each PC's software
+    instead of in the fold every PC runs. With this rule it is not needed. `Fold::draft` lets a
+    removed device draft a take-over, since only the fold can tell whether the take-over cuts the
+    removal. N6 (entry 19) now ends with the successor as the sequencer
+    (`n6_a_take_over_counts_though_a_rotation_after_keep_removed_its_writer_and_cuts_that_rotation`).
+52. **The sequencer re-anchors with a take-over from itself (finding F9; changes 6 and 43).** A
+    sequencer restored from a backup whose last own event was lost everywhere could never write
+    again. A take-over whose writer is `from` is now valid: the writer stays the sequencer and is
+    not removed; its events outside what the take-over keeps that do not have the take-over in
+    their past are `Removed`, so a copy of the lost event that turns up later changes nothing. The
+    writer of a take-over that cuts back, if it held the role after `keep`, re-anchors the same
+    way instead of being removed; otherwise a thief that hands the role to the successor's own
+    device after the theft would leave no valid cut back
+    (`f2_a_thief_that_hands_the_role_to_the_successor_still_loses_what_it_wrote_after_keep`).
+53. **A take-over cuts back only across take-overs it saw (found by the property run).** Two
+    re-anchors of one sequencer from one spine tip each cut the other back for ever: the walk
+    did not end. Two concurrent take-overs already have a winner, the smaller name, so a
+    take-over that would cut back across an accepted take-over not in its own past is not valid
+    (`f9_two_re_anchors_from_one_spine_tip_the_smaller_name_wins_and_the_walk_ends`). This is the
+    brief's reading: a take-over may cut back across an earlier take-over it saw. The walk then
+    ends: each accepted take-over removes or re-anchors every device that held the role after its
+    cut point, a removed take-over never counts again, a removal by a take-over is never undone by
+    a later cut back, and a cut back across an accepted take-over needs it in its past.
+54. **A re-anchor rests on its own tenure (found by the differential run).** A take-over from
+    itself whose past reaches the role by another path, without the spine event that began the
+    sequencer's tenure, made the spine non-causal; a later take-over that removed that sequencer
+    kept only the re-anchor's past and left the tenure's earlier start removed on the spine. A
+    re-anchor within the tenure is now valid only with that spine event in its past
+    (`f9_a_re_anchor_without_its_tenures_start_in_its_past_is_not_valid`); an honest re-anchor
+    names the spine tip, so it always has it.
+55. **How the walk goes back.** The walk keeps the sequencer after each spine event and a log of
+    removals and accepted changes, with the log's length when each spine event was pushed, and
+    goes back to a spine event by undoing the log past it. While it follows `from`'s chain up to a
+    take-over, `from`'s removal is pending and not yet logged, so going back to an event of that
+    chain does not keep the take-over's removal. Cost: one bit set of the batches up to `keep`
+    per cut back, and the take-over checks read the log; an honest tender with no take-over pays
+    one log length per spine event.
+56. **Sealing and drafting a take-over (found while porting F3).** The successor drafted under the
+    key epoch of the thief's rotation it cuts, and the thief had made no key for it, so the
+    take-over could not be sealed. A take-over is sealed under the key epoch of the state it
+    leaves: the fold keeps the epoch after each spine event's batch. A removed device's take-over
+    names its own last event as `own_prev`, removed or not, so its history does not fork when the
+    take-over brings that event back
+    (`f3_a_removed_devices_take_over_names_its_own_last_event_and_does_not_fork_its_history`).
+    Its `order` drops the
+    events of every sequencer it removes and opens the batches of the spine events it cuts. Limit
+    kept: a device a cut rotation had removed comes back, and its events after that rotation are
+    not in the successor's `order`, so the fold reports `order_invalid` and uses the fallback
+    order; it changes no membership.
+57. **The service (changes 39 and 43).** `execute_attested` refuses, with `NotSequencer`, a
+    take-over the fold of everything held would not accept, so the ceremony never writes one that
+    changes nothing (the review's F12 closes with it). A take-over from this PC itself skips the
+    `OwnHistoryBehind` guard, which is what it is for, and clears the own-history record, so the
+    next listing starts it again. `WorkPackService::reanchor` and `WorkPackSync::reanchor` write
+    it with `keep` the spine tip this PC holds. `continue_without_own_event` still refuses the
+    sequencer; the shell offers the re-anchor instead. The caller of `WorkPackSync::take_over`
+    names as `from` the sequencer of its own view; `proposed_keep` is unchanged.
+58. **A hand-over to an Authority entry listed inactive is still accepted.** Considered as a
+    second line for F2 and not taken: entry status may change between directory serials and PCs
+    hold different serials, so `open` reading it would make the fold depend on the directory a PC
+    holds, not on the events, and break convergence; and the thief can list the puppet active.
+59. **What the desktop still needs (not changed here; another delegate is editing it).**
+    `App::take_over` should take over from the sequencer of the PC's own view, with `keep` from
+    `proposed_keep` for the lost PC; the review's `review_2b_a_take_over` test does the old two
+    take-overs and should be ported to the one. `App` needs a re-anchor command (two shares, then
+    `WorkPackSync::reanchor` and a push) that the shell offers when `continue_without_own_event`
+    refuses the sequencer; `review_2b_a_restored_sequencer` can then be ported to the desktop.
+
+Review of ADR-0041 (by the WE delegate, 2026-12-04; none yet accepted by the lead). Findings:
+`../../review-41/findings.md`. Model, attack runs, red and green runs, cost runs, the
+differential and deep property runs and the mutation checks: `../../we/`. ADR-0044. Each entry
+names the earlier entry it changes.
+
+60. **Only the creator's device confirms a retention shred (finding S1; changes section 9 and
+    entries 32 and 41).** A thief holding the stolen Authority PC signs directories, so it can list
+    a puppet under any key: a new key, or a key the creation names, listed inactive beside its
+    honest device (`directory::check` refuses only two active entries for one key, and `open` does
+    not read the status, entry 58). No key or office rule tells a puppet from a member, and the
+    confirmation's own past, which the thief writes, cannot either. The creation is fixed before the
+    loss and names one device the thief cannot add: its writer. A retention confirmation now counts
+    only from the device that wrote the creation, with another key than the request's, written at or
+    after `retention_until`, not removed by the spine of its own past, and only when that device
+    never held the sequencer role on the spine of the request's own past (the stolen PC may have
+    written the creation and handed the role on). The rule reads only the pasts of the request and
+    the confirmation, so the shred stays monotone. It also closes the attack before the take-over:
+    in the model a puppet's confirmation of the thief's zero-day close shredded 197 of 197 histories
+    in the window and 189 of 189 after the take-over without the rule (switch `creator_confirms`),
+    and none with it. `WorkPackService::confirm_retention_shred` refuses `NotAllowed` on any other
+    PC; `App::sync` already passes domain errors by. Cost: deletion after retention needs the
+    creator's PC. A tender whose creator's PC is gone, or whose creator held the sequencer role, is
+    deleted only with the early-deletion ceremony.
+61. **A take-over names further devices to remove (finding P1; changes 6 and 49).** `TakeOver {
+    from, keep, removed }`. Each device in `removed` other than the writer leaves with the same cut:
+    within `from`'s tenure it keeps what `from` keeps; cutting back it keeps every batch up to
+    `keep`, as the holders after `keep` do, and stays removed after a later cut back. `removed` is
+    left out of the payload when empty, so earlier take-overs keep their bytes and names.
+    `WorkPackService::proposed_removals` proposes the lost PC and every other PC but this one whose
+    first event in the Work Pack was written at or after the loss; the person confirms the list and
+    adds any directory entry listed after the loss. A puppet that wrote nothing before the take-over
+    leaves with the successor's rotation, and its confirmations never count (60). The honest
+    take-over's `order` leaves their events out as it does `from`'s.
+    `WorkPackSync::take_over_removing` writes it; `take_over` names nobody and stays for the desktop
+    until `App::take_over` passes the proposal. Model (switch `named`): a puppet member's document
+    after the loss stood in 74 of 193 histories without the rule, none with it.
+62. **Finding H1, admitted.** A cut back still removes every device that held the role after `keep`,
+    so a thief that hands the role to another Authority device makes the take-over remove it, with
+    what it wrote after `keep` (model: 121 of 133 histories, every switch on). Removing only the
+    named devices (61) would close it, but a successor that failed to name a puppet Authority would
+    then keep the puppet's documents, and the desktop names nobody yet. Low: the directory lists one
+    active Authority, so any other Authority entry is a retired PC or the successor's own device,
+    which re-anchors instead (52). Pinned by
+    `h1_admitted_a_cut_back_removes_an_authority_device_the_thief_handed_the_role_to`.
+63. **No key epoch is used twice (finding K1 and the suspected K2; changes 51 and 56).** In the fold
+    a rotation names an epoch above the tender's, and is refused `WrongKeyEpoch` when a rotation in
+    its own past, removed or refused, named the same epoch; it may skip epochs. `Fold::draft`
+    refuses an epoch a held rotation names, and `Fold::next_epoch` gives the first free one.
+    `WorkPackSync::rotate_key` takes the first epoch above the tender's that no held event (its key
+    epoch or the epoch it names, removed ones included), no key grant or recovery grant in the
+    folder and no key in this PC's vault uses. `execute_with_key` is deleted: a rotation stores only
+    the key it made, for an epoch nobody has a key for, so `put_once` finds fresh slots and
+    `take_key_grants` holds no older key for that epoch. A cut rotation's epoch, an epoch only
+    grants name (K2: grants pushed, event lost; the K1 variant: the thief's grants refused after a
+    re-pin still fill their slots) and the epoch of a key `recover_keys` took are all skipped.
+    `rotation::rotate` takes the epoch from its caller. Model (switch `fresh_epoch`): the
+    successor's rotation named the cut rotation's epoch in 197 of 197 histories without the rule,
+    none with it. Limit: whoever can write to the folder can make the next rotation skip epochs, one
+    grant file per epoch.
+64. **The report's walks (finding C1; changes 28 and 55).** `succession_conflict` no longer lists a
+    change an accepted change has in its past: that change's writer saw it, so it is not concurrent,
+    and `spine_cut` lists it when it was cut (entry 21's reading). In entry 21's example A4's
+    take-over is now reported only by its `NotSequencer` refusal. With no attested take-over held
+    and no fork on the spine the loop is skipped: a change's own past then walks the whole spine up
+    to the last spine event it holds and stops, so it accepts nothing the whole set does not. The
+    model keeps the full loop, so the differential checks the shortcut. The other walks of the loop
+    are not cached. `successors` searches a device's own chain, when its events are one chain of
+    Authority acts and it never re-anchored, by binary search for the first event with `x` in its
+    past: what a scope holds and a removal keeps are pasts, so what is alive on the chain is a
+    prefix. A forked or re-anchored device keeps the scan. `link_visits` now counts the events the
+    walks examine, so invariant 9 sees walk work. Cost: release, one fold per process, base a2dcbac
+    and the fix interleaved, five runs each, load 10 to 13 on four cores from other work. The
+    review's ping-pong of 1,001 hand-overs with the F2 take-over: 20.2 s (15.4 to 30.1) and 60 MB
+    before, 0.029 s (0.013 to 0.040) and 3.6 MB after; 1,000 hand-overs taken over from the thief:
+    19.5 s before, 0.034 s after; the off-spine flood of 1,000 hand-overs with no take-over: 109 s
+    (45 to 151) and 101 MB before, 0.013 s (0.008 to 0.060) and 6 MB after. Spine, removed events
+    and sequencer are the same on both sides. `link_visits` is 22,042 against the bound 257,024 on
+    the first; before the shortcut the flood counted 10,028,006 against 512,512, which invariant 9
+    now sees. Limit kept from entry 28: with an attested take-over held, each change of sequencer no
+    accepted change saw still costs one walk, so a removed thief's hand-overs written without the
+    take-over cost one walk each.
+65. **Two report defects after a re-anchor (found by the desktop owner porting entry 52).**
+    `spine_cut` listed the re-anchor and every later spine event, which all count, so each later
+    sequencer write raised N-17 on every other PC; it now lists neither a take-over nor an event
+    built on it. When the lost event turned up, `forked` reported the sequencer, though the
+    re-anchor does not fork its history; `forked` now reads only events that are not removed.
+    Neither changes a verdict.
+66. **The review's other suspected items, judged by reading, not run.** The fallback order a puppet
+    could grind applies only to a take-over's batch that brings back a device a cut rotation removed
+    (the shortcut in 56), and a puppet the take-over names (61) has no event in that batch. Not
+    changed. A thief that forks its chain before `keep` and holds the fork with puppets moves `keep`
+    off the spine; a take-over from a puppet keeping it is then refused `NotSequencer` before
+    anything is written, and the person keeps an earlier spine event. The stolen PC's acts between
+    the two are lost, and members' events stay. Admitted; the runbook says what to do.

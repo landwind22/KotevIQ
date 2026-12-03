@@ -97,9 +97,13 @@ What works today, and what does not:
   reads no Work Pack in full, the clock alert discounts a PC's own absence and flags the
   Authority's clock on every PC, and one deleted or overwritten file in the folder is put back
   or granted again ([ADR-0042](docs/adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)).
-  An independent review of the new take-over rules proved four further attacks by a thief who
-  keeps the stolen PC's keys; they are not fixed yet. Known limit: the recovery kit cannot be changed, so an exposed share
-  cannot be revoked.
+  An independent review of the new take-over rules proved further attacks by a thief who keeps the
+  stolen PC's keys and lists PCs of its own. They are fixed: only the PC that created a tender
+  confirms its deletion after retention, a take-over names the PCs it removes, a rotation never
+  reuses a key epoch, and hand-over storms no longer slow every fold
+  ([ADR-0044](docs/adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+  Known limits: a tender whose creating PC is gone is deleted after retention only with two
+  shares, and the recovery kit cannot be changed, so an exposed share cannot be revoked.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to

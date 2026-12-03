@@ -112,14 +112,24 @@ Do these steps as soon as the last team PC is re-pinned.
    device it listed, or rotated this PC out of the tender, the take-over still cuts back to that
    event: every device that held the role after it is removed, and everything they wrote after
    it counts for nothing ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
-4. On the new PC, write a take-over in every open tender at once, with two share holders typing
-   their shares. The rebuilt recovery key attests each take-over and exists only for that call.
-   Once this PC is a tender's sequencer, the app refuses a second take-over there.
-   **Not available in the app yet:** `App::take_over(workpack_id, keep, shares)`.
-5. Sync the new PC, then each team PC. Then rotate each tender's key on the new PC, naming no
-   device: the take-over already removed the old PC, and the rotation stops it reading anything
-   new.
-6. If a share of the kit was exposed or a share holder has left, you cannot change the kit yet.
+   If the app refuses the take-over because the kept event is not on the spine (the thief forked
+   its history before the loss), keep the last spine event before the loss instead.
+4. Ask the app which PCs to remove with the take-over: the lost PC, and every PC whose first
+   event came after the loss, such as a PC the thief listed. Add every PC in the newest directory
+   that nobody in the team recognises. Check the list with the person who knows the team. A PC
+   the take-over names counts for nothing after the event you keep
+   ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+   **Not available in the app yet:**
+   `WorkPackService::proposed_removals(workpack_id, lost, lost_at, this_pc)`.
+5. On the new PC, write a take-over in every open tender at once, naming those PCs, with two
+   share holders typing their shares. The rebuilt recovery key attests each take-over and exists
+   only for that call. Once this PC is a tender's sequencer, the app refuses a second take-over
+   there. **Not available in the app yet:** `App::take_over(workpack_id, keep, shares)`.
+6. Sync the new PC, then each team PC. Then sign a directory that lists every PC you removed as
+   inactive, and rotate each tender's key on the new PC, naming them. The rotation stops them
+   reading anything new. It skips any key epoch the thief used, so the new key is one only the
+   team holds.
+7. If a share of the kit was exposed or a share holder has left, you cannot change the kit yet.
    The recovery key is fixed in the directory so that a thief cannot swap it, and changing it is
    not built. One share alone rebuilds nothing, so keep the remaining shares safe and record the
    exposure.
@@ -150,4 +160,6 @@ wrote an event after the backup and that the event is lost.
 - The sync report on each team PC lists no object as refused. If the old PC writes after the
   take-over, its events change nothing. That is the take-over working.
 - Each tender reports the take-over as cutting the old PC's events after the one you kept.
+- A deletion after the retention period still needs the PC that created the tender. A PC the
+  thief listed cannot confirm one, so a thief cannot delete a tender without two shares.
 - The audit log on each team PC has one `AuthorityKeyRePinned` entry.

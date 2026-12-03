@@ -31,6 +31,10 @@ needs a screen says **not available in the app yet** and names the function that
   the keys it was granted. OS disk encryption (FR-101), the encrypted local store and the app
   lock protect it.
 - A removed PC does not come back. If the laptop is found, enrol it again as a new PC.
+- A tender is deleted after its retention period only when the PC that created it confirms the
+  deletion. If the lost or departing PC created a tender, no other PC can take that place, and
+  that tender is deleted only by [how to delete a tender early](delete-a-tender-early.md), with
+  two shares ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
 
 ## If the laptop is lost or stolen
 
@@ -72,7 +76,8 @@ needs a screen says **not available in the app yet** and names the function that
 
 ## Check that it worked
 
-- On a remaining PC, the tender's key epoch went up by one after the sync.
+- On a remaining PC, the tender's key epoch went up after the sync. It can skip a number: a
+  rotation never uses an epoch that an earlier, cut rotation or a stray key grant already used.
 - The successor's PC opens the tender with what the old PC wrote.
 - If the old PC syncs again, its new events change nothing on the remaining PCs.
 - Only the tender's sequencer, normally the Authority's PC, can rotate. A rotation written on

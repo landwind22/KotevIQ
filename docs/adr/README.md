@@ -45,15 +45,16 @@ it.
 | [ADR-0032](ADR-0032-fold-a-tender-along-the-sequencers-spine.md) | Fold a tender along one sequencer's spine, with removal by causal past and a shred only the fold can prove | accepted | lead, not reviewed |
 | [ADR-0033](ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md) | Settle the rules the independent review of the new fold exposed | accepted | lead, not reviewed |
 | [ADR-0034](ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md) | Attest take-overs and early deletions with the recovery key, and finish the parts the new fold needs before a pilot | accepted; which events a take-over keeps extended by ADR-0041 | lead, not reviewed |
-| [ADR-0035](ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md) | A PC that confirms a retention shred counts retention from its own policy, never less | accepted | lead, not reviewed |
+| [ADR-0035](ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md) | A PC that confirms a retention shred counts retention from its own policy, never less | accepted; who confirms narrowed by ADR-0044 | lead, not reviewed |
 | [ADR-0036](ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md) | Run the desktop app on Linux, with its keys in the freedesktop Secret Service | accepted; the missing Linux package and CI job, and the unaudited Linux tree, addressed by ADR-0040 | lead, not reviewed |
 | [ADR-0037](ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md) | Record the interface's product and design rules, and show every date as the core counts it | accepted; the copied rule removed by ADR-0038 | lead, not reviewed |
 | [ADR-0038](ADR-0038-show-the-cores-verdict-in-the-workspace-and-close-the-design-review.md) | Show the core's own verdict in the section workspace, and close the design review's open findings | accepted | lead, not reviewed |
 | [ADR-0039](ADR-0039-enrol-a-new-pc-from-the-app.md) | Enrol a new PC from the app: show its keys, then pin the Authority's key by a code read aloud | accepted | lead, not reviewed |
 | [ADR-0040](ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md) | Package the desktop app for Linux, build its shell in CI, and make the shipped bundle the default build | accepted | lead, not reviewed |
-| [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted | lead, not reviewed |
+| [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted; extended by ADR-0044 | lead, not reviewed |
 | [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted | lead, not reviewed |
 | [ADR-0043](ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md) | The app takes over from the sequencer it sees, re-anchors with two shares, pulls before its first write and wipes a ceremony's stack | accepted | lead, not reviewed |
+| [ADR-0044](ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md) | Only the creator's PC confirms a retention shred, a take-over names further PCs, and no key epoch is used twice | accepted | lead, not reviewed |
 
 ## Write a new record
 

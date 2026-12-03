@@ -28,6 +28,9 @@ pub const REMOVED_DEVICE_UNKNOWN: PortError =
     PortError::new(PortErrorKind::Invalid, "rotation removes a device the directory does not list");
 /// The epoch counter is exhausted.
 pub const EPOCH_EXHAUSTED: PortError = PortError::new(PortErrorKind::Invalid, "rotation epoch exhausted");
+/// The new epoch is not above the one being left.
+pub const EPOCH_NOT_ABOVE: PortError =
+    PortError::new(PortErrorKind::Invalid, "rotation epoch not above the current one");
 
 /// The result of a rotation on the Authority's PC.
 #[derive(Debug)]
@@ -39,12 +42,14 @@ pub struct Rotation {
     pub event: KeyEpochRotated,
 }
 
-/// Makes the key of the next epoch and the event that removes `removed`.
+/// Makes a fresh key for `new_epoch` and the event that removes `removed`.
 ///
-/// `current` is the key of the epoch being left. Every removed device must already be
-/// inactive in `directory`, because the grants of the new key go to its active devices.
+/// `current` is the key of the epoch being left; `new_epoch` is above it, and the caller picks
+/// one no key anyone holds was made for. Every removed device must already be inactive in
+/// `directory`, because the grants of the new key go to its active devices.
 pub fn rotate(
     current: &ContentKey,
+    new_epoch: u32,
     directory: &VerifiedDirectory,
     removed: BTreeSet<DeviceId>,
     entropy: &dyn Entropy,
@@ -57,7 +62,9 @@ pub fn rotate(
         }
     }
     let ContentKeyId { workpack_id, epoch } = current.id();
-    let new_epoch = epoch.checked_add(1).ok_or(EPOCH_EXHAUSTED)?;
+    if new_epoch <= epoch {
+        return Err(EPOCH_NOT_ABOVE);
+    }
     let next_key = ContentKey::generate(ContentKeyId { workpack_id, epoch: new_epoch }, entropy)?;
     Ok(Rotation { next_key, event: KeyEpochRotated { new_epoch, removed } })
 }
@@ -118,7 +125,7 @@ mod tests {
         let (_, directory) = handed_over(&entropy);
         let current = ContentKey::first(WP, &entropy).unwrap();
 
-        let rotation = rotate(&current, &directory, BTreeSet::from([id(103)]), &entropy).unwrap();
+        let rotation = rotate(&current, 2, &directory, BTreeSet::from([id(103)]), &entropy).unwrap();
 
         assert_eq!(rotation.event, KeyEpochRotated { new_epoch: 2, removed: BTreeSet::from([id(103)]) });
         assert_eq!(rotation.next_key.id(), ContentKeyId { workpack_id: WP, epoch: 2 });
@@ -130,7 +137,7 @@ mod tests {
         let entropy = SeededEntropy::new(73);
         let (_, directory) = handed_over(&entropy);
         let current = ContentKey::first(WP, &entropy).unwrap();
-        let refusal = |device: u64| rotate(&current, &directory, BTreeSet::from([id(device)]), &entropy).map(|_| ());
+        let refusal = |device: u64| rotate(&current, 2, &directory, BTreeSet::from([id(device)]), &entropy).map(|_| ());
 
         assert_eq!(refusal(104), Err(REMOVED_DEVICE_ACTIVE), "the successor's PC is active");
         assert_eq!(refusal(999), Err(REMOVED_DEVICE_UNKNOWN));
@@ -160,7 +167,7 @@ mod tests {
             status: DeviceStatus::Active,
         }];
         let old_key = ContentKey::first(world.workpack_id, &entropy).unwrap();
-        let rotation = rotate(&old_key, &directory, BTreeSet::new(), &entropy).unwrap();
+        let rotation = rotate(&old_key, 2, &directory, BTreeSet::new(), &entropy).unwrap();
         let sealed = envelope::seal(&event, &rotation.next_key, &author, &entropy).unwrap();
 
         // The removed PC still holds the old key, and files it under the new epoch.
@@ -174,10 +181,13 @@ mod tests {
     }
 
     #[test]
-    fn the_last_epoch_cannot_be_rotated_past() {
+    fn a_rotation_never_names_an_epoch_at_or_below_the_one_it_leaves() {
         let entropy = SeededEntropy::new(71);
         let (_, directory) = handed_over(&entropy);
         let last = ContentKey::from_secret(ContentKeyId { workpack_id: WP, epoch: u32::MAX }, &[1; 32]);
-        assert_eq!(rotate(&last, &directory, BTreeSet::new(), &entropy).map(|_| ()), Err(EPOCH_EXHAUSTED));
+        assert_eq!(rotate(&last, u32::MAX, &directory, BTreeSet::new(), &entropy).map(|_| ()), Err(EPOCH_NOT_ABOVE));
+        let current = ContentKey::first(WP, &entropy).unwrap();
+        let skipped = rotate(&current, 3, &directory, BTreeSet::new(), &entropy).unwrap();
+        assert_eq!(skipped.next_key.id().epoch, 3, "an epoch a take-over cut is skipped");
     }
 }

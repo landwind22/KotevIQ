@@ -1,7 +1,7 @@
 //! The Work Pack use cases, run on simulated PCs wired to in-memory adapters.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kotev_app::ports::{AuditLog, OwnHistory as _, WorkPackStore};
@@ -633,7 +633,7 @@ fn with_two_final_requests_the_tombstone_time_is_that_of_the_request_the_pc_purg
         t += 1;
         r2 = w.draft(&a1, &[c, o, r1].into(), shred(ShredReason::RetentionReached), t).unwrap();
     }
-    let k2 = w.draft(&lead, &[c, o, r1, r2].into(), confirm(r2), t + 1).unwrap();
+    let k2 = w.draft(&bm, &[c, o, r1, r2].into(), confirm(r2), t + 1).unwrap();
     let events = |names: &[EventId]| names.iter().map(|n| w.event(*n).clone()).collect::<Vec<_>>();
     let pc = |n: u64| Pc::new(id(9_000 + n), Mini::at(0), 7_000_000 + n * 100_000, Arc::new(Rail));
     let (first, whole) = (pc(1), pc(2));
@@ -687,6 +687,24 @@ fn a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_cl
     authority.service.receive(w.workpack_id, w.events.clone()).unwrap();
     let own = authority.service.confirm_retention_shred(w.workpack_id, &w.actor(w.authority));
     assert_eq!(own, Err(AppError::Domain(DomainError::NotAllowed)), "not the request this PC wrote");
+}
+
+/// ADR-0044: the fold counts a retention confirmation only from the PC that wrote the tender's
+/// creation, so no other PC writes one, however long it has held the close.
+#[test]
+fn s1_only_the_pc_that_created_the_tender_writes_a_retention_confirmation() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    w.write(
+        w.authority,
+        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 10 }),
+    );
+    w.now = w.state().tender.unwrap().retention_until.unwrap();
+    w.write(w.authority, retention_request());
+    let lead = Pc::new(w.device(w.hse_lead), days_after(w.now, 400), 7_000_000, Arc::new(Rail));
+    lead.service.receive(w.workpack_id, w.events.clone()).unwrap();
+    let refused = lead.service.confirm_retention_shred(w.workpack_id, &w.actor(w.hse_lead));
+    assert_eq!(refused, Err(AppError::Domain(DomainError::NotAllowed)), "a year after the close");
+    assert!(lead.store.outbox(usize::MAX).unwrap().is_empty(), "nothing is written");
 }
 
 /// ADR-0031 decision 2: a close that names a retention shorter than this PC's own policy, as a
@@ -944,7 +962,7 @@ fn f9_a_restored_sequencer_whose_last_event_is_lost_everywhere_re_anchors_and_wr
     let refused = pc.service.continue_without_own_event(wp, actor.device_id);
     assert_eq!(refused, Err(AppError::Domain(DomainError::NotAllowed)), "never the sequencer");
     let keep = pc.service.view(wp).unwrap().spine.last().copied();
-    let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep });
+    let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep, removed: BTreeSet::new() });
     let anchor = pc.service.execute_attested(wp, &actor, body, &|_| attestation()).unwrap();
     let next = pc.service.execute(wp, &actor, flag(false)).unwrap();
     let fold = pc.service.view(wp).unwrap();
@@ -977,7 +995,7 @@ fn reanchor_keeps_the_spine_tip_and_is_refused_to_a_pc_that_is_not_the_sequencer
     let written = authority.store.events(w.workpack_id).unwrap().into_iter().find(|e| e.meta.event_id == anchor);
     let body = written.map(|e| e.payload.body);
     let from = w.device(w.authority);
-    assert_eq!(body, Some(EventBody::TakeOver(TakeOver { from, keep: tip })));
+    assert_eq!(body, Some(EventBody::TakeOver(TakeOver { from, keep: tip, removed: BTreeSet::new() })));
     assert_eq!(authority.own_history.last_listed(w.workpack_id).unwrap(), None);
 }
 
@@ -1011,7 +1029,7 @@ fn a_retention_confirmation_counts_from_the_close_the_fold_applied_not_the_first
     let heads: Vec<EventId> = w.fold().heads.into_iter().collect();
     let refused = w.forge(w.actor(w.bid_manager), None, heads, close(10));
     let first_held = w.now;
-    let bm = Pc::new(w.device(w.finance_lead), first_held, 7_000_000, Arc::new(Rail));
+    let bm = Pc::new(w.device(w.bid_manager), first_held, 7_000_000, Arc::new(Rail));
     bm.policy.policy.lock().unwrap().retention_days_after_close = 10;
     bm.service.receive(w.workpack_id, w.events.iter().cloned().chain([refused.clone()]).collect()).unwrap();
 
@@ -1024,7 +1042,7 @@ fn a_retention_confirmation_counts_from_the_close_the_fold_applied_not_the_first
     let rejected: Vec<EventId> = bm.service.view(w.workpack_id).unwrap().rejected().map(|r| r.event_id).collect();
     assert!(rejected.contains(&refused.meta.event_id), "only the sequencer closes a tender");
 
-    let actor = w.actor(w.finance_lead);
+    let actor = w.actor(w.bid_manager);
     bm.clock.set(days_after(first_held, 10));
     let early = bm.service.confirm_retention_shred(w.workpack_id, &actor);
     assert_eq!(early, Err(AppError::Domain(DomainError::RetentionNotReached)), "ten days after the refused close");

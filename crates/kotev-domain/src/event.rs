@@ -377,10 +377,14 @@ pub struct HandOver {
 /// The writer becomes the sequencer in place of `from`, which leaves the tender. Valid only
 /// with the organisation's recovery key. `from` keeps `keep` and its past, and nothing at all
 /// when `keep` is `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeOver {
     pub from: DeviceId,
     pub keep: Option<EventId>,
+    /// Further PCs that leave with the same cut, such as a PC a thief listed after the loss.
+    /// Each keeps what `from` keeps.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed: BTreeSet<DeviceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

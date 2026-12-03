@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 
 use common::{Mini, RETENTION, checkpoint, confirm, hand_over, is_final, outcome, rotate, shred, take_over, verdict};
 use kotev_domain::DomainError;
-use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, ShredReason};
+use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, OutcomeRecorded, ShredReason};
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::EventId;
 use kotev_domain::org::Actor;
 use kotev_domain::org::Role::{Authority, BidManager, DepartmentLead};
-use kotev_domain::tender::{DocKind, ReadabilityReport};
+use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport};
 use kotev_testkit::World;
 use kotev_testkit::fixtures::{id, sha, text, ts};
 
@@ -119,14 +119,13 @@ fn c2_a_retention_shred_is_not_final_while_the_confirmation_is_written_before_re
 fn c15_a_retention_shred_needs_a_confirmation_from_another_person_not_only_another_device() {
     let mut w = Mini::new();
     let (a1, m1) = (w.dev(Authority), w.dev(DepartmentLead));
-    // The Authority's own key, active on a second device it holds, confirms its own request.
-    let a1_second = Actor { device_id: m1.device_id, ..a1 };
-    let c = w.create(&a1, &a1, (&m1, &m1));
-    let o = w.seq(&a1, &[c], Some(c), outcome(), 10);
+    let a1_on_creators_pc = Actor { device_id: m1.device_id, ..a1 };
+    let c = w.create(&m1, &a1, (&m1, &m1));
+    let o = w.seq(&a1, &[c], None, outcome(), 10);
     let q = w.seq(&a1, &[o], Some(o), shred(ShredReason::RetentionReached), 10 + i64::from(RETENTION));
-    w.ev(&a1_second, &[q], None, confirm(q), 20 + i64::from(RETENTION));
+    w.ev(&a1_on_creators_pc, &[q], Some(c), confirm(q), 20 + i64::from(RETENTION));
     assert_eq!(w.fold(w.all()).shredded, None, "one person cannot request and confirm a shred");
-    w.ev(&m1, &[q], None, confirm(q), 20 + i64::from(RETENTION));
+    w.ev(&m1, &[q], Some(c), confirm(q), 20 + i64::from(RETENTION));
     assert!(w.fold(w.all()).shredded.is_some(), "a second person's confirmation makes it final");
 }
 
@@ -134,10 +133,10 @@ fn c15_a_retention_shred_needs_a_confirmation_from_another_person_not_only_anoth
 fn c3_a_take_over_whose_keep_is_before_the_thiefs_back_dated_close_stops_the_shred() {
     let mut w = Mini::new();
     let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
-    let c = w.create(&a1, &a1, (&m1, &m1));
+    let c = w.create(&m1, &a1, (&m1, &m1));
     let d = w.doc(1);
-    let m = w.ev(&m1, &[c], None, d, 20);
-    let o = w.seq(&a1, &[m], Some(c), outcome(), 20 - 1000);
+    let m = w.ev(&m1, &[c], Some(c), d, 20);
+    let o = w.seq(&a1, &[m], None, outcome(), 20 - 1000);
     let q = w.seq(&a1, &[o], Some(o), shred(ShredReason::RetentionReached), 21);
     let s = set(&[c, m, o, q]);
     let early = w.write(&a2, &[m], None, take_over(&a1, Some(c)), 23, true, true, |_| true);
@@ -334,10 +333,10 @@ fn n4_a_sequencer_clock_a_month_ahead_bounds_later_events_below_and_the_creation
 fn n5_a_sequencer_clock_behind_at_the_close_lets_an_honest_confirmation_shred_early_in_the_fold() {
     let mut w = Mini::new();
     let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
-    let c = w.create(&s_, &s_, (&m1, &m1));
-    let o = w.seq(&s_, &[c], Some(c), outcome(), 10 - 1000);
+    let c = w.create(&m1, &s_, (&m1, &m1));
+    let o = w.seq(&s_, &[c], None, outcome(), 10 - 1000);
     let q = w.seq(&s_, &[o], Some(o), shred(ShredReason::RetentionReached), 12);
-    w.ev(&m1, &[q], None, confirm(q), 13);
+    w.ev(&m1, &[q], Some(c), confirm(q), 13);
     // Admitted in the fold. The confirmation software rule (unit 2b) counts retention from the
     // moment this PC first held the close, so an honest PC does not write this confirmation.
     assert!(w.fold(w.all()).shredded.is_some());
@@ -647,10 +646,12 @@ fn f9_a_take_over_from_itself_may_cut_back_across_another_tenure() {
     let h2 = w.seq(&a2, &[y], Some(y), hand_over(&a1), 4);
     let z = w.seq(&a1, &[h2], Some(h), checkpoint(), 5);
     let t = w.write(&a1, &[z], Some(z), take_over(&a1, Some(k)), 6, true, true, |_| true);
+    let next = w.seq(&a1, &[t], Some(t), checkpoint(), 7);
     let fold = w.fold(w.all());
-    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a1.device_id), vec![c, k, t]));
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a1.device_id), vec![c, k, t, next]));
     assert_eq!(fold.state.removed_devices, [a2.device_id].into());
     assert!([h, y, h2, z].iter().all(|n| verdict(&fold, *n) == "X"));
+    assert_eq!(fold.reports.spine_cut.get(&t), Some(&[h, y, h2, z].into()), "never the take-over or what follows it");
 }
 
 #[test]
@@ -1096,10 +1097,10 @@ fn a_take_over_that_keeps_nothing_of_the_creator_keeps_the_creation() {
 fn a_confirmation_that_never_held_the_request_does_not_count() {
     let mut w = Mini::new();
     let (s_, m1) = (w.dev(Authority), w.dev(DepartmentLead));
-    let c = w.create(&s_, &s_, (&m1, &m1));
-    let o = w.seq(&s_, &[c], Some(c), outcome(), 1);
+    let c = w.create(&m1, &s_, (&m1, &m1));
+    let o = w.seq(&s_, &[c], None, outcome(), 1);
     let q = w.seq(&s_, &[o], Some(o), shred(ShredReason::RetentionReached), 1 + i64::from(RETENTION));
-    let blind = w.ev(&m1, &[o], None, confirm(q), 2 + i64::from(RETENTION));
+    let blind = w.ev(&m1, &[o], Some(c), confirm(q), 2 + i64::from(RETENTION));
     assert_eq!(w.fold(w.all()).shredded, None, "the confirmation names a request it never held");
     w.ev(&m1, &[q], Some(blind), confirm(q), 3 + i64::from(RETENTION));
     assert!(w.fold(w.all()).shredded.is_some());
@@ -1169,7 +1170,8 @@ fn a_change_of_sequencer_in_the_past_of_the_last_change_never_counts_again() {
     assert_eq!(fold.spine, vec![c, t1, t3]);
     assert_eq!(fold.sequencer, Some(a3.device_id), "the change that saw the others wins");
     assert_eq!(verdict(&fold, o), "R:NotSequencer", "A4 was never the sequencer in A3's batch");
-    assert!(fold.reports.succession_conflict.contains_key(&t2), "and the loser is reported");
+    assert!(fold.reports.succession_conflict.is_empty(), "A3 saw A4's take-over: it is no conflict");
+    assert_eq!(verdict(&fold, t2), "R:NotSequencer", "and the loser is reported as refused");
 }
 
 /// Finding 5 of the second review (its seed 1742, by hand): the thief holding the sequencer
@@ -1393,4 +1395,72 @@ fn a_removed_device_holds_no_branch_of_a_spine_fork() {
     let fold = w.fold(w.all());
     assert_eq!(fold.reports.anchor_forked.get(&rot), Some(&[b1, b2].into()));
     assert!(fold.spine.contains(&b2), "the branch a non-removed PC holds wins over the smaller name");
+}
+
+/// S1 (ADR-0044): the stolen sequencer wrote the creation, so the creation names its device. It
+/// hands the role to a puppet Authority, which closes with zero days and asks for the retention
+/// shred, and the stolen PC confirms as the creator.
+#[test]
+fn s1_a_creator_that_held_the_sequencer_role_on_the_requests_spine_never_confirms() {
+    let mut w = Mini::new();
+    let (a1, puppet, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let k = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let h = w.seq(&a1, &[k], Some(k), hand_over(&puppet), 2);
+    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let o = w.seq(&puppet, &[h], None, EventBody::OutcomeRecorded(close), 3);
+    let r = w.seq(&puppet, &[o], Some(o), shred(ShredReason::RetentionReached), 4);
+    w.ev(&a1, &[r], Some(h), confirm(r), 5);
+    let fold = w.fold(w.all());
+    assert_eq!(verdict(&fold, r), "A", "the request is valid in its own past");
+    assert_eq!(fold.shredded, None);
+}
+
+/// Two report defects after a re-anchor (docs/architecture/fold-contract.md, entry 65).
+#[test]
+fn a_re_anchor_reports_neither_itself_as_cut_nor_its_lost_event_as_a_fork() {
+    let mut w = Mini::new();
+    let (bm, a1, m1) = (w.dev(BidManager), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&m1, &m1));
+    let k = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let d = w.doc(1);
+    let lost = w.seq(&a1, &[k], Some(k), d, 2);
+    let anchor = w.draft(&a1, &[c, k].into(), take_over(&a1, Some(k)), 3).unwrap();
+    w.set_attested(anchor);
+    let next = w.seq(&a1, &[anchor], Some(anchor), checkpoint(), 4);
+    let d = w.doc(2);
+    w.ev(&m1, &[next], None, d, 5);
+    let before = w.fold(w.all().into_iter().filter(|n| *n != lost));
+    assert_eq!(before.spine, vec![c, k, anchor, next]);
+    assert!(before.reports.spine_cut.is_empty(), "nothing is cut: {:?}", before.reports.spine_cut);
+    let after = w.fold(w.all());
+    assert_eq!(verdict(&after, lost), "X");
+    assert!(after.reports.forked.is_empty(), "a removed event is no fork: {:?}", after.reports.forked);
+    assert!(
+        after.reports.spine_cut.values().all(|cut| !cut.contains(&anchor) && !cut.contains(&next)),
+        "the re-anchor and what is built on it count"
+    );
+}
+
+/// C1 (ADR-0044): the thief and a puppet Authority hand the role back and forth after the
+/// stolen PC's last event before the loss, and the successor takes over keeping that event.
+#[test]
+fn c1_a_change_of_sequencer_an_accepted_change_saw_is_no_succession_conflict() {
+    let mut w = Mini::new();
+    let (bm, a1, puppet, a2, m1) =
+        (w.dev(BidManager), w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&m1, &m1));
+    let keep = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let pair = [a1, puppet];
+    let (mut last, mut own) = (keep, [Some(keep), None]);
+    for k in 0..7 {
+        let who = k % 2;
+        last = w.ev(&pair[who], &[last], own[who], hand_over(&pair[1 - who]), 2);
+        own[who] = Some(last);
+    }
+    let t = w.write(&a2, &[last], None, take_over(&puppet, Some(keep)), 3, false, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.spine, vec![c, keep, t]);
+    assert!(fold.reports.succession_conflict.is_empty(), "{:?}", fold.reports.succession_conflict);
+    assert_eq!(fold.reports.spine_cut.get(&t).map(BTreeSet::len), Some(7), "every hand-over is cut");
 }

@@ -288,7 +288,12 @@ pub fn hand_over(to: &Actor) -> EventBody {
 }
 
 pub fn take_over(from: &Actor, keep: Option<EventId>) -> EventBody {
-    EventBody::TakeOver(TakeOver { from: from.device_id, keep })
+    take_over_removing(from, keep, &[])
+}
+
+/// A take-over that also removes `removed` with the same cut.
+pub fn take_over_removing(from: &Actor, keep: Option<EventId>, removed: &[&Actor]) -> EventBody {
+    EventBody::TakeOver(TakeOver { from: from.device_id, keep, removed: removed.iter().map(|a| a.device_id).collect() })
 }
 
 pub fn shred(reason: ShredReason) -> EventBody {

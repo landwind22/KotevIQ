@@ -181,7 +181,9 @@ impl Org {
     fn rotate(&mut self) -> ObjectName {
         let authority = self.world.authority;
         let current = self.held_key(authority, self.world.state().tender.unwrap().key_epoch);
-        let rotation = rotate(&current, &self.directory(0), std::collections::BTreeSet::new(), &self.entropy).unwrap();
+        let next = current.id().epoch + 1;
+        let rotation =
+            rotate(&current, next, &self.directory(0), std::collections::BTreeSet::new(), &self.entropy).unwrap();
         self.world.write(authority, EventBody::KeyEpochRotated(rotation.event));
         let rotated = self.upload_latest_event();
         self.vaults[&authority].store(&rotation.next_key).unwrap();

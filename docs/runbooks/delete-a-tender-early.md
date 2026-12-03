@@ -9,8 +9,12 @@ An early deletion cannot be undone. It needs two of the three people who hold a 
 recovery kit, so that no single person and no stolen PC can delete a tender
 ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
 [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md)).
-A deletion after the retention period needs none of this: the Authority's PC requests it and a
-second person's PC confirms it by itself once its own clock says the tender is due.
+A deletion after the retention period needs none of this: the Authority's PC requests it, and the
+PC that created the tender confirms it by itself once its own clock says the tender is due. No
+other PC's confirmation counts, so that a PC a thief lists cannot confirm
+([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+If the PC that created the tender is gone, or it was the Authority's PC, use this guide for that
+tender once its retention period has run out.
 
 **Status.** Built and tested end to end across four PCs. The screens are not. A step that needs a
 screen says **not available in the app yet** and names the function that does the work.

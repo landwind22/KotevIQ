@@ -481,6 +481,8 @@ fn c_15_a_tender_is_shredded_only_after_close_and_retention() {
     w.write(w.authority, confirm(request));
     assert_eq!(w.fold().shredded, None, "the requester cannot confirm its own request");
     w.write(w.hse_lead, confirm(request));
+    assert_eq!(w.fold().shredded, None, "nor a PC that did not create the tender");
+    w.write(w.bid_manager, confirm(request));
     let tender = w.state().tender.unwrap();
     assert_eq!(tender.status, TenderStatus::Shredded);
     assert!(tender.shredded_at.is_some());
@@ -518,8 +520,8 @@ fn a_shredded_tender_accepts_nothing_more() {
 #[test]
 fn e_07_a_device_rotated_out_can_no_longer_write() {
     let (mut w, _, _) = two_section_tender();
-    let skip = KeyEpochRotated { new_epoch: 3, removed: BTreeSet::new() };
-    assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(skip)), Err(DomainError::WrongKeyEpoch));
+    let same = KeyEpochRotated { new_epoch: 1, removed: BTreeSet::new() };
+    assert_eq!(w.try_write(w.authority, EventBody::KeyEpochRotated(same)), Err(DomainError::WrongKeyEpoch));
 
     // A rotation entry naming the sequencer is ignored: it is replaced only by a take-over.
     let oust_self = World::rotation(2, [w.device(w.authority)]);

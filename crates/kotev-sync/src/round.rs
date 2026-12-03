@@ -244,8 +244,10 @@ impl WorkPackSync {
     /// the new key go to the active devices of that directory, with the next push, before the
     /// event. A successor's PC is granted the earlier epochs in the same push.
     ///
-    /// Run again after a crash, this reuses the key it had made. Run again after the event
-    /// was written, it rotates once more, which is safe.
+    /// The new epoch is the first above the tender's that no event this PC holds, removed ones
+    /// included, no key grant in the Work Pack and no key in this PC's vault uses. Run again
+    /// after a crash or after the event was written, it rotates once more to the next free
+    /// epoch, which is safe.
     pub fn rotate_key(
         &self,
         workpack_id: WorkpackId,
@@ -255,28 +257,19 @@ impl WorkPackSync {
         let fold = self.service.view(workpack_id)?;
         let epoch = fold.state.tender.as_ref().map(|tender| tender.key_epoch).ok_or(DomainError::NoTender)?;
         let current = self.vault.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
-        let rotation = rotation::rotate(&current, &self.directory.current()?, removed, self.entropy.as_ref())?;
-        self.execute_with_key(workpack_id, actor, &rotation.next_key, EventBody::KeyEpochRotated(rotation.event))
-    }
-
-    /// Keeps the key an event brings into use, then writes the event. If the event is
-    /// refused the key is dropped again: a key left in an epoch the tender never entered
-    /// would stand in the way of that epoch's real key.
-    fn execute_with_key(
-        &self,
-        workpack_id: WorkpackId,
-        actor: &Actor,
-        key: &ContentKey,
-        body: EventBody,
-    ) -> Result<EventId, AppError> {
-        // After a crash between the two steps the key is already here, and it is the one to use.
-        let fresh = self.vault.load(key.id())?.is_none();
-        if fresh {
-            self.vault.store(key)?;
-        }
-        let written = self.service.execute(workpack_id, actor, body);
-        if written.is_err() && fresh {
-            self.vault.delete(key.id())?;
+        let mut used: BTreeSet<u32> = self.store.events(workpack_id)?.iter().map(|e| e.meta.key_epoch).collect();
+        used.extend(self.transport.list(workpack_id)?.iter().filter_map(|name| match name.kind() {
+            Some(ObjectKind::KeyGrant { epoch, .. } | ObjectKind::RecoveryGrant { epoch }) => Some(epoch),
+            _ => None,
+        }));
+        let in_vault = |epoch| self.vault.load(ContentKeyId { workpack_id, epoch }).map_or(true, |key| key.is_some());
+        let next =
+            fold.next_epoch(|epoch| used.contains(&epoch) || in_vault(epoch)).ok_or(rotation::EPOCH_EXHAUSTED)?;
+        let rotation = rotation::rotate(&current, next, &self.directory.current()?, removed, self.entropy.as_ref())?;
+        self.vault.store(&rotation.next_key)?;
+        let written = self.service.execute(workpack_id, actor, EventBody::KeyEpochRotated(rotation.event));
+        if written.is_err() {
+            self.vault.delete(rotation.next_key.id())?;
         }
         written
     }
@@ -286,8 +279,24 @@ impl WorkPackSync {
     /// `keep` is the lost PC's last event before the loss, the person having confirmed it from
     /// [`WorkPackService::proposed_keep`]: every batch up to it stays, and everything on the
     /// spine after it, with every PC that held the sequencer role after it, changes nothing on
-    /// any PC. A take-over the fold would not accept is refused, not written. Rotate the key
-    /// next, so the lost PC cannot read what the team writes from then on.
+    /// any PC. `removed` names further PCs that leave with the same cut, the person having
+    /// confirmed them from [`WorkPackService::proposed_removals`]. A take-over the fold would
+    /// not accept is refused, not written. Rotate the key next, so the lost PC cannot read
+    /// what the team writes from then on.
+    pub fn take_over_removing(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        take_over: TakeOver,
+        recovery: &RecoveryKey,
+    ) -> Result<EventId, AppError> {
+        let body = EventBody::TakeOver(take_over);
+        self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
+    }
+
+    /// [`Self::take_over_removing`] with no further PC named.
+    // shortcut: kept for `App::take_over`, which does not pass the proposed removals yet; delete
+    // it once the desktop calls `take_over_removing`.
     pub fn take_over(
         &self,
         workpack_id: WorkpackId,
@@ -296,8 +305,7 @@ impl WorkPackSync {
         keep: Option<EventId>,
         recovery: &RecoveryKey,
     ) -> Result<EventId, AppError> {
-        let body = EventBody::TakeOver(TakeOver { from, keep });
-        self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
+        self.take_over_removing(workpack_id, actor, TakeOver { from, keep, removed: BTreeSet::new() }, recovery)
     }
 
     /// F9: this PC, the sequencer, restored from a backup that lacks its last own event, which

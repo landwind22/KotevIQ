@@ -709,7 +709,7 @@ impl TenderState {
 
     fn rotate_key_epoch(&mut self, author: &Author, e: &KeyEpochRotated) -> Result<(), DomainError> {
         require_authority(author)?;
-        if e.new_epoch != self.tender()?.key_epoch.saturating_add(1) {
+        if e.new_epoch <= self.tender()?.key_epoch {
             return Err(DomainError::WrongKeyEpoch);
         }
         self.tender_mut()?.key_epoch = e.new_epoch;
