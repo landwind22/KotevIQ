@@ -104,6 +104,11 @@ Do these steps as soon as the last team PC is re-pinned.
 3. On the new PC, for each open tender, ask the app which event of the old PC to keep: the last
    one written before the time of the loss. Check it with the person who knows when the PC was
    lost. **Not available in the app yet:** `App::proposed_keep(workpack_id, from, lost_at)`.
+   Take over from the PC that is the sequencer now, as this PC sees it, but keep the lost PC's
+   last event before the loss. If the thief handed the role to another Authority device it
+   listed, or rotated this PC out of the tender, the take-over still cuts back to that event:
+   every device that held the role after it is removed, and everything they wrote after it
+   counts for nothing ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
 4. On the new PC, write a take-over in every open tender at once, with two share holders typing
    their shares. The rebuilt recovery key attests each take-over and exists only for that call.
    **Not available in the app yet:** `App::take_over(workpack_id, from, keep, shares)`.
@@ -114,6 +119,19 @@ Do these steps as soon as the last team PC is re-pinned.
    The recovery key is fixed in the directory so that a thief cannot swap it, and changing it is
    not built. One share alone rebuilds nothing, so keep the remaining shares safe and record the
    exposure.
+
+## If the Authority's own PC was restored from a backup
+
+Use this when the Authority's PC is not lost but was restored from a backup, and its last own
+event was lost everywhere: no PC and no folder holds it. The PC then refuses to write, because
+writing would fork its own history.
+
+1. Make sure no other copy of the PC's last event exists: sync every team PC and check the
+   shared folder. If one turns up, sync this PC and stop; it can write again.
+2. On the Authority's PC, re-anchor each tender with two share holders typing their shares. The
+   PC stays the sequencer, and its lost event changes nothing if it turns up later.
+   **Not available in the app yet:** the operation exists as `WorkPackSync::reanchor`.
+3. Sync the Authority's PC, then each team PC.
 
 ## Check that it worked
 

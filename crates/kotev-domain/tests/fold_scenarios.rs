@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{Mini, RETENTION, checkpoint, confirm, hand_over, is_final, outcome, rotate, shred, take_over, verdict};
 use kotev_domain::DomainError;
 use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, ShredReason};
@@ -341,10 +343,13 @@ fn n5_a_sequencer_clock_behind_at_the_close_lets_an_honest_confirmation_shred_ea
     assert!(w.fold(w.all()).shredded.is_some());
 }
 
+/// N6 and finding F3 of the unit 2b review: the thief, still the sequencer, rotates the
+/// successor's device out after the loss. The rotation is after `keep`, so the take-over cuts
+/// it, and a removal the take-over cuts does not count against its writer.
 #[test]
-fn n6_a_take_over_keeps_what_keep_names_and_removes_the_thiefs_later_rotation() {
+fn n6_a_take_over_counts_though_a_rotation_after_keep_removed_its_writer_and_cuts_that_rotation() {
     let mut w = Mini::new();
-    let (a1, a2, an) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (a1, a2) = (w.dev(Authority), w.dev(Authority));
     let (m1, m2) = (w.dev(DepartmentLead), w.dev(DepartmentLead));
     let c = w.create(&a1, &a1, (&m1, &m2));
     let d = w.doc(1);
@@ -354,32 +359,298 @@ fn n6_a_take_over_keeps_what_keep_names_and_removes_the_thiefs_later_rotation() 
     let d = w.doc(7);
     let e1b = w.ev(&m1, &[e1], Some(e1), d, 6);
     let t = w.write(&a2, &[r, e1b], None, take_over(&a1, Some(k0)), 7, true, true, |_| true);
-    let by_removed = w.fold(w.all());
-    assert_eq!(verdict(&by_removed, t), "X", "the thief's rotation in its past removed A2");
-    assert_eq!(by_removed.sequencer, Some(a1.device_id));
-
-    w.write(&an, &[r, e1b], None, take_over(&a1, Some(k0)), 7, true, true, |_| true);
     let ft = w.fold(w.all());
-    assert_eq!(ft.sequencer, Some(an.device_id), "a device the thief never removed takes over");
-    assert_eq!(verdict(&ft, r), "X");
-    assert!(!ft.state.removed_devices.contains(&m1.device_id));
+    assert_eq!(ft.sequencer, Some(a2.device_id), "the take-over counts");
+    assert_eq!(verdict(&ft, t), "A");
+    assert_eq!(verdict(&ft, r), "X", "the thief's rotation is cut");
+    assert!(!ft.state.removed_devices.contains(&m1.device_id) && !ft.state.removed_devices.contains(&a2.device_id));
     assert_eq!(verdict(&ft, e1b), "A");
 }
 
+/// Finding F2 of the unit 2b review: the thief, still the sequencer, acts after the loss and
+/// hands the sequencer to a puppet Authority device it listed. The successor's take-over names
+/// the puppet, the sequencer of its own past, and keeps the stolen PC's last event before the
+/// loss, a spine event of an earlier tenure: everything on the spine after it is cut, and every
+/// device that held the role after it is removed.
 #[test]
-fn n7_a_stolen_authority_pc_cannot_seize_the_tender_without_the_recovery_key_and_can_be_removed() {
+fn f2_a_take_over_that_keeps_an_earlier_tenures_spine_event_removes_every_later_sequencer() {
+    let mut w = Mini::new();
+    let (a1, puppet, a2) = (w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let (bm, m1) = (w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let e = w.ev(&m1, &[c], None, d, 1);
+    let k = w.seq(&a1, &[e], Some(c), checkpoint(), 2);
+    let theft = w.seq(&a1, &[k], Some(k), EventBody::CriticalFlagSet(CriticalFlagSet { critical: false }), 3);
+    let h = w.seq(&a1, &[theft], Some(theft), hand_over(&puppet), 4);
+    let p = w.seq(&puppet, &[h], None, checkpoint(), 5);
+    let d = w.doc(2);
+    let e2 = w.ev(&m1, &[p], Some(e), d, 6);
+    let view: BTreeSet<EventId> = w.all().into_iter().collect();
+    assert_eq!(w.fold(view.iter().copied()).sequencer, Some(puppet.device_id));
+    let t = w.draft(&a2, &view, take_over(&puppet, Some(k)), 7).unwrap();
+    w.set_attested(t);
+    let fold = w.fold(w.all());
+    assert_eq!(fold.sequencer, Some(a2.device_id));
+    assert_eq!(fold.spine, vec![c, k, t]);
+    for gone in [theft, h, p] {
+        assert_eq!(verdict(&fold, gone), "X", "everything on the spine after `keep` is cut");
+    }
+    assert_eq!(verdict(&fold, e2), "A", "a member's work after the loss stays");
+    assert!(fold.state.removed_devices.is_superset(&[a1.device_id, puppet.device_id].into()));
+    assert!(fold.state.tender.as_ref().unwrap().critical, "the tender as it was at `keep`");
+    assert_eq!(fold.reports.spine_cut.get(&t), Some(&[theft, h, p].into()));
+    assert!(fold.reports.order_invalid.is_empty(), "the successor's honest order is its batch");
+}
+
+/// The root of trust acting: a take-over may cut back across an earlier take-over it saw, and
+/// the earlier successor is removed with every other later sequencer.
+#[test]
+fn f2_a_take_over_may_cut_back_across_an_earlier_take_over_it_saw() {
+    let mut w = Mini::new();
+    let (a1, s1, s2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let k = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let x = w.seq(&a1, &[k], Some(k), checkpoint(), 2);
+    let t1 = w.write(&s1, &[x], None, take_over(&a1, Some(x)), 3, true, true, |_| true);
+    let y = w.seq(&s1, &[t1], Some(t1), checkpoint(), 4);
+    let t2 = w.write(&s2, &[y], None, take_over(&s1, Some(k)), 5, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(s2.device_id), vec![c, k, t2]));
+    for gone in [x, t1, y] {
+        assert_eq!(verdict(&fold, gone), "X");
+    }
+    assert!(fold.state.removed_devices.is_superset(&[a1.device_id, s1.device_id].into()));
+}
+
+/// The thief hands the role to the successor's own device after the theft. The successor's
+/// take-over is from itself and cuts back to `keep`: the thief is removed, and the writer, which
+/// held the role after `keep`, re-anchors instead of being removed.
+#[test]
+fn f2_a_thief_that_hands_the_role_to_the_successor_still_loses_what_it_wrote_after_keep() {
+    let mut w = Mini::new();
+    let (a1, a2, bm, m1) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&m1, &m1));
+    let k = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let d = w.doc(1);
+    let theft = w.seq(&a1, &[k], Some(k), d, 2);
+    let h = w.seq(&a1, &[theft], Some(theft), hand_over(&a2), 3);
+    let y = w.seq(&a2, &[h], None, checkpoint(), 4);
+    let t = w.write(&a2, &[y], Some(y), take_over(&a2, Some(k)), 5, true, true, |_| true);
+    let next = w.seq(&a2, &[t], Some(t), checkpoint(), 6);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a2.device_id), vec![c, k, t, next]));
+    assert!([theft, h, y].iter().all(|n| verdict(&fold, *n) == "X"));
+    assert!(fold.state.removed_devices.contains(&a1.device_id) && !fold.state.removed_devices.contains(&a2.device_id));
+}
+
+/// A take-over belongs to `from`'s tenure in its own past. When the puppet hands the role back
+/// to the stolen PC, the successor's take-over from the stolen PC cuts back from its second
+/// tenure, so the puppet is removed too.
+#[test]
+fn f2_a_take_over_belongs_to_the_tenure_of_from_in_its_own_past() {
+    let mut w = Mini::new();
+    let (a1, puppet, a2, bm) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let k = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let theft = w.seq(&a1, &[k], Some(k), checkpoint(), 2);
+    let h = w.seq(&a1, &[theft], Some(theft), hand_over(&puppet), 3);
+    let d = w.doc(1);
+    let p = w.seq(&puppet, &[h], None, d, 4);
+    let back = w.seq(&puppet, &[p], Some(p), hand_over(&a1), 5);
+    let d = w.doc(2);
+    let z = w.seq(&a1, &[back], Some(h), d, 6);
+    let t = w.write(&a2, &[z], None, take_over(&a1, Some(k)), 7, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a2.device_id), vec![c, k, t]));
+    assert!([theft, h, p, back, z].iter().all(|n| verdict(&fold, *n) == "X"), "the puppet's document is gone too");
+    assert!(fold.state.removed_devices.is_superset(&[a1.device_id, puppet.device_id].into()));
+}
+
+/// Each device a cut back removes keeps every batch up to `keep`, not only `keep`'s past: here a
+/// take-over beat a hand-over and the next take-over rests on that hand-over, so a document in
+/// the first take-over's batch is not in the past of `keep`.
+#[test]
+fn f2_a_cut_back_keeps_every_batch_up_to_keep() {
+    let mut w = Mini::new();
+    let (a1, a2, a3, a4, a5) =
+        (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let bm = w.dev(BidManager);
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let d = w.doc(1);
+    let d4 = w.ev(&a4, &[c], None, d, 1);
+    let h = w.seq(&a1, &[c], None, hand_over(&a2), 2);
+    let t2 = w.write(&a2, &[d4], None, take_over(&a1, None), 3, false, true, |_| true);
+    let t3 = w.write(&a3, &[h], None, take_over(&a2, None), 4, false, true, |_| true);
+    let h3 = w.seq(&a3, &[t3], Some(t3), hand_over(&a4), 5);
+    let y = w.seq(&a4, &[h3], Some(d4), checkpoint(), 6);
+    let t5 = w.write(&a5, &[y], None, take_over(&a4, Some(t3)), 7, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a5.device_id), vec![c, t2, t3, t5]));
+    assert!(!w.closure([t3]).contains(&d4), "the document is not in `keep`'s past");
+    assert_eq!((verdict(&fold, d4).as_str(), verdict(&fold, y).as_str()), ("A", "X"));
+    assert!(fold.state.removed_devices.is_superset(&[a3.device_id, a4.device_id].into()));
+}
+
+/// A cut back removes every device that ever held the role after `keep`, including one an
+/// earlier cut back removed whose tenure is no longer on the spine.
+#[test]
+fn f2_a_device_one_cut_back_removed_stays_removed_after_a_later_cut_back() {
+    let mut w = Mini::new();
+    let (a1, s1, puppet, s2, s3) =
+        (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(Authority));
+    let m1 = w.dev(DepartmentLead);
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let k0 = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let k1 = w.seq(&a1, &[k0], Some(k0), checkpoint(), 2);
+    let t1 = w.write(&s1, &[k1], None, take_over(&a1, Some(k1)), 3, true, true, |_| true);
+    let y1 = w.seq(&s1, &[t1], Some(t1), checkpoint(), 4);
+    let h = w.seq(&s1, &[y1], Some(y1), hand_over(&puppet), 5);
+    let z = w.seq(&puppet, &[h], None, checkpoint(), 6);
+    let t2 = w.write(&s2, &[z], None, take_over(&puppet, Some(y1)), 7, true, true, |_| true);
+    let middle = w.fold(w.all());
+    assert_eq!(middle.spine, vec![c, k0, k1, t1, y1, t2]);
+    let t3 = w.write(&s3, &[t2], None, take_over(&s2, Some(k0)), 8, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(s3.device_id), vec![c, k0, t3]));
+    assert_eq!(verdict(&fold, z), "X", "the puppet the second take-over removed stays removed");
+    assert!(fold.state.removed_devices.is_superset(&[a1, s1, puppet, s2].map(|a| a.device_id).into()));
+}
+
+/// The successor's own event, concurrent with the thief's rotation that removes it, is removed
+/// in its view; its take-over still names that event as `own_prev`, so once the take-over cuts
+/// the rotation its history is one chain, not a fork.
+#[test]
+fn f3_a_removed_devices_take_over_names_its_own_last_event_and_does_not_fork_its_history() {
+    let mut w = Mini::new();
+    let (a1, a2, bm) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let k = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let d = w.doc(1);
+    let own = w.ev(&a2, &[k], None, d, 2);
+    let r = w.seq(&a1, &[k], Some(k), rotate(2, &[&a2]), 3);
+    let view: BTreeSet<EventId> = w.all().into_iter().collect();
+    assert_eq!(verdict(&w.fold(view.iter().copied()), own), "X", "removed in the successor's view");
+    let t = w.draft(&a2, &view, take_over(&a1, Some(k)), 4).unwrap();
+    w.set_attested(t);
+    assert_eq!(w.event(t).payload.own_prev, Some(own));
+    let fold = w.fold(w.all());
+    assert_eq!(
+        (fold.sequencer, verdict(&fold, r).as_str(), verdict(&fold, own).as_str()),
+        (Some(a2.device_id), "X", "A")
+    );
+    assert!(fold.reports.forked.is_empty());
+}
+
+/// Finding F2 and F3 at once: the thief rotates the successor out, then hands the sequencer to
+/// a puppet. Cutting back to `keep` undoes the rotation as well.
+#[test]
+fn f2_f3_a_thief_that_rotates_the_successor_out_and_hands_over_to_a_puppet_loses_all_of_it() {
+    let mut w = Mini::new();
+    let (a1, puppet, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m1, &m1));
+    let k = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let r = w.seq(&a1, &[k], Some(k), rotate(2, &[&a2]), 2);
+    let h = w.seq(&a1, &[r], Some(r), hand_over(&puppet), 3);
+    let p = w.seq(&puppet, &[h], None, checkpoint(), 4);
+    let view: BTreeSet<EventId> = w.all().into_iter().collect();
+    assert!(w.fold(view.iter().copied()).state.removed_devices.contains(&a2.device_id));
+    let t = w.draft(&a2, &view, take_over(&puppet, Some(k)), 5).unwrap();
+    w.set_attested(t);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a2.device_id), vec![c, k, t]));
+    assert!([r, h, p].iter().all(|n| verdict(&fold, *n) == "X"));
+    assert!(!fold.state.removed_devices.contains(&a2.device_id));
+}
+
+/// Finding F9 of the unit 2b review: the sequencer's PC is restored from a backup, and its last
+/// event was lost everywhere. With the recovery key it re-anchors: a take-over from itself that
+/// keeps the spine tip it holds. It stays the sequencer and writes on; the lost event, if a copy
+/// turns up, is removed and changes nothing.
+#[test]
+fn f9_a_sequencer_re_anchors_with_a_take_over_from_itself_and_a_lost_event_changes_nothing() {
+    let mut w = Mini::new();
+    let (a1, bm, m1) = (w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&m1, &m1));
+    let d = w.doc(1);
+    let e = w.ev(&m1, &[c], None, d, 1);
+    let k = w.seq(&a1, &[e], Some(c), checkpoint(), 2);
+    let restored: BTreeSet<EventId> = w.all().into_iter().collect();
+    let lost = w.seq(&a1, &[k], Some(k), EventBody::CriticalFlagSet(CriticalFlagSet { critical: false }), 3);
+    let t = w.draft(&a1, &restored, take_over(&a1, Some(k)), 4).unwrap();
+    w.set_attested(t);
+    let mut view = restored.clone();
+    view.insert(t);
+    let next = w.draft(&a1, &view, checkpoint(), 5).unwrap();
+    view.insert(next);
+    let d = w.doc(2);
+    let e2 = w.ev(&m1, &[next], Some(e), d, 6);
+    view.insert(e2);
+    let without = w.fold(view.iter().copied());
+    assert_eq!((without.sequencer, without.spine.clone()), (Some(a1.device_id), vec![c, k, t, next]));
+    assert!(without.state.removed_devices.is_empty(), "re-anchoring removes no device");
+    let with_lost = w.fold(view.iter().copied().chain([lost]));
+    assert_eq!(verdict(&with_lost, lost), "X");
+    assert_eq!(with_lost.spine, without.spine);
+    assert_eq!(with_lost.judged, without.judged, "the lost event changes nothing");
+    assert!(with_lost.reports.anchor_forked.is_empty());
+}
+
+/// A sequencer restored twice from one backup re-anchors twice from one spine tip. As for any two
+/// concurrent take-overs the smaller name wins, and neither cuts back across the other: a
+/// take-over cuts back only across take-overs it saw. Found by the property run, where the two
+/// cut each other back for ever.
+#[test]
+fn f9_two_re_anchors_from_one_spine_tip_the_smaller_name_wins_and_the_walk_ends() {
+    let mut w = Mini::new();
+    let (a1, bm) = (w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let k = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let t1 = w.write(&a1, &[k], Some(k), take_over(&a1, Some(k)), 2, true, true, |_| true);
+    let t2 = w.write(&a1, &[k], Some(k), take_over(&a1, Some(k)), 3, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a1.device_id), vec![c, k, t1.min(t2)]));
+    assert_eq!(verdict(&fold, t1.max(t2)), "X");
+}
+
+/// A re-anchor rests on its own tenure: one whose past reaches the role by another path, without
+/// the spine event that began the sequencer's tenure, is not valid. Otherwise a later take-over
+/// that removes the sequencer would keep only the re-anchor's past and leave that earlier
+/// spine event removed on the spine (found by the differential run).
+#[test]
+fn f9_a_re_anchor_without_its_tenures_start_in_its_past_is_not_valid() {
+    let mut w = Mini::new();
+    let (a1, a2, bm) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let k = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let t = w.write(&a2, &[k], None, take_over(&a1, Some(k)), 2, true, true, |_| true);
+    // In another past a2 reaches the role by a hand-over that `t` beat.
+    let h = w.seq(&a1, &[k], Some(k), hand_over(&a2), 3);
+    let y = w.ev(&a2, &[h], None, checkpoint(), 4);
+    let r = w.write(&a2, &[y], Some(y), take_over(&a2, Some(y)), 5, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a2.device_id), vec![c, k, t]));
+    assert_eq!(verdict(&fold, r), "R:NotSequencer");
+    assert!(fold.spine.iter().all(|n| !fold.removed.contains(n)));
+}
+
+/// A take-over from itself that keeps an earlier tenure's spine event cuts back like any other:
+/// the other sequencer is removed and the writer re-anchors.
+#[test]
+fn f9_a_take_over_from_itself_may_cut_back_across_another_tenure() {
     let mut w = Mini::new();
     let (a1, a2, m1) = (w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
     let c = w.create(&a1, &a1, (&m1, &m1));
-    let d = w.doc(1);
-    let e1 = w.ev(&m1, &[c], None, d, 1);
-    let t = w.write(&a2, &[e1], None, take_over(&a1, Some(c)), 2, true, false, |_| true);
-    let r = w.seq(&a1, &[t], Some(c), rotate(2, &[&a2]), 3);
-    let ft = w.fold(w.all());
-    assert_eq!(ft.sequencer, Some(a1.device_id));
-    assert_eq!(verdict(&ft, t), "R:NotSequencer");
-    assert_eq!(verdict(&ft, r), "A");
-    assert!(ft.state.removed_devices.contains(&a2.device_id));
+    let k = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let h = w.seq(&a1, &[k], Some(k), hand_over(&a2), 2);
+    let y = w.seq(&a2, &[h], None, checkpoint(), 3);
+    let h2 = w.seq(&a2, &[y], Some(y), hand_over(&a1), 4);
+    let z = w.seq(&a1, &[h2], Some(h), checkpoint(), 5);
+    let t = w.write(&a1, &[z], Some(z), take_over(&a1, Some(k)), 6, true, true, |_| true);
+    let fold = w.fold(w.all());
+    assert_eq!((fold.sequencer, fold.spine.clone()), (Some(a1.device_id), vec![c, k, t]));
+    assert_eq!(fold.state.removed_devices, [a2.device_id].into());
+    assert!([h, y, h2, z].iter().all(|n| verdict(&fold, *n) == "X"));
 }
 
 #[test]
@@ -786,8 +1057,8 @@ fn a_take_over_from_a_device_that_is_not_the_sequencer_in_its_own_past_does_not_
     assert_eq!(verdict(&fold, k2), "A");
 }
 
-/// `keep` must be an event of `from` in the take-over's own past; any other makes the
-/// take-over invalid.
+/// `keep` must be an event of `from` or a spine event in the take-over's own past; any other
+/// makes the take-over invalid.
 #[test]
 fn a_take_over_whose_keep_is_not_an_event_of_from_in_its_past_is_not_valid() {
     let mut w = Mini::new();

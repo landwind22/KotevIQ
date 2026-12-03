@@ -76,9 +76,15 @@ What works today, and what does not:
   ([ADR-0034](docs/adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md)):
   a lost Authority PC is replaced, and a tender deleted early, with two shares of the recovery
   kit; deleted objects come back; a restored PC does not fork; a shred is confirmed only by a
-  second PC's own clock. Nobody independent has reviewed that last unit yet; a review is
-  running. Known limit: the recovery kit cannot be changed, so an exposed share cannot be
-  revoked.
+  second PC's own clock. The independent review of that unit proved that a stolen Authority PC
+  could still keep its acts by handing the role to a puppet, by rotating the successor out first,
+  or by leaving a restored PC unable to write. A take-over now cuts back to the event it keeps,
+  and a restored PC re-anchors with two shares
+  ([ADR-0035](docs/adr/ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md),
+  [ADR-0041](docs/adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
+  The review's cost and clock findings are not fixed yet, and nobody independent has reviewed
+  the new take-over rules. Known limit: the recovery kit cannot be changed, so an exposed share
+  cannot be revoked.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to

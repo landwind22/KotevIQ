@@ -236,11 +236,12 @@ impl WorkPackSync {
     }
 
     /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer from
-    /// `from`, a lost or stolen PC, with the recovery key rebuilt from two shares. `from` keeps
-    /// `keep` and its past, the person having confirmed it from
-    /// [`WorkPackService::proposed_keep`]; everything else `from` wrote as the sequencer, and
-    /// all it writes later, changes nothing on any PC. Rotate the key next, so the lost PC
-    /// cannot read what the team writes from then on.
+    /// `from`, the sequencer of this PC's view, with the recovery key rebuilt from two shares.
+    /// `keep` is the lost PC's last event before the loss, the person having confirmed it from
+    /// [`WorkPackService::proposed_keep`]: every batch up to it stays, and everything on the
+    /// spine after it, with every PC that held the sequencer role after it, changes nothing on
+    /// any PC. A take-over the fold would not accept is refused, not written. Rotate the key
+    /// next, so the lost PC cannot read what the team writes from then on.
     pub fn take_over(
         &self,
         workpack_id: WorkpackId,
@@ -251,6 +252,19 @@ impl WorkPackSync {
     ) -> Result<EventId, AppError> {
         let body = EventBody::TakeOver(TakeOver { from, keep });
         self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
+    }
+
+    /// F9: this PC, the sequencer, restored from a backup that lacks its last own event, which
+    /// no PC and no folder holds any more, takes over from itself with the recovery key rebuilt
+    /// from two shares, keeping the spine tip it holds. It is offered when
+    /// [`WorkPackService::continue_without_own_event`] refuses the sequencer.
+    pub fn reanchor(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        recovery: &RecoveryKey,
+    ) -> Result<EventId, AppError> {
+        self.service.reanchor(workpack_id, actor, &|name| recovery.attest(name))
     }
 
     /// FR-88: the sequencer asks to destroy a closed tender before retention ends, with the

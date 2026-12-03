@@ -10,7 +10,7 @@ use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
 use kotev_domain::event::{
     CriticalFlagSet, DocumentAdded, Draft, EventBody, OutcomeRecorded, RecordedEvent, ShredConfirmed, ShredReason,
-    TenderCreated, TenderShredRequested,
+    TakeOver, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::ids::{EventId, KeyId, WorkpackId};
 use kotev_domain::readiness::Band;
@@ -19,7 +19,7 @@ use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport, RequirementStatu
 use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{evidence, id, sha, text, workpack};
+use kotev_testkit::fixtures::{attestation, evidence, id, sha, text, workpack};
 use kotev_testkit::{Pc, ReqSpec, World};
 
 /// One simulated PC per key holder of the scripted organisation. Each owner has marked
@@ -879,4 +879,62 @@ fn n_19_the_clock_offset_is_the_median_of_the_other_pcs_freshest_arrivals_in_the
     {
         assert_eq!(kotev_app::clock_looks_wrong(offset_ms), wrong, "{offset_ms}");
     }
+}
+
+/// Finding F9 of the unit 2b review, ported from `review_2b_own_history.rs` without the desktop:
+/// the sequencer's PC is restored from a backup, and its last event, which a listing showed, was
+/// lost everywhere before any PC pulled it. As the sequencer it may not continue without it; it
+/// re-anchors with the recovery key, a take-over from itself keeping the spine tip it holds, and
+/// writes on. A copy of the lost event that turns up later is removed and changes nothing.
+#[test]
+fn f9_a_restored_sequencer_whose_last_event_is_lost_everywhere_re_anchors_and_writes_on() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let backup = w.events.clone();
+    let flag = |critical| EventBody::CriticalFlagSet(CriticalFlagSet { critical });
+    let lost = w.write(w.authority, flag(true));
+    let lost = w.events.iter().find(|e| e.meta.event_id == lost).unwrap().clone();
+    let pc = Pc::new(w.device(w.authority), w.now, 7_000_000, Arc::new(Rail));
+    pc.service.receive(w.workpack_id, backup).unwrap();
+    pc.own_history.record_listed(w.workpack_id, Some(lost.meta.event_id)).unwrap();
+    let (wp, actor) = (w.workpack_id, w.actor(w.authority));
+
+    assert_eq!(pc.service.execute(wp, &actor, flag(false)), Err(AppError::OwnHistoryBehind));
+    let refused = pc.service.continue_without_own_event(wp, actor.device_id);
+    assert_eq!(refused, Err(AppError::Domain(DomainError::NotAllowed)), "never the sequencer");
+    let keep = pc.service.view(wp).unwrap().spine.last().copied();
+    let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep });
+    let anchor = pc.service.execute_attested(wp, &actor, body, &|_| attestation()).unwrap();
+    let next = pc.service.execute(wp, &actor, flag(false)).unwrap();
+    let fold = pc.service.view(wp).unwrap();
+    assert_eq!(fold.sequencer, Some(actor.device_id));
+    assert!(fold.spine.ends_with(&[anchor, next]), "the sequencer writes on its spine");
+    let report = pc.service.receive(wp, vec![lost.clone()]).unwrap();
+    assert_eq!(report.removed, vec![lost.meta.event_id], "the lost event turns up and is removed");
+    assert_eq!(pc.service.view(wp).unwrap().judged, fold.judged, "and changes nothing");
+}
+
+/// The re-anchor path: `reanchor` keeps the spine tip this PC holds and clears the own-history
+/// record, so the next listing starts it again; a PC that is not the sequencer is refused and
+/// nothing is written, as is any take-over the fold would not accept.
+#[test]
+fn reanchor_keeps_the_spine_tip_and_is_refused_to_a_pc_that_is_not_the_sequencer() {
+    let (w, _) = World::open_tender(|_| vec![]);
+    let pc = |key: KeyId, n: u64| {
+        let pc = Pc::new(w.device(key), w.now, 7_000_000 + n, Arc::new(Rail));
+        pc.service.receive(w.workpack_id, w.events.clone()).unwrap();
+        pc
+    };
+    let (authority, bm) = (pc(w.authority, 0), pc(w.bid_manager, 100_000));
+    let refused = bm.service.reanchor(w.workpack_id, &w.actor(w.bid_manager), &|_| attestation());
+    assert_eq!(refused, Err(AppError::Domain(DomainError::NotSequencer)));
+    assert!(bm.store.outbox(usize::MAX).unwrap().is_empty(), "nothing written");
+
+    let tip = authority.service.view(w.workpack_id).unwrap().spine.last().copied();
+    authority.own_history.record_listed(w.workpack_id, tip).unwrap();
+    let anchor = authority.service.reanchor(w.workpack_id, &w.actor(w.authority), &|_| attestation()).unwrap();
+    let written = authority.store.events(w.workpack_id).unwrap().into_iter().find(|e| e.meta.event_id == anchor);
+    let body = written.map(|e| e.payload.body);
+    let from = w.device(w.authority);
+    assert_eq!(body, Some(EventBody::TakeOver(TakeOver { from, keep: tip })));
+    assert_eq!(authority.own_history.last_listed(w.workpack_id).unwrap(), None);
 }

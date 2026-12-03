@@ -44,10 +44,11 @@ it.
 | [ADR-0031](ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md) | Settle four open questions: who takes over, who deletes early, how a role changes, and what names content | accepted | delegated |
 | [ADR-0032](ADR-0032-fold-a-tender-along-the-sequencers-spine.md) | Fold a tender along one sequencer's spine, with removal by causal past and a shred only the fold can prove | accepted | lead, not reviewed |
 | [ADR-0033](ADR-0033-rules-decided-while-fixing-the-review-of-the-new-fold.md) | Settle the rules the independent review of the new fold exposed | accepted | lead, not reviewed |
-| [ADR-0034](ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md) | Attest take-overs and early deletions with the recovery key, and finish the parts the new fold needs before a pilot | accepted | lead, not reviewed |
+| [ADR-0034](ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md) | Attest take-overs and early deletions with the recovery key, and finish the parts the new fold needs before a pilot | accepted; which events a take-over keeps extended by ADR-0041 | lead, not reviewed |
 | [ADR-0035](ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md) | A PC that confirms a retention shred counts retention from its own policy, never less | accepted | lead, not reviewed |
 | [ADR-0036](ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md) | Run the desktop app on Linux, with its keys in the freedesktop Secret Service | accepted | lead, not reviewed |
 | [ADR-0037](ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md) | Record the interface's product and design rules, and show every date as the core counts it | accepted | lead, not reviewed |
+| [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted | lead, not reviewed |
 
 ## Write a new record
 

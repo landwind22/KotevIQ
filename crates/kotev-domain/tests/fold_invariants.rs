@@ -65,6 +65,7 @@ enum Act {
     Request,
     Confirm,
     BadOrder,
+    Reanchor,
 }
 
 /// A history as it was built: every event, each PC's view, and who the insider is.
@@ -132,13 +133,13 @@ impl History {
     }
 
     fn honest(&mut self, who: usize, s: Step) {
-        use Act::{BadOrder, Checkpoint, Close, Confirm, Doc, HandOver, Request, Rotate, Sync, TakeOver};
+        use Act::{BadOrder, Checkpoint, Close, Confirm, Doc, HandOver, Reanchor, Request, Rotate, Sync, TakeOver};
         let actor = self.actors[who];
         let view = self.views[who].clone();
         let fold = self.w.fold(view.iter().copied());
         let acts: &[Act] = match who {
             _ if fold.sequencer == Some(actor.device_id) => {
-                &[Doc, Checkpoint, Rotate, HandOver, Close, Request, Request, BadOrder, Sync, Sync, Sync]
+                &[Doc, Checkpoint, Rotate, HandOver, Close, Request, Request, BadOrder, Reanchor, Sync, Sync, Sync]
             }
             A2 | AN => &[TakeOver, Doc, Sync, Sync, Checkpoint, Doc],
             _ => &[Doc, Doc, Sync, Sync, Confirm],
@@ -181,7 +182,12 @@ impl History {
                 };
                 let theirs: Vec<EventId> =
                     view.iter().copied().filter(|n| self.w.event(*n).meta.device_id == from.device_id).collect();
-                let keep = if s.c.is_multiple_of(4) { None } else { Self::pick(&theirs, s.b) };
+                // `keep` is none, an event of `from`, or any spine event, of an earlier tenure too.
+                let keep = match s.c % 4 {
+                    0 => None,
+                    1 => Self::pick(&fold.spine, s.b),
+                    _ => Self::pick(&theirs, s.b),
+                };
                 if let Ok(n) = self.w.draft(&actor, &view, take_over(&from, keep), self.t) {
                     self.w.set_attested(n);
                     self.views[who].insert(n);
@@ -208,10 +214,37 @@ impl History {
                 }
                 return;
             }
+            Reanchor => {
+                self.reanchor(who, &fold);
+                return;
+            }
         };
         let view = self.views[who].clone();
         if let Ok(n) = self.w.draft(&actor, &view, body, self.t) {
             self.views[who].insert(n);
+        }
+    }
+
+    /// Its last own spine event lost everywhere, as finding F9 has it, and the PC restored from a
+    /// backup without it, the sequencer takes over from itself with the recovery key, keeping the
+    /// spine tip it still holds.
+    fn reanchor(&mut self, who: usize, fold: &Fold) {
+        let actor = self.actors[who];
+        let mut restored = self.views[who].clone();
+        let last = fold.spine.last().copied().filter(|n| self.w.event(*n).meta.device_id == actor.device_id);
+        if let Some(last) = last {
+            if self.views.iter().enumerate().any(|(d, v)| d != who && v.contains(&last)) {
+                return;
+            }
+            restored.remove(&last);
+            self.w.events.remove(&last);
+        }
+        let tip = self.w.fold(restored.iter().copied()).spine.last().copied();
+        let keep = tip.filter(|n| self.w.event(*n).meta.device_id == actor.device_id);
+        if let Ok(n) = self.w.draft(&actor, &restored, take_over(&actor, keep), self.t) {
+            self.w.set_attested(n);
+            restored.insert(n);
+            self.views[who] = restored;
         }
     }
 
@@ -421,8 +454,9 @@ fn i5_removal_keeps_the_past(history: &[Step]) -> Result<(), TestCaseError> {
                 cur = hand_over.to;
                 continue;
             }
-            EventBody::TakeOver(take_over) => {
-                out.insert(take_over.from);
+            EventBody::TakeOver(_) => {
+                // `from` and, cutting back, every later sequencer leave: as the take-over's own fold says.
+                out.extend(h.w.fold(h.w.closure([r])).state.removed_devices);
                 cur = event.meta.device_id;
                 continue;
             }
@@ -570,6 +604,38 @@ fn i10_an_attested_take_over_wins(history: &[Step]) -> Result<(), TestCaseError>
     Ok(())
 }
 
+/// Succession (findings F2, F3 and F9 of the unit 2b review): a take-over on the spine, with no
+/// change of sequencer concurrent with it and no spine fork, removes every spine event its own
+/// past has after `keep`, whichever tenure `keep` is in, its own writer's included, and in its own
+/// fold its writer is the sequencer and not removed.
+fn i11_a_take_over_cuts_everything_after_keep(history: &[Step]) -> Result<(), TestCaseError> {
+    let h = History::build(history, true);
+    let all = h.all();
+    let whole = h.w.fold(all.iter().copied());
+    prop_assume!(whole.reports.anchor_forked.is_empty());
+    for &t in &whole.spine {
+        let EventBody::TakeOver(take_over) = &h.w.event(t).payload.body else { continue };
+        if changes(&h.w, &all).iter().any(|c| concurrent(&h.w, t, *c)) {
+            continue;
+        }
+        let before = h.w.fold(h.w.closure([t]).into_iter().filter(|n| *n != t));
+        let Some(p) = take_over.keep.and_then(|k| before.spine.iter().position(|s| *s == k)) else { continue };
+        if !before.reports.anchor_forked.is_empty() {
+            continue;
+        }
+        for s in &before.spine[p + 1..] {
+            prop_assert!(whole.removed.contains(s), "a spine event after `keep` was not cut");
+        }
+        let own = h.w.fold(h.w.closure([t]));
+        let writer = h.w.event(t).meta.device_id;
+        if own.spine.last() == Some(&t) {
+            prop_assert!(!own.state.removed_devices.contains(&writer), "the take-over removed its own writer");
+            prop_assert_eq!(own.sequencer, Some(writer));
+        }
+    }
+    Ok(())
+}
+
 /// Every event has exactly one verdict: judged once, removed, or waiting. No removed event is
 /// on the spine and no removed device is the sequencer.
 fn one_verdict_each(history: &[Step]) -> Result<(), TestCaseError> {
@@ -674,6 +740,11 @@ proptest! {
     }
 
     #[test]
+    fn i11_a_take_over_cuts_everything_after_keep_holds(history in steps(8..36)) {
+        i11_a_take_over_cuts_everything_after_keep(&history)?;
+    }
+
+    #[test]
     fn every_event_has_exactly_one_verdict(history in steps(8..36)) {
         one_verdict_each(&history)?;
     }
@@ -712,6 +783,19 @@ fn the_generated_histories_reach_every_shape_the_properties_need() {
         count(
             "take-over on the spine",
             fold.spine.iter().any(|n| matches!(h.w.event(*n).payload.body, EventBody::TakeOver(_))),
+        );
+        count(
+            "take-over cutting back across a tenure",
+            fold.reports.spine_cut.values().any(|cut| {
+                cut.iter()
+                    .any(|n| matches!(h.w.event(*n).payload.body, EventBody::HandOver(_) | EventBody::TakeOver(_)))
+            }),
+        );
+        count(
+            "take-over from itself on the spine",
+            fold.spine.iter().any(|n| {
+                matches!(&h.w.event(*n).payload.body, EventBody::TakeOver(t) if t.from == h.w.event(*n).meta.device_id)
+            }),
         );
         count("order invalid", !fold.reports.order_invalid.is_empty());
         count("shredded", fold.shredded.is_some());
@@ -847,6 +931,7 @@ fn deep_every_invariant_over_many_histories() {
             fits(i8_one_name_one_content(&history))?;
             fits(i9_cost(&history))?;
             fits(i10_an_attested_take_over_wins(&history))?;
+            fits(i11_a_take_over_cuts_everything_after_keep(&history))?;
             fits(one_verdict_each(&history))?;
             fits(a_flood_never_keeps_others_out_of_the_next_batch(&history, &burst))
         })

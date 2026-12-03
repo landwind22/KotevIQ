@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::event::{EventBody, RecordedEvent, ShredConfirmed, ShredReason, TenderCreated, TenderShredRequested};
+use kotev_domain::event::{
+    EventBody, RecordedEvent, ShredConfirmed, ShredReason, TakeOver, TenderCreated, TenderShredRequested,
+};
 use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
 use kotev_domain::ids::{Attestation, DeviceId, EventId, WorkpackId};
 use kotev_domain::org::Actor;
@@ -123,7 +125,7 @@ impl WorkPackService {
     /// Runs one local command whose event counts only with the recovery key's attestation: a
     /// take-over (UC-13) or an early deletion (FR-88). `attest` is the recovery key, rebuilt
     /// from two shares for this ceremony, signing the event's name. The event is stored and
-    /// later sealed with it.
+    /// later sealed with it. A take-over the fold would not accept is refused, not written.
     pub fn execute_attested(
         &self,
         workpack_id: WorkpackId,
@@ -154,24 +156,51 @@ impl WorkPackService {
         }
         let events = self.deps.store.events(workpack_id)?;
         let before = Fold::of(&events);
-        self.own_history_holds(workpack_id, actor.device_id, &events, &before)?;
+        // A take-over from this PC itself re-anchors its chain past an own event nobody holds.
+        let reanchor = attest.is_some() && matches!(&body, EventBody::TakeOver(t) if t.from == actor.device_id);
+        self.own_history_holds(workpack_id, actor.device_id, &events, &before, reanchor)?;
         let draft = before.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
         let mut event = self.deps.names.name(draft);
         event.attestation = attest.map(|attest| attest(event.meta.event_id));
-        self.commit_local(events, &before, event)
+        let written = self.commit_local(events, &before, event)?;
+        if reanchor {
+            self.deps.own_history.record_listed(workpack_id, None)?;
+        }
+        Ok(written)
+    }
+
+    /// F9: the sequencer, restored from a backup that lacks its last own event, which no PC and
+    /// no folder holds any more, takes over from itself with the recovery key: the take-over
+    /// keeps the spine tip this PC holds. A copy of the lost event that turns up later is
+    /// removed and changes nothing, so the PC writes on without forking the spine.
+    pub fn reanchor(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        attest: &dyn Fn(EventId) -> Attestation,
+    ) -> Result<EventId, AppError> {
+        let events = self.deps.store.events(workpack_id)?;
+        let tip = Fold::of(&events).spine.last().copied();
+        let keep =
+            tip.filter(|tip| events.iter().any(|e| e.meta.event_id == *tip && e.meta.device_id == actor.device_id));
+        let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep });
+        self.write(workpack_id, actor, body, Some(attest))
     }
 
     /// The write guard of section 11: the store holds the last own event a listing showed, no
-    /// own event waits, and the sequencer has pulled since the app started.
+    /// own event waits, and the sequencer has pulled since the app started. A re-anchor goes on
+    /// without the last listed own event: that is what it is for.
     fn own_history_holds(
         &self,
         workpack_id: WorkpackId,
         me: DeviceId,
         events: &[RecordedEvent],
         fold: &Fold,
+        reanchor: bool,
     ) -> Result<(), AppError> {
         let history = &self.deps.own_history;
-        if let Some(last) = history.last_listed(workpack_id)?
+        if !reanchor
+            && let Some(last) = history.last_listed(workpack_id)?
             && !events.iter().any(|e| e.meta.event_id == last)
         {
             return Err(AppError::OwnHistoryBehind);
@@ -215,7 +244,8 @@ impl WorkPackService {
 
     /// After a pull found neither the event nor any copy of it, the key holder of a PC that is
     /// not the sequencer may continue without the last own event a listing showed, once
-    /// warned: the PC's next event forks its own history, and the fold reports it.
+    /// warned: the PC's next event forks its own history, and the fold reports it. The
+    /// sequencer is refused: it re-anchors with the recovery key instead ([`Self::reanchor`]).
     pub fn continue_without_own_event(&self, workpack_id: WorkpackId, me: DeviceId) -> Result<(), AppError> {
         let fold = self.view(workpack_id)?;
         if fold.sequencer == Some(me) {
@@ -382,8 +412,13 @@ impl WorkPackService {
             object_id: Some(event_id.to_string()),
             payload_hash: self.deps.digest.sha256(&payload),
         };
+        let take_over = matches!(event.payload.body, EventBody::TakeOver(_));
         events.push(event);
         let after = Fold::of(&events);
+        // The ceremony never writes a take-over that changes nothing on any PC.
+        if take_over && after.verdict(event_id).is_none_or(|j| j.verdict.is_err()) {
+            return Err(DomainError::NotSequencer.into());
+        }
         let new_events = &events[events.len() - 1..];
         self.commit(workpack_id, new_events, true, before, &after, &[audit])?;
         Ok(event_id)

@@ -7,17 +7,22 @@
 //!    turn) is missing. Nothing else waits.
 //! 2. **The spine.** The creation event names the sequencer. The spine is the sequencer's own
 //!    `own_prev` chain from the creation, then, after a hand-over or a take-over, the next
-//!    sequencer's chain. A take-over is valid only when the recovery key attested it, its
-//!    writer is an Authority device not removed in its own past, `from` is the sequencer in
-//!    that past and `keep` is an event of `from` there; it beats a hand-over, then the smaller
-//!    name wins. A take-over a change the spine already accepted has in its past lost there,
-//!    and one whose kept chain removes its own writer does not count. A fork of the chain
-//!    follows the branch that more distinct non-removed devices hold without the other, then
-//!    the branch whose first event has the smaller name.
+//!    sequencer's chain. A take-over is valid only when the recovery key attested it, `from` is
+//!    the sequencer in its own past, in that tenure, `keep` is none, an event of `from` or a
+//!    spine event there, and no removal it keeps removes its writer; it beats a hand-over, then
+//!    the smaller name wins. A take-over a change the spine already accepted has in its past
+//!    lost there, one whose kept chain removes its own writer does not count, and one cuts back
+//!    only across take-overs it saw. A fork of the chain follows the branch that more distinct
+//!    non-removed devices hold without the other, then the branch whose first event has the
+//!    smaller name.
 //! 3. **Removal.** A device leaves with the first rotation on the spine that names it, and
-//!    keeps exactly the events in that rotation's past; a valid take-over removes `from` and
-//!    keeps `keep` and its past, and the spine `from`'s tenure began on. A removed event has
-//!    no place in the order.
+//!    keeps exactly the events in that rotation's past. A take-over within `from`'s tenure
+//!    removes `from`, which keeps `keep` and the spine its tenure began on; one whose `keep` is
+//!    an earlier spine event cuts the spine back to it, undoes the removals made after it, and
+//!    removes every later sequencer, which keeps every batch up to `keep`. Its writer, if it is
+//!    `from` or held the role after `keep`, re-anchors instead: it stays, and loses only its
+//!    events outside what it keeps that are not built on the take-over. A removed event has no
+//!    place in the order.
 //! 4. **Batches.** A spine event closes every event in its past that no earlier spine event
 //!    closed, in the order it lists when that list is a topological order of exactly that
 //!    batch, else in a fallback order by name. The tail, which no spine event has closed, is
@@ -154,6 +159,10 @@ pub struct Fold {
     pub link_visits: u64,
     /// Device, previous own event and links of every event that does not wait, for drafting.
     nodes: BTreeMap<EventId, Node>,
+    /// The sequencer right after each spine event, for drafting a take-over that cuts back.
+    holders: Vec<DeviceId>,
+    /// The tender's key epoch right after each spine event's batch, for sealing a take-over.
+    epochs: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,15 +216,18 @@ impl Fold {
         if self.shredded.is_some() {
             return Err(DomainError::Shredded);
         }
-        if self.state.removed_devices.contains(&device_id) {
+        // A take-over can cut the removal, so the fold judges it.
+        if self.state.removed_devices.contains(&device_id) && !matches!(body, EventBody::TakeOver(_)) {
             return Err(DomainError::NotAllowed);
         }
         let sequencer = self.sequencer == Some(device_id);
-        let tips = self.tips();
+        let tips = self.tips(false);
         // The sequencer drafts after the spine tip, even when a restore forked its own history.
         let spine_tip =
             self.spine.last().copied().filter(|tip| self.nodes.get(tip).is_some_and(|n| n.device == device_id));
-        let own_prev = spine_tip.filter(|_| sequencer).or_else(|| tips.get(&device_id).copied());
+        // A removed device's take-over names its own last event, removed or not, so as not to fork.
+        let own_tip = if self.state.removed_devices.contains(&device_id) { self.tips(true) } else { tips.clone() };
+        let own_prev = spine_tip.filter(|_| sequencer).or_else(|| own_tip.get(&device_id).copied());
         let mut after: BTreeSet<EventId> = own_prev.into_iter().collect();
         // Every other device's newest event first, so no device's heads crowd out another's work.
         let others = tips.iter().filter(|(device, _)| **device != device_id).map(|(_, tip)| tip);
@@ -243,9 +255,18 @@ impl Fold {
             _ if sequencer => self.batch_of(&after, None),
             _ => Vec::new(),
         };
+        // A take-over is sealed under the key epoch of the state it leaves: a rotation it cuts may
+        // have a key nobody but the thief holds, or none.
+        let key_epoch = match &body {
+            EventBody::TakeOver(take_over) => {
+                let (stays, _, _) = self.cut_by(take_over.from, take_over.keep);
+                self.epochs.get(stays.saturating_sub(1)).copied()
+            }
+            _ => None,
+        };
         Ok(Draft {
             workpack_id,
-            key_epoch: self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
+            key_epoch: key_epoch.or_else(|| self.state.tender.as_ref().map(|t| t.key_epoch)).unwrap_or(1),
             device_id,
             payload: EventPayload {
                 rules: RULES_VERSION,
@@ -261,11 +282,11 @@ impl Fold {
         })
     }
 
-    /// Each device's last own event that does not wait and is not removed: of its own tips,
+    /// Each device's last own event that does not wait, and is not removed unless `with_removed`: of its own tips,
     /// the latest in time, then the larger name.
-    fn tips(&self) -> BTreeMap<DeviceId, EventId> {
+    fn tips(&self, with_removed: bool) -> BTreeMap<DeviceId, EventId> {
         let at: HashMap<EventId, UtcMillis> = self.judged.iter().map(|j| (j.event_id, j.at)).collect();
-        let kept = || self.nodes.iter().filter(|(id, _)| !self.removed.contains(id));
+        let kept = || self.nodes.iter().filter(|(id, _)| with_removed || !self.removed.contains(id));
         let named: BTreeSet<EventId> = kept().filter_map(|(_, n)| n.own_prev).collect();
         let mut tips: BTreeMap<DeviceId, (Option<UtcMillis>, EventId)> = BTreeMap::new();
         for (id, node) in kept().filter(|(id, _)| !named.contains(id)) {
@@ -276,8 +297,11 @@ impl Fold {
     }
 
     /// The events a new spine event naming `after` closes, in the provisional order. For a
-    /// take-over, `from`'s events outside `keep`'s past leave first, and so do the batches of
-    /// its spine events among them.
+    /// take-over, the events of the sequencers it removes leave first, outside what they keep,
+    /// and the batches of the spine events it cuts open again.
+    // shortcut: a device that a cut rotation removed comes back with the take-over, but its events
+    // after the rotation are not in this order, so the fold reports `order_invalid` and orders the
+    // batch by its fallback; list them too if a thief rotating out a member who writes on happens.
     fn batch_of(&self, after: &BTreeSet<EventId>, take_over: Option<(DeviceId, Option<EventId>)>) -> Vec<EventId> {
         let past = self.closure(after.iter().copied());
         let Some((from, keep)) = take_over else {
@@ -288,16 +312,36 @@ impl Fold {
                 .map(|j| j.event_id)
                 .collect();
         };
-        let kept = self.closure(keep.into_iter().chain(self.tenure_start(from)));
-        let leaves = |id: &EventId| self.nodes.get(id).is_some_and(|n| n.device == from) && !kept.contains(id);
-        let cut = self.spine.iter().position(leaves).unwrap_or(self.spine.len());
-        let closed: BTreeSet<EventId> = self.spine.iter().take(cut).copied().collect();
+        let (stays, kept, leaving) = self.cut_by(from, keep);
+        let leaves =
+            |id: &EventId| self.nodes.get(id).is_some_and(|n| leaving.contains(&n.device)) && !kept.contains(id);
+        let closed: BTreeSet<EventId> = self.spine.iter().take(stays).copied().collect();
         self.judged
             .iter()
             .filter(|j| past.contains(&j.event_id) && !leaves(&j.event_id))
             .filter(|j| !matches!(j.standing, Standing::Final { batch } if closed.contains(&batch)))
             .map(|j| j.event_id)
             .collect()
+    }
+
+    /// What a take-over from `from` keeping `keep` leaves of this spine: how many spine events
+    /// stay, what the sequencers it removes keep, and those sequencers. `keep` before `from`'s
+    /// tenure cuts back to it, and every later sequencer leaves; else `from` leaves, keeping its
+    /// tenure's start and `keep`.
+    fn cut_by(&self, from: DeviceId, keep: Option<EventId>) -> (usize, BTreeSet<EventId>, BTreeSet<DeviceId>) {
+        let start = self.tenure_start(from);
+        let start_at = self.spine.iter().position(|id| Some(*id) == start).unwrap_or(0);
+        if let Some(p) = keep.and_then(|k| self.spine[..start_at].iter().position(|id| *id == k)) {
+            let kept = self.closure(self.spine[..=p].iter().copied());
+            return (p + 1, kept, self.holders[p..].iter().copied().chain([from]).collect());
+        }
+        let kept = self.closure(keep.into_iter().chain(start));
+        let stays = self
+            .spine
+            .iter()
+            .position(|id| self.nodes.get(id).is_some_and(|n| n.device == from) && !kept.contains(id))
+            .unwrap_or(self.spine.len());
+        (stays, kept, BTreeSet::from([from]))
     }
 
     /// The spine event that began `from`'s tenure as the sequencer: its own accepted take-over,
@@ -426,25 +470,136 @@ enum Branches {
 }
 
 /// What a removed device keeps: these events and their pasts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Kept {
     /// A rotation's past, without the rotation.
     PastOf(usize),
-    /// After a take-over: the spine event that began the tenure, and `keep`.
+    /// After a take-over within `from`'s tenure: the spine event that began the tenure, and `keep`.
     Upto(usize, Option<usize>),
+    /// After a take-over that cut the spine back to an earlier tenure: every batch up to `keep`.
+    Batches(Rc<Bits>),
+}
+
+/// How an accepted take-over changes the spine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cut {
+    /// `keep` is none or within `from`'s tenure: `from` keeps this, or re-anchors when it wrote the take-over.
+    Tenure(Kept),
+    /// `keep` is the spine event at this position, before `from`'s tenure: everything after it
+    /// goes, and every later sequencer but the take-over's writer is removed.
+    Back(usize),
+}
+
+/// A removal or an accepted change, logged so a take-over that cuts back can undo the later ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Rotated(DeviceId),
+    /// A take-over removed a device that held the sequencer role.
+    Ousted(DeviceId),
+    Accepted(usize),
+}
+
+/// How far the walk's logs were when a spine event was pushed, before its own effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mark {
+    log: usize,
+    anchors: usize,
+    forks: usize,
+    cuts: usize,
 }
 
 /// The spine of one scope, and what it removed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Walk {
     spine: Vec<usize>,
+    /// The sequencer right after each spine event.
+    holders: Vec<DeviceId>,
+    marks: Vec<Mark>,
+    log: Vec<Change>,
+    /// The position of the spine event that began the current tenure.
+    start: usize,
     sequencer: Option<DeviceId>,
     /// Each removed device, with the events it keeps. Its other events are removed.
     kept: BTreeMap<DeviceId, Kept>,
+    /// What the sequencer keeps while the walk follows its chain up to a take-over.
+    pending: Option<(DeviceId, Kept)>,
+    /// Sequencers that took over from themselves: each keeps this, the take-over and every event
+    /// with the take-over in its past.
+    anchors: Vec<(DeviceId, Kept, usize)>,
     forks: Vec<(usize, Vec<usize>)>,
     /// Hand-overs and take-overs the spine accepted.
     accepted: BTreeSet<usize>,
     cuts: Vec<(usize, Vec<usize>)>,
+}
+
+impl Walk {
+    fn now(&self) -> Mark {
+        Mark { log: self.log.len(), anchors: self.anchors.len(), forks: self.forks.len(), cuts: self.cuts.len() }
+    }
+
+    fn push(&mut self, i: usize, holder: DeviceId) {
+        self.marks.push(self.now());
+        self.spine.push(i);
+        self.holders.push(holder);
+    }
+
+    /// The logs right after the spine event at `p` and its own effects.
+    fn after(&self, p: usize) -> Mark {
+        self.marks.get(p + 1).copied().unwrap_or_else(|| self.now())
+    }
+
+    /// Removes a device that is not removed yet.
+    fn remove(&mut self, device: DeviceId, kept: Kept, change: fn(DeviceId) -> Change) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.kept.entry(device) {
+            slot.insert(kept);
+            self.log.push(change(device));
+        }
+    }
+
+    fn accept(&mut self, i: usize) {
+        if self.accepted.insert(i) {
+            self.log.push(Change::Accepted(i));
+        }
+    }
+
+    /// Whether the walk had removed `device` by the end of the spine event at `p`.
+    fn removed_by(&self, device: DeviceId, p: usize) -> bool {
+        self.log[..self.after(p).log]
+            .iter()
+            .any(|c| matches!(c, Change::Rotated(d) | Change::Ousted(d) if *d == device))
+    }
+
+    /// Every device that held the sequencer role after the spine event at `p`: `cur`, each
+    /// holder on the spine since, and each one a take-over removed since.
+    fn holders_since(&self, p: usize, cur: DeviceId) -> BTreeSet<DeviceId> {
+        let ousted = self.log[self.after(p).log..].iter().filter_map(|c| match c {
+            Change::Ousted(d) => Some(*d),
+            _ => None,
+        });
+        self.holders[p..].iter().copied().chain([cur]).chain(ousted).collect()
+    }
+
+    /// Goes back to right after the spine event at `p`, undoing every later effect.
+    fn rewind(&mut self, p: usize) {
+        let mark = self.after(p);
+        let undone: Vec<Change> = self.log.drain(mark.log..).collect();
+        for change in undone {
+            match change {
+                Change::Rotated(d) | Change::Ousted(d) => {
+                    self.kept.remove(&d);
+                }
+                Change::Accepted(i) => {
+                    self.accepted.remove(&i);
+                }
+            }
+        }
+        self.anchors.truncate(mark.anchors);
+        self.forks.truncate(mark.forks);
+        self.cuts.truncate(mark.cuts);
+        self.spine.truncate(p + 1);
+        self.holders.truncate(p + 1);
+        self.marks.truncate(p + 1);
+    }
 }
 
 /// The events of one fold, indexed in name order, with their links and pasts.
@@ -583,13 +738,33 @@ impl<'a> Graph<'a> {
     }
 
     fn removed(&self, walk: &Walk, i: usize) -> bool {
-        walk.kept.get(&self.device(i)).is_some_and(|&kept| !self.keeps(kept, i))
+        let device = self.device(i);
+        walk.kept.get(&device).is_some_and(|kept| !self.keeps(kept, i))
+            || walk.pending.as_ref().is_some_and(|(d, kept)| *d == device && !self.keeps(kept, i))
+            || self.anchored_out(&walk.anchors, i)
     }
 
-    fn keeps(&self, kept: Kept, i: usize) -> bool {
+    /// Whether the walk had removed `i` by the end of the spine event at `p`.
+    fn removed_at(&self, walk: &Walk, i: usize, p: usize) -> bool {
+        let device = self.device(i);
+        (walk.removed_by(device, p) && walk.kept.get(&device).is_some_and(|kept| !self.keeps(kept, i)))
+            || self.anchored_out(&walk.anchors[..walk.after(p).anchors], i)
+    }
+
+    /// Whether a re-anchor of `i`'s device removes it: outside what it keeps, and neither the
+    /// take-over nor built on it. Every event of an Authority device keeps its past.
+    fn anchored_out(&self, anchors: &[(DeviceId, Kept, usize)], i: usize) -> bool {
+        let device = self.device(i);
+        anchors.iter().any(|(d, kept, t)| *d == device && !self.keeps(kept, i) && i != *t && !self.past[i].has(*t))
+    }
+
+    fn keeps(&self, kept: &Kept, i: usize) -> bool {
         match kept {
-            Kept::PastOf(r) => self.past[r].has(i),
-            Kept::Upto(start, keep) => [Some(start), keep].into_iter().flatten().any(|k| k == i || self.past[k].has(i)),
+            Kept::PastOf(r) => self.past[*r].has(i),
+            Kept::Upto(start, keep) => {
+                [Some(*start), *keep].into_iter().flatten().any(|k| k == i || self.past[k].has(i))
+            }
+            Kept::Batches(batches) => batches.has(i),
         }
     }
 
@@ -603,14 +778,7 @@ impl<'a> Graph<'a> {
     }
 
     fn walk_uncached(&self, scope: Scope) -> Walk {
-        let mut walk = Walk {
-            spine: Vec::new(),
-            sequencer: None,
-            kept: BTreeMap::new(),
-            forks: Vec::new(),
-            accepted: BTreeSet::new(),
-            cuts: Vec::new(),
-        };
+        let mut walk = Walk::default();
         let Some(creation) = self.creation.filter(|&c| self.in_scope(scope, c)) else {
             return walk;
         };
@@ -618,114 +786,167 @@ impl<'a> Graph<'a> {
             return walk;
         };
         let mut cur = created.sequencer;
-        walk.spine.push(creation);
-        let mut last = creation;
+        walk.push(creation, cur);
         // Take-overs of this tenure whose kept chain removes their own writer.
         let mut refused = BTreeSet::new();
         loop {
-            let take_over = self
+            let last = walk.spine[walk.start];
+            let found = self
                 .take_overs
                 .iter()
                 .copied()
-                .find(|&t| !refused.contains(&t) && self.take_over_ok(t, cur, scope, &walk));
-            let undo = take_over.map(|t| (t, walk.clone()));
-            if let Some(t) = take_over {
-                let kept = self.kept_by(t, last);
-                let would_be = self.chain(last, cur, scope, &walk);
-                let cut: Vec<usize> = would_be.into_iter().filter(|&i| !self.keeps(kept, i)).collect();
-                if !cut.is_empty() {
-                    walk.cuts.push((t, cut));
+                .filter(|t| !refused.contains(t))
+                .find_map(|t| self.take_over_cut(t, cur, scope, &walk).map(|cut| (t, cut)));
+            let Some((t, cut)) = found else {
+                match self.follow(&mut walk, last, cur, scope) {
+                    Some(to) => cur = to,
+                    None => break,
                 }
-                walk.kept.insert(cur, kept);
-            }
-            let (mut x, mut next) = (last, None);
-            loop {
-                let candidates = self.successors(x, cur, scope, &walk);
-                let pick = match candidates[..] {
-                    [] => break,
-                    [only] => only,
-                    _ => {
-                        let pick = self.fork_pick(&candidates, cur, scope, &walk);
-                        walk.forks.push((x, candidates));
-                        pick
+                walk.start = walk.spine.len() - 1;
+                refused.clear();
+                continue;
+            };
+            let writer = self.device(t);
+            match cut {
+                Cut::Back(p) => {
+                    let mut gone = walk.spine[p + 1..].to_vec();
+                    gone.extend(self.chain(last, cur, scope, &walk));
+                    let ousted = walk.holders_since(p, cur);
+                    let mut batches = Bits::new(self.events.len());
+                    for &s in &walk.spine[..=p] {
+                        batches.union(&self.past[s]);
+                        batches.set(s);
                     }
-                };
-                walk.spine.push(pick);
-                x = pick;
-                match &self.events[pick].payload.body {
-                    EventBody::KeyEpochRotated(rotation) => {
-                        for device in &rotation.removed {
-                            // An entry naming the sequencer is ignored; a device leaves once.
-                            if *device != cur && !walk.kept.contains_key(device) {
-                                walk.kept.insert(*device, Kept::PastOf(pick));
-                            }
+                    let batches = Rc::new(batches);
+                    walk.rewind(p);
+                    walk.push(t, writer);
+                    walk.accept(t);
+                    if !gone.is_empty() {
+                        walk.cuts.push((t, gone));
+                    }
+                    for device in ousted {
+                        // Its own writer, if it held the role after `keep`, re-anchors instead.
+                        if device == writer {
+                            walk.anchors.push((writer, Kept::Batches(batches.clone()), t));
+                        } else {
+                            walk.remove(device, Kept::Batches(batches.clone()), Change::Ousted);
                         }
                     }
-                    EventBody::HandOver(hand_over) if hand_over.to != cur && !walk.kept.contains_key(&hand_over.to) => {
-                        walk.accepted.insert(pick);
-                        next = Some(hand_over.to);
-                        break;
+                }
+                Cut::Tenure(kept) => {
+                    let undo = walk.clone();
+                    let would_be = self.chain(last, cur, scope, &walk);
+                    let gone: Vec<usize> = would_be.into_iter().filter(|&i| !self.keeps(&kept, i)).collect();
+                    walk.pending = Some((cur, kept.clone()));
+                    self.follow(&mut walk, last, cur, scope);
+                    walk.pending = None;
+                    if walk.kept.contains_key(&writer) {
+                        walk = undo;
+                        refused.insert(t);
+                        continue;
                     }
-                    _ => {}
+                    walk.push(t, writer);
+                    walk.accept(t);
+                    if !gone.is_empty() {
+                        walk.cuts.push((t, gone));
+                    }
+                    if writer == cur {
+                        walk.anchors.push((cur, kept, t));
+                    } else {
+                        walk.remove(cur, kept, Change::Ousted);
+                    }
                 }
             }
-            match undo {
-                Some((t, before)) if walk.kept.contains_key(&self.device(t)) => {
-                    walk = before;
-                    refused.insert(t);
-                    continue;
-                }
-                Some((t, _)) => {
-                    walk.spine.push(t);
-                    walk.accepted.insert(t);
-                    last = t;
-                    cur = self.device(t);
-                }
-                None => match next {
-                    Some(to) => {
-                        last = x;
-                        cur = to;
-                    }
-                    None => break,
-                },
-            }
+            walk.start = walk.spine.len() - 1;
+            cur = writer;
             refused.clear();
         }
         walk.sequencer = Some(cur);
         walk
     }
 
-    /// The take-over that wins now: valid, and the smallest name, since every valid one is
-    /// attested. One that a change the spine already accepted has in its past lost there.
-    fn take_over_ok(&self, t: usize, cur: DeviceId, scope: Scope, walk: &Walk) -> bool {
-        let EventBody::TakeOver(take_over) = &self.events[t].payload.body else {
-            return false;
-        };
-        let writer = self.device(t);
-        let keep_ok = take_over.keep.is_none_or(|keep| {
-            self.index.get(&keep).is_some_and(|&k| self.past[t].has(k) && self.device(k) == take_over.from)
-        });
-        self.alive(scope, walk, t)
-            && !walk.accepted.iter().any(|&a| a == t || self.past[a].has(t))
-            && take_over.from == cur
-            && writer != cur
-            && !walk.kept.contains_key(&writer)
-            && keep_ok
-            && {
-                let before = self.walk(Scope::Before(t));
-                before.sequencer == Some(cur) && !before.kept.contains_key(&writer)
+    /// Follows `cur`'s chain from `x`, pushing each spine event with its effects, up to a
+    /// hand-over that passes the role on: returns its receiver.
+    fn follow(&self, walk: &mut Walk, mut x: usize, cur: DeviceId, scope: Scope) -> Option<DeviceId> {
+        loop {
+            let candidates = self.successors(x, cur, scope, walk);
+            let pick = match candidates[..] {
+                [] => return None,
+                [only] => only,
+                _ => self.fork_pick(&candidates, cur, scope, walk),
+            };
+            walk.push(pick, cur);
+            if candidates.len() > 1 {
+                walk.forks.push((x, candidates));
             }
+            x = pick;
+            match &self.events[pick].payload.body {
+                EventBody::KeyEpochRotated(rotation) => {
+                    // An entry naming the sequencer is ignored; a device leaves once.
+                    for device in rotation.removed.iter().filter(|d| **d != cur) {
+                        walk.remove(*device, Kept::PastOf(pick), Change::Rotated);
+                    }
+                }
+                EventBody::HandOver(hand_over) if hand_over.to != cur && !walk.kept.contains_key(&hand_over.to) => {
+                    walk.accept(pick);
+                    if let Some(holder) = walk.holders.last_mut() {
+                        *holder = hand_over.to;
+                    }
+                    return Some(hand_over.to);
+                }
+                _ => {}
+            }
+        }
     }
 
-    /// What `from` keeps after the take-over `t`: `keep` and its past, and always the spine
-    /// event `start` that began `from`'s tenure and its past. A take-over cuts only what `from`
-    /// wrote as the sequencer, so the spine it rests on, the creation included, stays.
-    fn kept_by(&self, t: usize, start: usize) -> Kept {
-        let keep = match &self.events[t].payload.body {
-            EventBody::TakeOver(take_over) => take_over.keep.as_ref().and_then(|keep| self.index.get(keep)).copied(),
-            _ => None,
+    /// How the take-over `t` changes the spine, if it wins now: it is valid, and the smallest
+    /// name among the valid ones, since every valid one is attested. It is valid when `from` is
+    /// the sequencer here and in its own past, in the same tenure, `keep` is none, an event of
+    /// `from` or a spine event of its own past, no removal it keeps removes its writer, and it
+    /// cuts back only across take-overs it saw. One that a change the spine already accepted has
+    /// in its past lost there.
+    fn take_over_cut(&self, t: usize, cur: DeviceId, scope: Scope, walk: &Walk) -> Option<Cut> {
+        let EventBody::TakeOver(take_over) = &self.events[t].payload.body else {
+            return None;
         };
-        Kept::Upto(start, keep)
+        if take_over.from != cur || walk.accepted.iter().any(|&a| a == t || self.past[a].has(t)) {
+            return None;
+        }
+        let keep = match &take_over.keep {
+            None => None,
+            Some(keep) => Some(self.index.get(keep).copied().filter(|&k| self.past[t].has(k))?),
+        };
+        let writer = self.device(t);
+        // A removal after the point the take-over cuts back to does not count against it.
+        let back = keep.and_then(|k| walk.spine[..walk.start].iter().position(|&s| s == k));
+        let upto = back.unwrap_or(walk.spine.len() - 1);
+        if !self.in_scope(scope, t) || self.removed_at(walk, t, upto) || walk.removed_by(writer, upto) {
+            return None;
+        }
+        let before = self.walk(Scope::Before(t));
+        let on_spine = keep.and_then(|k| before.spine.iter().position(|&s| s == k));
+        if before.sequencer != Some(cur)
+            // It belongs to `from`'s tenure in its own past, never to an earlier tenure of `from`.
+            || before.spine[..before.start].contains(&walk.spine[walk.start])
+            || keep.is_some_and(|k| self.device(k) != cur && on_spine.is_none())
+            || before.removed_by(writer, on_spine.unwrap_or(before.start))
+        {
+            return None;
+        }
+        match back {
+            // It cuts back only across take-overs it saw: a concurrent one already won by its name.
+            Some(p)
+                if walk.spine[p + 1..].iter().any(|&s| {
+                    walk.accepted.contains(&s) && self.take_overs.binary_search(&s).is_ok() && !self.past[t].has(s)
+                }) =>
+            {
+                None
+            }
+            Some(p) => Some(Cut::Back(p)),
+            // A re-anchor rests on its own tenure: the spine event that began it is in its past.
+            None if writer == cur && !self.past[t].has(walk.spine[walk.start]) => None,
+            None => Some(Cut::Tenure(Kept::Upto(walk.spine[walk.start], keep))),
+        }
     }
 
     /// The sequencer's next events on the spine after `x`: its own next events when `x` is
@@ -823,6 +1044,7 @@ impl<'a> Graph<'a> {
         let mut seen = Bits::new(n);
         let mut window_of = vec![None; n];
         let mut batches = Vec::new();
+        let mut epochs = Vec::with_capacity(walk.spine.len());
         for (k, &s) in walk.spine.iter().enumerate() {
             let mut window = self.past[s].clone();
             window.set(s);
@@ -846,6 +1068,7 @@ impl<'a> Graph<'a> {
                 judged.push(self.judge(&mut state, i, at, &walk, &position, Standing::Final { batch: self.name(s) }));
             }
             batches.push((s, members));
+            epochs.push(state.tender.as_ref().map_or(1, |t| t.key_epoch));
         }
         let tail: Vec<usize> = (0..n).filter(|&i| live.has(i) && !seen.has(i)).collect();
         for i in self.tail_order(&tail, &live) {
@@ -889,6 +1112,8 @@ impl<'a> Graph<'a> {
             reports,
             link_visits: self.visits + sub_fold_visits,
             nodes,
+            holders: walk.holders.clone(),
+            epochs,
         }
     }
 
