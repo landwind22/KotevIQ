@@ -14,7 +14,8 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kotev_app::ports::{ObjectName, PortError, PortErrorKind, PortResult, Transport};
+use kotev_app::ports::{Digest as _, ObjectName, PortError, PortErrorKind, PortResult, Transport};
+use kotev_crypto::Sha256Digest;
 use kotev_domain::ids::WorkpackId;
 
 use crate::max_bytes as limit;
@@ -128,7 +129,13 @@ impl Transport for FolderTransport {
             Ok(stored) if stored != seen => return Ok(()),
             read => read.map(|_| ())?,
         }
-        fs::rename(&path, dir.join(format!(".set-aside{}", temp_name()))).map_err(|_| FOLDER_UNAVAILABLE)
+        // Named by the bytes, so the same bytes set aside twice, by this PC or another, leave one file.
+        let target = dir.join(format!(".set-aside.{}", Sha256Digest.sha256(seen).as_str()));
+        let moved = if target.exists() { fs::remove_file(&path) } else { fs::rename(&path, &target) };
+        match moved {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            moved => moved.map_err(|_| FOLDER_UNAVAILABLE),
+        }
     }
 }
 

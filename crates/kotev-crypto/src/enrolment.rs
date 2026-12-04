@@ -13,10 +13,12 @@
 //! The rules here are pure functions. Where the pin is kept is a [`PinStore`]: the encrypted
 //! local store in the product.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{DeviceId, KeyId, OrgId};
+use kotev_domain::time::UtcMillis;
 
 use crate::directory::{self, DirectoryEntry, VerifiedDirectory};
 use crate::signature::VerifyingKey;
@@ -63,19 +65,39 @@ pub trait PinStore: Send + Sync {
     fn pinned(&self) -> PortResult<Option<Pinned>>;
     /// Replaces the pin. Call it only with a value [`enrol`] or [`adopt`] returned.
     fn pin(&self, pinned: &Pinned) -> PortResult<()>;
+    /// When this PC first saw each device listed in a directory it enrolled with or adopted, by
+    /// its own clock then. A later directory never moves it.
+    fn first_listed(&self) -> PortResult<BTreeMap<DeviceId, UtcMillis>>;
+    /// Records `devices` as listed at `at`, keeping the time of each one already recorded.
+    fn record_listed(&self, devices: &[DeviceId], at: UtcMillis) -> PortResult<()>;
 }
 
 /// A pin in memory, for tests.
 #[derive(Debug, Default)]
-pub struct MemoryPinStore(Mutex<Option<Pinned>>);
+pub struct MemoryPinStore {
+    pin: Mutex<Option<Pinned>>,
+    listed: Mutex<BTreeMap<DeviceId, UtcMillis>>,
+}
 
 impl PinStore for MemoryPinStore {
     fn pinned(&self) -> PortResult<Option<Pinned>> {
-        Ok(self.0.lock().map_err(|_| PIN_UNAVAILABLE)?.clone())
+        Ok(self.pin.lock().map_err(|_| PIN_UNAVAILABLE)?.clone())
     }
 
     fn pin(&self, pinned: &Pinned) -> PortResult<()> {
-        *self.0.lock().map_err(|_| PIN_UNAVAILABLE)? = Some(pinned.clone());
+        *self.pin.lock().map_err(|_| PIN_UNAVAILABLE)? = Some(pinned.clone());
+        Ok(())
+    }
+
+    fn first_listed(&self) -> PortResult<BTreeMap<DeviceId, UtcMillis>> {
+        Ok(self.listed.lock().map_err(|_| PIN_UNAVAILABLE)?.clone())
+    }
+
+    fn record_listed(&self, devices: &[DeviceId], at: UtcMillis) -> PortResult<()> {
+        let mut listed = self.listed.lock().map_err(|_| PIN_UNAVAILABLE)?;
+        for device_id in devices {
+            listed.entry(*device_id).or_insert(at);
+        }
         Ok(())
     }
 }

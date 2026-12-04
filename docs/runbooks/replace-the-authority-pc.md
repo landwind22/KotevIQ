@@ -80,7 +80,11 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 2. For each Work Pack, take back the keys with the old directory, the code read on the team PC,
    and two share holders typing their shares as
    [how to recover with the recovery kit](recover-with-the-recovery-kit.md) describes. The
-   rebuilt recovery key exists only for that call. Then sync. **Not available in the app yet:**
+   rebuilt recovery key exists only for that call. The new PC keeps only each key epoch's own key:
+   the key the tender's creation commits to, and the key each rotation it holds commits to. It
+   pulls as it goes, so one call takes back a tender several key epochs in. A recovery grant of a
+   key no event commits to is listed as refused and its key is not kept ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
+   Then sync. **Not available in the app yet:**
    the operations exist as `App::recover_keys(workpack_id, old_directory, old_code, shares)`
    and `App::sync`.
 3. Check that each tender opens on the new PC with its whole history.
@@ -89,6 +93,13 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 
 Until a team PC is re-pinned, it reports the new directory as refused on every sync. That is
 expected. It keeps working with the old directory, in which the old PC is still the Authority.
+A re-pinned PC and one not yet re-pinned put their own directory back in the Work Pack on each
+sync, because neither can tell the other's key from a stranger's. This stops once every team PC
+is re-pinned, so re-pin them all in one sitting.
+
+In this window the old PC can still grant keys to the team PCs. A team PC keeps a key only when
+the rotation it counts for that key's epoch commits to it, so a key the thief grants without a
+rotation, or for an epoch the new PC names later, is never kept ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
 
 1. On the new PC, read the code of the new Authority key aloud to the key holder.
 2. On the team PC, import the new directory, type the code and confirm that the Authority key
@@ -104,26 +115,35 @@ Do these steps as soon as the last team PC is re-pinned.
 1. Find out when the old PC was lost or stolen. The take-over keeps the old PC's events written
    before that time, and nothing after it.
 2. On the new PC, pull each open tender, so the new PC holds the old PC's last events.
-3. On the new PC, for each open tender, ask the app which event of the old PC to keep: the last
-   one written before the time of the loss. Check it with the person who knows when the PC was
-   lost. **Not available in the app yet:** `App::proposed_keep(workpack_id, lost_pc, lost_at)`.
-   The app takes over from the PC that is the sequencer now, as this PC sees it, and keeps the
-   lost PC's last event before the loss. If the thief handed the role to another Authority
+3. On a team PC that synced before the loss, for each open tender, ask the app for the take-over
+   proposal. The team PC pulls first, then reads both parts from its own clock, which a thief
+   cannot set: the event of the old PC to keep, the last one written before the time of the loss
+   that the team PC held before that time; and the PCs it first saw listed after the loss, to
+   review. Enter the event to keep on the new PC, and check it with the person who knows when
+   the PC was lost. The new PC itself cannot propose: it first held everything after the loss,
+   the thief's back-dated events included, and the app refuses there with
+   `NOT_SYNCED_BEFORE_THE_LOSS` ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)). **Not available in the app yet:**
+   `WorkPackSync::take_over_proposal(workpack_id, lost_pc, lost_at, new_pc)` on the team PC.
+   The app takes over from the PC that is the sequencer now, as the new PC sees it, and keeps the
+   event the team PC proposed. If the thief handed the role to another Authority
    device it listed, or rotated this PC out of the tender, the take-over still cuts back to that
    event: every device that held the role after it is removed, and everything they wrote after
    it counts for nothing ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
    If the app refuses the take-over because the kept event is not on the spine (the thief forked
    its history before the loss), keep the last spine event before the loss instead.
-4. Ask the app which PCs to remove with the take-over: the lost PC, and every PC whose first
-   event came after the loss, such as a PC the thief listed. Add every PC in the newest directory
-   that nobody in the team recognises. Check the list with the person who knows the team. A PC
-   the take-over names counts for nothing after the event you keep
+4. Remove with the take-over the lost PC, and every PC from the team PC's list to review that
+   nobody in the team recognises, such as a PC the thief listed. The list may also hold an honest
+   PC listed between the team PC's last sync and the loss, so check it with the person who knows
+   the team. A PC listed before the loss is never on it, however late it first wrote. A PC the
+   take-over names counts for nothing after the event you keep
    ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
-   **Not available in the app yet:** `App::proposed_removals(workpack_id, lost, lost_at)`.
 5. On the new PC, write a take-over in every open tender at once, naming those PCs, with two
    share holders typing their shares. The rebuilt recovery key attests each take-over and exists
    only for that call. Once this PC is a tender's sequencer, the app refuses a second take-over
-   there. **Not available in the app yet:** `App::take_over(workpack_id, keep, removed, shares)`.
+   there. The app also refuses, with `TAKE_OVER_UNSEALABLE`, a take-over whose kept event leaves
+   the tender in a key epoch the new PC holds no key for, or in the last one, after which no
+   rotation could shut the old PC out: keep an earlier event. **Not available in the app yet:**
+   `App::take_over(workpack_id, keep, removed, shares)`.
 6. Sync the new PC, then each team PC. Then sign a directory that lists every PC you removed as
    inactive, and rotate each tender's key on the new PC, naming them. The rotation stops them
    reading anything new. It skips any key epoch the thief used, so the new key is one only the

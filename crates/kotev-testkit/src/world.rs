@@ -147,6 +147,7 @@ impl World {
             after: after.into_iter().chain(own_prev).collect(),
             written_at: self.now,
             order: Vec::new(),
+            key_commitment: None,
             body,
         }
     }

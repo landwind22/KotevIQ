@@ -147,7 +147,7 @@ pub fn finance_section() -> SectionId {
 /// The tender `open_tender` opens: the name of the Bid Manager PC's creation event. The run
 /// is the same every time, so its name is too, and `open_tender` checks it.
 pub fn tender_id() -> WorkpackId {
-    "2471be8c42d83c4971e933db3535443c0f7d2caa2d997e68633e39bdd6c7af4a".parse().unwrap()
+    "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1".parse().unwrap()
 }
 
 pub fn itt() -> DocId {

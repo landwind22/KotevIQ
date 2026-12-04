@@ -334,7 +334,7 @@ of the store file. Those are ciphertext under the store key.
 ## The statement and the fold (migration 0008, ADR-0032)
 
 - An event's payload is `{rules, salt, author_key_id, office, own_prev, after, written_at,
-  order, body}`. `own_prev` names the author device's previous event; `after` names up to 64
+  order, key_commitment, body}`, `key_commitment` only in a creation or a rotation (ADR-0048). `own_prev` names the author device's previous event; `after` names up to 64
   heads the author held; `order` is the sequencer's apply order for the batch a spine event
   closes, and empty otherwise. There is no sequence number and no logical clock, so migration
   0008 drops `sync_event.hlc`. Stores written under the earlier statement shape do not parse.
@@ -387,3 +387,18 @@ about nine full reads and three folds (9 to 35 seconds on a loaded test machine)
 (about 0.1 seconds) and index lookups. The desktop's `App::sync` also folds a Work Pack, but
 only while this PC does not remember it yet, to learn whether it now holds the tender
 (ADR-0045).
+
+## Key commitments and first-listed times (migration 0012, ADR-0048)
+
+- The payload of the creation and of a rotation carries `key_commitment`: SHA-256 over
+  `Framed("KotevIQ/key-commitment/v1", [epoch as 4 little-endian bytes, the 32 key bytes])`, as 64
+  hex characters, for the epoch the event starts. It is left out of every other payload, so their
+  bytes and names are unchanged. The creation's commitment is in the hash its name, the Work
+  Pack's ID, is made of, so every Work Pack's ID changed with it. A PC keeps a granted key only
+  when the event that started its epoch commits to it. The `TenderCreated` and `KeyEpochRotated`
+  bodies are unchanged.
+- `device_listed` (`device_id` primary key, `first_listed_at`): when this PC first saw each device
+  in a directory it enrolled with or adopted, by its own clock then. A row is written once and never
+  changed. It belongs to the organisation, so no purge deletes it. The take-over proposal reads it
+  (`WorkPackSync::take_over_proposal`).
+- A set-aside file in the shared folder is named `.set-aside.<SHA-256 of its bytes>`.

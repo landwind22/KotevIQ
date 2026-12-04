@@ -18,6 +18,12 @@ tender confirms its deletion.
 If the PC that created the tender is gone, or it was the Authority's PC, use this guide for that
 tender once its retention period has run out.
 
+After the Authority's PC was lost, a close or a retention request its thief wrote and dated before
+the loss is cut by the take-over, as long as the event kept is the one a team PC that synced
+before the loss proposed ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)). Keeping a later event keeps the thief's
+request, and the PC that created the tender then confirms it once the organisation's retention
+has passed. Do not keep a later event than the one proposed.
+
 **Status.** Built and tested end to end across four PCs. The screens are not. A step that needs a
 screen says **not available in the app yet** and names the function that does the work.
 

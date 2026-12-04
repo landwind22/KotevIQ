@@ -19,7 +19,7 @@ use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport, RequirementStatu
 use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{attestation, evidence, id, sha, text, workpack};
+use kotev_testkit::fixtures::{attestation, evidence, id, key_commitment, sha, text, workpack};
 use kotev_testkit::{Pc, ReqSpec, World};
 
 /// One simulated PC per key holder of the scripted organisation. Each owner has marked
@@ -64,7 +64,9 @@ fn replay(world: &World) -> (BTreeMap<KeyId, Pc>, WorkpackId) {
         }
         let (service, actor) = (&pcs[&author].service, world.actor(author));
         match event.payload.body.clone() {
-            EventBody::TenderCreated(tender) => workpack_id = service.create(&actor, tender, |_| Ok(())).unwrap(),
+            EventBody::TenderCreated(tender) => {
+                workpack_id = service.create(&actor, tender, key_commitment(), |_| Ok(())).unwrap();
+            }
             body => {
                 service.execute(workpack_id, &actor, body).unwrap();
             }
@@ -114,7 +116,10 @@ fn a_command_commits_its_event_outbox_row_read_model_and_audit_entry_together() 
     let world = scripted();
     let pcs = pcs(&world);
     let bid_manager = &pcs[&world.bid_manager];
-    let wp = bid_manager.service.create(&world.actor(world.bid_manager), creation(&world), |_| Ok(())).unwrap();
+    let wp = bid_manager
+        .service
+        .create(&world.actor(world.bid_manager), creation(&world), key_commitment(), |_| Ok(()))
+        .unwrap();
 
     let stored = bid_manager.store.events(wp).unwrap();
     assert_eq!(stored.len(), 1);
@@ -154,7 +159,7 @@ fn a_failed_commit_leaves_nothing_behind_and_the_retry_succeeds() {
 
     bid_manager.store.fail_next_commit();
     let mut opened = None;
-    let failed = bid_manager.service.create(&actor, creation(&world), |wp| {
+    let failed = bid_manager.service.create(&actor, creation(&world), key_commitment(), |wp| {
         opened = Some(wp);
         Ok(())
     });
@@ -163,7 +168,7 @@ fn a_failed_commit_leaves_nothing_behind_and_the_retry_succeeds() {
     assert_eq!(bid_manager.store.events(wp).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
     assert_eq!(bid_manager.store.records().unwrap(), [] as [kotev_domain::audit::AuditRecord; 0]);
 
-    let retried = bid_manager.service.create(&actor, creation(&world), |_| Ok(())).unwrap();
+    let retried = bid_manager.service.create(&actor, creation(&world), key_commitment(), |_| Ok(())).unwrap();
     assert_eq!(bid_manager.store.events(retried).unwrap().len(), 1);
 }
 

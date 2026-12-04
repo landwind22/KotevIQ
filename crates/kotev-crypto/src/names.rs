@@ -100,6 +100,7 @@ mod tests {
                 after: BTreeSet::new(),
                 written_at: ts("2027-01-10T09:00:00Z"),
                 order: Vec::new(),
+                key_commitment: None,
                 body: EventBody::TenderSubmitted(TenderSubmitted {}),
             },
         }

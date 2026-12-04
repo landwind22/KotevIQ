@@ -843,6 +843,105 @@ fn i9_a_confirmation_storm_and_a_take_over_storm_stay_near_linear() {
     assert!(v2 * n1 <= 2 * v1 * n2, "link visits grew faster than the events: {v1} for {n1}, {v2} for {n2}");
 }
 
+/// Invariant 9, finding C1 of the review of ADR-0044: a thief holding the sequencer and a puppet
+/// Authority hand the role back and forth, one hand-over of the thief has a sibling, so the spine
+/// forks, and each has a second root event, so neither is one own chain. The succession report
+/// walks the past of every change of sequencer; it stops at half the bound and says so, and the
+/// successors of a forked or re-rooted chain are found by search, so the cost stays linear. The
+/// same holds after the honest take-over, when the removed pair goes on writing.
+#[test]
+fn i9_a_fork_and_a_second_root_keep_a_hand_over_storm_within_the_cost_bound() {
+    for after_take_over in [false, true] {
+        let mut costs = Vec::new();
+        for h in [125usize, 500] {
+            let mut w = Mini::new();
+            let (a1, p, a2) = (w.dev(Role::Authority), w.dev(Role::Authority), w.dev(Role::Authority));
+            let bm = w.dev(Role::BidManager);
+            let c = w.create(&bm, &a1, (&bm, &bm));
+            let keep = w.ev(&a1, &[c], None, checkpoint(), 1);
+            if after_take_over {
+                let t = w.write(&a2, &[keep], None, take_over(&a1, Some(keep)), 3, false, true, |_| true);
+                w.ev(&a2, &[t], Some(t), checkpoint(), 4);
+            }
+            w.ev(&a1, &[c], None, checkpoint(), 1);
+            w.ev(&p, &[c], None, checkpoint(), 1);
+            let devs = [&a1, &p];
+            let (mut own, mut last) = ([Some(keep), None], keep);
+            for k in 0..h {
+                let who = k % 2;
+                let e = w.ev(devs[who], &[last], own[who], hand_over(devs[1 - who]), 5);
+                if k == 0 && !after_take_over {
+                    w.ev(&a1, &[keep], Some(keep), checkpoint(), 5);
+                }
+                (own[who], last) = (Some(e), e);
+            }
+            if !after_take_over {
+                let other = 1 - (h % 2);
+                for _ in 0..h {
+                    let e = w.ev(devs[other], &[last], own[other], hand_over(devs[h % 2]), 5);
+                    own[other] = Some(e);
+                }
+            }
+            let n = u64::try_from(w.all().len()).unwrap();
+            let fold = w.fold(w.all());
+            assert!(fold.link_visits <= 4 * 64 * n, "{} link visits for {n} events", fold.link_visits);
+            assert_eq!(fold.sequencer == Some(a2.device_id), after_take_over);
+            costs.push((n, fold.link_visits, fold.reports.succession_unchecked.len()));
+        }
+        let ((n1, v1, _), (n2, v2, unchecked)) = (costs[0], costs[1]);
+        assert!(v2 * n1 <= 2 * v1 * n2, "link visits grew faster than the events: {v1} for {n1}, {v2} for {n2}");
+        assert!(unchecked > 0, "the report of {n2} events lists the changes it did not check");
+    }
+}
+
+/// The cap on the succession report cannot hide a real conflict (ADR-0048). Two successors take
+/// over from the stolen sequencer at once, after a long run of the team's documents, and the
+/// removed thief and its puppet write a flood of hand-overs from its last event, all before the
+/// losing take-over in causal order. Attested take-overs are checked first and always, so the
+/// losing one is reported though the flood exhausts the budget. The changes left unchecked are
+/// named, so a longer flood raises the report again, and every order of the events gives the
+/// same report.
+#[test]
+fn a_flood_of_hand_overs_before_a_concurrent_take_over_cannot_keep_it_out_of_the_report() {
+    let build = |flood: usize| {
+        let mut w = Mini::new();
+        let (a1, p, a2, a3) =
+            (w.dev(Role::Authority), w.dev(Role::Authority), w.dev(Role::Authority), w.dev(Role::Authority));
+        let bm = w.dev(Role::BidManager);
+        let c = w.create(&bm, &a1, (&bm, &bm));
+        let keep = w.ev(&a1, &[c], None, checkpoint(), 1);
+        let (mut tip, mut own) = (keep, None);
+        for k in 0..600 {
+            let d = w.doc(u8::try_from(k % 200).unwrap());
+            tip = w.ev(&bm, &[tip], own, d, 2);
+            own = Some(tip);
+        }
+        let x = w.write(&a2, &[tip], None, take_over(&a1, Some(keep)), 3, false, true, |_| true);
+        let y = w.write(&a3, &[tip], None, take_over(&a1, Some(keep)), 3, false, true, |_| true);
+        let (mut mine, mut last) = ([Some(keep), None], keep);
+        let devs = [&a1, &p];
+        for k in 0..flood {
+            let who = k % 2;
+            last = w.ev(devs[who], &[last], mine[who], hand_over(devs[1 - who]), 2);
+            mine[who] = Some(last);
+        }
+        (w, x.max(y))
+    };
+    let (w, losing) = build(700);
+    let fold = w.fold(w.all());
+    assert!(!fold.reports.succession_unchecked.is_empty(), "the flood exhausts the budget");
+    assert!(fold.reports.succession_conflict.contains_key(&losing), "the losing take-over is reported");
+    let n = u64::try_from(w.all().len()).unwrap();
+    assert!(fold.link_visits <= 4 * 64 * n, "{} link visits for {n} events", fold.link_visits);
+    let reversed: Vec<EventId> = w.all().into_iter().rev().collect();
+    assert_eq!(w.fold(reversed).reports, fold.reports, "every order gives the same report and the same cut");
+
+    let (longer, _) = build(800);
+    let after = longer.fold(longer.all());
+    let raised = after.reports.new_since(&fold.reports).succession_unchecked;
+    assert!(!raised.is_empty(), "a longer flood names changes the earlier report did not");
+}
+
 /// Invariant 9, finding 6 of the second review: a thief holding the sequencer forks off many
 /// retention requests nobody confirms, and a take-over removes them. Such a request can never
 /// be final, so its past is never folded again: the link visits, sub-folds counted, stay linear.
@@ -936,4 +1035,30 @@ fn deep_every_invariant_over_many_histories() {
             fits(a_flood_never_keeps_others_out_of_the_next_batch(&history, &burst))
         })
         .unwrap();
+}
+
+/// ADR-0048: the succession report's budget counts only the report's own walks. The sequencer's
+/// chain forks at each of 150 steps, which costs the fold's own walk a pass over every event per
+/// fork, more than half the bound; the team's member holds the branch the spine follows. The last
+/// losing branch is a hand-over its own past accepts, and the report still checks and lists it.
+#[test]
+fn the_folds_own_work_never_eats_the_succession_reports_budget() {
+    let mut w = Mini::new();
+    let (seq, other, bm) = (w.dev(Role::Authority), w.dev(Role::Authority), w.dev(Role::BidManager));
+    let c = w.create(&bm, &seq, (&bm, &bm));
+    let mut tip = w.ev(&seq, &[c], None, checkpoint(), 1);
+    let mut losing = tip;
+    for k in 0..150 {
+        let last = k == 149;
+        let kept = w.ev(&seq, &[tip], Some(tip), checkpoint(), 2);
+        let body = if last { hand_over(&other) } else { checkpoint() };
+        losing = w.ev(&seq, &[tip], Some(tip), body, 2);
+        w.ev(&bm, &[kept], None, checkpoint(), 2);
+        tip = kept;
+    }
+    let fold = w.fold(w.all());
+    let n = u64::try_from(w.all().len()).unwrap();
+    assert!(fold.link_visits > 2 * 64 * n, "control: the fold's own work passes half the bound");
+    assert!(fold.reports.succession_conflict.contains_key(&losing), "the losing hand-over is listed");
+    assert!(fold.reports.succession_unchecked.is_empty());
 }

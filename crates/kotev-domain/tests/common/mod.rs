@@ -158,6 +158,7 @@ impl Mini {
             after: after.iter().copied().chain(own_prev).collect(),
             written_at: Self::at(t),
             order,
+            key_commitment: None,
             body,
         }
     }

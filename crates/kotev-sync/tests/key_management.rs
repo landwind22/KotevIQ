@@ -273,6 +273,7 @@ fn c_10_a_rotation_event_from_anyone_but_the_authority_is_stored_refused_and_mov
             after: fold.heads.iter().copied().collect(),
             written_at: now,
             order: Vec::new(),
+            key_commitment: None,
             body: EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, removed: BTreeSet::new() }),
         },
     });

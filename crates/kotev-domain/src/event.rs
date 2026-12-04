@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, EventId, KeyId, MilestoneId, MissingItemId, OrgId,
-    ReqId, Salt, SectionId, VersionId, WorkpackId,
+    ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, EventId, KeyCommitment, KeyId, MilestoneId,
+    MissingItemId, OrgId, ReqId, Salt, SectionId, VersionId, WorkpackId,
 };
 use crate::org::{Actor, Department, Role};
 use crate::tender::{
@@ -52,6 +52,10 @@ pub struct EventPayload {
     pub written_at: UtcMillis,
     /// Written by the sequencer: the batch this event closes, without itself, in apply order.
     pub order: Vec<EventId>,
+    /// The key of the epoch this event starts, committed to: in the creation and in a rotation.
+    /// Absent in every other event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_commitment: Option<KeyCommitment>,
     #[serde(flatten)]
     pub body: EventBody,
 }

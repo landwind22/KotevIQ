@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 
 use common::{Mini, RETENTION, checkpoint, confirm, hand_over, is_final, outcome, rotate, shred, take_over, verdict};
 use kotev_domain::DomainError;
-use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, OutcomeRecorded, ShredReason};
+use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, OutcomeRecorded, RecordedEvent, ShredReason};
 use kotev_domain::fold::Fold;
-use kotev_domain::ids::EventId;
+use kotev_domain::ids::{EventId, KeyCommitment};
 use kotev_domain::org::Actor;
 use kotev_domain::org::Role::{Authority, BidManager, DepartmentLead};
 use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport};
@@ -1463,4 +1463,51 @@ fn c1_a_change_of_sequencer_an_accepted_change_saw_is_no_succession_conflict() {
     assert_eq!(fold.spine, vec![c, keep, t]);
     assert!(fold.reports.succession_conflict.is_empty(), "{:?}", fold.reports.succession_conflict);
     assert_eq!(fold.reports.spine_cut.get(&t).map(BTreeSet::len), Some(7), "every hand-over is cut");
+}
+
+/// ADR-0048: the key commitment of an epoch is the applied rotation's. A member's rotation naming
+/// the same epoch is refused, and the key it commits to counts for nothing, so no PC refuses the
+/// sequencer's key for it.
+#[test]
+fn an_epochs_key_commitment_is_the_applied_rotations_never_a_refused_ones() {
+    let mut w = Mini::new();
+    let (seq, bm) = (w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &seq, (&bm, &bm));
+    let r = w.seq(&seq, &[c], None, rotate(2, &[]), 1);
+    let m = w.ev(&bm, &[r], None, rotate(2, &[]), 2);
+    let (sequencers, members) = (KeyCommitment::from_bytes([1; 32]), KeyCommitment::from_bytes([2; 32]));
+    let events: Vec<RecordedEvent> = w
+        .all()
+        .into_iter()
+        .map(|n| {
+            let mut event = w.event(n).clone();
+            event.payload.key_commitment = [(r, sequencers), (m, members)]
+                .into_iter()
+                .find_map(|(rotation, commitment)| (n == rotation).then_some(commitment));
+            event
+        })
+        .collect();
+    let fold = Fold::of(&events);
+    assert!(fold.rejected().any(|rejection| rejection.event_id == m), "control: the member's rotation is refused");
+    assert_eq!(fold.key_commitment(2), Some(sequencers));
+}
+
+/// ADR-0048: the successors of a forked chain are its first events after the hand-over, never an
+/// event whose previous own event already follows it. The puppet takes the role and forks its own
+/// chain one event later: the spine follows the hand-over to the puppet's first event, and the fork
+/// is reported there, not at the hand-over.
+#[test]
+fn a_fork_one_event_after_a_hand_over_is_reported_where_it_is() {
+    let mut w = Mini::new();
+    let (seq, puppet, bm) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &seq, (&bm, &bm));
+    let to_puppet = w.seq(&seq, &[c], None, hand_over(&puppet), 1);
+    let first = w.ev(&puppet, &[to_puppet], None, checkpoint(), 2);
+    let a = w.ev(&puppet, &[first], Some(first), checkpoint(), 3);
+    let b = w.ev(&puppet, &[first], Some(first), checkpoint(), 3);
+    let fold = w.fold(w.all());
+    assert_eq!(&fold.spine[..3], &[c, to_puppet, first], "the spine goes through the puppet's first event");
+    let fork = fold.reports.anchor_forked;
+    assert_eq!(fork.keys().copied().collect::<Vec<_>>(), vec![first], "the fork is where the chain forks: {fork:?}");
+    assert_eq!(fork[&first], [a, b].into_iter().collect::<BTreeSet<_>>());
 }

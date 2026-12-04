@@ -8,4 +8,7 @@ pub mod ports;
 pub mod service;
 
 pub use bus::{Bus, Notice};
-pub use service::{AppError, Deps, ReceiveReport, WorkPackService, clock_looks_wrong};
+pub use service::{
+    AppError, Deps, NOT_SYNCED_BEFORE_THE_LOSS, ProposedKeep, ReceiveReport, TakeOverProposal, WorkPackService,
+    clock_looks_wrong,
+};

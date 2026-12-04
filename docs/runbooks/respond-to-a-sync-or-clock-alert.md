@@ -35,10 +35,16 @@ So most of these alerts clear after each PC, and the Authority's PC, has synced 
 
 ## N-19: a clock looks wrong
 
-A PC raises N-19 when the others' recent events reach it from more than ten minutes in the
-future, or more than an hour after they were written while this PC was syncing. It also raises it
-when the Authority's PC writes more than ten minutes ahead or more than a day behind. Events that
-reached this PC late because it was switched off do not count.
+A PC raises N-19 when, for more than half of the other PCs that wrote in the last day, recent
+events reach it from more than ten minutes in the future, or more than an hour after they were
+written while this PC was syncing. It also raises it when the Authority's PC writes more than ten
+minutes ahead or more than a day behind. Events that reached this PC late because it was switched
+off do not count, and neither does one colleague who wrote offline and uploaded later
+([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
+
+A clock several hours ahead can go unnoticed on a quiet tender whose other PCs write further apart
+than that: from the arrival times alone it looks like a PC that was switched off. Check this PC's
+clock whenever the times the app shows for colleagues' work look hours late.
 
 1. Check this PC's date, time and time zone against a phone or a time server, and correct them.
 2. If this PC's clock is right, ask the Authority to check the clock of the Authority's PC. A wrong

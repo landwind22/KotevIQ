@@ -111,10 +111,18 @@ What works today, and what does not:
   minute, a start that fails says why in a message box, and folders that hold no tender no
   longer slow every sync
   ([ADR-0047](docs/adr/ADR-0047-the-app-names-what-a-take-over-removes-the-window-sends-due-reminders-and-a-failed-start-says-why.md)).
-  A further independent review proved attacks around the take-over ceremony and key grants; a
-  fix round is in progress.
+  A further independent review proved that a thief holding the stolen Authority PC could still
+  leave the team on a key it knew, have its back-dated acts kept by the take-over, and slow
+  every fold with one fork. They are fixed in the crates: a PC keeps a granted key only when the
+  event that started its epoch commits to it, a team PC that synced before the loss proposes the
+  take-over from its own clock, and the succession report is capped in an order no writer
+  chooses
+  ([ADR-0048](docs/adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
+  The desktop app does not use the team PC's proposal yet.
   Known limits: a tender whose creating PC is gone is deleted after retention only with two
-  shares, and the recovery kit cannot be changed, so an exposed share cannot be revoked.
+  shares; the recovery kit cannot be changed, so an exposed share cannot be revoked; until every
+  team PC re-pins, a re-pinned PC and one not yet re-pinned exchange the directory file on each
+  sync; and a clock hours ahead on a quiet tender can go unnoticed.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to

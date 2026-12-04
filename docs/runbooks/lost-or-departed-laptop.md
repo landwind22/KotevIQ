@@ -27,6 +27,9 @@ needs a screen says **not available in the app yet** and names the function that
   signed ([ADR-0024](../adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md)).
 - The other PCs take the new directory from the Work Pack on their next sync. Nobody imports
   anything by hand.
+- Each remaining PC takes the new key only from a grant whose key the rotation commits to. A key
+  anyone else hands out for that epoch is refused and set aside, and the Authority's PC grants the
+  slot again on its next sync ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
 - Removal cannot reach into the lost PC. Whatever that PC synced before stays on its disk, with
   the keys it was granted. OS disk encryption (FR-101), the encrypted local store and the app
   lock protect it.

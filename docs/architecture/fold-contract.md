@@ -150,7 +150,8 @@ about an approval) wait for `Final`.
 `forked` (two branches of one device's history, among events not removed: a restore from a
 backup or a modified client; the shell asks the device's owner before anyone acts),
 `contested` (two forked statements of one author both relied on in one batch),
-`anchor_forked`, `succession_conflict`, `spine_cut`, `order_invalid`.
+`anchor_forked`, `succession_conflict`, `succession_unchecked` (the changes of sequencer a capped
+`succession_conflict` did not check), `spine_cut`, `order_invalid`.
 
 ## 11. Service, store and sync
 
@@ -170,12 +171,20 @@ backup or a modified client; the shell asks the device's owner before anyone act
   PC's clock when it first held the event) lies outside minus 60 to plus 10 minutes, or when an
   Authority device's lies outside minus one day to plus 10 minutes. An event written after the
   last time before its arrival that this PC took another PC's event counts as on time; one
-  written before counts by how much earlier (ADR-0042).
-- The successor's software takes over from the sequencer of its own view, which a thief may have
-  moved to a puppet, and proposes `keep` as the lost PC's last event written before the time the
-  person gives for the loss, and the person confirms it. It proposes to remove the lost PC and
-  every PC whose first event came after the loss, and the person confirms the list. A take-over
-  the fold would not accept is refused, not written.
+  written before counts by how much earlier (ADR-0042). For an even count of devices the median
+  is the middle value nearer zero, and zero when the two lie on either side of it (ADR-0048).
+- A team PC that synced before the loss proposes the take-over from its own clock: `keep` is the
+  lost PC's last event written before the time the person gives for the loss that this PC first
+  held before it, and the PCs to remove are the lost PC and every PC but the successor's that this
+  PC first saw listed at or after the loss. A PC records when it first saw each device listed. The
+  person confirms both on the successor's PC, whose software takes over from the sequencer of its
+  own view, which a thief may have moved to a puppet. A take-over the fold would not accept is
+  refused, not written, and so is one whose kept state the successor's PC holds no key for or
+  that leaves the last key epoch (ADR-0048).
+- A PC keeps a granted key only when it is its epoch's key: the tender's creation opens with it,
+  for epoch 1, and the rotation the fold counts commits to it, for a later epoch. A rotation's
+  payload carries that commitment. A held key the counted rotation does not commit to is
+  replaced. The successor's recovery keeps keys by the same rule (ADR-0048).
 - A rotation's software takes the first epoch above the tender's that no held event, no key grant
   in the folder and no key in the PC's vault uses, and makes a fresh key for it.
 
@@ -718,3 +727,136 @@ names the earlier entry it changes.
     off the spine; a take-over from a puppet keeping it is then refused `NotSequencer` before
     anything is written, and the person keeps an earlier spine event. The stolen PC's acts between
     the two are lost, and members' events stay. Admitted; the runbook says what to do.
+
+Review of ADR-0042 to ADR-0045 (by the WI delegate, 2026-12-04; none yet accepted by the lead).
+Findings: `../../review-44/findings.md`. Models, attack runs, red and green runs, cost runs, the
+differential and deep property runs and the mutation checks: `../../wi/`. ADR-0048. Each entry
+names the earlier entry it changes.
+
+67. **A granted key is kept only when the counted rotation commits to it (finding K3; changes 63).**
+    In the window before the team re-pins, the stolen PC is the Authority in every member's
+    directory, so `grant::may_grant` lets it grant any epoch. It granted each member a key of its
+    own for epoch 2 with no rotation and deleted the grant files; the successor's rotation then
+    named epoch 2 with a fresh key that no member took, since `take_key_grants` never replaced a
+    held epoch. A rotation's payload now carries `key_commitment`, SHA-256 over
+    `Framed("KotevIQ/key-commitment/v1", [epoch, key])`, set by `WorkPackService::rotate` from the
+    key `WorkPackSync::rotate_key` made. `Fold::key_commitment(epoch)` gives the commitment of the
+    applied rotation naming the epoch. A PC keeps a granted key of an epoch above 1 only when that
+    commitment matches, replaces a held key that does not, and leaves in the folder a grant of an
+    epoch no counted rotation names (it is still checked: a grant a device may not give is set
+    aside as before). A grant whose key does not match is refused `KEY_NOT_COMMITTED` and set
+    aside, so the Authority's PC grants the slot again. A rotation is sealed under the epoch it
+    leaves, so a pull that brings a rotation takes its key in a second pass and opens the new
+    epoch's events then; what a pass does not take is reported as the last pass left it. The
+    commitment is in the payload, left out when absent, not in the body: the desktop's tests build
+    `KeyEpochRotated` field by field. The fold judges nothing by it. Model (`keys.py`, switch
+    `commit`, 400 seeds): the thief's key kept for the successor's epoch in 35 of 400 histories on
+    the folder with the rule off, none with it on; on the hosted Work Pack 0 either way, since the
+    thief cannot delete its grants there and the successor's rotation skips their epoch.
+68. **The creation commits to the first key (ADR-0046's open case).** The creating PC could seal a
+    key of its own making to a PC in its creating push, and the PC kept it. The creation's payload
+    now carries `key_commitment` of the first key, so the creation's content hash, its name and the
+    Work Pack's ID depend on it, and every copy of the creation commits to the one first key: its
+    writer can seal a second copy under another key (the name hashes the plaintext, and the AEAD is
+    not key-committing), but that copy still commits to the real key. A PC keeps a granted first
+    key only when the creation, found among the listed events by its clear fields
+    (`envelope::claimed_creator`), opens with it and commits to it. A copy that opens and commits
+    to another key refuses the key (`KEY_NOT_COMMITTED`, set aside). A copy that does not open
+    refuses the grant only when the creation's own writer signed it, since no other device can
+    seal the creation; any other grant waits (`CREATION_DOES_NOT_OPEN`) and is never set aside, so
+    no decryption failure on a folder file sets aside an honest grant. The Authority's PC puts back
+    the creation it holds when the stored copy does not open with the committed key
+    (`keep_creation`). The commitment hides the key: it is a hash of 32 uniformly random bytes, so
+    no nonce is needed, and the creation's salt already makes each Work Pack's ID unique. A first
+    version that only checked that the creation opens was replaced after review: it bound nothing.
+    Cost: the desktop's tests pin the scripted tender's ID and its fixtures, which change. Model
+    (`keys.py`, rules `off`, `opens`, `commits`, 400 seeds, with the creator's copy swapped in at
+    random): a PC kept a first key of the creator's making in 355, 80 and 0 histories, and with
+    `commits` no PC was left without the real key.
+69. **The successor's recovery takes the same rules (K3).** `WorkPackSync::recover_keys` keeps a
+    first key only by entry 68's rule and a later one only when the counted rotation of the events
+    it holds commits to it. It pulls after each round of keys it took and goes on while a pull
+    brings a rotation whose key it can take, so a tender several epochs in is recovered in one
+    call. A recovery grant of an epoch nothing commits to is listed in `refused` with
+    `NO_COMMITMENT_YET` and its key is not kept; the next rotation still skips its epoch because the
+    grant is listed.
+70. **A team PC proposes the take-over from its own clock (findings B1, B3, P2; changes 39, 57, 61).**
+    `proposed_keep` and `proposed_removals` read `written_at`, which the thief sets: a back-dated
+    withdrawal (B1), a back-dated zero-day withdrawal with a retention request (B3) and a
+    back-dated rotation to `u32::MAX` (B2) were proposed as the event to keep, and an honest PC
+    whose first event came after the loss was proposed for removal (P2).
+    `WorkPackSync::take_over_proposal(workpack_id, lost, lost_at, successor)` runs on a team PC that
+    synced before the loss. It pulls first, so it answers from the newest listing. `keep`
+    (`WorkPackService::keep_held_before`) is the lost PC's last event written before `lost_at` that
+    this PC first held before it, `ProposedKeep::Nothing` when there is none, and
+    `ProposedKeep::Unknown` when this PC held nothing of the Work Pack before the loss. `removed`
+    is the lost PC. `review` is every PC but `successor` that this PC first saw listed in a
+    directory it enrolled with or adopted at or after `lost_at`, by its own clock then
+    (`PinStore::first_listed`, table `device_listed`, migration 0012, every adopted serial
+    included). A PC listed between this PC's last sync and the loss is honest and also first seen
+    after the loss, so `review` is for the person to confirm, not removed by default. A PC that did
+    not see the lost PC listed before the loss is refused `NOT_SYNCED_BEFORE_THE_LOSS`. A
+    countersigned proposal was not taken: it needs a new object kind the hosted Work Pack does not
+    store. `proposed_keep` and `proposed_removals` stay, marked as shortcuts, for the desktop. Two
+    first versions were replaced after review: one recorded listing times per Work Pack at pull
+    time, which named an honest PC listed long before the loss in a Work Pack first pulled after
+    it, and neither pulled first. Model (`proposals.py`, switch `held`, 400 seeds): a thief's event
+    kept in 147, an honest PC proposed in 268 and a puppet missed in 66 with the rule off; none of
+    the three with it on. Cost: `keep` is the last event the team PC held before the loss (older
+    than the lost PC's last in 172 of the model's sparse-pull histories), and a PC that pulled
+    nothing before the loss cannot propose (92).
+71. **The successor refuses a state it cannot seal or rotate on (finding B2).**
+    `WorkPackSync::take_over_removing` refuses `TAKE_OVER_UNSEALABLE`, writing nothing, when the
+    take-over's key epoch (`Fold::take_over_epoch`, the epoch of the state it keeps) is one this PC
+    holds no key for, or `u32::MAX`, after which no rotation can follow.
+72. **B3 needs no new confirmation rule.** With the proposal from a team PC, the thief's back-dated
+    request is cut. A request the person keeps anyway is still confirmed only by entry 60's rule:
+    the creator's PC, counting the organisation's retention from when it first held the close.
+73. **Successors of a forked or re-rooted chain are found by search (finding C1; changes 64).**
+    `own_chains` splits every all-Authority device's `own_prev` forest into chains (a root, or an
+    event whose previous one has another first next event, down each first next event).
+    `successors` binary-searches each chain for its first event with `x` in its past and keeps it
+    when its previous event lacks `x`; alive is a prefix of each chain unless the device
+    re-anchored, which keeps the scan.
+74. **The succession report is capped in an order no writer chooses (finding C1, and the review of
+    the first cap).** One fork on the spine and a second root per device re-enabled the report:
+    1,005 events took about 8 s, 125,884,767 link visits against the bound 257,280. The report now
+    checks attested take-overs first and always, then the changes of devices the spine did not
+    remove, then the rest, each class in causal order. Once the walks of the last two classes reach
+    half the invariant 9 bound (`2 * 64 * events`), counted apart from the fold's own work, the
+    changes left are listed in `Reports::succession_unchecked`; `new_since` raises the list again
+    when new names join it. The fold is a function of the set, so every PC holding the same events
+    computes the same cut. A first cap that counted the fold's work and checked in causal order let
+    a removed thief's flood before a concurrent take-over keep that take-over out of the report
+    (model `report_cap.py`; Rust
+    `a_flood_of_hand_overs_before_a_concurrent_take_over_cannot_keep_it_out_of_the_report`, red on
+    that cap). The incremental walk was not taken: each change's own past is a different scope.
+75. **A directory's bytes are right when they are a directory of the named serial under the
+    pinned key (findings D1, D2; changes ADR-0042's put-back).** Serial 1's bytes under serial 2's
+    name verified under the pinned key, so no PC put serial 2 back (D2): they are now set aside.
+    Any bytes that are not a directory of the named serial under the pinned key are set aside and
+    the PC's own directory put back, a directory under another key included. Two first versions
+    were replaced after review. One took a directory under a key the PC re-pinned away from as
+    right: after a theft that key is the thief's. The other left a directory under the key its own
+    bytes carry when the folder showed it had been set aside before: that trusts a stranger's key,
+    and the folder's set-aside files are the attacker's to plant or delete. D1 is admitted until
+    the last PC re-pins: a re-pinned PC and one not yet re-pinned cannot tell each other's key from
+    a stranger's, so they exchange the directory on each sync until both have re-pinned, with at
+    most two set-aside files (76). Pinned by
+    `r44_d1_two_honest_pcs_pinned_to_two_authority_keys_stop_undoing_each_other_once_both_re_pin`.
+76. **Set-aside files are named by their bytes.** `.set-aside.<SHA-256 of the bytes>`: the same
+    bytes set aside again, by this PC or another, leave one file, and the process-and-counter name
+    two PCs could share is gone.
+77. **N-19 needs more than half of the devices (finding N1; changes 44).** For an even count the
+    median is the middle value nearer zero, and zero when the two lie on either side of it, not
+    their mean. One colleague who wrote offline and uploaded hours late no longer raises it.
+78. **Finding N2, admitted.** From arrival times alone, a clock hours ahead on a tender whose
+    writers write further apart than that is F5's right clock on a PC that was away, which must
+    not raise N-19. It is raised once the others write closer together than the clock is off.
+    Pinned by `n2_admitted_a_clock_hours_ahead_on_a_tender_whose_writers_write_further_apart_raises_no_n_19`.
+79. **The review's other suspected items.** `App::take_over` now names the PCs to remove
+    (ADR-0047). The macOS key store ignoring the data folder and junk Work Pack folders folded on
+    every sync are in the desktop, which another owner edits; not changed. K3 by a race on a transport that cannot delete: the
+    members refuse the thief's key by entry 67; on the hosted Work Pack the successor cannot grant
+    before the operator names it in the registry and the thief cannot after, so the race has no
+    window there. The set-aside name collision is entry 76.

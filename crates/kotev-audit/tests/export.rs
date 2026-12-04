@@ -40,7 +40,10 @@ fn c_14_an_export_of_a_scripted_tender_holds_fingerprints_and_no_tender_content(
     for event in &world.events {
         clock.set(event.payload.written_at);
         match event.payload.body.clone() {
-            EventBody::TenderCreated(tender) => workpack_id = service.create(&actor, tender, |_| Ok(())).unwrap(),
+            EventBody::TenderCreated(tender) => {
+                workpack_id =
+                    service.create(&actor, tender, kotev_testkit::fixtures::key_commitment(), |_| Ok(())).unwrap();
+            }
             body => {
                 service.execute(workpack_id, &actor, body).unwrap();
             }

@@ -45,9 +45,10 @@ use std::rc::Rc;
 
 use crate::error::DomainError;
 use crate::event::{
-    Draft, EventBody, EventPayload, MAX_AFTER, RULES_VERSION, RecordedEvent, ShredReason, TenderShredRequested,
+    Draft, EventBody, EventPayload, MAX_AFTER, RULES_VERSION, RecordedEvent, ShredReason, TakeOver,
+    TenderShredRequested,
 };
-use crate::ids::{DeviceId, EventId, Salt, WorkpackId};
+use crate::ids::{DeviceId, EventId, KeyCommitment, Salt, WorkpackId};
 use crate::org::{Actor, Role};
 use crate::state::{Author, Place, TenderState};
 use crate::tender::TenderStatus;
@@ -110,6 +111,10 @@ pub struct Reports {
     /// Changes of sequencer that their own past accepts and the whole set does not, each with
     /// the concurrent changes that won.
     pub succession_conflict: BTreeMap<EventId, BTreeSet<EventId>>,
+    /// Changes of sequencer the fold did not check for `succession_conflict`, because walking the
+    /// past of each of thousands would cost every fold seconds. Attested take-overs are always
+    /// checked. A non-empty set is itself a sign that a device floods hand-overs.
+    pub succession_unchecked: BTreeSet<EventId>,
     /// Take-overs, each with the spine events of `from` it removes.
     pub spine_cut: BTreeMap<EventId, BTreeSet<EventId>>,
     /// Spine events whose `order` was not the batch they close in a topological order.
@@ -131,6 +136,7 @@ impl Reports {
             contested: changed(&self.contested, &before.contested),
             anchor_forked: changed(&self.anchor_forked, &before.anchor_forked),
             succession_conflict: changed(&self.succession_conflict, &before.succession_conflict),
+            succession_unchecked: self.succession_unchecked.difference(&before.succession_unchecked).copied().collect(),
             spine_cut: changed(&self.spine_cut, &before.spine_cut),
             order_invalid: self.order_invalid.difference(&before.order_invalid).copied().collect(),
         }
@@ -168,6 +174,8 @@ pub struct Fold {
     epochs: Vec<u32>,
     /// Every epoch named by a rotation held here, removed and refused ones included.
     named_epochs: BTreeSet<u32>,
+    /// The key commitment of the creation, for epoch 1, and of each applied rotation, for its epoch.
+    key_commitments: BTreeMap<u32, KeyCommitment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +208,23 @@ impl Fold {
     pub fn next_epoch(&self, taken: impl Fn(u32) -> bool) -> Option<u32> {
         let current = self.state.tender.as_ref()?.key_epoch;
         (current.checked_add(1)?..=u32::MAX).find(|e| !self.named_epochs.contains(e) && !taken(*e))
+    }
+
+    /// The key the event that started `epoch` commits to: the creation for epoch 1, the applied
+    /// rotation that names it for a later one. `None` when no such event counts here.
+    pub fn key_commitment(&self, epoch: u32) -> Option<KeyCommitment> {
+        self.key_commitments.get(&epoch).copied()
+    }
+
+    /// The key epoch a take-over is sealed under: that of the state it leaves, since a rotation it
+    /// cuts may have a key nobody but the thief holds, or none.
+    pub fn take_over_epoch(&self, take_over: &TakeOver) -> u32 {
+        let (stays, _, _) = self.cut_by(take_over.from, take_over.keep);
+        self.epochs
+            .get(stays.saturating_sub(1))
+            .copied()
+            .or_else(|| self.state.tender.as_ref().map(|t| t.key_epoch))
+            .unwrap_or(1)
     }
 
     pub fn rejected(&self) -> impl Iterator<Item = Rejection> + '_ {
@@ -275,18 +300,13 @@ impl Fold {
             _ if sequencer => self.batch_of(&after, None),
             _ => Vec::new(),
         };
-        // A take-over is sealed under the key epoch of the state it leaves: a rotation it cuts may
-        // have a key nobody but the thief holds, or none.
         let key_epoch = match &body {
-            EventBody::TakeOver(take_over) => {
-                let (stays, _, _) = self.cut_by(take_over.from, take_over.keep);
-                self.epochs.get(stays.saturating_sub(1)).copied()
-            }
-            _ => None,
+            EventBody::TakeOver(take_over) => self.take_over_epoch(take_over),
+            _ => self.state.tender.as_ref().map_or(1, |t| t.key_epoch),
         };
         Ok(Draft {
             workpack_id,
-            key_epoch: key_epoch.or_else(|| self.state.tender.as_ref().map(|t| t.key_epoch)).unwrap_or(1),
+            key_epoch,
             device_id,
             payload: EventPayload {
                 rules: RULES_VERSION,
@@ -297,6 +317,7 @@ impl Fold {
                 after,
                 written_at: now,
                 order,
+                key_commitment: None,
                 body,
             },
         })
@@ -443,21 +464,25 @@ fn causal_pasts(
     past
 }
 
+/// Each device whose events are all Authority acts, as `own_prev` chains: a chain runs from a
+/// root, or from an event whose previous one has another next event, down each first next event.
+/// Every event is on one chain, so a fork or a second root only adds a chain.
 fn own_chains(
     events: &[&RecordedEvent],
     by_device: &BTreeMap<DeviceId, Vec<usize>>,
     own: &[Option<usize>],
     own_children: &[Vec<usize>],
-) -> BTreeMap<DeviceId, Vec<usize>> {
+) -> BTreeMap<DeviceId, Vec<Vec<usize>>> {
     let mut chains = BTreeMap::new();
     for (device, mine) in by_device {
-        let mut roots = mine.iter().copied().filter(|&i| own[i].is_none());
-        let (Some(root), None) = (roots.next(), roots.next()) else { continue };
-        if mine.iter().any(|&i| own_children[i].len() > 1 || events[i].payload.office != Role::Authority) {
+        if mine.iter().any(|&i| events[i].payload.office != Role::Authority) {
             continue;
         }
-        let chain: Vec<usize> = std::iter::successors(Some(root), |&i| own_children[i].first().copied()).collect();
-        chains.insert(*device, chain);
+        let heads = mine.iter().copied().filter(|&i| own[i].is_none_or(|p| own_children[p].first() != Some(&i)));
+        let split = heads
+            .map(|head| std::iter::successors(Some(head), |&i| own_children[i].first().copied()).collect())
+            .collect();
+        chains.insert(*device, split);
     }
     chains
 }
@@ -661,8 +686,8 @@ struct Graph<'a> {
     own: Vec<Option<usize>>,
     own_children: Vec<Vec<usize>>,
     by_device: BTreeMap<DeviceId, Vec<usize>>,
-    /// Each device whose events are one `own_prev` chain of Authority acts, root first.
-    chains: BTreeMap<DeviceId, Vec<usize>>,
+    /// Each device whose events are all Authority acts, as `own_prev` chains, each from its head.
+    chains: BTreeMap<DeviceId, Vec<Vec<usize>>>,
     take_overs: Vec<usize>,
     rotations: Vec<usize>,
     creation: Option<usize>,
@@ -1024,9 +1049,7 @@ impl<'a> Graph<'a> {
     }
 
     /// The first place on `chain` whose event has `x` in its past. A chain event's past holds its
-    /// own previous event and that event's past, so the places that have `x` are a suffix. What
-    /// a scope holds and a removal keeps are pasts too, so unless the device re-anchored, what is
-    /// alive on its chain is a prefix, and the event here is its only successor or none is.
+    /// own previous event and that event's past, so the places that have `x` are a suffix.
     fn first_with_in_past(&self, chain: &[usize], x: usize) -> usize {
         chain.partition_point(|&j| !self.past[j].has(x))
     }
@@ -1037,6 +1060,10 @@ impl<'a> Graph<'a> {
 
     /// The sequencer's next events on the spine after `x`: its own next events when `x` is
     /// its own, else its first events that have `x` in their past. Only Authority events.
+    ///
+    /// What a scope holds and a removal keeps are pasts, so unless the device re-anchored, what
+    /// is alive on each of its chains is a prefix. A first event is then the first event of a
+    /// chain that has `x` in its past while its previous event does not, found by binary search.
     fn successors(&self, x: usize, cur: DeviceId, scope: Scope, walk: &Walk) -> Vec<usize> {
         let fits = |j: &usize| self.alive(scope, walk, *j) && self.events[*j].payload.office == Role::Authority;
         if self.device(x) == cur {
@@ -1044,9 +1071,18 @@ impl<'a> Graph<'a> {
             return self.own_children[x].iter().copied().filter(fits).collect();
         }
         let anchored = walk.anchors.iter().any(|(d, _, _)| *d == cur);
-        if let Some(chain) = self.chains.get(&cur).filter(|_| !anchored) {
-            self.count(chain.len().ilog2() as usize + 1);
-            return chain.get(self.first_with_in_past(chain, x)).copied().filter(fits).into_iter().collect();
+        if let Some(chains) = self.chains.get(&cur).filter(|_| !anchored) {
+            let mut first: Vec<usize> = chains
+                .iter()
+                .filter_map(|chain| {
+                    self.count(chain.len().ilog2() as usize + 1);
+                    let j = *chain.get(self.first_with_in_past(chain, x))?;
+                    self.own[j].is_none_or(|p| !self.past[p].has(x)).then_some(j)
+                })
+                .filter(fits)
+                .collect();
+            first.sort_unstable();
+            return first;
         }
         let mine = self.by_device.get(&cur).map_or(&[][..], Vec::as_slice);
         self.count(mine.len());
@@ -1171,6 +1207,7 @@ impl<'a> Graph<'a> {
             tender.status = TenderStatus::Shredded;
             tender.shredded_at = Some(shred.at);
         }
+        let key_commitments = self.key_commitments(&judged);
         let mut named = Bits::new(n);
         for i in live.ones() {
             self.parents[i].iter().for_each(|&p| named.set(p));
@@ -1203,7 +1240,21 @@ impl<'a> Graph<'a> {
             holders: walk.holders.clone(),
             epochs,
             named_epochs: self.rotations.iter().filter_map(|&r| self.rotation_epoch(r)).collect(),
+            key_commitments,
         }
+    }
+
+    /// The key commitment of the applied creation, for epoch 1, and of each applied rotation.
+    fn key_commitments(&self, judged: &[Judged]) -> BTreeMap<u32, KeyCommitment> {
+        judged
+            .iter()
+            .filter(|j| j.verdict.is_ok())
+            .filter_map(|j| {
+                let i = self.index[&j.event_id];
+                let epoch = if Some(i) == self.creation { Some(1) } else { self.rotation_epoch(i) };
+                Some((epoch?, self.events[i].payload.key_commitment?))
+            })
+            .collect()
     }
 
     fn judge(
@@ -1381,13 +1432,43 @@ impl<'a> Graph<'a> {
     /// Each change of sequencer that its own past accepts and the whole set does not, unless an
     /// accepted change saw it. Without an attested take-over held and a fork on the spine there is
     /// none: a change's own past then walks the whole spine up to the last spine event it holds.
+    ///
+    /// Each change costs a walk of its own past, so a flood of hand-overs is capped, in an order no
+    /// writer chooses: attested take-overs first and always, since only the recovery key makes them,
+    /// then the changes of devices the spine did not remove, then the rest, each class in causal
+    /// order. Once the walks of the last two classes reach half the cost invariant 9 allows, the
+    /// changes left are listed in `succession_unchecked`. The fold's own work is not counted; the
+    /// walks of attested take-overs are, though they always run.
     fn report_succession_conflicts(&self, walk: &Walk, reports: &mut Reports) {
-        let changes = self.topo.iter().copied().filter(|&i| {
-            matches!(self.events[i].payload.body, EventBody::HandOver(_) | EventBody::TakeOver(_))
-                && self.events[i].payload.office == Role::Authority
-        });
+        let budget = 2 * 64 * self.events.len() as u64;
         let unseen = |x: &usize| !walk.accepted.iter().any(|&a| a == *x || self.past[a].has(*x));
-        for x in changes.filter(unseen) {
+        let mut changes: Vec<(u8, usize)> = self
+            .topo
+            .iter()
+            .copied()
+            .filter(|&i| {
+                matches!(self.events[i].payload.body, EventBody::HandOver(_) | EventBody::TakeOver(_))
+                    && self.events[i].payload.office == Role::Authority
+            })
+            .filter(unseen)
+            .map(|x| {
+                let class = if self.take_overs.binary_search(&x).is_ok() {
+                    0
+                } else if walk.kept.contains_key(&self.device(x)) {
+                    2
+                } else {
+                    1
+                };
+                (class, x)
+            })
+            .collect();
+        changes.sort_by_key(|&(class, _)| class);
+        let started = self.walk_visits.get();
+        for (class, x) in changes {
+            if class > 0 && self.walk_visits.get() - started >= budget {
+                reports.succession_unchecked.insert(self.name(x));
+                continue;
+            }
             if self.walk_uncached(Scope::Upto(x)).accepted.contains(&x) {
                 let concurrent =
                     walk.accepted.iter().copied().filter(|&c| !self.past[c].has(x) && !self.past[x].has(c));

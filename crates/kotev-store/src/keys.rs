@@ -18,12 +18,16 @@
 //! copy or backup of the file. Those are ciphertext under the store key. Full-disk encryption
 //! and not backing up the store file are the measures for them.
 
+use std::collections::BTreeMap;
+
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::enrolment::{PinStore, Pinned};
 use kotev_crypto::vault::{KEY_CONFLICT, VAULT_CORRUPT};
 use kotev_crypto::{ContentKey, KeyVault, VerifyingKey};
+use kotev_domain::ids::DeviceId;
 use kotev_domain::ids::WorkpackId;
+use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
@@ -125,6 +129,34 @@ impl PinStore for Store {
             })
         })
         .transpose()
+    }
+
+    fn first_listed(&self) -> PortResult<BTreeMap<DeviceId, UtcMillis>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached("SELECT device_id, first_listed_at FROM device_listed")
+            .map_err(db("read when devices were first listed"))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .map_err(db("read when devices were first listed"))?;
+        rows.map(|row| {
+            let (device_id, at) = row.map_err(db("read when a device was first listed"))?;
+            Ok((device_id.parse().map_err(|_| PIN_CORRUPT)?, UtcMillis::new(at).map_err(|_| PIN_CORRUPT)?))
+        })
+        .collect()
+    }
+
+    fn record_listed(&self, devices: &[DeviceId], at: UtcMillis) -> PortResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(db("begin recording listed devices"))?;
+        for device_id in devices {
+            tx.execute(
+                "INSERT INTO device_listed (device_id, first_listed_at) VALUES (?1, ?2) ON CONFLICT (device_id) DO NOTHING",
+                params![device_id.to_string(), at.get()],
+            )
+            .map_err(db("record a listed device"))?;
+        }
+        tx.commit().map_err(db("commit the listed devices"))
     }
 
     fn pin(&self, pinned: &Pinned) -> PortResult<()> {

@@ -5,6 +5,7 @@
 //! local store and writes the audit entry when a pinned key is replaced. Every device a sync
 //! round trusts comes from here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kotev_app::ports::{AuditLog, Clock, Digest as _, PortError, PortErrorKind, PortResult};
@@ -14,6 +15,7 @@ use kotev_crypto::enrolment::{self, NOT_ENROLLED, PinStore, Pinned, RePin};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::DeviceId;
 use kotev_domain::tender::NonEmptyText;
+use kotev_domain::time::UtcMillis;
 
 /// The audit entry written when the key holder confirms a new Authority key. Its object is
 /// the new key's short code, and its payload hash is that of the directory that was imported.
@@ -62,6 +64,7 @@ impl OrgDirectory {
             })?;
         }
         self.pins.pin(&enrolled.pinned)?;
+        self.record_listed(&enrolled.directory)?;
         Ok(enrolled.directory)
     }
 
@@ -70,7 +73,19 @@ impl OrgDirectory {
     pub fn adopt(&self, directory_bytes: &[u8]) -> PortResult<VerifiedDirectory> {
         let (next, verified) = enrolment::adopt(&self.pinned()?, directory_bytes)?;
         self.pins.pin(&next)?;
+        self.record_listed(&verified)?;
         Ok(verified)
+    }
+
+    /// When this PC first saw each device listed in a directory it enrolled with or adopted, by
+    /// its own clock then, which a thief cannot set.
+    pub fn first_listed(&self) -> PortResult<BTreeMap<DeviceId, UtcMillis>> {
+        self.pins.first_listed()
+    }
+
+    fn record_listed(&self, directory: &VerifiedDirectory) -> PortResult<()> {
+        let devices: Vec<DeviceId> = directory.entries().iter().map(|entry| entry.device.device_id).collect();
+        self.pins.record_listed(&devices, self.clock.now())
     }
 
     /// The directory in force, checked again under the pinned key.

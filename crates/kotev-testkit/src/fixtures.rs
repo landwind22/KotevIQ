@@ -1,6 +1,6 @@
 //! Small deterministic values for tests.
 
-use kotev_domain::ids::{Attestation, EventId, EvidenceId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{Attestation, EventId, EvidenceId, KeyCommitment, Uuid7, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, EvidenceRef, NonEmptyText, Sha256Hex};
 use kotev_domain::time::{PlainDate, TzName, UtcMillis};
 
@@ -36,6 +36,11 @@ pub const fn workpack(n: u64) -> WorkpackId {
 /// A stand-in for the recovery key's attestation, for tests of the rules that trust one.
 pub const fn attestation() -> Attestation {
     Attestation::from_bytes([0xa7; 64])
+}
+
+/// A stand-in for the commitment to a tender's first key, for tests that grant no key.
+pub const fn key_commitment() -> KeyCommitment {
+    KeyCommitment::from_bytes([0x6b; 32])
 }
 
 pub const fn event(n: u64) -> EventId {

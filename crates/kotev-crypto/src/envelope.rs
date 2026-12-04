@@ -297,6 +297,19 @@ where
     Ok(Signed { meta, content: wire.content_hash, nonce, ciphertext, attestation })
 }
 
+/// The device that wrote the creation of `workpack_id`, when the bytes stored under `event_id`
+/// claim, by their clear fields, to be that creation: the name the author and the content hash
+/// give under the all-zero Work Pack field is the Work Pack's. Nothing is verified; [`open`] checks
+/// the envelope.
+pub fn claimed_creator(bytes: &[u8], workpack_id: WorkpackId, event_id: EventId) -> Option<DeviceId> {
+    let wire: Wire = serde_json::from_slice(bytes).ok()?;
+    let meta = wire.meta();
+    (meta.workpack_id == workpack_id
+        && meta.event_id == event_id
+        && names::creation_workpack(meta.key_epoch, meta.device_id, wire.content_hash) == workpack_id)
+        .then_some(meta.device_id)
+}
+
 /// Checks an envelope stored under the name `event_id` without any content key, and returns
 /// its clear fields.
 ///

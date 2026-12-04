@@ -8,15 +8,17 @@ use std::fmt;
 use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::WorkpackId;
+use kotev_domain::ids::{KeyCommitment, WorkpackId};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+use crate::digest::sha256;
 use crate::entropy::Entropy;
 use crate::framing::Framed;
 
 pub(crate) const KEY_LEN: usize = 32;
 pub(crate) const NONCE_LEN: usize = 24;
 pub(crate) const TAG_LEN: usize = 16;
+const COMMITMENT_DOMAIN: &str = "KotevIQ/key-commitment/v1";
 
 /// The message is too long for one AEAD call.
 pub const ENCRYPTION_FAILED: PortError = PortError::new(PortErrorKind::Invalid, "encryption");
@@ -75,6 +77,22 @@ impl ContentKey {
     /// The Work Pack and epoch this key belongs to.
     pub const fn id(&self) -> ContentKeyId {
         self.id
+    }
+
+    /// What the event that starts this key's epoch carries: SHA-256 over a fixed domain, the epoch
+    /// and the key. It binds the key, and it hides it, since the key is 32 uniformly random bytes.
+    /// The Work Pack is left out: the creation commits to its key before its own name, the Work
+    /// Pack's ID, exists.
+    pub fn commitment(&self) -> KeyCommitment {
+        let framed = Framed::new(COMMITMENT_DOMAIN, &[&self.id.epoch.to_le_bytes(), &self.secret]);
+        KeyCommitment::from_bytes(sha256(framed.as_bytes()))
+    }
+
+    /// The same key under the Work Pack a creation named. A new tender's first key is made, and
+    /// committed to, before that name exists.
+    #[must_use]
+    pub fn in_workpack(&self, workpack_id: WorkpackId) -> Self {
+        Self::from_secret(ContentKeyId { workpack_id, ..self.id }, &self.secret)
     }
 
     pub(crate) const fn secret(&self) -> &[u8; KEY_LEN] {

@@ -97,9 +97,9 @@ fn list_puppet(s: &mut Scene, key: KeyId, role: Role) -> Peer {
 /// The ceremony of the UC-13 tests: a new PC for the Authority key, a directory it signs with the
 /// stolen PC (and each `also` PC) inactive, a re-pin on every team PC, two shares, the keys back,
 /// and a take-over from the sequencer of the successor's view keeping the stolen PC's last event
-/// before the loss and removing the PCs its software proposes and the person confirms. Then the
-/// successor rotates the key, removing every inactive PC named. Returns what the successor's
-/// software proposed to remove.
+/// before the loss and removing the PCs the bid manager's PC, which synced before the loss,
+/// proposes (ADR-0048) and the person confirms. Then the successor rotates the key, removing
+/// every inactive PC named. Returns what the bid manager's PC proposed to remove or review.
 fn take_over(s: &mut Scene, also: &[DeviceId]) -> BTreeSet<DeviceId> {
     let wp = s.team.workpack_id();
     let (authority, bm, hse, fin) =
@@ -129,12 +129,14 @@ fn take_over(s: &mut Scene, also: &[DeviceId]) -> BTreeSet<DeviceId> {
     successor.sync.recover_keys(wp, &recovery, &old_directory).unwrap();
     successor.clock.set(later(&s.team, 40));
     successor.pull(wp);
-    let keep = successor.service.proposed_keep(wp, s.thief.device_id(), s.lost_at).unwrap();
+    let proposal = s.team.peer(bm).sync.take_over_proposal(wp, s.thief.device_id(), s.lost_at, successor.device_id());
+    let kotev_app::TakeOverProposal { keep, removed, review } = proposal.unwrap();
+    let keep = keep.known().unwrap();
     assert_eq!(keep, Some(s.flagged), "the stolen PC's last event before the loss");
     let from = successor.fold(wp).sequencer.unwrap();
-    let proposed =
-        successor.service.proposed_removals(wp, s.thief.device_id(), s.lost_at, successor.device_id()).unwrap();
-    assert!(proposed.contains(&s.thief.device_id()), "the stolen PC is proposed");
+    assert_eq!(removed, BTreeSet::from([s.thief.device_id()]), "the stolen PC is proposed");
+    // The person removes every PC to review that nobody in the team recognises.
+    let proposed: BTreeSet<DeviceId> = removed.into_iter().chain(review).collect();
     assert!(proposed.iter().all(|d| *d == s.thief.device_id() || also.contains(d)), "no honest PC: {proposed:?}");
     let removed = proposed.iter().chain(also).copied().collect();
     let body = TakeOver { from, keep, removed };
@@ -262,7 +264,7 @@ fn p1_a_take_over_removes_the_puppet_member_its_software_proposed_with_its_docum
     let added = s.team.write_on(&puppet, doc(2));
     assert_eq!(puppet.sync.push().stopped, None);
     let proposed = take_over(&mut s, &[puppet.device_id()]);
-    assert!(proposed.contains(&puppet.device_id()), "the successor's software proposes the puppet");
+    assert!(proposed.contains(&puppet.device_id()), "the team PC's proposal names the puppet");
     let mut counted = Vec::new();
     for key in [s.team.world.authority, s.team.world.bid_manager, s.team.world.hse_lead, s.team.world.finance_lead] {
         if s.team.fold(key).applied().any(|e| e == added) {
@@ -297,4 +299,18 @@ fn k2_a_rotation_skips_an_epoch_that_only_key_grants_or_this_pcs_vault_used() {
         assert_eq!(team.fold(key).state.tender.unwrap().key_epoch, 4, "{key}: epochs 2 and 3 are skipped");
     }
     assert!(team.peer(bm).holds_key(wp, 4), "the bid manager takes the fresh key");
+}
+
+/// ADR-0048: the take-over proposal pulls first. The bid manager's PC last synced before the thief
+/// listed a puppet. Asked for the proposal, it takes the thief's directory, first sees the puppet
+/// after the loss, and names it among the PCs to review.
+#[test]
+fn a_take_over_proposal_pulls_first_so_a_puppet_listed_since_the_last_sync_is_in_it() {
+    let mut s = stolen();
+    let wp = s.team.workpack_id();
+    let bm = s.team.world.bid_manager;
+    let puppet = list_puppet(&mut s, id(9_001), Role::DepartmentLead);
+    let proposal = s.team.peer(bm).sync.take_over_proposal(wp, s.thief.device_id(), s.lost_at, id(301)).unwrap();
+    assert!(proposal.review.contains(&puppet.device_id()), "{proposal:?}");
+    assert_eq!(proposal.keep, kotev_app::ProposedKeep::Event(s.flagged));
 }

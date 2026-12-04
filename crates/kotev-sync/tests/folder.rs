@@ -129,6 +129,26 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1, "nothing was written outside");
 }
 
+/// ADR-0048: a set-aside file is named by its bytes, so bytes set aside again, by this PC or
+/// another, leave one file, and two PCs never collide on a name.
+#[test]
+fn the_same_bytes_set_aside_twice_leave_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let pack = workpack(5);
+    let name = ObjectName::directory(2);
+    for bytes in [&b"swapped in"[..], b"swapped in", b"swapped in again"] {
+        folder.put(pack, &name, bytes).unwrap();
+        folder.set_aside(pack, &name, bytes).unwrap();
+    }
+    let set_aside = std::fs::read_dir(dir.path().join(pack.to_string()).join("directory"))
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".set-aside"))
+        .count();
+    assert_eq!(set_aside, 2, "one file for each set of bytes");
+    assert!(!folder.list(pack).unwrap().contains(&name));
+}
+
 #[test]
 fn set_aside_takes_a_damaged_file_out_of_the_listing_only_while_it_holds_the_bytes_seen() {
     let dir = tempfile::tempdir().unwrap();

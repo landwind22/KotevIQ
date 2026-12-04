@@ -22,22 +22,23 @@
 //! and the key grants before the event that needs them, and a pull takes directories first,
 //! then grants, then events, then section files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kotev_app::ports::{
     Envelopes, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
 };
-use kotev_app::{AppError, WorkPackService};
+use kotev_app::{AppError, NOT_SYNCED_BEFORE_THE_LOSS, TakeOverProposal, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
-use kotev_crypto::directory::VerifiedDirectory;
+use kotev_crypto::directory::{self, VerifiedDirectory};
 use kotev_crypto::grant::GrantTo;
 use kotev_crypto::recovery::RecoveryKey;
+use kotev_crypto::vault::MemoryKeyVault;
 use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, ShredReason, TakeOver, TenderCreated, TenderShredRequested};
-use kotev_domain::fold::{Rejection, Reports};
-use kotev_domain::ids::{ContentHash, DeviceId, EventId, VersionId, WorkpackId};
+use kotev_domain::fold::{Fold, Rejection, Reports};
+use kotev_domain::ids::{ContentHash, DeviceId, EventId, KeyCommitment, VersionId, WorkpackId};
 use kotev_domain::org::Actor;
 use kotev_domain::time::UtcMillis;
 
@@ -63,6 +64,31 @@ pub const SECTION_FILE_NOT_LISTED: PortError =
 pub const KEY_NOT_GRANTED: PortError =
     PortError::new(PortErrorKind::NotFound, "no grant of the tender's key to this pc");
 
+/// The key a grant holds is not the one the event that began its epoch commits to: the creation
+/// for epoch 1, the rotation the fold counts for a later epoch. Whoever may grant cannot hand out a
+/// key of its own making. A pull sets the grant aside, so the Authority's PC grants the slot again.
+pub const KEY_NOT_COMMITTED: PortError =
+    PortError::new(PortErrorKind::Corrupt, "granted key is not the one its epoch's first event commits to");
+/// The tender's creation, as the Work Pack stores it, does not open with a first key that a device
+/// other than the creation's writer granted. Only that writer can seal a copy of the creation under
+/// another key, so the Work Pack may hold such a copy: the grant waits, nothing is set aside, and
+/// the Authority's PC puts back the creation it holds.
+pub const CREATION_DOES_NOT_OPEN: PortError =
+    PortError::new(PortErrorKind::NotFound, "the stored creation does not open with this first key yet");
+/// A recovery could not fold or pull the Work Pack for a reason other than the transport or a
+/// key. The keys it took stay in the vault, and running it again goes on from there.
+pub const RECOVERY_PULL_FAILED: PortError =
+    PortError::new(PortErrorKind::Unavailable, "the recovery could not pull the work pack");
+/// A take-over is sealed under the key epoch of the state it leaves. This PC holds no key of
+/// that epoch, so it could not upload the take-over, or the epoch is the last, so no rotation
+/// could follow it. A thief's rotation is behind both: keep an earlier event.
+pub const TAKE_OVER_UNSEALABLE: PortError =
+    PortError::new(PortErrorKind::Invalid, "the take-over keeps a state this pc cannot seal or rotate on");
+/// No event this PC holds and counts commits to a key of the grant's epoch yet, or, for epoch 1,
+/// the Work Pack does not list the creation yet.
+pub const NO_COMMITMENT_YET: PortError =
+    PortError::new(PortErrorKind::NotFound, "no held event commits to a key of this epoch yet");
+
 /// Refusals that prove an envelope is not what any author stored under its name: no
 /// registered device signed these bytes for it. The PC that meets one sets the bytes aside.
 const DAMAGED_EVENT: [PortError; 5] = [
@@ -76,7 +102,7 @@ const DAMAGED_EVENT: [PortError; 5] = [
 const DAMAGED_OBJECT: [PortError; 1] = [object::OBJECT_FINGERPRINT];
 /// A grant in this PC's own slot that it cannot use is of use to nobody, so it is set aside
 /// and the Authority's PC grants the slot again.
-const DAMAGED_GRANT: [PortError; 8] = [
+const DAMAGED_GRANT: [PortError; 9] = [
     grant::MALFORMED,
     grant::NOT_CANONICAL,
     grant::WRONG_WORKPACK,
@@ -85,6 +111,7 @@ const DAMAGED_GRANT: [PortError; 8] = [
     grant::FOR_ANOTHER_RECIPIENT,
     grant::SEALED_KEY,
     grant::GRANTER_NOT_ALLOWED,
+    KEY_NOT_COMMITTED,
 ];
 /// A recovery grant no device in the Authority's newest directory signed for its slot.
 const DAMAGED_RECOVERY_GRANT: [PortError; 6] = [
@@ -215,15 +242,16 @@ pub struct WorkPackSync {
 
 impl WorkPackSync {
     /// Opens a new Work Pack: writes the `TenderCreated` event, whose name is the new Work
-    /// Pack's ID, and keeps the tender's first content key in the vault before that event is
-    /// stored. Returns the Work Pack's ID.
+    /// Pack's ID and which commits to the tender's first content key, and keeps that key in the
+    /// vault before the event is stored. Returns the Work Pack's ID.
     ///
     /// The next push grants the key to every active device and to the recovery slot before
     /// it uploads that event, so this works offline.
     pub fn open_work_pack(&self, actor: &Actor, tender: TenderCreated) -> Result<WorkpackId, AppError> {
         let mut kept = None;
-        let opened = self.service.create(actor, tender, |workpack_id| {
-            let key = ContentKey::first(workpack_id, self.entropy.as_ref())?;
+        let first = ContentKey::first(WorkpackId::ZERO, self.entropy.as_ref())?;
+        let opened = self.service.create(actor, tender, first.commitment(), |workpack_id| {
+            let key = first.in_workpack(workpack_id);
             self.vault.store(&key)?;
             kept = Some(key.id());
             Ok(())
@@ -267,22 +295,53 @@ impl WorkPackSync {
             fold.next_epoch(|epoch| used.contains(&epoch) || in_vault(epoch)).ok_or(rotation::EPOCH_EXHAUSTED)?;
         let rotation = rotation::rotate(&current, next, &self.directory.current()?, removed, self.entropy.as_ref())?;
         self.vault.store(&rotation.next_key)?;
-        let written = self.service.execute(workpack_id, actor, EventBody::KeyEpochRotated(rotation.event));
+        let written = self.service.rotate(workpack_id, actor, rotation.event, rotation.next_key.commitment());
         if written.is_err() {
             self.vault.delete(rotation.next_key.id())?;
         }
         written
     }
 
+    /// UC-13, run on a team PC that synced before the loss: what to keep with a take-over from the
+    /// lost PC, and which PCs to remove, from this PC's own clock. It pulls first, so it sees every
+    /// directory and event in the Work Pack. `keep` is [`WorkPackService::keep_held_before`]. The
+    /// lost PC is removed, and every PC but `successor` that this PC first saw listed in a directory
+    /// at or after `lost_at` is for the person to review. A PC listed before the loss is never
+    /// proposed, whenever it first wrote. Refused [`NOT_SYNCED_BEFORE_THE_LOSS`] on a PC that did
+    /// not see the lost PC listed before the loss, such as the successor's.
+    pub fn take_over_proposal(
+        &self,
+        workpack_id: WorkpackId,
+        lost: DeviceId,
+        lost_at: UtcMillis,
+        successor: DeviceId,
+    ) -> Result<TakeOverProposal, AppError> {
+        self.pull(workpack_id)?;
+        let listed = self.directory.first_listed()?;
+        if listed.get(&lost).is_none_or(|at| *at >= lost_at) {
+            return Err(NOT_SYNCED_BEFORE_THE_LOSS.into());
+        }
+        let review = listed
+            .into_iter()
+            .filter(|(device, at)| *at >= lost_at && ![lost, successor].contains(device))
+            .map(|(d, _)| d);
+        Ok(TakeOverProposal {
+            keep: self.service.keep_held_before(workpack_id, lost, lost_at)?,
+            removed: BTreeSet::from([lost]),
+            review: review.collect(),
+        })
+    }
+
     /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer from
     /// `from`, the sequencer of this PC's view, with the recovery key rebuilt from two shares.
     /// `keep` is the lost PC's last event before the loss, the person having confirmed it from
-    /// [`WorkPackService::proposed_keep`]: every batch up to it stays, and everything on the
+    /// [`Self::take_over_proposal`] on a team PC: every batch up to it stays, and everything on the
     /// spine after it, with every PC that held the sequencer role after it, changes nothing on
     /// any PC. `removed` names further PCs that leave with the same cut, the person having
-    /// confirmed them from [`WorkPackService::proposed_removals`]. A take-over the fold would
-    /// not accept is refused, not written. Rotate the key next, so the lost PC cannot read
-    /// what the team writes from then on.
+    /// confirmed them from [`Self::take_over_proposal`] on a team PC. A take-over the
+    /// fold would not accept is refused, not written, and so is one that keeps a state whose key
+    /// this PC lacks or after which no rotation is possible ([`TAKE_OVER_UNSEALABLE`]). Rotate the
+    /// key next, so the lost PC cannot read what the team writes from then on.
     pub fn take_over_removing(
         &self,
         workpack_id: WorkpackId,
@@ -290,6 +349,10 @@ impl WorkPackSync {
         take_over: TakeOver,
         recovery: &RecoveryKey,
     ) -> Result<EventId, AppError> {
+        let epoch = self.service.view(workpack_id)?.take_over_epoch(&take_over);
+        if epoch == u32::MAX || self.vault.load(ContentKeyId { workpack_id, epoch })?.is_none() {
+            return Err(TAKE_OVER_UNSEALABLE.into());
+        }
         let body = EventBody::TakeOver(take_over);
         self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
     }
@@ -364,43 +427,103 @@ impl WorkPackSync {
     /// the Authority key the team had pinned. The recovery grants were signed by its devices,
     /// so they are checked against it and not against the directory this PC signs next. A
     /// grant that does not open, or that a device not allowed to grant that epoch signed, is
-    /// listed and its key is not kept.
+    /// listed and its key is not kept. Nor is a key that the event which began its epoch does not
+    /// commit to, by the rule [`Self::pull`] applies to a grant, so the thief cannot leave the
+    /// successor a key of its own. A rotation is sealed under the epoch it leaves, so after each
+    /// round of keys taken this PC pulls, and goes on while a pull brings a key it can take.
     pub fn recover_keys(
         &self,
         workpack_id: WorkpackId,
         recovery: &RecoveryKey,
         granted_under: &VerifiedDirectory,
     ) -> PortResult<Recovered> {
-        let mut epochs: Vec<u32> = self
-            .transport
-            .list(workpack_id)?
-            .iter()
-            .filter_map(|name| match name.kind() {
-                Some(ObjectKind::RecoveryGrant { epoch }) => Some(epoch),
-                _ => None,
-            })
-            .collect();
-        epochs.sort_unstable();
+        let port = |error: AppError| match error {
+            AppError::Port(error) => error,
+            _ => RECOVERY_PULL_FAILED,
+        };
         let mut recovered = Recovered::default();
-        for epoch in epochs {
-            let name = ObjectName::recovery_grant(epoch);
-            let kept = self
-                .transport
-                .get(workpack_id, &name)
-                .and_then(|bytes| grant::accept_with_recovery(&bytes, &name, workpack_id, granted_under, recovery))
-                .and_then(|(key, signed)| {
-                    if grant::may_grant(granted_under, &signed) {
+        let mut refused = BTreeMap::new();
+        loop {
+            let listed = self.transport.list(workpack_id)?;
+            let mut epochs: Vec<u32> = listed
+                .iter()
+                .filter_map(|name| match name.kind() {
+                    Some(ObjectKind::RecoveryGrant { epoch }) => Some(epoch),
+                    _ => None,
+                })
+                .filter(|epoch| !recovered.epochs.contains(epoch))
+                .collect();
+            epochs.sort_unstable();
+            let fold = self.service.view(workpack_id).map_err(port)?;
+            let mut took = false;
+            for epoch in epochs {
+                let name = ObjectName::recovery_grant(epoch);
+                let kept = self
+                    .transport
+                    .get(workpack_id, &name)
+                    .and_then(|bytes| grant::accept_with_recovery(&bytes, &name, workpack_id, granted_under, recovery))
+                    .and_then(|(key, signed)| {
+                        if !grant::may_grant(granted_under, &signed) {
+                            return Err(grant::GRANTER_NOT_ALLOWED);
+                        }
+                        if epoch == ContentKeyId::FIRST_EPOCH {
+                            self.creation_commits_to(workpack_id, &key, signed.granted_by, granted_under, &listed)?;
+                        } else if fold.key_commitment(epoch) != Some(key.commitment()) {
+                            return Err(fold.key_commitment(epoch).map_or(NO_COMMITMENT_YET, |_| KEY_NOT_COMMITTED));
+                        }
                         self.vault.store(&key)
-                    } else {
-                        Err(grant::GRANTER_NOT_ALLOWED)
+                    });
+                match kept {
+                    Ok(()) => {
+                        recovered.epochs.push(epoch);
+                        refused.remove(&name);
+                        took = true;
                     }
-                });
-            match kept {
-                Ok(()) => recovered.epochs.push(epoch),
-                Err(error) => recovered.refused.push((name, error)),
+                    Err(error) => _ = refused.insert(name, error),
+                }
             }
+            if !took {
+                break;
+            }
+            self.pull(workpack_id).map_err(port)?;
         }
+        recovered.epochs.sort_unstable();
+        recovered.refused = refused.into_iter().collect();
         Ok(recovered)
+    }
+
+    /// Checks that the tender's creation commits to `key`, the first key that `granted_by` granted.
+    /// The commitment is in the creation's payload, which only the key opens, and in the hash that
+    /// the Work Pack's ID is made of, so every copy of the creation commits to the one first key.
+    /// The creation is found among the listed events by its clear fields, since its own name is not
+    /// the Work Pack's ID; a grant that waits looks for it again on the next pull.
+    ///
+    /// A copy that opens and commits to another key refuses the key. A copy that does not open
+    /// refuses it only when the creation's own writer granted it: no other device can seal the
+    /// creation, so its writer's key and its writer's copy disagree. Any other grant waits.
+    fn creation_commits_to(
+        &self,
+        workpack_id: WorkpackId,
+        key: &ContentKey,
+        granted_by: DeviceId,
+        directory: &VerifiedDirectory,
+        listed: &[ObjectName],
+    ) -> PortResult<()> {
+        let candidate = MemoryKeyVault::new();
+        candidate.store(key)?;
+        for name in listed {
+            let Some(ObjectKind::Event(event_id)) = name.kind() else { continue };
+            let bytes = self.transport.get(workpack_id, name)?;
+            let Some(creator) = envelope::claimed_creator(&bytes, workpack_id, event_id) else { continue };
+            return match envelope::open(&bytes, workpack_id, event_id, directory, &candidate) {
+                Ok(created) if created.payload.key_commitment == Some(key.commitment()) => Ok(()),
+                Ok(_) => Err(KEY_NOT_COMMITTED),
+                Err(error) if error == envelope::BAD_CIPHERTEXT && granted_by == creator => Err(KEY_NOT_COMMITTED),
+                Err(error) if error == envelope::BAD_CIPHERTEXT => Err(CREATION_DOES_NOT_OPEN),
+                Err(error) => Err(error),
+            };
+        }
+        Err(NO_COMMITMENT_YET)
     }
 
     /// Grants every key this PC holds for the Work Pack, up to `latest_epoch`, to each active
@@ -599,34 +722,58 @@ impl WorkPackSync {
         }
         let listed = self.transport.list(workpack_id)?;
         let directory = self.take_directories(workpack_id, &listed, &mut report)?;
-        self.take_key_grants(workpack_id, &listed, &directory, &mut report)?;
+        // A rotation is sealed under the epoch it leaves, and its key is taken only once the
+        // rotation is held, so each pass opens what the keys taken in the one before open. What
+        // is not taken is reported as the last pass left it.
+        let mut not_taken = BTreeMap::new();
+        self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken)?;
         let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
         self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
 
         let mut held = self.store.event_ids(workpack_id)?;
-        let mut opened = Vec::new();
-        for name in &listed {
-            if let Some(ObjectKind::Event(event_id)) = name.kind()
-                && !held.contains(&event_id)
-            {
-                let event = self.transport.get(workpack_id, name).and_then(|bytes| {
-                    let event = envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref())
-                        .map_err(|error| self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))?;
-                    self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
-                    Ok(event)
-                });
-                match event {
-                    Ok(event) => opened.push(event),
-                    Err(error) => report.not_taken(name.clone(), error),
+        let mut latest_epoch = 1;
+        loop {
+            let mut opened = Vec::new();
+            for name in &listed {
+                if let Some(ObjectKind::Event(event_id)) = name.kind()
+                    && !held.contains(&event_id)
+                {
+                    let event = self.transport.get(workpack_id, name).and_then(|bytes| {
+                        let event = envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref())
+                            .map_err(|error| self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))?;
+                        self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
+                        Ok(event)
+                    });
+                    match event {
+                        Ok(event) => {
+                            not_taken.remove(name);
+                            opened.push(event);
+                        }
+                        Err(error) => _ = not_taken.insert(name.clone(), error),
+                    }
                 }
             }
+            if opened.is_empty() {
+                break;
+            }
+            // Every stored event opened under a key this PC holds, so this bounds the epochs in its
+            // vault. Only a pull that takes something can purge, so only then is everything read.
+            let stored = self.store.events(workpack_id)?;
+            let epochs = stored.iter().chain(&opened).map(|e| e.meta.key_epoch.saturating_add(1));
+            latest_epoch = epochs.fold(latest_epoch, u32::max);
+            let before = report.stored.len();
+            self.receive(workpack_id, opened, &mut report);
+            held.extend(report.stored[before..].iter().copied());
+            // A batch that carried the shred purged the tender: there is no key left to take.
+            if self.store.shredded(workpack_id)?.is_some()
+                || !self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken)?
+            {
+                break;
+            }
         }
-        // Every stored event opened under a key this PC holds, so this bounds the epochs in its vault.
-        // Only a pull that takes something can purge, so only then is everything read.
-        let stored = if opened.is_empty() { Vec::new() } else { self.store.events(workpack_id)? };
-        let latest_epoch = stored.iter().chain(&opened).map(|e| e.meta.key_epoch).max().unwrap_or(0).saturating_add(1);
-        self.receive(workpack_id, opened, &mut report);
-        held.extend(report.stored.iter().copied());
+        for (name, error) in not_taken {
+            report.not_taken(name, error);
+        }
         let listed_events: BTreeSet<EventId> = listed
             .iter()
             .filter_map(|name| match name.kind() {
@@ -646,6 +793,7 @@ impl WorkPackSync {
             let versions = self.store.events_of_type(workpack_id, "SectionVersionPublished")?;
             self.fetch_section_files(workpack_id, &listed, &versions, &mut report)?;
             self.put_back(workpack_id, &listed, &held, &versions, &mut report)?;
+            self.keep_creation(workpack_id, &listed, &directory, &mut report)?;
         }
         Ok(report)
     }
@@ -746,6 +894,45 @@ impl WorkPackSync {
         error
     }
 
+    /// The Authority's PC puts back the creation it holds when the copy the Work Pack stores does
+    /// not open with the first key, which the creation it holds commits to. Only the creation's
+    /// writer can seal such a copy, and while it stands no PC can take its first key.
+    fn keep_creation(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        directory: &VerifiedDirectory,
+        report: &mut PullReport,
+    ) -> Result<(), AppError> {
+        if directory.authority_device() != Some(self.identity.device_id()) {
+            return Ok(());
+        }
+        let Some(creation) = self.store.events_of_type(workpack_id, "TenderCreated")?.into_iter().next() else {
+            return Ok(());
+        };
+        let (event_id, name) = (creation.meta.event_id, ObjectName::event(creation.meta.event_id));
+        let Some(kept) = self.envelopes.envelope(workpack_id, event_id)?.filter(|_| listed.contains(&name)) else {
+            return Ok(());
+        };
+        let stored = match self.transport.get(workpack_id, &name) {
+            Ok(stored) if stored != kept => stored,
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                report.not_taken(name, error);
+                return Ok(());
+            }
+        };
+        let opened = envelope::open(&stored, workpack_id, event_id, directory, self.vault.as_ref());
+        if matches!(opened, Err(error) if error == envelope::BAD_CIPHERTEXT) {
+            let put = self
+                .transport
+                .set_aside(workpack_id, &name, &stored)
+                .and_then(|()| self.transport.put(workpack_id, &name, &kept));
+            report.put_back(name, put);
+        }
+        Ok(())
+    }
+
     /// Puts back every event and section file this PC holds that the listing lacks. An event
     /// goes back as the envelope this PC kept, the author's own bytes; one of this PC's own
     /// without a kept copy is sealed again. An event still in the outbox is the push's to send.
@@ -830,8 +1017,12 @@ impl WorkPackSync {
     }
 
     /// Every PC keeps the directory it holds in the Work Pack, so a PC that has not taken it
-    /// yet can: it puts the signed bytes back when the name is missing, and sets aside bytes
-    /// under the name that do not verify under the pinned Authority key and puts its own.
+    /// yet can. It puts the signed bytes back when the name is missing. The bytes under the name
+    /// are right only when they are a directory of that serial under the pinned Authority key, so
+    /// an older directory copied under a newer name is put right (D2). Any other bytes are set
+    /// aside and this PC's own put back, a directory under another key included: no PC can tell a
+    /// key it has not pinned from one of a stranger's making, and after a theft the key a PC
+    /// re-pinned away from is the thief's.
     fn keep_directory(
         &self,
         workpack_id: WorkpackId,
@@ -840,16 +1031,17 @@ impl WorkPackSync {
     ) -> Result<(), AppError> {
         let pinned = self.directory.pinned()?;
         let name = ObjectName::directory(pinned.serial);
-        let damaged = |stored: &Vec<u8>| {
-            *stored != pinned.directory && kotev_crypto::directory::verify(stored, &pinned.authority, 0).is_err()
+        let right = |stored: &[u8]| {
+            stored == pinned.directory
+                || directory::verify(stored, &pinned.authority, 0).is_ok_and(|held| held.serial() == pinned.serial)
         };
         let put = if listed.contains(&name) {
             match self.transport.get(workpack_id, &name) {
-                Ok(stored) if damaged(&stored) => self
+                Ok(stored) if right(&stored) => return Ok(()),
+                Ok(stored) => self
                     .transport
                     .set_aside(workpack_id, &name, &stored)
                     .and_then(|()| self.transport.put(workpack_id, &name, &pinned.directory)),
-                Ok(_) => return Ok(()),
                 Err(error) => Err(error),
             }
         } else {
@@ -859,38 +1051,109 @@ impl WorkPackSync {
         Ok(())
     }
 
-    /// Takes the content keys granted to this device before any event is opened, because no
-    /// event of an epoch opens before its key is held. A key goes into the vault only when
-    /// the device that granted it was allowed to grant that epoch.
+    /// Takes the content keys granted to this device, before the events they open. A key goes
+    /// into the vault only when the device that granted it was allowed to grant that epoch, and
+    /// the event that began the epoch commits to it: the creation for epoch 1, which this PC opens
+    /// with the key to read it, and the rotation the fold counts for a later epoch. A held key
+    /// that the counted rotation does not commit to is replaced from a grant that it does. A grant
+    /// whose key the creation or the counted rotation does not commit to is set aside, so the
+    /// Authority's PC grants the slot again. A grant of an epoch no counted rotation names yet is
+    /// checked and left in the folder, not taken: its rotation may come later in the same pull.
+    /// Returns whether a key was stored.
     fn take_key_grants(
         &self,
         workpack_id: WorkpackId,
         listed: &[ObjectName],
         directory: &VerifiedDirectory,
-        report: &mut PullReport,
-    ) -> Result<(), AppError> {
+        not_taken: &mut BTreeMap<ObjectName, PortError>,
+    ) -> Result<bool, AppError> {
         let me = self.identity.device_id();
+        let rotations: Vec<(u32, Option<KeyCommitment>)> = self
+            .store
+            .events_of_type(workpack_id, "KeyEpochRotated")?
+            .into_iter()
+            .filter_map(|e| match e.payload.body {
+                EventBody::KeyEpochRotated(rotated) => Some((rotated.new_epoch, e.payload.key_commitment)),
+                _ => None,
+            })
+            .collect();
+        let mut fold = None;
+        let mut stored = false;
         for name in listed {
             let Some(ObjectKind::KeyGrant { epoch, device_id }) = name.kind() else { continue };
-            if device_id != me || self.vault.load(ContentKeyId { workpack_id, epoch })?.is_some() {
+            // A grant an earlier pass of this pull refused stays refused: nothing it rests on changed.
+            if device_id != me || not_taken.contains_key(name) {
                 continue;
             }
+            let id = ContentKeyId { workpack_id, epoch };
+            let held = self.vault.load(id)?;
+            let want = if epoch == ContentKeyId::FIRST_EPOCH {
+                // A held first key was checked against the creation when it was taken.
+                if held.is_some() {
+                    continue;
+                }
+                Committed::ByCreation
+            } else {
+                let named: Vec<Option<KeyCommitment>> =
+                    rotations.iter().filter(|(e, _)| *e == epoch).map(|(_, c)| *c).collect();
+                let settled = |key: &ContentKey| named.iter().all(|c| *c == Some(key.commitment()));
+                if held.as_ref().is_some_and(settled) && !named.is_empty() {
+                    continue;
+                }
+                let counted = if named.is_empty() {
+                    None
+                } else {
+                    let fold: &Fold = match &mut fold {
+                        Some(fold) => fold,
+                        none => none.insert(self.service.view(workpack_id)?),
+                    };
+                    fold.key_commitment(epoch)
+                };
+                match counted {
+                    Some(want) if held.as_ref().is_some_and(|key| key.commitment() == want) => continue,
+                    Some(want) => Committed::To(want),
+                    None if held.is_some() => continue,
+                    None => Committed::NotYet,
+                }
+            };
             let taken = self
                 .transport
                 .get(workpack_id, name)
                 .and_then(|bytes| {
                     grant::accept(&bytes, name, workpack_id, directory, &self.identity)
                         .and_then(|(key, signed)| {
-                            if grant::may_grant(directory, &signed) { Ok(key) } else { Err(grant::GRANTER_NOT_ALLOWED) }
+                            if grant::may_grant(directory, &signed) {
+                                Ok((key, signed.granted_by))
+                            } else {
+                                Err(grant::GRANTER_NOT_ALLOWED)
+                            }
+                        })
+                        .and_then(|(key, granted_by)| match want {
+                            Committed::To(want) if key.commitment() == want => Ok(Some(key)),
+                            Committed::To(_) => Err(KEY_NOT_COMMITTED),
+                            Committed::ByCreation => self
+                                .creation_commits_to(workpack_id, &key, granted_by, directory, listed)
+                                .map(|()| Some(key)),
+                            Committed::NotYet => Ok(None),
                         })
                         .map_err(|error| self.set_aside_if(&DAMAGED_GRANT, workpack_id, name, &bytes, error))
                 })
-                .and_then(|key| self.vault.store(&key));
-            if let Err(error) = taken {
-                report.not_taken(name.clone(), error);
+                .and_then(|key| {
+                    let Some(key) = key else { return Ok(false) };
+                    if held.is_some() {
+                        self.vault.delete(id)?;
+                    }
+                    self.vault.store(&key).map(|()| true)
+                });
+            match taken {
+                Ok(took) => {
+                    not_taken.remove(name);
+                    stored |= took;
+                }
+                Err(error) => _ = not_taken.insert(name.clone(), error),
             }
         }
-        Ok(())
+        Ok(stored)
     }
 
     /// Stores a batch, keyed by its Work Pack and each event's name, so nothing another Work
@@ -906,7 +1169,7 @@ impl WorkPackSync {
                 report.rejected.extend(received.rejected);
                 report.pending.extend(received.waiting);
                 report.removed.extend(received.removed);
-                report.reports = received.reports;
+                absorb(&mut report.reports, received.reports);
             }
             Err(error) => report.failed.extend(names.into_iter().map(|event_id| (event_id, error.clone()))),
         }
@@ -955,6 +1218,27 @@ impl WorkPackSync {
         }
         Ok(())
     }
+}
+
+/// What a granted key must match before this PC keeps it.
+enum Committed {
+    /// Epoch 1: the commitment in the tender's creation, which this PC opens with the key.
+    ByCreation,
+    /// A later epoch: the commitment of the rotation the fold counts.
+    To(KeyCommitment),
+    /// No counted rotation names the epoch yet. The grant is checked and left in the folder.
+    NotYet,
+}
+
+/// Adds what a later pass of one pull reports to what the earlier passes did.
+fn absorb(into: &mut Reports, later: Reports) {
+    into.forked.extend(later.forked);
+    into.contested.extend(later.contested);
+    into.anchor_forked.extend(later.anchor_forked);
+    into.succession_conflict.extend(later.succession_conflict);
+    into.succession_unchecked.extend(later.succession_unchecked);
+    into.spine_cut.extend(later.spine_cut);
+    into.order_invalid.extend(later.order_invalid);
 }
 
 #[cfg(test)]

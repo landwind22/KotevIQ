@@ -52,6 +52,7 @@ fn signed_by(
         after: after.into_iter().chain(own_prev).collect(),
         written_at,
         order: Vec::new(),
+        key_commitment: None,
         body,
     };
     Sha256Names.name(Draft { workpack_id: wp, key_epoch: 1, device_id: pc.device_id(), payload })

@@ -11,10 +11,11 @@ use std::sync::Arc;
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
-    EventBody, RecordedEvent, ShredConfirmed, ShredReason, TakeOver, TenderCreated, TenderShredRequested,
+    EventBody, KeyEpochRotated, RecordedEvent, ShredConfirmed, ShredReason, TakeOver, TenderCreated,
+    TenderShredRequested,
 };
 use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
-use kotev_domain::ids::{Attestation, DeviceId, EventId, WorkpackId};
+use kotev_domain::ids::{Attestation, DeviceId, EventId, KeyCommitment, WorkpackId};
 use kotev_domain::org::{Actor, Role};
 use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::tender::NonEmptyText;
@@ -23,8 +24,8 @@ use thiserror::Error;
 
 use crate::bus::{Bus, Notice};
 use crate::ports::{
-    Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, OwnHistory, PortError, ReadinessCalculator,
-    WorkPackStore,
+    Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, OwnHistory, PortError, PortErrorKind,
+    ReadinessCalculator, WorkPackStore,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -48,6 +49,9 @@ struct Offset {
 }
 
 impl Offset {
+    /// The median over the devices. For an even count it is the middle value nearer zero, and
+    /// zero when the two lie on either side of it, so the alert needs more than half of the
+    /// devices: one colleague who wrote offline and uploaded hours later is not this PC's clock.
     fn median(offsets: &[Offset]) -> Option<Self> {
         let middle = |way: fn(&Offset) -> i64| {
             let mut values: Vec<i64> = offsets.iter().map(way).collect();
@@ -56,7 +60,7 @@ impl Offset {
             match values.len() {
                 0 => None,
                 n if n % 2 == 1 => at(n / 2),
-                n => at(n / 2 - 1).zip(at(n / 2)).map(|(low, high)| low + (high - low) / 2),
+                n => at(n / 2 - 1).zip(at(n / 2)).map(|(low, high)| 0.clamp(low, high)),
             }
         };
         Some(Self { measured: middle(|o| o.measured)?, judged: middle(|o| o.judged)? })
@@ -88,6 +92,48 @@ pub enum AppError {
     OwnEventWaits,
     #[error("the sequencer writes only after a pull since the app started")]
     NotPulledSinceStart,
+}
+
+/// The PC asked for a take-over proposal did not see the lost PC listed before the loss, so
+/// it first held everything after it, as the thief's events are: run the proposal on a team PC
+/// that synced before the loss.
+pub const NOT_SYNCED_BEFORE_THE_LOSS: PortError =
+    PortError::new(PortErrorKind::NotFound, "this pc did not sync the work pack before the loss");
+
+/// What a team PC that synced before the loss proposes for a take-over (UC-13), from its own
+/// clock, which a thief cannot set. The person confirms it on the successor's PC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeOverProposal {
+    pub keep: ProposedKeep,
+    /// The lost PC.
+    pub removed: BTreeSet<DeviceId>,
+    /// Every PC but the successor's that this PC first saw listed at or after the loss, such as a
+    /// puppet the thief listed. It may also be an honest PC listed between this PC's last sync
+    /// before the loss and the loss, so the person removes only those nobody recognises.
+    pub review: BTreeSet<DeviceId>,
+}
+
+/// The `keep` of a take-over proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposedKeep {
+    /// The lost PC's last event written before the loss that this PC first held before it.
+    Event(EventId),
+    /// This PC held none of the lost PC's events before the loss: keep nothing of its tenure.
+    Nothing,
+    /// This PC held nothing of the Work Pack before the loss, so it cannot tell the lost PC's
+    /// events from what a thief back-dated. Ask a team PC that did.
+    Unknown,
+}
+
+impl ProposedKeep {
+    /// The take-over's `keep`, or `None` when this PC cannot propose one.
+    pub const fn known(self) -> Option<Option<EventId>> {
+        match self {
+            Self::Event(event_id) => Some(Some(event_id)),
+            Self::Nothing => Some(None),
+            Self::Unknown => None,
+        }
+    }
 }
 
 /// The adapters a `WorkPackService` is wired to at the composition root.
@@ -152,7 +198,19 @@ impl WorkPackService {
     /// waits, and the sequencer writes only after a pull since the app started. So a PC restored
     /// from a backup does not fork its own history.
     pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, body, None)
+        self.write(workpack_id, actor, body, None, None)
+    }
+
+    /// Writes a rotation to the key the sync adapter made for its epoch (UC-13, UC-16). The event
+    /// commits to that key, and a PC keeps the epoch's key only from a grant that matches it.
+    pub fn rotate(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        rotation: KeyEpochRotated,
+        key: KeyCommitment,
+    ) -> Result<EventId, AppError> {
+        self.write(workpack_id, actor, EventBody::KeyEpochRotated(rotation), None, Some(key))
     }
 
     /// Runs one local command whose event counts only with the recovery key's attestation: a
@@ -166,7 +224,7 @@ impl WorkPackService {
         body: EventBody,
         attest: &dyn Fn(EventId) -> Attestation,
     ) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, body, Some(attest))
+        self.write(workpack_id, actor, body, Some(attest), None)
     }
 
     fn write(
@@ -175,6 +233,7 @@ impl WorkPackService {
         actor: &Actor,
         body: EventBody,
         attest: Option<&dyn Fn(EventId) -> Attestation>,
+        key: Option<KeyCommitment>,
     ) -> Result<EventId, AppError> {
         if matches!(body, EventBody::TenderCreated(_)) {
             return Err(AppError::CreatesAWorkPack);
@@ -192,7 +251,8 @@ impl WorkPackService {
         // A take-over from this PC itself re-anchors its chain past an own event nobody holds.
         let reanchor = attest.is_some() && matches!(&body, EventBody::TakeOver(t) if t.from == actor.device_id);
         self.own_history_holds(workpack_id, actor.device_id, &events, &before, reanchor)?;
-        let draft = before.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
+        let mut draft = before.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
+        draft.payload.key_commitment = key;
         let mut event = self.deps.names.name(draft);
         event.attestation = attest.map(|attest| attest(event.meta.event_id));
         let written = self.commit_local(events, &before, event)?;
@@ -217,7 +277,7 @@ impl WorkPackService {
         let keep =
             tip.filter(|tip| events.iter().any(|e| e.meta.event_id == *tip && e.meta.device_id == actor.device_id));
         let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep, removed: BTreeSet::new() });
-        self.write(workpack_id, actor, body, Some(attest))
+        self.write(workpack_id, actor, body, Some(attest), None)
     }
 
     /// The write guard of section 11: the store holds the last own event a listing showed, no
@@ -345,9 +405,42 @@ impl WorkPackService {
         Ok(())
     }
 
+    /// The `keep` this PC proposes for a take-over from `lost` (UC-13), from its own clock: the
+    /// lost PC's last event written before `lost_at`, the time the person gives for the loss, that
+    /// this PC first held before it. A thief that sets the stolen PC's clock back writes events this
+    /// PC first holds after the loss, so none of them is proposed. [`ProposedKeep::Unknown`] when
+    /// this PC held nothing of the Work Pack before the loss.
+    pub fn keep_held_before(
+        &self,
+        workpack_id: WorkpackId,
+        lost: DeviceId,
+        lost_at: UtcMillis,
+    ) -> Result<ProposedKeep, AppError> {
+        let held = self.deps.store.first_held(workpack_id)?;
+        if !held.values().any(|at| *at < lost_at) {
+            return Ok(ProposedKeep::Unknown);
+        }
+        let waiting = self.view(workpack_id)?.waiting;
+        let before_the_loss = |e: &&RecordedEvent| {
+            e.payload.written_at < lost_at
+                && held.get(&e.meta.event_id).is_some_and(|at| *at < lost_at)
+                && !waiting.contains(&e.meta.event_id)
+        };
+        Ok(self
+            .deps
+            .store
+            .events_of_device(workpack_id, lost)?
+            .iter()
+            .filter(before_the_loss)
+            .max_by_key(|e| (e.payload.written_at, e.meta.event_id))
+            .map_or(ProposedKeep::Nothing, |e| ProposedKeep::Event(e.meta.event_id)))
+    }
+
     /// The `keep` a successor's software proposes for taking over from `from` (section 11): the
     /// last event of `from` written before `lost_at`, the time the person gives for the loss.
     /// The person confirms it. `None` when `from` wrote nothing before then.
+    // shortcut: reads `written_at`, which a thief's clock sets (ADR-0048, B1), until the desktop
+    // takes `WorkPackSync::take_over_proposal` from a team PC.
     pub fn proposed_keep(
         &self,
         workpack_id: WorkpackId,
@@ -372,6 +465,8 @@ impl WorkPackService {
     /// a puppet a thief listed after the loss. The person confirms the list, and adds each
     /// directory entry listed after the loss; a thief that back-dates its events is caught by
     /// that confirmation only.
+    // shortcut: names an honest PC whose first event came after the loss (ADR-0048, P2), until the
+    // desktop takes `WorkPackSync::take_over_proposal` from a team PC.
     pub fn proposed_removals(
         &self,
         workpack_id: WorkpackId,
@@ -464,7 +559,8 @@ impl WorkPackService {
     /// last time before its arrival that this PC took anything from another PC counts as on
     /// time, and one written before counts only by how much earlier.
     ///
-    /// The measure is the median over those PCs, so one wrong clock among them cannot move it.
+    /// The measure is the median over those PCs, so one wrong clock among them cannot move it,
+    /// and for an even count the middle value nearer zero, so neither can half of them.
     /// The sequencer's clock bounds every other event's time, so an Authority PC's own offset
     /// counts too, when it is more than a day behind or more than ten minutes ahead. An offset
     /// that is wrong and behind is returned as measured, lag from absence included. Otherwise
@@ -514,22 +610,25 @@ impl WorkPackService {
     }
 
     /// Writes the event that opens a new Work Pack, and returns the Work Pack's ID: the name
-    /// of that event under [`WorkpackId::ZERO`]. `before_commit` runs with that ID before
-    /// anything is stored, so the tender's first key can exist before its creation event.
+    /// of that event under [`WorkpackId::ZERO`]. The event commits to `key`, the tender's first
+    /// key, so the Work Pack's ID depends on it. `before_commit` runs with that ID before anything
+    /// is stored, so the key can exist before its creation event.
     pub fn create(
         &self,
         actor: &Actor,
         tender: TenderCreated,
+        key: KeyCommitment,
         before_commit: impl FnOnce(WorkpackId) -> Result<(), AppError>,
     ) -> Result<WorkpackId, AppError> {
         let now = self.deps.clock.now();
-        let draft = Fold::default().draft(
+        let mut draft = Fold::default().draft(
             WorkpackId::ZERO,
             actor,
             now,
             self.deps.ids.salt()?,
             EventBody::TenderCreated(tender),
         )?;
+        draft.payload.key_commitment = Some(key);
         let event = self.deps.names.name_creation(draft);
         let workpack_id = event.meta.workpack_id;
         before_commit(workpack_id)?;
