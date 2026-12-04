@@ -3,7 +3,7 @@
 use std::sync::{Arc, Barrier};
 
 use kotev_domain::ids::WorkpackId;
-use kotev_testkit::fixtures::{event, version};
+use kotev_testkit::fixtures::{event, id, version};
 use kotev_workpack_api::{FsStore, IndexEntry, MemoryStore, ObjectName, Put, Store};
 
 const NOW: u64 = 1_795_262_190_981;
@@ -40,6 +40,17 @@ fn keeps_the_store_contract(store: &dyn Store) {
     // Work Packs are separate namespaces.
     assert_eq!(store.get(wp(51), a).unwrap(), None);
     assert_eq!(store.put(wp(51), a, b"theirs", NOW).unwrap(), Put::Created);
+
+    let grant = ObjectName::KeyGrant { epoch: 1, device_id: id(103) };
+    assert_eq!(store.put(wp(51), grant, b"wrong key", NOW).unwrap(), Put::Created);
+    store.set_aside(wp(51), grant, b"other key").unwrap();
+    assert_eq!(store.get(wp(51), grant).unwrap().as_deref(), Some(&b"wrong key"[..]));
+    store.set_aside(wp(51), grant, b"wrong key").unwrap();
+    store.set_aside(wp(51), grant, b"wrong key").unwrap();
+    assert_eq!(store.get(wp(51), grant).unwrap(), None);
+    assert_eq!(store.index(wp(51), None, 10).unwrap().iter().map(|entry| entry.name).collect::<Vec<_>>(), [a]);
+    assert_eq!(store.put(wp(51), grant, b"right key", NOW).unwrap(), Put::Created);
+    assert_eq!(store.get(wp(51), grant).unwrap().as_deref(), Some(&b"right key"[..]));
 
     store.delete(wp(50)).unwrap();
     assert_eq!(store.get(wp(50), a).unwrap(), None);

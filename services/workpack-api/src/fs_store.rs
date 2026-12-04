@@ -34,11 +34,12 @@ const DELETED: &str = "deleted";
 #[derive(Debug)]
 pub struct FsStore {
     root: PathBuf,
-    /// The newest `stored_at` per Work Pack. The lock is held while an object is linked into
-    /// place, so `stored_at` grows in the order objects become readable.
+    /// The commit lock, over the newest `stored_at` per Work Pack. An object is linked into place,
+    /// compared with a put of its name, and set aside under it, so `stored_at` grows in the order
+    /// objects become readable and no object goes between a comparison and its outcome.
     // shortcut: one lock for every Work Pack serialises the commit step (two flushes), move
     // to PostgreSQL or per-Work-Pack locks when commits per second matter.
-    newest: Mutex<HashMap<WorkpackId, u64>>,
+    commits: Mutex<HashMap<WorkpackId, u64>>,
     next_temp: AtomicU64,
 }
 
@@ -52,7 +53,7 @@ impl FsStore {
         for leftover in fs::read_dir(root.join(TMP))? {
             fs::remove_file(leftover?.path())?;
         }
-        Ok(Self { root: root.to_path_buf(), newest: Mutex::new(HashMap::new()), next_temp: AtomicU64::new(0) })
+        Ok(Self { root: root.to_path_buf(), commits: Mutex::new(HashMap::new()), next_temp: AtomicU64::new(0) })
     }
 
     fn workpack_dir(&self, workpack_id: WorkpackId) -> PathBuf {
@@ -85,7 +86,10 @@ impl FsStore {
                 let name =
                     file.file_name().to_str().and_then(|file| ObjectName::parse(&format!("{folder_name}/{file}")));
                 let Some(name) = name else { continue };
-                let metadata = file.metadata()?;
+                let metadata = match file.metadata() {
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    metadata => metadata?,
+                };
                 entries.push(IndexEntry { name, size: metadata.len(), stored_at: millis(metadata.modified()?) });
             }
         }
@@ -105,7 +109,7 @@ impl FsStore {
         file.write_all(bytes)?;
         file.sync_all()?;
 
-        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut newest = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_deleted(workpack_id)? {
             return Ok(Put::WorkpackDeleted);
         }
@@ -125,8 +129,6 @@ impl FsStore {
                 Ok(Put::Created)
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                drop(newest);
-                // A stored object never changes, so the comparison needs no lock.
                 Ok(if fs::read(path)? == bytes { Put::AlreadyStored } else { Put::Conflict })
             }
             Err(error) => Err(error),
@@ -166,10 +168,23 @@ impl Store for FsStore {
         Ok(entries.filter(|entry| after.is_none_or(|after| entry.stored_at > after)).take(limit).collect())
     }
 
+    fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError> {
+        let path = self.workpack_dir(workpack_id).join(name.to_string());
+        let _commits = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        match fs::read(&path) {
+            Ok(stored) if stored == seen => {}
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            _ => return Ok(()),
+        }
+        fs::remove_file(&path)?;
+        sync_dir(path.parent().ok_or(StoreError(ErrorKind::InvalidInput))?)?;
+        Ok(())
+    }
+
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError> {
         // The marker goes down under the commit lock, so no commit can land after it.
         {
-            let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut newest = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
             File::create(self.tombstone(workpack_id))?.sync_all()?;
             sync_dir(&self.root.join(DELETED))?;
             newest.remove(&workpack_id);

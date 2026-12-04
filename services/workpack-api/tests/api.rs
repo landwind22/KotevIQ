@@ -9,9 +9,11 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use common::{NOW, Org, bytes, json, signed, team_workpack, workpack};
 use kotev_app::ports::ObjectName as ClientName;
+use kotev_crypto::digest;
 use kotev_crypto::directory::{self, MAX_DIRECTORY_BYTES};
 use kotev_crypto::grant::{self, MAX_GRANT_BYTES};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
+use kotev_domain::tender::Sha256Hex;
 use kotev_testkit::fixtures::{self, id};
 use kotev_workpack_api::auth::{DEVICE_HEADER, MAX_CLOCK_SKEW_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 use kotev_workpack_api::{IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError};
@@ -436,12 +438,65 @@ async fn adr_0046_a_member_can_neither_set_aside_nor_replace_a_grant_or_an_event
         );
         let replaced = org.call(&org.finance_lead, Method::PUT, &path, other).await;
         assert!(replaced.status() == StatusCode::CONFLICT || replaced.status() == StatusCode::FORBIDDEN, "{path}");
-        for method in [Method::DELETE, Method::POST] {
-            let removed = org.call(&org.authority, method.clone(), &path, original.clone()).await;
-            assert_eq!(removed.status(), StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-        }
+        let set_aside = org.call(&org.authority, Method::DELETE, &set_aside_path(&path, &original), Vec::new()).await;
+        assert_eq!(set_aside.status(), StatusCode::FORBIDDEN, "DELETE {path}");
+        let removed = org.call(&org.authority, Method::POST, &path, original.clone()).await;
+        assert_eq!(removed.status(), StatusCode::METHOD_NOT_ALLOWED, "POST {path}");
         assert_eq!(bytes(org.call(&org.hse_lead, Method::GET, &path, Vec::new()).await).await, original, "{path}");
     }
+}
+
+fn set_aside_path(path: &str, bytes: &[u8]) -> String {
+    format!("{path}?seen={}", Sha256Hex::from_digest(digest::sha256(bytes)).as_str())
+}
+
+#[tokio::test]
+async fn adr_0050_a_device_sets_aside_only_a_grant_in_its_own_slot_and_only_the_bytes_it_saw() {
+    let org = org();
+    let wp = team_workpack();
+    let (hse, creation) = (Some(&org.hse_lead), Some(org.creation()));
+    let (to_hse, by_creator) = org.grant_proving(wp, 1, &org.bid_manager, hse, creation);
+    let (recovery, by_authority) = org.grant(wp, 2, &org.authority, None);
+    let event = org.first_event();
+    let held = [
+        (to_hse.clone(), by_creator.clone()),
+        (recovery, by_authority),
+        (event_path(wp, event.meta.event_id), org.seal(&event)),
+        (format!("/v1/workpacks/{wp}/directory/1"), org.directory(1, &org.authority)),
+    ];
+    for (path, body) in &held {
+        assert_eq!(org.call(&org.bid_manager, Method::PUT, path, body.clone()).await.status(), StatusCode::CREATED);
+    }
+    let names = index_names(&org, wp).await;
+    let others = [&org.authority, &org.bid_manager, &org.finance_lead, &org.outsider];
+    for device in others.into_iter().chain([&org.hse_lead]) {
+        for (path, body) in held.iter().filter(|(path, _)| device.id() != org.hse_lead.id() || *path != to_hse) {
+            let refused = org.call(device, Method::DELETE, &set_aside_path(path, body), Vec::new()).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{} sets aside {path}", device.id());
+        }
+    }
+    let hash = Sha256Hex::from_digest(digest::sha256(&by_creator)).as_str().to_owned();
+    for query in ["", "?seen=", "?seen=00", "?other=00", &format!("?seen={}", hash.to_uppercase())] {
+        let malformed = org.call(&org.hse_lead, Method::DELETE, &format!("{to_hse}{query}"), Vec::new()).await;
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST, "{query:?}");
+    }
+    assert_eq!(index_names(&org, wp).await, names, "nothing was set aside");
+
+    let other = org.call(&org.hse_lead, Method::DELETE, &set_aside_path(&to_hse, b"another grant"), Vec::new()).await;
+    assert_eq!(other.status(), StatusCode::NO_CONTENT);
+    assert_eq!(bytes(org.call(&org.hse_lead, Method::GET, &to_hse, Vec::new()).await).await, by_creator);
+    for again in [false, true] {
+        let set_aside =
+            org.call(&org.hse_lead, Method::DELETE, &set_aside_path(&to_hse, &by_creator), Vec::new()).await;
+        assert_eq!(set_aside.status(), StatusCode::NO_CONTENT, "again: {again}");
+    }
+    assert_eq!(org.call(&org.hse_lead, Method::GET, &to_hse, Vec::new()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(index_names(&org, wp).await.len(), names.len() - 1);
+
+    let response = org.call(&org.bid_manager, Method::PUT, &to_hse, by_creator).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "the creating PC's window closed with its creation");
+    let (_, granted_again) = org.grant(wp, 1, &org.authority, hse);
+    assert_eq!(org.call(&org.finance_lead, Method::PUT, &to_hse, granted_again).await.status(), StatusCode::CREATED);
 }
 
 #[tokio::test]
@@ -592,6 +647,10 @@ impl Store for CountingStore {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.index(wp, after, limit)
     }
+    fn set_aside(&self, wp: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.set_aside(wp, name, seen)
+    }
     fn delete(&self, wp: WorkpackId) -> Result<(), StoreError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.delete(wp)
@@ -634,7 +693,7 @@ async fn a_path_with_dot_dot_or_a_segment_that_is_not_a_name_never_reaches_stora
         format!("/v1/workpacks/{wp}/directory/1/x"),
         format!("/v1/workpacks/{wp}/directory"),
     ] {
-        for method in [Method::PUT, Method::GET] {
+        for method in [Method::PUT, Method::GET, Method::DELETE] {
             let response = org.call(&org.bid_manager, method.clone(), &path, b"x".to_vec()).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
         }

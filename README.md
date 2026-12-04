@@ -148,6 +148,10 @@ What works today, and what does not:
   grant only from a device that may grant its epoch, so no member can lock a PC out of a tender
   by filling its key slot first
   ([ADR-0046](docs/adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md)).
+  A PC that is granted a key its epoch's first event does not commit to sets the grant aside, and
+  the Authority's PC grants the slot again, as on the shared folder; only the PC a grant is sealed
+  to can set it aside
+  ([ADR-0050](docs/adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md)).
   It is off in pilot builds.
 - **Not built:** the file walker that indexes a PC, Windows scheduled toasts and tasks, the
   Docling, OCR and Presidio back ends of the worker, the app lock, the disk-encryption check,

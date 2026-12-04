@@ -148,6 +148,9 @@ pub trait Store: Send + Sync {
     fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError>;
     /// Up to `limit` entries with `stored_at` greater than `after`, oldest first.
     fn index(&self, workpack_id: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError>;
+    /// Takes `name` out of the Work Pack while it holds exactly `seen`, so the name takes bytes
+    /// again. Other bytes under the name, or none, stay as they are.
+    fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError>;
     /// Removes every object of the Work Pack and refuses new ones from then on.
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError>;
 }
@@ -209,6 +212,13 @@ impl Store for MemoryStore {
             let entries = shelf.entries.iter().map(|(entry, _)| *entry);
             entries.filter(|entry| after.is_none_or(|after| entry.stored_at > after)).take(limit).collect()
         }))
+    }
+
+    fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError> {
+        self.with_shelf(workpack_id, |shelf| {
+            shelf.entries.retain(|(entry, bytes)| entry.name != name || bytes != seen);
+        });
+        Ok(())
     }
 
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError> {

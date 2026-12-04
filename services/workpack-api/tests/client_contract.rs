@@ -53,10 +53,17 @@ async fn fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contrac
 
         let hse_lead = client(&base_url, &org.hse_lead);
         assert_eq!(hse_lead.list(wp), Ok(vec![directory.clone(), event_name.clone(), grant.clone(), recovery]));
-        assert_eq!(hse_lead.get(wp, &event_name), Ok(sealed));
-        assert_eq!(hse_lead.get(wp, &grant), Ok(grant_bytes));
+        assert_eq!(hse_lead.get(wp, &event_name), Ok(sealed.clone()));
+        assert_eq!(hse_lead.get(wp, &grant), Ok(grant_bytes.clone()));
         assert_eq!(hse_lead.get(wp, &directory), Ok(signed_directory));
         assert_eq!(hse_lead.get(wp, &ObjectName::event(kotev_testkit::fixtures::event(9_999))), Err(NOT_ON_SERVER));
+
+        assert_eq!(bid_manager.set_aside(wp, &grant, &grant_bytes), Err(NOT_AUTHORISED), "not sealed to it");
+        assert_eq!(hse_lead.set_aside(wp, &event_name, &sealed), Err(NOT_AUTHORISED), "an event stays");
+        assert_eq!(hse_lead.set_aside(wp, &grant, b"other bytes"), Ok(()));
+        assert_eq!(hse_lead.get(wp, &grant), Ok(grant_bytes.clone()), "bytes it did not see stay");
+        assert_eq!(hse_lead.set_aside(wp, &grant, &grant_bytes), Ok(()));
+        assert_eq!(hse_lead.get(wp, &grant), Err(NOT_ON_SERVER), "the grant in its own slot is set aside");
 
         let outsider = client(&base_url, &org.outsider);
         assert_eq!(outsider.list(wp), Err(NOT_AUTHORISED));

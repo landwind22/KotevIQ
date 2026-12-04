@@ -22,8 +22,9 @@ use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::grant::GrantMeta;
 use kotev_crypto::request::request_message;
-use kotev_crypto::{DevicePublic, directory, envelope, grant, names, object};
+use kotev_crypto::{DevicePublic, digest, directory, envelope, grant, names, object};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
+use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::UtcMillis;
 use tokio::sync::Semaphore;
 
@@ -151,7 +152,7 @@ pub fn router(app: App) -> Router {
         .route("/healthz", get(healthz))
         .route("/v1/workpacks/{workpack_id}", delete(delete_workpack))
         .route("/v1/workpacks/{workpack_id}/index", get(get_index))
-        .route("/v1/workpacks/{workpack_id}/{*object}", put(put_object).get(get_object))
+        .route("/v1/workpacks/{workpack_id}/{*object}", put(put_object).get(get_object).delete(set_aside_grant))
         .fallback(|| async { ApiError::NotFound })
         .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -369,6 +370,34 @@ async fn get_object(
     app.role(workpack_id, device.device_id)?;
     let bytes = app.store(move |store| store.get(workpack_id, name)).await?.ok_or(ApiError::NotFound)?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+async fn set_aside_grant(
+    State(app): State<App>,
+    path: Segments<(String, String)>,
+    request: Request,
+) -> Result<StatusCode, ApiError> {
+    let (workpack_id, name) = object_path(path)?;
+    let seen = request.uri().query().and_then(|query| query.strip_prefix("seen="));
+    let seen = seen.and_then(|hex| Sha256Hex::parse(hex).ok()).ok_or(ApiError::BadRequest)?;
+    let (parts, body) = request.into_parts();
+    let (device, _) = app.authenticate(&parts, body, 0).await?;
+    app.role(workpack_id, device.device_id)?;
+    if !matches!(name, ObjectName::KeyGrant { device_id, .. } if device_id == device.device_id) {
+        return Err(ApiError::Forbidden);
+    }
+    let set_aside = app
+        .store(move |store| match store.get(workpack_id, name)? {
+            Some(stored) if Sha256Hex::from_digest(digest::sha256(&stored)) == seen => {
+                store.set_aside(workpack_id, name, &stored).map(|()| true)
+            }
+            _ => Ok(false),
+        })
+        .await?;
+    if set_aside {
+        tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, "set aside");
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn get_index(State(app): State<App>, path: Segments<String>, request: Request) -> Result<Response, ApiError> {
