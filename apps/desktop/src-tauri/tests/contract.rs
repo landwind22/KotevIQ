@@ -7,8 +7,12 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use common::{Team, answer, finance_section, gate, hse_section, open_tender, tender_id};
+use common::{Pc, Team, answer, finance_section, gate, hse_section, open_tender, tender_id};
+use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
+use kotev_desktop::views::SyncStatusView;
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
 use kotev_domain::ids::ReqId;
@@ -21,7 +25,7 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/fixtures").join(format!("{name}.json"))
 }
 
-const ERROR_CODES: [ErrorCode; 15] = [
+const ERROR_CODES: [ErrorCode; 20] = [
     ErrorCode::NotEnrolled,
     ErrorCode::NotAllowed,
     ErrorCode::NotFound,
@@ -37,16 +41,36 @@ const ERROR_CODES: [ErrorCode; 15] = [
     ErrorCode::NotListed,
     ErrorCode::AlreadyPinned,
     ErrorCode::DirectoryRefused,
+    ErrorCode::NotSyncedBeforeTheLoss,
+    ErrorCode::TakeOverUnsealable,
+    ErrorCode::KeyNotCommitted,
+    ErrorCode::CreationDoesNotOpen,
+    ErrorCode::RecoveryPullFailed,
 ];
 
 fn pretty(view: &impl Serialize) -> String {
     serde_json::to_string_pretty(view).unwrap() + "\n"
 }
 
+fn after_one_window_pass(pc: &mut Pc) -> SyncStatusView {
+    let app = Arc::new(pc.app.take().unwrap());
+    let window = WindowTick::start(app.clone(), Duration::from_hours(1), Routes::new(), Addresses::new()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.sync_status().unwrap().last_pass.is_none() {
+        assert!(Instant::now() < deadline, "the window never ran its first pass");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = app.sync_status().unwrap();
+    window.stop();
+    assert!(Arc::try_unwrap(app).is_ok(), "the tick still holds the app");
+    pc.restart();
+    status
+}
+
 /// The tender once the HSE lead has answered all but the pass/fail requirement, and the Bid
 /// Manager has opened a missing item for Finance's.
 fn scripted_views() -> Vec<(&'static str, String)> {
-    let team = Team::enrolled();
+    let mut team = Team::enrolled();
     let workpack_id = open_tender(&team);
     let hse_gate = gate(&team.hse_lead, hse_section());
     let others: Vec<ReqId> = common::requirements_of(&team.hse_lead, hse_section())
@@ -69,10 +93,11 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     team.bid_manager.app().execute(workpack_id, EventBody::MissingItemOpened(missing)).unwrap();
     team.sync_all();
     team.set_clocks("2027-02-02T12:00:00Z");
+    let sync_status = after_one_window_pass(&mut team.hse_lead);
     let lead = team.hse_lead.app();
     vec![
         ("session", pretty(&lead.session().unwrap())),
-        ("sync_status", pretty(&lead.sync_status().unwrap())),
+        ("sync_status", pretty(&sync_status)),
         ("authority_desk", pretty(&team.authority.app().authority_desk(tender_id()).unwrap())),
         ("my_section", pretty(&lead.my_section(tender_id()).unwrap())),
         ("this_pc", pretty(&lead.this_pc().unwrap())),

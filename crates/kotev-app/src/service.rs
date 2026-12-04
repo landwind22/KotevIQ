@@ -439,8 +439,8 @@ impl WorkPackService {
     /// The `keep` a successor's software proposes for taking over from `from` (section 11): the
     /// last event of `from` written before `lost_at`, the time the person gives for the loss.
     /// The person confirms it. `None` when `from` wrote nothing before then.
-    // shortcut: reads `written_at`, which a thief's clock sets (ADR-0048, B1), until the desktop
-    // takes `WorkPackSync::take_over_proposal` from a team PC.
+    // shortcut: reads `written_at`, which a thief's clock sets (ADR-0048, B1); its last callers are
+    // three tests in `kotev-sync/tests/succession.rs`, so delete it once they take `keep` as given.
     pub fn proposed_keep(
         &self,
         workpack_id: WorkpackId,
@@ -458,29 +458,6 @@ impl WorkPackService {
             })
             .max_by_key(|e| (e.payload.written_at, e.meta.event_id))
             .map(|e| e.meta.event_id))
-    }
-
-    /// The further PCs a successor's software proposes to remove with its take-over: `lost`,
-    /// and every PC but `me` whose first event here was written at or after `lost_at`, such as
-    /// a puppet a thief listed after the loss. The person confirms the list, and adds each
-    /// directory entry listed after the loss; a thief that back-dates its events is caught by
-    /// that confirmation only.
-    // shortcut: names an honest PC whose first event came after the loss (ADR-0048, P2), until the
-    // desktop takes `WorkPackSync::take_over_proposal` from a team PC.
-    pub fn proposed_removals(
-        &self,
-        workpack_id: WorkpackId,
-        lost: DeviceId,
-        lost_at: UtcMillis,
-        me: DeviceId,
-    ) -> Result<BTreeSet<DeviceId>, AppError> {
-        let mut first: BTreeMap<DeviceId, UtcMillis> = BTreeMap::new();
-        for event in self.deps.store.events(workpack_id)? {
-            let at = first.entry(event.meta.device_id).or_insert(event.payload.written_at);
-            *at = (*at).min(event.payload.written_at);
-        }
-        let joined = first.into_iter().filter(|(device, at)| *device != me && *at >= lost_at).map(|(device, _)| device);
-        Ok(joined.chain([lost]).collect())
     }
 
     /// Writes this PC's confirmation of the tender's retention shred request, when the software

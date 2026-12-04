@@ -58,5 +58,25 @@
   {
     "code": "directory_refused",
     "message": "This file is not a signed device directory KotevIQ can read."
+  },
+  {
+    "code": "not_synced_before_the_loss",
+    "message": "This PC did not sync the tender before the loss, so it cannot tell the lost PC's work from a thief's. Ask for the proposal on a team PC that did."
+  },
+  {
+    "code": "take_over_unsealable",
+    "message": "This PC cannot lock the take-over under the key of the event you keep, or no new key could follow it. Keep an earlier event."
+  },
+  {
+    "code": "key_not_committed",
+    "message": "A key granted to this PC is not the key the tender names, so it was refused. The Authority's PC grants the right key on its next sync."
+  },
+  {
+    "code": "creation_does_not_open",
+    "message": "The tender's first record in the shared folder does not open with the key granted to this PC. It waits until the Authority's PC puts the record back."
+  },
+  {
+    "code": "recovery_pull_failed",
+    "message": "The recovery could not read the tender. The keys it took back are kept: run it again."
   }
 ]

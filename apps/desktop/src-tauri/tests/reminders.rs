@@ -11,14 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Pc, Team, deadline, open_tender, tender};
-use kotev_app::ports::{NotificationRoute, PortError, PortErrorKind, PortResult};
+use kotev_app::ports::{NotificationRoute, ObjectName, PortError, PortErrorKind, PortResult};
 use kotev_deadline::delivery::Route;
-use kotev_desktop::App;
 use kotev_desktop::reminders::{Addresses, Delivery, NO_ROUTE, Routes, WindowTick};
+use kotev_desktop::views::PassView;
+use kotev_desktop::{App, CommandError, ErrorCode};
 use kotev_domain::event::{DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, SectionSeed, TenderCreated};
-use kotev_domain::ids::WorkpackId;
+use kotev_domain::ids::{EventId, WorkpackId};
 use kotev_domain::notification::{CLAIM_LEASE_MS, ExternalPayload, NotificationStatus};
-use kotev_domain::org::Department;
+use kotev_domain::org::{Department, Role};
 use kotev_domain::tender::{Channel, DocKind, PageNo, ReadabilityReport};
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::LoggedAttempt;
@@ -394,6 +395,42 @@ fn adr_0047_the_window_sends_a_reminder_due_when_it_opens_and_stops_at_once_when
     close_window(&mut team.authority, app, window);
     assert!(closing.elapsed() < Duration::from_secs(10), "closing waited {:?} for the next pass", closing.elapsed());
     assert_eq!(email.sent(), [email_at_d7()]);
+}
+
+fn after_the_first_pass(app: &App) -> PassView {
+    wait_for("finish its first pass", || app.sync_status().unwrap().last_pass.is_some());
+    app.sync_status().unwrap().last_pass.unwrap()
+}
+
+#[test]
+fn adr_0049_what_the_windows_pass_found_is_readable_from_the_sync_status_afterwards() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let damaged = ObjectName::event(EventId::from_bytes([9; 32]));
+    let folder = team.workpack_dir.join(workpack_id.to_string());
+    std::fs::write(folder.join(damaged.as_str()), b"bytes no PC signed").unwrap();
+    team.hse_lead.set_clock(ts("2027-02-02T09:00:00Z"));
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+
+    let (app, window) = open_window(&mut team.hse_lead, Duration::from_hours(1), &email);
+    let pass = after_the_first_pass(&app);
+    close_window(&mut team.hse_lead, app, window);
+    assert_eq!(pass.at, ts("2027-02-02T09:00:00Z"));
+    assert!(pass.n_17, "the damaged file is refused: {pass:?}");
+    assert_eq!(pass.failure, None);
+    assert!(!folder.join(damaged.as_str()).exists(), "the damaged file is set aside");
+}
+
+#[test]
+fn adr_0049_a_pass_that_failed_says_why_in_the_sync_status() {
+    let team = Team::enrolled();
+    let mut stranger = Pc::new(team.root.path(), "stranger", id(9), Role::DepartmentLead, &team.workpack_dir, 6);
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+
+    let (app, window) = open_window(&mut stranger, Duration::from_hours(1), &email);
+    let pass = after_the_first_pass(&app);
+    close_window(&mut stranger, app, window);
+    assert_eq!(pass.failure, Some(CommandError::new(ErrorCode::NotEnrolled)), "{pass:?}");
 }
 
 #[test]

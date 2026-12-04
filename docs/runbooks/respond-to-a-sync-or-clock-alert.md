@@ -7,8 +7,11 @@ again, and that a wrong clock is set right before it moves a date.
 The key holder of the PC that shows the alert starts. Some steps need the Authority's PC.
 
 **Status.** The checks are built and tested in the crates (ADR-0042). The desktop app raises both
-alerts after each sync. It does not yet show which object an N-17 is about, and it does not yet
-set aside damaged files in the shared folder. The screens are not built.
+alerts after each sync. While the window is open, it keeps what its last pass of sync and
+reminders found: both alerts, how many changes of sequencer the fold left unchecked, and why the
+pass failed, if it did. The interface can read them from the sync status
+([ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
+It does not yet show which object an N-17 is about. The screens are not built.
 
 ## N-17: what a PC repairs by itself
 
@@ -32,6 +35,9 @@ So most of these alerts clear after each PC, and the Authority's PC, has synced 
    Ask them to keep the files whose names start with `.set-aside`: they show what was written.
 4. If the alert names a removed PC that is still writing, follow
    [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md).
+5. If the alert says that changes of sequencer were left unchecked, a device is writing
+   hand-overs by the thousand. Only Authority devices hand over, so ask the Authority at once
+   whether their PC is lost. If it is, follow [how to replace the Authority's PC](replace-the-authority-pc.md).
 
 ## N-19: a clock looks wrong
 

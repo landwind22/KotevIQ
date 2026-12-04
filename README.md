@@ -118,7 +118,10 @@ What works today, and what does not:
   take-over from its own clock, and the succession report is capped in an order no writer
   chooses
   ([ADR-0048](docs/adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
-  The desktop app does not use the team PC's proposal yet.
+  The desktop app takes the proposal from a team PC, whose key holder reads the event to keep
+  aloud to the new Authority PC as a code with a checksum; each refusal of the take-over says
+  what to do next; and the open window keeps what its last sync found for the interface to read
+  ([ADR-0049](docs/adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
   Known limits: a tender whose creating PC is gone is deleted after retention only with two
   shares; the recovery kit cannot be changed, so an exposed share cannot be revoked; until every
   team PC re-pins, a re-pinned PC and one not yet re-pinned exchange the directory file on each

@@ -6,10 +6,9 @@ mod common;
 
 use std::time::Instant;
 
-use common::{Team, open_tender};
+use common::{Team, open_tender, tender_id};
 use kotev_domain::event::{CriticalFlagSet, EventBody};
 use kotev_sync::PullReport;
-use kotev_testkit::fixtures::ts;
 
 const EVENTS: u32 = 3_000;
 const MORE_THAN_A_WEEK_AFTER_THE_EVENTS: &str = "2027-02-10T10:00:00Z";
@@ -33,7 +32,6 @@ fn a_sync_that_brings_nothing_new_costs_less_than_reading_the_work_pack_once() {
         }
     });
     while !authority.sync().unwrap().pushed.uploaded.is_empty() {}
-    let now = ts(MORE_THAN_A_WEEK_AFTER_THE_EVENTS);
     team.set_clocks(MORE_THAN_A_WEEK_AFTER_THE_EVENTS);
     eprintln!("{EVENTS} events written in {written:.1} s");
     let mut ratios = Vec::new();
@@ -43,12 +41,12 @@ fn a_sync_that_brings_nothing_new_costs_less_than_reading_the_work_pack_once() {
             report.pulled[&workpack_id] == PullReport::default() && report.pushed.uploaded.is_empty(),
             "{report:?}"
         );
-        let (read, keep) = seconds(|| authority.proposed_keep(workpack_id, authority.device_id(), now).unwrap());
-        assert!(keep.is_some(), "the read found the authority's last event");
-        eprintln!("sync {sync:.4} s, proposed_keep, which reads the Work Pack twice and folds it once, {read:.4} s");
+        let (read, desk) = seconds(|| authority.authority_desk(tender_id()).unwrap());
+        assert!(!desk.tender.critical, "the read folded the authority's last event");
+        eprintln!("sync {sync:.4} s, the Authority Desk, which reads the Work Pack once and folds it, {read:.4} s");
         ratios.push(sync / read);
     }
     ratios.sort_by(f64::total_cmp);
     let median = ratios[ratios.len() / 2];
-    assert!(median < 0.5, "a sync that brought nothing took {median:.2} times as long as proposed_keep");
+    assert!(median < 1.0, "a sync that brought nothing took {median:.2} times as long as the Authority Desk");
 }

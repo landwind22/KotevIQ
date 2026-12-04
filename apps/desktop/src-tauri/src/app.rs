@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kotev_app::ports::{
     Clock, Digest as _, IdGenerator, ObjectKind, ObjectName, OwnHistory, ParsedDocument, PortError, PortErrorKind,
     PortResult, SectionFiles as _, Transport, WorkPackStore as _,
 };
-use kotev_app::{AppError, Bus, Deps, WorkPackService};
+use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_audit::AuditError;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
@@ -23,7 +23,7 @@ use kotev_crypto::enrolment::{self, Pinned, RePin};
 use kotev_crypto::object::seal_object;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
-    DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, envelope,
+    DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, envelope, readable,
 };
 use kotev_domain::DomainError;
 use kotev_domain::event::{
@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use crate::files::write_atomically;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
+use crate::views::PassView;
 
 /// The data folder cannot be created, read or written.
 pub const DATA_DIR_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "data folder unavailable");
@@ -69,6 +70,24 @@ pub const ONLY_THE_CREATORS_PC_CONFIRMS: PortError =
 /// A take-over on the PC that is already the tender's sequencer.
 pub const ALREADY_THE_SEQUENCER: PortError =
     PortError::new(PortErrorKind::Invalid, "this PC is already the tender's sequencer");
+
+const KEEP_CODE_PURPOSE: &str = "KotevIQ/take-over-keep/v1";
+/// An event's name is a SHA-256 hash, so no event is named by these bytes.
+const NOTHING_KEPT: [u8; 32] = [0; 32];
+
+/// The `keep` of a take-over proposal as a code the team PC's key holder reads aloud to the new
+/// Authority PC's: Crockford base32 with a checksum, as the recovery shares typed in the same
+/// ceremony (ADR-0049).
+pub fn keep_code(keep: Option<EventId>) -> String {
+    readable::encode(KEEP_CODE_PURPOSE, &keep.map_or(NOTHING_KEPT, EventId::to_bytes)).to_string()
+}
+
+/// The `keep` a code typed from [`keep_code`] names. A typing error is refused with
+/// [`readable::CODE_CHECKSUM`], a code that is not one with [`readable::CODE_MALFORMED`].
+pub fn keep_from_code(code: &str) -> PortResult<Option<EventId>> {
+    let bytes = *readable::decode::<32>(KEEP_CODE_PURPOSE, code)?;
+    Ok((bytes != NOTHING_KEPT).then(|| EventId::from_bytes(bytes)))
+}
 
 const STORE_FILE: &str = "kotev.db";
 const LOCAL_FILE: &str = "local.json";
@@ -277,12 +296,22 @@ impl SyncReport {
     /// more than an hour.
     pub fn raises_n_17(&self) -> bool {
         self.unreachable_for_over_an_hour
-            || self.pulled.values().chain(self.earlier_pulls.iter().map(|(_, report)| report)).any(|report| {
+            || self.pull_reports().any(|report| {
                 !report.refused.is_empty()
                     || !report.rejected.is_empty()
                     || !report.removed.is_empty()
                     || !report.reports.is_empty()
             })
+    }
+
+    /// The changes of sequencer the fold newly left unchecked in this round's pulls, a sign that a
+    /// device floods hand-overs (ADR-0048). They raise N-17.
+    pub fn succession_unchecked(&self) -> BTreeSet<EventId> {
+        self.pull_reports().flat_map(|report| report.reports.succession_unchecked.iter().copied()).collect()
+    }
+
+    fn pull_reports(&self) -> impl Iterator<Item = &PullReport> {
+        self.pulled.values().chain(self.earlier_pulls.iter().map(|(_, report)| report))
     }
 
     /// N-19: this PC's clock looks wrong against the PCs that wrote in the last day. It never
@@ -316,6 +345,7 @@ pub struct App {
     pub(crate) time_zone: TzName,
     local: Mutex<LocalState>,
     without_a_tender: Mutex<WithoutATender>,
+    last_pass: Mutex<Option<PassView>>,
     _data_dir_lock_released_after_the_store: File,
 }
 
@@ -384,6 +414,7 @@ impl App {
             time_zone: platform.time_zone,
             local: Mutex::new(local),
             without_a_tender: Mutex::default(),
+            last_pass: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         })
     }
@@ -673,12 +704,14 @@ impl App {
     /// UC-13: this PC, the Authority key's new PC, takes over the tender's sequencer with two
     /// shares of the recovery kit, and uploads it. It takes over from the sequencer of its own
     /// view, to which a thief may have handed the role. `keep` is the lost PC's last event
-    /// before the loss, as the person confirmed it from [`Self::proposed_keep`]: everything on
-    /// the spine after it, and every PC that held the role after it, then changes nothing on any
-    /// PC (ADR-0041). `removed` names the further PCs that leave with the same cut, as the person
-    /// confirmed them from [`Self::proposed_removals`] (ADR-0044). Refused once this PC is the
-    /// sequencer, because a second take-over would cut back its own acts. The rebuilt recovery
-    /// key lives only for this call.
+    /// before the loss, as a team PC proposed it ([`Self::take_over_proposal`]) and the person
+    /// typed it ([`keep_from_code`]): everything on the spine after it, and every PC that held the
+    /// role after it, then changes nothing on any PC (ADR-0041). `removed` names the further PCs
+    /// that leave with the same cut: the lost PC and each PC the proposal lists for review that
+    /// the person did not recognise (ADR-0044, ADR-0049). Refused once this PC is the sequencer,
+    /// because a second take-over would cut back its own acts, and with
+    /// `kotev_sync::round::TAKE_OVER_UNSEALABLE` when the kept state's key epoch is one this PC
+    /// lacks or the last. The rebuilt recovery key lives only for this call.
     pub fn take_over(
         &self,
         workpack_id: WorkpackId,
@@ -699,27 +732,22 @@ impl App {
         Ok(take_over)
     }
 
-    /// The `keep` to propose for a take-over from `from`: its last event written before
-    /// `lost_at`, the time the person gives for the loss. The person confirms it.
-    pub fn proposed_keep(
-        &self,
-        workpack_id: WorkpackId,
-        from: DeviceId,
-        lost_at: UtcMillis,
-    ) -> Result<Option<EventId>, AppError> {
-        self.service.proposed_keep(workpack_id, from, lost_at)
-    }
-
-    /// The PCs to propose for removal with a take-over: `lost`, and every other PC but this one
-    /// whose first event was written at or after `lost_at`, such as a PC a thief listed after the
-    /// loss. The person confirms the list and adds any PC of the newest directory nobody knows.
-    pub fn proposed_removals(
+    /// UC-13, on a team PC that synced before the loss: what to keep with a take-over from `lost`,
+    /// lost at `lost_at`, and which PCs to remove, read from this PC's own clock, which a thief
+    /// cannot set (ADR-0048). It pulls first. `successor` is the new Authority PC, never listed
+    /// for review. The key holder reads [`keep_code`] of `keep` aloud to the new PC's, who types
+    /// it there for [`Self::take_over`] (ADR-0049). Refused with
+    /// [`kotev_app::NOT_SYNCED_BEFORE_THE_LOSS`] on a PC that did not see `lost` listed before the
+    /// loss, such as the new PC itself.
+    pub fn take_over_proposal(
         &self,
         workpack_id: WorkpackId,
         lost: DeviceId,
         lost_at: UtcMillis,
-    ) -> Result<BTreeSet<DeviceId>, AppError> {
-        self.service.proposed_removals(workpack_id, lost, lost_at, self.device_id())
+        successor: DeviceId,
+    ) -> Result<TakeOverProposal, AppError> {
+        self.pull(workpack_id)?;
+        self.sync.take_over_proposal(workpack_id, lost, lost_at, successor)
     }
 
     /// UC-13, UC-16: the sequencer's PC moves the tender to a new key that the PCs in `removed`
@@ -897,6 +925,11 @@ impl App {
         self.earlier_pulls.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "pull report lock poisoned"))
     }
 
+    /// A pass that panicked while holding the lock left a whole value or none, so poison is ignored.
+    pub(crate) fn lock_last_pass(&self) -> MutexGuard<'_, Option<PassView>> {
+        self.last_pass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {
         Ok(self.lock_local()?.last_synced_at)
     }
@@ -1066,6 +1099,30 @@ mod tests {
         assert!(pulled(PullReport { reports: forked, ..PullReport::default() }).raises_n_17());
         let order = Reports { order_invalid: BTreeSet::from([event]), ..Reports::default() };
         assert!(pulled(PullReport { reports: order, ..PullReport::default() }).raises_n_17());
+    }
+
+    #[test]
+    fn adr_0049_a_change_of_sequencer_left_unchecked_raises_n_17_and_is_named_from_every_pull() {
+        let unchecked =
+            |n| Reports { succession_unchecked: BTreeSet::from([EventId::from_bytes([n; 32])]), ..Reports::default() };
+        let mut report = pulled(PullReport { reports: unchecked(2), ..PullReport::default() });
+        let earlier = PullReport { reports: unchecked(4), ..PullReport::default() };
+        report.earlier_pulls.push((WorkpackId::from_bytes([3; 32]), earlier));
+        assert!(report.raises_n_17());
+        let named = BTreeSet::from([EventId::from_bytes([2; 32]), EventId::from_bytes([4; 32])]);
+        assert_eq!(report.succession_unchecked(), named);
+    }
+
+    #[test]
+    fn adr_0049_a_keep_read_aloud_names_the_same_event_and_a_typing_error_is_refused() {
+        let event = EventId::from_bytes([7; 32]);
+        for keep in [Some(event), None] {
+            assert_eq!(keep_from_code(&keep_code(keep).to_lowercase()), Ok(keep));
+        }
+        let code = keep_code(Some(event));
+        let slip = format!("{}{}", if code.starts_with('0') { '1' } else { '0' }, &code[1..]);
+        assert_eq!(keep_from_code(&slip), Err(readable::CODE_CHECKSUM));
+        assert_eq!(keep_from_code("not a code"), Err(readable::CODE_MALFORMED));
     }
 
     #[test]

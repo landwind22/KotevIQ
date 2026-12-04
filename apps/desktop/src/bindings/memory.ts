@@ -394,7 +394,7 @@ export function sampleWorld(): MemoryWorld {
       time_zone: "Europe/London",
       current_tender_id: ids.tender,
     },
-    sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true },
+    sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true, last_pass: null },
     desk,
     sections: { [k.hse]: hseWorkspace },
   };

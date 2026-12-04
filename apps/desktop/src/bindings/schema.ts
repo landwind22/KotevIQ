@@ -297,8 +297,6 @@ export const Session = z.strictObject({
   current_tender_id: TenderId.nullable(),
 });
 
-export const SyncStatus = z.strictObject({ last_synced_at: UtcMillis.nullable(), online: z.boolean() });
-
 export const AuthorityDesk = z.strictObject({
   tender: Tender,
   readiness: TenderReadiness,
@@ -363,8 +361,27 @@ export const ErrorCode = z.enum([
   "not_listed",
   "already_pinned",
   "directory_refused",
+  "not_synced_before_the_loss",
+  "take_over_unsealable",
+  "key_not_committed",
+  "creation_does_not_open",
+  "recovery_pull_failed",
 ]);
 export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
+
+const Pass = z.strictObject({
+  at: UtcMillis,
+  n_17: z.boolean(),
+  n_19: z.boolean(),
+  succession_unchecked: z.int().nonnegative(),
+  failure: CommandError.nullable(),
+});
+
+export const SyncStatus = z.strictObject({
+  last_synced_at: UtcMillis.nullable(),
+  online: z.boolean(),
+  last_pass: Pass.nullable(),
+});
 
 const Base64Of32Bytes = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
 const DevicePublic = z.strictObject({

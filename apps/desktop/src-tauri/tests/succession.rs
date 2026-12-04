@@ -5,20 +5,21 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{Pc, Team, copy_dir, open_tender, sign_next, tender, tender_id};
-use kotev_app::AppError;
 use kotev_app::ports::{ObjectName, Transport as _};
+use kotev_app::{AppError, TakeOverProposal};
 use kotev_crypto::DeviceIdentity;
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
-use kotev_desktop::app::{ALREADY_THE_SEQUENCER, REANCHOR_INSTEAD};
+use kotev_desktop::app::{ALREADY_THE_SEQUENCER, REANCHOR_INSTEAD, keep_code, keep_from_code};
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{
-    CriticalFlagSet, DeadlineChanged, DocumentAdded, EventBody, KeyEpochRotated, SectionSeed, TenderCreated,
+    CriticalFlagSet, DeadlineChanged, DocumentAdded, EventBody, KeyEpochRotated, OutcomeRecorded, SectionSeed,
+    TenderCreated,
 };
 use kotev_domain::ids::{DeviceId, DocId, EventId, WorkpackId};
 use kotev_domain::org::{Department, Role};
-use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Tender};
+use kotev_domain::tender::{DocKind, Outcome, PageNo, ReadabilityReport, Tender, TenderStatus};
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_sync::FolderTransport;
 use kotev_testkit::fixtures::{id, sha, text, ts, tz};
@@ -61,6 +62,7 @@ fn replace_the_authority(team: &mut Team, old_directory: &[u8]) -> Pc {
     let lost = team.authority.app().device_id();
     let successor =
         Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+    successor.set_clock(ts("2027-02-01T10:30:00Z"));
     for entry in &mut team.listed.devices {
         if entry.device.device_id == lost {
             entry.status = DeviceStatus::Inactive;
@@ -91,6 +93,18 @@ fn replace_the_authority(team: &mut Team, old_directory: &[u8]) -> Pc {
     successor
 }
 
+fn proposal(
+    team: &Team,
+    successor: &Pc,
+    lost_at: UtcMillis,
+) -> (Option<EventId>, BTreeSet<DeviceId>, BTreeSet<DeviceId>) {
+    let lost = team.authority.app().device_id();
+    let TakeOverProposal { keep, removed, review } =
+        team.bid_manager.app().take_over_proposal(tender_id(), lost, lost_at, successor.app().device_id()).unwrap();
+    let read_aloud = keep_code(keep.known().expect("the bid manager's PC held the tender before the loss"));
+    (keep_from_code(&read_aloud).unwrap(), removed, review)
+}
+
 #[test]
 fn uc_13_a_take_over_from_the_sequencer_this_pc_sees_cuts_a_thiefs_hand_over_to_a_puppet_on_every_pc() {
     let mut team = Team::enrolled();
@@ -117,10 +131,14 @@ fn uc_13_a_take_over_from_the_sequencer_this_pc_sees_cuts_a_thiefs_hand_over_to_
     }
 
     let successor = replace_the_authority(&mut team, &thiefs_directory);
-    let lost = team.authority.app().device_id();
-    let keep = successor.app().proposed_keep(workpack_id, lost, lost_at).unwrap();
+    let (keep, removed, review) = proposal(&team, &successor, lost_at);
     assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
-    let removed = successor.app().proposed_removals(workpack_id, lost, lost_at).unwrap();
+    assert_eq!(review, BTreeSet::from([puppet.device_id()]), "the puppet the thief listed after the loss");
+    let removed: BTreeSet<DeviceId> = removed.union(&review).copied().collect();
+    let of_another_tender = keep_from_code(&keep_code(Some(EventId::from_bytes([5; 32])))).unwrap();
+    let refused =
+        successor.app().take_over(workpack_id, of_another_tender, removed.clone(), &team.kit[0], &team.kit[2]);
+    assert!(refused.is_err(), "a code typed for an event this tender does not hold is refused");
     let take_over = successor.app().take_over(workpack_id, keep, removed.clone(), &team.kit[0], &team.kit[2]).unwrap();
     let pulled = team.bid_manager.app().sync().unwrap();
     assert!(pulled.pulled[&workpack_id].stored.contains(&take_over), "the take-over is uploaded at once");
@@ -161,9 +179,8 @@ fn uc_13_a_thief_that_rotates_the_new_pc_out_first_still_loses_everything_after_
     sync_each(&pcs);
     assert_eq!(tender_on(&team.bid_manager).key_epoch, 2, "the thief's rotation counts until the take-over");
 
-    let keep = successor.app().proposed_keep(workpack_id, thief.device_id(), lost_at).unwrap();
-    assert_eq!(keep, Some(flagged));
-    let removed = successor.app().proposed_removals(workpack_id, thief.device_id(), lost_at).unwrap();
+    let (keep, removed, review) = proposal(&team, &successor, lost_at);
+    assert_eq!((keep, &removed, review.len()), (Some(flagged), &BTreeSet::from([thief.device_id()]), 0));
     successor.app().take_over(workpack_id, keep, removed, &team.kit[1], &team.kit[2]).unwrap();
     sync_each(&pcs);
     for pc in pcs {
@@ -238,11 +255,12 @@ fn p1_one_take_over_through_the_app_naming_a_puppet_member_and_a_puppet_authorit
 
     let successor = replace_the_authority(&mut team, &thiefs_directory);
     let lost = team.authority.app().device_id();
-    let keep = successor.app().proposed_keep(workpack_id, lost, lost_at).unwrap();
+    let (keep, removed, review) = proposal(&team, &successor, lost_at);
     assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
-    let removed = successor.app().proposed_removals(workpack_id, lost, lost_at).unwrap();
-    let puppets = [member.app().device_id(), copy.app().device_id()];
-    assert_eq!(removed, BTreeSet::from([lost, puppets[0], puppets[1]]), "the stolen PC and both puppets");
+    assert_eq!(removed, BTreeSet::from([lost]), "the stolen PC");
+    let puppets = BTreeSet::from([member.app().device_id(), copy.app().device_id()]);
+    assert_eq!(review, puppets, "both puppets, for the person to review");
+    let removed = removed.union(&review).copied().collect();
     successor.app().take_over(workpack_id, keep, removed, &team.kit[0], &team.kit[2]).unwrap();
 
     let (late, add_late) = annex(2);
@@ -276,9 +294,8 @@ fn k1_after_a_take_over_cut_the_thiefs_rotation_a_rotation_through_the_app_gives
     let old_directory = team.directory.clone();
     let successor = replace_the_authority(&mut team, &old_directory);
     let lost = team.authority.app().device_id();
-    let keep = successor.app().proposed_keep(workpack_id, lost, lost_at).unwrap();
+    let (keep, removed, _) = proposal(&team, &successor, lost_at);
     assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
-    let removed = successor.app().proposed_removals(workpack_id, lost, lost_at).unwrap();
     successor.app().take_over(workpack_id, keep, removed, &team.kit[0], &team.kit[2]).unwrap();
     let pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
     sync_each(&pcs);
@@ -405,5 +422,133 @@ fn f9_a_restored_sequencer_whose_last_event_is_lost_everywhere_re_anchors_with_t
         let report = pc.app().sync().unwrap();
         assert_eq!(report.pulled[&workpack_id].removed, vec![lost], "{:?}: the lost event turns up", pc.role);
         assert!(!tender_on(pc).critical, "{:?}: and changes nothing", pc.role);
+    }
+}
+
+fn withdraw(pc: &Pc, workpack_id: WorkpackId) -> EventId {
+    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    pc.app().execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap()
+}
+
+#[test]
+fn b1_a_withdrawal_the_thief_back_dated_to_before_the_loss_is_not_kept_and_stands_on_no_pc() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (flagged, lost_at) = last_event_before_the_loss(&team, workpack_id);
+    let before = tender_on(&team.bid_manager);
+    let back_dated = ts("2027-02-01T10:15:00Z");
+    assert!(back_dated < lost_at);
+    team.authority.set_clock(back_dated);
+    let withdrawn = withdraw(&team.authority, workpack_id);
+    team.authority.app().sync().unwrap();
+    for pc in [&team.hse_lead, &team.finance_lead] {
+        pc.app().sync().unwrap();
+        assert_eq!(tender_on(pc).status, TenderStatus::Closed, "{:?}: control, the withdrawal counts", pc.role);
+    }
+
+    let old_directory = team.directory.clone();
+    let successor = replace_the_authority(&mut team, &old_directory);
+    let lost = team.authority.app().device_id();
+    let on_the_new_pc = successor.app().take_over_proposal(workpack_id, lost, lost_at, successor.app().device_id());
+    assert_eq!(
+        on_the_new_pc.map_err(CommandError::from),
+        Err(CommandError::new(ErrorCode::NotSyncedBeforeTheLoss)),
+        "the new PC first held the thief's withdrawal after the loss"
+    );
+    let (keep, removed, review) = proposal(&team, &successor, lost_at);
+    let raised = team.bid_manager.app().sync().unwrap().earlier_pulls;
+    assert!(raised.iter().any(|(_, pulled)| pulled.stored.contains(&withdrawn)), "the proposal's pull is raised");
+    let removed: BTreeSet<DeviceId> = removed.union(&review).copied().collect();
+    successor.app().take_over(workpack_id, keep, removed, &team.kit[0], &team.kit[2]).unwrap();
+    let pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
+    sync_each(&pcs);
+    for pc in pcs {
+        assert_eq!(tender_on(pc), before, "{:?}: the thief's back-dated withdrawal stands", pc.role);
+    }
+    assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss, not the thief's");
+}
+
+#[test]
+fn b3_a_retention_request_the_thief_back_dated_is_not_kept_and_91_days_later_no_sync_purges_the_tender() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (_, lost_at) = last_event_before_the_loss(&team, workpack_id);
+    let (back_dated_close, back_dated_request) = (ts("2027-02-01T10:15:00Z"), ts("2027-02-01T10:16:00Z"));
+    assert!(back_dated_request < lost_at);
+    team.authority.set_clock(back_dated_close);
+    withdraw(&team.authority, workpack_id);
+    team.authority.set_clock(back_dated_request);
+    team.authority.app().request_retention_shred(workpack_id).unwrap();
+    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
+        pc.app().sync().unwrap();
+    }
+
+    let old_directory = team.directory.clone();
+    let successor = replace_the_authority(&mut team, &old_directory);
+    let (keep, removed, review) = proposal(&team, &successor, lost_at);
+    let removed: BTreeSet<DeviceId> = removed.union(&review).copied().collect();
+    successor.app().take_over(workpack_id, keep, removed, &team.kit[0], &team.kit[2]).unwrap();
+    let pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
+    sync_each(&pcs);
+
+    let ninety_one_days_after_the_team_held_the_close = ts("2027-05-03T10:30:00Z");
+    for pc in pcs {
+        pc.set_clock(ninety_one_days_after_the_team_held_the_close);
+    }
+    let creator = &team.bid_manager;
+    creator.app().sync().unwrap();
+    sync_each(&pcs);
+    for pc in pcs {
+        assert!(pc.app().holds_key(workpack_id, 1).unwrap(), "{:?} purged the tender with no share used", pc.role);
+        assert_ne!(tender_on(pc).status, TenderStatus::Closed, "{:?}: the thief's withdrawal stands", pc.role);
+    }
+}
+
+#[test]
+fn p2_an_honest_pc_that_first_wrote_after_the_loss_is_never_proposed_for_removal_at_most_listed_for_review() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (_, lost_at) = last_event_before_the_loss(&team, workpack_id);
+    let new_lead = Pc::new(team.root.path(), "new-lead", id(9), Role::DepartmentLead, &team.workpack_dir, 6);
+    team.listed.devices.push(DirectoryEntry {
+        device: new_lead.app().device_public().unwrap(),
+        key_id: new_lead.key_id,
+        role: new_lead.role,
+        status: DeviceStatus::Active,
+    });
+    let (shortly_before_the_loss, after_the_loss) = (ts("2027-02-01T10:15:00Z"), ts("2027-02-01T10:30:00Z"));
+    assert!(shortly_before_the_loss < lost_at && lost_at < after_the_loss);
+    team.authority.set_clock(shortly_before_the_loss);
+    let listing = sign_next(team.authority.app(), &mut team.listed);
+    team.authority.app().sync().unwrap();
+    new_lead.app().enrol(&listing, &team.authority.app().fingerprint_code().unwrap(), RePin::Refuse).unwrap();
+
+    new_lead.set_clock(after_the_loss);
+    let (finance_doc, add) = annex(6);
+    team.finance_lead.app().execute(workpack_id, add).unwrap();
+    team.finance_lead.app().sync().unwrap();
+    new_lead.app().sync().unwrap();
+    let (new_lead_doc, add) = annex(7);
+    new_lead.app().execute(workpack_id, add).unwrap();
+    new_lead.app().sync().unwrap();
+    team.bid_manager.app().sync().unwrap();
+
+    let successor = replace_the_authority(&mut team, &listing);
+    let folder = FolderTransport::new(team.workpack_dir.clone()).unwrap();
+    let signed = folder.get(workpack_id, &ObjectName::directory(team.listed.serial)).unwrap();
+    new_lead.app().enrol(&signed, &successor.app().fingerprint_code().unwrap(), RePin::Confirmed).unwrap();
+    let lost = team.authority.app().device_id();
+    let (keep, removed, review) = proposal(&team, &successor, lost_at);
+    successor.app().take_over(workpack_id, keep, removed.clone(), &team.kit[0], &team.kit[2]).unwrap();
+    let pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
+    sync_each(&[&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead, &new_lead]);
+    for pc in pcs {
+        assert!(counts_on(pc, finance_doc), "{:?}: the finance lead's document is gone", pc.role);
+        assert!(counts_on(pc, new_lead_doc), "{:?}: the new lead's document is gone", pc.role);
+    }
+    assert_eq!(removed, BTreeSet::from([lost]), "only the stolen PC is proposed for removal");
+    assert_eq!(review, BTreeSet::from([new_lead.app().device_id()]), "the PC first seen after the loss");
+    for (pc, n) in [(&team.finance_lead, 8), (&new_lead, 9)] {
+        pc.app().execute(workpack_id, annex(n).1).unwrap();
     }
 }

@@ -26,6 +26,7 @@ use kotev_store::{LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, Remi
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::error::CommandError;
+use crate::views::PassView;
 
 /// The argument the scheduled task passes.
 pub const DELIVER_DUE_FLAG: &str = "--deliver-due";
@@ -64,9 +65,7 @@ impl WindowTick {
             let routes: Vec<(Route, &dyn NotificationRoute)> =
                 routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
             loop {
-                // shortcut: the window drops what each pass found, N-17, N-19 and failures alike;
-                // show it once the interface has a place for it.
-                let _ = app.sync_and_deliver_due(&routes, &addresses);
+                app.pass(&routes, &addresses);
                 if stopped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
                     break;
                 }
@@ -95,16 +94,14 @@ pub struct Delivery {
 
 impl App {
     /// One pass of reminder layer 3. The sync also writes each retention confirmation that has
-    /// come due (FR-23).
-    pub(crate) fn sync_and_deliver_due(
-        &self,
-        routes: &[(Route, &dyn NotificationRoute)],
-        addresses: &Addresses,
-    ) -> Result<Vec<Delivery>, CommandError> {
-        let synced = self.sync();
+    /// come due (FR-23). What the pass found stays for [`Self::sync_status`] until the next pass.
+    pub(crate) fn pass(&self, routes: &[(Route, &dyn NotificationRoute)], addresses: &Addresses) -> PassView {
+        let at = self.clock.now();
+        let synced = self.sync().map_err(CommandError::from);
         let delivered = self.deliver_due(routes, addresses, self.clock.now());
-        synced?;
-        delivered
+        let found = PassView::of(at, &synced, &delivered);
+        *self.lock_last_pass() = Some(found);
+        found
     }
 
     /// Ticks every Work Pack at `now` and sends each external reminder that is due.
@@ -318,9 +315,9 @@ pub(crate) fn run_headless() -> ExitCode {
     // shortcut: the routes' settings and the key holders' addresses are not stored yet, so this
     // run has no route, and each due external reminder is escalated to the Authority Desk. Build
     // the routes from kotev-notify and read the addresses once the organisation's settings hold them.
-    match app.sync_and_deliver_due(&[], &Addresses::new()) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+    match app.pass(&[], &Addresses::new()).failure {
+        None => ExitCode::SUCCESS,
+        Some(_) => ExitCode::FAILURE,
     }
 }
 

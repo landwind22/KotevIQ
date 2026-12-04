@@ -1,4 +1,11 @@
 {
-  "last_synced_at": 1801558800000,
-  "online": true
+  "last_synced_at": 1801569600000,
+  "online": true,
+  "last_pass": {
+    "at": 1801569600000,
+    "n_17": false,
+    "n_19": false,
+    "succession_unchecked": 0,
+    "failure": null
+  }
 }

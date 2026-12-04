@@ -19,7 +19,7 @@ use kotev_domain::time::{TzName, UtcMillis};
 use kotev_readiness::Rail;
 use serde::Serialize;
 
-use crate::app::App;
+use crate::app::{App, SyncReport};
 use crate::error::{CommandError, ErrorCode};
 
 /// Who is signed in on this PC.
@@ -38,6 +38,41 @@ pub struct SyncStatusView {
     pub last_synced_at: Option<UtcMillis>,
     /// Whether the Work Pack folder can be reached now.
     pub online: bool,
+    /// What the window's last pass of sync and reminders found, until its next pass; `None`
+    /// before the first (ADR-0049).
+    pub last_pass: Option<PassView>,
+}
+
+/// What one pass of the window found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PassView {
+    pub at: UtcMillis,
+    /// [`SyncReport::raises_n_17`].
+    pub n_17: bool,
+    /// [`SyncReport::raises_n_19`].
+    pub n_19: bool,
+    /// How many [`SyncReport::succession_unchecked`] names.
+    pub succession_unchecked: usize,
+    pub failure: Option<CommandError>,
+}
+
+impl PassView {
+    /// What a pass that started `at` found in its sync and its due check. The sync's failure is
+    /// named first.
+    pub(crate) fn of<T>(
+        at: UtcMillis,
+        synced: &Result<SyncReport, CommandError>,
+        delivered: &Result<T, CommandError>,
+    ) -> Self {
+        let found = synced.as_ref().ok();
+        Self {
+            at,
+            n_17: found.is_some_and(SyncReport::raises_n_17),
+            n_19: found.is_some_and(SyncReport::raises_n_19),
+            succession_unchecked: found.map_or(0, |report| report.succession_unchecked().len()),
+            failure: synced.as_ref().err().or(delivered.as_ref().err()).copied(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -141,7 +176,11 @@ impl App {
     }
 
     pub fn sync_status(&self) -> Result<SyncStatusView, CommandError> {
-        Ok(SyncStatusView { last_synced_at: self.last_synced_at()?, online: self.workpack_folder_reachable() })
+        Ok(SyncStatusView {
+            last_synced_at: self.last_synced_at()?,
+            online: self.workpack_folder_reachable(),
+            last_pass: *self.lock_last_pass(),
+        })
     }
 
     /// The whole tender, for the Authority and the Bid Manager only.
@@ -325,10 +364,38 @@ fn display_only(document: &TenderDocument) -> Result<TenderDocument, CommandErro
 
 #[cfg(test)]
 mod tests {
+    use kotev_domain::fold::Reports;
+    use kotev_domain::ids::EventId;
     use kotev_domain::tender::{DocKind, ReadabilityReport};
+    use kotev_sync::PullReport;
     use kotev_testkit::fixtures::{id, sha, text, ts};
 
     use super::*;
+
+    #[test]
+    fn adr_0049_a_pass_keeps_both_alerts_what_was_left_unchecked_and_the_syncs_failure_first() {
+        let at = ts("2027-02-02T09:00:00Z");
+        let unchecked = (1..=2).map(|n| EventId::from_bytes([n; 32])).collect();
+        let pulled = PullReport {
+            reports: Reports { succession_unchecked: unchecked, ..Reports::default() },
+            ..PullReport::default()
+        };
+        let eleven_minutes_ahead = Some(11 * 60_000);
+        let report = SyncReport {
+            pulled: BTreeMap::from([(WorkpackId::from_bytes([1; 32]), pulled)]),
+            clock_offset_ms: eleven_minutes_ahead,
+            ..SyncReport::default()
+        };
+        let pass = PassView::of(at, &Ok(report), &Ok(()));
+        assert_eq!((pass.at, pass.n_17, pass.n_19, pass.succession_unchecked, pass.failure), (at, true, true, 2, None));
+        assert!(!PassView::of(at, &Ok(SyncReport::default()), &Ok(())).n_17);
+
+        let (sync_failed, due_check_failed) =
+            (CommandError::new(ErrorCode::NotEnrolled), CommandError::new(ErrorCode::Unavailable));
+        assert_eq!(PassView::of(at, &Err(sync_failed), &Err::<(), _>(due_check_failed)).failure, Some(sync_failed));
+        let quiet = Ok(SyncReport::default());
+        assert_eq!(PassView::of(at, &quiet, &Err::<(), _>(due_check_failed)).failure, Some(due_check_failed));
+    }
 
     fn named(name: &str) -> TenderDocument {
         TenderDocument {

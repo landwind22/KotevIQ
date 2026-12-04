@@ -797,7 +797,7 @@ names the earlier entry it changes.
     after the loss, so `review` is for the person to confirm, not removed by default. A PC that did
     not see the lost PC listed before the loss is refused `NOT_SYNCED_BEFORE_THE_LOSS`. A
     countersigned proposal was not taken: it needs a new object kind the hosted Work Pack does not
-    store. `proposed_keep` and `proposed_removals` stay, marked as shortcuts, for the desktop. Two
+    store. `proposed_removals` is deleted, and the desktop takes the proposal from a team PC with `App::take_over_proposal` (ADR-0049). `proposed_keep` stays, marked as a shortcut, for three tests in `crates/kotev-sync/tests/succession.rs`; delete it once they take `keep` as given. Two
     first versions were replaced after review: one recorded listing times per Work Pack at pull
     time, which named an honest PC listed long before the loss in a Work Pack first pulled after
     it, and neither pulled first. Model (`proposals.py`, switch `held`, 400 seeds): a thief's event
