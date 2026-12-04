@@ -36,8 +36,8 @@ async fn fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contrac
         let grant = ObjectName::key_grant(2, org.hse_lead.id());
         let recovery = ObjectName::recovery_grant(2);
         let directory = ObjectName::directory(1);
-        let (_, grant_bytes) = org.grant(wp, 2, &org.bid_manager, Some(&org.hse_lead));
-        let (_, recovery_bytes) = org.grant(wp, 2, &org.bid_manager, None);
+        let (_, grant_bytes) = org.grant(wp, 2, &org.authority, Some(&org.hse_lead));
+        let (_, recovery_bytes) = org.grant(wp, 2, &org.authority, None);
         let signed_directory = org.directory(1, &org.authority);
 
         assert_eq!(bid_manager.put(wp, &event_name, &sealed), Ok(()));
@@ -46,7 +46,9 @@ async fn fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contrac
         assert_eq!(bid_manager.put(wp, &grant, &grant_bytes), Ok(()));
         assert_eq!(bid_manager.put(wp, &recovery, &recovery_bytes), Ok(()));
         assert_eq!(bid_manager.put(wp, &grant, b"not a grant"), Err(REFUSED));
-        assert_eq!(bid_manager.put(wp, &directory, &signed_directory), Err(NOT_AUTHORISED), "the Authority's PC only");
+        let coup = org.directory(1, &org.bid_manager);
+        assert_eq!(bid_manager.put(wp, &directory, &coup), Err(REFUSED), "signed by the Authority's device only");
+        assert_eq!(bid_manager.put(wp, &directory, &signed_directory), Ok(()), "carried by any member");
         assert_eq!(client(&base_url, &org.authority).put(wp, &directory, &signed_directory), Ok(()));
 
         let hse_lead = client(&base_url, &org.hse_lead);

@@ -12,9 +12,9 @@ use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic};
 use kotev_crypto::request::request_message;
-use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Names, envelope};
+use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Names, envelope, names};
 use kotev_domain::event::RecordedEvent;
-use kotev_domain::ids::{DeviceId, WorkpackId};
+use kotev_domain::ids::{ContentHash, DeviceId, WorkpackId};
 use kotev_domain::org::Role;
 use kotev_domain::time::UtcMillis;
 use kotev_testkit::World;
@@ -104,6 +104,10 @@ impl Org {
         self.world.events[0].clone()
     }
 
+    pub(crate) fn creation(&self) -> ContentHash {
+        names::payload_hash(&self.first_event().payload).unwrap()
+    }
+
     /// `event` sealed on the Bid Manager's PC. Each call draws a fresh nonce.
     pub(crate) fn seal(&self, event: &RecordedEvent) -> Vec<u8> {
         envelope::seal(event, &self.key, &self.bid_manager.identity, &self.entropy).unwrap()
@@ -118,10 +122,21 @@ impl Org {
         granter: &Device,
         recipient: Option<&Device>,
     ) -> (String, Vec<u8>) {
+        self.grant_proving(workpack_id, epoch, granter, recipient, None)
+    }
+
+    pub(crate) fn grant_proving(
+        &self,
+        workpack_id: WorkpackId,
+        epoch: u32,
+        granter: &Device,
+        recipient: Option<&Device>,
+        creation: Option<ContentHash>,
+    ) -> (String, Vec<u8>) {
         let key = ContentKey::from_keystore_bytes(ContentKeyId { workpack_id, epoch }, &[0x42; 32]);
         let public = recipient.map(|device| device.identity.public().unwrap());
         let to = public.as_ref().map_or(GrantTo::Recovery(&self.recovery_slot), GrantTo::Device);
-        let grant = grant::issue(&key, to, &granter.identity, None, &self.entropy).unwrap();
+        let grant = grant::issue(&key, to, &granter.identity, creation, &self.entropy).unwrap();
         let slot = recipient.map_or("recovery".to_owned(), |device| device.id().to_string());
         (format!("/v1/workpacks/{workpack_id}/keys/{epoch}/{slot}"), grant.bytes)
     }

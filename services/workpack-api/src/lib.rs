@@ -10,8 +10,8 @@
 //! |---|---|
 //! | `PUT`, `GET /v1/workpacks/{workpack_id}/events/{event_id}` | one sync envelope, at most 8 MiB |
 //! | `PUT`, `GET /v1/workpacks/{workpack_id}/objects/{version_id}` | one sealed section version, at most 128 MiB |
-//! | `PUT`, `GET /v1/workpacks/{workpack_id}/keys/{epoch}/{device_id or recovery}` | one key grant, at most 2 KiB, signed by a device of the Work Pack for exactly that slot |
-//! | `PUT`, `GET /v1/workpacks/{workpack_id}/directory/{serial}` | one serial of the signed device directory, at most 64 KiB; `PUT` by the Authority's device only |
+//! | `PUT`, `GET /v1/workpacks/{workpack_id}/keys/{epoch}/{device_id or recovery}` | one key grant, at most 2 KiB, signed for exactly that slot by a device that may grant its epoch: the Authority's device, or for epoch 1 the PC that created the Work Pack until its creation event is stored |
+//! | `PUT`, `GET /v1/workpacks/{workpack_id}/directory/{serial}` | one serial of the signed device directory, at most 64 KiB, signed by the Authority's device under that serial; any member may `PUT` it |
 //! | `GET /v1/workpacks/{workpack_id}/index?after={cursor}` | the stored names, oldest first, in pages |
 //! | `DELETE /v1/workpacks/{workpack_id}` | early deletion (FR-88), by the Authority's device only |
 //! | `GET /healthz` | liveness, unauthenticated |
@@ -22,7 +22,7 @@
 //!
 //! Refusals: `400` malformed path or query, or an envelope, grant or directory that does not
 //! verify for its path; `401` unauthenticated; `403` not a member, a grant signed by a device
-//! outside the Work Pack, or not the Authority's device for a delete or a directory; `404` nothing stored; `408` past
+//! that may not grant its epoch, or not the Authority's device for a delete; `404` nothing stored; `408` past
 //! [`api::REQUEST_TIMEOUT`]; `410` a `PUT` into a deleted Work Pack; `413` over the size limit;
 //! `429` over the device's rate; `503` busy. Each body is `{"error":"<kind>"}` and nothing else.
 //!

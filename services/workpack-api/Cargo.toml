@@ -25,6 +25,8 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 futures-util = { version = "0.3.31", default-features = false }
 kotev-app.workspace = true
 kotev-crypto = { workspace = true, features = ["test-util"] }
+kotev-readiness.workspace = true
+kotev-store.workspace = true
 kotev-sync = { workspace = true, features = ["hosted"] }
 kotev-testkit.workspace = true
 tempfile.workspace = true

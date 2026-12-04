@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use common::{NOW, Org, bytes, json, signed, team_workpack, workpack};
-use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
-use kotev_crypto::grant::MAX_GRANT_BYTES;
+use kotev_app::ports::ObjectName as ClientName;
+use kotev_crypto::directory::{self, MAX_DIRECTORY_BYTES};
+use kotev_crypto::grant::{self, MAX_GRANT_BYTES};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_testkit::fixtures::{self, id};
 use kotev_workpack_api::auth::{DEVICE_HEADER, MAX_CLOCK_SKEW_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER};
@@ -68,8 +69,8 @@ async fn objects_are_immutable_an_identical_upload_is_200_and_different_bytes_ar
     assert_ne!(first, resealed, "a second sealing draws a new nonce, so the bytes differ");
     let wp = team_workpack();
     // Sealing a grant draws fresh randomness too, so a second grant for a slot has other bytes.
-    let device_grant = |()| org.grant(wp, 3, &org.bid_manager, Some(&org.hse_lead));
-    let recovery_grant = |()| org.grant(wp, 3, &org.bid_manager, None);
+    let device_grant = |()| org.grant(wp, 3, &org.authority, Some(&org.hse_lead));
+    let recovery_grant = |()| org.grant(wp, 3, &org.authority, None);
     let cases: [(String, Vec<u8>, Vec<u8>); 3] = [
         (event_path(wp, event.meta.event_id), first, resealed),
         (device_grant(()).0, device_grant(()).1, device_grant(()).1),
@@ -322,11 +323,11 @@ async fn index_names(org: &Org, wp: WorkpackId) -> Vec<String> {
 async fn a_key_grant_is_refused_unless_a_device_of_the_workpack_signed_it_for_exactly_that_path() {
     let org = org();
     let wp = team_workpack();
-    let (path, genuine) = org.grant(wp, 2, &org.bid_manager, Some(&org.hse_lead));
-    let (recovery_path, for_recovery) = org.grant(wp, 2, &org.bid_manager, None);
-    let (next_epoch_path, _) = org.grant(wp, 3, &org.bid_manager, Some(&org.hse_lead));
-    let (other_device_path, _) = org.grant(wp, 2, &org.bid_manager, Some(&org.finance_lead));
-    let (_, of_another_workpack) = org.grant(workpack(51), 2, &org.bid_manager, Some(&org.hse_lead));
+    let (path, genuine) = org.grant(wp, 2, &org.authority, Some(&org.hse_lead));
+    let (recovery_path, for_recovery) = org.grant(wp, 2, &org.authority, None);
+    let (next_epoch_path, _) = org.grant(wp, 3, &org.authority, Some(&org.hse_lead));
+    let (other_device_path, _) = org.grant(wp, 2, &org.authority, Some(&org.finance_lead));
+    let (_, of_another_workpack) = org.grant(workpack(51), 2, &org.authority, Some(&org.hse_lead));
     // The outsider is registered, and a member of Work Pack 51 only.
     let (_, by_a_non_member) = org.grant(wp, 2, &org.outsider, Some(&org.hse_lead));
     let mut altered = genuine.clone();
@@ -349,14 +350,102 @@ async fn a_key_grant_is_refused_unless_a_device_of_the_workpack_signed_it_for_ex
     }
     assert_eq!(index_names(&org, wp).await, Vec::<String>::new(), "nothing refused was stored");
 
-    // Any member may carry a grant another member signed, to the path its signed fields give.
     let stored = org.call(&org.finance_lead, Method::PUT, &path, genuine.clone()).await;
     assert_eq!(stored.status(), StatusCode::CREATED);
     assert_eq!(bytes(org.call(&org.hse_lead, Method::GET, &path, Vec::new()).await).await, genuine);
 }
 
 #[tokio::test]
-async fn adr_0016_only_the_authority_device_stores_a_directory_it_signed_under_the_serial_it_signed() {
+async fn adr_0046_a_key_grant_is_stored_only_from_a_device_that_may_grant_its_epoch() {
+    let org = org();
+    let wp = team_workpack();
+    let creation = Some(org.creation());
+    let (hse, finance) = (Some(&org.hse_lead), Some(&org.finance_lead));
+    let refused = [
+        ("a member grants the first key", org.grant(wp, 1, &org.hse_lead, finance)),
+        ("a member grants a later key", org.grant(wp, 2, &org.hse_lead, finance)),
+        ("a member fills a recovery slot", org.grant(wp, 2, &org.hse_lead, None)),
+        ("a member claims the creating PC's proof", org.grant_proving(wp, 1, &org.hse_lead, finance, creation)),
+        ("the creating PC grants a later key", org.grant_proving(wp, 2, &org.bid_manager, hse, creation)),
+        ("the creating PC grants without its proof", org.grant(wp, 1, &org.bid_manager, hse)),
+        ("the Authority grants epoch 0", org.grant(wp, 0, &org.authority, hse)),
+    ];
+    for (case, (path, body)) in refused {
+        let response = org.call(&org.finance_lead, Method::PUT, &path, body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{case}");
+    }
+    assert_eq!(index_names(&org, wp).await, Vec::<String>::new(), "nothing refused was stored");
+
+    let (first_key, by_creator) = org.grant_proving(wp, 1, &org.bid_manager, hse, creation);
+    let (later_key, by_authority) = org.grant(wp, 2, &org.authority, hse);
+    for (path, body) in [(&first_key, by_creator), (&later_key, by_authority)] {
+        assert_eq!(org.call(&org.finance_lead, Method::PUT, path, body).await.status(), StatusCode::CREATED, "{path}");
+    }
+
+    let event = org.first_event();
+    let stored = org.call(&org.bid_manager, Method::PUT, &event_path(wp, event.meta.event_id), org.seal(&event)).await;
+    assert_eq!(stored.status(), StatusCode::CREATED);
+    let (late, by_creator) = org.grant_proving(wp, 1, &org.bid_manager, finance, creation);
+    let response = org.call(&org.bid_manager, Method::PUT, &late, by_creator).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "the creating PC grants only until its creation event is stored"
+    );
+    let (_, by_authority) = org.grant(wp, 1, &org.authority, finance);
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &late, by_authority).await.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn adr_0046_the_server_stores_a_grant_exactly_when_a_pc_would_keep_its_key() {
+    let wp = team_workpack();
+    let mut kept = 0;
+    for granter in 0..3 {
+        for epoch in 0..3 {
+            for proving in [false, true] {
+                let org = org();
+                let granter = [&org.authority, &org.bid_manager, &org.hse_lead][granter];
+                let creation = proving.then(|| org.creation());
+                let (path, bytes) = org.grant_proving(wp, epoch, granter, Some(&org.finance_lead), creation);
+                let authority_key = org.authority.identity.public().unwrap().ed25519_public;
+                let directory = directory::verify(&org.directory(1, &org.authority), &authority_key, 0).unwrap();
+                let slot = ClientName::key_grant(epoch, org.finance_lead.id());
+                let pc_keeps = grant::may_grant(&directory, &grant::verify(&bytes, &slot, wp, &directory).unwrap());
+                let stored = org.call(&org.hse_lead, Method::PUT, &path, bytes).await.status() == StatusCode::CREATED;
+                assert_eq!(stored, pc_keeps, "granter {}, epoch {epoch}, proof {proving}", granter.id());
+                kept += usize::from(pc_keeps);
+            }
+        }
+    }
+    assert_eq!(kept, 5, "the Authority's epochs 1 and 2 with and without a proof, and the creating PC's first key");
+}
+
+#[tokio::test]
+async fn adr_0046_a_member_can_neither_set_aside_nor_replace_a_grant_or_an_event_a_pc_holds() {
+    let org = org();
+    let wp = team_workpack();
+    let event = org.first_event();
+    let (grant_path, grant) = org.grant(wp, 2, &org.authority, Some(&org.hse_lead));
+    let (_, other_grant) = org.grant(wp, 2, &org.authority, Some(&org.hse_lead));
+    let held =
+        [(event_path(wp, event.meta.event_id), org.seal(&event), org.seal(&event)), (grant_path, grant, other_grant)];
+    for (path, original, other) in held {
+        assert_eq!(
+            org.call(&org.bid_manager, Method::PUT, &path, original.clone()).await.status(),
+            StatusCode::CREATED
+        );
+        let replaced = org.call(&org.finance_lead, Method::PUT, &path, other).await;
+        assert!(replaced.status() == StatusCode::CONFLICT || replaced.status() == StatusCode::FORBIDDEN, "{path}");
+        for method in [Method::DELETE, Method::POST] {
+            let removed = org.call(&org.authority, method.clone(), &path, original.clone()).await;
+            assert_eq!(removed.status(), StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+        }
+        assert_eq!(bytes(org.call(&org.hse_lead, Method::GET, &path, Vec::new()).await).await, original, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn adr_0016_a_directory_is_stored_only_when_the_authority_device_signed_it_under_its_serial() {
     let org = org();
     let wp = team_workpack();
     let path = |serial: u64| format!("/v1/workpacks/{wp}/directory/{serial}");
@@ -367,11 +456,6 @@ async fn adr_0016_only_the_authority_device_stores_a_directory_it_signed_under_t
     let at = altered.windows(9).position(|w| w == b"\"serial\":").unwrap() + 9;
     altered[at] = b'5';
 
-    assert_eq!(
-        org.call(&org.bid_manager, Method::PUT, &path(4), genuine.clone()).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(org.call(&org.bid_manager, Method::PUT, &path(4), coup.clone()).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(org.call(&org.outsider, Method::PUT, &path(4), genuine.clone()).await.status(), StatusCode::FORBIDDEN);
     let cases: [(&str, u64, Vec<u8>, StatusCode); 5] = [
         ("signed by another device", 4, coup, StatusCode::BAD_REQUEST),
@@ -381,12 +465,12 @@ async fn adr_0016_only_the_authority_device_stores_a_directory_it_signed_under_t
         ("larger than a directory may be", 4, vec![b' '; MAX_DIRECTORY_BYTES + 1], StatusCode::PAYLOAD_TOO_LARGE),
     ];
     for (case, serial, body, refusal) in cases {
-        let response = org.call(&org.authority, Method::PUT, &path(serial), body).await;
+        let response = org.call(&org.bid_manager, Method::PUT, &path(serial), body).await;
         assert_eq!(response.status(), refusal, "{case}");
     }
     assert_eq!(index_names(&org, wp).await, Vec::<String>::new(), "nothing refused was stored");
 
-    assert_eq!(org.call(&org.authority, Method::PUT, &path(4), genuine.clone()).await.status(), StatusCode::CREATED);
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &path(4), genuine.clone()).await.status(), StatusCode::CREATED);
     assert_eq!(org.call(&org.authority, Method::PUT, &path(4), genuine.clone()).await.status(), StatusCode::OK);
     let newer = org.directory(5, &org.authority);
     assert_eq!(org.call(&org.authority, Method::PUT, &path(5), newer).await.status(), StatusCode::CREATED);
@@ -557,7 +641,7 @@ async fn a_path_with_dot_dot_or_a_segment_that_is_not_a_name_never_reaches_stora
     }
     assert_eq!(store.calls.load(Ordering::SeqCst), 0);
 
-    let (good, grant) = org.grant(wp, 3, &org.bid_manager, None);
+    let (good, grant) = org.grant(wp, 3, &org.authority, None);
     assert_eq!(org.call(&org.bid_manager, Method::PUT, &good, grant).await.status(), StatusCode::CREATED);
     assert_eq!(store.calls.load(Ordering::SeqCst), 1, "a well-formed path does reach storage");
 }
@@ -573,7 +657,7 @@ async fn every_response_carries_the_security_headers() {
         org.send(Request::builder().uri(index_path(wp)).body(Body::empty()).unwrap()).await,
         org.call(&org.hse_lead, Method::GET, &index_path(wp), Vec::new()).await,
         org.call(&org.hse_lead, Method::PUT, &format!("/v1/workpacks/{wp}/keys/1/recovery"), b"g".to_vec()).await,
-        org.call(&org.hse_lead, Method::PUT, &format!("/v1/workpacks/{wp}/directory/1"), b"d".to_vec()).await,
+        org.call(&org.outsider, Method::PUT, &format!("/v1/workpacks/{wp}/directory/1"), b"d".to_vec()).await,
     ];
     let statuses: Vec<u16> = responses.iter().map(|response| response.status().as_u16()).collect();
     assert_eq!(statuses, [200, 404, 405, 401, 200, 400, 403]);

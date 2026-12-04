@@ -19,9 +19,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
+use kotev_crypto::content_key::ContentKeyId;
+use kotev_crypto::grant::GrantMeta;
 use kotev_crypto::request::request_message;
-use kotev_crypto::{DevicePublic, directory, envelope, grant, object};
-use kotev_domain::ids::{DeviceId, WorkpackId};
+use kotev_crypto::{DevicePublic, directory, envelope, grant, names, object};
+use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use tokio::sync::Semaphore;
 
@@ -271,42 +273,59 @@ fn check_contents(
     name: ObjectName,
     uploader: &DevicePublic,
     bytes: &[u8],
-) -> Result<(), ApiError> {
+) -> Result<Option<EventId>, ApiError> {
     match name {
         // The author is the only device in the directory, so an envelope signed by any other
         // device does not verify: a device cannot upload another device's envelope.
         // The fields must hash to the name in the path, so one name never holds two events.
         ObjectName::Event(event_id) => {
             match envelope::verify(bytes, workpack_id, event_id, std::slice::from_ref(uploader)) {
-                Ok(_) => Ok(()),
+                Ok(_) => Ok(None),
                 Err(error) if error == envelope::UNKNOWN_DEVICE => Err(ApiError::Forbidden),
                 Err(_) => Err(ApiError::BadRequest),
             }
         }
-        // A grant names its own slot. It is stored only under the path its signed fields give,
-        // and only when a device of this Work Pack signed it.
         ObjectName::KeyGrant { .. } | ObjectName::RecoveryGrant { .. } => {
             match grant::verify(bytes, &name.as_client_name(), workpack_id, &registry.members(workpack_id)) {
-                Ok(_) => Ok(()),
+                Ok(grant) => may_grant(registry, &grant),
                 Err(error) if error == grant::UNKNOWN_GRANTER => Err(ApiError::Forbidden),
                 Err(_) => Err(ApiError::BadRequest),
             }
         }
-        // Only the Authority's device stores a directory, and only one it signed, under the
-        // serial it signed. The PCs check it again under the key they pinned.
         ObjectName::Directory { serial } => {
-            if registry.role(workpack_id, uploader.device_id) != Some(Role::Authority) {
-                return Err(ApiError::Forbidden);
-            }
-            match directory::verify(bytes, &uploader.ed25519_public, 0) {
-                Ok(verified) if verified.serial() == serial => Ok(()),
+            let authority = registry.authority(workpack_id).ok_or(ApiError::Forbidden)?;
+            match directory::verify(bytes, &authority.ed25519_public, 0) {
+                Ok(verified) if verified.serial() == serial => Ok(None),
                 _ => Err(ApiError::BadRequest),
             }
         }
         // A section version is named by the hash of its bytes, which needs no key to check.
         ObjectName::SectionVersion(version_id) => {
-            object::check_name(bytes, version_id).map_err(|_| ApiError::BadRequest)
+            object::check_name(bytes, version_id).map(|()| None).map_err(|_| ApiError::BadRequest)
         }
+    }
+}
+
+/// The rule every PC applies before it keeps a granted key (`grant::may_grant`), with the
+/// registry's Authority device in place of the directory's. The PC that created the Work Pack
+/// grants epoch 1 with its creation event's hash, and only until that event is stored, so nobody
+/// holding its key fills the first slot of a PC added later.
+fn may_grant(registry: &Registry, grant: &GrantMeta) -> Result<Option<EventId>, ApiError> {
+    let (workpack_id, epoch, granter) = (grant.workpack_id, grant.epoch, grant.granted_by);
+    if epoch == 0 {
+        return Err(ApiError::Forbidden);
+    }
+    if registry.role(workpack_id, granter) == Some(Role::Authority) {
+        return Ok(None);
+    }
+    match grant.creation {
+        Some(content)
+            if epoch == ContentKeyId::FIRST_EPOCH
+                && names::creation_workpack(epoch, granter, content) == workpack_id =>
+        {
+            Ok(Some(names::event_id(workpack_id, epoch, granter, content)))
+        }
+        _ => Err(ApiError::Forbidden),
     }
 }
 
@@ -323,7 +342,11 @@ async fn put_object(
     let (parts, body) = request.into_parts();
     let (device, bytes) = app.authenticate(&parts, body, name.max_bytes()).await?;
     app.role(workpack_id, device.device_id)?;
-    check_contents(&app.0.registry, workpack_id, name, &device, &bytes)?;
+    if let Some(creation) = check_contents(&app.0.registry, workpack_id, name, &device, &bytes)?
+        && app.store(move |store| store.get(workpack_id, ObjectName::Event(creation))).await?.is_some()
+    {
+        return Err(ApiError::Forbidden);
+    }
     let now = app.now();
     let outcome = app.store(move |store| store.put(workpack_id, name, &bytes, now)).await?;
     tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, ?outcome, "put");

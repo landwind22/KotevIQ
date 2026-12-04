@@ -107,6 +107,11 @@ impl Registry {
         self.devices.get(&device_id)
     }
 
+    /// The public keys of the Work Pack's Authority device, or `None` for an unknown Work Pack.
+    pub fn authority(&self, workpack_id: WorkpackId) -> Option<&DevicePublic> {
+        self.workpacks.get(&workpack_id).and_then(|members| self.devices.get(&members.authority))
+    }
+
     /// The device's role in the Work Pack, or `None` when it is not a member. The answer is
     /// the same whether the Work Pack is unknown or the device is simply not in it.
     pub fn role(&self, workpack_id: WorkpackId, device_id: DeviceId) -> Option<Role> {

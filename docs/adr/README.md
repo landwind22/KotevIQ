@@ -24,9 +24,9 @@ it.
 | [ADR-0011](ADR-0011-model-and-data-licences.md) | Record each model's and dataset's licence before it ships | accepted | lead, not reviewed |
 | [ADR-0012](ADR-0012-standards-baseline-november-2026.md) | Measure the repository against the standards current in November 2026 | accepted | lead, not reviewed |
 | [ADR-0013](ADR-0013-key-hierarchy-and-key-delivery.md) | Use one content key per tender and epoch, deliver it in signed grants, and remove a PC in the event stream | accepted | lead, not reviewed |
-| [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted | lead, not reviewed |
+| [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted; extended by ADR-0046 | lead, not reviewed |
 | [ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md) | Pin the Authority's key on each PC by a code two people compare | accepted | delegated |
-| [ADR-0016](ADR-0016-distribute-the-device-directory-through-the-work-pack.md) | Send the signed device directory through the Work Pack, one immutable object per serial | accepted | delegated |
+| [ADR-0016](ADR-0016-distribute-the-device-directory-through-the-work-pack.md) | Send the signed device directory through the Work Pack, one immutable object per serial | accepted; amended by ADR-0046 | delegated |
 | [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted | delegated |
 | [ADR-0018](ADR-0018-code-ownership-until-a-founders-team-exists.md) | Name the repository owner as code owner until a second reviewer's account is added | accepted | delegated |
 | [ADR-0019](ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md) | Ship keyword search only until a permissively licensed embedding model is benchmarked and pinned | accepted | lead, not reviewed |
@@ -52,10 +52,11 @@ it.
 | [ADR-0039](ADR-0039-enrol-a-new-pc-from-the-app.md) | Enrol a new PC from the app: show its keys, then pin the Authority's key by a code read aloud | accepted | lead, not reviewed |
 | [ADR-0040](ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md) | Package the desktop app for Linux, build its shell in CI, and make the shipped bundle the default build | accepted | lead, not reviewed |
 | [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted; extended by ADR-0044 | lead, not reviewed |
-| [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted; its two desktop consequences closed by ADR-0045 | lead, not reviewed |
+| [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted; its two desktop consequences closed by ADR-0045; extended by ADR-0046 | lead, not reviewed |
 | [ADR-0043](ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md) | The app takes over from the sequencer it sees, re-anchors with two shares, pulls before its first write and wipes a ceremony's stack | accepted | lead, not reviewed |
 | [ADR-0044](ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md) | Only the creator's PC confirms a retention shred, a take-over names further PCs, and no key epoch is used twice | accepted | lead, not reviewed |
 | [ADR-0045](ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md) | One process per data folder, and a sync folds only the Work Packs it does not remember | accepted | lead, not reviewed |
+| [ADR-0046](ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md) | The hosted Work Pack takes a key grant only from a device that may grant it, and a directory from any member | accepted | lead, not reviewed |
 
 ## Write a new record
 

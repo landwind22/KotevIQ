@@ -2839,6 +2839,8 @@ dependencies = [
  "kotev-app",
  "kotev-crypto",
  "kotev-domain",
+ "kotev-readiness",
+ "kotev-store",
  "kotev-sync",
  "kotev-testkit",
  "serde",

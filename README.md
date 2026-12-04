@@ -129,7 +129,11 @@ What works today, and what does not:
   alert types (N-01 to N-20), six of the eleven event handlers, the Mode B settings screens
   (FR-72 to FR-74) and FR-81 to FR-85. `node scripts/requirements-report.mjs` lists them.
 - **The hosted Work Pack API** stores ciphertext only and passes its tests, including the real
-  client against the real server. It is off in pilot builds.
+  client against the real server and the scripted team's PCs syncing through it. It stores a key
+  grant only from a device that may grant its epoch, so no member can lock a PC out of a tender
+  by filling its key slot first
+  ([ADR-0046](docs/adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md)).
+  It is off in pilot builds.
 - **Not built:** the file walker that indexes a PC, Windows scheduled toasts and tasks, the
   Docling, OCR and Presidio back ends of the worker, the app lock, the disk-encryption check,
   and the fuzz targets.
