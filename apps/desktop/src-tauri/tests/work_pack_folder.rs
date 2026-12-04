@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use common::{Team, answer, hse_section, open_tender, tender};
-use kotev_app::ports::{ObjectName, PortErrorKind};
+use kotev_app::ports::ObjectName;
 use kotev_desktop::SyncReport;
 use kotev_domain::event::{SectionSeed, TenderCreated};
 use kotev_domain::ids::{EventId, WorkpackId};
@@ -111,6 +111,8 @@ fn a_second_tender(team: &Team) -> (WorkpackId, PathBuf) {
 fn a_folder_whose_creation_event_could_not_be_read_is_pulled_again_and_its_tender_appears() {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt as _;
+
+    use kotev_app::ports::PortErrorKind;
 
     let team = Team::enrolled();
     open_tender(&team);
