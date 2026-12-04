@@ -759,9 +759,11 @@ names the earlier entry it changes.
     Work Pack's ID depend on it, and every copy of the creation commits to the one first key: its
     writer can seal a second copy under another key (the name hashes the plaintext, and the AEAD is
     not key-committing), but that copy still commits to the real key. A PC keeps a granted first
-    key only when the creation, found among the listed events by its clear fields
-    (`envelope::claimed_creator`), opens with it and commits to it. A copy that opens and commits
-    to another key refuses the key (`KEY_NOT_COMMITTED`, set aside). A copy that does not open
+    key only when the creation opens with it and commits to it. The PC reads the creation by the
+    name that a first-key grant's creation proof gives, or else finds it among the listed events
+    by its clear fields (`envelope::claimed_creator`) and skips each file it cannot read
+    (ADR-0051). A copy that opens and commits to another key refuses the key (`KEY_NOT_COMMITTED`,
+    set aside). A copy that does not open
     refuses the grant only when the creation's own writer signed it, since no other device can
     seal the creation; any other grant waits (`CREATION_DOES_NOT_OPEN`) and is never set aside, so
     no decryption failure on a folder file sets aside an honest grant. The Authority's PC puts back
@@ -797,7 +799,7 @@ names the earlier entry it changes.
     after the loss, so `review` is for the person to confirm, not removed by default. A PC that did
     not see the lost PC listed before the loss is refused `NOT_SYNCED_BEFORE_THE_LOSS`. A
     countersigned proposal was not taken: it needs a new object kind the hosted Work Pack does not
-    store. `proposed_removals` is deleted, and the desktop takes the proposal from a team PC with `App::take_over_proposal` (ADR-0049). `proposed_keep` stays, marked as a shortcut, for three tests in `crates/kotev-sync/tests/succession.rs`; delete it once they take `keep` as given. Two
+    store. `proposed_keep` and `proposed_removals` are deleted, and the desktop takes the proposal from a team PC with `App::take_over_proposal` (ADR-0049). Two
     first versions were replaced after review: one recorded listing times per Work Pack at pull
     time, which named an honest PC listed long before the loss in a Work Pack first pulled after
     it, and neither pulled first. Model (`proposals.py`, switch `held`, 400 seeds): a thief's event

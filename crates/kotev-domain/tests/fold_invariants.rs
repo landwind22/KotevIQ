@@ -12,7 +12,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use common::{Mini, checkpoint, confirm, hand_over, rotate, shred, take_over};
+use common::{Mini, checkpoint, confirm, hand_over, rotate, shred, take_over, take_over_removing};
 use kotev_domain::event::{
     EventBody, KeyEpochRotated, MissingItemRequested, OutcomeRecorded, RecordedEvent, ShredReason,
 };
@@ -940,6 +940,46 @@ fn a_flood_of_hand_overs_before_a_concurrent_take_over_cannot_keep_it_out_of_the
     let after = longer.fold(longer.all());
     let raised = after.reports.new_since(&fold.reports).succession_unchecked;
     assert!(!raised.is_empty(), "a longer flood names changes the earlier report did not");
+}
+
+/// The cap checks the changes of devices the spine did not remove before those of removed devices
+/// (ADR-0048).
+#[test]
+fn a_flood_by_removed_devices_cannot_keep_a_losing_hand_over_of_a_device_not_removed_out_of_the_report() {
+    let mut w = Mini::new();
+    let (a1, p, a2, a3, a4) = (
+        w.dev(Role::Authority),
+        w.dev(Role::Authority),
+        w.dev(Role::Authority),
+        w.dev(Role::Authority),
+        w.dev(Role::Authority),
+    );
+    let bm = w.dev(Role::BidManager);
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let keep = w.ev(&a1, &[c], None, checkpoint(), 1);
+    let (mut tip, mut own) = (keep, None);
+    for k in 0..600 {
+        let d = w.doc(u8::try_from(k % 200).unwrap());
+        tip = w.ev(&bm, &[tip], own, d, 2);
+        own = Some(tip);
+    }
+    let x = w.write(&a2, &[tip], None, take_over_removing(&a1, Some(keep), &[&p]), 3, false, true, |_| true);
+    let (mut mine, mut last) = ([Some(keep), None], keep);
+    let devs = [&a1, &p];
+    for k in 0..700 {
+        let who = k % 2;
+        last = w.ev(devs[who], &[last], mine[who], hand_over(devs[1 - who]), 2);
+        mine[who] = Some(last);
+    }
+    let won = w.ev(&a2, &[x], Some(x), hand_over(&a3), 4);
+    let losing = w.ev(&a2, &[x, last], Some(x), hand_over(&a4), 4);
+    let d = w.doc(200);
+    w.ev(&bm, &[won], own, d, 5);
+
+    let fold = w.fold(w.all());
+    assert_eq!(fold.sequencer, Some(a3.device_id), "the branch the team built on wins");
+    assert!(!fold.reports.succession_unchecked.is_empty(), "the flood exhausts the budget");
+    assert!(fold.reports.succession_conflict.contains_key(&losing), "the losing hand-over is reported");
 }
 
 /// Invariant 9, finding 6 of the second review: a thief holding the sequencer forks off many

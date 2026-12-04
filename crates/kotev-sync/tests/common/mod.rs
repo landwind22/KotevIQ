@@ -4,8 +4,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use kotev_app::ports::{Commit, ObjectName, PortError, PortErrorKind, PortResult, Tombstone, Transport, WorkPackStore};
 use kotev_app::{Bus, Deps, WorkPackService};
@@ -80,6 +80,42 @@ impl<T: Transport> Transport for Flaky<T> {
 
     fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
         self.inner.get(workpack_id, name)
+    }
+}
+
+/// A transport that counts the reads of each name.
+#[derive(Debug)]
+pub struct Counted<T> {
+    pub inner: T,
+    reads: Mutex<BTreeMap<ObjectName, usize>>,
+}
+
+impl<T> Counted<T> {
+    pub fn new(inner: T) -> Self {
+        Self { inner, reads: Mutex::default() }
+    }
+
+    pub fn reads(&self) -> BTreeMap<ObjectName, usize> {
+        self.reads.lock().unwrap().clone()
+    }
+}
+
+impl<T: Transport> Transport for Counted<T> {
+    fn put(&self, workpack_id: WorkpackId, name: &ObjectName, bytes: &[u8]) -> PortResult<()> {
+        self.inner.put(workpack_id, name, bytes)
+    }
+
+    fn list(&self, workpack_id: WorkpackId) -> PortResult<Vec<ObjectName>> {
+        self.inner.list(workpack_id)
+    }
+
+    fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
+        *self.reads.lock().unwrap().entry(name.clone()).or_default() += 1;
+        self.inner.get(workpack_id, name)
+    }
+
+    fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.inner.set_aside(workpack_id, name, seen)
     }
 }
 

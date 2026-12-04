@@ -118,6 +118,9 @@ What works today, and what does not:
   take-over from its own clock, and the succession report is capped in an order no writer
   chooses
   ([ADR-0048](docs/adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
+  A file planted in the shared folder that no PC can read no longer keeps a PC added later from
+  taking a tender's first key
+  ([ADR-0051](docs/adr/ADR-0051-a-pc-finds-the-creation-by-the-name-a-first-key-grant-gives-and-a-file-it-cannot-read-does-not-hold-a-first-key-back.md)).
   The desktop app takes the proposal from a team PC, whose key holder reads the event to keep
   aloud to the new Authority PC as a code with a checksum; each refusal of the take-over says
   what to do next; and the open window keeps what its last sync found for the interface to read

@@ -436,30 +436,6 @@ impl WorkPackService {
             .map_or(ProposedKeep::Nothing, |e| ProposedKeep::Event(e.meta.event_id)))
     }
 
-    /// The `keep` a successor's software proposes for taking over from `from` (section 11): the
-    /// last event of `from` written before `lost_at`, the time the person gives for the loss.
-    /// The person confirms it. `None` when `from` wrote nothing before then.
-    // shortcut: reads `written_at`, which a thief's clock sets (ADR-0048, B1); its last callers are
-    // three tests in `kotev-sync/tests/succession.rs`, so delete it once they take `keep` as given.
-    pub fn proposed_keep(
-        &self,
-        workpack_id: WorkpackId,
-        from: DeviceId,
-        lost_at: UtcMillis,
-    ) -> Result<Option<EventId>, AppError> {
-        let fold = self.view(workpack_id)?;
-        Ok(self
-            .deps
-            .store
-            .events(workpack_id)?
-            .iter()
-            .filter(|e| {
-                e.meta.device_id == from && e.payload.written_at < lost_at && !fold.waiting.contains(&e.meta.event_id)
-            })
-            .max_by_key(|e| (e.payload.written_at, e.meta.event_id))
-            .map(|e| e.meta.event_id))
-    }
-
     /// Writes this PC's confirmation of the tender's retention shred request, when the software
     /// rule allows it (FR-23, C-15): this PC wrote the tender's creation, the only device whose
     /// confirmation the fold counts, the request is Final, another device and another key wrote

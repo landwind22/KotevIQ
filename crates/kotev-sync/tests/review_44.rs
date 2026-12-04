@@ -4,11 +4,12 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
-use common::{Peer, Team, scripted, shared_folder, team_on};
-use kotev_app::ports::{ObjectKind, ObjectName, Transport as _, WorkPackStore as _};
+use common::{Counted, Peer, Team, scripted, shared_folder, team_on};
+use kotev_app::ports::{ObjectKind, ObjectName, Transport, WorkPackStore as _};
 use kotev_app::{ProposedKeep, TakeOverProposal};
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry, VerifiedDirectory};
 use kotev_crypto::enrolment::{PinStore as _, RePin};
@@ -22,7 +23,7 @@ use kotev_domain::event::{
     CriticalFlagSet, DocumentAdded, EventBody, KeyEpochRotated, OutcomeRecorded, ShredReason, TakeOver,
     TenderShredRequested,
 };
-use kotev_domain::ids::{DeviceId, EventId};
+use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::org::{Package, Role};
 use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport, TenderStatus};
 use kotev_domain::time::UtcMillis;
@@ -701,6 +702,120 @@ fn a_copy_of_the_creation_sealed_under_another_key_still_commits_to_the_real_fir
     newcomer.pull(wp);
     assert!(newcomer.holds_key(wp, 1));
     assert!(newcomer.fold(wp).state.tender.is_some(), "the new PC opens the tender with the real first key");
+}
+
+/// ADR-0051: a PC the Authority lists after the tender opened.
+fn listed_later(team: &mut Team) -> Peer {
+    let newcomer = team.new_pc(id(9_002), id(305));
+    team.listed.devices.push(DirectoryEntry {
+        device: newcomer.identity.public().unwrap(),
+        key_id: id(9_002),
+        role: Role::DepartmentLead,
+        status: DeviceStatus::Active,
+    });
+    team.sign_directory();
+    team.enrol(&newcomer);
+    team.peer(team.world.authority).pull(team.workpack_id());
+    newcomer
+}
+
+/// Deletes from the folder every first-key grant but `kept`'s, so no listed grant names the creation.
+fn delete_grants_naming_the_creation(pack: &Path, transport: &FolderTransport, wp: WorkpackId, kept: &ObjectName) {
+    for name in transport.list(wp).unwrap() {
+        let first_key =
+            matches!(name.kind(), Some(ObjectKind::KeyGrant { epoch: 1, .. } | ObjectKind::RecoveryGrant { epoch: 1 }));
+        if first_key && name != *kept {
+            std::fs::remove_file(pack.join(name.as_str())).unwrap();
+        }
+    }
+}
+
+/// ADR-0051.
+#[test]
+fn an_unreadable_or_junk_event_file_beside_the_creation_does_not_delay_a_first_key() {
+    let (dir, transport) = shared_folder();
+    let world = scripted();
+    let mut team = team_on(world.clone(), &transport);
+    team.replay(&world.events);
+    let wp = team.workpack_id();
+    let newcomer = listed_later(&mut team);
+    let pack = dir.path().join(wp.to_string());
+    delete_grants_naming_the_creation(&pack, &transport, wp, &ObjectName::key_grant(1, newcomer.device_id()));
+    let event_sorting_first = |last: u8| {
+        let mut bytes = [0; 32];
+        bytes[31] = last;
+        pack.join(ObjectName::event(EventId::from_bytes(bytes)).as_str())
+    };
+    std::fs::write(event_sorting_first(0), vec![b'{'; envelope::MAX_ENVELOPE_BYTES + 1]).unwrap();
+    std::fs::write(event_sorting_first(1), b"junk").unwrap();
+
+    let report = newcomer.pull(wp);
+    assert!(
+        newcomer.holds_key(wp, 1),
+        "the first key waits behind files that are not the creation: {:?}",
+        report.refused
+    );
+    assert!(newcomer.fold(wp).state.tender.is_some(), "the new PC opens the tender");
+}
+
+/// ADR-0051.
+#[test]
+fn the_pull_that_takes_a_first_key_from_the_authority_reads_the_creation_and_no_other_event_twice() {
+    let (_dir, folder) = shared_folder();
+    let counted = Arc::new(Counted::new(folder.as_ref().clone()));
+    let shared: Arc<dyn Transport> = counted.clone();
+    let world = scripted();
+    let mut team = Team::new(world.clone(), move |_| shared.clone());
+    team.replay(&world.events);
+    let wp = team.workpack_id();
+    let newcomer = listed_later(&mut team);
+    let creation = team.peer(team.world.authority).store.events_of_type(wp, "TenderCreated").unwrap().remove(0);
+    let creation = ObjectName::event(creation.meta.event_id);
+    let events: Vec<ObjectName> = counted
+        .list(wp)
+        .unwrap()
+        .into_iter()
+        .filter(|name| matches!(name.kind(), Some(ObjectKind::Event(_))))
+        .collect();
+    assert_ne!(events.first(), Some(&creation), "a search reads another event first");
+    let no_device_of_the_directory = ObjectName::key_grant(1, id(0));
+    counted.put(wp, &no_device_of_the_directory, b"junk").unwrap();
+
+    let before = counted.reads();
+    newcomer.pull(wp);
+    assert!(newcomer.holds_key(wp, 1));
+    let after = counted.reads();
+    let reads: BTreeMap<&ObjectName, usize> =
+        events.iter().map(|name| (name, after.get(name).unwrap_or(&0) - before.get(name).unwrap_or(&0))).collect();
+    let once_and_the_creation_twice: BTreeMap<&ObjectName, usize> =
+        events.iter().map(|name| (name, if *name == creation { 2 } else { 1 })).collect();
+    assert_eq!(reads, once_and_the_creation_twice);
+    assert_eq!(after.get(&no_device_of_the_directory), None, "a planted grant name is not read");
+}
+
+/// ADR-0051.
+#[test]
+fn a_creation_no_pc_can_read_refuses_the_first_key_and_leaves_the_grant_in_place() {
+    let (dir, transport) = shared_folder();
+    let world = scripted();
+    let mut team = team_on(world.clone(), &transport);
+    team.replay(&world.events);
+    let wp = team.workpack_id();
+    let newcomer = listed_later(&mut team);
+    let creation = team.peer(team.world.authority).store.events_of_type(wp, "TenderCreated").unwrap().remove(0);
+    let path = dir.path().join(wp.to_string()).join(ObjectName::event(creation.meta.event_id).as_str());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, vec![b'{'; envelope::MAX_ENVELOPE_BYTES + 1]).unwrap();
+
+    let own_slot = ObjectName::key_grant(1, newcomer.device_id());
+    let report = newcomer.pull(wp);
+    assert!(
+        report.refused.contains(&(own_slot.clone(), kotev_sync::folder::OBJECT_TOO_LARGE)),
+        "the creation's read error is reported for the grant: {:?}",
+        report.refused
+    );
+    assert!(transport.list(wp).unwrap().contains(&own_slot), "and the grant is not set aside");
+    assert!(!newcomer.holds_key(wp, 1));
 }
 
 /// ADR-0048: when a PC was listed is when this PC first saw it in a directory it took, not when it

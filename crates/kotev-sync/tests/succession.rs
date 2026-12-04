@@ -50,7 +50,6 @@ fn uc_13_a_lost_sequencer_is_replaced_with_two_shares_and_the_thiefs_later_event
     let flagged = team.write(authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
     team.round(authority);
     let expected = tender_state(team.fold(bid_manager).state);
-    let lost_at = later(&team, 20);
 
     // The PC is stolen. The thief moves the deadline a week earlier, and it counts while the
     // stolen PC is still the sequencer.
@@ -86,13 +85,12 @@ fn uc_13_a_lost_sequencer_is_replaced_with_two_shares_and_the_thiefs_later_event
         team.peer(key).org.enrol(&team.signed, &code, RePin::Confirmed).unwrap();
     }
 
-    // Two shares rebuild the recovery key, which gives back the tender's keys and proposes
-    // what the stolen PC keeps: its last event before the loss.
+    // Two shares rebuild the recovery key, which gives back the tender's keys. The take-over
+    // keeps the stolen PC's last event before the loss.
     let recovery = RecoveryKey::recover_listed(&team.kit[0], &team.kit[2], &old_directory.recovery_public()).unwrap();
     assert_eq!(successor.sync.recover_keys(wp, &recovery, &old_directory).unwrap().epochs, vec![1]);
     successor.pull(wp);
-    let keep = successor.service.proposed_keep(wp, thief.device_id(), lost_at).unwrap();
-    assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
+    let keep = Some(flagged);
     let take_over = successor
         .sync
         .take_over_removing(
@@ -167,7 +165,6 @@ fn uc_13_a_take_over_keeping_the_stolen_pcs_last_event_cuts_its_hand_over_to_a_p
     let flagged = team.write(authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
     team.round(authority);
     let expected = tender_state(team.fold(bid_manager).state);
-    let lost_at = later(&team, 20);
 
     team.set_clocks(later(&team, 30));
     let thief = team.peers.remove(&authority).unwrap();
@@ -216,8 +213,7 @@ fn uc_13_a_take_over_keeping_the_stolen_pcs_last_event_cuts_its_hand_over_to_a_p
     let recovery = RecoveryKey::recover_listed(&team.kit[0], &team.kit[2], &old_directory.recovery_public()).unwrap();
     successor.sync.recover_keys(wp, &recovery, &old_directory).unwrap();
     successor.pull(wp);
-    let keep = successor.service.proposed_keep(wp, thief.device_id(), lost_at).unwrap();
-    assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
+    let keep = Some(flagged);
     let from = successor.fold(wp).sequencer.unwrap();
     let take_over = successor
         .sync
@@ -255,7 +251,6 @@ fn uc_13_a_thief_that_rotates_the_successors_device_out_first_cannot_stop_the_ta
     team.set_clocks(later(&team, 10));
     let flagged = team.write(authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
     team.round(authority);
-    let lost_at = later(&team, 20);
 
     team.set_clocks(later(&team, 30));
     let thief = team.peers.remove(&authority).unwrap();
@@ -292,8 +287,7 @@ fn uc_13_a_thief_that_rotates_the_successors_device_out_first_cannot_stop_the_ta
     successor.sync.recover_keys(wp, &recovery, &old_directory).unwrap();
     successor.pull(wp);
     assert!(successor.fold(wp).state.removed_devices.contains(&successor.device_id()), "the thief's rotation counts");
-    let keep = successor.service.proposed_keep(wp, thief.device_id(), lost_at).unwrap();
-    assert_eq!(keep, Some(flagged));
+    let keep = Some(flagged);
     let take_over = successor
         .sync
         .take_over_removing(

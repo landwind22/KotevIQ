@@ -142,6 +142,26 @@ impl Reports {
         }
     }
 
+    /// Adds what `later` reports to these reports. An entry both hold takes `later`'s value.
+    pub fn merge(&mut self, later: Self) {
+        let Self {
+            forked,
+            contested,
+            anchor_forked,
+            succession_conflict,
+            succession_unchecked,
+            spine_cut,
+            order_invalid,
+        } = later;
+        self.forked.extend(forked);
+        self.contested.extend(contested);
+        self.anchor_forked.extend(anchor_forked);
+        self.succession_conflict.extend(succession_conflict);
+        self.succession_unchecked.extend(succession_unchecked);
+        self.spine_cut.extend(spine_cut);
+        self.order_invalid.extend(order_invalid);
+    }
+
     /// Whether there is nothing to report.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -557,6 +577,17 @@ enum Cut {
     /// `keep` is the spine event at this position, before `from`'s tenure: everything after it
     /// goes, and every later sequencer but the take-over's writer is removed.
     Back(usize),
+}
+
+/// The classes of change of sequencer the succession report checks, in the order it checks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Check {
+    /// Take-overs the recovery key attested.
+    AttestedTakeOver,
+    /// Changes by a device the spine did not remove.
+    NotRemoved,
+    /// Changes by a removed device.
+    Removed,
 }
 
 /// A removal or an accepted change, logged so a take-over that cuts back can undo the later ones.
@@ -1442,7 +1473,7 @@ impl<'a> Graph<'a> {
     fn report_succession_conflicts(&self, walk: &Walk, reports: &mut Reports) {
         let budget = 2 * 64 * self.events.len() as u64;
         let unseen = |x: &usize| !walk.accepted.iter().any(|&a| a == *x || self.past[a].has(*x));
-        let mut changes: Vec<(u8, usize)> = self
+        let mut changes: Vec<(Check, usize)> = self
             .topo
             .iter()
             .copied()
@@ -1453,11 +1484,11 @@ impl<'a> Graph<'a> {
             .filter(unseen)
             .map(|x| {
                 let class = if self.take_overs.binary_search(&x).is_ok() {
-                    0
+                    Check::AttestedTakeOver
                 } else if walk.kept.contains_key(&self.device(x)) {
-                    2
+                    Check::Removed
                 } else {
-                    1
+                    Check::NotRemoved
                 };
                 (class, x)
             })
@@ -1465,7 +1496,7 @@ impl<'a> Graph<'a> {
         changes.sort_by_key(|&(class, _)| class);
         let started = self.walk_visits.get();
         for (class, x) in changes {
-            if class > 0 && self.walk_visits.get() - started >= budget {
+            if class != Check::AttestedTakeOver && self.walk_visits.get() - started >= budget {
                 reports.succession_unchecked.insert(self.name(x));
                 continue;
             }

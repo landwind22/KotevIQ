@@ -31,10 +31,12 @@ use kotev_app::ports::{
 use kotev_app::{AppError, NOT_SYNCED_BEFORE_THE_LOSS, TakeOverProposal, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, VerifiedDirectory};
-use kotev_crypto::grant::GrantTo;
+use kotev_crypto::grant::{GrantMeta, GrantTo};
 use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::vault::MemoryKeyVault;
-use kotev_crypto::{ContentKey, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation};
+use kotev_crypto::{
+    ContentKey, DeviceDirectory as _, DeviceIdentity, Entropy, KeyVault, envelope, grant, names, object, rotation,
+};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, ShredReason, TakeOver, TenderCreated, TenderShredRequested};
 use kotev_domain::fold::{Fold, Rejection, Reports};
@@ -85,7 +87,7 @@ pub const RECOVERY_PULL_FAILED: PortError =
 pub const TAKE_OVER_UNSEALABLE: PortError =
     PortError::new(PortErrorKind::Invalid, "the take-over keeps a state this pc cannot seal or rotate on");
 /// No event this PC holds and counts commits to a key of the grant's epoch yet, or, for epoch 1,
-/// the Work Pack does not list the creation yet.
+/// this PC finds no listed creation it can read yet.
 pub const NO_COMMITMENT_YET: PortError =
     PortError::new(PortErrorKind::NotFound, "no held event commits to a key of this epoch yet");
 
@@ -467,7 +469,8 @@ impl WorkPackSync {
                             return Err(grant::GRANTER_NOT_ALLOWED);
                         }
                         if epoch == ContentKeyId::FIRST_EPOCH {
-                            self.creation_commits_to(workpack_id, &key, signed.granted_by, granted_under, &listed)?;
+                            self.creation_commits_to(workpack_id, &key, &signed, granted_under, &listed)?
+                                .keeps(signed.granted_by)?;
                         } else if fold.key_commitment(epoch) != Some(key.commitment()) {
                             return Err(fold.key_commitment(epoch).map_or(NO_COMMITMENT_YET, |_| KEY_NOT_COMMITTED));
                         }
@@ -492,38 +495,75 @@ impl WorkPackSync {
         Ok(recovered)
     }
 
-    /// Checks that the tender's creation commits to `key`, the first key that `granted_by` granted.
-    /// The commitment is in the creation's payload, which only the key opens, and in the hash that
-    /// the Work Pack's ID is made of, so every copy of the creation commits to the one first key.
-    /// The creation is found among the listed events by its clear fields, since its own name is not
-    /// the Work Pack's ID; a grant that waits looks for it again on the next pull.
-    ///
-    /// A copy that opens and commits to another key refuses the key. A copy that does not open
-    /// refuses it only when the creation's own writer granted it: no other device can seal the
-    /// creation, so its writer's key and its writer's copy disagree. Any other grant waits.
+    /// What the tender's creation says of `key`, the first key `grant` holds (ADR-0048, ADR-0051).
     fn creation_commits_to(
         &self,
         workpack_id: WorkpackId,
         key: &ContentKey,
-        granted_by: DeviceId,
+        grant: &GrantMeta,
         directory: &VerifiedDirectory,
         listed: &[ObjectName],
-    ) -> PortResult<()> {
+    ) -> PortResult<Creation> {
+        let stored = match self.creation_named(workpack_id, grant, directory, listed) {
+            Some(event_id) => {
+                let name = ObjectName::event(event_id);
+                if listed.contains(&name) { Some((event_id, self.transport.get(workpack_id, &name)?)) } else { None }
+            }
+            None => self.creation_searched(workpack_id, listed),
+        };
+        let Some((event_id, bytes)) = stored else { return Ok(Creation::NotFound) };
+        let Some(writer) = envelope::claimed_creator(&bytes, workpack_id, event_id) else {
+            return Ok(Creation::NotFound);
+        };
         let candidate = MemoryKeyVault::new();
         candidate.store(key)?;
-        for name in listed {
-            let Some(ObjectKind::Event(event_id)) = name.kind() else { continue };
-            let bytes = self.transport.get(workpack_id, name)?;
-            let Some(creator) = envelope::claimed_creator(&bytes, workpack_id, event_id) else { continue };
-            return match envelope::open(&bytes, workpack_id, event_id, directory, &candidate) {
-                Ok(created) if created.payload.key_commitment == Some(key.commitment()) => Ok(()),
-                Ok(_) => Err(KEY_NOT_COMMITTED),
-                Err(error) if error == envelope::BAD_CIPHERTEXT && granted_by == creator => Err(KEY_NOT_COMMITTED),
-                Err(error) if error == envelope::BAD_CIPHERTEXT => Err(CREATION_DOES_NOT_OPEN),
-                Err(error) => Err(error),
-            };
-        }
-        Err(NO_COMMITMENT_YET)
+        Ok(match envelope::open(&bytes, workpack_id, event_id, directory, &candidate) {
+            Ok(created) if created.payload.key_commitment == Some(key.commitment()) => Creation::Commits,
+            Ok(_) => Creation::CommitsToAnotherKey,
+            Err(error) if error == envelope::BAD_CIPHERTEXT => Creation::DoesNotOpen { writer },
+            Err(error) => return Err(error),
+        })
+    }
+
+    /// The creation's name, from the content hash the creating PC signs into each first-key grant
+    /// it issues: `grant`'s, or that of a listed first-key grant to a device of `directory` or to
+    /// the recovery slot.
+    fn creation_named(
+        &self,
+        workpack_id: WorkpackId,
+        grant: &GrantMeta,
+        directory: &VerifiedDirectory,
+        listed: &[ObjectName],
+    ) -> Option<EventId> {
+        let first = ContentKeyId::FIRST_EPOCH;
+        let named = |meta: &GrantMeta| {
+            let content = meta.creation?;
+            (names::creation_workpack(first, meta.granted_by, content) == workpack_id)
+                .then(|| names::event_id(workpack_id, first, meta.granted_by, content))
+        };
+        let first_key_slot = |name: &&ObjectName| match name.kind() {
+            Some(ObjectKind::KeyGrant { epoch, device_id }) => {
+                epoch == first && directory.device(device_id).is_ok_and(|device| device.is_some())
+            }
+            Some(ObjectKind::RecoveryGrant { epoch }) => epoch == first,
+            _ => false,
+        };
+        named(grant).or_else(|| {
+            listed.iter().filter(first_key_slot).find_map(|name| {
+                let bytes = self.transport.get(workpack_id, name).ok()?;
+                named(&grant::verify(&bytes, name, workpack_id, directory).ok()?)
+            })
+        })
+    }
+
+    /// The first listed event whose clear fields claim to be the creation, with its bytes. Only the
+    /// creation's own name can, so a file this PC cannot read is skipped.
+    fn creation_searched(&self, workpack_id: WorkpackId, listed: &[ObjectName]) -> Option<(EventId, Vec<u8>)> {
+        listed.iter().find_map(|name| {
+            let Some(ObjectKind::Event(event_id)) = name.kind() else { return None };
+            let bytes = self.transport.get(workpack_id, name).ok()?;
+            envelope::claimed_creator(&bytes, workpack_id, event_id).map(|_| (event_id, bytes))
+        })
     }
 
     /// Grants every key this PC holds for the Work Pack, up to `latest_epoch`, to each active
@@ -722,55 +762,11 @@ impl WorkPackSync {
         }
         let listed = self.transport.list(workpack_id)?;
         let directory = self.take_directories(workpack_id, &listed, &mut report)?;
-        // A rotation is sealed under the epoch it leaves, and its key is taken only once the
-        // rotation is held, so each pass opens what the keys taken in the one before open. What
-        // is not taken is reported as the last pass left it.
         let mut not_taken = BTreeMap::new();
         self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken)?;
         let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
         self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
-
-        let mut held = self.store.event_ids(workpack_id)?;
-        let mut latest_epoch = 1;
-        loop {
-            let mut opened = Vec::new();
-            for name in &listed {
-                if let Some(ObjectKind::Event(event_id)) = name.kind()
-                    && !held.contains(&event_id)
-                {
-                    let event = self.transport.get(workpack_id, name).and_then(|bytes| {
-                        let event = envelope::open(&bytes, workpack_id, event_id, &directory, self.vault.as_ref())
-                            .map_err(|error| self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))?;
-                        self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
-                        Ok(event)
-                    });
-                    match event {
-                        Ok(event) => {
-                            not_taken.remove(name);
-                            opened.push(event);
-                        }
-                        Err(error) => _ = not_taken.insert(name.clone(), error),
-                    }
-                }
-            }
-            if opened.is_empty() {
-                break;
-            }
-            // Every stored event opened under a key this PC holds, so this bounds the epochs in its
-            // vault. Only a pull that takes something can purge, so only then is everything read.
-            let stored = self.store.events(workpack_id)?;
-            let epochs = stored.iter().chain(&opened).map(|e| e.meta.key_epoch.saturating_add(1));
-            latest_epoch = epochs.fold(latest_epoch, u32::max);
-            let before = report.stored.len();
-            self.receive(workpack_id, opened, &mut report);
-            held.extend(report.stored[before..].iter().copied());
-            // A batch that carried the shred purged the tender: there is no key left to take.
-            if self.store.shredded(workpack_id)?.is_some()
-                || !self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken)?
-            {
-                break;
-            }
-        }
+        let (held, latest_epoch) = self.take_events(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
         for (name, error) in not_taken {
             report.not_taken(name, error);
         }
@@ -796,6 +792,60 @@ impl WorkPackSync {
             self.keep_creation(workpack_id, &listed, &directory, &mut report)?;
         }
         Ok(report)
+    }
+
+    /// Opens and stores the listed events this PC does not hold, in passes. Returns the events held
+    /// afterwards and an epoch at or above every key of the Work Pack this PC may hold.
+    fn take_events(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        directory: &VerifiedDirectory,
+        not_taken: &mut BTreeMap<ObjectName, PortError>,
+        report: &mut PullReport,
+    ) -> Result<(BTreeSet<EventId>, u32), AppError> {
+        let mut held = self.store.event_ids(workpack_id)?;
+        let mut latest_epoch = 1;
+        loop {
+            let mut opened = Vec::new();
+            for name in listed {
+                if let Some(ObjectKind::Event(event_id)) = name.kind()
+                    && !held.contains(&event_id)
+                {
+                    let event = self.transport.get(workpack_id, name).and_then(|bytes| {
+                        let event = envelope::open(&bytes, workpack_id, event_id, directory, self.vault.as_ref())
+                            .map_err(|error| self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))?;
+                        self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
+                        Ok(event)
+                    });
+                    match event {
+                        Ok(event) => {
+                            not_taken.remove(name);
+                            opened.push(event);
+                        }
+                        Err(error) => _ = not_taken.insert(name.clone(), error),
+                    }
+                }
+            }
+            if opened.is_empty() {
+                break;
+            }
+            // Every stored event opened under a key this PC holds, so this bounds the epochs in its
+            // vault. Only a pull that takes something can purge, so only then is everything read.
+            let stored = self.store.events(workpack_id)?;
+            let epochs = stored.iter().chain(&opened).map(|e| e.meta.key_epoch.saturating_add(1));
+            latest_epoch = epochs.fold(latest_epoch, u32::max);
+            let before = report.stored.len();
+            self.receive(workpack_id, opened, report);
+            held.extend(report.stored[before..].iter().copied());
+            // A batch that carried the shred purged the tender: there is no key left to take.
+            if self.store.shredded(workpack_id)?.is_some()
+                || !self.take_key_grants(workpack_id, listed, directory, not_taken)?
+            {
+                break;
+            }
+        }
+        Ok((held, latest_epoch))
     }
 
     /// The Authority's PC, and the PC that created the Work Pack for its first key, grants again
@@ -1123,16 +1173,17 @@ impl WorkPackSync {
                     grant::accept(&bytes, name, workpack_id, directory, &self.identity)
                         .and_then(|(key, signed)| {
                             if grant::may_grant(directory, &signed) {
-                                Ok((key, signed.granted_by))
+                                Ok((key, signed))
                             } else {
                                 Err(grant::GRANTER_NOT_ALLOWED)
                             }
                         })
-                        .and_then(|(key, granted_by)| match want {
+                        .and_then(|(key, signed)| match want {
                             Committed::To(want) if key.commitment() == want => Ok(Some(key)),
                             Committed::To(_) => Err(KEY_NOT_COMMITTED),
                             Committed::ByCreation => self
-                                .creation_commits_to(workpack_id, &key, granted_by, directory, listed)
+                                .creation_commits_to(workpack_id, &key, &signed, directory, listed)?
+                                .keeps(signed.granted_by)
                                 .map(|()| Some(key)),
                             Committed::NotYet => Ok(None),
                         })
@@ -1169,7 +1220,7 @@ impl WorkPackSync {
                 report.rejected.extend(received.rejected);
                 report.pending.extend(received.waiting);
                 report.removed.extend(received.removed);
-                absorb(&mut report.reports, received.reports);
+                report.reports.merge(received.reports);
             }
             Err(error) => report.failed.extend(names.into_iter().map(|event_id| (event_id, error.clone()))),
         }
@@ -1230,15 +1281,29 @@ enum Committed {
     NotYet,
 }
 
-/// Adds what a later pass of one pull reports to what the earlier passes did.
-fn absorb(into: &mut Reports, later: Reports) {
-    into.forked.extend(later.forked);
-    into.contested.extend(later.contested);
-    into.anchor_forked.extend(later.anchor_forked);
-    into.succession_conflict.extend(later.succession_conflict);
-    into.succession_unchecked.extend(later.succession_unchecked);
-    into.spine_cut.extend(later.spine_cut);
-    into.order_invalid.extend(later.order_invalid);
+/// What the tender's creation, as the Work Pack stores it, says of a first key.
+enum Creation {
+    /// It opens with the key and commits to it.
+    Commits,
+    /// It opens with the key and commits to another.
+    CommitsToAnotherKey,
+    /// It does not open with the key.
+    DoesNotOpen { writer: DeviceId },
+    /// No listed event could be read as it.
+    NotFound,
+}
+
+impl Creation {
+    /// Whether a first key that `granted_by` granted is kept.
+    fn keeps(self, granted_by: DeviceId) -> PortResult<()> {
+        match self {
+            Self::Commits => Ok(()),
+            Self::CommitsToAnotherKey => Err(KEY_NOT_COMMITTED),
+            Self::DoesNotOpen { writer } if writer == granted_by => Err(KEY_NOT_COMMITTED),
+            Self::DoesNotOpen { .. } => Err(CREATION_DOES_NOT_OPEN),
+            Self::NotFound => Err(NO_COMMITMENT_YET),
+        }
+    }
 }
 
 #[cfg(test)]
