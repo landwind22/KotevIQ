@@ -50,9 +50,10 @@ needs a screen says **not available in the app yet** and names the function that
    The signing refuses a list with more active devices than your package has keys (C-01).
    **Not available in the app yet:** the operations exist as `kotev_crypto::directory::sign`
    and `OrgDirectory::adopt`.
-5. Rotate every open tender at once and name the PC as removed. **Not available in the app
-   yet:** the operation exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`. The
-   app refuses the rotation while the directory still lists the PC as active.
+5. Rotate every open tender at once and name the PC as removed. The app pulls each tender
+   before it rotates and uploads the rotation at once. **Not available in the app yet:** the
+   operation exists as `App::rotate_key(workpack_id, removed)`. The app refuses the rotation
+   while the directory still lists the PC as active.
 6. Sync. **Not available in the app yet:** the operation exists as `WorkPackSync::push`.
 7. To give the person a replacement PC, follow [how to enrol a PC](enrol-a-pc.md).
 8. If the lost PC held personal data, ask your data protection officer whether the loss must be

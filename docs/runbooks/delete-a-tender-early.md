@@ -13,6 +13,8 @@ A deletion after the retention period needs none of this: the Authority's PC req
 PC that created the tender confirms it by itself once its own clock says the tender is due. No
 other PC's confirmation counts, so that a PC a thief lists cannot confirm
 ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+Another PC that asks to confirm (`App::confirm_shred`) is told that only the PC that created the
+tender confirms its deletion.
 If the PC that created the tender is gone, or it was the Authority's PC, use this guide for that
 tender once its retention period has run out.
 

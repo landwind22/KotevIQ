@@ -14,7 +14,7 @@ use tauri_plugin_shell::process::CommandChild;
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
 use crate::navigation::is_app_url;
-use crate::reminders::default_data_dir;
+use crate::reminders::{Addresses, Routes, WINDOW_TICK, WindowTick, default_data_dir};
 
 /// The core every command reaches.
 struct Core(Arc<App>);
@@ -165,7 +165,8 @@ fn say(message: &str) {
     eprintln!("{message}");
 }
 
-/// Opens the window. Exits with failure, and says why on stderr, when the core cannot start.
+/// Opens the window. Exits with failure, and says why on stderr and in a message box, when the
+/// app cannot start.
 pub fn run() -> ExitCode {
     let commands = tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
         session,
@@ -188,34 +189,66 @@ pub fn run() -> ExitCode {
             say(&format!("KotevIQ did not write {BINDINGS}: {error}"));
         }
     }
-    // shortcut: a start failure exits without a window, with the reason on stderr only; show it
-    // in a window once first-run onboarding is built.
     let core = match start() {
         Ok(core) => core,
-        Err(error) => {
-            say(&format!("KotevIQ did not start: {error}"));
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return refuse(&start_failure(&error)),
     };
+    let core = Arc::new(core);
     let built = tauri::Builder::default()
         .plugin(navigation_lock())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(Core(Arc::new(core)))
+        .manage(Core(core.clone()))
         .manage(Sidecars::default())
         .invoke_handler(commands.invoke_handler())
         .build(tauri::generate_context!());
     let app = match built {
         Ok(app) => app,
-        Err(error) => {
-            say(&format!("KotevIQ could not open its window: {error}"));
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return refuse(&format!("KotevIQ could not open its window: {error}")),
     };
-    app.run(|handle, event| {
+    // shortcut: no route or address is stored yet, so the window escalates each due external
+    // reminder to the Authority Desk, as the headless run does; pass them once the organisation's
+    // settings hold them.
+    let mut window_tick = match WindowTick::start(core, WINDOW_TICK, Routes::new(), Addresses::new()) {
+        Ok(tick) => Some(tick),
+        Err(error) => return refuse(&format!("KotevIQ could not start its sync and reminders: {error}")),
+    };
+    app.run(move |handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Sidecars>().stop_all();
+            if let Some(tick) = window_tick.take() {
+                tick.stop();
+            }
         }
     });
     ExitCode::SUCCESS
+}
+
+const IN_USE: &str = "KotevIQ is already open on this PC. Use the window that is open. If none is open, \
+                      a reminder run is using KotevIQ's data folder: try again in a minute.";
+
+fn start_failure(error: &StartError) -> String {
+    match error {
+        StartError::DataFolderInUse => IN_USE.to_owned(),
+        _ => format!("KotevIQ did not start: {error}"),
+    }
+}
+
+/// Also in a message box, because a Windows release build has no console to show stderr
+/// (ADR-0047).
+fn refuse(message: &str) -> ExitCode {
+    say(message);
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("KotevIQ").set_description(message).show();
+    ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr_0047_a_second_launch_is_told_the_window_is_already_open() {
+        let message = start_failure(&StartError::DataFolderInUse);
+        assert!(message.contains("already open"), "{message}");
+    }
 }

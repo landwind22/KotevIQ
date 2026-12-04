@@ -4,14 +4,19 @@
 
 mod common;
 
-use common::{Team, open_tender, tender_id};
+use std::collections::BTreeSet;
+
+use common::{Team, open_tender, sign_next, tender_id};
 use kotev_app::AppError;
+use kotev_crypto::directory::DeviceStatus;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{self, RecoveryKey};
 use kotev_desktop::ErrorCode;
+use kotev_desktop::app::ONLY_THE_CREATORS_PC_CONFIRMS;
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
 use kotev_domain::fold::Rejection;
+use kotev_domain::ids::WorkpackId;
 use kotev_domain::tender::Outcome;
 use kotev_testkit::fixtures::ts;
 
@@ -46,6 +51,47 @@ fn a_back_dated_close_by_the_sequencer_does_not_get_this_pcs_confirmation() {
     for pc in team.pcs() {
         assert!(!pc.app().holds_key(workpack_id, 1).unwrap(), "{:?} shredded the tender", pc.role);
     }
+}
+
+/// The tender, closed ninety days before 1 February 2027 by the sequencer's clock, with the
+/// retention shred requested on that day and held by every PC.
+fn closed_and_requested(team: &Team) -> WorkpackId {
+    let workpack_id = open_tender(team);
+    let authority = team.authority.app();
+    team.authority.set_clock(ts("2026-10-24T10:00:00Z"));
+    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 90 };
+    authority.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
+    team.set_clocks("2027-02-01T11:00:00Z");
+    authority.request_retention_shred(workpack_id).unwrap();
+    team.sync_all();
+    workpack_id
+}
+
+#[test]
+fn s1_a_pc_that_did_not_create_the_tender_is_told_only_its_creator_confirms_the_deletion() {
+    let team = Team::enrolled();
+    let workpack_id = closed_and_requested(&team);
+    for pc in [&team.hse_lead, &team.finance_lead] {
+        assert_eq!(pc.app().confirm_shred(workpack_id), Err(ONLY_THE_CREATORS_PC_CONFIRMS.into()), "{:?}", pc.role);
+    }
+}
+
+#[test]
+fn s1_the_creators_pc_refused_for_another_reason_is_not_told_that_only_the_creators_pc_confirms() {
+    let mut team = Team::enrolled();
+    let workpack_id = closed_and_requested(&team);
+    let creator = team.bid_manager.app().device_id();
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == creator {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    sign_next(team.authority.app(), &mut team.listed);
+    team.authority.app().rotate_key(workpack_id, BTreeSet::from([creator])).unwrap();
+    team.set_clocks("2027-05-03T09:00:00Z");
+    let creators_pc = team.bid_manager.app();
+    creators_pc.sync().unwrap();
+    assert_eq!(creators_pc.confirm_shred(workpack_id), Err(AppError::Domain(DomainError::NotAllowed)));
 }
 
 /// FR-88: the Authority destroys a closed tender before retention ends. Only two shares of the

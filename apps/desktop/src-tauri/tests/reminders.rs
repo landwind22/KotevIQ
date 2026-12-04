@@ -7,20 +7,22 @@ mod common;
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::{Pc, Team, deadline, open_tender, tender};
 use kotev_app::ports::{NotificationRoute, PortError, PortErrorKind, PortResult};
 use kotev_deadline::delivery::Route;
-use kotev_desktop::reminders::{Addresses, Delivery, NO_ROUTE};
-use kotev_domain::event::{DeadlineChanged, DeadlineConfirmed, EventBody, SectionSeed, TenderCreated};
+use kotev_desktop::App;
+use kotev_desktop::reminders::{Addresses, Delivery, NO_ROUTE, Routes, WindowTick};
+use kotev_domain::event::{DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, SectionSeed, TenderCreated};
 use kotev_domain::ids::WorkpackId;
 use kotev_domain::notification::{CLAIM_LEASE_MS, ExternalPayload, NotificationStatus};
 use kotev_domain::org::Department;
-use kotev_domain::tender::Channel;
+use kotev_domain::tender::{Channel, DocKind, PageNo, ReadabilityReport};
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::LoggedAttempt;
-use kotev_testkit::fixtures::{id, text, ts, tz};
+use kotev_testkit::fixtures::{id, sha, text, ts, tz};
 
 const EMAIL: &str = "authority@example.org";
 const PUSH: &str = "authority-phone-token";
@@ -89,15 +91,15 @@ fn plus(at: &str, ms: i64) -> UtcMillis {
     UtcMillis::new(ts(at).get() + ms).unwrap()
 }
 
+fn addresses(pc: &Pc) -> Addresses {
+    Addresses::from([((pc.key_id, Channel::Email), EMAIL.to_owned()), ((pc.key_id, Channel::Push), PUSH.to_owned())])
+}
+
 /// One `--deliver-due` run on `pc` at `now`, through these routes, to the Authority's addresses.
 fn deliver(pc: &Pc, routes: &[&FakeRoute], now: UtcMillis) -> Vec<Delivery> {
     let routes: Vec<(Route, &dyn NotificationRoute)> =
         routes.iter().map(|route| (route.route, *route as &dyn NotificationRoute)).collect();
-    let addresses = Addresses::from([
-        ((pc.key_id, Channel::Email), EMAIL.to_owned()),
-        ((pc.key_id, Channel::Push), PUSH.to_owned()),
-    ]);
-    pc.app().deliver_due(&routes, &addresses, now).unwrap()
+    pc.app().deliver_due(&routes, &addresses(pc), now).unwrap()
 }
 
 fn email_and_push() -> (FakeRoute, FakeRoute) {
@@ -348,4 +350,81 @@ fn e_02_a_tick_for_one_tender_never_touches_another_tenders_reminders() {
     deliver(&team.authority, &[&email, &push], ts("2027-03-17T15:00:00Z"));
     let titles: Vec<String> = email.sent().into_iter().map(|(_, payload)| payload.tender_title).collect();
     assert_eq!(titles, ["Gas Pipeline EPC, Lot 2", "Water Treatment Works"]);
+}
+
+fn open_window(pc: &mut Pc, every: Duration, email: &Arc<FakeRoute>) -> (Arc<App>, WindowTick) {
+    let app = Arc::new(pc.app.take().unwrap());
+    let routes: Routes = vec![(Route::Email, email.clone())];
+    let window = WindowTick::start(app.clone(), every, routes, addresses(pc)).unwrap();
+    (app, window)
+}
+
+fn close_window(pc: &mut Pc, app: Arc<App>, window: WindowTick) {
+    window.stop();
+    assert!(Arc::try_unwrap(app).is_ok(), "the tick still holds the app");
+    pc.restart();
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "the window never got to {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn email_at_d7() -> (String, ExternalPayload) {
+    let payload =
+        ExternalPayload { tender_title: "Gas Pipeline EPC, Lot 2".into(), deadline: deadline(), days_remaining: 7 };
+    (EMAIL.to_owned(), payload)
+}
+
+/// ADR-0047: the open window turns the headless run away, so it sends what is due itself.
+#[test]
+fn adr_0047_the_window_sends_a_reminder_due_when_it_opens_and_stops_at_once_when_it_closes() {
+    let mut team = Team::enrolled();
+    open_tender(&team);
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+    deliver(&team.authority, &[&email], ts(CONFIRMED_AT));
+    team.authority.set_clock(plus(D7, MINUTE));
+
+    let (app, window) = open_window(&mut team.authority, Duration::from_hours(1), &email);
+    wait_for("send the reminder due as it opened", || !email.sent().is_empty());
+    let closing = Instant::now();
+    close_window(&mut team.authority, app, window);
+    assert!(closing.elapsed() < Duration::from_secs(10), "closing waited {:?} for the next pass", closing.elapsed());
+    assert_eq!(email.sent(), [email_at_d7()]);
+}
+
+#[test]
+fn adr_0047_while_the_window_is_open_it_syncs_and_sends_a_reminder_that_comes_due_once_on_time() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+    let (app, window) = open_window(&mut team.authority, Duration::from_millis(20), &email);
+    wait_for("plan the reminders", || !app.reminders(workpack_id).unwrap().is_empty());
+
+    let annex = DocumentAdded {
+        doc_id: id(7_200_009),
+        file_name: text("Annex.pdf"),
+        sha256: sha(99),
+        pages: Some(4),
+        kind: DocKind::Annex,
+        readability: ReadabilityReport::default(),
+    };
+    team.bid_manager.app().execute(workpack_id, EventBody::DocumentAdded(annex)).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    let page = PageNo::new(1).unwrap();
+    wait_for("pull the bid manager's document", || app.open_source(id(7_200_009), page).is_ok());
+
+    team.authority.set_clock(plus(D7, MINUTE));
+    wait_for("send the reminder that came due", || !email.sent().is_empty());
+    let ten_more_passes_at_the_due_time = Duration::from_millis(200);
+    std::thread::sleep(ten_more_passes_at_the_due_time);
+    close_window(&mut team.authority, app, window);
+    assert_eq!(email.sent(), [email_at_d7()], "sent once");
+    let rows = team.authority.app().reminders(workpack_id).unwrap();
+    let sent = rows.iter().find(|r| r.status == NotificationStatus::Sent).unwrap();
+    let logged = team.authority.app().reminder_log(sent.notification_id).unwrap();
+    assert!(!logged[0].late, "sent on time");
 }

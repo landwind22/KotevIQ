@@ -11,7 +11,7 @@ use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
-use kotev_desktop::secrets::MemorySecretStore;
+use kotev_desktop::secrets::{MemorySecretStore, SecretName, SecretStore as _};
 use kotev_desktop::{App, Config, Platform};
 use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
@@ -87,6 +87,32 @@ impl Pc {
 
     pub fn set_clock(&self, now: UtcMillis) {
         self.clock.set(now);
+    }
+
+    /// Makes this PC a copy of `other` under this PC's own identity, as a thief does with a
+    /// stolen PC.
+    pub fn become_a_copy_of(&mut self, other: &mut Pc) {
+        self.app = None;
+        other.app = None;
+        std::fs::remove_dir_all(&self.data_dir).unwrap();
+        copy_dir(&other.data_dir, &self.data_dir);
+        let store_key = other.secrets.load(SecretName::StoreKey).unwrap().unwrap();
+        self.secrets.store(SecretName::StoreKey, &store_key).unwrap();
+        self.restart();
+        other.restart();
+    }
+}
+
+/// Copies a data folder. Close its app first: Windows refuses to read the locked `kotev.lock`.
+pub fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
     }
 }
 

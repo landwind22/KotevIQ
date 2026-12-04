@@ -106,6 +106,13 @@ What works today, and what does not:
   confirms its deletion after retention, a take-over names the PCs it removes, a rotation never
   reuses a key epoch, and hand-over storms no longer slow every fold
   ([ADR-0044](docs/adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+  The desktop app applies those rules itself: a take-over through the app names the PCs it
+  removes, the app rotates a tender's key, the open window syncs and sends due reminders every
+  minute, a start that fails says why in a message box, and folders that hold no tender no
+  longer slow every sync
+  ([ADR-0047](docs/adr/ADR-0047-the-app-names-what-a-take-over-removes-the-window-sends-due-reminders-and-a-failed-start-says-why.md)).
+  A further independent review proved attacks around the take-over ceremony and key grants; a
+  fix round is in progress.
   Known limits: a tender whose creating PC is gone is deleted after retention only with two
   shares, and the recovery kit cannot be changed, so an exposed share cannot be revoked.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to

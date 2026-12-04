@@ -294,20 +294,6 @@ impl WorkPackSync {
         self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
     }
 
-    /// [`Self::take_over_removing`] with no further PC named.
-    // shortcut: kept for `App::take_over`, which does not pass the proposed removals yet; delete
-    // it once the desktop calls `take_over_removing`.
-    pub fn take_over(
-        &self,
-        workpack_id: WorkpackId,
-        actor: &Actor,
-        from: DeviceId,
-        keep: Option<EventId>,
-        recovery: &RecoveryKey,
-    ) -> Result<EventId, AppError> {
-        self.take_over_removing(workpack_id, actor, TakeOver { from, keep, removed: BTreeSet::new() }, recovery)
-    }
-
     /// F9: this PC, the sequencer, restored from a backup that lacks its last own event, which
     /// no PC and no folder holds any more, takes over from itself with the recovery key rebuilt
     /// from two shares, keeping the spine tip it holds. It is offered when

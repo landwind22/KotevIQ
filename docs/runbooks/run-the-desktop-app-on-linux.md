@@ -50,7 +50,8 @@ You need:
    ```
 
    On stderr it prints its data folder and its Work Pack folder. A start that fails prints its
-   reason there.
+   reason there and shows it in a message box. While the window is open, the app syncs every
+   Work Pack and sends due reminders when it opens and every minute after.
 
 ## Build a .deb or an AppImage
 
@@ -118,9 +119,9 @@ key does not open, and does not start until the data folder is gone too.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| The app exits at once with `NoSecretStore` | No Secret Service answers on the session bus, for example over SSH or in a container | Start it from a desktop session with the keyring unlocked |
+| A start fails with `this operating system has no secret store the app supports` | No Secret Service answers on the session bus, for example over SSH or in a container | Start it from a desktop session with the keyring unlocked |
 | A start fails with `os secret store` | The keyring took longer than two seconds or is locked | Unlock the keyring and start again |
-| A start fails with `another KotevIQ process is using this data folder` | The app is already open, or a `--deliver-due` reminder run is using the same data folder | Use the window that is already open. If none is open, wait a minute and start again. A process that crashed does not cause this: the operating system releases its lock when it ends |
+| A start fails with `KotevIQ is already open on this PC` | The app is already open, or a `--deliver-due` reminder run is using the same data folder | Use the window that is already open. If none is open, wait a minute and start again. A process that crashed does not cause this: the operating system releases its lock when it ends |
 | The window is blank | A build from before ADR-0036, whose CSP blocked Tauri's isolation frame | Rebuild from the current tree |
 | The window shows "Could not connect to localhost" | Built without `tauri/custom-protocol` | Rebuild as in step 2 |
 | The window shows **Enrol this PC** | This PC is not enrolled | Expected on a new PC. Enrol it as in [how to enrol a PC](enrol-a-pc.md), or use `pnpm dev` to look at the other screens |

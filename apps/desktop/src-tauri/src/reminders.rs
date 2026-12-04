@@ -1,16 +1,22 @@
 //! Reminder layer 3: the headless `--deliver-due` run that a per-user scheduled task starts
-//! while the app is closed. It opens the store with the user's own keys, syncs, ticks each Work
-//! Pack, sends what is due through the configured routes, records each attempt, and exits.
+//! while the app is closed, and the same pass on a timer while the window is open. Each pass
+//! syncs, ticks each Work Pack, sends what is due through the configured routes and records each
+//! attempt.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use kotev_app::ports::{LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult};
 use kotev_deadline::delivery::{Attempt, Route, after_failure, next_route};
 use kotev_deadline::plan::{Audience, NotificationRow, Recipient, Reminder, Slot};
-use kotev_deadline::schedule::{Tick, tick};
+use kotev_deadline::schedule::{LATE_AFTER_MS, Tick, tick};
 use kotev_domain::ids::{KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::Role;
@@ -35,6 +41,47 @@ pub const NO_ROUTE: PortError = PortError::new(PortErrorKind::NotFound, "no rout
 /// never synced.
 pub type Addresses = BTreeMap<(KeyId, Channel), String>;
 
+/// The routes a pass sends through, in the order each channel tries them.
+pub type Routes = Vec<(Route, Arc<dyn NotificationRoute>)>;
+
+/// How often the window runs a pass: the deadline engine's own one-minute tick.
+pub const WINDOW_TICK: Duration = Duration::from_secs(60);
+
+const _: () = assert!(WINDOW_TICK.as_secs() * 1000 < LATE_AFTER_MS.unsigned_abs());
+
+/// Reminder layer 3 while the window is open (ADR-0047): one pass when it starts and one every
+/// `every` after it, on a thread of its own, until [`Self::stop`].
+#[derive(Debug)]
+pub struct WindowTick {
+    stop_when_dropped: Sender<()>,
+    thread: JoinHandle<()>,
+}
+
+impl WindowTick {
+    pub fn start(app: Arc<App>, every: Duration, routes: Routes, addresses: Addresses) -> io::Result<Self> {
+        let (stop_when_dropped, stopped) = mpsc::channel::<()>();
+        let thread = thread::Builder::new().name("kotev-window-tick".into()).spawn(move || {
+            let routes: Vec<(Route, &dyn NotificationRoute)> =
+                routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+            loop {
+                // shortcut: the window drops what each pass found, N-17, N-19 and failures alike;
+                // show it once the interface has a place for it.
+                let _ = app.sync_and_deliver_due(&routes, &addresses);
+                if stopped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { stop_when_dropped, thread })
+    }
+
+    /// Ends the loop at once, after the pass under way, so a reminder it sent is recorded.
+    pub fn stop(self) {
+        drop(self.stop_when_dropped);
+        let _ = self.thread.join();
+    }
+}
+
 /// One send attempt, as the reminder log records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
@@ -47,6 +94,19 @@ pub struct Delivery {
 }
 
 impl App {
+    /// One pass of reminder layer 3. The sync also writes each retention confirmation that has
+    /// come due (FR-23).
+    pub(crate) fn sync_and_deliver_due(
+        &self,
+        routes: &[(Route, &dyn NotificationRoute)],
+        addresses: &Addresses,
+    ) -> Result<Vec<Delivery>, CommandError> {
+        let synced = self.sync();
+        let delivered = self.deliver_due(routes, addresses, self.clock.now());
+        synced?;
+        delivered
+    }
+
     /// Ticks every Work Pack at `now` and sends each external reminder that is due.
     ///
     /// `kotev_deadline::schedule::tick` reads one Work Pack's rows and decides: only for a
@@ -255,14 +315,12 @@ pub(crate) fn run_headless() -> ExitCode {
         Err(StartError::DataFolderInUse) => return ExitCode::from(DATA_FOLDER_IN_USE),
         Err(_) => return ExitCode::FAILURE,
     };
-    // A sync first: it also writes each retention confirmation that has come due (FR-23).
-    let synced = app.sync();
     // shortcut: the routes' settings and the key holders' addresses are not stored yet, so this
     // run has no route, and each due external reminder is escalated to the Authority Desk. Build
     // the routes from kotev-notify and read the addresses once the organisation's settings hold them.
-    match (synced, app.deliver_due(&[], &Addresses::new(), app.clock.now())) {
-        (Ok(_), Ok(_)) => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
+    match app.sync_and_deliver_due(&[], &Addresses::new()) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
 

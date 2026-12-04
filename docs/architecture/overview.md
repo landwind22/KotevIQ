@@ -147,7 +147,9 @@ product builds and runs in tests on a machine that cannot build a web view.
   display strings and identifiers, never a path, and readiness arrives as basis points with its
   band and thresholds. A failed command returns a code and a fixed sentence.
 - The replies are committed as JSON fixtures that a Rust test and a Vitest test both check.
-- `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3).
+- `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3), for while the window is
+  closed. While it is open, the window runs the same pass, a sync and the due check, when it
+  opens and every minute after, on a thread of its own (ADR-0047).
 - `tests/end_to_end.rs` walks one tender across four PCs on real stores and the folder
   transport. ADR-0023 gives the command that runs it in a network namespace with no interface
   but loopback.

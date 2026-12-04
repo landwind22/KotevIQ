@@ -8,7 +8,8 @@
 //! - [`secrets`] keeps the store key and the device identity with the operating system.
 //! - [`views`] and [`enrolment`] hold the commands the interface calls, and [`error`] what it
 //!   is told when one fails.
-//! - [`reminders`] is the headless `--deliver-due` run (reminder layer 3).
+//! - [`reminders`] is reminder layer 3: the headless `--deliver-due` run, and the window's tick
+//!   that runs the same sync and due check while the window is open.
 //! - [`navigation`] is the rule that keeps the web view on the app's own bundle.
 //! - `shell`, behind the `shell` feature, is the Tauri window around the same functions.
 

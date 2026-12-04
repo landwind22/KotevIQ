@@ -12,7 +12,7 @@ use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::{PinStore as _, RePin};
 use kotev_crypto::envelope;
 use kotev_crypto::recovery::RecoveryKey;
-use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DocumentAdded, EventBody};
+use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DocumentAdded, EventBody, TakeOver};
 use kotev_domain::org::{Package, Role};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{DocKind, ReadabilityReport};
@@ -93,7 +93,15 @@ fn uc_13_a_lost_sequencer_is_replaced_with_two_shares_and_the_thiefs_later_event
     successor.pull(wp);
     let keep = successor.service.proposed_keep(wp, thief.device_id(), lost_at).unwrap();
     assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
-    let take_over = successor.sync.take_over(wp, &successor.actor(), thief.device_id(), keep, &recovery).unwrap();
+    let take_over = successor
+        .sync
+        .take_over_removing(
+            wp,
+            &successor.actor(),
+            TakeOver { from: thief.device_id(), keep, removed: BTreeSet::new() },
+            &recovery,
+        )
+        .unwrap();
     drop(recovery);
     team.peers.insert(authority, successor);
     team.round(authority);
@@ -211,7 +219,10 @@ fn uc_13_a_take_over_keeping_the_stolen_pcs_last_event_cuts_its_hand_over_to_a_p
     let keep = successor.service.proposed_keep(wp, thief.device_id(), lost_at).unwrap();
     assert_eq!(keep, Some(flagged), "the stolen PC's last event before the loss");
     let from = successor.fold(wp).sequencer.unwrap();
-    let take_over = successor.sync.take_over(wp, &successor.actor(), from, keep, &recovery).unwrap();
+    let take_over = successor
+        .sync
+        .take_over_removing(wp, &successor.actor(), TakeOver { from, keep, removed: BTreeSet::new() }, &recovery)
+        .unwrap();
     drop(recovery);
     team.peers.insert(authority, successor);
     team.round(authority);
@@ -283,7 +294,15 @@ fn uc_13_a_thief_that_rotates_the_successors_device_out_first_cannot_stop_the_ta
     assert!(successor.fold(wp).state.removed_devices.contains(&successor.device_id()), "the thief's rotation counts");
     let keep = successor.service.proposed_keep(wp, thief.device_id(), lost_at).unwrap();
     assert_eq!(keep, Some(flagged));
-    let take_over = successor.sync.take_over(wp, &successor.actor(), thief.device_id(), keep, &recovery).unwrap();
+    let take_over = successor
+        .sync
+        .take_over_removing(
+            wp,
+            &successor.actor(),
+            TakeOver { from: thief.device_id(), keep, removed: BTreeSet::new() },
+            &recovery,
+        )
+        .unwrap();
     drop(recovery);
     team.peers.insert(authority, successor);
     team.round(authority);

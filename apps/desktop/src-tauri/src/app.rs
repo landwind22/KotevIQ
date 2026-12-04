@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use kotev_app::ports::{
-    Clock, IdGenerator, ObjectName, OwnHistory, ParsedDocument, PortError, PortErrorKind, PortResult,
-    SectionFiles as _, Transport, WorkPackStore as _,
+    Clock, Digest as _, IdGenerator, ObjectKind, ObjectName, OwnHistory, ParsedDocument, PortError, PortErrorKind,
+    PortResult, SectionFiles as _, Transport, WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, WorkPackService};
 use kotev_audit::AuditError;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
-use kotev_crypto::enrolment::{self, RePin};
+use kotev_crypto::enrolment::{self, Pinned, RePin};
 use kotev_crypto::object::seal_object;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
@@ -27,11 +27,13 @@ use kotev_crypto::{
 };
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    EventBody, HandOver, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
+    EventBody, HandOver, RecordedEvent, SectionVersionPublished, ShredReason, TakeOver, TenderCreated,
+    TenderShredRequested,
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
+use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::{TzName, UtcMillis};
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{Extraction, extract, scan};
@@ -61,6 +63,9 @@ pub const NO_SECTIONS: PortError = PortError::new(PortErrorKind::Invalid, "the t
 /// of the recovery kit ([`App::reanchor`]).
 pub const REANCHOR_INSTEAD: PortError =
     PortError::new(PortErrorKind::Denied, "the sequencer re-anchors with two shares of the recovery kit");
+/// A retention shred is confirmed only from the PC that created the tender (ADR-0044).
+pub const ONLY_THE_CREATORS_PC_CONFIRMS: PortError =
+    PortError::new(PortErrorKind::Denied, "only the PC that created the tender confirms its deletion");
 /// A take-over on the PC that is already the tender's sequencer.
 pub const ALREADY_THE_SEQUENCER: PortError =
     PortError::new(PortErrorKind::Invalid, "this PC is already the tender's sequencer");
@@ -211,6 +216,14 @@ pub(crate) struct LocalState {
     last_synced_at: Option<UtcMillis>,
 }
 
+/// Anyone who can write to the shared folder can make folders without a tender; this keeps them
+/// from slowing every sync.
+#[derive(Default)]
+struct WithoutATender {
+    pinned: Option<Pinned>,
+    listings: BTreeMap<WorkpackId, Sha256Hex>,
+}
+
 /// The Work Pack folder, looked up again on every call: a share that is not mounted when the
 /// app starts must not stop it, and one that comes back is used again.
 #[derive(Debug)]
@@ -302,6 +315,7 @@ pub struct App {
     entropy: Arc<dyn Entropy>,
     pub(crate) time_zone: TzName,
     local: Mutex<LocalState>,
+    without_a_tender: Mutex<WithoutATender>,
     _data_dir_lock_released_after_the_store: File,
 }
 
@@ -369,6 +383,7 @@ impl App {
             entropy: platform.entropy,
             time_zone: platform.time_zone,
             local: Mutex::new(local),
+            without_a_tender: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         })
     }
@@ -498,7 +513,8 @@ impl App {
     }
 
     /// Pushes this PC's outbox, then pulls every Work Pack it takes part in and every one in
-    /// the shared folder it has not seen yet. An offline folder is reported, not an error.
+    /// the shared folder it has not seen yet, unless that folder held no tender at its last pull
+    /// and its listing has not changed since. An offline folder is reported, not an error.
     ///
     /// Each pull also puts back what the folder lost. After the pulls this PC writes each
     /// retention confirmation that has come due and pushes it, and measures its clock against
@@ -510,18 +526,39 @@ impl App {
         let remembered = self.lock_local()?.workpacks.clone();
         let new_workpacks: BTreeSet<WorkpackId> =
             discover(&self.workpack_dir).into_iter().filter(|id| !remembered.contains(id)).collect();
+        let mut without_a_tender = self.lock_without_a_tender()?;
+        let pinned = self.org.pinned().ok();
+        if without_a_tender.pinned != pinned {
+            *without_a_tender = WithoutATender { pinned, listings: BTreeMap::new() };
+        }
         for workpack_id in remembered.union(&new_workpacks).copied() {
-            match self.sync.pull(workpack_id) {
-                Ok(pulled) => {
-                    report.pulled.insert(workpack_id, pulled);
-                }
-                Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => report.offline = true,
-                Err(error) => return Err(error),
+            let listing = new_workpacks.contains(&workpack_id).then(|| self.listing(workpack_id)).flatten();
+            if listing.is_some() && listing.as_ref() == without_a_tender.listings.get(&workpack_id) {
+                continue;
             }
-            if new_workpacks.contains(&workpack_id) && self.service.view(workpack_id)?.state.tender.is_some() {
-                self.remember(workpack_id)?;
+            let read_everything = match self.sync.pull(workpack_id) {
+                Ok(pulled) => {
+                    let read = !pulled.waiting.iter().any(|(_, error)| error.kind == PortErrorKind::Unavailable);
+                    report.pulled.insert(workpack_id, pulled);
+                    read
+                }
+                Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => {
+                    report.offline = true;
+                    false
+                }
+                Err(error) => return Err(error),
+            };
+            if new_workpacks.contains(&workpack_id) {
+                if self.service.view(workpack_id)?.state.tender.is_some() {
+                    self.remember(workpack_id)?;
+                } else if let Some(listing) = listing.filter(|_| read_everything) {
+                    without_a_tender.listings.insert(workpack_id, listing);
+                } else {
+                    without_a_tender.listings.remove(&workpack_id);
+                }
             }
         }
+        drop(without_a_tender);
         let held: Vec<WorkpackId> = self.lock_local()?.workpacks.iter().copied().collect();
         report.clock_offset_ms = self.service.clock_offset(&held, self.device_id())?;
         if self.confirm_due_shreds(report.pulled.keys().copied())? {
@@ -625,7 +662,11 @@ impl App {
         }
         let granted_under = directory::verify(old_directory, &old_authority, 0)?;
         self.with_recovery_key(first, second, |recovery| {
-            Ok(self.sync.recover_keys(workpack_id, recovery, &granted_under)?)
+            // Held across the keys' arrival, so a sync under way cannot then record this folder.
+            let mut without_a_tender = self.lock_without_a_tender()?;
+            let recovered = self.sync.recover_keys(workpack_id, recovery, &granted_under)?;
+            without_a_tender.listings.remove(&workpack_id);
+            Ok(recovered)
         })
     }
 
@@ -634,12 +675,15 @@ impl App {
     /// view, to which a thief may have handed the role. `keep` is the lost PC's last event
     /// before the loss, as the person confirmed it from [`Self::proposed_keep`]: everything on
     /// the spine after it, and every PC that held the role after it, then changes nothing on any
-    /// PC (ADR-0041). Refused once this PC is the sequencer, because a second take-over would
-    /// cut back its own acts. The rebuilt recovery key lives only for this call.
+    /// PC (ADR-0041). `removed` names the further PCs that leave with the same cut, as the person
+    /// confirmed them from [`Self::proposed_removals`] (ADR-0044). Refused once this PC is the
+    /// sequencer, because a second take-over would cut back its own acts. The rebuilt recovery
+    /// key lives only for this call.
     pub fn take_over(
         &self,
         workpack_id: WorkpackId,
         keep: Option<EventId>,
+        removed: BTreeSet<DeviceId>,
         first: &RecoveryShare,
         second: &RecoveryShare,
     ) -> Result<EventId, AppError> {
@@ -649,7 +693,7 @@ impl App {
             return Err(ALREADY_THE_SEQUENCER.into());
         }
         let take_over = self.with_recovery_key(first, second, |recovery| {
-            self.sync.take_over(workpack_id, &actor, from, keep, recovery)
+            self.sync.take_over_removing(workpack_id, &actor, TakeOver { from, keep, removed }, recovery)
         })?;
         self.push()?;
         Ok(take_over)
@@ -664,6 +708,30 @@ impl App {
         lost_at: UtcMillis,
     ) -> Result<Option<EventId>, AppError> {
         self.service.proposed_keep(workpack_id, from, lost_at)
+    }
+
+    /// The PCs to propose for removal with a take-over: `lost`, and every other PC but this one
+    /// whose first event was written at or after `lost_at`, such as a PC a thief listed after the
+    /// loss. The person confirms the list and adds any PC of the newest directory nobody knows.
+    pub fn proposed_removals(
+        &self,
+        workpack_id: WorkpackId,
+        lost: DeviceId,
+        lost_at: UtcMillis,
+    ) -> Result<BTreeSet<DeviceId>, AppError> {
+        self.service.proposed_removals(workpack_id, lost, lost_at, self.device_id())
+    }
+
+    /// UC-13, UC-16: the sequencer's PC moves the tender to a new key that the PCs in `removed`
+    /// are not granted, writes the rotation that removes them, and uploads both. It pulls first,
+    /// so each removed PC keeps exactly what it wrote before the rotation. Sign a directory that
+    /// lists each of them as inactive first. The new epoch skips every epoch a held event, a key
+    /// grant or this PC's vault used, so a thief cut by a take-over never holds it (ADR-0044).
+    pub fn rotate_key(&self, workpack_id: WorkpackId, removed: BTreeSet<DeviceId>) -> Result<EventId, AppError> {
+        self.pull(workpack_id)?;
+        let rotation = self.sync.rotate_key(workpack_id, &self.actor()?, removed)?;
+        self.push()?;
+        Ok(rotation)
     }
 
     /// A trusted move of the sequencer to another Authority PC while this one still works: no
@@ -752,10 +820,19 @@ impl App {
     /// software rule allows it: this PC's own clock is past retention counted from the moment it
     /// first held the close ([`WorkPackService::confirm_retention_shred`]). Every sync does this
     /// by itself when the time comes; this runs it now, and before then it is refused with
-    /// `RetentionNotReached`.
+    /// `RetentionNotReached`. A PC that did not create the tender is refused with
+    /// [`ONLY_THE_CREATORS_PC_CONFIRMS`].
     pub fn confirm_shred(&self, workpack_id: WorkpackId) -> Result<EventId, AppError> {
         self.pull(workpack_id)?;
-        let confirmation = self.service.confirm_retention_shred(workpack_id, &self.actor()?)?;
+        let created_here = |e: &RecordedEvent| e.meta.device_id == self.device_id();
+        let confirmation = match self.service.confirm_retention_shred(workpack_id, &self.actor()?) {
+            Err(AppError::Domain(DomainError::NotAllowed))
+                if !self.store.events_of_type(workpack_id, "TenderCreated")?.iter().any(created_here) =>
+            {
+                Err(ONLY_THE_CREATORS_PC_CONFIRMS.into())
+            }
+            done => done,
+        }?;
         self.push()?;
         Ok(confirmation)
     }
@@ -796,6 +873,26 @@ impl App {
         self.local.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "local state lock poisoned"))
     }
 
+    fn lock_without_a_tender(&self) -> PortResult<MutexGuard<'_, WithoutATender>> {
+        self.without_a_tender
+            .lock()
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "folder record lock poisoned"))
+    }
+
+    /// Directories are left out: every pull files this PC's own, and a new one counts only once
+    /// adopted, which changes the pin.
+    fn listing(&self, workpack_id: WorkpackId) -> Option<Sha256Hex> {
+        let folder = self.workpack_dir.join(workpack_id.to_string());
+        let mut names = self.sync.transport.list(workpack_id).ok()?;
+        names.sort_unstable();
+        let mut listed = Vec::new();
+        for name in names.iter().filter(|name| !matches!(name.kind(), Some(ObjectKind::Directory { .. }))) {
+            let file = fs::symlink_metadata(folder.join(name.as_str())).ok()?;
+            listed.push(format!("{} {} {:?}", name.as_str(), file.len(), file.modified().ok()?));
+        }
+        Some(Sha256Digest.sha256(listed.join("\n").as_bytes()))
+    }
+
     fn lock_earlier_pulls(&self) -> PortResult<MutexGuard<'_, Vec<(WorkpackId, PullReport)>>> {
         self.earlier_pulls.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "pull report lock poisoned"))
     }
@@ -817,8 +914,9 @@ impl App {
     }
 }
 
-/// This PC's own-history record in the operating system's key store, which a restore of the
-/// data folder does not roll back, and the Work Packs pulled since the app started.
+/// This PC's own-history record in the operating system's secret store, and the Work Packs
+/// pulled since the app started. On Windows the record sits in the data folder, so a restore of
+/// that folder rolls it back there (ADR-0043).
 struct KeyStoreHistory {
     secrets: Arc<dyn SecretStore>,
     pulled: Mutex<BTreeSet<WorkpackId>>,

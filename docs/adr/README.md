@@ -54,9 +54,10 @@ it.
 | [ADR-0041](ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md) | A take-over cuts the spine back to the event it keeps, and a restored sequencer can re-anchor | accepted; extended by ADR-0044 | lead, not reviewed |
 | [ADR-0042](ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md) | A sync reads what it needs, repairs the folder, and judges clocks by what absence cannot explain | accepted; its two desktop consequences closed by ADR-0045; extended by ADR-0046 | lead, not reviewed |
 | [ADR-0043](ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md) | The app takes over from the sequencer it sees, re-anchors with two shares, pulls before its first write and wipes a ceremony's stack | accepted | lead, not reviewed |
-| [ADR-0044](ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md) | Only the creator's PC confirms a retention shred, a take-over names further PCs, and no key epoch is used twice | accepted | lead, not reviewed |
-| [ADR-0045](ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md) | One process per data folder, and a sync folds only the Work Packs it does not remember | accepted | lead, not reviewed |
+| [ADR-0044](ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md) | Only the creator's PC confirms a retention shred, a take-over names further PCs, and no key epoch is used twice | accepted; its desktop consequence closed by ADR-0047 | lead, not reviewed |
+| [ADR-0045](ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md) | One process per data folder, and a sync folds only the Work Packs it does not remember | accepted; its two window consequences closed by ADR-0047 | lead, not reviewed |
 | [ADR-0046](ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md) | The hosted Work Pack takes a key grant only from a device that may grant it, and a directory from any member | accepted | lead, not reviewed |
+| [ADR-0047](ADR-0047-the-app-names-what-a-take-over-removes-the-window-sends-due-reminders-and-a-failed-start-says-why.md) | The app names what a take-over removes and rotates keys, the window sends due reminders, and a failed start says why | accepted | lead, not reviewed |
 
 ## Write a new record
 

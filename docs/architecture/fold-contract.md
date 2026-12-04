@@ -469,7 +469,7 @@ red runs on main, the variants they ran and the mutation check: `../../unit-2b/`
     (`RECOVERY_KEY_CHANGED`). Without it a stolen Authority PC could sign a directory listing a
     kit of its own and attest its own take-over. Replacing the organisation's kit is not
     supported: every PC would have to enrol again. Lead's call.
-39. **The ceremony.** `WorkPackService::execute_attested`; `WorkPackSync::take_over` and
+39. **The ceremony.** `WorkPackService::execute_attested`; `WorkPackSync::take_over_removing` and
     `request_early_shred`; desktop `App::take_over`, `request_early_shred`, `hand_over`,
     `proposed_keep` and `continue_without_own_event`. `App::shred(reason)` is replaced by
     `request_retention_shred` and `request_early_shred`. A take-over does not rotate the key by
@@ -610,8 +610,9 @@ red and green runs, the differential and deep property runs and the mutation che
     `OwnHistoryBehind` guard, which is what it is for, and clears the own-history record, so the
     next listing starts it again. `WorkPackService::reanchor` and `WorkPackSync::reanchor` write
     it with `keep` the spine tip this PC holds. `continue_without_own_event` still refuses the
-    sequencer; the shell offers the re-anchor instead. The caller of `WorkPackSync::take_over`
-    names as `from` the sequencer of its own view; `proposed_keep` is unchanged.
+    sequencer; the shell offers the re-anchor instead. The caller of
+    `WorkPackSync::take_over_removing` names as `from` the sequencer of its own view;
+    `proposed_keep` is unchanged.
 58. **A hand-over to an Authority entry listed inactive is still accepted.** Considered as a
     second line for F2 and not taken: entry status may change between directory serials and PCs
     hold different serials, so `open` reading it would make the fold depend on the directory a PC
@@ -656,14 +657,14 @@ names the earlier entry it changes.
     adds any directory entry listed after the loss. A puppet that wrote nothing before the take-over
     leaves with the successor's rotation, and its confirmations never count (60). The honest
     take-over's `order` leaves their events out as it does `from`'s.
-    `WorkPackSync::take_over_removing` writes it; `take_over` names nobody and stays for the desktop
-    until `App::take_over` passes the proposal. Model (switch `named`): a puppet member's document
-    after the loss stood in 74 of 193 histories without the rule, none with it.
+    `WorkPackSync::take_over_removing` writes it, and `App::take_over` passes the list the person
+    confirmed from `App::proposed_removals` (ADR-0047). Model (switch `named`): a puppet member's
+    document after the loss stood in 74 of 193 histories without the rule, none with it.
 62. **Finding H1, admitted.** A cut back still removes every device that held the role after `keep`,
     so a thief that hands the role to another Authority device makes the take-over remove it, with
     what it wrote after `keep` (model: 121 of 133 histories, every switch on). Removing only the
     named devices (61) would close it, but a successor that failed to name a puppet Authority would
-    then keep the puppet's documents, and the desktop names nobody yet. Low: the directory lists one
+    then keep the puppet's documents. Low: the directory lists one
     active Authority, so any other Authority entry is a retired PC or the successor's own device,
     which re-anchors instead (52). Pinned by
     `h1_admitted_a_cut_back_removes_an_authority_device_the_thief_handed_the_role_to`.

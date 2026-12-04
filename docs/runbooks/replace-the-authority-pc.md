@@ -119,16 +119,17 @@ Do these steps as soon as the last team PC is re-pinned.
    that nobody in the team recognises. Check the list with the person who knows the team. A PC
    the take-over names counts for nothing after the event you keep
    ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
-   **Not available in the app yet:**
-   `WorkPackService::proposed_removals(workpack_id, lost, lost_at, this_pc)`.
+   **Not available in the app yet:** `App::proposed_removals(workpack_id, lost, lost_at)`.
 5. On the new PC, write a take-over in every open tender at once, naming those PCs, with two
    share holders typing their shares. The rebuilt recovery key attests each take-over and exists
    only for that call. Once this PC is a tender's sequencer, the app refuses a second take-over
-   there. **Not available in the app yet:** `App::take_over(workpack_id, keep, shares)`.
+   there. **Not available in the app yet:** `App::take_over(workpack_id, keep, removed, shares)`.
 6. Sync the new PC, then each team PC. Then sign a directory that lists every PC you removed as
    inactive, and rotate each tender's key on the new PC, naming them. The rotation stops them
    reading anything new. It skips any key epoch the thief used, so the new key is one only the
-   team holds.
+   team holds. The app pulls the tender before it rotates and uploads the rotation at once.
+   **Not available in the app yet:** `App::sign_directory(listed, package)` and
+   `App::rotate_key(workpack_id, removed)`.
 7. If a share of the kit was exposed or a share holder has left, you cannot change the kit yet.
    The recovery key is fixed in the directory so that a thief cannot swap it, and changing it is
    not built. One share alone rebuilds nothing, so keep the remaining shares safe and record the

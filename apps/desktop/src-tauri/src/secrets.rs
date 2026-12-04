@@ -25,8 +25,9 @@ pub enum SecretName {
     /// This PC's device ID (16 bytes) followed by the 64 secret bytes of its identity.
     DeviceIdentity,
     /// For each Work Pack, its ID and the last of this PC's own events a listing showed, 64
-    /// bytes a pair. Not a secret, but kept here because a restore of the data folder must
-    /// not roll it back.
+    /// bytes a pair. Not a secret, but kept here so that a restore of the data folder does not
+    /// roll it back, except on Windows, where `DpapiStore` writes its DPAPI blob into that folder
+    /// (ADR-0043).
     OwnHistory,
 }
 
@@ -66,8 +67,8 @@ pub fn os_secret_store(data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
 /// Keychain on macOS, and on Linux the Secret Service, in shell builds and when it answers on
 /// the session bus. `None` everywhere else, and then the app refuses to start.
 #[cfg(target_os = "macos")]
-pub fn os_secret_store(_data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
-    Some(Arc::new(keychain::KeychainStore))
+pub fn os_secret_store(data_dir: &Path) -> Option<Arc<dyn SecretStore>> {
+    Some(Arc::new(keychain::KeychainStore::new(data_dir)))
 }
 
 /// The secret store of the operating system this build runs on: DPAPI on Windows, the login

@@ -67,7 +67,7 @@ You need:
    the Authority's PC holds, so what was not pulled before the rotation counts for nothing
    ([ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md)). The rotation
    grants the new PC every epoch. **Not available in the app yet:** the operation
-   exists as `WorkPackSync::rotate_key(workpack_id, actor, removed)`.
+   exists as `App::rotate_key(workpack_id, removed)`.
 2. If the PC is an addition and no PC leaves, grant it the keys in use on the Authority's PC.
    **Not available in the app yet:** the operation exists as
    `WorkPackSync::deliver_keys(workpack_id, latest_epoch)`.
