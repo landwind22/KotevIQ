@@ -149,7 +149,7 @@ What works today, and what does not:
 - **57 of the specification's 138 requirement IDs have no test.** That includes 18 of the 20
   alert types (N-01 to N-20), six of the eleven event handlers, the Mode B settings screens
   (FR-72 to FR-74) and FR-81 to FR-85. `node scripts/requirements-report.mjs` lists them.
-- **The hosted Work Pack API** stores ciphertext only and passes its tests, including the real
+- **The hosted Work Pack API** stores no tender content in the clear and passes its tests, including the real
   client against the real server and the scripted team's PCs syncing through it. It stores a key
   grant only from a device that may grant its epoch, so no member can lock a PC out of a tender
   by filling its key slot first
@@ -164,9 +164,10 @@ What works today, and what does not:
   and the fuzz targets.
 - **Windows is built, linted and tested in CI.** The merge gate passes on `windows-2025` and
   `ubuntu-24.04`. The Windows job builds with default features: the Windows secret store is
-  compiled there and never run, and the Tauri window is still built nowhere.
-- **Not verified anywhere:** a macOS build, the Tauri window, TLS paths, a real llama-server, a
-  real phone or modem for SMS.
+  compiled there and never run, and the Tauri window is built on Linux only, in the `linux-shell`
+  job.
+- **Not verified anywhere:** a macOS build, the Tauri window on Windows or macOS, TLS paths, a
+  real llama-server, a real phone or modem for SMS.
 - **Who decided.** An AI agent acting as engineering lead made most of the recorded decisions,
   and the repository owner has not reviewed them. The index in `docs/adr/` says who decided each
   one ([ADR-0027](docs/adr/ADR-0027-say-who-made-each-recorded-decision.md)).
@@ -196,12 +197,12 @@ A path from a later phase is not in the repository until that phase lands.
 | `crates/kotev-{sectionalizer,heritage,readiness,polish,deadline}` | Feature crates |
 | `crates/kotev-{store,sync,crypto,audit,notify,ai,worker-client,licensing}` | Adapters |
 | `crates/kotev-testkit` | Fakes for every port, fixtures and a scripted multi-PC world |
-| `apps/desktop` | The React and TypeScript interface. The Tauri shell will live in `src-tauri`. |
+| `apps/desktop` | The React and TypeScript interface. `src-tauri` holds the desktop program: the core, and the Tauri window behind the `shell` feature |
 | `worker` | The Python parsing worker, a uv project, reached over stdio |
-| `services/workpack-api` | The Phase 3 hosted Work Pack API, which stores ciphertext only |
+| `services/workpack-api` | The Phase 3 hosted Work Pack API, which stores no tender content in the clear |
 | `eval` | The evaluation harness for the plan's blind protocol on golden tenders |
-| `scripts` | The local merge gate, the module-boundary check and the requirement report |
-| `docs` | Architecture, decisions, security, runbooks and the model card ([map](docs/README.md)) |
+| `scripts` | The local merge gate, the module-boundary check, the documentation pointer check and the requirement report |
+| `docs` | Architecture, decisions, security, runbooks and the model card ([map](docs/README.md)). Start with the [system context](docs/architecture/context.md) and the [sequences](docs/architecture/sequences.md) |
 | `governance` | The AI risk register and the AI bill of materials |
 | `.github` | CI, nightly and release workflows |
 | `.opengrep` | KotevIQ's own static-analysis rules and their test fixtures |
@@ -214,8 +215,8 @@ You need the Rust toolchain that `rust-toolchain.toml` pins, Node 24 with pnpm 1
 scripts/verify.sh
 ```
 
-The script runs the boundary check and its tests, rustfmt, clippy with warnings as errors, the
-workspace tests, and, when present, the worker's and the interface's checks. It stops at the
+The script runs the boundary check, the documentation pointer check and their tests, rustfmt,
+clippy with warnings as errors, the workspace tests, and, when present, the worker's and the interface's checks. It stops at the
 first failure and prints `verify: all gates passed` at the end. The first run compiles SQLCipher
 and OpenSSL from source, which takes a few minutes.
 

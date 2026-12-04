@@ -43,6 +43,13 @@ so a ciphertext does not decrypt under any other value of them. The host can als
 file's size and the time it was written. It cannot see tender names, document text, file names
 from key holders' PCs, prices or people.
 
+The device directory is signed and not encrypted, because a PC must check it before it holds any
+key. The host can read it: the organisation's ID, the directory's serial, the public half of the
+recovery key, and for each device its ID, its two public keys, its licence key ID, its role and
+whether it is active. So the host learns how many PCs the organisation has and which roles they
+hold. The directory holds no name of a person or a tender. A key grant carries in the clear its
+Work Pack, its epoch, the device it is sealed to and the device that granted it.
+
 ## Encryption standard
 
 | Use | Algorithm | Notes |

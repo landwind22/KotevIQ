@@ -18,8 +18,8 @@ reasons behind it are in [`docs/adr/`](docs/adr/README.md).
 
 ## Run the gate locally
 
-Run `scripts/verify.sh`. It runs what CI's `verify` job runs: the boundary script and its tests,
-rustfmt, clippy with warnings as errors, the workspace tests, the worker's ruff, mypy and pytest,
+Run `scripts/verify.sh`. It runs what CI's `verify` job runs: the boundary script, the
+documentation pointer check and their tests, rustfmt, clippy with warnings as errors, the workspace tests, the worker's ruff, mypy and pytest,
 and the interface checks. CI adds the desktop shell's clippy and tests on Linux, coverage,
 cargo-deny, OSV-Scanner, gitleaks, typos, zizmor, actionlint, Opengrep, jscpd and the
 requirement-to-test report ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
@@ -106,8 +106,18 @@ Update every document your change makes wrong, in the same pull request:
   [`governance/ai_risk_manifest.yaml`](governance/ai_risk_manifest.yaml)
   ([how to keep it current](governance/README.md));
 - a threat or a control: [`docs/architecture/threat-model.md`](docs/architecture/threat-model.md);
+- a process, a file a PC keeps, an object in the Work Pack or a build variant:
+  [`docs/architecture/setup.md`](docs/architecture/setup.md);
+- the order of an operation, or what a sync does:
+  [`docs/architecture/sequences.md`](docs/architecture/sequences.md) and
+  [`docs/architecture/flows.md`](docs/architecture/flows.md), diagram included;
 - what leaves the PC, a key, or a processor:
   [`docs/security/security-specification.md`](docs/security/security-specification.md).
+
+`scripts/check-doc-pointers.mjs` fails the gate when a page links to a missing file, names a path
+that does not exist, or names a test that no source file holds
+([ADR-0052](docs/adr/ADR-0052-describe-the-architecture-in-five-pages-with-diagrams-and-check-every-pointer-in-the-gate.md)).
+It cannot tell whether a sentence is true.
 
 ## Security-sensitive changes
 

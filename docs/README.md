@@ -7,6 +7,12 @@ product cannot be installed and run end to end.
 
 - [Architecture overview](architecture/overview.md): the layers, the event fold, how a command
   runs, and the conventions.
+- [System context](architecture/context.md): the people, the neighbouring systems, what each
+  party is trusted for, and the parts of one PC.
+- [Flows](architecture/flows.md): how data, an event, a content key and a tender move, and what
+  one round of sync does.
+- [Sequences](architecture/sequences.md): who calls whom, in order, for eleven operations, each
+  with its code, its decisions, its tests and its runbook.
 - [Threat model](architecture/threat-model.md): STRIDE by trust boundary and the OWASP LLM and
   agentic risks, each mapped to a control and a test.
 - [Decision records](adr/README.md): one MADR 4.0 record per decision, with its options and the
@@ -14,6 +20,10 @@ product cannot be installed and run end to end.
 
 ## Reference: facts to look up
 
+- [Setup](architecture/setup.md): the processes, the files in the data folder, the secrets, the
+  layout of a Work Pack, the build variants and the CI jobs.
+- [Traceability](architecture/traceability.md): from a requirement, a decision, a threat or an
+  operation to its code and its tests, which record changed which, and the limits still open.
 - [Local store data model](architecture/data-model.md): the encrypted SQLite file, its tables,
   triggers and migrations.
 - [Security specification](security/security-specification.md): the encryption standard, where

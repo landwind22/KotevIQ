@@ -5,13 +5,20 @@ This page explains how the KotevIQ repository is put together and why. The speci
 layout this page describes. Decisions that go beyond the specification are recorded in
 [`docs/adr/`](../adr/README.md).
 
+This page covers the layers, the event fold and the conventions. Four pages show the rest:
+[system context](context.md) for the people, the neighbouring systems and who is trusted for
+what, [setup](setup.md) for the processes and files, [flows](flows.md) for how an event, a key
+and a tender move, and [sequences](sequences.md) for each operation in order.
+[Traceability](traceability.md) maps each subject to its decisions, code and tests.
+
 ## What the system is
 
 KotevIQ is a local-first desktop product for bid teams. Each key holder runs the same app
 on their own PC. A tender is shared through one Work Pack: a log of signed, encrypted events
 plus encrypted section files, the key grants that let each PC read them, and the Authority's
-signed device directory. The Work Pack host stores ciphertext only, so search, readiness
-and AI all run on the PCs.
+signed device directory. The Work Pack host holds no tender content in the clear, so search,
+readiness and AI all run on the PCs. The directory is signed and not encrypted: it lists device
+IDs, public keys and roles, and no names.
 
 ## Layers
 
@@ -65,7 +72,9 @@ fold on clock values: an event is never held back for its time.
 The fold keeps a causal-past bit set only for the events a rule reads (Authority-office events,
 confirmations, creations and kept events), so memory grows with those events times the tender's
 size. Measured in release on a 4-core desktop: an honest tender of 50,000 events folds in about
-0.33 s with 51 MB. The service folds the whole Work Pack on every command and every receive.
+0.33 s with 51 MB. The service folds the whole Work Pack on every command and every receive. A
+sync that brings nothing new reads no Work Pack in full
+([ADR-0042](../adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)).
 
 One function, `TenderState::apply`, holds every tender rule. A local command is checked by
 applying it to a copy of the state. A synced event from another PC is applied or refused by
@@ -80,10 +89,13 @@ C-08, C-11, C-15, C-17) hold after any sequence of events.
 ## How a command runs
 
 1. The interface calls a command through `apps/desktop/src/bindings/`. In the shell, Tauri
-   checks that the window's capability grants the command, and the isolation hook checks that
-   the arguments are only identifiers and page numbers. The shell parses them and runs the
-   plain-Rust command on `kotev_desktop::App` on a blocking thread. A command that writes calls
-   `WorkPackService::execute`.
+   checks that the window's capability grants the command, and the isolation hook checks the
+   shape of each argument: an identifier, a page number, or for enrolment a directory file and
+   a code. The shell parses them and runs the plain-Rust command on `kotev_desktop::App` on a
+   blocking thread. No command of the window writes a tender event yet. The write operations are
+   functions of `App` that the tests call. Each goes through `WorkPackService`: `execute`, or
+   `create`, `rotate`, `execute_attested` or `reanchor` for an event that needs a key or an
+   attestation.
 2. The service loads the Work Pack's events and folds them. The domain allows or refuses the
    new event.
 3. The service calls `WorkPackStore::commit` once. The store appends the event, adds an
@@ -106,17 +118,34 @@ ADR-0032 and ADR-0033 record the rules that hold it against a modified client.
 - `directory::sign` takes the organisation's licence package and refuses a list with more
   active devices than the package has keys (C-01). A directory does not name its package, so
   `directory::verify` holds every directory to the largest package.
-- Any key holder may create a tender. The Work Pack ID is the creation event's own name, the hash
-  of its content (`kotev_crypto::names`), so a second, different creation event names another
-  Work Pack and cannot be written into one that exists (ADR-0030).
+- Any key holder may create a tender. The Work Pack ID is the name the creation event has with an
+  all-zero Work Pack field: a hash of the creating device and of the whole creation
+  (`kotev_crypto::names`). So a second, different creation event names another Work Pack and
+  cannot be written into one that exists (ADR-0030). The creation commits to the tender's first
+  key, so the ID depends on that key too
+  ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
 - `open_work_pack` makes a tender's first content key. `rotate_key` makes the next one and
   writes the event that removes a PC. Only the sequencer can rotate. A removed PC keeps exactly
-  the events this PC held when it rotated, so pull before rotating. The keys travel in signed grants, to the
-  active devices of the directory and to the recovery slot. A PC accepts the key of epoch 1
-  only from the creator's device or the Authority's device, and a later key only from the
-  Authority's device.
-- A pull takes directories first, then grants, then events, then section files.
-- `recover_keys` takes every key back with two shares of the recovery kit. `shred` removes a
+  the events this PC held when it rotated, so pull before rotating. A rotation takes the first
+  epoch above the tender's that no event this PC holds, no grant in the Work Pack and no key in
+  this PC's store uses
+  ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+  The keys travel in signed grants, to the active devices of the directory and to the recovery
+  slot. A PC accepts the key of epoch 1 only from the creator's device or the Authority's
+  device, and a later key only from the Authority's device. It keeps a granted key only when the
+  event that starts the key's epoch commits to it: the creation for epoch 1, the counted
+  rotation for a later epoch (ADR-0048).
+- A pull takes directories first, then grants, then events, then section files. It then puts
+  back each object this PC holds that the Work Pack lost, and it sets aside bytes that no listed
+  device signed (ADR-0042). [Flows](flows.md#one-round-of-sync) shows each phase.
+- A lost Authority PC is replaced by a take-over that the recovery key attests. A team PC that
+  synced before the loss proposes which event of the lost PC to keep, from its own clock, and
+  everything the lost PC wrote after that event counts for nothing
+  ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md),
+  [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
+  [Sequences](sequences.md#replace-a-lost-authority-pc) shows the ceremony.
+- `recover_keys` takes back, with two shares of the recovery kit, each key that its epoch's
+  first event commits to. `shred` removes a
   shredded tender from this PC once none of its events waits in the outbox. In one store
   transaction it deletes the tender's events, outbox rows, read models, content keys and
   section files, and leaves a tombstone of the Work Pack ID, the tender ID and the shred time.
@@ -141,15 +170,23 @@ product builds and runs in tests on a machine that cannot build a web view.
   section version, sealed and decrypted, is a row of its `section_file` table, under the store
   key. No section draft is kept in a plain file.
 - The store key and the device identity come from the operating system's secret store: DPAPI on
-  Windows, the login Keychain on macOS. Where there is none, the app does not start.
-- The five commands the interface calls (`session`, `sync_status`, `authority_desk`,
-  `my_section`, `open_source`) are plain functions that return view types. The views carry
+  Windows, the login Keychain on macOS, and the freedesktop Secret Service on Linux in a build
+  with the `shell` feature
+  ([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md)). Where
+  there is none, the app does not start. One process at a time holds the data folder
+  ([ADR-0045](../adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md)).
+- The interface calls seven commands. Five read (`session`, `sync_status`, `authority_desk`,
+  `my_section`, `open_source`) and two belong to the enrolment screen (`this_pc`,
+  `pin_authority`,
+  [ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). All are plain functions that
+  return view types. The views carry
   display strings and identifiers, never a path, and readiness arrives as basis points with its
   band and thresholds. A failed command returns a code and a fixed sentence.
 - The replies are committed as JSON fixtures that a Rust test and a Vitest test both check.
 - `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3), for while the window is
   closed. While it is open, the window runs the same pass, a sync and the due check, when it
-  opens and every minute after, on a thread of its own (ADR-0047).
+  opens and every minute after, on a thread of its own (ADR-0047). `sync_status` returns what
+  the last pass found (ADR-0049).
 - `tests/end_to_end.rs` walks one tender across four PCs on real stores and the folder
   transport. ADR-0023 gives the command that runs it in a network namespace with no interface
   but loopback.
@@ -195,6 +232,9 @@ behind the bus.
 
 ## Where to read next
 
+- [System context](context.md), [setup](setup.md), [flows](flows.md) and
+  [sequences](sequences.md) for the views this page does not cover, and
+  [traceability](traceability.md) to find a subject's decisions, code and tests.
 - [`docs/adr/`](../adr/README.md) for each decision and its trade-offs.
 - [`docs/architecture/data-model.md`](data-model.md) for the tables, the triggers and where the
   physical schema departs from the specification.

@@ -5,11 +5,14 @@ cd "$(dirname "$0")/.."
 
 step() { printf '\n== %s\n' "$1"; }
 
-step "boundary gate self-test"
+step "gate script self-tests"
 node --test "scripts/*.test.mjs"
 
 step "module boundaries"
 node scripts/check-boundaries.mjs
+
+step "documentation pointers"
+node scripts/check-doc-pointers.mjs
 
 step "spelling"
 # CI runs typos too; locally it is skipped only when the tool is not installed.
