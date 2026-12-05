@@ -58,19 +58,20 @@ pub struct PassView {
 
 impl PassView {
     /// What a pass that started `at` found in its sync and its due check. The sync's failure is
-    /// named first.
+    /// named first, then the first Work Pack whose pull failed.
     pub(crate) fn of<T>(
         at: UtcMillis,
         synced: &Result<SyncReport, CommandError>,
         delivered: &Result<T, CommandError>,
     ) -> Self {
         let found = synced.as_ref().ok();
+        let pull_failed = found.and_then(|report| report.failed.values().next()).cloned().map(CommandError::from);
         Self {
             at,
             n_17: found.is_some_and(SyncReport::raises_n_17),
             n_19: found.is_some_and(SyncReport::raises_n_19),
             succession_unchecked: found.map_or(0, |report| report.succession_unchecked().len()),
-            failure: synced.as_ref().err().or(delivered.as_ref().err()).copied(),
+            failure: synced.as_ref().err().copied().or(pull_failed).or(delivered.as_ref().err().copied()),
         }
     }
 }

@@ -63,6 +63,7 @@ it.
 | [ADR-0050](ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md) | The hosted Work Pack lets the PC a key grant is sealed to set it aside | accepted | lead, not reviewed |
 | [ADR-0051](ADR-0051-a-pc-finds-the-creation-by-the-name-a-first-key-grant-gives-and-a-file-it-cannot-read-does-not-hold-a-first-key-back.md) | A PC finds the creation by the name a first-key grant gives, and a file it cannot read does not hold a first key back | accepted | lead, not reviewed |
 | [ADR-0052](ADR-0052-describe-the-architecture-in-five-pages-with-diagrams-and-check-every-pointer-in-the-gate.md) | Describe the architecture in five pages with diagrams, and check every pointer in the gate | accepted | lead, not reviewed |
+| [ADR-0054](ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md) | An entry of the wrong kind in the Work Pack folder is set aside, and one Work Pack that fails stops no other | accepted | lead, not reviewed |
 
 ## Write a new record
 

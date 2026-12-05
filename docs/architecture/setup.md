@@ -94,9 +94,18 @@ built from identifiers, never from user text (C-19).
 | `keys/{epoch}-{device_id}.json` | The content key of one epoch, sealed to one device | For epoch 1, the PC that created the tender or the Authority's PC. For a later epoch, the Authority's PC only |
 | `keys/{epoch}-recovery.json` | The same key, sealed to the organisation's recovery key | The same PCs |
 | `directory/{serial}.json` | One serial of the signed device directory | The Authority's PC. Any PC that holds it puts it back |
-| `.set-aside.*` | Bytes a PC fetched and refused, moved out of the listing. The name never parses as an object | The PC that fetched them ([ADR-0042](../adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)) |
+| `.set-aside.*` | Bytes a PC fetched and refused, moved out of the listing. Also an entry of the wrong kind that a PC found where it writes: a folder or a link where an object's file belongs, or a file or a link where a folder belongs. The name never parses as an object or a Work Pack ID | The PC that fetched the bytes ([ADR-0042](../adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)), or the PC that wrote there ([ADR-0054](../adr/ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md)) |
 
 `ObjectName` in `crates/kotev-app/src/ports.rs` is the one place that builds these names.
+
+Only a folder is a Work Pack, and only a plain file is an object. A PC does not pull a file or a
+link whose name is a Work Pack ID. A listing passes over a Work Pack folder or a kind folder that
+something else replaced, as if it were missing, and the next put there sets the entry aside
+before it writes. A put does not follow a link that is there when it checks. A link swapped in
+between the check and the write is followed
+([ADR-0054](../adr/ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md)).
+A folder inside a Work Pack that the operating system refuses to this PC fails with `NO_ACCESS`.
+That is a refusal of the one Work Pack and not an outage of the shared folder.
 
 ### The hosted Work Pack
 

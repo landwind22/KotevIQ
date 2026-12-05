@@ -197,9 +197,11 @@ flowchart TD
     each -->|"a new folder that held no tender<br/>and has not changed"| skip["Skip it"]
     each -->|"otherwise"| pull["Pull it"]
     pull -->|"new, and it folds to a tender"| remember["Remember it in local.json"]
+    pull -->|"the pull fails"| failed["Name it in SyncReport::failed.<br/>Go on with the next"]
     pull --> clock["Measure this PC's clock against<br/>the PCs that wrote in the last day"]
     remember --> clock
     skip --> clock
+    failed --> clock
     clock --> due["Write each retention confirmation<br/>that has come due, and push again"]
     due --> report["SyncReport:<br/>N-17, N-19, offline, what was put back"]
 ```
@@ -226,22 +228,47 @@ A bad or missing object never blocks the others. An object that cannot be taken 
 waiting and read again on the next pull: its key or its device's directory entry has not arrived,
 it is missing, or the folder failed. Waiting raises no alert. An object refused for good is listed
 as refused, and `SyncReport::raises_n_17` is then true. It is also true when a stored event breaks
-a tender rule, a removed PC is still writing, the fold reports something new, or the Work Pack
-has been out of reach for more than an hour.
+a tender rule, a removed PC is still writing, the fold reports something new, a Work Pack's pull
+failed, or the Work Pack has been out of reach for more than an hour.
+
+An entry of the wrong kind never blocks a push or a pull. Where a folder belongs, a file or a link
+counts as missing. Where an object's file belongs, the listing passes over a folder or a link. The
+next put at that name renames the entry to a `.set-aside.` name and writes the object. When the
+operating system refuses the rename, the put fails with `NOT_PLAIN`. A key grant or a directory
+that cannot be written then does not hold back the event that needs it, and the PCs that may write
+it report it on every pull. One Work Pack whose pull fails does not stop the round:
+`SyncReport::failed` names it, and the window's pass shows its failure in `sync_status`. A folder
+inside a Work Pack that refuses this PC fails that pull with `NO_ACCESS`. Only the shared folder
+itself out of reach counts as offline.
 
 - **Code:** `App::sync` and `App::pass` in `apps/desktop/src-tauri/src/app.rs` and
   `apps/desktop/src-tauri/src/reminders.rs`, `WorkPackSync::pull` in
-  `crates/kotev-sync/src/round.rs`.
+  `crates/kotev-sync/src/round.rs`, `FolderTransport` in `crates/kotev-sync/src/folder.rs`.
 - **Decisions:** [ADR-0016](../adr/ADR-0016-distribute-the-device-directory-through-the-work-pack.md),
   [ADR-0042](../adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md),
   [ADR-0045](../adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md),
   [ADR-0047](../adr/ADR-0047-the-app-names-what-a-take-over-removes-the-window-sends-due-reminders-and-a-failed-start-says-why.md),
-  [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md).
+  [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md),
+  [ADR-0054](../adr/ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md).
 - **Held by:** `pushing_twice_and_pulling_twice_change_nothing`,
   `f11_a_sync_that_brings_nothing_new_reads_no_work_pack_in_full`,
   `a_sync_pulls_a_folder_without_a_tender_again_only_once_its_listing_changes`,
   `an_object_deleted_from_the_folder_comes_back_at_the_next_sync_of_any_pc_that_holds_it`,
   `f8_an_overwritten_event_file_is_set_aside_by_the_pc_that_fetches_it_and_put_back_by_its_holder`,
   `n_19_a_sequencer_clock_a_month_behind_raises_the_clock_alert_on_the_other_pcs`,
-  `adr_0049_what_the_windows_pass_found_is_readable_from_the_sync_status_afterwards`.
+  `adr_0049_what_the_windows_pass_found_is_readable_from_the_sync_status_afterwards`,
+  `r54_a_folder_planted_at_the_next_key_slot_is_set_aside_and_the_pc_it_is_for_takes_its_key`,
+  `r54_a_folder_planted_at_the_next_directory_serial_is_set_aside_and_every_pc_takes_that_directory`,
+  `r54_a_file_where_the_keys_folder_belongs_stops_no_pull_and_the_keys_are_granted_again`,
+  `r54_a_name_the_folder_cannot_clear_holds_the_rotation_back_from_no_pc_and_is_reported_on_every_pull`,
+  `r54_a_file_named_like_a_work_pack_is_not_one_and_stops_no_pc_whether_it_sorts_before_or_after_the_tender`,
+  `r54_a_folder_whose_keys_entry_is_a_file_stops_no_pc_whether_it_sorts_before_or_after_the_tender`,
+  `r54_one_work_pack_whose_pull_fails_stops_no_other_and_is_reported_on_every_pass`,
+  `r54_a_folder_named_like_a_work_pack_that_refuses_every_pc_is_a_failed_pull_and_not_an_outage`,
+  `r54_a_folder_of_the_work_pack_that_refuses_this_pc_is_a_refusal_and_not_an_outage`,
+  `r54_entries_planted_at_the_temporary_names_that_would_follow_one_seen_stop_no_push`,
+  `r54_two_pcs_that_set_one_entry_aside_at_once_both_find_the_name_clear`,
+  `r54_a_kind_folder_that_is_moved_away_while_it_is_listed_is_no_outage`,
+  `r54_an_outage_at_a_key_slot_still_holds_the_rotation_back`,
+  `c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder`.
 - **Runbook:** [how to respond to a sync alert or a clock alert](../runbooks/respond-to-a-sync-or-clock-alert.md).

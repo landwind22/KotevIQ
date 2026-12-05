@@ -575,16 +575,20 @@ impl WorkPackSync {
     /// grants only the epochs [`grant::may_grant`] allows it: the PC that created the Work
     /// Pack its first key, with the creation event's hash that proves it, and the Authority's
     /// PC every epoch.
+    ///
+    /// Only an outage stops the push. A slot another PC filled first counts as delivered. A slot
+    /// this PC cannot write for another reason, such as an entry of the wrong kind the folder
+    /// cannot move, does not hold the event back from the PCs whose slots took their grant. The PCs
+    /// that may fill the slot try it again on every pull and report it.
     pub fn deliver_keys(&self, workpack_id: WorkpackId, latest_epoch: u32) -> PortResult<()> {
+        let outage = |put: PortResult<()>| match put {
+            Err(error) if error.kind == PortErrorKind::Unavailable => Err(error),
+            _ => Ok(()),
+        };
         let listed: BTreeSet<ObjectName> = self.transport.list(workpack_id)?.into_iter().collect();
-        self.publish_directory(workpack_id, &listed, &self.directory.current()?)?;
+        outage(self.publish_directory(workpack_id, &listed, &self.directory.current()?))?;
         for (_, put) in self.grant_missing(workpack_id, &listed, latest_epoch)? {
-            // A slot another PC filled first counts as delivered.
-            if let Err(error) = put
-                && error.kind != PortErrorKind::Conflict
-            {
-                return Err(error);
-            }
+            outage(put)?;
         }
         Ok(())
     }

@@ -277,6 +277,9 @@ impl Transport for SharedFolder {
 pub struct SyncReport {
     pub pushed: PushReport,
     pub pulled: BTreeMap<WorkpackId, PullReport>,
+    /// Work Packs whose pull failed for a reason other than an unreachable folder. The round went
+    /// on with the others. Each raises N-17, and the next round tries it again.
+    pub failed: BTreeMap<WorkpackId, AppError>,
     /// The Work Pack folder could not be reached this round.
     pub offline: bool,
     /// No round has succeeded for more than an hour.
@@ -292,10 +295,11 @@ pub struct SyncReport {
 impl SyncReport {
     /// N-17: something synced was refused for good or by the tender rules, a removed PC is
     /// still writing, the fold reports something new (a fork, a contested statement, a change
-    /// of sequencer, a cut or an invalid order), or the Work Pack has been out of reach for
-    /// more than an hour.
+    /// of sequencer, a cut or an invalid order), a Work Pack's pull failed, or the Work Pack has
+    /// been out of reach for more than an hour.
     pub fn raises_n_17(&self) -> bool {
         self.unreachable_for_over_an_hour
+            || !self.failed.is_empty()
             || self.pull_reports().any(|report| {
                 !report.refused.is_empty()
                     || !report.rejected.is_empty()
@@ -545,7 +549,8 @@ impl App {
 
     /// Pushes this PC's outbox, then pulls every Work Pack it takes part in and every one in
     /// the shared folder it has not seen yet, unless that folder held no tender at its last pull
-    /// and its listing has not changed since. An offline folder is reported, not an error.
+    /// and its listing has not changed since. An offline folder is reported, not an error, and so
+    /// is a Work Pack whose pull fails: the others are still pulled.
     ///
     /// Each pull also puts back what the folder lost. After the pulls this PC writes each
     /// retention confirmation that has come due and pushes it, and measures its clock against
@@ -577,7 +582,10 @@ impl App {
                     report.offline = true;
                     false
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    report.failed.insert(workpack_id, error);
+                    continue;
+                }
             };
             if new_workpacks.contains(&workpack_id) {
                 if self.service.view(workpack_id)?.state.tender.is_some() {
@@ -1001,13 +1009,15 @@ impl OwnHistory for KeyStoreHistory {
     }
 }
 
-/// The Work Pack IDs in the shared folder, spelled exactly as this app writes them. Nothing
-/// else in the folder is looked at.
+/// The Work Pack IDs of the folders in the shared folder, spelled exactly as this app writes them.
+/// Nothing else in the folder is looked at: a file or a link with such a name is not a Work Pack.
 fn discover(root: &Path) -> Vec<WorkpackId> {
     let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
     entries
         .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
+            // `file_type` does not follow a link.
+            let entry = entry.ok().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))?;
+            let name = entry.file_name().into_string().ok()?;
             name.parse::<WorkpackId>().ok().filter(|id| id.to_string() == name)
         })
         .collect()

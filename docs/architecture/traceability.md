@@ -31,7 +31,7 @@ Each row gives the records to read in order, where the code is and where its tes
 | Names | ADR-0030 | `crates/kotev-crypto/src/names.rs` | `crates/kotev-app/tests/service.rs` |
 | Keys and grants | ADR-0013, ADR-0044, ADR-0048, ADR-0051 | `crates/kotev-sync/src/round.rs`, `crates/kotev-crypto/src/grant.rs` | `crates/kotev-sync/tests/key_management.rs`, `crates/kotev-sync/tests/review_44.rs` |
 | Devices and enrolment | ADR-0015, ADR-0016, ADR-0039 | `crates/kotev-sync/src/directory.rs`, `crates/kotev-crypto/src/directory.rs`, `apps/desktop/src-tauri/src/enrolment.rs` | `apps/desktop/src-tauri/tests/enrolment.rs`, `crates/kotev-sync/tests/key_management.rs` |
-| Sync and folder repair | ADR-0042, ADR-0045, ADR-0048 | `crates/kotev-sync/src/round.rs`, `crates/kotev-sync/src/folder.rs` | `crates/kotev-sync/tests/sync.rs`, `crates/kotev-sync/tests/repair.rs`, `apps/desktop/src-tauri/tests/work_pack_folder.rs` |
+| Sync and folder repair | ADR-0042, ADR-0045, ADR-0048, ADR-0054 | `crates/kotev-sync/src/round.rs`, `crates/kotev-sync/src/folder.rs` | `crates/kotev-sync/tests/sync.rs`, `crates/kotev-sync/tests/repair.rs`, `crates/kotev-sync/tests/review_54.rs`, `apps/desktop/src-tauri/tests/work_pack_folder.rs`, `apps/desktop/src-tauri/tests/review_54.rs` |
 | Succession: hand-over, take-over, re-anchor | ADR-0031, ADR-0034, ADR-0041, ADR-0043, ADR-0044, ADR-0047, ADR-0048, ADR-0049 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-sync/src/round.rs`, `apps/desktop/src-tauri/src/app.rs` | `crates/kotev-sync/tests/succession.rs`, `apps/desktop/src-tauri/tests/succession.rs`, `crates/kotev-domain/tests/review_41.rs` |
 | Deletion | ADR-0034, ADR-0035, ADR-0044 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-app/src/service.rs` | `apps/desktop/src-tauri/tests/shred.rs`, `apps/desktop/src-tauri/tests/thief.rs` |
 | The hosted Work Pack | ADR-0014, ADR-0046, ADR-0050 | `services/workpack-api/src` | `services/workpack-api/tests` |
@@ -95,12 +95,18 @@ These limits are admitted in a record and no code closes them yet.
 | A tender whose creating PC is gone, or ever held the sequencer role in it, is deleted after retention only with two shares. A tender that the Authority's own PC created is one | ADR-0044 |
 | The recovery kit cannot be changed, so an exposed share cannot be revoked | ADR-0034 |
 | On the hosted Work Pack, a creating PC that uploads its creation sealed under a key of its own making leaves the tender unreadable on every other PC | ADR-0050 |
-| No PC can set aside a file larger than any object, so it is refused on each pull until someone removes it | ADR-0051 |
+| No PC can set aside a file larger than any object, so it is refused on each pull until someone removes it. In place of a key grant, it keeps that key from the PC that the grant is for | ADR-0051, ADR-0054 |
 | A folder that holds a file this PC cannot read is pulled on every sync | ADR-0047 |
+| An entry of the wrong kind that the operating system does not let a PC rename stays until someone removes it. At an event or a section file it stops that PC's push. At a key grant the PC that the grant is for goes without that key | ADR-0054 |
+| A kind folder that the operating system refuses to a PC stops that PC's pull of the Work Pack until someone opens or removes it. The PC reports it on every pass | ADR-0054 |
+| A link swapped in for a folder of the Work Pack between a PC's check and its read or write is followed, so the PC can read or write a file outside the Work Pack | ADR-0054 |
+| An event that a PC cannot upload holds back that PC's later events, those of other tenders included | ADR-0054 |
 | No ceremony has a screen. The runbooks name the function for each step | ADR-0043 |
 | No screen shows the refusals of a take-over or of a key | ADR-0049 |
 | No screen shows what the window's last pass found | The [threat model](threat-model.md), B7 |
 | No route or address is stored, so each due external reminder is escalated to the Authority Desk | ADR-0047 |
+| Two PCs that run the window for one tender each act on a due reminder, because `reminder_log` holds no device for the standby-sender rule to read. Once a route is stored, each of them sends it | ADR-0029 |
+| A PC that holds no tender and whose directory file is deleted from the folder does not see a new tender until the folder changes again or the app starts again | ADR-0047 |
 | The Windows and macOS secret stores are type-checked and have never run | ADR-0023, ADR-0047 |
 
 The [README](../../README.md#status) says what works today and what does not, in full.

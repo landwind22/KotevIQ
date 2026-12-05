@@ -103,11 +103,19 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     let outside = tempfile::tempdir().unwrap();
     let secret = outside.path().join("secret.json");
     fs::write(&secret, b"a file the sync must never read").unwrap();
+    // A file outside under an object's name, which a listing that followed a link would show.
+    let version = ObjectName::section_version(version(3));
+    let decoy = outside.path().join(version.as_str().trim_start_matches("objects/"));
+    fs::write(&decoy, b"a file the sync must never list").unwrap();
     let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
     let pack_id: WorkpackId = workpack(50);
     let real = ObjectName::event(event(1));
     folder.put(pack_id, &real, b"x").unwrap();
     let pack = dir.path().join(pack_id.to_string());
+    let set_aside = |folder: &std::path::Path| -> Vec<std::path::PathBuf> {
+        let entries = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        entries.filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(".set-aside")).collect()
+    };
 
     // A link with a valid object name, and names that spell a way out.
     let linked = ObjectName::event(event(2));
@@ -117,16 +125,26 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     }
     assert_eq!(folder.list(pack_id).unwrap(), vec![real.clone()]);
     assert_eq!(folder.get(pack_id, &linked), Err(NOT_PLAIN));
-    assert_eq!(folder.put(pack_id, &linked, b"x"), Err(NOT_PLAIN), "the link is never written through");
-    assert_eq!(fs::read(&secret).unwrap(), b"a file the sync must never read");
+    // A put moves the link aside without following it, then writes the object in its place.
+    assert_eq!(folder.put(pack_id, &linked, b"x"), Ok(()));
+    assert_eq!(fs::read(&secret).unwrap(), b"a file the sync must never read", "never written through");
+    assert!(fs::symlink_metadata(pack.join(linked.as_str())).unwrap().is_file());
+    let aside = set_aside(&pack.join("events"));
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(fs::read_link(&aside[0]).unwrap(), secret, "the link itself is kept aside");
 
     // A whole kind folder replaced by a link to somewhere else.
     symlink(outside.path(), pack.join("objects")).unwrap();
-    let version = ObjectName::section_version(version(3));
-    assert_eq!(folder.list(pack_id), Err(NOT_PLAIN));
-    assert_eq!(folder.put(pack_id, &version, b"x"), Err(NOT_PLAIN));
+    let mut listed = vec![real, linked];
+    listed.sort();
+    assert_eq!(folder.list(pack_id).unwrap(), listed, "the link is passed over, not followed");
     assert_eq!(folder.get(pack_id, &version), Err(NOT_PLAIN));
-    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1, "nothing was written outside");
+    assert_eq!(folder.put(pack_id, &version, b"x"), Ok(()));
+    assert_eq!(folder.get(pack_id, &version).unwrap(), b"x");
+    assert!(fs::symlink_metadata(pack.join("objects")).unwrap().is_dir(), "a folder in the link's place");
+    assert_eq!(fs::read_link(&set_aside(&pack)[0]).unwrap(), outside.path());
+    assert_eq!(fs::read(&decoy).unwrap(), b"a file the sync must never list");
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 2, "nothing was written outside");
 }
 
 /// ADR-0048: a set-aside file is named by its bytes, so bytes set aside again, by this PC or

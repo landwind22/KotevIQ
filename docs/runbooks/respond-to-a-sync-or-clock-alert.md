@@ -23,6 +23,11 @@ no longer stops a PC for good:
   subfolder. The PCs that hold the right bytes put them back on their next sync.
 - Every PC puts back the device directory it holds when the folder lacks it.
 - The Authority's PC grants again every tender key whose grant the folder lacks.
+- A PC that finds an entry of the wrong kind where it writes renames it to a name that starts with
+  `.set-aside`, then writes. Examples are a folder or a link where a file belongs, and a file or a
+  link where a folder belongs
+  ([ADR-0054](../adr/ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md)).
+  A file in the shared folder named like a Work Pack is not a Work Pack, and no PC touches it.
 
 So most of these alerts clear after each PC, and the Authority's PC, has synced once.
 
@@ -33,9 +38,13 @@ So most of these alerts clear after each PC, and the Authority's PC, has synced 
 2. Sync the PC of the person who wrote the refused event, or any PC that has the tender open.
 3. If the alert comes back on every sync, someone keeps changing the folder. Tell your IT team.
    Ask them to keep the files whose names start with `.set-aside`: they show what was written.
-4. If the alert names a removed PC that is still writing, follow
+4. If the alert comes with a failure on every sync, one Work Pack could not be pulled. The other
+   tenders still sync. Ask your IT team to look in that Work Pack's folder for an entry that the
+   PC may not rename or read, such as a folder whose permissions refuse the PC's user, and to
+   remove it.
+5. If the alert names a removed PC that is still writing, follow
    [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md).
-5. If the alert says that changes of sequencer were left unchecked, a device is writing
+6. If the alert says that changes of sequencer were left unchecked, a device is writing
    hand-overs by the thousand. Only Authority devices hand over, so ask the Authority at once
    whether their PC is lost. If it is, follow [how to replace the Authority's PC](replace-the-authority-pc.md).
 

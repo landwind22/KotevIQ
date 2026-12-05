@@ -121,6 +121,10 @@ What works today, and what does not:
   A file planted in the shared folder that no PC can read no longer keeps a PC added later from
   taking a tender's first key
   ([ADR-0051](docs/adr/ADR-0051-a-pc-finds-the-creation-by-the-name-a-first-key-grant-gives-and-a-file-it-cannot-read-does-not-hold-a-first-key-back.md)).
+  A folder, a link or a file of the wrong kind planted in the shared folder no longer stops a
+  push or a sync: the PC that writes there moves it aside and writes the object, and one Work
+  Pack that fails no longer stops the others
+  ([ADR-0054](docs/adr/ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md)).
   The desktop app takes the proposal from a team PC, whose key holder reads the event to keep
   aloud to the new Authority PC as a code with a checksum; each refusal of the take-over says
   what to do next; and the open window keeps what its last sync found for the interface to read
