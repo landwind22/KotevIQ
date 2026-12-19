@@ -29,10 +29,10 @@ Each row gives the records to read in order, where the code is and where its tes
 | Tender rules | ADR-0004, ADR-0006, ADR-0007, ADR-0009, ADR-0025 | `crates/kotev-domain/src/state.rs`, `crates/kotev-readiness` | `crates/kotev-domain/tests/tender_rules.rs` |
 | The event fold | ADR-0004, ADR-0024, ADR-0032, ADR-0033, ADR-0041, ADR-0044, ADR-0048 | `crates/kotev-domain/src/fold.rs` | `crates/kotev-domain/tests/fold_scenarios.rs`, `crates/kotev-domain/tests/fold_invariants.rs`, `crates/kotev-domain/tests/fold_properties.rs` |
 | Names | ADR-0030 | `crates/kotev-crypto/src/names.rs` | `crates/kotev-app/tests/service.rs` |
-| Keys and grants | ADR-0013, ADR-0044, ADR-0048, ADR-0051 | `crates/kotev-sync/src/round.rs`, `crates/kotev-crypto/src/grant.rs` | `crates/kotev-sync/tests/key_management.rs`, `crates/kotev-sync/tests/review_44.rs` |
+| Keys and grants | ADR-0013, ADR-0044, ADR-0048, ADR-0051, ADR-0053 | `crates/kotev-sync/src/round.rs`, `crates/kotev-crypto/src/grant.rs` | `crates/kotev-sync/tests/key_management.rs`, `crates/kotev-sync/tests/review_44.rs`, `crates/kotev-sync/tests/review_53.rs` |
 | Devices and enrolment | ADR-0015, ADR-0016, ADR-0039 | `crates/kotev-sync/src/directory.rs`, `crates/kotev-crypto/src/directory.rs`, `apps/desktop/src-tauri/src/enrolment.rs` | `apps/desktop/src-tauri/tests/enrolment.rs`, `crates/kotev-sync/tests/key_management.rs` |
 | Sync and folder repair | ADR-0042, ADR-0045, ADR-0048, ADR-0054 | `crates/kotev-sync/src/round.rs`, `crates/kotev-sync/src/folder.rs` | `crates/kotev-sync/tests/sync.rs`, `crates/kotev-sync/tests/repair.rs`, `crates/kotev-sync/tests/review_54.rs`, `apps/desktop/src-tauri/tests/work_pack_folder.rs`, `apps/desktop/src-tauri/tests/review_54.rs` |
-| Succession: hand-over, take-over, re-anchor | ADR-0031, ADR-0034, ADR-0041, ADR-0043, ADR-0044, ADR-0047, ADR-0048, ADR-0049 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-sync/src/round.rs`, `apps/desktop/src-tauri/src/app.rs` | `crates/kotev-sync/tests/succession.rs`, `apps/desktop/src-tauri/tests/succession.rs`, `crates/kotev-domain/tests/review_41.rs` |
+| Succession: hand-over, take-over, re-anchor | ADR-0031, ADR-0034, ADR-0041, ADR-0043, ADR-0044, ADR-0047, ADR-0048, ADR-0049, ADR-0053 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-sync/src/round.rs`, `crates/kotev-app/src/service.rs`, `apps/desktop/src-tauri/src/app.rs` | `crates/kotev-sync/tests/succession.rs`, `apps/desktop/src-tauri/tests/succession.rs`, `crates/kotev-domain/tests/review_41.rs`, `crates/kotev-sync/tests/review_53.rs` |
 | Deletion | ADR-0034, ADR-0035, ADR-0044 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-app/src/service.rs` | `apps/desktop/src-tauri/tests/shred.rs`, `apps/desktop/src-tauri/tests/thief.rs` |
 | The hosted Work Pack | ADR-0014, ADR-0046, ADR-0050 | `services/workpack-api/src` | `services/workpack-api/tests` |
 | The local store | ADR-0029, ADR-0042 | `crates/kotev-store`, [data model](data-model.md) | `crates/kotev-store/tests` |
@@ -78,6 +78,9 @@ flowchart LR
     a48 --> a49
     a48 --> a50
     a48 --> a51["0051 finding the creation"]
+    a44 --> a53["0053 contested epochs"]
+    a46 --> a53
+    a48 --> a53
 ```
 
 To read about a subject, start at the leftmost record in its chain and follow the arrows. The
@@ -95,6 +98,9 @@ These limits are admitted in a record and no code closes them yet.
 | A tender whose creating PC is gone, or ever held the sequencer role in it, is deleted after retention only with two shares. A tender that the Authority's own PC created is one | ADR-0044 |
 | The recovery kit cannot be changed, so an exposed share cannot be revoked | ADR-0034 |
 | On the hosted Work Pack, a creating PC that uploads its creation sealed under a key of its own making leaves the tender unreadable on every other PC | ADR-0050 |
+| On the hosted Work Pack a team PC cannot grant a later key to a new Authority PC, which gets it from the recovery slot alone | ADR-0053 |
+| After the thief hands the role to a PC it listed, the take-over must keep the event before the fork | ADR-0053 |
+| After a take-over that keeps the event before the fork, the new Authority PC does not count the team's later work when a team PC wrote under the cut epoch before it synced the take-over, or when the new PC took the thief's key while the honest rotation was missing | ADR-0053 |
 | No PC can set aside a file larger than any object, so it is refused on each pull until someone removes it. In place of a key grant, it keeps that key from the PC that the grant is for | ADR-0051, ADR-0054 |
 | A folder that holds a file this PC cannot read is pulled on every sync | ADR-0047 |
 | An entry of the wrong kind that the operating system does not let a PC rename stays until someone removes it. At an event or a section file it stops that PC's push. At a key grant the PC that the grant is for goes without that key | ADR-0054 |

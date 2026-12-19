@@ -180,11 +180,19 @@ backup or a modified client; the shell asks the device's owner before anyone act
   person confirms both on the successor's PC, whose software takes over from the sequencer of its
   own view, which a thief may have moved to a puppet. A take-over the fold would not accept is
   refused, not written, and so is one whose kept state the successor's PC holds no key for or
-  that leaves the last key epoch (ADR-0048).
+  that leaves the last key epoch (ADR-0048). The successor's PC judges both on the fold that
+  includes the take-over. It seals the take-over under a key from its vault, from the grant in
+  its own slot or from the recovery grant, and only when the rotation that this fold leaves in
+  force commits to that key (ADR-0053).
 - A PC keeps a granted key only when it is its epoch's key: the tender's creation opens with it,
   for epoch 1, and the rotation the fold counts commits to it, for a later epoch. A rotation's
-  payload carries that commitment. A held key the counted rotation does not commit to is
-  replaced. The successor's recovery keeps keys by the same rule (ADR-0048).
+  payload carries that commitment. The successor's recovery keeps keys by the same rule
+  (ADR-0048). A PC keeps the key that it holds. A held key that the counted rotation does not
+  commit to is replaced only when a take-over cut the rotation that the held key came from.
+  While two rotations of the sequencer name one epoch on a fork that no take-over cut, a PC with
+  no key of that epoch keeps none (`EPOCH_CONTESTED`, ADR-0053).
+- The Authority's PC grants every slot of every key that it holds. Any other PC grants a later
+  key to the Authority's PC's own slot only (ADR-0053).
 - A rotation's software takes the first epoch above the tender's that no held event, no key grant
   in the folder and no key in the PC's vault uses, and makes a fresh key for it.
 
@@ -229,6 +237,9 @@ backup or a modified client; the shell asks the device's owner before anyone act
   thief handed the role to that wrote honest work after `keep`.
 - Removal is per tender: a tender nobody rotates keeps accepting a stolen non-sequencer PC's
   events.
+- After a thief handed the role to a PC that it listed, a take-over from that PC that keeps an
+  event of the other branch of the fork is refused. The successor keeps the event before the
+  fork (ADR-0053).
 
 ## 14. Deletions from today's code
 
@@ -742,7 +753,8 @@ names the earlier entry it changes.
     `Framed("KotevIQ/key-commitment/v1", [epoch, key])`, set by `WorkPackService::rotate` from the
     key `WorkPackSync::rotate_key` made. `Fold::key_commitment(epoch)` gives the commitment of the
     applied rotation naming the epoch. A PC keeps a granted key of an epoch above 1 only when that
-    commitment matches, replaces a held key that does not, and leaves in the folder a grant of an
+    commitment matches, replaces a held key that does not (entry 80 narrowed this to a key whose
+    rotation a take-over cut), and leaves in the folder a grant of an
     epoch no counted rotation names (it is still checked: a grant a device may not give is set
     aside as before). A grant whose key does not match is refused `KEY_NOT_COMMITTED` and set
     aside, so the Authority's PC grants the slot again. A rotation is sealed under the epoch it
@@ -766,9 +778,10 @@ names the earlier entry it changes.
     set aside). A copy that does not open
     refuses the grant only when the creation's own writer signed it, since no other device can
     seal the creation; any other grant waits (`CREATION_DOES_NOT_OPEN`) and is never set aside, so
-    no decryption failure on a folder file sets aside an honest grant. The Authority's PC puts back
-    the creation it holds when the stored copy does not open with the committed key
-    (`keep_creation`). The commitment hides the key: it is a hash of 32 uniformly random bytes, so
+    no decryption failure on a folder file sets aside an honest grant. Every PC that holds the
+    creation and the first key puts the creation back when the stored copy does not open with that
+    key (`keep_creation`). Until ADR-0053 only the Authority's PC did, and that PC may be the
+    stolen one. The commitment hides the key: it is a hash of 32 uniformly random bytes, so
     no nonce is needed, and the creation's salt already makes each Work Pack's ID unique. A first
     version that only checked that the creation opens was replaced after review: it bound nothing.
     Cost: the desktop's tests pin the scripted tender's ID and its fixtures, which change. Model
@@ -862,3 +875,23 @@ names the earlier entry it changes.
     members refuse the thief's key by entry 67; on the hosted Work Pack the successor cannot grant
     before the operator names it in the registry and the thief cannot after, so the race has no
     window there. The set-aside name collision is entry 76.
+80. **A take-over settles a contested key epoch (ADR-0053; changes 67 and 68).** The fold did not
+    change. A thief with the stolen Authority PC wrote a second rotation for epoch 2 on a fork of
+    the spine, under a smaller name, and swapped the epoch's recovery grant. The successor's PC
+    opens no event of epoch 2, so its fold picked the thief's branch and `recover_keys` kept the
+    thief's key. `contested_epochs` in `crates/kotev-sync/src/round.rs` now reads the fold: on a
+    fork (`Reports::anchor_forked`), two rotations of one epoch that the sequencer of each branch
+    wrote make the epoch contested. A PC with no key of it keeps none (`EPOCH_CONTESTED`) and
+    reads the listed events with the granted key in memory. `WorkPackService::take_over` folds
+    with the drafted take-over and seals it under the epoch of that fold's tender. The successor's
+    PC keeps a key from its own slot or the recovery slot only when the rotation left in force
+    commits to it, else `TAKE_OVER_UNSEALABLE` and nothing is written. A held key is replaced only
+    when a take-over cut its rotation (`Reports::spine_cut`). A PC that is not the Authority's
+    grants a later key to the Authority's PC's slot, `grant_again` covers every epoch a held
+    rotation names, and every holder puts the creation back. Left open: after a hand-over to a PC
+    the thief listed, the fold refuses the take-over that keeps an event of the other branch.
+    Pinned by `r53_probe_after_a_hand_over_to_the_thiefs_second_pc_the_new_pc_keeps_no_key_of_the_thiefs`.
+    Also open: after a take-over that keeps the event before the fork, the successor's fold leaves
+    waiting each event built on one that a team PC sealed under the cut epoch before it pulled the
+    take-over. Pinned by
+    `r53_limit_what_a_team_pc_seals_under_a_cut_epoch_before_it_pulls_the_take_over_waits_on_the_new_pc`.

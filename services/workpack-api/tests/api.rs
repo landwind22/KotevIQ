@@ -422,6 +422,24 @@ async fn adr_0046_the_server_stores_a_grant_exactly_when_a_pc_would_keep_its_key
     assert_eq!(kept, 5, "the Authority's epochs 1 and 2 with and without a proof, and the creating PC's first key");
 }
 
+/// An admitted limit of ADR-0053, pinned so that it is seen if it moves. A PC keeps a later key
+/// that a team PC granted to the Authority device's own slot. The server's rule did not change, so
+/// it refuses that grant, and a new Authority PC gets a later key here from the recovery slot alone.
+#[tokio::test]
+async fn adr_0053_the_server_still_refuses_a_team_pcs_grant_of_a_later_key_to_the_authoritys_slot() {
+    let org = org();
+    let wp = team_workpack();
+    let (path, bytes) = org.grant(wp, 2, &org.bid_manager, Some(&org.authority));
+    let authority_key = org.authority.identity.public().unwrap().ed25519_public;
+    let directory = directory::verify(&org.directory(1, &org.authority), &authority_key, 0).unwrap();
+    let slot = ClientName::key_grant(2, org.authority.id());
+    assert!(
+        grant::may_grant(&directory, &grant::verify(&bytes, &slot, wp, &directory).unwrap()),
+        "control: a PC would keep this key"
+    );
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &path, bytes).await.status(), StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn adr_0046_a_member_can_neither_set_aside_nor_replace_a_grant_or_an_event_a_pc_holds() {
     let org = org();

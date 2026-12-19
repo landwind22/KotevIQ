@@ -11,7 +11,7 @@ use std::sync::Arc;
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
-    EventBody, KeyEpochRotated, RecordedEvent, ShredConfirmed, ShredReason, TakeOver, TenderCreated,
+    Draft, EventBody, KeyEpochRotated, RecordedEvent, ShredConfirmed, ShredReason, TakeOver, TenderCreated,
     TenderShredRequested,
 };
 use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
@@ -178,6 +178,9 @@ impl std::fmt::Debug for WorkPackService {
     }
 }
 
+/// What [`WorkPackService::take_over`] asks of the fold that includes the take-over.
+type Sealable<'a> = &'a dyn Fn(&Fold) -> Result<(), AppError>;
+
 impl WorkPackService {
     pub fn new(deps: Deps, bus: Bus) -> Self {
         Self { deps, bus }
@@ -198,7 +201,7 @@ impl WorkPackService {
     /// waits, and the sequencer writes only after a pull since the app started. So a PC restored
     /// from a backup does not fork its own history.
     pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, body, None, None)
+        self.write(workpack_id, actor, body, None, None, None)
     }
 
     /// Writes a rotation to the key the sync adapter made for its epoch (UC-13, UC-16). The event
@@ -210,7 +213,7 @@ impl WorkPackService {
         rotation: KeyEpochRotated,
         key: KeyCommitment,
     ) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, EventBody::KeyEpochRotated(rotation), None, Some(key))
+        self.write(workpack_id, actor, EventBody::KeyEpochRotated(rotation), None, Some(key), None)
     }
 
     /// Runs one local command whose event counts only with the recovery key's attestation: a
@@ -224,7 +227,23 @@ impl WorkPackService {
         body: EventBody,
         attest: &dyn Fn(EventId) -> Attestation,
     ) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, body, Some(attest), None)
+        self.write(workpack_id, actor, body, Some(attest), None, None)
+    }
+
+    /// UC-13 (ADR-0053): writes a take-over as [`Self::execute_attested`] does, sealed under the key
+    /// epoch of the state it leaves. Only the fold that includes the take-over knows that state:
+    /// when `keep` sits on a branch of a forked spine that this PC's fold did not pick, the fold
+    /// before the take-over gives the epoch before the fork. `sealable` sees the fold with the
+    /// take-over before anything is stored, and refuses a take-over this PC has no key to seal.
+    pub fn take_over(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        take_over: TakeOver,
+        attest: &dyn Fn(EventId) -> Attestation,
+        sealable: &dyn Fn(&Fold) -> Result<(), AppError>,
+    ) -> Result<EventId, AppError> {
+        self.write(workpack_id, actor, EventBody::TakeOver(take_over), Some(attest), None, Some(sealable))
     }
 
     fn write(
@@ -234,6 +253,7 @@ impl WorkPackService {
         body: EventBody,
         attest: Option<&dyn Fn(EventId) -> Attestation>,
         key: Option<KeyCommitment>,
+        sealable: Option<Sealable<'_>>,
     ) -> Result<EventId, AppError> {
         if matches!(body, EventBody::TenderCreated(_)) {
             return Err(AppError::CreatesAWorkPack);
@@ -253,8 +273,26 @@ impl WorkPackService {
         self.own_history_holds(workpack_id, actor.device_id, &events, &before, reanchor)?;
         let mut draft = before.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
         draft.payload.key_commitment = key;
-        let mut event = self.deps.names.name(draft);
-        event.attestation = attest.map(|attest| attest(event.meta.event_id));
+        let named = |draft: Draft| {
+            let mut event = self.deps.names.name(draft);
+            event.attestation = attest.map(|attest| attest(event.meta.event_id));
+            event
+        };
+        let mut event = named(draft);
+        if let Some(sealable) = sealable {
+            let mut after = Fold::of(events.iter().chain([&event]));
+            let epoch = after.state.tender.as_ref().map_or(event.meta.key_epoch, |tender| tender.key_epoch);
+            if epoch != event.meta.key_epoch {
+                // An event's name covers its key epoch, so the take-over is named and attested again.
+                let RecordedEvent { meta, payload, .. } = event;
+                event = named(Draft { workpack_id, key_epoch: epoch, device_id: meta.device_id, payload });
+                after = Fold::of(events.iter().chain([&event]));
+            }
+            if after.verdict(event.meta.event_id).is_none_or(|judged| judged.verdict.is_err()) {
+                return Err(DomainError::NotSequencer.into());
+            }
+            sealable(&after)?;
+        }
         let written = self.commit_local(events, &before, event)?;
         if reanchor {
             self.deps.own_history.record_listed(workpack_id, None)?;
@@ -277,7 +315,7 @@ impl WorkPackService {
         let keep =
             tip.filter(|tip| events.iter().any(|e| e.meta.event_id == *tip && e.meta.device_id == actor.device_id));
         let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep, removed: BTreeSet::new() });
-        self.write(workpack_id, actor, body, Some(attest), None)
+        self.write(workpack_id, actor, body, Some(attest), None, None)
     }
 
     /// The write guard of section 11: the store holds the last own event a listing showed, no

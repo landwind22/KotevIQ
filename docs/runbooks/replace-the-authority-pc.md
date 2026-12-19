@@ -85,6 +85,12 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
    the key the tender's creation commits to, and the key each rotation it holds commits to. It
    pulls as it goes, so one call takes back a tender several key epochs in. A recovery grant of a
    key no event commits to is listed as refused and its key is not kept ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
+   If the thief wrote a second rotation for a key epoch, the new PC keeps no key of that epoch
+   at this step. It lists that epoch's recovery grant as refused, with "two rotations of the
+   sequencer name this key epoch and no take-over chose". That is expected. The take-over takes
+   the key ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
+   If the first key is refused because the stored creation does not open with it, sync a team
+   PC and take the keys back again. Each team PC that holds the creation puts it back.
    If the app says that the recovery could not read the tender, the keys it took back are kept:
    run it again. Then sync. **Not available in the app yet:**
    the operations exist as `App::recover_keys(workpack_id, old_directory, old_code, shares)`
@@ -102,6 +108,14 @@ is re-pinned, so re-pin them all in one sitting.
 In this window the old PC can still grant keys to the team PCs. A team PC keeps a key only when
 the rotation it counts for that key's epoch commits to it, so a key the thief grants without a
 rotation, or for an epoch the new PC names later, is never kept ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md)).
+A team PC also never gives up a key that it holds because of an event the thief writes.
+
+On its first sync after the re-pin, a team PC grants each later tender key that it holds to the
+new PC. So the new PC gets a later key even when someone deleted that key's recovery grant from
+the shared folder. The new PC keeps such a key only when the rotation that it counts commits to
+it ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
+On the hosted Work Pack the server refuses that grant, and the team PC's sync report lists it as
+refused. There the new PC gets a later key from the recovery grant alone.
 
 1. On the new PC, read the code of the new Authority key aloud to the key holder.
 2. On the team PC, import the new directory, type the code and confirm that the Authority key
@@ -158,11 +172,34 @@ from its own clock, which a thief cannot set
    ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md)).
    Once this PC is a tender's sequencer, the app refuses a second take-over there.
 
-   If the app refuses the take-over because the kept event is not on the spine (the thief forked
-   its history before the loss), keep the last spine event before the loss instead. If it refuses
-   with "This PC cannot lock the take-over under the key of the event you keep", the kept event
-   leaves the tender in a key epoch the new PC holds no key for, or in the last one, after which
-   no rotation could shut the old PC out: keep an earlier event.
+   The app locks the take-over under the key of the state that the take-over leaves. It looks
+   for that key in this PC's store, in the grant that a team PC put in this PC's slot, and in the
+   recovery grant. It keeps a key only when the rotation that the take-over leaves in force
+   commits to it. So a second rotation that the thief wrote for the same key epoch gives this PC
+   no key of the thief's. When the app refuses a take-over, it writes nothing
+   ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
+
+   If the app refuses the take-over because the kept event is not on the spine, keep the last
+   spine event before the loss instead. The app refuses it that way when the thief forked the old
+   PC's history before the loss. It also refuses it that way when the thief handed the role to a
+   PC that it listed and the event you keep is on the other branch of the fork. Then keep the
+   last event before the fork.
+
+   If the app refuses with "This PC cannot lock the take-over under the key of the event you
+   keep", this PC found no key that the rotation commits to, or the kept event leaves the tender
+   in the last key epoch, after which no rotation could shut the old PC out. Sync a re-pinned
+   team PC, sync this PC, and try again. If the app still refuses, keep an earlier event. When
+   two rotations name one key epoch, keep the last event before both. That drops what the old PC
+   wrote after it.
+
+   Keeping the last event before a fork costs more. A team PC that writes in the tender before it
+   syncs the take-over locks that event under a key this PC never gets. This PC never opens the
+   event, and it does not count anything the team writes after it. So ask the team not to write
+   in that tender until their PC has synced. If this PC holds the thief's key because it synced
+   while the honest rotation was missing from the folder, it never opens what the team wrote
+   under the honest key before the loss, and it does not count the team's later work either. The
+   app cannot repair either case yet
+   ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
 6. Sync the new PC, then each team PC. Then sign a directory that lists every PC you removed as
    inactive, and rotate each tender's key on the new PC, naming them. The rotation stops them
    reading anything new. It skips any key epoch the thief used, so the new key is one only the

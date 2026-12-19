@@ -10,10 +10,11 @@
 //!
 //! A pull also puts back every event and section file this PC holds that the listing lacks,
 //! from the bytes it kept, and the directory it holds. The Authority's PC grants again every
-//! key a listing lacks. A PC that fetches bytes no registered device signed for their name
-//! sets them aside, so the name is missing and the PCs that hold the right bytes put them
-//! back. Whoever deletes from the Work Pack, or overwrites a file, only delays the other PCs
-//! until the next sync of a PC that holds the object.
+//! key a listing lacks, and any other PC grants a later key again to the Authority's PC, which
+//! may be a new one that was granted none. A PC that fetches bytes no registered device signed
+//! for their name sets them aside, so the name is missing and the PCs that hold the right bytes
+//! put them back. Whoever deletes from the Work Pack, or overwrites a file, only delays the other
+//! PCs until the next sync of a PC that holds the object.
 //!
 //! # The order things travel in
 //!
@@ -22,6 +23,7 @@
 //! and the key grants before the event that needs them, and a pull takes directories first,
 //! then grants, then events, then section files.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -41,7 +43,7 @@ use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, RecordedEvent, ShredReason, TakeOver, TenderCreated, TenderShredRequested};
 use kotev_domain::fold::{Fold, Rejection, Reports};
 use kotev_domain::ids::{ContentHash, DeviceId, EventId, KeyCommitment, VersionId, WorkpackId};
-use kotev_domain::org::Actor;
+use kotev_domain::org::{Actor, Role};
 use kotev_domain::time::UtcMillis;
 
 use crate::directory::OrgDirectory;
@@ -71,19 +73,29 @@ pub const KEY_NOT_GRANTED: PortError =
 /// key of its own making. A pull sets the grant aside, so the Authority's PC grants the slot again.
 pub const KEY_NOT_COMMITTED: PortError =
     PortError::new(PortErrorKind::Corrupt, "granted key is not the one its epoch's first event commits to");
+/// Two or more rotations name the grant's epoch, each written by the sequencer on its own branch of
+/// a forked spine, and no take-over has cut all but one (ADR-0053). Which of them counts is a
+/// matter of which events a PC holds, so a PC that holds no key of the epoch keeps none until it
+/// holds the take-over that cut the fork. The grant stays where it is and is judged again on every
+/// pull. The shell raises N-17 for it.
+pub const EPOCH_CONTESTED: PortError = PortError::new(
+    PortErrorKind::Conflict,
+    "two rotations of the sequencer name this key epoch and no take-over chose",
+);
 /// The tender's creation, as the Work Pack stores it, does not open with a first key that a device
 /// other than the creation's writer granted. Only that writer can seal a copy of the creation under
 /// another key, so the Work Pack may hold such a copy: the grant waits, nothing is set aside, and
-/// the Authority's PC puts back the creation it holds.
+/// a PC that holds the creation puts it back.
 pub const CREATION_DOES_NOT_OPEN: PortError =
     PortError::new(PortErrorKind::NotFound, "the stored creation does not open with this first key yet");
 /// A recovery could not fold or pull the Work Pack for a reason other than the transport or a
 /// key. The keys it took stay in the vault, and running it again goes on from there.
 pub const RECOVERY_PULL_FAILED: PortError =
     PortError::new(PortErrorKind::Unavailable, "the recovery could not pull the work pack");
-/// A take-over is sealed under the key epoch of the state it leaves. This PC holds no key of
-/// that epoch, so it could not upload the take-over, or the epoch is the last, so no rotation
-/// could follow it. A thief's rotation is behind both: keep an earlier event.
+/// A take-over is sealed under the key epoch of the state it leaves. This PC has no key that the
+/// rotation which began that epoch commits to, in its vault, in its own grant slot or in the
+/// recovery slot, so it could not seal the take-over, or the epoch is the last, so no rotation
+/// could follow it. Nothing was written. A thief's rotation is behind both: keep an earlier event.
 pub const TAKE_OVER_UNSEALABLE: PortError =
     PortError::new(PortErrorKind::Invalid, "the take-over keeps a state this pc cannot seal or rotate on");
 /// No event this PC holds and counts commits to a key of the grant's epoch yet, or, for epoch 1,
@@ -187,6 +199,7 @@ pub struct PullReport {
     /// Objects refused for good: a directory the pinned Authority key did not sign or an
     /// older one, a bad signature, a malformed envelope, a key grant from a device that may
     /// not grant that epoch, or a section file that is not the one its event fingerprints.
+    /// A grant of an epoch whose start is contested is here too ([`EPOCH_CONTESTED`]).
     /// Bytes no registered device signed for their name are also set aside. It also holds the
     /// grant slot of the tender's key when no grant of it reaches this PC ([`KEY_NOT_GRANTED`]).
     /// The shell raises N-17 for these.
@@ -344,6 +357,18 @@ impl WorkPackSync {
     /// fold would not accept is refused, not written, and so is one that keeps a state whose key
     /// this PC lacks or after which no rotation is possible ([`TAKE_OVER_UNSEALABLE`]). Rotate the
     /// key next, so the lost PC cannot read what the team writes from then on.
+    ///
+    /// The take-over is sealed under the key of the state it leaves, and the fold that includes
+    /// it says which state that is and which rotation began its epoch (ADR-0053). A thief's
+    /// rotation on another branch of a forked spine is cut by this very event, so only here is
+    /// the key of that epoch settled. This PC therefore tries, beside its vault, the grant in its
+    /// own slot and the recovery grant, opened with the recovery key in hand and held in memory.
+    /// It keeps one of them only when the rotation that survives commits to it, and with none it
+    /// writes nothing. The event to keep may itself be sealed under such a key, so the listed
+    /// events this PC could not open are opened with those keys first and stored: an event is
+    /// named by the hash of what it says and signed by its author, whichever key opened it.
+    /// Afterwards a recovery grant of a key its epoch's rotation does not commit to is set aside,
+    /// and this PC, now the Authority's, fills that slot on its next pull.
     pub fn take_over_removing(
         &self,
         workpack_id: WorkpackId,
@@ -351,12 +376,159 @@ impl WorkPackSync {
         take_over: TakeOver,
         recovery: &RecoveryKey,
     ) -> Result<EventId, AppError> {
-        let epoch = self.service.view(workpack_id)?.take_over_epoch(&take_over);
-        if epoch == u32::MAX || self.vault.load(ContentKeyId { workpack_id, epoch })?.is_none() {
-            return Err(TAKE_OVER_UNSEALABLE.into());
+        let directory = self.directory.current()?;
+        // With no listing this PC goes on with the keys in its vault, as it does offline.
+        let listed = self.transport.list(workpack_id).unwrap_or_default();
+        let candidates = self.candidate_keys(workpack_id, &listed, &directory, recovery)?;
+        let keys = candidates.iter().map(|candidate| &candidate.key);
+        self.read_ahead(workpack_id, &listed, &directory, keys, &mut PullReport::default())?;
+        let (kept, uncommitted) = (Cell::new(None), RefCell::new(Vec::new()));
+        let sealable = |after: &Fold| -> Result<(), AppError> {
+            let contested = contested_epochs(after, &self.store.events(workpack_id)?);
+            let start = |epoch: u32| after.key_commitment(epoch).filter(|_| !contested.contains(&epoch));
+            let epoch = after.state.tender.as_ref().map_or(ContentKeyId::FIRST_EPOCH, |tender| tender.key_epoch);
+            let id = ContentKeyId { workpack_id, epoch };
+            let commits = |key: &ContentKey| Some(key.commitment()) == start(epoch);
+            let sealed_with = match self.vault.load(id)? {
+                _ if epoch == u32::MAX => None,
+                // A first key was checked against the creation when it was taken.
+                Some(_) if epoch == ContentKeyId::FIRST_EPOCH => Some(None),
+                Some(held) => commits(&held).then_some(None),
+                None => candidates.iter().find(|c| c.key.id() == id && commits(&c.key)).map(Some),
+            };
+            if let Some(candidate) = sealed_with.ok_or(TAKE_OVER_UNSEALABLE)? {
+                self.vault.store(&candidate.key)?;
+                kept.set(Some(id));
+            }
+            let wrong = |c: &&Candidate| {
+                let recovery_slot = matches!(c.name.kind(), Some(ObjectKind::RecoveryGrant { .. }));
+                recovery_slot && start(c.key.id().epoch).is_some_and(|start| start != c.key.commitment())
+            };
+            *uncommitted.borrow_mut() = candidates.iter().filter(wrong).collect();
+            Ok(())
+        };
+        let written = self.service.take_over(workpack_id, actor, take_over, &|name| recovery.attest(name), &sealable);
+        match (&written, kept.get()) {
+            (Err(_), Some(key_id)) => self.vault.delete(key_id)?,
+            (Ok(_), _) => {
+                for wrong in uncommitted.take() {
+                    // A Work Pack that cannot set bytes aside keeps them, and a recovery refuses them.
+                    let _ = self.transport.set_aside(workpack_id, &wrong.name, &wrong.bytes);
+                }
+            }
+            (Err(_), None) => {}
         }
-        let body = EventBody::TakeOver(take_over);
-        self.service.execute_attested(workpack_id, actor, body, &|name| recovery.attest(name))
+        written
+    }
+
+    /// The keys of later epochs a take-over may need and this PC's vault may lack, in memory only:
+    /// the grant in this PC's own slot for each epoch it holds no key of, and every recovery
+    /// grant, opened with the recovery key. A grant that does not open gives none. Whether a key
+    /// is the right one is for the fold that includes the take-over to say. The directory in force
+    /// lists the lost PC as inactive, so who granted is not judged here: the commitment decides,
+    /// and no granter can meet it with a key of its own making.
+    fn candidate_keys(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        directory: &VerifiedDirectory,
+        recovery: &RecoveryKey,
+    ) -> PortResult<Vec<Candidate>> {
+        let me = self.identity.device_id();
+        let mut candidates = Vec::new();
+        for name in listed {
+            let own_slot = match name.kind() {
+                Some(ObjectKind::KeyGrant { epoch, device_id }) if device_id == me && epoch > 1 => {
+                    if self.vault.load(ContentKeyId { workpack_id, epoch })?.is_some() {
+                        continue;
+                    }
+                    true
+                }
+                Some(ObjectKind::RecoveryGrant { epoch }) if epoch > 1 => false,
+                _ => continue,
+            };
+            let Ok(bytes) = self.transport.get(workpack_id, name) else { continue };
+            let opened = if own_slot {
+                grant::accept(&bytes, name, workpack_id, directory, &self.identity)
+            } else {
+                grant::accept_with_recovery(&bytes, name, workpack_id, directory, recovery)
+            };
+            if let Ok((key, _)) = opened {
+                candidates.push(Candidate { name: name.clone(), bytes, key });
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Opens the listed events this PC does not hold with each of `keys` whose epoch its vault
+    /// lacks, and stores those that open. The keys stay out of the vault.
+    fn read_ahead<'a>(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        directory: &VerifiedDirectory,
+        keys: impl IntoIterator<Item = &'a ContentKey>,
+        report: &mut PullReport,
+    ) -> PortResult<()> {
+        let mut vaults = Vec::new();
+        for key in keys {
+            if self.vault.load(key.id())?.is_none() {
+                let only = MemoryKeyVault::new();
+                only.store(key)?;
+                vaults.push(only);
+            }
+        }
+        if vaults.is_empty() {
+            return Ok(());
+        }
+        let held = self.store.event_ids(workpack_id)?;
+        let mut opened = Vec::new();
+        for name in listed {
+            let Some(ObjectKind::Event(event_id)) = name.kind() else { continue };
+            if held.contains(&event_id) {
+                continue;
+            }
+            let Ok(bytes) = self.transport.get(workpack_id, name) else { continue };
+            let open = |key: &MemoryKeyVault| envelope::open(&bytes, workpack_id, event_id, directory, key).ok();
+            if let Some(event) = vaults.iter().find_map(open) {
+                self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
+                opened.push(event);
+            }
+        }
+        self.receive(workpack_id, opened, report);
+        Ok(())
+    }
+
+    /// The key of a grant whose epoch is contested, once this PC holds the take-over that settles
+    /// the contest (ADR-0053). That take-over is sealed under the epoch it settles, so a PC with no
+    /// key of the epoch reads it, and the other listed events it could not open, with the granted
+    /// key held in memory. The events are kept and the fold is asked again. The key is kept only
+    /// when the fork is cut and the rotation that is left commits to it.
+    fn settled(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &[ObjectName],
+        directory: &VerifiedDirectory,
+        key: ContentKey,
+        report: &mut PullReport,
+    ) -> PortResult<Option<ContentKey>> {
+        self.read_ahead(workpack_id, listed, directory, [&key], report)?;
+        let (fold, contested) = self.fold_and_contests(workpack_id)?;
+        let epoch = key.id().epoch;
+        match fold.key_commitment(epoch) {
+            _ if contested.contains(&epoch) => Err(EPOCH_CONTESTED),
+            Some(start) if start != key.commitment() => Err(KEY_NOT_COMMITTED),
+            Some(_) => Ok(Some(key)),
+            None => Ok(None),
+        }
+    }
+
+    /// The fold of what this PC holds, and the epochs whose start it leaves contested.
+    fn fold_and_contests(&self, workpack_id: WorkpackId) -> PortResult<(Fold, BTreeSet<u32>)> {
+        let events = self.store.events(workpack_id)?;
+        let fold = Fold::of(&events);
+        let contested = contested_epochs(&fold, &events);
+        Ok((fold, contested))
     }
 
     /// F9: this PC, the sequencer, restored from a backup that lacks its last own event, which
@@ -431,7 +603,9 @@ impl WorkPackSync {
     /// grant that does not open, or that a device not allowed to grant that epoch signed, is
     /// listed and its key is not kept. Nor is a key that the event which began its epoch does not
     /// commit to, by the rule [`Self::pull`] applies to a grant, so the thief cannot leave the
-    /// successor a key of its own. A rotation is sealed under the epoch it leaves, so after each
+    /// successor a key of its own. Nor is a key of an epoch whose start is contested
+    /// ([`EPOCH_CONTESTED`]): [`Self::take_over_removing`] takes that one, once its cut has said
+    /// which rotation counts. A rotation is sealed under the epoch it leaves, so after each
     /// round of keys taken this PC pulls, and goes on while a pull brings a key it can take.
     pub fn recover_keys(
         &self,
@@ -456,7 +630,7 @@ impl WorkPackSync {
                 .filter(|epoch| !recovered.epochs.contains(epoch))
                 .collect();
             epochs.sort_unstable();
-            let fold = self.service.view(workpack_id).map_err(port)?;
+            let (fold, contested) = self.fold_and_contests(workpack_id)?;
             let mut took = false;
             for epoch in epochs {
                 let name = ObjectName::recovery_grant(epoch);
@@ -471,6 +645,8 @@ impl WorkPackSync {
                         if epoch == ContentKeyId::FIRST_EPOCH {
                             self.creation_commits_to(workpack_id, &key, &signed, granted_under, &listed)?
                                 .keeps(signed.granted_by)?;
+                        } else if contested.contains(&epoch) {
+                            return Err(EPOCH_CONTESTED);
                         } else if fold.key_commitment(epoch) != Some(key.commitment()) {
                             return Err(fold.key_commitment(epoch).map_or(NO_COMMITMENT_YET, |_| KEY_NOT_COMMITTED));
                         }
@@ -593,17 +769,31 @@ impl WorkPackSync {
         Ok(())
     }
 
-    /// Grants each key this PC holds and may grant, up to `latest_epoch`, to each active device
-    /// and to the recovery slot whose grant the listing lacks, and returns each put. Sealing
-    /// draws fresh randomness, so only a missing slot gets a grant.
+    /// [`Self::grant_held`] for every epoch up to `latest_epoch`.
     fn grant_missing(
         &self,
         workpack_id: WorkpackId,
         listed: &BTreeSet<ObjectName>,
         latest_epoch: u32,
     ) -> PortResult<Vec<(ObjectName, PortResult<()>)>> {
+        self.grant_held(workpack_id, listed, 1..=latest_epoch)
+    }
+
+    /// Grants each key of `epochs` this PC holds to every slot it may fill whose grant the listing
+    /// lacks, and returns each put. Sealing draws fresh randomness, so only a missing slot gets a
+    /// grant. The Authority's PC fills the slot of each active device and the recovery slot. So
+    /// does the PC that created the Work Pack, for the first key. Any other PC fills one slot, for
+    /// a later key: that of the Authority's PC (ADR-0053). The Authority's PC makes every later
+    /// key, so a PC whose directory is an older one hands it to nobody who should not hold it.
+    fn grant_held(
+        &self,
+        workpack_id: WorkpackId,
+        listed: &BTreeSet<ObjectName>,
+        epochs: impl IntoIterator<Item = u32>,
+    ) -> PortResult<Vec<(ObjectName, PortResult<()>)>> {
         let directory = self.directory.current()?;
-        let is_authority = directory.authority_device() == Some(self.identity.device_id());
+        let authority = directory.authority_device();
+        let is_authority = authority == Some(self.identity.device_id());
         let creation = self.creation_proof(workpack_id)?;
         let (devices, recovery) = (directory.active_devices(), directory.recovery_public());
         let slot = |epoch, to: &GrantTo<'_>| match to {
@@ -611,15 +801,17 @@ impl WorkPackSync {
             GrantTo::Recovery(_) => ObjectName::recovery_grant(epoch),
         };
         let mut puts = Vec::new();
-        for epoch in 1..=latest_epoch {
+        for epoch in epochs {
             let proof = creation.filter(|_| epoch == ContentKeyId::FIRST_EPOCH);
-            if !is_authority && proof.is_none() {
+            let to_the_authority_alone = !is_authority && proof.is_none();
+            if to_the_authority_alone && epoch == ContentKeyId::FIRST_EPOCH {
                 continue;
             }
             let missing: Vec<GrantTo<'_>> = devices
                 .iter()
+                .filter(|device| !to_the_authority_alone || Some(device.device_id) == authority)
                 .map(GrantTo::Device)
-                .chain([GrantTo::Recovery(&recovery)])
+                .chain((!to_the_authority_alone).then_some(GrantTo::Recovery(&recovery)))
                 .filter(|to| !listed.contains(&slot(epoch, to)))
                 .collect();
             if missing.is_empty() {
@@ -767,7 +959,7 @@ impl WorkPackSync {
         let listed = self.transport.list(workpack_id)?;
         let directory = self.take_directories(workpack_id, &listed, &mut report)?;
         let mut not_taken = BTreeMap::new();
-        self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken)?;
+        self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
         let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
         self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
         let (held, latest_epoch) = self.take_events(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
@@ -844,7 +1036,7 @@ impl WorkPackSync {
             held.extend(report.stored[before..].iter().copied());
             // A batch that carried the shred purged the tender: there is no key left to take.
             if self.store.shredded(workpack_id)?.is_some()
-                || !self.take_key_grants(workpack_id, listed, directory, not_taken)?
+                || !self.take_key_grants(workpack_id, listed, directory, not_taken, report)?
             {
                 break;
             }
@@ -852,10 +1044,11 @@ impl WorkPackSync {
         Ok((held, latest_epoch))
     }
 
-    /// The Authority's PC, and the PC that created the Work Pack for its first key, grants again
-    /// every key the listing lacks a grant of. The Authority's PC first sets aside each recovery
-    /// grant that no device of its directory signed for its slot: nothing else reads those
-    /// until the day the recovery kit is needed.
+    /// Grants again every key this PC holds that the listing lacks a grant of, in each slot it may
+    /// fill ([`Self::grant_held`]). The epochs are the first and each one a rotation this PC holds
+    /// names, so an epoch a rotation skipped (ADR-0044) leaves no key behind it ungranted. The
+    /// Authority's PC first sets aside each recovery grant that no device of its directory signed
+    /// for its slot: nothing else reads those until the day the recovery kit is needed.
     fn grant_again(
         &self,
         workpack_id: WorkpackId,
@@ -885,11 +1078,13 @@ impl WorkPackSync {
                 }
             }
         }
-        let mut epochs = 0;
-        while self.vault.load(ContentKeyId { workpack_id, epoch: epochs + 1 })?.is_some() {
-            epochs += 1;
+        let mut epochs = BTreeSet::from([ContentKeyId::FIRST_EPOCH]);
+        for event in self.store.events_of_type(workpack_id, "KeyEpochRotated")? {
+            if let EventBody::KeyEpochRotated(rotated) = &event.payload.body {
+                epochs.insert(rotated.new_epoch);
+            }
         }
-        for (name, put) in self.grant_missing(workpack_id, listed, epochs)? {
+        for (name, put) in self.grant_held(workpack_id, listed, epochs)? {
             report.put_back(name, put);
         }
         Ok(())
@@ -948,9 +1143,11 @@ impl WorkPackSync {
         error
     }
 
-    /// The Authority's PC puts back the creation it holds when the copy the Work Pack stores does
-    /// not open with the first key, which the creation it holds commits to. Only the creation's
-    /// writer can seal such a copy, and while it stands no PC can take its first key.
+    /// Every PC puts back the creation it holds when the copy the Work Pack stores does not open
+    /// with the first key, which the creation it holds commits to. Only the creation's writer can
+    /// seal such a copy, and while it stands no PC can take its first key. That writer's PC can be
+    /// the stolen Authority PC, so this is not left to the Authority's PC (ADR-0053). A copy that
+    /// opens stays, whatever its bytes: sealing the same event twice gives two.
     fn keep_creation(
         &self,
         workpack_id: WorkpackId,
@@ -958,13 +1155,14 @@ impl WorkPackSync {
         directory: &VerifiedDirectory,
         report: &mut PullReport,
     ) -> Result<(), AppError> {
-        if directory.authority_device() != Some(self.identity.device_id()) {
-            return Ok(());
-        }
         let Some(creation) = self.store.events_of_type(workpack_id, "TenderCreated")?.into_iter().next() else {
             return Ok(());
         };
         let (event_id, name) = (creation.meta.event_id, ObjectName::event(creation.meta.event_id));
+        // This pull opened the listed copy with the first key and kept its bytes.
+        if report.stored.contains(&event_id) {
+            return Ok(());
+        }
         let Some(kept) = self.envelopes.envelope(workpack_id, event_id)?.filter(|_| listed.contains(&name)) else {
             return Ok(());
         };
@@ -1108,11 +1306,18 @@ impl WorkPackSync {
     /// Takes the content keys granted to this device, before the events they open. A key goes
     /// into the vault only when the device that granted it was allowed to grant that epoch, and
     /// the event that began the epoch commits to it: the creation for epoch 1, which this PC opens
-    /// with the key to read it, and the rotation the fold counts for a later epoch. A held key
-    /// that the counted rotation does not commit to is replaced from a grant that it does. A grant
+    /// with the key to read it, and the rotation the fold counts for a later epoch. A grant
     /// whose key the creation or the counted rotation does not commit to is set aside, so the
     /// Authority's PC grants the slot again. A grant of an epoch no counted rotation names yet is
     /// checked and left in the folder, not taken: its rotation may come later in the same pull.
+    ///
+    /// Which rotation the fold counts can turn on which events a PC holds, and a thief with the
+    /// stolen Authority PC can write events (ADR-0053). So a grant of an epoch whose start is
+    /// contested is checked and left where it is ([`EPOCH_CONTESTED`]) until this PC holds the
+    /// take-over that settles the contest ([`Self::settled`]), and a key this PC holds stays,
+    /// whatever the fold counts now. One held key is replaced, from a grant the counted
+    /// rotation commits to: a key whose own rotation a take-over cut. A take-over needs two shares
+    /// of the kit, so nothing a thief writes makes a PC give up a key.
     /// Returns whether a key was stored.
     fn take_key_grants(
         &self,
@@ -1120,18 +1325,19 @@ impl WorkPackSync {
         listed: &[ObjectName],
         directory: &VerifiedDirectory,
         not_taken: &mut BTreeMap<ObjectName, PortError>,
+        report: &mut PullReport,
     ) -> Result<bool, AppError> {
         let me = self.identity.device_id();
-        let rotations: Vec<(u32, Option<KeyCommitment>)> = self
+        let rotations: Vec<(EventId, u32, Option<KeyCommitment>)> = self
             .store
             .events_of_type(workpack_id, "KeyEpochRotated")?
             .into_iter()
             .filter_map(|e| match e.payload.body {
-                EventBody::KeyEpochRotated(rotated) => Some((rotated.new_epoch, e.payload.key_commitment)),
+                EventBody::KeyEpochRotated(r) => Some((e.meta.event_id, r.new_epoch, e.payload.key_commitment)),
                 _ => None,
             })
             .collect();
-        let mut fold = None;
+        let mut judged = None;
         let mut stored = false;
         for name in listed {
             let Some(ObjectKind::KeyGrant { epoch, device_id }) = name.kind() else { continue };
@@ -1148,28 +1354,41 @@ impl WorkPackSync {
                 }
                 Committed::ByCreation
             } else {
-                let named: Vec<Option<KeyCommitment>> =
-                    rotations.iter().filter(|(e, _)| *e == epoch).map(|(_, c)| *c).collect();
-                let settled = |key: &ContentKey| named.iter().all(|c| *c == Some(key.commitment()));
+                let named: Vec<(EventId, Option<KeyCommitment>)> =
+                    rotations.iter().filter(|(_, e, _)| *e == epoch).map(|(id, _, c)| (*id, *c)).collect();
+                let settled = |key: &ContentKey| named.iter().all(|(_, c)| *c == Some(key.commitment()));
                 if held.as_ref().is_some_and(settled) && !named.is_empty() {
                     continue;
                 }
-                let counted = if named.is_empty() {
-                    None
+                let held = held.as_ref().map(ContentKey::commitment);
+                if named.is_empty() {
+                    if held.is_some() {
+                        continue;
+                    }
+                    Committed::NotYet
                 } else {
-                    let fold: &Fold = match &mut fold {
-                        Some(fold) => fold,
-                        none => none.insert(self.service.view(workpack_id)?),
+                    let (fold, contested): &(Fold, BTreeSet<u32>) = match &mut judged {
+                        Some(judged) => judged,
+                        none => none.insert(self.fold_and_contests(workpack_id)?),
                     };
-                    fold.key_commitment(epoch)
-                };
-                match counted {
-                    Some(want) if held.as_ref().is_some_and(|key| key.commitment() == want) => continue,
-                    Some(want) => Committed::To(want),
-                    None if held.is_some() => continue,
-                    None => Committed::NotYet,
+                    let cut_by_a_take_over = |held: KeyCommitment| {
+                        let cut = |rotation| fold.reports.spine_cut.values().any(|gone| gone.contains(rotation));
+                        named.iter().any(|(rotation, commits)| *commits == Some(held) && cut(rotation))
+                    };
+                    match (fold.key_commitment(epoch), held) {
+                        (_, Some(_)) if contested.contains(&epoch) => continue,
+                        (_, None) if contested.contains(&epoch) => Committed::Contested,
+                        (Some(want), Some(held)) if held == want || !cut_by_a_take_over(held) => continue,
+                        (Some(want), _) => Committed::To(want),
+                        (None, Some(_)) => continue,
+                        (None, None) => Committed::NotYet,
+                    }
                 }
             };
+            if matches!(want, Committed::Contested) {
+                // The events its key reads ahead change what the fold says of every epoch.
+                judged = None;
+            }
             let taken = self
                 .transport
                 .get(workpack_id, name)
@@ -1190,6 +1409,7 @@ impl WorkPackSync {
                                 .keeps(signed.granted_by)
                                 .map(|()| Some(key)),
                             Committed::NotYet => Ok(None),
+                            Committed::Contested => self.settled(workpack_id, listed, directory, key, report),
                         })
                         .map_err(|error| self.set_aside_if(&DAMAGED_GRANT, workpack_id, name, &bytes, error))
                 })
@@ -1283,6 +1503,65 @@ enum Committed {
     To(KeyCommitment),
     /// No counted rotation names the epoch yet. The grant is checked and left in the folder.
     NotYet,
+    /// Two standing rotations name the epoch. The grant is checked, and taken only once the
+    /// events its key opens hold the take-over that cut the fork.
+    Contested,
+}
+
+/// A key of a later epoch that a take-over holds in memory until the fold that includes the
+/// take-over says whether its epoch's rotation commits to it, with the grant it came from.
+struct Candidate {
+    name: ObjectName,
+    bytes: Vec<u8>,
+    key: ContentKey,
+}
+
+/// ADR-0053: the epochs whose start `fold` leaves contested. `events` are the events folded.
+///
+/// Where the sequencer's chain forks, which branch a fold picks depends on the events a PC holds,
+/// so two PCs can count two rotations for one epoch, and the device that forked its chain holds
+/// the key of each. A rotation stands when the fold applies it. One written on a branch of such a
+/// fork, by a device with the Authority's office, stands too when the fold refuses it as not from
+/// the sequencer, or leaves it out because a rotation on the branch it picked removed its writer:
+/// a fold that picks the other branch applies it. Two rotations that stand for one epoch contest
+/// it, until a take-over cuts the fork. A rotation that waits, one the fold refuses for another
+/// reason, and one from a PC that never held the Authority's office contest nothing.
+fn contested_epochs(fold: &Fold, events: &[RecordedEvent]) -> BTreeSet<u32> {
+    if fold.reports.anchor_forked.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut named_by: BTreeMap<EventId, Vec<EventId>> = BTreeMap::new();
+    for event in events {
+        for after in &event.payload.after {
+            named_by.entry(*after).or_default().push(event.meta.event_id);
+        }
+    }
+    let mut on_a_branch = BTreeSet::new();
+    let mut open: Vec<EventId> = fold.reports.anchor_forked.values().flatten().copied().collect();
+    while let Some(event_id) = open.pop() {
+        if on_a_branch.insert(event_id) {
+            open.extend(named_by.get(&event_id).into_iter().flatten());
+        }
+    }
+    let mut standing: BTreeMap<u32, usize> = BTreeMap::new();
+    for event in events {
+        let EventBody::KeyEpochRotated(rotated) = &event.payload.body else { continue };
+        let event_id = event.meta.event_id;
+        let stands = match fold.verdict(event_id).map(|judged| &judged.verdict) {
+            Some(Ok(())) => true,
+            Some(Err(DomainError::NotSequencer)) => on_a_branch.contains(&event_id),
+            Some(Err(_)) => false,
+            None => {
+                fold.removed.contains(&event_id)
+                    && event.payload.office == Role::Authority
+                    && on_a_branch.contains(&event_id)
+            }
+        };
+        if stands {
+            *standing.entry(rotated.new_epoch).or_default() += 1;
+        }
+    }
+    standing.into_iter().filter(|(_, rotations)| *rotations > 1).map(|(epoch, _)| epoch).collect()
 }
 
 /// What the tender's creation, as the Work Pack stores it, says of a first key.

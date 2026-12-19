@@ -311,6 +311,10 @@ fn check_contents(
 /// registry's Authority device in place of the directory's. The PC that created the Work Pack
 /// grants epoch 1 with its creation event's hash, and only until that event is stored, so nobody
 /// holding its key fills the first slot of a PC added later.
+///
+/// One case differs since ADR-0053. A PC also keeps a later key that any active device granted
+/// to the Authority device's own slot. The server still refuses that grant, so here a new
+/// Authority PC gets a later key from the recovery slot alone.
 fn may_grant(registry: &Registry, grant: &GrantMeta) -> Result<Option<EventId>, ApiError> {
     let (workpack_id, epoch, granter) = (grant.workpack_id, grant.epoch, grant.granted_by);
     if epoch == 0 {

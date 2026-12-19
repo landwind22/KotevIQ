@@ -320,19 +320,27 @@ sequenceDiagram
     shares->>newpc: two shares, typed
     newpc->>host: recover_keys reads the recovery grants and the events
     newpc->>newpc: keep each key that its epoch's first event commits to, then wipe the recovery key
+    Note over newpc: No key of an epoch that two rotations of the sequencer name (EPOCH_CONTESTED)
     newpc->>holder: the code of the new Authority key, read aloud
     holder->>team: the new directory and the code, confirming the replacement
     team->>team: pin the new Authority key, and write AuthorityKeyRePinned to the audit log
     holder->>team: take_over_proposal with the lost PC, the time of the loss and the new PC
-    team->>host: pull
+    team->>host: pull, and put a grant of each later key in the new PC's slot
     team->>team: propose from the times this PC first held each event and first saw each PC listed
     team-->>holder: the event to keep as a code of 58 symbols, the PC to remove, the PCs to review
     holder->>newpc: the code, read aloud and typed
     newpc->>newpc: keep_from_code checks the checksum
     newpc->>host: App::sync, so this PC holds the event to keep
     shares->>newpc: two shares, typed
-    newpc->>newpc: App::take_over writes a take-over that the recovery key attests
-    newpc->>host: put the take-over at once
+    newpc->>host: App::take_over reads the grant in this PC's slot and the recovery grants
+    newpc->>newpc: fold with the take-over. Which rotation starts the key epoch that it leaves?
+    alt the vault or a grant holds the key that this rotation commits to
+        newpc->>newpc: keep that key, and write the take-over that the recovery key attests
+        newpc->>host: put the take-over at once
+        newpc->>host: set aside each recovery grant of a key that its epoch's rotation does not commit to
+    else no such key
+        Note over newpc: TAKE_OVER_UNSEALABLE. Nothing is written
+    end
     team->>host: pull
     Note over team,host: Every event the lost PC wrote after the kept event counts for nothing on every PC
     newpc->>host: sign a directory with the removed PCs inactive, then rotate each tender's key
@@ -343,18 +351,38 @@ thief's back-dated events included. A team PC that synced before the loss can te
 its own clock, which a thief cannot set. The new PC is refused the proposal with
 `NotSyncedBeforeTheLoss`.
 
+A thief that holds the lost PC can write a second rotation for a key epoch, on a fork of the
+spine. Which of the two rotations a fold counts then depends on which events a PC holds. So a PC
+that holds no key of that epoch keeps none, and reports each grant of it as `EPOCH_CONTESTED`. The
+take-over cuts the fork. The new PC takes the key on the fold that includes the take-over, and
+each other PC takes it once it holds the take-over. A PC never gives up a key that it holds for a
+fork. The fold still refuses one take-over: after the thief handed the role to a PC that it
+listed, a take-over that keeps an event of the other branch. Keep the event before the fork then.
+That take-over cuts the contested epoch, so the new PC never opens an event that a team PC seals
+under it before that team PC pulls the take-over, and its fold leaves the team's later events
+waiting.
+
 - **Code:** `App::recover_keys`, `App::take_over_proposal`, `keep_code`, `keep_from_code`,
   `App::take_over` and `App::reanchor` in `apps/desktop/src-tauri/src/app.rs`,
-  `WorkPackSync::take_over_proposal` and `take_over_removing` in
-  `crates/kotev-sync/src/round.rs`, the take-over rules in `crates/kotev-domain/src/fold.rs`.
+  `WorkPackSync::take_over_proposal`, `take_over_removing`, `candidate_keys`, `read_ahead`,
+  `settled` and `contested_epochs` in `crates/kotev-sync/src/round.rs`,
+  `WorkPackService::take_over` in `crates/kotev-app/src/service.rs`, the take-over rules in
+  `crates/kotev-domain/src/fold.rs`.
 - **Decisions:** [ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
   [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
   [ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md),
   [ADR-0043](../adr/ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md),
   [ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md),
   [ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md),
-  [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md).
+  [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md),
+  [ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md).
 - **Held by:** `uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_authority_pc`,
+  `r53_f1_a_forked_rotation_of_the_thief_is_settled_by_the_take_over_which_takes_the_honest_key`,
+  `r53_f1_the_new_pc_never_keeps_the_key_of_the_thiefs_forked_rotation`,
+  `r53_f1_with_no_key_the_surviving_rotation_commits_to_the_take_over_is_refused_and_nothing_is_written`,
+  `r53_f1_a_pc_listed_after_the_ceremony_takes_every_key_and_reads_the_tender`,
+  `r53_f2_a_recovery_grant_deleted_after_the_loss_is_made_up_by_a_team_pcs_grant_to_the_new_pc`,
+  `r53_probe_after_a_hand_over_to_the_thiefs_second_pc_the_new_pc_keeps_no_key_of_the_thiefs`,
   `b1_a_withdrawal_the_thief_back_dated_to_before_the_loss_is_not_kept_and_stands_on_no_pc`,
   `b3_a_retention_request_the_thief_back_dated_is_not_kept_and_91_days_later_no_sync_purges_the_tender`,
   `p2_an_honest_pc_that_first_wrote_after_the_loss_is_never_proposed_for_removal_at_most_listed_for_review`,
@@ -431,17 +459,29 @@ sequenceDiagram
     fetcher->>host: pull, get the file, open it
 ```
 
-A deleted key grant comes back the same way: the PC that may grant the key grants each slot the
-listing lacks, on every pull.
+A deleted key grant comes back on a pull of a PC that may grant it. The Authority's PC grants
+each slot that the listing lacks, for every key epoch that it holds. The PC that created the
+tender does so for the first key. Any other PC grants a later key to one slot, the Authority's
+PC's. So a new Authority PC gets a later key even when its
+recovery grant is deleted.
+
+The creation can be swapped for a copy sealed under another key, by the PC that wrote it. Every
+PC that holds the creation and the first key puts its own copy back when the listed copy does not
+open with that key.
 
 - **Code:** `Transport::set_aside` in `crates/kotev-app/src/ports.rs`,
-  `crates/kotev-sync/src/folder.rs`, `put_back` and `grant_again` in
-  `crates/kotev-sync/src/round.rs`.
+  `crates/kotev-sync/src/folder.rs`, `put_back`, `grant_again`, `grant_held` and
+  `keep_creation` in `crates/kotev-sync/src/round.rs`.
 - **Decisions:** [ADR-0042](../adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md),
-  [ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md).
+  [ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md),
+  [ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md).
 - **Held by:** `f8_one_overwritten_event_file_is_set_aside_and_put_back_whole`,
   `f8_an_overwritten_event_file_is_set_aside_by_the_pc_that_fetches_it_and_put_back_by_its_holder`,
   `f7_one_deleted_key_grant_is_reported_and_granted_again`,
+  `r53_f5_a_deleted_grant_is_granted_again_when_the_rotation_skipped_an_epoch`,
+  `r53_f2_a_pc_that_is_not_the_authoritys_grants_a_later_key_to_the_authoritys_pc_alone`,
+  `r53_f3_a_team_pc_puts_back_the_creation_the_stolen_creating_pc_resealed`,
+  `r53_f3_two_copies_of_the_creation_that_both_open_are_left_as_they_are`,
   `a_deleted_or_overwritten_directory_is_put_back_by_a_pc_that_holds_it`,
   `ransomware_a_section_file_overwritten_in_the_folder_is_caught_before_decrypting_and_put_back`.
 - **Runbook:** [how to respond to a sync alert or a clock alert](../runbooks/respond-to-a-sync-or-clock-alert.md).
@@ -479,13 +519,21 @@ sequenceDiagram
 The server never opens a grant and holds no content key. It reads the clear fields it already
 checked and compares a hash.
 
+The server's rule is narrower than a PC's in one case. A PC keeps a later key that any active
+device granted to the Authority device's own slot. The server answers 403 to that grant, and the
+PC that sent it lists it as refused and goes on. So on the hosted Work Pack a new Authority PC
+gets a later key from the recovery slot alone.
+
 - **Code:** `services/workpack-api/src/api.rs`, `services/workpack-api/src/auth.rs`,
   `services/workpack-api/src/registry.rs`, the client in `crates/kotev-sync/src/hosted.rs`.
 - **Decisions:** [ADR-0014](../adr/ADR-0014-hosted-work-pack-api.md),
   [ADR-0046](../adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md),
-  [ADR-0050](../adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md).
+  [ADR-0050](../adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md),
+  [ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md).
 - **Held by:** `adr_0046_a_key_grant_is_stored_only_from_a_device_that_may_grant_its_epoch`,
   `adr_0046_the_server_stores_a_grant_exactly_when_a_pc_would_keep_its_key`,
+  `adr_0053_the_server_still_refuses_a_team_pcs_grant_of_a_later_key_to_the_authoritys_slot`,
+  `r53_f2_a_grant_the_work_pack_refuses_to_store_is_reported_and_does_not_stop_the_round`,
   `adr_0050_a_device_sets_aside_only_a_grant_in_its_own_slot_and_only_the_bytes_it_saw`,
   `adr_0050_a_first_key_the_creating_pc_sealed_wrong_is_set_aside_by_its_recipient_and_granted_again`,
   `a_replayed_request_with_an_altered_body_is_refused`,

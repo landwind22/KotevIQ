@@ -132,17 +132,29 @@ ADR-0032 and ADR-0033 record the rules that hold it against a modified client.
   ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
   The keys travel in signed grants, to the active devices of the directory and to the recovery
   slot. A PC accepts the key of epoch 1 only from the creator's device or the Authority's
-  device, and a later key only from the Authority's device. It keeps a granted key only when the
+  device. It accepts a later key from the Authority's device, and from any active device when
+  the grant is sealed to the Authority's own device. It keeps a granted key only when the
   event that starts the key's epoch commits to it: the creation for epoch 1, the counted
   rotation for a later epoch (ADR-0048).
+- A PC keeps the key that it holds. A thief with the Authority's PC can write a second rotation
+  for an epoch on a fork of the spine. While no take-over has cut that fork, a PC with no key of
+  the epoch keeps none and reports the grant as `EPOCH_CONTESTED`. The take-over settles which
+  rotation starts the epoch
+  ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
 - A pull takes directories first, then grants, then events, then section files. It then puts
   back each object this PC holds that the Work Pack lost, and it sets aside bytes that no listed
-  device signed (ADR-0042). [Flows](flows.md#one-round-of-sync) shows each phase.
+  device signed (ADR-0042). It grants again each key slot that the listing lacks and that this
+  PC may fill. Each PC that holds the creation and the first key puts the creation back when the
+  listed copy does not open with that key (ADR-0053).
+  [Flows](flows.md#one-round-of-sync) shows each phase.
 - A lost Authority PC is replaced by a take-over that the recovery key attests. A team PC that
   synced before the loss proposes which event of the lost PC to keep, from its own clock, and
   everything the lost PC wrote after that event counts for nothing
   ([ADR-0041](../adr/ADR-0041-a-take-over-cuts-back-to-the-kept-event-and-a-sequencer-can-re-anchor.md),
   [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
+  The take-over is sealed under the key of the state that it leaves. The new PC keeps that key
+  only when the rotation that the take-over leaves in force commits to it, and with no such key
+  it writes nothing (ADR-0053).
   [Sequences](sequences.md#replace-a-lost-authority-pc) shows the ceremony.
 - `recover_keys` takes back, with two shares of the recovery kit, each key that its epoch's
   first event commits to. `shred` removes a
