@@ -66,6 +66,7 @@ it.
 | [ADR-0053](ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md) | A take-over settles a contested key epoch, any PC grants a later key to the Authority's PC, and every holder puts the creation back | accepted | lead, not reviewed |
 | [ADR-0054](ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md) | An entry of the wrong kind in the Work Pack folder is set aside, and one Work Pack that fails stops no other | accepted | lead, not reviewed |
 | [ADR-0055](ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md) | Align the repository with December 2026 standards, Rust 1.100.1, and a post-quantum migration roadmap | accepted | lead, not reviewed |
+| [ADR-0056](ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md) | Place Sia decentralized blob storage behind the hosted Work Pack API's `Store` seam, not directly in the desktop client | accepted | lead, not reviewed |
 
 ## Write a new record
 
