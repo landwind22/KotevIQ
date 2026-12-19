@@ -14,6 +14,7 @@ import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Expiry } from "../../shared/ui/expiry";
 import { BlockedIcon } from "../../shared/ui/icons";
+import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 
 type Row = SectionReadiness & { section: AuthorityDesk["sections"][number] | undefined; lead: string | undefined };
 
@@ -112,8 +113,11 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
                 <th scope="col" className="py-2 pr-3 font-medium">
                   {t("explain.score")}
                 </th>
-                <th scope="col" className="py-2 font-medium">
+                <th scope="col" className="py-2 pr-3 font-medium">
                   {t("explain.why")}
+                </th>
+                <th scope="col" className="py-2 font-medium">
+                  {t("sourceViewer.title")}
                 </th>
               </tr>
             </thead>
@@ -139,9 +143,21 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
                     </td>
                     <td className="py-2 pr-3 text-right">{formatWeight(line.weight, lng)}</td>
                     <td className="py-2 pr-3 whitespace-nowrap">{t(`score.${line.score}`)}</td>
-                    <td className="py-2">
+                    <td className="py-2 pr-3">
                       <p className="font-medium">{t(`reason.${line.reason}`)}</p>
                       <Evidence requirement={requirement} lng={lng} today={today} />
+                    </td>
+                    <td className="py-2 whitespace-nowrap">
+                      {requirement && (
+                        <SourceClauseButton
+                          docId={requirement.doc_id}
+                          page={requirement.page}
+                          label={t("sourceViewer.openShort", {
+                            clause: requirement.clause_ref ?? "?",
+                            page: requirement.page,
+                          })}
+                        />
+                      )}
                     </td>
                   </tr>
                 );

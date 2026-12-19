@@ -344,7 +344,7 @@ pub struct App {
     history: Arc<KeyStoreHistory>,
     earlier_pulls: Mutex<Vec<(WorkpackId, PullReport)>>,
     pub(crate) clock: Arc<dyn Clock>,
-    ids: Arc<dyn IdGenerator>,
+    pub(crate) ids: Arc<dyn IdGenerator>,
     entropy: Arc<dyn Entropy>,
     pub(crate) time_zone: TzName,
     local: Mutex<LocalState>,

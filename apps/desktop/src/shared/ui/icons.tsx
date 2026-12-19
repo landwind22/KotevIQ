@@ -67,3 +67,31 @@ export const PageIcon = () => (
     <path d="M9.5 1.5v3h3M6 8h4.5M6 10.5h4.5" />
   </Svg>
 );
+
+export const AiDraftIcon = () => (
+  <Svg>
+    <path d="M8 1.5 14.5 8 8 14.5 1.5 8z" />
+    <circle cx="8" cy="8" r="2" />
+  </Svg>
+);
+
+export const AlertIcon = () => (
+  <Svg>
+    <path d="M8 2 14.5 13.5h-13z" />
+    <path d="M8 6.2v3.3M8 11.5h.01" />
+  </Svg>
+);
+
+export const SearchIcon = () => (
+  <Svg>
+    <circle cx="7" cy="7" r="4.8" />
+    <path d="m10.8 10.8 3.2 3.2" />
+  </Svg>
+);
+
+export const LockIcon = () => (
+  <Svg>
+    <rect x="3.2" y="7.2" width="9.6" height="6.8" rx="1" />
+    <path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9" />
+  </Svg>
+);

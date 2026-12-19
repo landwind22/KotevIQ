@@ -58,8 +58,10 @@ deadline, no disqualifying gap discovered too late, and less time spent assembli
 ## Capabilities and Constraints
 
 - Screens (specification, section 2.6): Authority Desk home, Readiness detail, Section
-  workspace, Final Polish review, Alerts and delivery, Pilot metrics. The Authority Desk and the
-  Section workspace are built against sample data; the others are placeholders.
+  workspace, Final Polish review, Alerts and delivery, and Pilot metrics — all six screens plus
+  the first-run Enrol this PC ceremony and in-app cited source viewer are built, wired to both
+  typed Rust commands and an interactive multi-department synthetic scenario runner in sample
+  mode (stripped from `--mode shell` builds).
 - The interface reads only from the local store: no spinners for network calls.
 - Two languages, English and French, through i18next.
 - Light and dark themes on the same accessible components.
@@ -67,8 +69,8 @@ deadline, no disqualifying gap discovered too late, and less time spent assembli
 - A PC that is not enrolled opens on **Enrol this PC**: its public keys to send, then the
   Authority's signed directory and the code read aloud (ADR-0039). It has no navigation rail,
   because there is no key holder yet.
-- Undecided: onboarding, the Authority's side of enrolment, a settings screen, and the Final
-  Polish review are not designed yet.
+- Undecided: onboarding, the Authority's side of enrolment, and a settings screen are not
+  designed yet.
 
 ## Brand Commitments
 

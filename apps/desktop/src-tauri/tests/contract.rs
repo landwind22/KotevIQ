@@ -152,3 +152,80 @@ fn c_05_a_lead_sees_their_section_scored_exactly_as_the_desk_scores_it() {
 fn the_scripted_views_are_the_same_on_every_run() {
     assert_eq!(scripted_views(), scripted_views());
 }
+
+#[test]
+fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_41() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let authority = team.authority.app();
+    let lead = team.hse_lead.app();
+
+    // Readiness detail, Final Polish, Alerts, and Pilot Metrics succeed for Authority and fail for Department Lead.
+    let detail = authority.readiness_detail(workpack_id).unwrap();
+    assert_ne!(detail.documents.len(), 0);
+    assert!(
+        detail.documents.iter().all(|d| !d.file_name.as_str().contains('/') && !d.file_name.as_str().contains('\\'))
+    );
+    assert_eq!(lead.readiness_detail(workpack_id).unwrap_err().code, ErrorCode::NotAllowed);
+
+    let polish = authority.final_polish(workpack_id).unwrap();
+    assert!(polish.blocked && polish.open_gates > 0);
+    assert_eq!(authority.release_bid(workpack_id).unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(lead.final_polish(workpack_id).unwrap_err().code, ErrorCode::NotAllowed);
+    assert_eq!(lead.release_bid(workpack_id).unwrap_err().code, ErrorCode::NotAllowed);
+
+    let alerts = authority.alerts_delivery(workpack_id).unwrap();
+    assert_ne!(alerts.schedule.len(), 0);
+    assert_eq!(lead.alerts_delivery(workpack_id).unwrap_err().code, ErrorCode::NotAllowed);
+
+    let pilot = authority.pilot_metrics(workpack_id).unwrap();
+    assert_eq!(pilot.dataset_kind, "synthetic");
+    assert!(pilot.models.iter().any(|m| m.name.as_str() == "bge-m3-q8_0.gguf" && m.pin_state == "pinned"));
+    assert_eq!(lead.pilot_metrics(workpack_id).unwrap_err().code, ErrorCode::NotAllowed);
+
+    // Source page returns display name only (C-19), clauses on the requested page, and blocks
+    // another department's page from a department lead (C-11).
+    let hse_gate = gate(&team.hse_lead, hse_section());
+    let finance_gate = gate(&team.finance_lead, finance_section());
+    let mine = lead.my_section(workpack_id).unwrap();
+    let gate_req = mine.requirements.iter().find(|r| r.req_id == hse_gate).unwrap();
+    let finance_ws = team.finance_lead.app().my_section(workpack_id).unwrap();
+    let finance_req = finance_ws.requirements.iter().find(|r| r.req_id == finance_gate).unwrap();
+    let page = lead.source_page(gate_req.doc_id, gate_req.page).unwrap();
+    assert!(!page.file_name.as_str().contains('/') && !page.file_name.as_str().contains('\\'));
+    assert!(page.clauses.iter().any(|c| c.req_id == hse_gate));
+    assert!(page.clauses.iter().all(|c| c.req_id != finance_gate));
+    assert_ne!(finance_req.page, gate_req.page);
+    assert_eq!(lead.source_page(finance_req.doc_id, finance_req.page).unwrap_err().code, ErrorCode::NotAllowed);
+
+    // FR-86 publish switch publishes a section version, then C-04 refuses Met without evidence,
+    // while attach_evidence with unexpired evidence marks it Met and resolves the missing item.
+    let published = lead.set_section_publishable_view(workpack_id, true).unwrap();
+    assert_eq!(published.section.status, kotev_domain::tender::SectionStatus::Published);
+    let search = lead.heritage_search(workpack_id, "ISO 45001").unwrap();
+    assert_eq!(search.query, "ISO 45001");
+    assert_eq!(
+        lead.update_requirement_status(workpack_id, hse_gate, RequirementStatus::Met).unwrap_err().code,
+        ErrorCode::Refused
+    );
+    lead.log_missing_item(workpack_id, hse_gate, text("Renewed ISO 45001 PDF"), None).unwrap();
+    let after_attach = lead
+        .attach_evidence(kotev_desktop::views::AttachEvidenceInput {
+            tender_id: workpack_id,
+            req_id: hse_gate,
+            content_hash: kotev_testkit::fixtures::sha(42),
+            form: kotev_domain::tender::EvidenceForm::WholeFile,
+            doc_date: Some(date("2027-02-15")),
+            expires_on: Some(date("2030-02-14")),
+        })
+        .unwrap();
+    assert_eq!(after_attach.readiness.gate_open, 0);
+    // Sync to Authority and verify the logged missing item was resolved.
+    team.sync_all();
+    let desk_after = authority.authority_desk(workpack_id).unwrap();
+    assert!(desk_after.missing_items.iter().all(|m| m.req_id != hse_gate || !m.status.is_open()));
+    // Toggling publishable off must persist across subsequent `my_section` reads.
+    let toggled_private = lead.set_section_publishable_view(workpack_id, false).unwrap();
+    assert_eq!(toggled_private.section.status, kotev_domain::tender::SectionStatus::Drafting);
+    assert_eq!(lead.my_section(workpack_id).unwrap().section.status, kotev_domain::tender::SectionStatus::Drafting);
+}

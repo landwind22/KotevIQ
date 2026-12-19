@@ -10,7 +10,7 @@ const uuid7 = z.uuid({ version: "v7" });
 const hashName = z.string().regex(/^[0-9a-f]{64}$/);
 export const TenderId = hashName.brand<"TenderId">();
 const SectionId = uuid7.brand<"SectionId">();
-const ReqId = uuid7.brand<"ReqId">();
+export const ReqId = uuid7.brand<"ReqId">();
 const KeyId = uuid7.brand<"KeyId">();
 export const DocId = uuid7.brand<"DocId">();
 const OrgId = uuid7.brand<"OrgId">();
@@ -18,6 +18,11 @@ const VersionId = hashName.brand<"VersionId">();
 const MissingItemId = uuid7.brand<"MissingItemId">();
 const EvidenceId = uuid7.brand<"EvidenceId">();
 const DeviceId = uuid7.brand<"DeviceId">();
+export const SuggestionId = uuid7.brand<"SuggestionId">();
+const MilestoneId = uuid7.brand<"MilestoneId">();
+const AlertId = uuid7.brand<"AlertId">();
+const AttemptId = uuid7.brand<"AttemptId">();
+const HitId = uuid7.brand<"HitId">();
 
 export const UtcMillis = z.int().brand<"UtcMillis">();
 
@@ -34,7 +39,7 @@ function isNamedZone(name: string): boolean {
 export const TzName = z.string().refine(isNamedZone, "not a named IANA time zone").brand<"TzName">();
 export const PlainDate = z.iso.date().brand<"PlainDate">();
 const NonEmptyText = z.string().trim().min(1);
-const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+export const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 export const PageNo = z.int().min(1);
 const Weight = z.int().min(1);
 // A display string the core chose to show. A slash or backslash would make it a path.
@@ -53,13 +58,21 @@ const ScoreReason = z.enum([
   "not_answered_yet",
 ]);
 export const Role = z.enum(["authority", "bid_manager", "department_lead"]);
-const Department = z.enum(["qa_qc", "hse", "finance", "core_technical", "legal_hr_national_content"]);
+export const Department = z.enum(["qa_qc", "hse", "finance", "core_technical", "legal_hr_national_content"]);
 const TenderStatus = z.enum(["draft", "open", "with_authority", "approved", "submitted", "closed", "shredded"]);
 const SectionStatus = z.enum(["not_started", "drafting", "published", "with_authority", "reviewed"]);
 const RequirementKind = z.enum(["requirement", "returnable_document", "format_rule"]);
-const RequirementStatus = z.enum(["extracted", "assigned", "in_progress", "met", "partly_met", "not_met", "not_found"]);
+export const RequirementStatus = z.enum([
+  "extracted",
+  "assigned",
+  "in_progress",
+  "met",
+  "partly_met",
+  "not_met",
+  "not_found",
+]);
 const Confidence = z.enum(["low", "medium", "high"]);
-const EvidenceForm = z.enum(["extract", "whole_file"]);
+export const EvidenceForm = z.enum(["extract", "whole_file"]);
 const Outcome = z.enum(["won", "lost", "withdrawn", "no_decision"]);
 const KeyStatus = z.enum(["issued", "active", "suspended", "revoked"]);
 
@@ -415,6 +428,281 @@ export const ThisPc = z.strictObject({
   fingerprint_code: FingerprintCode,
 });
 
+const SourceClause = z.strictObject({
+  req_id: ReqId,
+  clause_ref: z.string().nullable(),
+  quote: NonEmptyText,
+  mandatory: z.boolean(),
+  pass_fail: z.boolean(),
+  status: RequirementStatus,
+});
+
+export const SourcePage = z.strictObject({
+  doc_id: DocId,
+  file_name: DisplayName,
+  kind: z.enum(["main", "annex", "addendum"]),
+  sha256: Sha256Hex,
+  page: PageNo,
+  total_pages: z.int().min(1).nullable(),
+  readability: ReadabilityReport,
+  clauses: z.array(SourceClause),
+  page_excerpt: NonEmptyText,
+});
+
+const MilestoneView = z.strictObject({
+  milestone_id: MilestoneId,
+  label: NonEmptyText,
+  due_at: UtcMillis,
+  department: Department.nullable(),
+});
+
+const ReadinessPoint = z.strictObject({
+  at: UtcMillis,
+  basis_points: BasisPoints,
+  gate_open: z.int().min(0),
+  label: NonEmptyText,
+});
+
+const DeadlineChangeView = z.strictObject({
+  from_at: UtcMillis,
+  from_tz: TzName,
+  to_at: UtcMillis,
+  to_tz: TzName,
+  reason: NonEmptyText,
+  changed_at: UtcMillis,
+});
+
+export const ReadinessDetail = z.strictObject({
+  documents: z.array(TenderDocument),
+  milestones: z.array(MilestoneView),
+  trend: z.array(ReadinessPoint),
+  deadline_changes: z.array(DeadlineChangeView),
+});
+
+const SuggestionOrigin = z.enum(["own_record", "external"]);
+const SuggestionState = z.enum(["proposed", "passed_checks", "failed_checks", "accepted", "rejected", "released"]);
+
+const SuggestionChecks = z.strictObject({
+  freshness: z.boolean(),
+  confidentiality: z.boolean(),
+  consistency: z.boolean(),
+  coverage: z.boolean(),
+});
+
+const SuggestionSource = z.strictObject({
+  source_ref: NonEmptyText,
+  title: DisplayName,
+  doc_id: DocId.nullable(),
+  page: PageNo.nullable(),
+  doc_date: PlainDate.nullable(),
+  stale: z.boolean(),
+});
+
+const ExternalMeta = z.strictObject({
+  source: NonEmptyText,
+  jurisdiction: z.string().nullable(),
+  effective_date: PlainDate.nullable(),
+});
+
+const SuggestionDecided = z.strictObject({
+  accepted: z.boolean(),
+  by_person: NonEmptyText,
+  at: UtcMillis,
+});
+
+const SuggestionView = z
+  .strictObject({
+    suggestion_id: SuggestionId,
+    req_id: ReqId,
+    clause_ref: z.string().nullable(),
+    doc_id: DocId,
+    page: PageNo,
+    department: Department,
+    round: z.int().min(1),
+    anchor: NonEmptyText,
+    original_excerpt: NonEmptyText,
+    text: NonEmptyText,
+    origin: SuggestionOrigin,
+    external_meta: ExternalMeta.nullable(),
+    sources: z.array(SuggestionSource),
+    checks: SuggestionChecks.nullable(),
+    state: SuggestionState,
+    decided: SuggestionDecided.nullable(),
+    refusal_reason: NonEmptyText.nullable(),
+  })
+  .superRefine((item, ctx) => {
+    if (item.origin === "external" && item.external_meta === null) {
+      ctx.addIssue({ code: "custom", message: "external suggestion must carry external metadata" });
+    }
+    if (item.state === "accepted" || item.state === "released") {
+      const checksPassed =
+        item.checks?.freshness && item.checks.confidentiality && item.checks.consistency && item.checks.coverage;
+      if (item.sources.length === 0 || !checksPassed) {
+        ctx.addIssue({ code: "custom", message: "accepted suggestion violates C-09" });
+      }
+    }
+  });
+
+export const FinalPolish = z.strictObject({
+  tender_id: TenderId,
+  tender_title: NonEmptyText,
+  tender_status: TenderStatus,
+  round: z.int().min(1),
+  blocked: z.boolean(),
+  open_gates: z.int().min(0),
+  overall_basis_points: BasisPoints.nullable(),
+  overall_band: Band.nullable(),
+  suggestions: z.array(SuggestionView),
+});
+
+const AlertCode = z.enum(["N-01", "N-03", "N-04", "N-17", "N-19"]);
+const AlertChannel = z.enum(["in_app", "os", "ics", "email", "push", "sms"]);
+const AlertScheduleStatus = z.enum(["scheduled", "sent", "delivered", "failed", "deferred_quiet", "cancelled"]);
+const DeliveryOutcome = z.enum(["sent", "delivered", "failed", "escalated_desk"]);
+
+const ScheduledAlert = z.strictObject({
+  alert_id: AlertId,
+  code: AlertCode,
+  label: NonEmptyText,
+  scheduled_at: UtcMillis,
+  channel: AlertChannel,
+  recipient_person: NonEmptyText,
+  recipient_role: Role,
+  recipient_tz: TzName,
+  status: AlertScheduleStatus,
+  quiet_deferred_to: UtcMillis.nullable(),
+  attempt_count: z.int().min(0),
+  standby_escalated: z.boolean(),
+  error_code: NonEmptyText.nullable(),
+});
+
+const DeliveryAttempt = z.strictObject({
+  attempt_id: AttemptId,
+  attempted_at: UtcMillis,
+  code: AlertCode,
+  channel: AlertChannel,
+  recipient_person: NonEmptyText,
+  outcome: DeliveryOutcome,
+  error_code: NonEmptyText.nullable(),
+  standby_used: z.boolean(),
+});
+
+const SyncIntegrity = z.strictObject({
+  n_17: z.boolean(),
+  n_19: z.boolean(),
+  clock_offset_minutes: z.int().nullable(),
+  succession_unchecked: z.int().min(0),
+  workpack_store_mode: NonEmptyText,
+  last_pass_failure: ErrorCode.nullable(),
+});
+
+export const AlertsDelivery = z.strictObject({
+  tender_id: TenderId,
+  tender_title: NonEmptyText,
+  critical: z.boolean(),
+  deadline: Deadline.nullable(),
+  quiet_hours_start: NonEmptyText,
+  quiet_hours_end: NonEmptyText,
+  schedule: z.array(ScheduledAlert),
+  deliveries: z.array(DeliveryAttempt),
+  sync_integrity: SyncIntegrity,
+});
+
+const DepartmentUseful = z.strictObject({
+  department: Department,
+  useful_known: z.int().min(0),
+  useful_forgotten: z.int().min(0),
+  not_useful: z.int().min(0),
+  total_rated: z.int().min(0),
+});
+
+const EvaluatorAgreement = z.strictObject({
+  tender_label: NonEmptyText,
+  rail_basis_points: BasisPoints,
+  rail_band: Band,
+  blind_evaluator_basis_points: BasisPoints,
+  blind_evaluator_band: Band,
+  gates_matched: z.boolean(),
+  delta_bp: z.int(),
+});
+
+const BenchmarkRun = z.strictObject({
+  fixture_id: NonEmptyText,
+  mode: NonEmptyText,
+  requirements_scored: z.int().min(0),
+  confident_wrong_met: z.int().min(0),
+  decoy_passed: z.int().min(0),
+  decoy_total: z.int().min(0),
+  median_tok_s_hundredths: z.int().min(0).nullable(),
+  peak_rss_mib: z.int().min(0).nullable(),
+  measured_on: PlainDate,
+});
+
+const ModelInventory = z.strictObject({
+  name: DisplayName,
+  role: NonEmptyText,
+  licence: NonEmptyText,
+  pin_state: z.enum(["pinned", "unpinned"]),
+  sha256_prefix: NonEmptyText.nullable(),
+  size_mb: z.int().min(0).nullable(),
+  status_note: NonEmptyText,
+});
+
+export const PilotMetrics = z.strictObject({
+  dataset_kind: z.enum(["synthetic", "pilot"]),
+  dataset_note: NonEmptyText,
+  useful_forgotten: z.array(DepartmentUseful),
+  evaluator_agreement: z.array(EvaluatorAgreement),
+  benchmark_runs: z.array(BenchmarkRun),
+  models: z.array(ModelInventory),
+});
+
+const HeritageHit = z
+  .strictObject({
+    hit_id: HitId,
+    title: DisplayName,
+    excerpt: NonEmptyText,
+    origin: SuggestionOrigin,
+    ownership: z.enum(["ours", "not_ours"]),
+    source: NonEmptyText.nullable(),
+    jurisdiction: z.string().nullable(),
+    effective_date: PlainDate.nullable(),
+    doc_date: PlainDate.nullable(),
+    expires_on: PlainDate.nullable(),
+    stale: z.boolean(),
+    page: PageNo.nullable(),
+    rrf_score_bp: BasisPoints,
+    lexical_rank: z.int().min(1).nullable(),
+    semantic_rank: z.int().min(1).nullable(),
+    content_hash: Sha256Hex,
+  })
+  .superRefine((hit, ctx) => {
+    if (hit.origin === "external" && hit.source === null) {
+      ctx.addIssue({ code: "custom", message: "external heritage hit must name its source" });
+    }
+  });
+
+export const HeritageSearch = z.strictObject({
+  engine: NonEmptyText,
+  query: z.string(),
+  hits: z.array(HeritageHit),
+});
+
 export type ErrorCode = z.infer<typeof ErrorCode>;
 export type ThisPc = z.infer<typeof ThisPc>;
 export type CodeSymbols = z.infer<typeof CodeSymbols>;
+export type ReqId = z.infer<typeof ReqId>;
+export type SuggestionId = z.infer<typeof SuggestionId>;
+export type Department = z.infer<typeof Department>;
+export type RequirementStatus = z.infer<typeof RequirementStatus>;
+export type EvidenceForm = z.infer<typeof EvidenceForm>;
+export type Sha256Hex = z.infer<typeof Sha256Hex>;
+export type SourcePage = z.infer<typeof SourcePage>;
+export type ReadinessDetail = z.infer<typeof ReadinessDetail>;
+export type FinalPolish = z.infer<typeof FinalPolish>;
+export type Suggestion = FinalPolish["suggestions"][number];
+export type AlertsDelivery = z.infer<typeof AlertsDelivery>;
+export type ScheduledAlert = AlertsDelivery["schedule"][number];
+export type PilotMetrics = z.infer<typeof PilotMetrics>;
+export type HeritageSearch = z.infer<typeof HeritageSearch>;
+export type HeritageHit = HeritageSearch["hits"][number];

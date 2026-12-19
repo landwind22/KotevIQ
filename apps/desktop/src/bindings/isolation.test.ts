@@ -69,4 +69,54 @@ describe("the isolation hook", () => {
     }
     expect(hook({ cmd: "this_pc", payload: { fingerprintCode } }).cmd).toBe("refused_by_isolation");
   });
+
+  it("passes the extended workspace, polish, readiness, alerts, and metrics commands and refuses bad payloads", () => {
+    const contentHash = "a".repeat(64);
+    for (const message of [
+      { cmd: "readiness_detail", payload: { tenderId } },
+      { cmd: "final_polish", payload: { tenderId } },
+      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
+      { cmd: "release_bid", payload: { tenderId } },
+      { cmd: "alerts_delivery", payload: { tenderId } },
+      { cmd: "pilot_metrics", payload: { tenderId } },
+      { cmd: "heritage_search", payload: { tenderId, query: "ISO 45001" } },
+      { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "partly_met" } },
+      {
+        cmd: "attach_evidence",
+        payload: {
+          tenderId,
+          reqId: docId,
+          contentHash,
+          form: "whole_file",
+          docDate: "2027-02-15",
+          expiresOn: "2030-02-14",
+        },
+      },
+      { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "Renewed certificate", dueDate: null } },
+      { cmd: "set_section_publishable", payload: { tenderId, publishable: true } },
+    ]) {
+      expect(hook(message)).toEqual(message);
+    }
+
+    for (const bad of [
+      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: "yes" } },
+      { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "invented" } },
+      { cmd: "heritage_search", payload: { tenderId, query: "ok\u0000bad" } },
+      { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "   ", dueDate: null } },
+      {
+        cmd: "attach_evidence",
+        payload: {
+          tenderId,
+          reqId: docId,
+          contentHash: "/etc/passwd",
+          form: "whole_file",
+          docDate: null,
+          expiresOn: null,
+        },
+      },
+      { cmd: "set_section_publishable", payload: { tenderId, publishable: 1 } },
+    ]) {
+      expect(hook(bad).cmd).toBe("refused_by_isolation");
+    }
+  });
 });

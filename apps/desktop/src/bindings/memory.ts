@@ -3,12 +3,45 @@
 // The tender, people and organisations below are fictional.
 import type { z } from "zod";
 import type { Transport } from "./api";
-import type { AuthorityDesk, ErrorCode, SectionWorkspace, Session, SyncStatus, ThisPc } from "./schema";
+import {
+  buildSourcePage,
+  sampleAlertsDelivery,
+  sampleDocuments,
+  sampleFinalPolish,
+  sampleHeritageCorpus,
+  sampleMaterialByDept,
+  samplePilotMetrics,
+  sampleReadinessDetail,
+} from "./sample-data";
+import type {
+  AlertsDelivery,
+  AuthorityDesk,
+  Department,
+  ErrorCode,
+  EvidenceForm,
+  FinalPolish,
+  HeritageSearch,
+  PilotMetrics,
+  ReadinessDetail,
+  RequirementStatus,
+  SectionWorkspace,
+  Session,
+  SyncStatus,
+  ThisPc,
+} from "./schema";
 
 type WireSession = z.input<typeof Session>;
 type WireSync = z.input<typeof SyncStatus>;
 type WireDesk = z.input<typeof AuthorityDesk>;
 type WireSection = z.input<typeof SectionWorkspace>;
+type WireReadinessDetail = z.input<typeof ReadinessDetail>;
+type WireFinalPolish = z.input<typeof FinalPolish>;
+type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
+type WirePilotMetrics = z.input<typeof PilotMetrics>;
+type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
+type WireRequirement = WireDesk["requirements"][number];
+type WireSectionReadiness = WireDesk["readiness"]["sections"][number];
+type WireLine = WireSectionReadiness["lines"][number];
 
 export interface MemoryWorld {
   session: WireSession;
@@ -16,6 +49,13 @@ export interface MemoryWorld {
   desk: WireDesk;
   /** Keyed by the session's key ID: the core answers `my_section` for the signed-in key only. */
   sections: Record<string, WireSection>;
+  readinessDetail: WireReadinessDetail;
+  finalPolish: WireFinalPolish;
+  alertsDelivery: WireAlertsDelivery;
+  pilotMetrics: WirePilotMetrics;
+  heritageCorpus: Record<Department, WireHeritageHit[]>;
+  /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
+  today: string;
   enrolment?: { refusal: ErrorCode | null };
 }
 
@@ -27,7 +67,7 @@ const ms = (iso: string) => Date.parse(iso);
 export const ids = {
   tender: hash("01"),
   org: id(2),
-  doc: { itt: id(10), addendum: id(11) },
+  doc: { itt: id(10), addendum: id(11), annex: id(12) },
   key: {
     authority: id(20),
     bidManager: id(21),
@@ -52,6 +92,14 @@ export const ids = {
     cacCert: id(50),
     taxClearance: id(51),
   },
+  suggestion: {
+    routeSurvey: id(501),
+    weldingExternal: id(502),
+    iso45001Stale: id(503),
+    ncdmbConf: id(504),
+    ltiNoSource: id(505),
+    wpsAccepted: id(506),
+  },
 } as const;
 
 const created = ms("2027-02-02T08:00:00Z");
@@ -68,15 +116,14 @@ function evidence(n: number, expiresOn: string | null = null) {
   };
 }
 
-type Req = WireDesk["requirements"][number];
 function req(
   reqId: string,
   sectionId: string,
   page: number,
   clause: string,
   quote: string,
-  extra: Partial<Req> = {},
-): Req {
+  extra: Partial<WireRequirement> = {},
+): WireRequirement {
   return {
     req_id: reqId,
     doc_id: ids.doc.itt,
@@ -102,7 +149,7 @@ function req(
 
 const { req: r, section: s, key: k } = ids;
 
-function requirements(): Req[] {
+function requirements(): WireRequirement[] {
   return [
     req(r.iso9001, s.qaqc, 14, "5.1.1", "The bidder shall hold a current ISO 9001 certificate.", {
       weight: 2000,
@@ -160,74 +207,96 @@ function requirements(): Req[] {
   ];
 }
 
-type SectionReadiness = WireDesk["readiness"]["sections"][number];
-type Line = SectionReadiness["lines"][number];
-function line(reqId: string, weight: number, score: Line["score"], reason: Line["reason"], blocks = false): Line {
+function line(
+  reqId: string,
+  weight: number,
+  score: WireLine["score"],
+  reason: WireLine["reason"],
+  blocks = false,
+): WireLine {
   return { req_id: reqId, weight, score, reason, blocks_gate: blocks };
 }
 
-function hseReadiness(): SectionReadiness {
-  return {
-    section_id: s.hse,
-    basis_points: 3750,
-    band: "no_go",
-    gate_open: 1,
-    lines: [
-      line(r.iso45001, 2000, "zero", "met_but_evidence_expired", true),
-      line(r.hsePlan, 1000, "full", "met_with_evidence"),
-      line(r.ltiStats, 1000, "half", "partly_met"),
-    ],
-  };
+function bandForBp(bp: number, thresholds: { go_bp: number; intermediate_bp: number }) {
+  if (bp >= thresholds.go_bp) return "go" as const;
+  return bp >= thresholds.intermediate_bp ? ("intermediate" as const) : ("no_go" as const);
 }
 
-// The numbers the core's Tally produces for these requirements on 26 February 2027.
-// QA/QC 7000/8000 = 8750 bp, HSE 3000/8000 = 3750 bp, Finance nothing to score,
-// Core Technical 10000/10000, Legal 2000/8000 = 2500 bp; tender 22000/34000 = 6470 bp.
-function readiness(): WireDesk["readiness"] {
-  return {
-    basis_points: 6470,
-    band: "intermediate",
-    blocked: true,
-    computed_at: ms("2027-02-26T08:55:00Z"),
-    thresholds: { go_bp: 9900, intermediate_bp: 6000 },
-    sections: [
-      {
-        section_id: s.qaqc,
-        basis_points: 8750,
-        band: "intermediate",
-        gate_open: 0,
-        lines: [
-          line(r.iso9001, 2000, "full", "met_with_evidence"),
-          line(r.weldingItp, 1000, "half", "partly_met"),
-          line(r.wpsPqr, 1000, "full", "met_with_evidence"),
-        ],
-      },
-      hseReadiness(),
-      { section_id: s.finance, basis_points: null, band: null, gate_open: 0, lines: [] },
-      {
-        section_id: s.core,
-        basis_points: 10000,
-        band: "go",
-        gate_open: 0,
-        lines: [
-          line(r.routeSurvey, 3000, "full", "met_with_evidence"),
-          line(r.hydrotest, 1000, "full", "met_with_evidence"),
-          line(r.references, 1000, "full", "met_with_evidence"),
-        ],
-      },
-      {
-        section_id: s.legal,
-        basis_points: 2500,
-        band: "no_go",
-        gate_open: 1,
-        lines: [
-          line(r.ncdmbPlan, 2000, "zero", "not_found", true),
-          line(r.cacCert, 1000, "full", "met_by_authority_reason"),
-          line(r.taxClearance, 1000, "zero", "not_answered_yet"),
-        ],
-      },
-    ],
-  };
+function hasValidEvidence(requirement: WireRequirement, today: string): boolean {
+  return requirement.evidence.some((e) => e.expires_on === null || e.expires_on >= today);
+}
+
+function scoreLineFor(requirement: WireRequirement, today: string): WireLine {
+  if (requirement.status === "met") {
+    if (requirement.override_reason) {
+      return line(requirement.req_id, requirement.weight, "full", "met_by_authority_reason", false);
+    }
+    if (hasValidEvidence(requirement, today)) {
+      return line(requirement.req_id, requirement.weight, "full", "met_with_evidence", false);
+    }
+    const reason = requirement.evidence.length > 0 ? "met_but_evidence_expired" : "met_without_evidence";
+    return line(requirement.req_id, requirement.weight, "zero", reason, requirement.pass_fail);
+  }
+  if (requirement.status === "partly_met") {
+    return line(requirement.req_id, requirement.weight, "half", "partly_met", requirement.pass_fail);
+  }
+  const reason: WireLine["reason"] =
+    requirement.status === "not_met"
+      ? "not_met"
+      : requirement.status === "not_found"
+        ? "not_found"
+        : "not_answered_yet";
+  return line(requirement.req_id, requirement.weight, "zero", reason, requirement.pass_fail);
+}
+
+function halfPoints(score: WireLine["score"]): number {
+  return score === "full" ? 2 : score === "half" ? 1 : 0;
+}
+
+/** Recomputes Compliance Rail readiness across every section and updates sections + Final Polish. */
+export function recomputeWorldReadiness(world: MemoryWorld): void {
+  const { thresholds } = world.desk.readiness;
+  let totalEarned = 0;
+  let totalPossible = 0;
+  let totalGates = 0;
+
+  world.desk.readiness.sections = world.desk.sections.map((sec) => {
+    const liveReqs = world.desk.requirements.filter((q) => q.section_id === sec.section_id && q.superseded === null);
+    const lines = liveReqs.map((q) => scoreLineFor(q, world.today));
+    const possible = lines.reduce((sum, l) => sum + l.weight * 2, 0);
+    const earned = lines.reduce((sum, l) => sum + l.weight * halfPoints(l.score), 0);
+    const gateOpen = lines.filter((l) => l.blocks_gate).length;
+    totalEarned += earned;
+    totalPossible += possible;
+    totalGates += gateOpen;
+    const basisPoints = possible === 0 ? null : Math.floor((earned * 10_000) / possible);
+    const band = basisPoints === null ? null : bandForBp(basisPoints, thresholds);
+    const sectionReadiness: WireSectionReadiness = {
+      section_id: sec.section_id,
+      basis_points: basisPoints,
+      band,
+      gate_open: gateOpen,
+      lines,
+    };
+    const ws = world.sections[sec.owner_key_id];
+    if (ws) {
+      ws.section = { ...sec };
+      ws.readiness = structuredClone(sectionReadiness);
+      ws.requirements = world.desk.requirements.filter(
+        (q) => q.section_id === sec.section_id || q.shared_with.includes(sec.section_id),
+      );
+    }
+    return sectionReadiness;
+  });
+
+  const overallBp = totalPossible === 0 ? null : Math.floor((totalEarned * 10_000) / totalPossible);
+  world.desk.readiness.basis_points = overallBp;
+  world.desk.readiness.band = overallBp === null ? null : bandForBp(overallBp, thresholds);
+  world.desk.readiness.blocked = totalGates > 0;
+  world.finalPolish.blocked = totalGates > 0;
+  world.finalPolish.open_gates = totalGates;
+  world.finalPolish.overall_basis_points = overallBp;
+  world.finalPolish.overall_band = world.desk.readiness.band;
 }
 
 type Item = WireDesk["missing_items"][number];
@@ -260,7 +329,6 @@ function keyHolder(keyId: string, person: string, role: Session["role"], departm
   };
 }
 
-// A function, not a constant: tests change their own copy of the world.
 const tender = (): WireDesk["tender"] => ({
   tender_id: ids.tender,
   org_id: ids.org,
@@ -298,17 +366,27 @@ function section(
 export function sampleWorld(): MemoryWorld {
   const reqs = requirements();
   const theTender = tender();
-  const hseSection = section(s.hse, "hse", k.hse, "drafting");
+  const docs = sampleDocuments(ids, created);
+  const materialByDept = sampleMaterialByDept(ids);
+  const allSections: Section[] = [
+    section(s.qaqc, "qa_qc", k.qaqc, "published"),
+    section(s.hse, "hse", k.hse, "drafting"),
+    section(s.finance, "finance", k.finance, "not_started"),
+    section(s.core, "core_technical", k.core, "published"),
+    section(s.legal, "legal_hr_national_content", k.legal, "drafting"),
+  ];
+  const thresholds = { go_bp: 9900, intermediate_bp: 6000 };
   const desk: WireDesk = {
     tender: theTender,
-    readiness: readiness(),
-    sections: [
-      section(s.qaqc, "qa_qc", k.qaqc, "published"),
-      hseSection,
-      section(s.finance, "finance", k.finance, "not_started"),
-      section(s.core, "core_technical", k.core, "published"),
-      section(s.legal, "legal_hr_national_content", k.legal, "drafting"),
-    ],
+    readiness: {
+      basis_points: null,
+      band: null,
+      blocked: false,
+      computed_at: ms("2027-02-26T08:55:00Z"),
+      thresholds,
+      sections: [],
+    },
+    sections: allSections,
     requirements: reqs,
     missing_items: [
       missing(1, r.iso45001, k.hse, "Renewed ISO 45001 certificate", {
@@ -339,53 +417,21 @@ export function sampleWorld(): MemoryWorld {
       keyHolder(k.legal, "Zainab Musa", "department_lead", "legal_hr_national_content"),
     ],
   };
-  const hseWorkspace: WireSection = {
-    tender: theTender,
-    section: hseSection,
-    readiness: hseReadiness(),
-    thresholds: desk.readiness.thresholds,
-    requirements: reqs.filter((q) => q.section_id === s.hse),
-    documents: [
-      {
-        doc_id: ids.doc.itt,
-        file_name: "ITT Volume 1 - Instructions and Requirements.pdf",
-        sha256: hash("cd"),
-        pages: 120,
-        kind: "main",
-        readability: { pages_scanned: 120, pages_unreadable: 0, password_protected: false, ocr_confidence: null },
-        received_at: created,
-      },
-    ],
-    material: [
-      {
-        req_id: r.hsePlan,
-        title: "HSE plan, Escravos spur line 2025",
-        origin: "own_record",
-        page: 3,
-        doc_date: "2025-04-11",
-        stale: false,
-      },
-      {
-        req_id: r.hsePlan,
-        title: "ISO 45001:2018 clause 6.1 planning guidance",
-        origin: "external",
-        source: "Reference Library",
-        jurisdiction: "International",
-        effective_date: "2018-03-12",
-        page: 12,
-        stale: false,
-      },
-      {
-        req_id: r.ltiStats,
-        title: "Annual HSE statistics 2021",
-        origin: "own_record",
-        page: 1,
-        doc_date: "2022-01-15",
-        stale: true,
-      },
-    ],
-  };
-  return {
+
+  const sections: Record<string, WireSection> = {};
+  for (const sec of allSections) {
+    sections[sec.owner_key_id] = {
+      tender: theTender,
+      section: sec,
+      readiness: { section_id: sec.section_id, basis_points: null, band: null, gate_open: 0, lines: [] },
+      thresholds,
+      requirements: reqs.filter((q) => q.section_id === sec.section_id),
+      documents: docs,
+      material: materialByDept[sec.department],
+    };
+  }
+
+  const world: MemoryWorld = {
     session: {
       key_id: k.authority,
       person: "Ngozi Eze",
@@ -396,8 +442,16 @@ export function sampleWorld(): MemoryWorld {
     },
     sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true, last_pass: null },
     desk,
-    sections: { [k.hse]: hseWorkspace },
+    sections,
+    readinessDetail: sampleReadinessDetail(ids, created),
+    finalPolish: sampleFinalPolish(ids, theTender.title),
+    alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
+    pilotMetrics: samplePilotMetrics(),
+    heritageCorpus: sampleHeritageCorpus(),
+    today: "2027-02-26",
   };
+  recomputeWorldReadiness(world);
+  return world;
 }
 
 /** The HSE department lead's view of the same tender. */
@@ -431,7 +485,23 @@ const thisPc: z.input<typeof ThisPc> = {
   fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
 };
 
-const NEEDS_ENROLMENT = new Set(["session", "authority_desk", "my_section", "open_source"]);
+const NEEDS_ENROLMENT = new Set([
+  "session",
+  "authority_desk",
+  "my_section",
+  "open_source",
+  "readiness_detail",
+  "final_polish",
+  "decide_suggestion",
+  "release_bid",
+  "alerts_delivery",
+  "pilot_metrics",
+  "heritage_search",
+  "update_requirement_status",
+  "attach_evidence",
+  "log_missing_item",
+  "set_section_publishable",
+]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
 export interface MemoryCore {
@@ -440,27 +510,197 @@ export interface MemoryCore {
   calls: { command: string; args: Record<string, unknown> | undefined }[];
 }
 
+function ownWorkspace(world: MemoryWorld): WireSection {
+  const ws = world.sections[world.session.key_id];
+  if (!ws) throw refusal("not_found");
+  return ws;
+}
+
+function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const docId = String(args?.docId ?? "");
+  const page = Number(args?.page ?? 1);
+  const doc = world.readinessDetail.documents.find((d) => d.doc_id === docId);
+  if (!doc) throw refusal("not_found");
+  if (doc.pages !== null && page > doc.pages) throw refusal("invalid");
+  if (world.session.role === "department_lead") {
+    const ws = ownWorkspace(world);
+    const cited = ws.requirements.some((q) => q.doc_id === docId && q.page === page);
+    if (!cited) throw refusal("not_allowed");
+    return buildSourcePage(doc, page, ws.requirements);
+  }
+  return buildSourcePage(doc, page, world.desk.requirements);
+}
+
+function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const suggestionId = String(args?.suggestionId ?? "");
+  const accepted = Boolean(args?.accepted);
+  const item = world.finalPolish.suggestions.find((sg) => sg.suggestion_id === suggestionId);
+  if (!item) throw refusal("not_found");
+  if (item.decided !== null || item.state === "released") throw refusal("refused");
+  if (accepted) {
+    const checksOk =
+      item.checks?.freshness && item.checks.confidentiality && item.checks.consistency && item.checks.coverage;
+    if (item.sources.length === 0 || !checksOk) throw refusal("refused");
+  }
+  item.state = accepted ? "accepted" : "rejected";
+  item.decided = { accepted, by_person: world.session.person, at: SAMPLE_NOW };
+  return world.finalPolish;
+}
+
+function handleReleaseBid(world: MemoryWorld) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  if (world.finalPolish.open_gates > 0 || world.finalPolish.blocked) throw refusal("refused");
+  world.desk.tender.status = "approved";
+  world.finalPolish.tender_status = "approved";
+  for (const item of world.finalPolish.suggestions) {
+    if (item.state === "accepted") item.state = "released";
+  }
+  return world.finalPolish;
+}
+
+function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const ws = ownWorkspace(world);
+  const rawQuery = String(args?.query ?? "").trim();
+  const corpus = world.heritageCorpus[ws.section.department] ?? [];
+  const terms = rawQuery
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+  const hits =
+    terms.length === 0
+      ? corpus
+      : corpus.filter((hit) => {
+          const hay = `${hit.title} ${hit.excerpt} ${hit.source ?? ""} ${hit.jurisdiction ?? ""}`.toLowerCase();
+          return terms.some((term) => hay.includes(term));
+        });
+  return { engine: "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF", query: rawQuery, hits };
+}
+
+function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const ws = ownWorkspace(world);
+  const reqId = String(args?.reqId ?? "");
+  const status = String(args?.status ?? "") as RequirementStatus;
+  if (status === "extracted" || status === "assigned") throw refusal("invalid");
+  const target = world.desk.requirements.find((q) => q.req_id === reqId && q.section_id === ws.section.section_id);
+  if (!target) throw refusal("not_found");
+  if (status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) {
+    throw refusal("refused");
+  }
+  target.status = status;
+  recomputeWorldReadiness(world);
+  return ownWorkspace(world);
+}
+
+function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  const ws = ownWorkspace(world);
+  const reqId = String(args?.reqId ?? "");
+  const target = world.desk.requirements.find((q) => q.req_id === reqId && q.section_id === ws.section.section_id);
+  if (!target) throw refusal("not_found");
+  const ev = {
+    evidence_id: id(900 + nextSeq()),
+    form: (args?.form ?? "whole_file") as EvidenceForm,
+    content_hash: String(args?.contentHash ?? hash("fe")),
+    doc_date: (args?.docDate ?? null) as string | null,
+    expires_on: (args?.expiresOn ?? null) as string | null,
+  };
+  target.evidence = [...target.evidence, ev];
+  if (ev.expires_on === null || ev.expires_on >= world.today) {
+    target.status = "met";
+    world.desk.missing_items = world.desk.missing_items.map((item) =>
+      item.req_id === reqId && (item.status === "open" || item.status === "requested")
+        ? { ...item, status: "resolved" as const, resolved_at: SAMPLE_NOW, evidence: ev }
+        : item,
+    );
+  }
+  recomputeWorldReadiness(world);
+  return ownWorkspace(world);
+}
+
+function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  const ws = ownWorkspace(world);
+  const reqId = String(args?.reqId ?? "");
+  const brief = String(args?.brief ?? "").trim();
+  const dueDate = (args?.dueDate ?? null) as string | null;
+  if (!brief) throw refusal("invalid");
+  const owns = ws.requirements.some((q) => q.req_id === reqId);
+  if (!owns) throw refusal("not_found");
+  world.desk.missing_items.push({
+    item_id: id(950 + nextSeq()),
+    req_id: reqId,
+    brief,
+    required_format: null,
+    standard_ref: null,
+    source_hint: null,
+    owner_key_id: world.session.key_id,
+    due_date: dueDate,
+    status: "open",
+  });
+  return ownWorkspace(world);
+}
+
+function handlePublishable(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const ws = ownWorkspace(world);
+  const publishable = Boolean(args?.publishable);
+  const nextStatus = publishable ? "published" : "drafting";
+  const deskSec = world.desk.sections.find((sec) => sec.section_id === ws.section.section_id);
+  if (deskSec) deskSec.status = nextStatus;
+  ws.section.status = nextStatus;
+  return ws;
+}
+
 export function memoryCore(world: MemoryWorld): MemoryCore {
   const calls: MemoryCore["calls"] = [];
-  const replies: Record<string, () => unknown> = {
+  let seq = 1;
+  const nextSeq = () => {
+    seq += 1;
+    return seq;
+  };
+  const replies: Record<string, (args?: Record<string, unknown>) => unknown> = {
     session: () => world.session,
     sync_status: () => world.sync,
-    authority_desk: () => world.desk,
-    my_section: () => world.sections[world.session.key_id] ?? null,
-    open_source: () => null,
+    authority_desk: () => {
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      return world.desk;
+    },
+    my_section: () => ownWorkspace(world),
+    open_source: (args) => handleOpenSource(world, args),
     this_pc: () => thisPc,
     pin_authority: () => {
       if (world.enrolment?.refusal) throw refusal(world.enrolment.refusal);
       delete world.enrolment;
       return null;
     },
+    readiness_detail: () => {
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      return world.readinessDetail;
+    },
+    final_polish: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return world.finalPolish;
+    },
+    decide_suggestion: (args) => handleDecideSuggestion(world, args),
+    release_bid: () => handleReleaseBid(world),
+    alerts_delivery: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return world.alertsDelivery;
+    },
+    pilot_metrics: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return world.pilotMetrics;
+    },
+    heritage_search: (args) => handleHeritageSearch(world, args),
+    update_requirement_status: (args) => handleUpdateStatus(world, args),
+    attach_evidence: (args) => handleAttachEvidence(world, args, nextSeq),
+    log_missing_item: (args) => handleLogMissingItem(world, args, nextSeq),
+    set_section_publishable: (args) => handlePublishable(world, args),
   };
   const transport: Transport = async (command, args) => {
     calls.push({ command, args });
     const reply = replies[command];
     if (!reply) throw new Error(`unknown command ${command}`);
     if (world.enrolment && NEEDS_ENROLMENT.has(command)) throw refusal("not_enrolled");
-    return structuredClone(reply());
+    return structuredClone(reply(args));
   };
   return { transport, calls };
 }

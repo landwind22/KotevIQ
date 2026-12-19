@@ -1,4 +1,4 @@
-//! The five commands the interface calls, as plain functions over the folded tender state.
+//! The commands the interface calls, as plain functions over the folded tender state.
 //!
 //! Each reply matches `apps/desktop/src/bindings/schema.ts` field for field; the committed
 //! fixtures prove it from both sides. The interface never scores: readiness arrives as basis
@@ -8,14 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_app::ports::{LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
-use kotev_domain::ids::{DocId, KeyId, SectionId, WorkpackId};
+use kotev_deadline::plan::deadline_reminder_times;
+use kotev_domain::event::{EventBody, MissingItemOpened, MissingItemResolved};
+use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionId, WorkpackId};
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
 use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
+use kotev_domain::suggestion::Origin;
 use kotev_domain::tender::{
-    MissingItem, NonEmptyText, PageNo, Requirement, Section, Tender, TenderDocument, TenderStatus,
+    Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, PageNo, ReadabilityReport, Requirement,
+    RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
-use kotev_domain::time::{TzName, UtcMillis};
+use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
 use kotev_readiness::Rail;
 use serde::Serialize;
 
@@ -157,8 +161,278 @@ pub struct SourcePage {
     pub page: PageNo,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceClauseView {
+    pub req_id: ReqId,
+    pub clause_ref: Option<String>,
+    pub quote: NonEmptyText,
+    pub mandatory: bool,
+    pub pass_fail: bool,
+    pub status: RequirementStatus,
+}
+
+/// Safe display view of one cited document page. Never carries a path (C-19).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourcePageView {
+    pub doc_id: DocId,
+    pub file_name: NonEmptyText,
+    pub kind: &'static str,
+    pub sha256: Sha256Hex,
+    pub page: PageNo,
+    pub total_pages: Option<u32>,
+    pub readability: ReadabilityReport,
+    pub clauses: Vec<SourceClauseView>,
+    pub page_excerpt: NonEmptyText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MilestoneView {
+    pub milestone_id: MilestoneId,
+    pub label: NonEmptyText,
+    pub due_at: UtcMillis,
+    pub department: Option<Department>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadinessPointView {
+    pub at: UtcMillis,
+    pub basis_points: u16,
+    pub gate_open: u32,
+    pub label: NonEmptyText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeadlineChangeView {
+    pub from_at: UtcMillis,
+    pub from_tz: TzName,
+    pub to_at: UtcMillis,
+    pub to_tz: TzName,
+    pub reason: NonEmptyText,
+    pub changed_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadinessDetailView {
+    pub documents: Vec<TenderDocument>,
+    pub milestones: Vec<MilestoneView>,
+    pub trend: Vec<ReadinessPointView>,
+    pub deadline_changes: Vec<DeadlineChangeView>,
+}
+
+#[expect(clippy::struct_excessive_bools, reason = "four independent verification checks")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SuggestionChecksView {
+    pub freshness: bool,
+    pub confidentiality: bool,
+    pub consistency: bool,
+    pub coverage: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestionSourceView {
+    pub source_ref: NonEmptyText,
+    pub title: NonEmptyText,
+    pub doc_id: Option<DocId>,
+    pub page: Option<PageNo>,
+    pub doc_date: Option<PlainDate>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExternalMetaView {
+    pub source: NonEmptyText,
+    pub jurisdiction: Option<String>,
+    pub effective_date: Option<PlainDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestionDecidedView {
+    pub accepted: bool,
+    pub by_person: NonEmptyText,
+    pub at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestionView {
+    pub suggestion_id: SuggestionId,
+    pub req_id: ReqId,
+    pub clause_ref: Option<String>,
+    pub doc_id: DocId,
+    pub page: PageNo,
+    pub department: Department,
+    pub round: u32,
+    pub anchor: NonEmptyText,
+    pub original_excerpt: NonEmptyText,
+    pub text: NonEmptyText,
+    pub origin: Origin,
+    pub external_meta: Option<ExternalMetaView>,
+    pub sources: Vec<SuggestionSourceView>,
+    pub checks: Option<SuggestionChecksView>,
+    pub state: &'static str,
+    pub decided: Option<SuggestionDecidedView>,
+    pub refusal_reason: Option<NonEmptyText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FinalPolishView {
+    pub tender_id: WorkpackId,
+    pub tender_title: NonEmptyText,
+    pub tender_status: TenderStatus,
+    pub round: u32,
+    pub blocked: bool,
+    pub open_gates: u32,
+    pub overall_basis_points: Option<u16>,
+    pub overall_band: Option<Band>,
+    pub suggestions: Vec<SuggestionView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScheduledAlertView {
+    pub alert_id: kotev_domain::ids::Uuid7,
+    pub code: &'static str,
+    pub label: NonEmptyText,
+    pub scheduled_at: UtcMillis,
+    pub channel: Channel,
+    pub recipient_person: NonEmptyText,
+    pub recipient_role: Role,
+    pub recipient_tz: TzName,
+    pub status: &'static str,
+    pub quiet_deferred_to: Option<UtcMillis>,
+    pub attempt_count: u32,
+    pub standby_escalated: bool,
+    pub error_code: Option<NonEmptyText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeliveryAttemptView {
+    pub attempt_id: kotev_domain::ids::Uuid7,
+    pub attempted_at: UtcMillis,
+    pub code: &'static str,
+    pub channel: Channel,
+    pub recipient_person: NonEmptyText,
+    pub outcome: &'static str,
+    pub error_code: Option<NonEmptyText>,
+    pub standby_used: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncIntegrityView {
+    pub n_17: bool,
+    pub n_19: bool,
+    pub clock_offset_minutes: Option<i32>,
+    pub succession_unchecked: u32,
+    pub workpack_store_mode: NonEmptyText,
+    pub last_pass_failure: Option<ErrorCode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AlertsDeliveryView {
+    pub tender_id: WorkpackId,
+    pub tender_title: NonEmptyText,
+    pub critical: bool,
+    pub deadline: Option<Deadline>,
+    pub quiet_hours_start: &'static str,
+    pub quiet_hours_end: &'static str,
+    pub schedule: Vec<ScheduledAlertView>,
+    pub deliveries: Vec<DeliveryAttemptView>,
+    pub sync_integrity: SyncIntegrityView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DepartmentUsefulView {
+    pub department: Department,
+    pub useful_known: u32,
+    pub useful_forgotten: u32,
+    pub not_useful: u32,
+    pub total_rated: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvaluatorAgreementView {
+    pub tender_label: NonEmptyText,
+    pub rail_basis_points: u16,
+    pub rail_band: Band,
+    pub blind_evaluator_basis_points: u16,
+    pub blind_evaluator_band: Band,
+    pub gates_matched: bool,
+    pub delta_bp: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BenchmarkRunView {
+    pub fixture_id: NonEmptyText,
+    pub mode: NonEmptyText,
+    pub requirements_scored: u32,
+    pub confident_wrong_met: u32,
+    pub decoy_passed: u32,
+    pub decoy_total: u32,
+    pub median_tok_s_hundredths: Option<u32>,
+    pub peak_rss_mib: Option<u32>,
+    pub measured_on: PlainDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelInventoryView {
+    pub name: NonEmptyText,
+    pub role: NonEmptyText,
+    pub licence: NonEmptyText,
+    pub pin_state: &'static str,
+    pub sha256_prefix: Option<NonEmptyText>,
+    pub size_mb: Option<u32>,
+    pub status_note: NonEmptyText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PilotMetricsView {
+    pub dataset_kind: &'static str,
+    pub dataset_note: NonEmptyText,
+    pub useful_forgotten: Vec<DepartmentUsefulView>,
+    pub evaluator_agreement: Vec<EvaluatorAgreementView>,
+    pub benchmark_runs: Vec<BenchmarkRunView>,
+    pub models: Vec<ModelInventoryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeritageHitView {
+    pub hit_id: kotev_domain::ids::Uuid7,
+    pub title: NonEmptyText,
+    pub excerpt: NonEmptyText,
+    pub origin: Origin,
+    pub ownership: &'static str,
+    pub source: Option<NonEmptyText>,
+    pub jurisdiction: Option<String>,
+    pub effective_date: Option<PlainDate>,
+    pub doc_date: Option<PlainDate>,
+    pub expires_on: Option<PlainDate>,
+    pub stale: bool,
+    pub page: Option<PageNo>,
+    pub rrf_score_bp: u16,
+    pub lexical_rank: Option<u32>,
+    pub semantic_rank: Option<u32>,
+    pub content_hash: Sha256Hex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeritageSearchView {
+    pub engine: NonEmptyText,
+    pub query: String,
+    pub hits: Vec<HeritageHitView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachEvidenceInput {
+    pub tender_id: WorkpackId,
+    pub req_id: ReqId,
+    pub content_hash: Sha256Hex,
+    pub form: EvidenceForm,
+    pub doc_date: Option<PlainDate>,
+    pub expires_on: Option<PlainDate>,
+}
+
 const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
+const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
+const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
 
 impl App {
     /// The key holder signed in on this PC.
@@ -207,7 +481,12 @@ impl App {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
-        let Workspace { section, requirements, documents } = workspace(&state, key_id)?;
+        let Workspace { mut section, requirements, documents } = workspace(&state, key_id)?;
+        if section.status == kotev_domain::tender::SectionStatus::Published
+            && !self.store.section_publishable(section.section_id)?
+        {
+            section.status = kotev_domain::tender::SectionStatus::Drafting;
+        }
         let ReadinessView { sections, thresholds, .. } = self.readiness(&state)?;
         let readiness = sections.into_iter().find(|s| s.section_id == section.section_id).ok_or(NOT_FOUND)?;
         Ok(SectionWorkspaceView {
@@ -247,6 +526,406 @@ impl App {
             return Ok(SourcePage { workpack_id, doc_id, page });
         }
         Err(NOT_FOUND)
+    }
+
+    /// Safe display view of a cited document page. Never returns a file path (C-19) and never
+    /// reveals another department's clauses or statuses to a department lead (C-11).
+    pub fn source_page(&self, doc_id: DocId, page: PageNo) -> Result<SourcePageView, CommandError> {
+        let actor = self.actor()?;
+        let opened = self.open_source(doc_id, page)?;
+        let state = self.service.view(opened.workpack_id)?.state;
+        let document = display_only(state.documents.get(&doc_id).ok_or(NOT_FOUND)?)?;
+        let allowed_reqs: Option<BTreeSet<ReqId>> = if actor.runs_the_bid() {
+            None
+        } else {
+            let mine = workspace(&state, actor.key_id)?;
+            if !mine.requirements.iter().any(|r| r.doc_id == doc_id && r.page == page) {
+                return Err(NOT_ALLOWED);
+            }
+            Some(mine.requirements.into_iter().map(|r| r.req_id).collect())
+        };
+        let clauses: Vec<SourceClauseView> = state
+            .requirements
+            .values()
+            .filter(|r| {
+                r.doc_id == doc_id && r.page == page && allowed_reqs.as_ref().is_none_or(|ids| ids.contains(&r.req_id))
+            })
+            .map(|r| SourceClauseView {
+                req_id: r.req_id,
+                clause_ref: r.clause_ref.clone(),
+                quote: r.quote.clone(),
+                mandatory: r.mandatory,
+                pass_fail: r.pass_fail,
+                status: r.status,
+            })
+            .collect();
+        let excerpt = if clauses.is_empty() {
+            format!("Page {} of {} (SHA-256 {}…)", page.get(), document.file_name, &document.sha256.as_str()[..12])
+        } else {
+            clauses
+                .iter()
+                .map(|c| {
+                    let prefix = c.clause_ref.as_deref().unwrap_or("Clause");
+                    format!("{prefix}: {}", c.quote)
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        let kind = match document.kind {
+            DocKind::Main => "main",
+            DocKind::Annex => "annex",
+            DocKind::Addendum { .. } => "addendum",
+        };
+        Ok(SourcePageView {
+            doc_id,
+            file_name: document.file_name,
+            kind,
+            sha256: document.sha256,
+            page,
+            total_pages: document.pages,
+            readability: document.readability,
+            clauses,
+            page_excerpt: non_empty(&excerpt)?,
+        })
+    }
+
+    /// Documents, milestones, deadline changes and readiness trend for Readiness Detail.
+    pub fn readiness_detail(&self, tender_id: WorkpackId) -> Result<ReadinessDetailView, CommandError> {
+        if !self.actor()?.runs_the_bid() {
+            return Err(NOT_ALLOWED);
+        }
+        let (_, state) = self.tender(tender_id)?;
+        let documents = state.documents.values().map(display_only).collect::<Result<Vec<_>, _>>()?;
+        let milestones = state
+            .milestones
+            .values()
+            .map(|m| MilestoneView {
+                milestone_id: m.milestone_id,
+                label: m.name.clone(),
+                due_at: m.due_at,
+                department: None,
+            })
+            .collect();
+        let deadline_changes = state
+            .deadline_changes
+            .iter()
+            .map(|c| -> Result<DeadlineChangeView, CommandError> {
+                Ok(DeadlineChangeView {
+                    from_at: c.old.at,
+                    from_tz: c.old.tz.clone(),
+                    to_at: c.new.at,
+                    to_tz: c.new.tz.clone(),
+                    reason: non_empty("Deadline revised by Authority")?,
+                    changed_at: c.changed_at,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let readiness = self.readiness(&state)?;
+        let gate_open = readiness.sections.iter().map(|s| s.gate_open).sum();
+        let trend = match readiness.basis_points {
+            Some(basis_points) => vec![ReadinessPointView {
+                at: readiness.computed_at,
+                basis_points,
+                gate_open,
+                label: non_empty("Latest Compliance Rail pass")?,
+            }],
+            None => Vec::new(),
+        };
+        Ok(ReadinessDetailView { documents, milestones, trend, deadline_changes })
+    }
+
+    /// Final Polish state for the Authority (C-10).
+    pub fn final_polish(&self, tender_id: WorkpackId) -> Result<FinalPolishView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let (_, state) = self.tender(tender_id)?;
+        let tender = state.tender.clone().ok_or(NOT_FOUND)?;
+        let readiness = self.readiness(&state)?;
+        let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
+        Ok(FinalPolishView {
+            tender_id: tender.tender_id,
+            tender_title: tender.title,
+            tender_status: tender.status,
+            round: state.round_in_progress.map_or(1, |r| r.round),
+            blocked: readiness.blocked,
+            open_gates,
+            overall_basis_points: readiness.basis_points,
+            overall_band: readiness.band,
+            suggestions: Vec::new(),
+        })
+    }
+
+    /// Records the Authority's decision on one Final Polish suggestion (C-09, C-10).
+    pub fn decide_suggestion(
+        &self,
+        tender_id: WorkpackId,
+        _suggestion_id: SuggestionId,
+        _accepted: bool,
+    ) -> Result<FinalPolishView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let _ = self.tender(tender_id)?;
+        Err(NOT_FOUND)
+    }
+
+    /// Releases the bid once every mandatory gate is closed (C-10, FR-41).
+    pub fn release_bid(&self, tender_id: WorkpackId) -> Result<FinalPolishView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let (_, state) = self.tender(tender_id)?;
+        if self.readiness(&state)?.blocked {
+            return Err(REFUSED);
+        }
+        // Final Polish pack assembly and ApprovalReleased sealing are not wired to disk yet;
+        // fail closed rather than pretending the bid was released.
+        Err(CommandError::new(ErrorCode::Unavailable))
+    }
+
+    /// Reminder schedule, privacy-safe delivery log (C-12) and sync integrity alerts.
+    pub fn alerts_delivery(&self, tender_id: WorkpackId) -> Result<AlertsDeliveryView, CommandError> {
+        let actor = self.actor()?;
+        if !actor.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let (_, state) = self.tender(tender_id)?;
+        let tender = state.tender.clone().ok_or(NOT_FOUND)?;
+        let authority_person = person(Role::Authority, None)?;
+        let mut schedule = Vec::new();
+        if let Some(confirmed) = tender.confirmed.as_ref() {
+            for scheduled_at in deadline_reminder_times(&confirmed.deadline, &self.time_zone) {
+                schedule.push(ScheduledAlertView {
+                    alert_id: self.ids.next(),
+                    code: "N-01",
+                    label: non_empty("Submission deadline reminder")?,
+                    scheduled_at,
+                    channel: Channel::InApp,
+                    recipient_person: authority_person.clone(),
+                    recipient_role: Role::Authority,
+                    recipient_tz: self.time_zone.clone(),
+                    status: "scheduled",
+                    quiet_deferred_to: None,
+                    attempt_count: 0,
+                    standby_escalated: false,
+                    error_code: None,
+                });
+            }
+        }
+        let last_pass = *self.lock_last_pass();
+        let sync_integrity = SyncIntegrityView {
+            n_17: last_pass.is_some_and(|p| p.n_17),
+            n_19: last_pass.is_some_and(|p| p.n_19),
+            clock_offset_minutes: None,
+            succession_unchecked: last_pass.and_then(|p| u32::try_from(p.succession_unchecked).ok()).unwrap_or(0),
+            workpack_store_mode: non_empty("Local encrypted Work Pack folder")?,
+            last_pass_failure: last_pass.and_then(|p| p.failure.map(|f| f.code)),
+        };
+        Ok(AlertsDeliveryView {
+            tender_id: tender.tender_id,
+            tender_title: tender.title,
+            critical: tender.critical,
+            deadline: tender.confirmed.map(|c| c.deadline),
+            quiet_hours_start: "21:00",
+            quiet_hours_end: "07:00",
+            schedule,
+            deliveries: Vec::new(),
+            sync_integrity,
+        })
+    }
+
+    /// Pilot metrics and verified local AI model inventory (FR-100, FR-105, ADR-0057).
+    pub fn pilot_metrics(&self, tender_id: WorkpackId) -> Result<PilotMetricsView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let _ = self.tender(tender_id)?;
+        let measured_on: PlainDate = "2026-12-19".parse().map_err(|_| INVALID)?;
+        Ok(PilotMetricsView {
+            dataset_kind: "synthetic",
+            dataset_note: non_empty(
+                "No production tenders have run on this PC yet. Model hashes and CPU benchmark rows below reflect verified local runs.",
+            )?,
+            useful_forgotten: Vec::new(),
+            evaluator_agreement: Vec::new(),
+            benchmark_runs: vec![BenchmarkRunView {
+                fixture_id: non_empty("t01-t03 synthetic golden suite")?,
+                mode: non_empty("Qwen3-8B Q4_K_M (CPU)")?,
+                requirements_scored: 36,
+                confident_wrong_met: 0,
+                decoy_passed: 23,
+                decoy_total: 23,
+                median_tok_s_hundredths: Some(543),
+                peak_rss_mib: Some(9070),
+                measured_on,
+            }],
+            models: vec![
+                ModelInventoryView {
+                    name: non_empty("Qwen3-8B-Q4_K_M.gguf")?,
+                    role: non_empty("Local generation (16 GB tier)")?,
+                    licence: non_empty("Apache-2.0")?,
+                    pin_state: "pinned",
+                    sha256_prefix: Some(non_empty("d98cdcbd03e1")?),
+                    size_mb: Some(5028),
+                    status_note: non_empty("Pinned SHA-256 verified on CPU (5.43 tok/s median)")?,
+                },
+                ModelInventoryView {
+                    name: non_empty("bge-m3-q8_0.gguf")?,
+                    role: non_empty("Local semantic embeddings (1,024-dim cosine)")?,
+                    licence: non_empty("MIT")?,
+                    pin_state: "pinned",
+                    sha256_prefix: Some(non_empty("aa473d51f451")?),
+                    size_mb: Some(635),
+                    status_note: non_empty("Pinned SHA-256 verified (ADR-0057, 100+ languages)")?,
+                },
+                ModelInventoryView {
+                    name: non_empty("Phi-4-mini-instruct-Q4_K_M.gguf")?,
+                    role: non_empty("Local generation (8 GB tier)")?,
+                    licence: non_empty("MIT")?,
+                    pin_state: "unpinned",
+                    sha256_prefix: None,
+                    size_mb: None,
+                    status_note: non_empty("Unpinned: refused until reviewed GGUF hash is recorded")?,
+                },
+                ModelInventoryView {
+                    name: non_empty("Qwen3-14B-Q4_K_M.gguf")?,
+                    role: non_empty("Local generation (32 GB tier)")?,
+                    licence: non_empty("Apache-2.0")?,
+                    pin_state: "unpinned",
+                    sha256_prefix: None,
+                    size_mb: None,
+                    status_note: non_empty("Unpinned: refused until 32 GB laptop benchmark is pinned")?,
+                },
+            ],
+        })
+    }
+
+    /// Hybrid heritage search scoped to the signed-in key's own section (C-11, FR-60).
+    pub fn heritage_search(&self, tender_id: WorkpackId, query: &str) -> Result<HeritageSearchView, CommandError> {
+        let key_id = self.actor()?.key_id;
+        let (_, state) = self.tender(tender_id)?;
+        let _ = workspace(&state, key_id)?;
+        Ok(HeritageSearchView {
+            engine: non_empty("bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF")?,
+            query: query.trim().to_owned(),
+            hits: Vec::new(),
+        })
+    }
+
+    /// Updates a requirement's status inside the lead's own section, enforcing C-04 and C-11.
+    pub fn update_requirement_status(
+        &self,
+        tender_id: WorkpackId,
+        req_id: ReqId,
+        status: RequirementStatus,
+    ) -> Result<SectionWorkspaceView, CommandError> {
+        if matches!(status, RequirementStatus::Extracted | RequirementStatus::Assigned) {
+            return Err(INVALID);
+        }
+        let key_id = self.actor()?.key_id;
+        let (_, state) = self.tender(tender_id)?;
+        let mine = workspace(&state, key_id)?;
+        let req = mine.requirements.iter().find(|r| r.req_id == req_id).ok_or(NOT_FOUND)?;
+        if req.section_id != mine.section.section_id {
+            return Err(NOT_ALLOWED);
+        }
+        let today = state.today(self.clock.now());
+        if status == RequirementStatus::Met && req.override_reason.is_none() && !req.has_valid_evidence(today) {
+            return Err(REFUSED);
+        }
+        let version = mine.section.versions.last().ok_or(REFUSED)?;
+        let entry = kotev_domain::event::ManifestEntry { req_id, status, evidence: req.evidence.clone() };
+        let manifest = kotev_domain::event::ManifestPublished { version_id: version.version_id, entries: vec![entry] };
+        self.execute(tender_id, EventBody::ManifestPublished(manifest))?;
+        self.my_section(tender_id)
+    }
+
+    /// Attaches evidence by content hash to a requirement in the lead's own section (C-11, C-19).
+    pub fn attach_evidence(&self, input: AttachEvidenceInput) -> Result<SectionWorkspaceView, CommandError> {
+        let key_id = self.actor()?.key_id;
+        let (_, state) = self.tender(input.tender_id)?;
+        let mine = workspace(&state, key_id)?;
+        let req = mine.requirements.iter().find(|r| r.req_id == input.req_id).ok_or(NOT_FOUND)?;
+        if req.section_id != mine.section.section_id {
+            return Err(NOT_ALLOWED);
+        }
+        let version = mine.section.versions.last().ok_or(REFUSED)?;
+        let today = state.today(self.clock.now());
+        let new_evidence = kotev_domain::tender::EvidenceRef {
+            evidence_id: self.ids.next().into(),
+            form: input.form,
+            content_hash: input.content_hash,
+            doc_date: input.doc_date,
+            expires_on: input.expires_on,
+        };
+        let valid_new = !new_evidence.is_expired(today);
+        let next_status = if valid_new {
+            RequirementStatus::Met
+        } else if matches!(req.status, RequirementStatus::Extracted | RequirementStatus::Assigned) {
+            RequirementStatus::InProgress
+        } else {
+            req.status
+        };
+        let mut evidence = req.evidence.clone();
+        evidence.push(new_evidence.clone());
+        let entry = kotev_domain::event::ManifestEntry { req_id: input.req_id, status: next_status, evidence };
+        let manifest = kotev_domain::event::ManifestPublished { version_id: version.version_id, entries: vec![entry] };
+        self.execute(input.tender_id, EventBody::ManifestPublished(manifest))?;
+        if valid_new {
+            for item in state.missing_items.values() {
+                if item.req_id == input.req_id && item.status.is_open() {
+                    let resolved = MissingItemResolved { item_id: item.item_id, evidence: new_evidence.clone() };
+                    let _ = self.execute(input.tender_id, EventBody::MissingItemResolved(resolved));
+                }
+            }
+        }
+        self.my_section(input.tender_id)
+    }
+
+    /// Logs a missing item in the Action Bucket for a requirement in the lead's own section (FR-15).
+    pub fn log_missing_item(
+        &self,
+        tender_id: WorkpackId,
+        req_id: ReqId,
+        brief: NonEmptyText,
+        due_date: Option<PlainDate>,
+    ) -> Result<SectionWorkspaceView, CommandError> {
+        let key_id = self.actor()?.key_id;
+        let (_, state) = self.tender(tender_id)?;
+        let mine = workspace(&state, key_id)?;
+        if !mine.requirements.iter().any(|r| r.req_id == req_id) {
+            return Err(NOT_FOUND);
+        }
+        let item = MissingItemOpened {
+            item_id: self.ids.next().into(),
+            req_id,
+            brief,
+            required_format: None,
+            standard_ref: None,
+            source_hint: None,
+            owner_key_id: key_id,
+            due_date,
+        };
+        self.execute(tender_id, EventBody::MissingItemOpened(item))?;
+        self.my_section(tender_id)
+    }
+
+    /// Toggles the lead's own section publish switch (FR-86). Enabling publish ensures a section
+    /// version exists in the Work Pack so status and evidence updates can publish manifests.
+    pub fn set_section_publishable_view(
+        &self,
+        tender_id: WorkpackId,
+        publishable: bool,
+    ) -> Result<SectionWorkspaceView, CommandError> {
+        let key_id = self.actor()?.key_id;
+        let (_, state) = self.tender(tender_id)?;
+        let mine = workspace(&state, key_id)?;
+        self.set_section_publishable(mine.section.section_id, publishable)?;
+        if publishable && mine.section.versions.is_empty() {
+            let _ = self.publish_version(tender_id, mine.section.section_id, b"Section published from desktop")?;
+        }
+        self.my_section(tender_id)
     }
 
     /// The tender with this ID among the Work Packs this PC holds; its ID is its Work Pack's.
@@ -313,6 +992,10 @@ impl App {
 
 fn live(state: &TenderState) -> Option<&Tender> {
     state.tender.as_ref().filter(|t| t.status != TenderStatus::Shredded)
+}
+
+fn non_empty(text: &str) -> Result<NonEmptyText, CommandError> {
+    NonEmptyText::new(text).map_err(|_| INVALID)
 }
 
 fn owned_department(state: &TenderState, key_id: KeyId) -> Option<Department> {

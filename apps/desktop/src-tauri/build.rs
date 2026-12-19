@@ -5,8 +5,26 @@
 /// Each command gets an `allow-` permission, and a window may call only those its capability
 /// names.
 #[cfg(feature = "shell")]
-const COMMANDS: &[&str] =
-    &["session", "sync_status", "authority_desk", "my_section", "open_source", "this_pc", "pin_authority"];
+const COMMANDS: &[&str] = &[
+    "session",
+    "sync_status",
+    "authority_desk",
+    "my_section",
+    "open_source",
+    "this_pc",
+    "pin_authority",
+    "readiness_detail",
+    "final_polish",
+    "decide_suggestion",
+    "release_bid",
+    "alerts_delivery",
+    "pilot_metrics",
+    "heritage_search",
+    "update_requirement_status",
+    "attach_evidence",
+    "log_missing_item",
+    "set_section_publishable",
+];
 
 #[cfg(feature = "shell")]
 const PLACEHOLDER_UPDATER_KEY: &str = "REPLACE-WITH-THE-RELEASE-UPDATER-PUBLIC-KEY";

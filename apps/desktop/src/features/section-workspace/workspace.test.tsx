@@ -126,4 +126,48 @@ describe("Section workspace", () => {
       unmount();
     }
   });
+
+  it("c_04_refuses_marking_an_unevidenced_requirement_as_met_and_supports_heritage_attach_and_publish", async () => {
+    const user = userEvent.setup();
+    await renderApp({ world: leadWorld() });
+
+    // Try marking LTI statistics (no evidence) as Met -> core refuses under C-04.
+    const ltiRow = (await screen.findByText("State lost-time injury statistics for the last five years.")).closest(
+      "li",
+    );
+    if (!ltiRow) throw new Error("LTI row missing");
+    await user.click(within(ltiRow).getByRole("button", { name: "Update status" }));
+    await user.selectOptions(within(ltiRow).getByLabelText(/Status/), "met");
+    expect(await within(ltiRow).findByRole("alert")).toBeTruthy();
+    expect(within(ltiRow).getByRole("alert").textContent).toContain("Refused (C-04)");
+
+    // Search Hybrid Heritage for ISO 45001 and attach the renewed 2030 certificate -> closes HSE's open gate live!
+    const heritage = screen.getByRole("region", { name: "Hybrid Heritage Search" });
+    await user.type(within(heritage).getByLabelText(/Search past bids/), "ISO 45001");
+    await user.click(within(heritage).getByRole("button", { name: "Search" }));
+    const renewed = await within(heritage).findByText(/Renewed ISO 45001:2018 Certificate/);
+    const hitItem = renewed.closest("li");
+    if (!hitItem) throw new Error("heritage hit missing");
+    await user.click(within(hitItem).getByRole("button", { name: "Attach to requirement" }));
+    expect(await within(heritage).findByText(/Evidence attached and section readiness recalculated/)).toBeTruthy();
+    await waitFor(() => {
+      const header = screen.getByRole("heading", { level: 1, name: "HSE section" }).closest("header");
+      expect(header?.textContent).toContain("INTERMEDIATE");
+      expect(header?.textContent).not.toContain("BLOCKED");
+    });
+
+    // FR-86: toggle section from Private on this PC to Published to Work Pack.
+    expect(screen.getByText("Private on this PC (not synced)")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
+    expect(await screen.findByText("Published to Work Pack")).toBeTruthy();
+
+    // FR-15: log a missing item for LTI statistics.
+    await user.click(within(ltiRow).getByRole("button", { name: "Log missing item" }));
+    await user.type(
+      within(ltiRow).getByLabelText(/What document or evidence is missing/),
+      "Signed 2022-2026 LTI table",
+    );
+    await user.click(within(ltiRow).getByRole("button", { name: "Add to Action Bucket" }));
+    expect(await within(ltiRow).findByText("Missing item logged in the Action Bucket.")).toBeTruthy();
+  });
 });

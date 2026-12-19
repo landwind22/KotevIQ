@@ -1,12 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ErrorComponentProps, Link, Outlet, useRouter } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ErrorComponentProps, Link, Outlet, useNavigate, useRouter } from "@tanstack/react-router";
 import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContractError } from "../bindings/api";
-import { useApi, useNow, useSession } from "../shared/core";
-import { asLanguage, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
+import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
+import { useApi, useNow, useSampleController, useSession } from "../shared/core";
+import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { Button } from "../shared/ui/button";
+import { AlertIcon, BlockedIcon } from "../shared/ui/icons";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 
 const STALE_AFTER = 24 * 3_600_000;
@@ -35,6 +37,125 @@ function SyncIndicator() {
               age: formatDaysAgo(at, now, lng),
             }))}
     </p>
+  );
+}
+
+/** Surfaces N-19 clock skew, N-17 contested sync, unchecked succession, or last pass failure. */
+function SyncIntegrityBanner() {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const api = useApi();
+  const { data } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus(), refetchInterval: 30_000 });
+  const pass = data?.last_pass;
+  if (!pass) return null;
+  const alerts: string[] = [];
+  if (pass.n_19) alerts.push(t("header.syncAlert.n19"));
+  if (pass.n_17) alerts.push(t("header.syncAlert.n17"));
+  if (pass.succession_unchecked > 0) {
+    alerts.push(t("header.syncAlert.succession", { n: formatCount(pass.succession_unchecked, lng) }));
+  }
+  if (pass.failure !== null) {
+    alerts.push(t("header.syncAlert.failure", { code: pass.failure.code }));
+  }
+  if (alerts.length === 0) return null;
+  return (
+    <div
+      role="alert"
+      aria-label={t("header.syncAlert.label")}
+      className="flex flex-wrap items-center gap-x-5 gap-y-1 border-nogo border-b-2 bg-nogo-wash px-6 py-2 text-ink text-sm"
+    >
+      {alerts.map((message) => (
+        <p key={message} className="inline-flex items-center gap-1.5 font-medium">
+          {pass.n_19 || pass.n_17 ? <BlockedIcon /> : <AlertIcon />}
+          <span>{message}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/** Sample-mode-only scenario and persona bar. Absent when `sample` is null (all shell builds). */
+function SampleBar() {
+  const { t } = useTranslation();
+  const sample = useSampleController();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const router = useRouter();
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    if (!sample) return;
+    return sample.subscribe(() => setTick((n) => n + 1));
+  }, [sample]);
+
+  if (!sample) return null;
+
+  const reloadRoute = async () => {
+    queryClient.removeQueries({ type: "inactive" });
+    queryClient.removeQueries({ queryKey: ["session"] });
+    await navigate({ to: "/" });
+    queryClient.removeQueries({ type: "inactive" });
+    await router.invalidate();
+    await queryClient.refetchQueries({ type: "active" });
+  };
+
+  return (
+    <section
+      aria-label={t("sample.region")}
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-rule-strong border-b bg-paper px-6 py-2 text-xs"
+    >
+      <span className="inline-flex items-center gap-1.5 rounded-sm border border-rule-strong bg-sheet px-2 py-0.5 font-semibold text-ink">
+        {t("sample.badge")}
+      </span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="flex items-center gap-2">
+          <span className="font-medium text-ink-2">{t("sample.scenario")}</span>
+          <select
+            value={sample.scenario}
+            onChange={(e) => {
+              sample.setScenario(e.target.value as ScenarioId);
+              void reloadRoute();
+            }}
+            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-xs"
+          >
+            {sample.scenarios.map((sc) => (
+              <option key={sc} value={sc}>
+                {t(`sample.scenarios.${sc}`)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2">
+          <span className="font-medium text-ink-2">{t("sample.persona")}</span>
+          <select
+            value={sample.persona}
+            onChange={(e) => {
+              sample.setPersona(e.target.value as PersonaId);
+              void reloadRoute();
+            }}
+            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-xs"
+          >
+            {sample.personas.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.role === null
+                  ? t("sample.unenrolled")
+                  : p.department
+                    ? `${p.person} — ${t(`department.${p.department}`)}`
+                    : `${p.person} — ${t(`role.${p.role}`)}`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button
+          onClick={() => {
+            sample.reset();
+            void reloadRoute();
+          }}
+        >
+          {t("sample.reset")}
+        </Button>
+      </div>
+    </section>
   );
 }
 
@@ -153,11 +274,13 @@ export function Shell() {
       </a>
       <Nav />
       <div className="flex min-w-0 flex-col">
+        <SampleBar />
         <header className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
           <SyncIndicator />
           <LanguageSelect />
           <ThemeToggle />
         </header>
+        <SyncIntegrityBanner />
         <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
           <Suspense fallback={null}>
             <Outlet />
@@ -207,6 +330,7 @@ export function BareShell({ children }: { children: ReactNode }) {
       >
         {t("app.skip")}
       </a>
+      <SampleBar />
       <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
         <p className="font-bold text-lg tracking-tight">{t("app.name")}</p>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
