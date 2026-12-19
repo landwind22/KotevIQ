@@ -81,6 +81,7 @@ risks:
     title: An extracted requirement or quote that is not in the tender
     nist_ai_rmf: [MEASURE]
     owasp_llm_2026: "LLM07:2026"
+    owasp_agentic_2026: ASI08
     severity: high
     control: >-
       Each quote must appear word for word on its cited page (C-03). A failing quote is dropped,

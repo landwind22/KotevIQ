@@ -17,7 +17,7 @@ use kotev_domain::ids::WorkpackId;
 use kotev_sync::hosted::HostedTransport;
 use kotev_testkit::fakes::ManualClock;
 use kotev_testkit::fixtures::{event, id, version};
-use kotev_workpack_api::sia_store::{InMemorySiaClient, SiaBlobClient as _, SiaConfig, SiaStore};
+use kotev_workpack_api::sia_store::{InMemorySiaClient, SiaBlobClient, SiaConfig, SiaObjectRef, SiaStore};
 use kotev_workpack_api::{App, IndexEntry, ObjectName, Put, Registry, Store, StoreError, router};
 use pcs::{Team, scripted};
 use tokio::runtime::Runtime;
@@ -217,4 +217,106 @@ fn fr_103_a_scripted_team_syncs_a_whole_tender_through_workpack_api_backed_by_si
     // Deleting the Work Pack tombstones it and unpins every Sia blob.
     store.delete(workpack_id).unwrap();
     assert_eq!(sia.stats().pinned_objects, 0);
+}
+
+#[test]
+fn adr_0056_a_deletion_interrupted_by_sia_error_leaves_nothing_readable_and_retry_after_restart_unpins_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
+    let (a, b) = (ObjectName::Event(event(10)), ObjectName::Event(event(11)));
+
+    {
+        let store = SiaStore::open(dir.path(), Arc::clone(&client)).unwrap();
+        assert_eq!(store.put(wp(90), a, b"evt-a", NOW).unwrap(), Put::Created);
+        assert_eq!(store.put(wp(90), b, b"evt-b", NOW).unwrap(), Put::Created);
+
+        // First Sia unpin fails with a transient network error; the second still succeeds.
+        client.fail_next_delete(ErrorKind::ConnectionReset);
+        assert_eq!(store.delete(wp(90)), Err(StoreError(ErrorKind::ConnectionReset)));
+
+        // The tombstone is already durable: nothing is readable or writable.
+        assert_eq!(store.get(wp(90), a).unwrap(), None);
+        assert_eq!(store.get(wp(90), b).unwrap(), None);
+        assert_eq!(store.index(wp(90), None, 10).unwrap(), []);
+        assert_eq!(store.put(wp(90), ObjectName::Event(event(12)), b"evt-c", NOW).unwrap(), Put::WorkpackDeleted);
+        assert_eq!(client.stats().pinned_objects, 1, "one blob failed to unpin and stayed tracked");
+    }
+
+    // Even across a full server restart, retrying `delete` unpins the remaining blob cleanly.
+    let reopened = SiaStore::open(dir.path(), Arc::clone(&client)).unwrap();
+    assert_eq!(reopened.get(wp(90), a).unwrap(), None);
+    reopened.delete(wp(90)).unwrap();
+    assert_eq!(client.stats().pinned_objects, 0, "retry after restart unpinned the remaining blob");
+}
+
+#[test]
+fn adr_0056_corrupt_sia_index_is_refused_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sia-index.json"), b"{truncated-json").unwrap();
+    let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
+    assert_eq!(SiaStore::open(dir.path(), client).unwrap_err(), StoreError(ErrorKind::InvalidData));
+}
+
+#[derive(Debug)]
+struct BarrierDownloadClient {
+    inner: Arc<InMemorySiaClient>,
+    entered_download: Arc<Barrier>,
+    allow_download: Arc<Barrier>,
+}
+
+impl SiaBlobClient for BarrierDownloadClient {
+    fn upload_and_pin(&self, bytes: &[u8]) -> Result<SiaObjectRef, StoreError> {
+        self.inner.upload_and_pin(bytes)
+    }
+
+    fn download(&self, object: &SiaObjectRef) -> Result<Vec<u8>, StoreError> {
+        self.entered_download.wait();
+        self.allow_download.wait();
+        self.inner.download(object)
+    }
+
+    fn delete(&self, object: &SiaObjectRef) -> Result<(), StoreError> {
+        self.inner.delete(object)
+    }
+}
+
+#[test]
+fn adr_0056_concurrent_get_and_set_aside_returns_none_instead_of_not_found_error() {
+    let inner = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
+    let entered = Arc::new(Barrier::new(2));
+    let allow = Arc::new(Barrier::new(2));
+    let client = Arc::new(BarrierDownloadClient {
+        inner: Arc::clone(&inner),
+        entered_download: Arc::clone(&entered),
+        allow_download: Arc::clone(&allow),
+    });
+    let store = Arc::new(SiaStore::in_memory(client));
+    let grant = ObjectName::KeyGrant { epoch: 1, device_id: id(103) };
+    assert_eq!(store.put(wp(95), grant, b"grant-bytes", NOW).unwrap(), Put::Created);
+
+    let reader_store = Arc::clone(&store);
+    let reader = std::thread::spawn(move || reader_store.get(wp(95), grant));
+
+    // Wait until `get` has read the index and entered `client.download`, then set the grant aside.
+    entered.wait();
+    store.set_aside(wp(95), grant, b"grant-bytes").unwrap();
+    allow.wait();
+
+    assert_eq!(reader.join().unwrap(), Ok(None), "concurrent removal yields 404/None, not 500/Err");
+}
+
+#[test]
+fn adr_0056_missing_live_blob_in_sia_still_returns_not_found_error() {
+    let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
+    let store = SiaStore::in_memory(Arc::clone(&client));
+    let name = ObjectName::Event(event(99));
+    assert_eq!(store.put(wp(96), name, b"evt-live", NOW).unwrap(), Put::Created);
+
+    let obj_ref = client.pinned_refs()[0].clone();
+    client.drop_blob(&obj_ref.id);
+    assert_eq!(
+        store.get(wp(96), name),
+        Err(StoreError(ErrorKind::NotFound)),
+        "unexpected backend blob loss is reported as an error, never masked as None"
+    );
 }

@@ -5,7 +5,7 @@ its control and to the test or gate that proves the control. It also maps the th
 OWASP Top 10 for LLM Applications and the OWASP Top 10 for Agentic Applications. The
 specification asks for this page to be reviewed at each release (section 9, "Security by design").
 
-It describes the tree on 2026-11-27. "No test yet" means no test proves the control today; the
+It describes the tree on 2026-12-19. "No test yet" means no test proves the control today; the
 control may be designed but not built. For the live mapping of requirement IDs to tests, run
 `node scripts/requirements-report.mjs`.
 

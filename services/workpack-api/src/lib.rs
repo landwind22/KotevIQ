@@ -33,8 +33,8 @@
 //! # Deliberately not here yet
 //!
 //! - Production storage. [`Store`] is the seam for S3-compatible storage (`SeaweedFS` or
-//!   Garage) with PostgreSQL holding object IDs, sizes and times. [`FsStore`] and
-//!   [`MemoryStore`] implement it today.
+//!   Garage) or Sia `indexd` ([`SiaStore`], ADR-0056) with PostgreSQL holding object IDs, sizes
+//!   and times. [`FsStore`], [`MemoryStore`] and [`SiaStore`] implement it today.
 //! - Registry management over the API. The registry is a file read at start.
 //! - WebSocket notifications of new versions. Clients poll the index.
 

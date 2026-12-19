@@ -5,7 +5,7 @@
 //! - `KOTEV_DATA_DIR`: the folder that holds the stored ciphertext (or the Sia index). Required.
 //! - `KOTEV_REGISTRY`: the registry JSON file (see `kotev_workpack_api::registry`). Required.
 //! - `KOTEV_LISTEN`: the address to listen on. Default `127.0.0.1:8080`.
-//! - `KOTEV_STORE`: storage backend (`fs`, the default, or `sia-sim` for the local Sia
+//! - `KOTEV_STORE`: storage backend (`fs`, the default, or `sia-sim` for the ephemeral local Sia
 //!   simulator behind `SiaStore`, ADR-0056).
 //!
 //! The server speaks plain HTTP. Run it behind a reverse proxy that terminates TLS, and pass
@@ -53,7 +53,9 @@ async fn run() -> Result<(), StartError> {
     let backend = std::env::var("KOTEV_STORE").unwrap_or_else(|_| "fs".to_owned());
     let store: Arc<dyn Store> = match backend.as_str() {
         "fs" => Arc::new(FsStore::open(&data_dir)?),
-        "sia-sim" => Arc::new(SiaStore::open(&data_dir, Arc::new(InMemorySiaClient::new(SiaConfig::default())))?),
+        // `sia-sim` pairs an in-memory index with `InMemorySiaClient` so index and simulated blobs
+        // share one ephemeral lifetime across restarts.
+        "sia-sim" => Arc::new(SiaStore::in_memory(Arc::new(InMemorySiaClient::new(SiaConfig::default())))),
         _ => return Err(StartError::UnknownStore),
     };
     let app = App::new(registry, store, Arc::new(system_clock));
