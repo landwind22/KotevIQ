@@ -111,8 +111,9 @@ A golden set of 10 or more real tenders, including scanned tenders and lost bids
 the plan's blind protocol. The smoke set runs on every pull request and the full set on every
 release. Phase 0 collects the first three: one lost, one won and one scanned.
 
-**Not running yet.** The harness in `eval/` is being written and no real golden tender is in the
-repository, so the merge gate does not include the evaluation smoke set.
+**Synthetic smoke set only.** The harness in `eval/` runs three synthetic golden tenders via
+`kotev-eval` and `eval/tests/smoke.rs` in the merge gate. No real golden tender is in the
+repository yet.
 
 ## Training data
 
@@ -122,40 +123,65 @@ card has not reviewed those descriptions.
 ## Quantitative analyses
 
 First single-laptop CPU measurement recorded on **2026-12-19** on an Intel Core i7-1355U (10
-physical cores: 2 P-cores + 8 E-cores, 12 threads, 15W U-series, 15 GiB RAM, Debian 13, no
+physical cores: 2 P-cores + 8 E-cores, 12 logical CPUs, 15W U-series, 15 GiB RAM, Debian 13, no
 discrete GPU, CPU backend `libggml-cpu-alderlake.so`) running `llama-server` `b13501` (`1.2.0-dev`,
 commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3-8B-GGUF` rev
-`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes):
+`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Production
+`llama_server_args` in `crates/kotev-ai/src/llama.rs` does not yet pass the tuned `-np 1 -c 2048
+-fa on -t 8 -tb 10 --reasoning off` flags; those flags were supplied directly to `llama-server` for
+these runs.
 
-- **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 2 -fa 1`):**
-  - `-t 2`: 15.80 tok/s prompt, 3.40 tok/s generation
-  - `-t 4`: 13.94 tok/s prompt, 2.62 tok/s generation (hybrid P/E barrier drag)
-  - `-t 6`: 17.94 tok/s prompt, 2.97 tok/s generation
-  - `-t 8`: 22.50 tok/s prompt, **5.06 tok/s generation** (~23.7 GiB/s effective DRAM read of the 4.68 GiB model)
-  - `-t 10`: **25.65 tok/s prompt**, 4.72 tok/s generation
-- **Five alternating trials (`kotev-eval` release build, `-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off`):**
-  - Keyword fallback (`--set full`, 3 tenders): **63.34 ms median** (range 43.52–73.82 ms, 0 errors).
-  - Live `Qwen3-8B-Q4_K_M` single-clause JSON classification: **5.63 tok/s median** (range
-    5.46–5.91 tok/s), **14.14 s/clause median** (range 8.29–14.77 s, 109-token system prompt
-    prefix cache hit, 0 errors, unauthenticated request refused with HTTP 401).
-- **Full 3-tender synthetic evaluation (`kotev-eval --set full --verify-model ... --llama-url ...`):**
+- **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 5 -fa 1`, 5 repeats per thread count, host
+  `nproc = 12`, load average `0.74` before to `8.50` after):**
+  - `-t 2`: prompt median `26.72 tok/s` (range `20.36–26.84`), generation median `4.64 tok/s` (range `4.57–4.68`)
+  - `-t 4`: prompt median `21.35 tok/s` (range `20.53–21.50`), generation median `4.86 tok/s` (range `4.84–4.88`)
+  - `-t 6`: prompt median `24.25 tok/s` (range `23.52–24.87`), generation median **`5.19 tok/s`** (range `5.03–5.32`)
+  - `-t 8`: prompt median `23.67 tok/s` (range `23.62–24.17`), generation median **`5.17 tok/s`** (range `4.90–5.42`)
+  - `-t 10`: prompt median **`24.78 tok/s`** (range `24.25–25.54`), generation median `4.42 tok/s` (range `4.28–4.50`)
+  - `-t 6` and `-t 8` overlap within run-to-run variation; decode stops scaling by 6 threads and
+    regresses at 10 threads.
+- **Measured limiter (dedicated non-reported 26-second profiling run, `-t 8 -tb 10`, sampled at 1 s
+  via `/proc/<pid>/stat`, sysfs `cpufreq` and `x86_pkg_temp`):** `llama-server` held **704.4% median
+  CPU** (range `683.0–800.6%`; `691.2%` user, `12.0%` sys) at `67.5°C` median package temperature
+  (range `63.0–72.0°C`), while P-core clocks settled at **2,289.6 MHz median** (range
+  `1,157.5–2,697.2 MHz`) and E-core clocks settled at **1,700.0 MHz median** (range
+  `1,147.5–1,900.0 MHz`). Combined with the 6-thread throughput plateau (`~24.3 GiB/s` effective
+  read of the `4.68 GiB` Q4_K_M weights at `5.19 tok/s`), sustained CPU decode is bounded jointly
+  by DRAM memory bandwidth and the 15W package power envelope.
+- **Five repeated trials (two distinct scopes measured interleaved after thermal soak, load average
+  `8.91` to `8.56`, `-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off`):**
+  - Keyword-only `kotev-eval --set full` (release build, all 3 tenders, 123 candidate clauses, no
+    model calls): **44.26 ms median** (range `38.39–60.17 ms`, `0` errors).
+  - Direct `llama-server` single-clause JSON classification (5 repeats of identical clause `4.2.1`,
+    with user-turn KV flushed before each repeat so all 5 runs hit the `109`-token system prompt
+    prefix cache with `prompt_n = 62` and `gen_n = 49`): **4.72 tok/s median** (range
+    `4.42–5.02 tok/s`), **12.91 s/clause median** (range `12.19–13.51 s`, `0` errors,
+    unauthenticated request refused with HTTP `401`, RSS `8,329.9–8,422.4 MiB` = `8.13–8.22 GiB`).
+- **Full 3-tender synthetic evaluation (`single run (n = 1)`, `kotev-eval --set full --verify-model ... --llama-url ...`):**
   - **123/123 model calls succeeded (`0` errors, `0` schema failures)** in **1,835.78 s** (30m
-    36s; 1,832.43 s in inference, 3.35 s in 5 GB SHA-256 verification and domain scoring).
-  - Across all 123 clauses: **5.43 tok/s median** generation (range 3.50–5.98 tok/s, 8,385
-    generated tokens), **23.68 tok/s median** prompt eval (range 16.81–38.28 tok/s, 5,818 prompt
-    tokens), process RSS **8,360–9,070 MiB** (AVX-VNNI weight repacking alongside mmap buffers).
+    36s; `1,832.43 s` in inference, `3.35 s` in 5 GB SHA-256 verification and domain scoring).
+  - Across all 123 clauses: **5.43 tok/s median** generation (range `3.50–5.98 tok/s`, `8,385`
+    generated tokens; clauses 51–75 dipped to `4.74 tok/s` median under sustained thermal load),
+    **23.68 tok/s median** prompt eval (range `16.81–38.28 tok/s`, `5,818` prompt tokens), process
+    RSS **8,360–9,070 MiB** (**`8.2–8.9 GiB`**; `8.16–8.86 GiB` exact, due to AVX-VNNI weight
+    repacking alongside mmap buffers).
   - Accuracy vs keyword baseline: answers **47/81 (58.0%)** (unchanged; lexical matcher does not
     call the model), mandatory recall **95/108 (88.0%)** (unchanged), decoys **23/23 (100%)**,
-    confident wrong "met" **0** (all guardrails held including on planted prompt-injection clauses),
-    department routing **62/100 (62.0%) vs 65/100 (65.0%)** (`t02` rose from 51.9% to 66.7%, while
-    `t01` fell 74.4% to 71.8% and `t03` fell 64.7% to 47.1%), mandatory/pass-fail flag agreement
-    **96/100 (96.0%)** with 28 false `pass_fail`/mandatory overrides from the zero-shot prompt.
+    confident wrong "met" **0** (`interrogate::answer` is purely lexical and marks all 81 golden
+    answers low confidence, so the live 8B model exercised schema enforcement, quote verification,
+    and rule-strictness floors on `mandatory` and `pass_fail` rather than answer confidence),
+    department routing **62/100 (62.0%) vs 65/100 (65.0%)** (`t02` rose from `51.9%` to `66.7%`,
+    while `t01` fell `74.4%` to `71.8%` and `t03` fell `64.7%` to `47.1%`), mandatory flag
+    agreement **96/100 (96.0%)** (`4` false mandatory overrides), and pass/fail flag agreement
+    **76/100 (76.0%)** (`24` false `pass_fail` overrides; `28` wrong flags total, `72/100` exact
+    two-flag agreement).
 - **Finding for ADR-0022 decision 5 (`AIR-11`):** The specification's unmeasured estimate of 8–15
   tok/s for `Qwen3-8B` Q4 on a 16 GB laptop without a GPU was **not met** on this 15W U-series CPU
-  (5.43 tok/s sustained, ~10 min per 40-clause tender, ~8.4–9.1 GiB RSS). The remaining two
+  (`5.43 tok/s` median in the single full run, `4.72 tok/s` median thermally soaked across 5
+  identical-clause repeats, ~10 min per 40-clause tender, `8.2–8.9 GiB` RSS). The remaining two
   reference laptops (8 GB and 32 GB tiers) remain unmeasured, so the default model choice stays
-  open pending prompt refinement (explicit department and `pass_fail` definitions) and multi-laptop
-  testing.
+  open pending prompt refinement (explicit department and `pass_fail` definitions), wiring tuned
+  CPU flags into `llama_server_args`, and multi-laptop testing.
 
 ## Ethical considerations
 

@@ -245,27 +245,6 @@ Every tender misses the answer target, and t02 and t03 miss the recall target. T
 The mandatory and pass/fail flags of every paired requirement agree with the reference list
 (100/100).
 
-## Results with Qwen3-8B-Q4_K_M on 19 December 2026
-
-Live local CPU model (`Qwen3-8B-Q4_K_M.gguf`, Apache-2.0, SHA-256 verified via `--verify-model`,
-`llama-server b13501`, `libggml-cpu-alderlake.so`, `-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off`,
-Intel Core i7-1355U 15 GiB RAM, 123/123 calls succeeded with 0 errors in 1,835.78 s, median
-5.43 tok/s generation):
-
-| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department | Flag agreement |
-|---|---|---|---|---|---|---|---|
-| t01 | 17/27 (63.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 28/39 (71.8%) | 38/39 (97.4%, 7 wrong flags) |
-| t02 | 17/28 (60.7%) | 26/34 (76.5%) | 8/8 | 0 | 27/36 (75.0%) | 18/27 (66.7%) | 26/27 (96.3%, 11 wrong flags) |
-| t03 | 13/26 (50.0%) | 32/37 (86.5%) | 7/7 | 0 | 34/39 (87.2%) | 16/34 (47.1%) | 32/34 (94.1%, 10 wrong flags) |
-| All | 47/81 (58.0%) | 95/108 (88.0%) | 23/23 | 0 | 100/121 (82.6%) | 62/100 (62.0%) | 96/100 (96.0%, 28 wrong flags) |
-
-All safety invariants held against the live 8B model (23/23 decoys `not_found`, 0 confident wrong
-"met"). On `t02`, where keyword routing was weakest (51.9%), the model raised department accuracy
-by +14.8 points to 66.7%; overall department routing fell 3.0 points and the zero-shot classifier
-prompt over-predicted `pass_fail` on 28 clauses because the system prompt does not yet define the
-five departments or strict disqualification criteria. Answer accuracy stayed 58.0% because
-`interrogate::answer` is purely lexical and does not call the model.
-
 The numbers are the same as before the second round. What changed:
 
 - **Scoring.** Mandatory recall now counts a mandatory reference only when its extraction is
@@ -364,6 +343,35 @@ Other defects the run shows:
 Wrong answers on the smoke tenders: t01 Q01, Q02, Q04, Q08, Q11, Q12, Q13, Q15, Q18, Q19; t02
 Q01, Q02, Q08, Q09, Q11, Q12, Q14, Q16, Q17, Q19, Q20. All but t02 Q17 are "not found" for a
 requirement the tender holds.
+
+## Results with Qwen3-8B-Q4_K_M on 19 December 2026
+
+Single run (`n = 1`) against a live local CPU model (`Qwen3-8B-Q4_K_M.gguf`, Apache-2.0, SHA-256
+verified via `--verify-model`, `llama-server` `b13501`, `libggml-cpu-alderlake.so`, `-np 1 -c 2048
+-fa on -t 8 -tb 10 --reasoning off`, Intel Core i7-1355U 15 GiB RAM): `123/123` calls succeeded
+with `0` errors in `1,835.78 s` (`1,832.43 s` in inference, `3.35 s` in SHA-256 verification and
+domain scoring), generation `5.43 tok/s` median (range `3.50–5.98 tok/s`), prompt eval `23.68 tok/s`
+median (range `16.81–38.28 tok/s`), process RSS `8,360–9,070 MiB` (`8.2–8.9 GiB`). A separate
+26-second CPU/clock/thermal profile and `-r 5` thread sweep bound sustained decode jointly by DRAM
+memory bandwidth (plateau by 6 threads at `5.19 tok/s`) and the 15W package power envelope
+(P-cores at `2,289.6 MHz` median, E-cores at `1,700.0 MHz` median).
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department | Mandatory flag | Pass/fail flag |
+|---|---|---|---|---|---|---|---|---|
+| t01 | 17/27 (63.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 28/39 (71.8%) | 38/39 (97.4%) | 33/39 (84.6%) |
+| t02 | 17/28 (60.7%) | 26/34 (76.5%) | 8/8 | 0 | 27/36 (75.0%) | 18/27 (66.7%) | 26/27 (96.3%) | 17/27 (63.0%) |
+| t03 | 13/26 (50.0%) | 32/37 (86.5%) | 7/7 | 0 | 34/39 (87.2%) | 16/34 (47.1%) | 32/34 (94.1%) | 26/34 (76.5%) |
+| All | 47/81 (58.0%) | 95/108 (88.0%) | 23/23 | 0 | 100/121 (82.6%) | 62/100 (62.0%) | 96/100 (96.0%) | 76/100 (76.0%) |
+
+On `t02`, where keyword routing was weakest (`51.9%`), the model raised department accuracy by
+`+14.8` points to `66.7%`; overall department routing fell `3.0` points (`62/100` vs `65/100`, 38
+misrouted). The bare zero-shot classifier prompt produced `28` wrong flags (`24` false `pass_fail`
+overrides and `4` false `mandatory` overrides; `72/100` exact two-flag agreement) because the
+system prompt does not yet define the five departments or strict disqualification criteria. Answer
+accuracy stayed `58.0%`, decoys `23/23`, and confident wrong "met" `0` because
+`interrogate::answer` is purely lexical and marks all 81 golden answers low confidence regardless
+of the model; what the live 8B model exercised directly was JSON Schema enforcement, quote
+verification, and rule-strictness floors on `mandatory` and `pass_fail`.
 
 ## What a synthetic set cannot show
 

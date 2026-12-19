@@ -109,3 +109,25 @@ fn owasp_llm03_cli_refuses_tampered_model_file_when_verify_model_is_given() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("model verification failed"), "expected verification failure, got: {err}");
 }
+
+#[test]
+fn cli_refuses_zero_and_non_numeric_llama_timeout_secs() {
+    for bad in ["0", "abc"] {
+        let out = Command::new(eval_bin()).args(["--set", "smoke", "--llama-timeout-secs", bad]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "bad={bad} stderr: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn cli_refuses_malformed_llama_api_key_without_leaking_secret() {
+    let secret = "bad secret token with spaces";
+    let out = Command::new(eval_bin())
+        .args(["--set", "smoke", "--llama-url", "http://127.0.0.1:18080"])
+        .env("LLAMA_API_KEY", secret)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stderr.contains(secret) && !stdout.contains(secret), "secret leaked to output");
+}

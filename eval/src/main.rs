@@ -1,4 +1,4 @@
-//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>]`
+//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
 //!
 //! Runs a golden set through the engine, prints a table per tender and overall, writes the JSON
 //! report when asked, and exits 0 when every target is met, 1 when one is missed, and 2 when the
@@ -124,16 +124,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Some(path) = &args.verify_model {
-        let Some(entry) = model_for(ModelRole::Generation(Tier::Ram16Gb)) else {
-            eprintln!("no 16 GB generation model entry in manifest");
-            return ExitCode::from(2);
-        };
-        if let Err(error) = verify_model(entry, path) {
-            eprintln!("model verification failed: {error}");
-            return ExitCode::from(2);
-        }
-    }
     let model = match args.llama_url.as_deref() {
         Some(url) => match build_model(url, args.llama_timeout_secs) {
             Ok(client) => Some(client),
@@ -144,6 +134,16 @@ fn main() -> ExitCode {
         },
         None => None,
     };
+    if let Some(path) = &args.verify_model {
+        let Some(entry) = model_for(ModelRole::Generation(Tier::Ram16Gb)) else {
+            eprintln!("no 16 GB generation model entry in manifest");
+            return ExitCode::from(2);
+        };
+        if let Err(error) = verify_model(entry, path) {
+            eprintln!("model verification failed: {error}");
+            return ExitCode::from(2);
+        }
+    }
     let generator: Option<&dyn TextGenerator> = model.as_ref().map(|m| m as &dyn TextGenerator);
     let report = match evaluate(&args.golden, args.set, generator) {
         Ok(report) => report,
