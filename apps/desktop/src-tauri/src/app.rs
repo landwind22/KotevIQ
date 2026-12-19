@@ -364,7 +364,7 @@ pub struct App {
     last_pass: Mutex<Option<PassView>>,
     last_clock_offset_ms: Mutex<Option<i64>>,
     last_sync_offline: Mutex<bool>,
-    _data_dir_lock_released_after_the_store: File,
+    _data_dir_lock_released_after_the_store: DataDirLock,
 }
 
 impl App {
@@ -1100,10 +1100,19 @@ fn discover(root: &Path) -> Vec<WorkpackId> {
         .collect()
 }
 
+struct DataDirLock(File);
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        // Unlock before close so a concurrent fork before execve cannot hold the flock past drop.
+        let _ = self.0.unlock();
+    }
+}
+
 /// One process per data folder: the own-history record lives in the OS secret store, which has
 /// no compare-and-set (ADR-0045). The operating system releases the lock when the process ends,
 /// so a crash never leaves the folder locked.
-fn lock_data_dir(data_dir: &Path) -> Result<File, StartError> {
+fn lock_data_dir(data_dir: &Path) -> Result<DataDirLock, StartError> {
     let file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -1111,7 +1120,7 @@ fn lock_data_dir(data_dir: &Path) -> Result<File, StartError> {
         .open(data_dir.join(LOCK_FILE))
         .map_err(|_| DATA_DIR_UNAVAILABLE)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(DataDirLock(file)),
         Err(TryLockError::WouldBlock) => Err(StartError::DataFolderInUse),
         Err(TryLockError::Error(_)) => Err(DATA_DIR_UNAVAILABLE.into()),
     }

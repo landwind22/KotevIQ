@@ -9,6 +9,7 @@ use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::Pc;
@@ -77,6 +78,39 @@ fn adr_0045_another_process_is_refused_while_one_holds_the_data_folder_and_a_cra
         }
     };
     assert!(reopened.is_ok(), "the crashed holder still blocks the folder: {:?}", reopened.err());
+}
+
+#[test]
+fn adr_0045_releasing_a_data_folder_unlocks_it_even_while_another_thread_spawns_a_child() {
+    let root = tempfile::tempdir().unwrap();
+    let mut pc = Pc::new(root.path(), "pc", id(1), Role::Authority, root.path(), 1);
+    let config = pc.config();
+    pc.app = None;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let exe = std::env::current_exe().unwrap();
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            let exe = exe.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = Command::new(&exe).arg("--list").env("KOTEV_LOCK_RACE_CHECK", "1").output();
+                }
+            })
+        })
+        .collect();
+
+    for round in 0..40 {
+        let app = App::open(&config, pc.platform())
+            .unwrap_or_else(|err| panic!("round {round} failed to reopen after release: {err:?}"));
+        drop(app);
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    for spawner in spawners {
+        spawner.join().unwrap();
+    }
 }
 
 #[test]
