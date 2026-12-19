@@ -73,7 +73,11 @@ pub const MANIFEST: &[ModelEntry] = &[
         file_name: "Qwen3-8B-Q4_K_M.gguf",
         role: ModelRole::Generation(Tier::Ram16Gb),
         licence: "Apache-2.0",
-        pin: Pin::Unset,
+        // Official Qwen/Qwen3-8B-GGUF rev 7c41481f57cb95916b40956ab2f0b139b296d974 (verified 2026-12-19).
+        pin: Pin::Sha256 {
+            hex: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+            size_bytes: 5_027_783_488,
+        },
     },
     ModelEntry {
         file_name: "Qwen3-14B-Q4_K_M.gguf",

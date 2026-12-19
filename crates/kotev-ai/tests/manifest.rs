@@ -74,6 +74,13 @@ fn the_manifest_covers_each_tier_and_the_embedding_model_with_a_licence() {
         assert!(!entry.licence.is_empty() && entry.file_name.to_ascii_lowercase().ends_with(".gguf"), "{role:?}");
     }
     assert_eq!(model_for(ModelRole::Generation(Tier::Ram16Gb)).unwrap().licence, "Apache-2.0");
+    assert_eq!(
+        model_for(ModelRole::Generation(Tier::Ram16Gb)).unwrap().pin,
+        Pin::Sha256 {
+            hex: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+            size_bytes: 5_027_783_488,
+        }
+    );
     assert_eq!(model_for(ModelRole::Embedding).unwrap().licence, "LicenseRef-Gemma-Terms-of-Use");
 }
 

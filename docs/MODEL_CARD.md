@@ -5,8 +5,12 @@ trains no model. It runs third-party open models on the user's PC and, only if a
 turns it on, a cloud model (Mode B). This card covers how KotevIQ uses each model, the limits it
 puts on them, and how they are evaluated.
 
-**Status on 2026-11-26.** No default model is chosen, no model file is pinned by hash, and no
-evaluation has run. Every number below is a target from the specification, not a measurement.
+**Status on 2026-12-19.** The 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`, Apache-2.0)
+is pinned by size (`5,027,783,488` bytes) and SHA-256 in `crates/kotev-ai/src/manifest.rs` and
+has been benchmarked on one 16 GB CPU-only laptop (Intel Core i7-1355U) against the three
+synthetic golden tenders via `llama-server b13501`. The 8 GB, 32 GB and embedding models remain
+unpinned, and no real tender has run yet. Targets below come from the specification; measured
+figures appear in [Quantitative analyses](#quantitative-analyses).
 
 ## Model details
 
@@ -23,7 +27,8 @@ evaluation has run. Every number below is a target from the specification, not a
 - `llama-server` is a sidecar that listens on 127.0.0.1 on a random port with a per-session key,
   and stops when the app exits.
 - Each model file is pinned by size and SHA-256 in `crates/kotev-ai/src/manifest.rs`. A file
-  whose hash is not pinned refuses to load. Today no hash is pinned.
+  whose hash is not pinned refuses to load. Today `Qwen3-8B-Q4_K_M.gguf` (16 GB tier) is pinned;
+  the remaining three manifest entries stay unset until benchmarked and cleared.
 - Licences, suppliers and hashes are recorded in the AI bill of materials,
   [`governance/ai_risk_manifest.yaml`](../governance/ai_risk_manifest.yaml), and the licence
   rule is [ADR-0011](adr/ADR-0011-model-and-data-licences.md).
@@ -116,10 +121,41 @@ card has not reviewed those descriptions.
 
 ## Quantitative analyses
 
-None yet. Nothing in this card has been measured on real tenders or real laptops. The
-specification cites a third-party estimate of 8 to 15 tokens per second for Qwen3-8B at Q4 on a
-16 GB laptop without a GPU. KotevIQ has not measured it. The three-laptop benchmark decides the
-default model (ADR-0022, decision 5).
+First single-laptop CPU measurement recorded on **2026-12-19** on an Intel Core i7-1355U (10
+physical cores: 2 P-cores + 8 E-cores, 12 threads, 15W U-series, 15 GiB RAM, Debian 13, no
+discrete GPU, CPU backend `libggml-cpu-alderlake.so`) running `llama-server` `b13501` (`1.2.0-dev`,
+commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3-8B-GGUF` rev
+`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes):
+
+- **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 2 -fa 1`):**
+  - `-t 2`: 15.80 tok/s prompt, 3.40 tok/s generation
+  - `-t 4`: 13.94 tok/s prompt, 2.62 tok/s generation (hybrid P/E barrier drag)
+  - `-t 6`: 17.94 tok/s prompt, 2.97 tok/s generation
+  - `-t 8`: 22.50 tok/s prompt, **5.06 tok/s generation** (~23.7 GiB/s effective DRAM read of the 4.68 GiB model)
+  - `-t 10`: **25.65 tok/s prompt**, 4.72 tok/s generation
+- **Five alternating trials (`kotev-eval` release build, `-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off`):**
+  - Keyword fallback (`--set full`, 3 tenders): **63.34 ms median** (range 43.52–73.82 ms, 0 errors).
+  - Live `Qwen3-8B-Q4_K_M` single-clause JSON classification: **5.63 tok/s median** (range
+    5.46–5.91 tok/s), **14.14 s/clause median** (range 8.29–14.77 s, 109-token system prompt
+    prefix cache hit, 0 errors, unauthenticated request refused with HTTP 401).
+- **Full 3-tender synthetic evaluation (`kotev-eval --set full --verify-model ... --llama-url ...`):**
+  - **123/123 model calls succeeded (`0` errors, `0` schema failures)** in **1,835.78 s** (30m
+    36s; 1,832.43 s in inference, 3.35 s in 5 GB SHA-256 verification and domain scoring).
+  - Across all 123 clauses: **5.43 tok/s median** generation (range 3.50–5.98 tok/s, 8,385
+    generated tokens), **23.68 tok/s median** prompt eval (range 16.81–38.28 tok/s, 5,818 prompt
+    tokens), process RSS **8,360–9,070 MiB** (AVX-VNNI weight repacking alongside mmap buffers).
+  - Accuracy vs keyword baseline: answers **47/81 (58.0%)** (unchanged; lexical matcher does not
+    call the model), mandatory recall **95/108 (88.0%)** (unchanged), decoys **23/23 (100%)**,
+    confident wrong "met" **0** (all guardrails held including on planted prompt-injection clauses),
+    department routing **62/100 (62.0%) vs 65/100 (65.0%)** (`t02` rose from 51.9% to 66.7%, while
+    `t01` fell 74.4% to 71.8% and `t03` fell 64.7% to 47.1%), mandatory/pass-fail flag agreement
+    **96/100 (96.0%)** with 28 false `pass_fail`/mandatory overrides from the zero-shot prompt.
+- **Finding for ADR-0022 decision 5 (`AIR-11`):** The specification's unmeasured estimate of 8–15
+  tok/s for `Qwen3-8B` Q4 on a 16 GB laptop without a GPU was **not met** on this 15W U-series CPU
+  (5.43 tok/s sustained, ~10 min per 40-clause tender, ~8.4–9.1 GiB RSS). The remaining two
+  reference laptops (8 GB and 32 GB tiers) remain unmeasured, so the default model choice stays
+  open pending prompt refinement (explicit department and `pass_fail` definitions) and multi-laptop
+  testing.
 
 ## Ethical considerations
 

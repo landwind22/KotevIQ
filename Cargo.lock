@@ -2684,6 +2684,7 @@ name = "kotev-eval"
 version = "0.1.0"
 dependencies = [
  "jiff 1.0.3",
+ "kotev-ai",
  "kotev-app",
  "kotev-domain",
  "kotev-sectionalizer",

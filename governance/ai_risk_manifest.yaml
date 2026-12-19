@@ -131,7 +131,11 @@ risks:
       - owasp_llm03_a_tampered_model_is_refused
       - owasp_llm03_a_model_of_the_wrong_size_is_refused_before_hashing
       - owasp_llm03_an_unset_hash_refuses_to_load_instead_of_skipping_the_check
-    status: check built; no model hash is pinned and pack signing is not built
+      - owasp_llm03_cli_refuses_tampered_model_file_when_verify_model_is_given
+    status: >-
+      check built and verified on real 5.03 GB Qwen3-8B-Q4_K_M.gguf (16 GB tier pinned in
+      crates/kotev-ai/src/manifest.rs); 8 GB, 32 GB and embedding models remain unpinned and pack
+      signing is not built
 
   - id: AIR-07
     title: A model licence that the product cannot honour
@@ -195,7 +199,10 @@ risks:
       three-laptop benchmark decides the default model.
     verified_by:
       - none-yet
-    status: open; the benchmark has not run
+    status: >-
+      first 16 GB CPU laptop benchmark completed 2026-12-19 (i7-1355U, Qwen3-8B-Q4_K_M.gguf,
+      llama-server b13501): 5.43 tok/s median, 8.4-9.1 GiB RSS, 30.6 min for 3 synthetic tenders
+      (below the 8-15 tok/s spec estimate); 8 GB and 32 GB reference laptops still open
 
   - id: AIR-12
     title: Over-trust by the person approving suggestions
@@ -231,8 +238,9 @@ aibom_inventory:
       role: generation, 16 GB laptops
       supplier: Qwen team, Alibaba Cloud
       licence: Apache-2.0
-      version: unpinned
-      hash: unset
+      version: rev-7c41481f57cb95916b40956ab2f0b139b296d974
+      hash: sha256:d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+      note: 5,027,783,488 bytes; verified and benchmarked on CPU 2026-12-19.
     - bom_ref: model-qwen3-14b
       type: machine-learning-model
       name: Qwen3-14B-Q4_K_M.gguf
@@ -274,8 +282,9 @@ aibom_inventory:
       role: local inference sidecar on 127.0.0.1
       supplier: ggml-org
       licence: MIT
-      version: unpinned
-      hash: unset
+      version: b13501 (1.2.0-dev, commit 76559a2ae)
+      hash: sha256:992741bbf35f20319515fa5d269d194157ae29213f2e7c9a87d64d4cfcafccf9
+      note: Hash covers official llama-b13501-bin-ubuntu-x64.tar.gz release archive; Windows/macOS builds unpinned.
     - bom_ref: lib-docling
       type: library
       name: docling

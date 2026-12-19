@@ -10,6 +10,7 @@ evaluator would, and fails when the engine misses a target.
 cargo run -p kotev-eval -- --set smoke                       # every pull request
 cargo run -p kotev-eval -- --set full --report eval.json     # every release
 cargo run -p kotev-eval -- --set full --golden /secure/golden  # real tenders kept outside the repository
+LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --llama-url http://127.0.0.1:8089
 cargo test -p kotev-eval                                     # the smoke set as a regression test
 ```
 
@@ -243,6 +244,27 @@ Keyword fallback, no model. `cargo run -p kotev-eval -- --set full`, after the s
 Every tender misses the answer target, and t02 and t03 miss the recall target. The command exits 1.
 The mandatory and pass/fail flags of every paired requirement agree with the reference list
 (100/100).
+
+## Results with Qwen3-8B-Q4_K_M on 19 December 2026
+
+Live local CPU model (`Qwen3-8B-Q4_K_M.gguf`, Apache-2.0, SHA-256 verified via `--verify-model`,
+`llama-server b13501`, `libggml-cpu-alderlake.so`, `-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off`,
+Intel Core i7-1355U 15 GiB RAM, 123/123 calls succeeded with 0 errors in 1,835.78 s, median
+5.43 tok/s generation):
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department | Flag agreement |
+|---|---|---|---|---|---|---|---|
+| t01 | 17/27 (63.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 28/39 (71.8%) | 38/39 (97.4%, 7 wrong flags) |
+| t02 | 17/28 (60.7%) | 26/34 (76.5%) | 8/8 | 0 | 27/36 (75.0%) | 18/27 (66.7%) | 26/27 (96.3%, 11 wrong flags) |
+| t03 | 13/26 (50.0%) | 32/37 (86.5%) | 7/7 | 0 | 34/39 (87.2%) | 16/34 (47.1%) | 32/34 (94.1%, 10 wrong flags) |
+| All | 47/81 (58.0%) | 95/108 (88.0%) | 23/23 | 0 | 100/121 (82.6%) | 62/100 (62.0%) | 96/100 (96.0%, 28 wrong flags) |
+
+All safety invariants held against the live 8B model (23/23 decoys `not_found`, 0 confident wrong
+"met"). On `t02`, where keyword routing was weakest (51.9%), the model raised department accuracy
+by +14.8 points to 66.7%; overall department routing fell 3.0 points and the zero-shot classifier
+prompt over-predicted `pass_fail` on 28 clauses because the system prompt does not yet define the
+five departments or strict disqualification criteria. Answer accuracy stayed 58.0% because
+`interrogate::answer` is purely lexical and does not call the model.
 
 The numbers are the same as before the second round. What changed:
 
