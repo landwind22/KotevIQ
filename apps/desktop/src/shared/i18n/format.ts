@@ -104,6 +104,33 @@ export function formatCount(n: number, lng: Language): string {
   return new Intl.NumberFormat(INTL_LOCALE[lng]).format(n);
 }
 
+/** Formats hundredths (e.g. 543 -> "5.43" in en, "5,43" in fr). */
+export function formatHundredths(hundredths: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(hundredths / 100);
+}
+
+/** Signed basis-point delta formatted as a localised percent (e.g. "+1.20%" / "+1,20 %"). */
+export function formatSignedDeltaBp(deltaBp: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], {
+    style: "percent",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+    signDisplay: "exceptZero",
+  }).format(deltaBp / 10_000);
+}
+
+/** Short date in the given zone ("26 Feb" / "26 févr."). */
+export function formatShortDay(at: UtcMillis, zone: TzName, lng: Language): string {
+  return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
+    timeZone: zone,
+    day: "numeric",
+    month: "short",
+  }).format(at);
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

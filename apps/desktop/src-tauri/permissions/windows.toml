@@ -3,10 +3,36 @@
 
 [[set]]
 identifier = "main-window"
-description = "The five read commands the interface calls (session, sync status, Authority Desk, own section, open a source page) and the two of the enrolment screen (this PC's keys, pin the Authority's key)."
-permissions = ["allow-session", "allow-sync-status", "allow-authority-desk", "allow-my-section", "allow-open-source", "allow-this-pc", "allow-pin-authority"]
+description = "The commands the main desktop window calls for Authority Desk, Section Workspace, Readiness Detail, Final Polish, Alerts, Pilot Metrics and enrolment."
+permissions = [
+  "allow-session",
+  "allow-sync-status",
+  "allow-authority-desk",
+  "allow-my-section",
+  "allow-open-source",
+  "allow-this-pc",
+  "allow-pin-authority",
+  "allow-readiness-detail",
+  "allow-final-polish",
+  "allow-decide-suggestion",
+  "allow-release-bid",
+  "allow-alerts-delivery",
+  "allow-pilot-metrics",
+  "allow-heritage-search",
+  "allow-update-requirement-status",
+  "allow-attach-evidence",
+  "allow-log-missing-item",
+  "allow-set-section-publishable",
+]
 
 [[set]]
 identifier = "polish-window"
-description = "Final Polish: the session, the Authority Desk it polishes, and opening a cited source page."
-permissions = ["allow-session", "allow-authority-desk", "allow-open-source"]
+description = "Final Polish: the session, the Authority Desk it polishes, tracked-change decisions, release, and opening a cited source page."
+permissions = [
+  "allow-session",
+  "allow-authority-desk",
+  "allow-open-source",
+  "allow-final-polish",
+  "allow-decide-suggestion",
+  "allow-release-bid",
+]

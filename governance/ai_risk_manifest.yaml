@@ -219,7 +219,11 @@ risks:
     verified_by:
       - fr_42_every_score_comes_with_its_reason
       - shows each requirement's status and opens its source clause and page in one click
-    status: partly built; the Final Polish view is not built
+      - air_12_labels_every_ai_suggestion_shows_four_checks_and_enforces_c_09_refusals
+    status: >-
+      mitigated in code for Final Polish tracked-change review (EU AI Act Art. 14/50 AI labels,
+      four-check matrix, C-09 source refusal, keyboard review), Readiness Detail and score
+      explanations; pilot calibration on real tenders remains open
 
 # AI bill of materials in CycloneDX 1.7 terms. Each entry maps to a CycloneDX component:
 # `type` is the component type, `licence` an SPDX expression or a LicenseRef, `hash` a SHA-256

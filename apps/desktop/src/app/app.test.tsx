@@ -18,11 +18,28 @@ describe("App shell", () => {
     ["final-polish", "Final Polish"],
     ["alerts", "Alerts and delivery"],
     ["pilot-metrics", "Pilot metrics"],
-  ])("routes %s to a placeholder with its heading and nothing invented", async (path, heading) => {
-    await renderApp({ path: at(path) });
+  ])("routes %s to its built screen with its heading and zero axe violations", async (path, heading) => {
+    const { missingKeys } = await renderApp({ path: at(path) });
     expect(await screen.findByRole("heading", { level: 1, name: heading })).toBeTruthy();
-    expect(screen.getByText("This screen is not built yet.")).toBeTruthy();
+    expect(missingKeys).toEqual([]);
     await expectNoAxeViolations();
+  });
+
+  it("surfaces N-19 clock skew, N-17 sync integrity, and unchecked succession alerts in the header", async () => {
+    const world = sampleWorld();
+    world.sync.last_pass = {
+      at: Date.parse("2027-02-26T08:54:00Z"),
+      n_17: true,
+      n_19: true,
+      succession_unchecked: 2,
+      failure: { code: "unavailable", message: "offline" },
+    };
+    await renderApp({ world, path: at("desk") });
+    const alert = await screen.findByRole("alert", { name: "Sync and clock integrity alerts" });
+    expect(alert.textContent).toContain("Clock skew detected (N-19)");
+    expect(alert.textContent).toContain("Sync integrity warning (N-17)");
+    expect(alert.textContent).toContain("Unchecked succession events: 2");
+    expect(alert.textContent).toContain("unavailable");
   });
 
   it("shows the approved privacy wording word for word", async () => {

@@ -6,18 +6,27 @@ import {
   type RouterHistory,
   redirect,
 } from "@tanstack/react-router";
+import { type ComponentType, lazy, Suspense } from "react";
 import { type Api, CoreRefusal } from "../bindings/api";
 import { TenderId } from "../bindings/schema";
-import { AlertsScreen } from "../features/alerts/AlertsScreen";
 import { DeskScreen } from "../features/authority-desk/DeskScreen";
-import { EnrolScreen } from "../features/enrolment/EnrolScreen";
-import { FinalPolishScreen } from "../features/final-polish/FinalPolishScreen";
-import { PilotMetricsScreen } from "../features/pilot-metrics/PilotMetricsScreen";
-import { ReadinessScreen } from "../features/readiness/ReadinessScreen";
 import { SectionWorkspaceScreen } from "../features/section-workspace/SectionWorkspaceScreen";
 import { sessionQuery } from "../shared/core";
 import { BareShell, ErrorScreen, NoTender, Shell } from "./Shell";
 import { SCREENS_BY_ROLE, type Screen } from "./screens";
+
+// Secondary routes split into separate chunks so first paint parses only the landing workspace.
+const EnrolScreen = lazy(() => import("../features/enrolment/EnrolScreen").then((m) => ({ default: m.EnrolScreen })));
+const ReadinessScreen = lazy(() =>
+  import("../features/readiness/ReadinessScreen").then((m) => ({ default: m.ReadinessScreen })),
+);
+const FinalPolishScreen = lazy(() =>
+  import("../features/final-polish/FinalPolishScreen").then((m) => ({ default: m.FinalPolishScreen })),
+);
+const AlertsScreen = lazy(() => import("../features/alerts/AlertsScreen").then((m) => ({ default: m.AlertsScreen })));
+const PilotMetricsScreen = lazy(() =>
+  import("../features/pilot-metrics/PilotMetricsScreen").then((m) => ({ default: m.PilotMetricsScreen })),
+);
 
 interface RouterContext {
   api: Api;
@@ -56,7 +65,9 @@ const enrolRoute = createRoute({
   },
   component: () => (
     <BareShell>
-      <EnrolScreen />
+      <Suspense fallback={null}>
+        <EnrolScreen />
+      </Suspense>
     </BareShell>
   ),
 });
@@ -85,7 +96,7 @@ const tenderRoute = createRoute({
   },
 });
 
-function screenRoute<P extends Screen>(path: P, Component: (props: { tenderId: TenderId }) => React.ReactNode) {
+function screenRoute<P extends Screen>(path: P, Component: ComponentType<{ tenderId: TenderId }>) {
   const route = createRoute({
     getParentRoute: () => tenderRoute,
     path,

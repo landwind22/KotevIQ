@@ -2,7 +2,22 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import { type Api, ContractError, CoreRefusal, createApi } from "./api";
 import { ids, leadWorld, type MemoryWorld, memoryCore, sampleWorld, unenrolledWorld } from "./memory";
-import { AuthorityDesk, SectionWorkspace, Session, SyncStatus, TenderId, ThisPc } from "./schema";
+import {
+  AlertsDelivery,
+  AuthorityDesk,
+  DocId,
+  FinalPolish,
+  HeritageSearch,
+  PilotMetrics,
+  ReadinessDetail,
+  SectionWorkspace,
+  Session,
+  SourcePage,
+  SuggestionId,
+  SyncStatus,
+  TenderId,
+  ThisPc,
+} from "./schema";
 
 const tenderId = TenderId.parse(ids.tender);
 const apiFor = (world: MemoryWorld): Api => createApi(memoryCore(world).transport);
@@ -116,9 +131,60 @@ describe("the bindings contract", () => {
       const nested = [def.element, def.innerType, def.in, def.out, ...options, ...shape.map(([, child]) => child)];
       nested.filter(isSchema).forEach(walk);
     };
-    [AuthorityDesk, SectionWorkspace, Session, SyncStatus, ThisPc].forEach(walk);
+    [
+      AuthorityDesk,
+      SectionWorkspace,
+      Session,
+      SyncStatus,
+      ThisPc,
+      SourcePage,
+      ReadinessDetail,
+      FinalPolish,
+      AlertsDelivery,
+      PilotMetrics,
+      HeritageSearch,
+    ].forEach(walk);
     expect(keys.has("file_name")).toBe(true);
     expect([...keys].filter((k) => /path|dir|folder|location|url/i.test(k))).toEqual([]);
+  });
+
+  it("c_09_refuses_an_accepted_suggestion_without_sources_or_passing_checks", async () => {
+    const world = sampleWorld();
+    const blocked = world.finalPolish.suggestions.find((s) => s.suggestion_id === ids.suggestion.ltiNoSource);
+    if (!blocked) throw new Error("fixture changed");
+    blocked.state = "accepted";
+    const error = await refusal(apiFor(world).finalPolish({ tenderId }));
+    expect(error.issues.map((i) => i.message)).toEqual(["accepted suggestion violates C-09"]);
+  });
+
+  it("c_10_refuses_final_polish_decisions_from_a_department_lead", async () => {
+    const api = apiFor(leadWorld());
+    await expect(
+      api.decideSuggestion({
+        tenderId,
+        suggestionId: SuggestionId.parse(ids.suggestion.routeSurvey),
+        accepted: true,
+      }),
+    ).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(api.releaseBid({ tenderId })).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("c_11_refuses_open_source_for_another_departments_page_from_a_department_lead", async () => {
+    const api = apiFor(leadWorld());
+    // Page 21 belongs to HSE (allowed); page 14 belongs to QA/QC (refused).
+    const hsePage = await api.openSource({ docId: DocId.parse(ids.doc.itt), page: 21 });
+    expect(hsePage.clauses.every((c) => c.req_id === ids.req.iso45001)).toBe(true);
+    await expect(api.openSource({ docId: DocId.parse(ids.doc.itt), page: 14 })).rejects.toMatchObject({
+      code: "not_allowed",
+    });
+  });
+
+  it("enforces_decision_finality_on_already_decided_suggestions", async () => {
+    const api = apiFor(sampleWorld());
+    const alreadyAccepted = SuggestionId.parse(ids.suggestion.wpsAccepted);
+    await expect(
+      api.decideSuggestion({ tenderId, suggestionId: alreadyAccepted, accepted: false }),
+    ).rejects.toMatchObject({ code: "refused" });
   });
 });
 

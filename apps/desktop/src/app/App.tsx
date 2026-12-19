@@ -3,6 +3,7 @@ import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import type { Api } from "../bindings/api";
+import type { SampleController } from "../bindings/sample-scenarios";
 import { CoreProvider } from "../shared/core";
 import { createI18n } from "../shared/i18n";
 import type { Language } from "../shared/i18n/format";
@@ -13,10 +14,11 @@ export interface AppProps {
   language?: Language;
   history?: RouterHistory;
   clock?: () => number;
+  sample?: SampleController | null;
   onMissingKey?: (key: string) => void;
 }
 
-export function App({ api, language = "en", history, clock, onMissingKey }: AppProps) {
+export function App({ api, language = "en", history, clock, sample, onMissingKey }: AppProps) {
   const [{ queryClient, router, i18n }] = useState(() => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 10_000 } } });
     return {
@@ -27,7 +29,7 @@ export function App({ api, language = "en", history, clock, onMissingKey }: AppP
   });
   return (
     <I18nextProvider i18n={i18n}>
-      <CoreProvider api={api} {...(clock ? { clock } : {})}>
+      <CoreProvider api={api} {...(clock ? { clock } : {})} sample={sample ?? null}>
         <QueryClientProvider client={queryClient}>
           <RouterProvider router={router} />
         </QueryClientProvider>

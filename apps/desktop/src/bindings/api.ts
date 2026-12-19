@@ -4,14 +4,26 @@
 // or calling invoke( anywhere else. Every reply is parsed before the interface sees it.
 import type { z } from "zod";
 import {
+  AlertsDelivery,
   AuthorityDesk,
   type CodeSymbols,
   CommandError,
   type DocId,
   type ErrorCode,
+  type EvidenceForm,
+  FinalPolish,
+  HeritageSearch,
   type PageNo,
+  PilotMetrics,
+  type PlainDate,
+  ReadinessDetail,
+  type ReqId,
+  type RequirementStatus,
   SectionWorkspace,
   Session,
+  type Sha256Hex,
+  SourcePage,
+  type SuggestionId,
   SyncStatus,
   type TenderId,
   ThisPc,
@@ -26,10 +38,37 @@ export interface Api {
   authorityDesk(args: { tenderId: TenderId }): Promise<AuthorityDesk>;
   /** The section the signed-in key owns. The core decides which, so a lead cannot ask for another. */
   mySection(args: { tenderId: TenderId }): Promise<SectionWorkspace>;
-  /** Opens a tender document at a page in the core's viewer. The interface never sees the file. */
-  openSource(args: { docId: DocId; page: PageNo }): Promise<void>;
+  /** Opens a tender document at a page and returns its verified display view. Never carries a path. */
+  openSource(args: { docId: DocId; page: PageNo }): Promise<SourcePage>;
   thisPc(): Promise<ThisPc>;
   pinAuthority(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
+  readinessDetail(args: { tenderId: TenderId }): Promise<ReadinessDetail>;
+  finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
+  decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
+  releaseBid(args: { tenderId: TenderId }): Promise<FinalPolish>;
+  alertsDelivery(args: { tenderId: TenderId }): Promise<AlertsDelivery>;
+  pilotMetrics(args: { tenderId: TenderId }): Promise<PilotMetrics>;
+  heritageSearch(args: { tenderId: TenderId; query: string }): Promise<HeritageSearch>;
+  updateRequirementStatus(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    status: RequirementStatus;
+  }): Promise<SectionWorkspace>;
+  attachEvidence(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    contentHash: Sha256Hex;
+    form: EvidenceForm;
+    docDate: PlainDate | null;
+    expiresOn: PlainDate | null;
+  }): Promise<SectionWorkspace>;
+  logMissingItem(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    brief: string;
+    dueDate: PlainDate | null;
+  }): Promise<SectionWorkspace>;
+  setSectionPublishable(args: { tenderId: TenderId; publishable: boolean }): Promise<SectionWorkspace>;
 }
 
 export class ContractError extends Error {
@@ -72,12 +111,21 @@ export function createApi(raw: Transport): Api {
     syncStatus: () => call(transport, SyncStatus, "sync_status"),
     authorityDesk: (args) => call(transport, AuthorityDesk, "authority_desk", args),
     mySection: (args) => call(transport, SectionWorkspace, "my_section", args),
-    openSource: async (args) => {
-      await transport("open_source", args);
-    },
+    openSource: (args) => call(transport, SourcePage, "open_source", args),
     thisPc: () => call(transport, ThisPc, "this_pc"),
     pinAuthority: async ({ directory, fingerprintCode }) => {
       await transport("pin_authority", { directory: Array.from(new Uint8Array(directory)), fingerprintCode });
     },
+    readinessDetail: (args) => call(transport, ReadinessDetail, "readiness_detail", args),
+    finalPolish: (args) => call(transport, FinalPolish, "final_polish", args),
+    decideSuggestion: (args) => call(transport, FinalPolish, "decide_suggestion", args),
+    releaseBid: (args) => call(transport, FinalPolish, "release_bid", args),
+    alertsDelivery: (args) => call(transport, AlertsDelivery, "alerts_delivery", args),
+    pilotMetrics: (args) => call(transport, PilotMetrics, "pilot_metrics", args),
+    heritageSearch: (args) => call(transport, HeritageSearch, "heritage_search", args),
+    updateRequirementStatus: (args) => call(transport, SectionWorkspace, "update_requirement_status", args),
+    attachEvidence: (args) => call(transport, SectionWorkspace, "attach_evidence", args),
+    logMissingItem: (args) => call(transport, SectionWorkspace, "log_missing_item", args),
+    setSectionPublishable: (args) => call(transport, SectionWorkspace, "set_section_publishable", args),
   };
 }

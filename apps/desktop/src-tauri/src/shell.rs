@@ -2,8 +2,9 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kotev_domain::ids::{DocId, WorkpackId};
-use kotev_domain::tender::PageNo;
+use kotev_domain::ids::{DocId, ReqId, SuggestionId, WorkpackId};
+use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
+use kotev_domain::time::PlainDate;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::plugin::TauriPlugin;
@@ -15,6 +16,7 @@ use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
 use crate::navigation::is_app_url;
 use crate::reminders::{Addresses, Routes, WINDOW_TICK, WindowTick, default_data_dir};
+use crate::views::AttachEvidenceInput;
 
 /// The core every command reaches.
 struct Core(Arc<App>);
@@ -67,12 +69,10 @@ async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<Value, C
 
 #[tauri::command]
 #[specta::specta]
-async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result<(), CommandError> {
+async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result<Value, CommandError> {
     let doc_id: DocId = parse(&doc_id)?;
     let page = PageNo::new(page).ok_or(INVALID)?;
-    // shortcut: the viewer window is not built, so the page is checked for this key and nothing
-    // opens yet; open the viewer on the returned SourcePage once it exists.
-    on_core(core, move |app| app.open_source(doc_id, page).map(|_| ())).await.map(|_| ())
+    on_core(core, move |app| app.source_page(doc_id, page)).await
 }
 
 #[tauri::command]
@@ -89,6 +89,145 @@ async fn pin_authority(
     fingerprint_code: String,
 ) -> Result<(), CommandError> {
     on_core(core, move |app| app.pin_authority(&directory, &fingerprint_code)).await.map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.readiness_detail(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn final_polish(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.final_polish(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn decide_suggestion(
+    core: State<'_, Core>,
+    tender_id: String,
+    suggestion_id: String,
+    accepted: bool,
+) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let suggestion_id: SuggestionId = parse(&suggestion_id)?;
+    on_core(core, move |app| app.decide_suggestion(tender_id, suggestion_id, accepted)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.release_bid(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn alerts_delivery(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.alerts_delivery(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn pilot_metrics(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.pilot_metrics(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn heritage_search(core: State<'_, Core>, tender_id: String, query: String) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.heritage_search(tender_id, &query)).await
+}
+
+fn parse_req_status(value: &str) -> Result<RequirementStatus, CommandError> {
+    match value {
+        "extracted" => Ok(RequirementStatus::Extracted),
+        "assigned" => Ok(RequirementStatus::Assigned),
+        "in_progress" => Ok(RequirementStatus::InProgress),
+        "met" => Ok(RequirementStatus::Met),
+        "partly_met" => Ok(RequirementStatus::PartlyMet),
+        "not_met" => Ok(RequirementStatus::NotMet),
+        "not_found" => Ok(RequirementStatus::NotFound),
+        _ => Err(INVALID),
+    }
+}
+
+fn parse_evidence_form(value: &str) -> Result<EvidenceForm, CommandError> {
+    match value {
+        "extract" => Ok(EvidenceForm::Extract),
+        "whole_file" => Ok(EvidenceForm::WholeFile),
+        _ => Err(INVALID),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn update_requirement_status(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    status: String,
+) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let status = parse_req_status(&status)?;
+    on_core(core, move |app| app.update_requirement_status(tender_id, req_id, status)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn attach_evidence(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    content_hash: String,
+    form: String,
+    doc_date: Option<String>,
+    expires_on: Option<String>,
+) -> Result<Value, CommandError> {
+    let input = AttachEvidenceInput {
+        tender_id: parse(&tender_id)?,
+        req_id: parse(&req_id)?,
+        content_hash: Sha256Hex::parse(&content_hash).map_err(|_| INVALID)?,
+        form: parse_evidence_form(&form)?,
+        doc_date: doc_date.as_deref().map(parse::<PlainDate>).transpose()?,
+        expires_on: expires_on.as_deref().map(parse::<PlainDate>).transpose()?,
+    };
+    on_core(core, move |app| app.attach_evidence(input)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn log_missing_item(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    brief: String,
+    due_date: Option<String>,
+) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let brief = NonEmptyText::new(&brief).map_err(|_| INVALID)?;
+    let due_date = due_date.as_deref().map(parse::<PlainDate>).transpose()?;
+    on_core(core, move |app| app.log_missing_item(tender_id, req_id, brief, due_date)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn set_section_publishable(
+    core: State<'_, Core>,
+    tender_id: String,
+    publishable: bool,
+) -> Result<Value, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.set_section_publishable_view(tender_id, publishable)).await
 }
 
 /// The only two programs the app may start.
@@ -175,7 +314,18 @@ pub fn run() -> ExitCode {
         my_section,
         open_source,
         this_pc,
-        pin_authority
+        pin_authority,
+        readiness_detail,
+        final_polish,
+        decide_suggestion,
+        release_bid,
+        alerts_delivery,
+        pilot_metrics,
+        heritage_search,
+        update_requirement_status,
+        attach_evidence,
+        log_missing_item,
+        set_section_publishable
     ]);
     // shortcut: this export has never succeeded, because `serde_json::Value` holds i64 and u64,
     // which specta-typescript refuses, so a failure is reported and the window opens anyway; make

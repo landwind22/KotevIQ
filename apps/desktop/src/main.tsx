@@ -2,16 +2,16 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import { createApi } from "./bindings/api";
-import { coreClock, coreTransport } from "./bindings/core";
+import { createCoreRuntime } from "./bindings/core";
 import "./shared/ui/theme.css";
 
-const api = createApi(coreTransport());
-const clock = coreClock();
+const runtime = createCoreRuntime();
+const api = createApi(runtime.transport);
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("index.html has no #root element");
 createRoot(root).render(
   <StrictMode>
-    <App api={api} clock={clock} />
+    <App api={api} clock={runtime.clock} sample={runtime.sample} />
   </StrictMode>,
 );
