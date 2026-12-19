@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0057
 date: 2026-11-26
 decision-makers: repository owner, delegated to the engineering lead
 ---

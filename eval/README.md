@@ -10,6 +10,7 @@ evaluator would, and fails when the engine misses a target.
 cargo run -p kotev-eval -- --set smoke                       # every pull request
 cargo run -p kotev-eval -- --set full --report eval.json     # every release
 cargo run -p kotev-eval -- --set full --golden /secure/golden  # real tenders kept outside the repository
+LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --llama-url http://127.0.0.1:8089
 cargo test -p kotev-eval                                     # the smoke set as a regression test
 ```
 
@@ -342,6 +343,35 @@ Other defects the run shows:
 Wrong answers on the smoke tenders: t01 Q01, Q02, Q04, Q08, Q11, Q12, Q13, Q15, Q18, Q19; t02
 Q01, Q02, Q08, Q09, Q11, Q12, Q14, Q16, Q17, Q19, Q20. All but t02 Q17 are "not found" for a
 requirement the tender holds.
+
+## Results with Qwen3-8B-Q4_K_M on 19 December 2026
+
+Single run (`n = 1`) against a live local CPU model (`Qwen3-8B-Q4_K_M.gguf`, Apache-2.0, SHA-256
+verified via `--verify-model`, `llama-server` `b13501`, `libggml-cpu-alderlake.so`, `-np 1 -c 2048
+-fa on -t 8 -tb 10 --reasoning off`, Intel Core i7-1355U 15 GiB RAM): `123/123` calls succeeded
+with `0` errors in `1,835.78 s` (`1,832.43 s` in inference, `3.35 s` in SHA-256 verification and
+domain scoring), generation `5.43 tok/s` median (range `3.50–5.98 tok/s`), prompt eval `23.68 tok/s`
+median (range `16.81–38.28 tok/s`), process RSS `8,360–9,070 MiB` (`8.2–8.9 GiB`). A separate
+26-second CPU/clock/thermal profile and `-r 5` thread sweep bound sustained decode jointly by DRAM
+memory bandwidth (plateau by 6 threads at `5.19 tok/s`) and the 15W package power envelope
+(P-cores at `2,289.6 MHz` median, E-cores at `1,700.0 MHz` median).
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department | Mandatory flag | Pass/fail flag |
+|---|---|---|---|---|---|---|---|---|
+| t01 | 17/27 (63.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 28/39 (71.8%) | 38/39 (97.4%) | 33/39 (84.6%) |
+| t02 | 17/28 (60.7%) | 26/34 (76.5%) | 8/8 | 0 | 27/36 (75.0%) | 18/27 (66.7%) | 26/27 (96.3%) | 17/27 (63.0%) |
+| t03 | 13/26 (50.0%) | 32/37 (86.5%) | 7/7 | 0 | 34/39 (87.2%) | 16/34 (47.1%) | 32/34 (94.1%) | 26/34 (76.5%) |
+| All | 47/81 (58.0%) | 95/108 (88.0%) | 23/23 | 0 | 100/121 (82.6%) | 62/100 (62.0%) | 96/100 (96.0%) | 76/100 (76.0%) |
+
+On `t02`, where keyword routing was weakest (`51.9%`), the model raised department accuracy by
+`+14.8` points to `66.7%`; overall department routing fell `3.0` points (`62/100` vs `65/100`, 38
+misrouted). The bare zero-shot classifier prompt produced `28` wrong flags (`24` false `pass_fail`
+overrides and `4` false `mandatory` overrides; `72/100` exact two-flag agreement) because the
+system prompt does not yet define the five departments or strict disqualification criteria. Answer
+accuracy stayed `58.0%`, decoys `23/23`, and confident wrong "met" `0` because
+`interrogate::answer` is purely lexical and marks all 81 golden answers low confidence regardless
+of the model; what the live 8B model exercised directly was JSON Schema enforcement, quote
+verification, and rule-strictness floors on `mandatory` and `pass_fail`.
 
 ## What a synthetic set cannot show
 

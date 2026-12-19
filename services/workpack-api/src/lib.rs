@@ -33,8 +33,8 @@
 //! # Deliberately not here yet
 //!
 //! - Production storage. [`Store`] is the seam for S3-compatible storage (`SeaweedFS` or
-//!   Garage) with PostgreSQL holding object IDs, sizes and times. [`FsStore`] and
-//!   [`MemoryStore`] implement it today.
+//!   Garage) or Sia `indexd` ([`SiaStore`], ADR-0056) with PostgreSQL holding object IDs, sizes
+//!   and times. [`FsStore`], [`MemoryStore`] and [`SiaStore`] implement it today.
 //! - Registry management over the API. The registry is a file read at start.
 //! - WebSocket notifications of new versions. Clients poll the index.
 
@@ -42,11 +42,13 @@ pub mod api;
 pub mod auth;
 pub mod fs_store;
 pub mod registry;
+pub mod sia_store;
 pub mod store;
 
 pub use api::{App, Clock, router};
 pub use fs_store::FsStore;
 pub use registry::{Registry, Role};
+pub use sia_store::{InMemorySiaClient, SiaBlobClient, SiaConfig, SiaObjectRef, SiaStats, SiaStore};
 pub use store::{IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError};
 
 /// Parses `text` only if it is the one spelling `T` writes for that value: no leading zeros,

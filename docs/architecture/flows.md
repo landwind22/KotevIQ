@@ -109,29 +109,46 @@ flowchart TD
     make["open_work_pack or rotate_key<br/>makes a fresh key"] --> commits["The creation or the rotation<br/>carries the key's commitment"]
     make --> grants["Sealed once to each active device<br/>and once to the recovery key"]
     grants -->|"put before the event<br/>that brings the key into use"| host[("keys/ in the Work Pack")]
-    host -->|"a PC's pull"| may{"Signed by a device<br/>that may grant this epoch?"}
-    may -->|"no"| refused["Refused and set aside.<br/>The Authority's PC grants the slot again"]
-    may -->|"yes"| reads{"Can the PC read the event<br/>that starts the epoch?"}
+    host -->|"a PC's pull"| may{"Signed by a device<br/>that may grant this slot<br/>of this epoch?"}
+    may -->|"no"| refused["Refused and set aside.<br/>A PC that may grant the slot<br/>grants it again"]
+    may -->|"yes"| contest{"Do two rotations of the sequencer<br/>name this epoch, on a fork<br/>that no take-over cut?"}
+    contest -->|"yes, and this PC<br/>holds no key of the epoch"| ahead["EPOCH_CONTESTED.<br/>The grant stays. The PC reads the listed events<br/>with the key in memory and keeps no key"]
+    contest -->|"no"| reads{"Can the PC read the event<br/>that starts the epoch?"}
     reads -->|"not yet"| waits["The grant stays in the folder<br/>and is checked again"]
     reads -->|"yes"| matches{"Does that event<br/>commit to this key?"}
-    matches -->|"no"| aside["KEY_NOT_COMMITTED.<br/>Set aside, and the Authority's PC<br/>grants the slot again"]
+    matches -->|"no"| aside["KEY_NOT_COMMITTED.<br/>Set aside, and a PC that may grant<br/>the slot grants it again"]
     matches -->|"yes"| kept["Kept in the store"]
     kept --> opens["Opens and seals<br/>the epoch's events"]
     kept -->|"the tender is shredded"| destroyed["Destroyed with the tender"]
 ```
 
 For epoch 1, the PC that created the tender or the Authority's PC may grant. For a later epoch,
-only the Authority's PC may. A rotation takes the first epoch above the tender's that no event
-this PC holds, no grant in the Work Pack and no key in this PC's store uses, so no epoch is used
-twice.
+the Authority's PC may grant every slot, and any other active PC may grant one slot, the
+Authority's PC's own. A new Authority PC gets a later key that way when its recovery grant is
+gone. A rotation takes the first epoch above the tender's that no event this PC holds, no grant
+in the Work Pack and no key in this PC's store uses, so no epoch is used twice.
 
-- **Code:** `open_work_pack`, `rotate_key`, `deliver_keys` and `recover_keys` in
+A PC keeps the key that it holds. A pull replaces a stored key in one case: a take-over cut the
+rotation that the key came from, and the counted rotation of that epoch commits to another key.
+While an epoch is contested, a PC with no key of it keeps none. The take-over that cuts the fork
+settles which rotation starts the epoch. The new Authority PC takes the key when it writes that
+take-over, and every other PC takes it once it holds the take-over.
+
+- **Code:** `open_work_pack`, `rotate_key`, `deliver_keys`, `take_key_grants`, `settled`,
+  `contested_epochs`, `take_over_removing` and `recover_keys` in
   `crates/kotev-sync/src/round.rs`, `grant::may_grant` in `crates/kotev-crypto/src/grant.rs`.
 - **Decisions:** [ADR-0013](../adr/ADR-0013-key-hierarchy-and-key-delivery.md),
   [ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md),
   [ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md),
-  [ADR-0051](../adr/ADR-0051-a-pc-finds-the-creation-by-the-name-a-first-key-grant-gives-and-a-file-it-cannot-read-does-not-hold-a-first-key-back.md).
+  [ADR-0051](../adr/ADR-0051-a-pc-finds-the-creation-by-the-name-a-first-key-grant-gives-and-a-file-it-cannot-read-does-not-hold-a-first-key-back.md),
+  [ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md).
 - **Held by:**
+  `adr_0053_a_later_key_goes_from_any_active_pc_to_the_authoritys_own_slot_and_to_no_other`,
+  `r53_f1_the_new_pc_never_keeps_the_key_of_the_thiefs_forked_rotation`,
+  `r53_f1_a_pc_listed_after_the_ceremony_takes_every_key_and_reads_the_tender`,
+  `r53_f1_a_rotation_from_a_pc_that_never_held_the_sequencer_role_contests_no_epoch`,
+  `r53_probe_a_removal_the_thief_writes_makes_no_pc_give_up_its_key`,
+  `a_held_key_the_counted_rotation_does_not_commit_to_is_replaced_by_the_one_it_does`,
   `uc_06_a_pc_with_only_its_identity_and_a_directory_takes_the_first_key_by_grant_and_reaches_the_creators_state`,
   `a_first_key_the_creation_does_not_commit_to_is_set_aside_and_granted_again`,
   `a_grant_of_a_key_the_counted_rotation_does_not_commit_to_is_refused_and_granted_again`,
@@ -221,7 +238,7 @@ flowchart TD
     shred -->|"yes"| purge["The tender is purged.<br/>Destroy its keys"]
     shred -->|"no"| files["Fetch the section files<br/>of the published versions"]
     files --> back["Put back each event and section file<br/>this PC holds that the listing lacks"]
-    back --> creation["On the Authority's PC: put back the creation<br/>when the stored copy does not open<br/>with the committed first key"]
+    back --> creation["On each PC that holds the creation and the first key:<br/>put the creation back when the listed copy<br/>does not open with that key"]
 ```
 
 A bad or missing object never blocks the others. An object that cannot be taken yet is listed as
@@ -229,7 +246,8 @@ waiting and read again on the next pull: its key or its device's directory entry
 it is missing, or the folder failed. Waiting raises no alert. An object refused for good is listed
 as refused, and `SyncReport::raises_n_17` is then true. It is also true when a stored event breaks
 a tender rule, a removed PC is still writing, the fold reports something new, a Work Pack's pull
-failed, or the Work Pack has been out of reach for more than an hour.
+failed, or the Work Pack has been out of reach for more than an hour. A grant of a contested key
+epoch is listed as refused too, on each pull until a take-over settles the epoch.
 
 An entry of the wrong kind never blocks a push or a pull. Where a folder belongs, a file or a link
 counts as missing. Where an object's file belongs, the listing passes over a folder or a link. The

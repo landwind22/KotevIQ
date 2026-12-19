@@ -5,8 +5,13 @@ trains no model. It runs third-party open models on the user's PC and, only if a
 turns it on, a cloud model (Mode B). This card covers how KotevIQ uses each model, the limits it
 puts on them, and how they are evaluated.
 
-**Status on 2026-11-26.** No default model is chosen, no model file is pinned by hash, and no
-evaluation has run. Every number below is a target from the specification, not a measurement.
+**Status on 2026-12-19.** Two models are pinned by size and SHA-256 in
+`crates/kotev-ai/src/manifest.rs` and benchmarked on one 16 GB CPU-only laptop (Intel Core
+i7-1355U) via `llama-server b13501`: the 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`,
+Apache-2.0, `5,027,783,488` bytes) and the multilingual embedding model (`bge-m3-q8_0.gguf`, MIT,
+`634,553,760` bytes, 1,024 dimensions, [ADR-0057](adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md)).
+The 8 GB and 32 GB generation models remain unpinned, and no real tender has run yet. Targets below
+come from the specification; measured figures appear in [Quantitative analyses](#quantitative-analyses).
 
 ## Model details
 
@@ -15,7 +20,7 @@ evaluation has run. Every number below is a target from the specification, not a
 | Generation, 8 GB laptops | Phi-4-mini (`Phi-4-mini-instruct-Q4_K_M.gguf`) | `llama-server` on the PC | MIT |
 | Generation, 16 GB laptops | Qwen3-8B (`Qwen3-8B-Q4_K_M.gguf`) | `llama-server` on the PC | Apache-2.0 |
 | Generation, the Authority's PC (32 GB or a GPU) | Qwen3-14B (`Qwen3-14B-Q4_K_M.gguf`). The specification also names Gemma 4 12B (Apache-2.0). | `llama-server` on the PC | Apache-2.0 |
-| Embeddings | EmbeddingGemma-300m (`embeddinggemma-300m-Q8_0.gguf`). Blocked on its licence; embeddinggemma-2 is the alternative. | `llama-server` on the PC | Gemma Terms of Use (not permissive). embeddinggemma-2: Apache-2.0. |
+| Embeddings | BAAI/bge-m3 (`bge-m3-q8_0.gguf`, `ggml-org/bge-m3-Q8_0-GGUF`, 1,024-dim dense multilingual, 8,192-token context) | `llama-server` on the PC | MIT |
 | Optional, hard document pages | Granite-Docling-258M | The parsing worker on the PC | Not recorded yet |
 | Mode B, optional | An open-weight model on the client's own server, or a commercial API the client chooses | Off the PC, only after counsel's opinion | The provider's contract |
 
@@ -23,7 +28,9 @@ evaluation has run. Every number below is a target from the specification, not a
 - `llama-server` is a sidecar that listens on 127.0.0.1 on a random port with a per-session key,
   and stops when the app exits.
 - Each model file is pinned by size and SHA-256 in `crates/kotev-ai/src/manifest.rs`. A file
-  whose hash is not pinned refuses to load. Today no hash is pinned.
+  whose hash is not pinned refuses to load. Today `Qwen3-8B-Q4_K_M.gguf` (16 GB tier) and
+  `bge-m3-q8_0.gguf` (embeddings) are pinned; the remaining two generation entries stay unset until
+  benchmarked and cleared.
 - Licences, suppliers and hashes are recorded in the AI bill of materials,
   [`governance/ai_risk_manifest.yaml`](../governance/ai_risk_manifest.yaml), and the licence
   rule is [ADR-0011](adr/ADR-0011-model-and-data-licences.md).
@@ -106,8 +113,9 @@ A golden set of 10 or more real tenders, including scanned tenders and lost bids
 the plan's blind protocol. The smoke set runs on every pull request and the full set on every
 release. Phase 0 collects the first three: one lost, one won and one scanned.
 
-**Not running yet.** The harness in `eval/` is being written and no real golden tender is in the
-repository, so the merge gate does not include the evaluation smoke set.
+**Synthetic smoke set only.** The harness in `eval/` runs three synthetic golden tenders via
+`kotev-eval` and `eval/tests/smoke.rs` in the merge gate. No real golden tender is in the
+repository yet.
 
 ## Training data
 
@@ -116,10 +124,111 @@ card has not reviewed those descriptions.
 
 ## Quantitative analyses
 
-None yet. Nothing in this card has been measured on real tenders or real laptops. The
-specification cites a third-party estimate of 8 to 15 tokens per second for Qwen3-8B at Q4 on a
-16 GB laptop without a GPU. KotevIQ has not measured it. The three-laptop benchmark decides the
-default model (ADR-0022, decision 5).
+First single-laptop CPU measurement recorded on **2026-12-19** on an Intel Core i7-1355U (10
+physical cores: 2 P-cores + 8 E-cores, 12 logical CPUs, 15W U-series, 15 GiB RAM, Debian 13, no
+discrete GPU, CPU backend `libggml-cpu-alderlake.so`) running `llama-server` `b13501` (`1.2.0-dev`,
+commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3-8B-GGUF` rev
+`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Production
+`llama_server_args` in `crates/kotev-ai/src/llama.rs` does not yet pass the tuned `-np 1 -c 2048
+-fa on -t 8 -tb 10 --reasoning off` flags; those flags were supplied directly to `llama-server` for
+these runs.
+
+- **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 5 -fa 1`, 5 repeats per thread count, host
+  `nproc = 12`, load average `0.74` before to `8.50` after):**
+  - `-t 2`: prompt median `26.72 tok/s` (range `20.36–26.84`), generation median `4.64 tok/s` (range `4.57–4.68`)
+  - `-t 4`: prompt median `21.35 tok/s` (range `20.53–21.50`), generation median `4.86 tok/s` (range `4.84–4.88`)
+  - `-t 6`: prompt median `24.25 tok/s` (range `23.52–24.87`), generation median **`5.19 tok/s`** (range `5.03–5.32`)
+  - `-t 8`: prompt median `23.67 tok/s` (range `23.62–24.17`), generation median **`5.17 tok/s`** (range `4.90–5.42`)
+  - `-t 10`: prompt median **`24.78 tok/s`** (range `24.25–25.54`), generation median `4.42 tok/s` (range `4.28–4.50`)
+  - `-t 6` and `-t 8` overlap within run-to-run variation; decode stops scaling by 6 threads and
+    regresses at 10 threads.
+- **Measured limiter (dedicated non-reported 26-second profiling run, `-t 8 -tb 10`, sampled at 1 s
+  via `/proc/<pid>/stat`, sysfs `cpufreq` and `x86_pkg_temp`):** `llama-server` held **704.4% median
+  CPU** (range `683.0–800.6%`; `691.2%` user, `12.0%` sys) at `67.5°C` median package temperature
+  (range `63.0–72.0°C`), while P-core clocks settled at **2,289.6 MHz median** (range
+  `1,157.5–2,697.2 MHz`) and E-core clocks settled at **1,700.0 MHz median** (range
+  `1,147.5–1,900.0 MHz`). Combined with the 6-thread throughput plateau (`~24.3 GiB/s` effective
+  read of the `4.68 GiB` Q4_K_M weights at `5.19 tok/s`), sustained CPU decode is bounded jointly
+  by DRAM memory bandwidth and the 15W package power envelope.
+- **Five repeated trials (two distinct scopes measured interleaved after thermal soak, load average
+  `8.91` to `8.56`, `-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off`):**
+  - Keyword-only `kotev-eval --set full` (release build, all 3 tenders, 123 candidate clauses, no
+    model calls): **44.26 ms median** (range `38.39–60.17 ms`, `0` errors).
+  - Direct `llama-server` single-clause JSON classification (5 repeats of identical clause `4.2.1`,
+    with user-turn KV flushed before each repeat so all 5 runs hit the `109`-token system prompt
+    prefix cache with `prompt_n = 62` and `gen_n = 49`): **4.72 tok/s median** (range
+    `4.42–5.02 tok/s`), **12.91 s/clause median** (range `12.19–13.51 s`, `0` errors,
+    unauthenticated request refused with HTTP `401`, RSS `8,329.9–8,422.4 MiB` = `8.13–8.22 GiB`).
+- **Full 3-tender synthetic evaluation (`single run (n = 1)`, `kotev-eval --set full --verify-model ... --llama-url ...`):**
+  - **123/123 model calls succeeded (`0` errors, `0` schema failures)** in **1,835.78 s** (30m
+    36s; `1,832.43 s` in inference, `3.35 s` in 5 GB SHA-256 verification and domain scoring).
+  - Across all 123 clauses: **5.43 tok/s median** generation (range `3.50–5.98 tok/s`, `8,385`
+    generated tokens; clauses 51–75 dipped to `4.74 tok/s` median under sustained thermal load),
+    **23.68 tok/s median** prompt eval (range `16.81–38.28 tok/s`, `5,818` prompt tokens), process
+    RSS **8,360–9,070 MiB** (**`8.2–8.9 GiB`**; `8.16–8.86 GiB` exact, due to AVX-VNNI weight
+    repacking alongside mmap buffers).
+  - Accuracy vs keyword baseline: answers **47/81 (58.0%)** (unchanged; lexical matcher does not
+    call the model), mandatory recall **95/108 (88.0%)** (unchanged), decoys **23/23 (100%)**,
+    confident wrong "met" **0** (`interrogate::answer` is purely lexical and marks all 81 golden
+    answers low confidence, so the live 8B model exercised schema enforcement, quote verification,
+    and rule-strictness floors on `mandatory` and `pass_fail` rather than answer confidence),
+    department routing **62/100 (62.0%) vs 65/100 (65.0%)** (`t02` rose from `51.9%` to `66.7%`,
+    while `t01` fell `74.4%` to `71.8%` and `t03` fell `64.7%` to `47.1%`), mandatory flag
+    agreement **96/100 (96.0%)** (`4` false mandatory overrides), and pass/fail flag agreement
+    **76/100 (76.0%)** (`24` false `pass_fail` overrides; `28` wrong flags total, `72/100` exact
+    two-flag agreement).
+- **Finding for ADR-0022 decision 5 (`AIR-11`):** The specification's unmeasured estimate of 8–15
+  tok/s for `Qwen3-8B` Q4 on a 16 GB laptop without a GPU was **not met** on this 15W U-series CPU
+  (`5.43 tok/s` median in the single full run, `4.72 tok/s` median thermally soaked across 5
+  identical-clause repeats, ~10 min per 40-clause tender, `8.2–8.9 GiB` RSS). The remaining two
+  reference laptops (8 GB and 32 GB tiers) remain unmeasured, so the default model choice stays
+  open pending prompt refinement (explicit department and `pass_fail` definitions), wiring tuned
+  CPU flags into `llama_server_args`, and multi-laptop testing.
+
+### Semantic search embeddings (`bge-m3-q8_0.gguf`, CPU-only, 2026-12-19)
+
+Measured on the same Intel Core i7-1355U (`nproc = 12`, 15 GiB RAM) running `llama-server` `b13501`
+against SHA-256-verified `bge-m3-q8_0.gguf` (`ggml-org/bge-m3-Q8_0-GGUF` rev
+`9eba04c5d75ba5a1595e45de734d36bef4e5cb98`, `634,553,760` bytes = `605.16 MiB`, MIT licence,
+native `CLS` pooling encoded in GGUF metadata, 1,024-dimensional unit-L2-normalized output).
+Alternating 5-repeat benchmark (`A1, B1, ..., A5, B5`, load average `1.09` before to `1.87` after,
+`0` errors on both sides, unauthenticated HTTP `401` on both sides). Side B's `-t 8 -tb 10 -c
+2048` flags are not yet wired into `llama_server_args` in `crates/kotev-ai/src/llama.rs`:
+
+- **Side A — shipped `llama_server_args` (`--embeddings --ubatch-size 2048 --batch-size 2048` +
+  `--no-webui`, 5 alternating repeats):**
+  - Model load `1.11 s`, process RSS `770.3–777.6 MiB` (`0.75–0.76 GiB`).
+  - Single-query embedding latency: **64.37 ms median** (range `62.10–83.70 ms`).
+  - 8-chunk batch (`199` tokens): **757.45 ms median** (range `745.36–786.10 ms`), **10.56
+    chunks/s** (`262.7 tok/s`).
+- **Side B — tuned CPU flags (`--embeddings --ubatch-size 2048 --batch-size 2048 -t 8 -tb 10 -c
+  2048 --no-webui`, 5 alternating repeats):**
+  - Model load `1.01 s`, process RSS `770.5–778.2 MiB` (`0.75–0.76 GiB`).
+  - Single-query embedding latency: **72.45 ms median** (range `64.06–93.32 ms`). Ranges overlap
+    Side A (`62.10–83.70 ms`), so single-query latency shows **no measurable difference
+    (inconclusive)** between shipped and 8-thread flags.
+  - 8-chunk batch (`199` tokens): **609.09 ms median** (range `594.15–612.27 ms`), **13.13
+    chunks/s** (`326.7 tok/s`), `1.24x` faster than Side A with non-overlapping ranges.
+- **Measured limiter (dedicated non-reported 12-second continuous 8-chunk batch profile on Side B,
+  `/proc/<pid>/stat` + sysfs `cpufreq` + `x86_pkg_temp`):** `782.0%` median CPU (range
+  `697.4–813.3%`; `774.0%` user, `6.5%` sys), P-cores `2,868.9 MHz` median (range
+  `1,847.4–3,737.9 MHz`), E-cores `2,232.2 MHz` median (range `1,899.9–2,599.9 MHz`), package
+  temperature `85.0°C` median (range `79.0–93.0°C`). Batch embedding is CPU-compute-bound rather
+  than DRAM-bandwidth-bound.
+- **End-to-end search latency caveat:** Query embedding uses `~64 ms` of the 1-second p95 search
+  latency budget (200,000 chunks). Full 200,000-chunk `sqlite-vec` (`781.25 MiB` of `float[1024]`
+  vectors) + SQLCipher scan latency has **not yet been measured** and must be benchmarked before
+  closing the 1-second target.
+- **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
+  default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
+  shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,
+  `640` tokens). Against an 8-chunk EPC corpus with zero keyword overlap across 5 queries (4
+  English paraphrases and 1 cross-lingual French query), `bge-m3` achieved **4/5 top-1** (**5/5
+  top-2**), including ranking the English ISO 14001 waste/spill chunk first for the French query
+  (`0.5594` cosine, `+0.1356` margin over rank 2). End-to-end Rust execution through
+  `verify_model`, `llama_server_args`, `LlamaClient::embed`, `kotev_store::Store` (`float[1024]
+  distance_metric=cosine`), and `kotev_heritage::hybrid_search` passed in
+  `crates/kotev-heritage/tests/store_hybrid.rs`.
 
 ## Ethical considerations
 
@@ -135,9 +244,9 @@ default model (ADR-0022, decision 5).
 
 ## Caveats and recommendations
 
-- EmbeddingGemma's Gemma Terms of Use are not permissive and pass terms down to recipients. Do not
-  ship it until counsel has reviewed them. embeddinggemma-2 is Apache-2.0 but untested with
-  llama.cpp.
+- `BAAI/bge-m3` (MIT) replaced `EmbeddingGemma-300m` for embeddings ([ADR-0057](adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md)),
+  so no model under the Gemma Terms of Use ships. `llama-server` uses BGE-M3's dense CLS head;
+  exact lexical matching stays in SQLite FTS5 and merges via Reciprocal Rank Fusion (`RRF_K = 60`).
 - Phi-4-mini has no official GGUF build. Review any conversion and pin its hash.
 - Do not market local mode as the main experience until the three-laptop benchmark has run.
 - The coverage check on a suggestion is rule-based and cannot read meaning. A sentence that

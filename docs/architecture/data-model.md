@@ -122,7 +122,7 @@ Nothing in these tables is synced.
 | `job` | `job_id` | The resumable job queue |
 | `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. |
 | `chunk_fts` | rowid = `chunk_rowid` | FTS5 over `chunk.text` and `chunk.heading_path`, external content |
-| `chunk_vec` | rowid = `chunk_rowid` | sqlite-vec `vec0`, `float[256]` |
+| `chunk_vec` | rowid = `chunk_rowid` | sqlite-vec `vec0`, `float[1024] distance_metric=cosine` (migration 0013, ADR-0057) |
 | `match` | `match_id` | Requirement matches and their ratings |
 
 ## How a commit writes
@@ -244,9 +244,9 @@ It quotes each run and joins them with `OR`, so FTS5 operators, column filters, 
 quotes in user text are searched as plain words. Results come in `bm25` order. A query with no
 letters or digits returns no hits.
 
-`vector_search` and `index_file` refuse an embedding that is not `EMBEDDING_DIM` (256) values
-or holds a value that is not finite, with `Invalid`. A vector search returns at most 4096
-hits, the limit of sqlite-vec.
+`vector_search` and `index_file` refuse an embedding that is not `EMBEDDING_DIM` (1024) values,
+holds a value that is not finite, or is the all-zero vector, with `Invalid`. A vector search
+returns at most 4096 hits, the limit of sqlite-vec.
 
 ## Job queue
 

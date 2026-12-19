@@ -201,11 +201,14 @@ fn t_05_the_keyword_and_vector_tables_follow_every_chunk_change() {
 
 #[test]
 fn an_embedding_of_the_wrong_width_or_not_finite_is_refused() {
+    assert_eq!(EMBEDDING_DIM, 1024);
     let t = temp_store();
+    let legacy_256 = vec![0.5; 256];
     let short = vec![0.5; EMBEDDING_DIM - 1];
+    let zero = vec![0.0; EMBEDDING_DIM];
     let mut nan = axis(0);
     nan[3] = f32::NAN;
-    for embedding in [&short, &nan] {
+    for embedding in [&legacy_256, &short, &zero, &nan] {
         let err = t.store.vector_search(embedding, 5).unwrap_err();
         assert_eq!(err.kind, PortErrorKind::Invalid);
     }
@@ -222,6 +225,49 @@ fn an_embedding_of_the_wrong_width_or_not_finite_is_refused() {
         t.store.index_file(&file, &[chunk]).unwrap_err(),
         PortError::new(PortErrorKind::Invalid, "an embedding has the wrong width")
     );
+    let zero_chunk = NewChunk { page: None, heading_path: &[], text: "a", embedding: Some(&zero) };
+    assert_eq!(
+        t.store.index_file(&file, &[zero_chunk]).unwrap_err(),
+        PortError::new(PortErrorKind::Invalid, "an embedding cannot be the zero vector")
+    );
+}
+
+#[test]
+fn vector_search_uses_cosine_distance_invariant_to_vector_magnitude() {
+    let t = temp_store();
+    // Unequal-norm stored vectors distinguish cosine from L2:
+    // for query q = axis(0), L2 gives ||q - 10*axis(0)||^2 = 81 > 1.25 = ||q - 0.5*axis(1)||^2
+    // (ranking chunk 1 first), whereas cosine gives d(q, 10*axis(0)) = 0 < 1 = d(q, 0.5*axis(1))
+    // (ranking chunk 0 first).
+    let mut long_axis_0 = vec![0.0; EMBEDDING_DIM];
+    long_axis_0[0] = 10.0;
+    let mut short_axis_1 = vec![0.0; EMBEDDING_DIM];
+    short_axis_1[1] = 0.5;
+    let headings = vec!["Section 4".to_owned()];
+    let chunks = [
+        NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &headings,
+            text: "chunk zero",
+            embedding: Some(&long_axis_0),
+        },
+        NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &headings,
+            text: "chunk one",
+            embedding: Some(&short_axis_1),
+        },
+    ];
+    let file = SourceFile {
+        file_id: uuid7(802),
+        folder_id: uuid7(900),
+        path: Path::new("C:/Records/bge.pdf"),
+        sha256: &sha(2),
+        size: 1_024,
+        modified_at: ts("2026-12-19T09:00:00Z"),
+    };
+    let ids = t.store.index_file(&file, &chunks).unwrap();
+    assert_eq!(rowids(&t.store.vector_search(&axis(0), 2).unwrap()), [ids[0], ids[1]]);
 }
 
 #[test]

@@ -22,7 +22,10 @@ no longer stops a PC for good:
   sets the file aside: it renames it to a name that starts with `.set-aside`, in the same
   subfolder. The PCs that hold the right bytes put them back on their next sync.
 - Every PC puts back the device directory it holds when the folder lacks it.
-- The Authority's PC grants again every tender key whose grant the folder lacks.
+- The Authority's PC grants again every tender key whose grant the folder lacks. Any other PC
+  grants a later tender key again to the Authority's PC.
+- Every PC that holds a tender's first event and first key puts that event back when the folder's
+  copy does not open with the key.
 - A PC that finds an entry of the wrong kind where it writes renames it to a name that starts with
   `.set-aside`, then writes. Examples are a folder or a link where a file belongs, and a file or a
   link where a folder belongs
@@ -47,6 +50,15 @@ So most of these alerts clear after each PC, and the Authority's PC, has synced 
 6. If the alert says that changes of sequencer were left unchecked, a device is writing
    hand-overs by the thousand. Only Authority devices hand over, so ask the Authority at once
    whether their PC is lost. If it is, follow [how to replace the Authority's PC](replace-the-authority-pc.md).
+6. A PC also raises N-17 on every sync when two rotations started the same key epoch and the PC
+   holds no key of that epoch. The sync report lists the key grant as refused with "two rotations
+   of the sequencer name this key epoch and no take-over chose". An honest Authority PC writes
+   one rotation for an epoch, so ask the Authority at once whether their PC is lost. The alert
+   stays until the new Authority PC has taken over the tender
+   ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
+7. On the hosted Work Pack, a team PC raises N-17 on every sync while a new Authority PC has no
+   grant of a later key. The server refuses the grant that the team PC sends. The alert clears
+   once the new Authority PC has put its own grant.
 
 ## N-19: a clock looks wrong
 

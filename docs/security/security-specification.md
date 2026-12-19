@@ -76,7 +76,7 @@ status of each: no open RustSec advisories on 2026-11-26, and the audit coverage
 | Key | Generated | Stored | Who can use it |
 |---|---|---|---|
 | Device signing key (Ed25519) and key-agreement key (X25519) | On the PC, from the operating system's random source | The OS keystore of that user on that PC (Windows Credential Manager with DPAPI; macOS Keychain) | That PC only |
-| Tender content key | On the PC of the key holder who creates the tender, or on the Authority's PC when it rotates the epoch | Granted to each active device and to the recovery slot. The creator's PC or the Authority's PC grants the key of epoch 1. Only the Authority's PC grants a later epoch's key. A PC refuses a key from anyone else and reports it. The hosted Work Pack refuses to store such a grant, and takes the creator's grant of epoch 1 only until the creation event is stored ([ADR-0046](../adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md)). Each PC keeps its copy in the `content_key` table of its encrypted local store. | Devices that were active in the signed directory when that epoch's key was granted |
+| Tender content key | On the PC of the key holder who creates the tender, or on the Authority's PC when it rotates the epoch | Granted to each active device and to the recovery slot. The creator's PC or the Authority's PC grants the key of epoch 1. The Authority's PC grants a later epoch's key to every slot. Any other active PC grants a later key to one slot only, the Authority's PC's own, so a new Authority PC gets the key when its recovery grant is gone ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)). A PC refuses a key from anyone else and reports it. The hosted Work Pack stores a later key's grant from the Authority's device only, and takes the creator's grant of epoch 1 only until the creation event is stored ([ADR-0046](../adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md)). Each PC keeps its copy in the `content_key` table of its encrypted local store. | Devices that were active in the signed directory when that epoch's key was granted |
 | Local store key | On the PC | The OS keystore | That OS user on that PC |
 | Organisation recovery key | On the Authority's PC during set-up | Split into three printed shares. Not stored whole anywhere. Its public half is listed in the signed directory, so any PC can grant a tender key to it. | Any two share holders together |
 | Licence signing key | By KotevIQ | KotevIQ's signing service | KotevIQ. It signs licences, and it cannot decrypt anything. |
@@ -127,6 +127,19 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
   ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
   [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
   [runbook](../runbooks/delete-a-tender-early.md)).
+- A PC keeps a granted key only when the event that starts the key's epoch commits to it, and
+  it keeps a key that it holds. The thief with the lost PC can write a second rotation for a key
+  epoch on a fork. Until a take-over cuts the fork, a PC with no key of that epoch keeps none.
+  The new PC seals its take-over under a key only when the rotation that the take-over leaves in
+  force commits to that key, and with no such key it writes nothing. Open: on the hosted Work
+  Pack a team PC cannot grant a later key to a new Authority PC, and after a hand-over by the
+  thief to a PC that it listed, the take-over must keep the event before the fork. A take-over
+  that keeps the event before the fork leaves the new PC unable to open what a team PC seals
+  under the cut epoch before it syncs the take-over, and its fold then leaves the team's later
+  events waiting. So does a new PC that took the thief's key while the honest rotation was
+  missing from the folder
+  ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-when-its-epochs-first-event-commits-to-it-a-team-pc-proposes-the-take-over-and-the-succession-report-is-capped.md),
+  [ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
 - Destroying a tender's content keys makes its Work Pack unreadable (crypto-shredding, C-15).
   Each PC also removes the tender. Once none of its events waits in the outbox, one store
   transaction deletes its events, outbox rows, read models, content keys and section files,

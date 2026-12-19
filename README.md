@@ -121,6 +121,11 @@ What works today, and what does not:
   A file planted in the shared folder that no PC can read no longer keeps a PC added later from
   taking a tender's first key
   ([ADR-0051](docs/adr/ADR-0051-a-pc-finds-the-creation-by-the-name-a-first-key-grant-gives-and-a-file-it-cannot-read-does-not-hold-a-first-key-back.md)).
+  A second rotation that the thief forks in no longer gives the new Authority PC the thief's key:
+  the take-over settles the contested epoch, any team PC grants a later key to the Authority's
+  PC, every PC that holds the creation puts it back, and a deleted grant comes back after a
+  skipped epoch
+  ([ADR-0053](docs/adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
   A folder, a link or a file of the wrong kind planted in the shared folder no longer stops a
   push or a sync: the PC that writes there moves it aside and writes the object, and one Work
   Pack that fails no longer stops the others

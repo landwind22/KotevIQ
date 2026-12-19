@@ -4,14 +4,15 @@
 //! A model is loaded only through [`VerifiedModel`], and only [`verify_model`] makes one. An
 //! entry whose hash is not pinned yet refuses to load: the check is never skipped.
 //!
-//! # Licences (checked 26 November 2026)
+//! # Licences (checked 19 December 2026)
 //!
 //! - Qwen3 8B and Qwen3 14B, GGUF: Apache-2.0.
 //! - Phi-4-mini: MIT. Microsoft publishes no official GGUF, so a community conversion has to be
 //!   reviewed and pinned by its own hash.
-//! - `EmbeddingGemma` 300M: the Gemma Terms of Use. That is not a permissive licence and is not on
-//!   the project's allowed list, so shipping it needs a legal decision first.
-//!   `google/embeddinggemma-2` is Apache-2.0 but has not been tested with llama.cpp.
+//! - `BAAI/bge-m3` (`ggml-org/bge-m3-Q8_0-GGUF`, `bge-m3-q8_0.gguf`): MIT (ADR-0057). Native
+//!   1,024-dimensional dense multilingual embeddings (8,192-token context, CLS pooling), replacing
+//!   `EmbeddingGemma` 300M which was blocked on its non-permissive Gemma Terms of Use (ADR-0011,
+//!   ADR-0019).
 //! - The specification names "a 12–14B model such as Gemma 4 12B" for the 32 GB tier. Both
 //!   Gemma 4 12B and Qwen3 14B are Apache-2.0 (checked on 2026-11-26). This manifest lists
 //!   Qwen3 14B so every generation tier comes from one model family; the choice is open until
@@ -73,7 +74,11 @@ pub const MANIFEST: &[ModelEntry] = &[
         file_name: "Qwen3-8B-Q4_K_M.gguf",
         role: ModelRole::Generation(Tier::Ram16Gb),
         licence: "Apache-2.0",
-        pin: Pin::Unset,
+        // Official Qwen/Qwen3-8B-GGUF rev 7c41481f57cb95916b40956ab2f0b139b296d974 (verified 2026-12-19).
+        pin: Pin::Sha256 {
+            hex: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+            size_bytes: 5_027_783_488,
+        },
     },
     ModelEntry {
         file_name: "Qwen3-14B-Q4_K_M.gguf",
@@ -82,10 +87,15 @@ pub const MANIFEST: &[ModelEntry] = &[
         pin: Pin::Unset,
     },
     ModelEntry {
-        file_name: "embeddinggemma-300m-Q8_0.gguf",
+        file_name: "bge-m3-q8_0.gguf",
         role: ModelRole::Embedding,
-        licence: "LicenseRef-Gemma-Terms-of-Use",
-        pin: Pin::Unset,
+        licence: "MIT",
+        // Official ggml-org/bge-m3-Q8_0-GGUF rev 9eba04c5d75ba5a1595e45de734d36bef4e5cb98
+        // converted from MIT-licensed BAAI/bge-m3 (verified 2026-12-19; ADR-0057).
+        pin: Pin::Sha256 {
+            hex: "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173",
+            size_bytes: 634_553_760,
+        },
     },
 ];
 

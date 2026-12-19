@@ -7,7 +7,7 @@
 # `verified_by` lists test function names, or the literal `none-yet`.
 # `node scripts/requirements-report.mjs` fails if a listed name is not a test in the repository.
 
-as_of: 2026-11-27
+as_of: 2026-12-19
 system: KotevIQ desktop app, local-first, with an optional cloud generation mode (Mode B)
 owners: the two technical founders (CODEOWNERS)
 references:
@@ -15,12 +15,14 @@ references:
   model_card: docs/MODEL_CARD.md
   model_licences: docs/adr/ADR-0011-model-and-data-licences.md
   standards: docs/adr/ADR-0012-standards-baseline-november-2026.md
+  december_2026_standards: docs/adr/ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md
 
 risks:
   - id: AIR-01
     title: Indirect prompt injection from a tender or a source file
     nist_ai_rmf: [MAP, MEASURE, MANAGE]
-    owasp_llm_2025: LLM01
+    owasp_llm_2026: "LLM01:2026"
+    owasp_agentic_2026: ASI01
     severity: high
     control: >-
       Document text goes only into the user turn. Model output is held to a JSON Schema and
@@ -37,7 +39,8 @@ risks:
   - id: AIR-02
     title: A confident wrong "met" answer
     nist_ai_rmf: [MEASURE, MANAGE]
-    owasp_llm_2025: LLM09
+    owasp_llm_2026: "LLM07:2026"
+    owasp_agentic_2026: ASI08
     severity: high
     control: >-
       "Met" needs at least one attached, unexpired piece of evidence or a logged Authority
@@ -55,7 +58,7 @@ risks:
   - id: AIR-03
     title: A generated insertion states a fact its source does not hold
     nist_ai_rmf: [MEASURE, MANAGE]
-    owasp_llm_2025: LLM09
+    owasp_llm_2026: "LLM07:2026"
     severity: high
     control: >-
       Every suggestion cites sources it was given. Every figure with its unit, every named
@@ -77,7 +80,8 @@ risks:
   - id: AIR-04
     title: An extracted requirement or quote that is not in the tender
     nist_ai_rmf: [MEASURE]
-    owasp_llm_2025: LLM09
+    owasp_llm_2026: "LLM07:2026"
+    owasp_agentic_2026: ASI08
     severity: high
     control: >-
       Each quote must appear word for word on its cited page (C-03). A failing quote is dropped,
@@ -91,7 +95,7 @@ risks:
   - id: AIR-05
     title: Client data sent to a cloud model provider (Mode B)
     nist_ai_rmf: [GOVERN, MAP, MANAGE]
-    owasp_llm_2025: LLM02
+    owasp_llm_2026: "LLM02:2026"
     severity: high
     control: >-
       Mode B is off by default and can be locked off for the organisation. A send needs a
@@ -118,7 +122,7 @@ risks:
   - id: AIR-06
     title: A tampered or substituted model file
     nist_ai_rmf: [MAP, MANAGE]
-    owasp_llm_2025: LLM03
+    owasp_llm_2026: "LLM04:2026"
     severity: high
     control: >-
       Each model file is pinned by size and SHA-256 and loads only after the check. An entry
@@ -127,24 +131,31 @@ risks:
       - owasp_llm03_a_tampered_model_is_refused
       - owasp_llm03_a_model_of_the_wrong_size_is_refused_before_hashing
       - owasp_llm03_an_unset_hash_refuses_to_load_instead_of_skipping_the_check
-    status: check built; no model hash is pinned and pack signing is not built
+      - owasp_llm03_cli_refuses_tampered_model_file_when_verify_model_is_given
+    status: >-
+      check built and verified on real 5.03 GB Qwen3-8B-Q4_K_M.gguf (16 GB tier) and 634.6 MB
+      bge-m3-q8_0.gguf (embeddings, ADR-0057) in crates/kotev-ai/src/manifest.rs; 8 GB and 32 GB
+      generation models remain unpinned and pack signing is not built
 
   - id: AIR-07
     title: A model licence that the product cannot honour
     nist_ai_rmf: [GOVERN, MAP]
+    owasp_llm_2026: "LLM04:2026"
     severity: medium
     control: >-
       A model ships only after its supplier, licence, version and SHA-256 are recorded in
-      aibom_inventory below (ADR-0011). EmbeddingGemma's Gemma Terms of Use need counsel's
-      opinion first.
+      aibom_inventory below (ADR-0011). EmbeddingGemma-300m (Gemma Terms of Use) was replaced by
+      MIT-licensed BAAI/bge-m3 (ADR-0057).
     verified_by:
       - the_manifest_covers_each_tier_and_the_embedding_model_with_a_licence
-    status: open; the embedding model is blocked on a licence decision
+    status: >-
+      mitigated for pinned models (Qwen3-8B Apache-2.0, bge-m3 MIT); optional worker models
+      (Granite-Docling-258M, RapidOCR, presidio) still need licences recorded before shipping
 
   - id: AIR-08
     title: Model output used outside its schema or bounds
     nist_ai_rmf: [MEASURE, MANAGE]
-    owasp_llm_2025: LLM05
+    owasp_llm_2026: "LLM10:2026"
     severity: medium
     control: Replies are size-bounded and parsed strictly. Off-schema output is discarded.
     verified_by:
@@ -157,7 +168,7 @@ risks:
   - id: AIR-09
     title: The model acts or decides on its own
     nist_ai_rmf: [GOVERN, MANAGE]
-    owasp_llm_2025: LLM06
+    owasp_llm_2026: "LLM03:2026"
     severity: medium
     control: >-
       The model calls no tools and sets no status. Only the Authority key decides a suggestion
@@ -169,7 +180,7 @@ risks:
   - id: AIR-10
     title: Learning or retrieval across organisations
     nist_ai_rmf: [GOVERN, MAP]
-    owasp_llm_2025: LLM08
+    owasp_llm_2026: "LLM09:2026"
     severity: high
     control: >-
       No model is trained or fine-tuned on client data. Each PC's index stays on that PC and is
@@ -183,18 +194,24 @@ risks:
   - id: AIR-11
     title: Local generation too slow or too heavy for an ordinary laptop
     nist_ai_rmf: [MEASURE]
-    owasp_llm_2025: LLM10
+    owasp_llm_2026: "LLM06:2026"
     severity: medium
     control: >-
       Hardware tiers pick the model. Indexing stays under 20% CPU and pauses on battery. The
       three-laptop benchmark decides the default model.
     verified_by:
       - none-yet
-    status: open; the benchmark has not run
+    status: >-
+      first 16 GB CPU laptop benchmark completed 2026-12-19 (i7-1355U, Qwen3-8B-Q4_K_M.gguf,
+      llama-server b13501): single full 3-tender run (n = 1) measured 5.43 tok/s median (range
+      3.50-5.98 tok/s), 8.2-8.9 GiB RSS (8,360-9,070 MiB), 30.6 min total, plus 4.72 tok/s median
+      across 5 thermally soaked single-clause repeats (below the 8-15 tok/s spec estimate); 8 GB and
+      32 GB reference laptops still open
 
   - id: AIR-12
     title: Over-trust by the person approving suggestions
     nist_ai_rmf: [GOVERN, MANAGE]
+    owasp_agentic_2026: ASI09
     severity: medium
     control: >-
       Each insertion is a tracked change with its source one click away. Model suggestions are
@@ -225,8 +242,9 @@ aibom_inventory:
       role: generation, 16 GB laptops
       supplier: Qwen team, Alibaba Cloud
       licence: Apache-2.0
-      version: unpinned
-      hash: unset
+      version: rev-7c41481f57cb95916b40956ab2f0b139b296d974
+      hash: sha256:d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+      note: 5,027,783,488 bytes; verified and benchmarked on CPU 2026-12-19.
     - bom_ref: model-qwen3-14b
       type: machine-learning-model
       name: Qwen3-14B-Q4_K_M.gguf
@@ -236,15 +254,27 @@ aibom_inventory:
       version: unpinned
       hash: unset
       note: The specification's named alternative for this tier is Gemma 4 12B (Apache-2.0).
+    - bom_ref: model-bge-m3
+      type: machine-learning-model
+      name: bge-m3-q8_0.gguf
+      role: embeddings (1,024-dim dense multilingual semantic search, ADR-0057)
+      supplier: BAAI (GGUF conversion by ggml-org/bge-m3-Q8_0-GGUF)
+      licence: MIT
+      version: rev-9eba04c5d75ba5a1595e45de734d36bef4e5cb98
+      hash: sha256:aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173
+      note: >-
+        634,553,760 bytes (605.16 MiB); verified and benchmarked on CPU 2026-12-19 (shipped args
+        64.37 ms/query median, 10.56 chunks/s batch, 0.75-0.76 GiB RSS; 13.13 chunks/s batch with
+        -t 8 -tb 10 -c 2048 not yet wired in llama_server_args). Replaces blocked EmbeddingGemma-300m.
     - bom_ref: model-embeddinggemma-300m
       type: machine-learning-model
       name: embeddinggemma-300m-Q8_0.gguf
-      role: embeddings
+      role: embeddings (retired candidate, not shipped)
       supplier: Google
       licence: LicenseRef-Gemma-Terms-of-Use
       version: unpinned
       hash: unset
-      note: Not permissive, with flow-down terms. Blocked until counsel reviews them.
+      note: Superseded by MIT-licensed bge-m3 (ADR-0057); not permissive, with flow-down terms.
     - bom_ref: model-embeddinggemma-2
       type: machine-learning-model
       name: embeddinggemma-2
@@ -268,8 +298,9 @@ aibom_inventory:
       role: local inference sidecar on 127.0.0.1
       supplier: ggml-org
       licence: MIT
-      version: unpinned
-      hash: unset
+      version: b13501 (1.2.0-dev, commit 76559a2ae)
+      hash: sha256:992741bbf35f20319515fa5d269d194157ae29213f2e7c9a87d64d4cfcafccf9
+      note: Hash covers official llama-b13501-bin-ubuntu-x64.tar.gz release archive; Windows/macOS builds unpinned.
     - bom_ref: lib-docling
       type: library
       name: docling

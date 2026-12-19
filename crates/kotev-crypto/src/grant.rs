@@ -193,8 +193,14 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
 ///   creation event, so none can put a key of its own making into another PC's first slot.
 /// - The Authority's device may grant any epoch, the first included. It passes the earlier
 ///   keys to a PC it adds later (UC-16), when the creator's PC may be long gone.
-/// - The key of any later epoch comes from a rotation, so only the Authority's device may
-///   grant it.
+/// - The key of any later epoch comes from a rotation, which the Authority's device writes. That
+///   device may grant it to any slot. Any other active device may grant it to one slot only, the
+///   Authority device's own (ADR-0053): a PC that replaces a lost Authority PC was granted no
+///   key, and the PC that made the keys is gone. The grant hands the key back to the office that
+///   makes every key, and to nobody else.
+///
+/// This rule says who may fill a slot. Whether the key in it is the right one is a third rule, the
+/// caller's: the event that began the epoch commits to its key (ADR-0048).
 ///
 /// # The limit of this rule
 ///
@@ -205,14 +211,17 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
 /// PC's pull reports the grant as refused and sets it aside, and the Authority's PC grants the
 /// slot again on its next sync. This delays access. It discloses nothing.
 pub fn may_grant(directory: &VerifiedDirectory, grant: &GrantMeta) -> bool {
-    let by_the_authority = directory.authority_device() == Some(grant.granted_by);
+    let authority = directory.authority_device();
+    let by_the_authority = authority == Some(grant.granted_by);
     let by_the_creator = grant.creation.is_some_and(|content| {
         names::creation_workpack(ContentKeyId::FIRST_EPOCH, grant.granted_by, content) == grant.workpack_id
     });
+    let to_the_authority = directory.is_active(grant.granted_by)
+        && authority.is_some_and(|device_id| grant.recipient == Recipient::Device(device_id));
     match grant.epoch {
         0 => false,
         ContentKeyId::FIRST_EPOCH => by_the_authority || by_the_creator,
-        _ => by_the_authority,
+        _ => by_the_authority || to_the_authority,
     }
 }
 
@@ -710,6 +719,37 @@ mod tests {
         assert_eq!(allowed(2, Some(content)), [true, false, false, false], "a rotated epoch: the Authority only");
         assert_eq!(allowed(u32::MAX, Some(content)), [true, false, false, false]);
         assert_eq!(allowed(0, Some(content)), [false; 4], "no tender has an epoch 0");
+    }
+
+    /// ADR-0053: the one grant of a later key that a device other than the Authority's may sign.
+    #[test]
+    fn adr_0053_a_later_key_goes_from_any_active_pc_to_the_authoritys_own_slot_and_to_no_other() {
+        let scene = scene();
+        let directory = directory_of(&scene);
+        let (authority, member, inactive, stranger) = (id(101), id(103), id(104), id(900));
+        let grant =
+            |epoch, recipient, granted_by| GrantMeta { workpack_id: WP, epoch, recipient, granted_by, creation: None };
+        let allowed = |epoch, recipient| {
+            [authority, member, inactive, stranger]
+                .map(|device| may_grant(&directory, &grant(epoch, recipient, device)))
+        };
+
+        let to_the_authority = Recipient::Device(authority);
+        assert_eq!(allowed(2, to_the_authority), [true, true, false, false], "an active device, to the Authority's");
+        assert_eq!(allowed(u32::MAX, to_the_authority), [true, true, false, false]);
+        assert_eq!(
+            allowed(2, Recipient::Device(member)),
+            [true, false, false, false],
+            "to a member: the Authority only"
+        );
+        assert_eq!(allowed(2, Recipient::Device(inactive)), [true, false, false, false]);
+        assert_eq!(
+            allowed(2, Recipient::Recovery),
+            [true, false, false, false],
+            "the recovery slot: the Authority only"
+        );
+        assert_eq!(allowed(1, to_the_authority), [true, false, false, false], "the first key keeps its own rule");
+        assert_eq!(allowed(0, to_the_authority), [false; 4], "no tender has an epoch 0");
     }
 
     #[test]

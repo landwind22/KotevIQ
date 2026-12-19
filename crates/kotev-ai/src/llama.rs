@@ -16,11 +16,17 @@ use crate::manifest::{ModelRole, VerifiedModel};
 /// not on the command line, where other local users can read a process's arguments.
 pub const API_KEY_ENV: &str = "LLAMA_API_KEY";
 
-/// The largest embedding a model may return. `EmbeddingGemma`'s is 768.
+/// The largest embedding a model may return. `bge-m3` returns 1,024.
 const MAX_EMBEDDING_DIMENSIONS: usize = 8192;
 
+/// The physical and logical batch size for embedding sidecars. Non-causal encoder models such as
+/// `bge-m3` reject any single input chunk longer than `--ubatch-size` (llama-server defaults to
+/// 512 tokens, which dense 1,200-character technical or multilingual chunks can exceed).
+const EMBEDDING_BATCH_TOKENS: &str = "2048";
+
 /// The arguments for one llama-server sidecar: loopback only, on the port the shell picked at
-/// random, serving one verified model. Embedding models also get `--embeddings`.
+/// random, serving one verified model. Embedding models also get `--embeddings` and a 2,048-token
+/// batch ceiling so full chunks never fail with HTTP 400.
 /// The shell spawns the process and sets [`API_KEY_ENV`] on it.
 pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
@@ -32,7 +38,13 @@ pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
         model.path().as_os_str().to_owned(),
     ];
     if model.entry().role == ModelRole::Embedding {
-        args.push("--embeddings".into());
+        args.extend([
+            OsString::from("--embeddings"),
+            OsString::from("--ubatch-size"),
+            OsString::from(EMBEDDING_BATCH_TOKENS),
+            OsString::from("--batch-size"),
+            OsString::from(EMBEDDING_BATCH_TOKENS),
+        ]);
     }
     args
 }

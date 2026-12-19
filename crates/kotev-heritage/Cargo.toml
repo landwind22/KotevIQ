@@ -14,5 +14,7 @@ kotev-domain.workspace = true
 kotev-app.workspace = true
 
 [dev-dependencies]
+kotev-ai.workspace = true
+kotev-store.workspace = true
 kotev-testkit.workspace = true
 proptest.workspace = true

@@ -2,7 +2,7 @@
 
 This page lists what KotevIQ puts on a PC and on the Work Pack host: the processes, the files,
 the secrets, the build variants and the checks that build them. It describes the tree on
-2026-12-04. To install the toolchain, follow
+2026-12-19. To install the toolchain, follow
 [CONTRIBUTING.md](../../CONTRIBUTING.md#set-up-once). To start the app on a Linux workstation,
 follow [how to run the desktop app on Linux](../runbooks/run-the-desktop-app-on-linux.md).
 
@@ -91,8 +91,8 @@ built from identifiers, never from user text (C-19).
 |---|---|---|
 | `events/{event_id}.json` | One signed, encrypted event. Its name is the hash of its content | The PC that wrote the event. Any PC that holds it puts it back when it goes missing |
 | `objects/{version_id}.bin` | One sealed section version. Its name is the hash of its sealed bytes | The section's owner, before the event that publishes it |
-| `keys/{epoch}-{device_id}.json` | The content key of one epoch, sealed to one device | For epoch 1, the PC that created the tender or the Authority's PC. For a later epoch, the Authority's PC only |
-| `keys/{epoch}-recovery.json` | The same key, sealed to the organisation's recovery key | The same PCs |
+| `keys/{epoch}-{device_id}.json` | The content key of one epoch, sealed to one device | For epoch 1, the PC that created the tender or the Authority's PC. For a later epoch, the Authority's PC. Any other PC writes a later epoch's key to one slot only, the Authority's PC's own ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)) |
+| `keys/{epoch}-recovery.json` | The same key, sealed to the organisation's recovery key | For epoch 1, the PC that created the tender or the Authority's PC. For a later epoch, the Authority's PC only |
 | `directory/{serial}.json` | One serial of the signed device directory | The Authority's PC. Any PC that holds it puts it back |
 | `.set-aside.*` | Bytes a PC fetched and refused, moved out of the listing. Also an entry of the wrong kind that a PC found where it writes: a folder or a link where an object's file belongs, or a file or a link where a folder belongs. The name never parses as an object or a Work Pack ID | The PC that fetched the bytes ([ADR-0042](../adr/ADR-0042-a-sync-reads-what-it-needs-repairs-the-folder-and-judges-clocks-by-what-absence-cannot-explain.md)), or the PC that wrote there ([ADR-0054](../adr/ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md)) |
 
@@ -118,6 +118,7 @@ every route, limit and refusal.
 | `KOTEV_DATA_DIR` | The folder that holds the stored objects. Required |
 | `KOTEV_REGISTRY` | The registry file: the devices of each Work Pack, and which one is the Authority's. Required. It is read at start |
 | `KOTEV_LISTEN` | The address to listen on. The default is `127.0.0.1:8080` |
+| `KOTEV_STORE` | Storage backend: `fs` (default) or `sia-sim` (ephemeral in-memory `SiaStore` simulator, [ADR-0056](../adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md)) |
 
 The server stores a key grant only from a device that may grant its epoch, and lets only the
 device a grant is sealed to set it aside

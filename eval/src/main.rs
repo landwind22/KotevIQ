@@ -1,4 +1,4 @@
-//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>]`
+//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
 //!
 //! Runs a golden set through the engine, prints a table per tender and overall, writes the JSON
 //! report when asked, and exits 0 when every target is met, 1 when one is missed, and 2 when the
@@ -11,21 +11,30 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
+use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient, ModelRole, Tier, model_for, verify_model};
+use kotev_app::ports::{GenerationRequest, PortResult, TextGenerator};
 use kotev_eval::golden::Set;
 use kotev_eval::score::{MissReason, Ratio, Scores, Target, TenderScore};
 use kotev_eval::{Report, evaluate};
 
-const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>]";
+const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]";
+const DEFAULT_LLAMA_TIMEOUT_SECS: u64 = 60;
 
 struct Args {
     set: Set,
     report: Option<PathBuf>,
     golden: PathBuf,
+    llama_url: Option<String>,
+    llama_timeout_secs: u64,
+    verify_model: Option<PathBuf>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let (mut set, mut report, mut golden) = (None, None, None);
+    let (mut set, mut report, mut golden, mut llama_url, mut verify_model) = (None, None, None, None, None);
+    let mut llama_timeout_secs = DEFAULT_LLAMA_TIMEOUT_SECS;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
@@ -38,6 +47,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--report" => report = Some(PathBuf::from(value)),
             "--golden" => golden = Some(PathBuf::from(value)),
+            "--llama-url" => llama_url = Some(value),
+            "--verify-model" => verify_model = Some(PathBuf::from(value)),
+            "--llama-timeout-secs" => {
+                let parsed: u64 =
+                    value.parse().map_err(|_| String::from("--llama-timeout-secs must be a positive integer"))?;
+                if parsed == 0 {
+                    return Err(String::from("--llama-timeout-secs must be at least 1"));
+                }
+                llama_timeout_secs = parsed;
+            }
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
@@ -45,7 +64,56 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         set: set.ok_or_else(|| String::from("--set is required"))?,
         report,
         golden: golden.unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/golden"))),
+        llama_url,
+        llama_timeout_secs,
+        verify_model,
     })
+}
+
+/// Counts model calls, successes, errors and total elapsed time so a benchmark always knows
+/// whether the local model actually answered or fell back to keywords.
+struct CountingGenerator<G> {
+    inner: G,
+    calls: AtomicU64,
+    ok: AtomicU64,
+    errors: AtomicU64,
+    total_ms: AtomicU64,
+}
+
+impl<G> CountingGenerator<G> {
+    const fn new(inner: G) -> Self {
+        Self {
+            inner,
+            calls: AtomicU64::new(0),
+            ok: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            total_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<G: TextGenerator> TextGenerator for CountingGenerator<G> {
+    fn generate_json(&self, request: &GenerationRequest) -> PortResult<String> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        let outcome = self.inner.generate_json(request);
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.total_ms.fetch_add(elapsed_ms, Ordering::Relaxed);
+        if outcome.is_ok() {
+            self.ok.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        outcome
+    }
+}
+
+fn build_model(url: &str, timeout_secs: u64) -> Result<CountingGenerator<LlamaClient>, String> {
+    let raw_key =
+        std::env::var(API_KEY_ENV).map_err(|_| format!("{API_KEY_ENV} must be set when using --llama-url"))?;
+    let key = ApiKey::new(raw_key).map_err(|error| error.to_string())?;
+    let client = LlamaClient::new(url, key, Duration::from_secs(timeout_secs)).map_err(|error| error.to_string())?;
+    Ok(CountingGenerator::new(client))
 }
 
 fn main() -> ExitCode {
@@ -56,8 +124,28 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The keyword fallback: no local model runs in CI yet. A real `TextGenerator` goes here.
-    let report = match evaluate(&args.golden, args.set, None) {
+    let model = match args.llama_url.as_deref() {
+        Some(url) => match build_model(url, args.llama_timeout_secs) {
+            Ok(client) => Some(client),
+            Err(problem) => {
+                eprintln!("{problem}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    if let Some(path) = &args.verify_model {
+        let Some(entry) = model_for(ModelRole::Generation(Tier::Ram16Gb)) else {
+            eprintln!("no 16 GB generation model entry in manifest");
+            return ExitCode::from(2);
+        };
+        if let Err(error) = verify_model(entry, path) {
+            eprintln!("model verification failed: {error}");
+            return ExitCode::from(2);
+        }
+    }
+    let generator: Option<&dyn TextGenerator> = model.as_ref().map(|m| m as &dyn TextGenerator);
+    let report = match evaluate(&args.golden, args.set, generator) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("{error}");
@@ -65,6 +153,15 @@ fn main() -> ExitCode {
         }
     };
     print_report(&report);
+    if let Some(stats) = &model {
+        println!(
+            "kotev-eval: model calls={} ok={} errors={} total_ms={}",
+            stats.calls.load(Ordering::Relaxed),
+            stats.ok.load(Ordering::Relaxed),
+            stats.errors.load(Ordering::Relaxed),
+            stats.total_ms.load(Ordering::Relaxed),
+        );
+    }
     if let Some(path) = &args.report {
         let written = serde_json::to_string_pretty(&report)
             .map_err(|e| e.to_string())

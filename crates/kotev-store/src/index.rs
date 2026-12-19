@@ -11,8 +11,9 @@ use rusqlite::TransactionBehavior;
 
 use crate::{Store, db, encoding_error};
 
-/// The embedding width `chunk_vec` stores: the model's vectors truncated to 256 (MRL).
-pub const EMBEDDING_DIM: usize = 256;
+/// The embedding width `chunk_vec` stores: native 1,024-dimensional dense vectors from
+/// `BAAI/bge-m3` (ADR-0057).
+pub const EMBEDDING_DIM: usize = 1024;
 /// sqlite-vec refuses a k-nearest query for more rows than this.
 const MAX_VECTOR_HITS: u32 = 4096;
 /// A longer query adds little recall and costs a full index scan per term.
@@ -152,6 +153,9 @@ fn check_embedding(embedding: &[f32]) -> PortResult<()> {
     }
     if !embedding.iter().all(|x| x.is_finite()) {
         return Err(PortError::new(PortErrorKind::Invalid, "an embedding holds a value that is not finite"));
+    }
+    if !embedding.iter().any(|&x| x != 0.0) {
+        return Err(PortError::new(PortErrorKind::Invalid, "an embedding cannot be the zero vector"));
     }
     Ok(())
 }

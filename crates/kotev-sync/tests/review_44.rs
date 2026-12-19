@@ -78,6 +78,11 @@ fn stolen() -> Scene {
 /// and the removals the bid manager's PC, which synced before the loss, proposes (ADR-0048), then
 /// the successor's rotation. Returns the proposals.
 fn ceremony(s: &mut Scene) -> (Option<EventId>, BTreeSet<DeviceId>) {
+    ceremony_then(s, |_| {})
+}
+
+/// [`ceremony`], with `thief` run on the shared folder after the take-over, before the rotation.
+fn ceremony_then(s: &mut Scene, thief: impl FnOnce(&Scene)) -> (Option<EventId>, BTreeSet<DeviceId>) {
     let wp = s.team.workpack_id();
     let (authority, bm, hse, fin) =
         (s.team.world.authority, s.team.world.bid_manager, s.team.world.hse_lead, s.team.world.finance_lead);
@@ -113,6 +118,7 @@ fn ceremony(s: &mut Scene) -> (Option<EventId>, BTreeSet<DeviceId>) {
     s.team.peers.insert(authority, successor);
     s.team.set_clocks(later(&s.team, 40));
     s.team.round(authority);
+    thief(s);
     let successor = s.team.peer(authority);
     successor.sync.rotate_key(wp, &successor.actor(), BTreeSet::from([s.thief.device_id()])).unwrap();
     s.team.round(authority);
@@ -492,6 +498,10 @@ fn r44_b3_a_back_dated_retention_request_of_the_thief_is_not_confirmed_by_the_cr
 /// them, names epoch 2 again with a fresh key. On every member the take-over cut the thief's
 /// rotation, so the rotation that counts for epoch 2 is the successor's, and each member
 /// replaces the thief's key with the one the successor's rotation commits to.
+///
+/// Since ADR-0053 a team PC that holds a later key grants it to the Authority's PC, and a listed
+/// grant of epoch 2 makes the successor name epoch 3. So the thief deletes the grants of epoch 2
+/// once more, after the team PC that proposes the take-over has synced.
 #[test]
 fn a_held_key_the_counted_rotation_does_not_commit_to_is_replaced_by_the_one_it_does() {
     let mut s = stolen();
@@ -505,15 +515,20 @@ fn a_held_key_the_counted_rotation_does_not_commit_to_is_replaced_by_the_one_it_
         assert!(s.team.peer(key).holds_key(wp, 2), "{key}: control, the thief's rotation counts in the window");
     }
     let folder = s.dir.path().join(wp.to_string());
-    for name in s.transport.list(wp).unwrap() {
-        let epoch_2 =
-            matches!(name.kind(), Some(ObjectKind::KeyGrant { epoch: 2, .. } | ObjectKind::RecoveryGrant { epoch: 2 }));
-        if epoch_2 || name == ObjectName::event(rotated) {
-            std::fs::remove_file(folder.join(name.as_str())).unwrap();
+    let deletes = |s: &Scene| {
+        for name in s.transport.list(wp).unwrap() {
+            let epoch_2 = matches!(
+                name.kind(),
+                Some(ObjectKind::KeyGrant { epoch: 2, .. } | ObjectKind::RecoveryGrant { epoch: 2 })
+            );
+            if epoch_2 || name == ObjectName::event(rotated) {
+                std::fs::remove_file(folder.join(name.as_str())).unwrap();
+            }
         }
-    }
+    };
+    deletes(&s);
 
-    ceremony(&mut s);
+    ceremony_then(&mut s, deletes);
     assert_eq!(s.team.fold(authority).state.tender.unwrap().key_epoch, 2, "control: the successor named epoch 2 again");
     s.team.set_clocks(later(&s.team, 70));
     let after = s.team.write(bm, doc(1));
