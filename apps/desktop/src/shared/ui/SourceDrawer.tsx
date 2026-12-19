@@ -94,6 +94,7 @@ export function SourceClauseButton({ docId, page, label }: { docId: DocId; page:
                     <dt className="text-ink-2">{t("sourceViewer.readability")}</dt>
                     <dd>
                       {t("sourceViewer.readabilitySummary", {
+                        count: pageView.readability.pages_scanned,
                         scanned: formatCount(pageView.readability.pages_scanned, lng),
                         unreadable: formatCount(pageView.readability.pages_unreadable, lng),
                       })}

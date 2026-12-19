@@ -29,11 +29,14 @@ kotev-domain.workspace = true
 kotev-app.workspace = true
 kotev-crypto.workspace = true
 kotev-store.workspace = true
-kotev-sync.workspace = true
+kotev-sync = { workspace = true, features = ["hosted"] }
 kotev-readiness.workspace = true
 kotev-sectionalizer.workspace = true
 kotev-audit.workspace = true
 kotev-deadline.workspace = true
+kotev-ai.workspace = true
+kotev-heritage.workspace = true
+kotev-polish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

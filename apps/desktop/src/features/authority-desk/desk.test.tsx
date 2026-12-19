@@ -261,6 +261,16 @@ describe("Authority Desk home", () => {
     }
   });
 
+  it("fr_33_surfaces_unmet_mandatory_requirements_even_when_no_missing_item_is_logged", async () => {
+    const world = sampleWorld();
+    world.desk.missing_items = [];
+    await renderApp({ world, path: DESK });
+    const bucket = screen.getByRole("region", { name: "Action Bucket" });
+    expect(bucket.textContent).not.toContain("Nothing is missing.");
+    expect(bucket.textContent).toContain("The bidder shall hold a valid ISO 45001 certificate.");
+    expect(bucket.textContent).toContain("Unmet requirement");
+  });
+
   it("renders the countdown in French with French time formats", async () => {
     await renderApp({ path: DESK, language: "fr" });
     expect(screen.getByText("Encore 12 jours 6 h")).toBeTruthy();

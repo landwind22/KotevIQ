@@ -133,7 +133,7 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
                 >
                   {pt.gate_open > 0 ? <BlockedIcon /> : <GoIcon />}
                   {pt.gate_open > 0
-                    ? t("readiness.trendGateOpen", { n: formatCount(pt.gate_open, lng) })
+                    ? t("readiness.trendGateOpen", { count: pt.gate_open, n: formatCount(pt.gate_open, lng) })
                     : t("readiness.trendUnblocked")}
                 </p>
               </li>
@@ -257,13 +257,14 @@ function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng:
                   <td className="py-2 pr-3 font-medium">{doc.file_name}</td>
                   <td className="py-2 pr-3 whitespace-nowrap">
                     {doc.kind === "addendum"
-                      ? t("readiness.docKindValue.addendum", { n: doc.addendum_no })
+                      ? t("readiness.docKindValue.addendum", { n: formatCount(doc.addendum_no, lng) })
                       : t(`readiness.docKindValue.${doc.kind}`)}
                   </td>
                   <td className="py-2 pr-3 text-right">{doc.pages === null ? "–" : formatCount(doc.pages, lng)}</td>
                   <td className="py-2 pr-3 text-xs">
                     <p>
                       {t("sourceViewer.readabilitySummary", {
+                        count: doc.readability.pages_scanned,
                         scanned: formatCount(doc.readability.pages_scanned, lng),
                         unreadable: formatCount(doc.readability.pages_unreadable, lng),
                       })}
@@ -271,7 +272,10 @@ function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng:
                     {doc.readability.pages_unreadable > 0 && (
                       <p className="mt-0.5 inline-flex items-center gap-1 font-semibold text-mid">
                         <AlertIcon />
-                        {t("readiness.unreadableWarning", { n: formatCount(doc.readability.pages_unreadable, lng) })}
+                        {t("readiness.unreadableWarning", {
+                          count: doc.readability.pages_unreadable,
+                          n: formatCount(doc.readability.pages_unreadable, lng),
+                        })}
                       </p>
                     )}
                   </td>
@@ -308,7 +312,7 @@ function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng:
           ) : (
             <ul className="flex flex-col gap-2">
               {detail.deadline_changes.map((chg) => (
-                <li key={chg.changed_at} className="border border-mid bg-mid-wash px-3 py-2 text-xs">
+                <li key={`${chg.changed_at}-${chg.to_at}`} className="border border-mid bg-mid-wash px-3 py-2 text-xs">
                   <p className="font-semibold text-ink">
                     {t("readiness.deadlineChanged", {
                       at: formatShortDay(chg.changed_at, session.time_zone, lng),

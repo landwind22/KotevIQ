@@ -179,6 +179,19 @@ function addFinanceRequirements(world: MemoryWorld, docId: string, bidBondMet: b
   }
 }
 
+function markPastRemindersDelivered(world: MemoryWorld, now: number) {
+  world.alertsDelivery.schedule = world.alertsDelivery.schedule.map((slot) =>
+    slot.scheduled_at < now && (slot.status === "scheduled" || slot.status === "deferred_quiet")
+      ? {
+          ...slot,
+          status: "delivered" as const,
+          attempt_count: Math.max(1, slot.attempt_count),
+          quiet_deferred_to: null,
+        }
+      : slot,
+  );
+}
+
 function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
   const world = sampleWorld();
   const now = ms("2027-03-09T20:18:00Z");
@@ -216,6 +229,28 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     workpack_store_mode: "Offline local cache (queued for Sia-sim sync)",
     last_pass_failure: "unavailable",
   };
+  markPastRemindersDelivered(world, now);
+  world.finalPolish.suggestions = world.finalPolish.suggestions.map((sg) =>
+    sg.suggestion_id === ids.suggestion.iso45001Stale
+      ? {
+          ...sg,
+          text: "Our company holds renewed ISO 45001:2018 certificate SGS-NG-2027-0188 valid through 14 February 2030 covering onshore gas pipeline EPC works.",
+          sources: [
+            {
+              source_ref: "OWN-2027-ISO45001",
+              title: "Renewed ISO 45001:2018 Certificate (SGS-NG-2027-0188)",
+              doc_id: null,
+              page: 1,
+              doc_date: "2027-02-15",
+              stale: false,
+            },
+          ],
+          checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
+          state: "passed_checks" as const,
+          refusal_reason: null,
+        }
+      : sg,
+  );
   world.alertsDelivery.schedule.unshift(
     {
       alert_id: id(811),
@@ -260,6 +295,12 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
   });
   world.desk.readiness.computed_at = ms("2027-03-09T20:10:00Z");
   recomputeWorldReadiness(world);
+  world.readinessDetail.trend.push({
+    at: ms("2027-03-09T20:10:00Z"),
+    basis_points: world.desk.readiness.basis_points ?? 7647,
+    gate_open: 1,
+    label: "ISO 45001 renewed; NCDMB gate still open",
+  });
   return { world, now };
 }
 
@@ -363,6 +404,103 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
     world.desk.tender.confirmed.deadline.at = ms("2027-03-14T15:00:00Z");
     world.alertsDelivery.deadline = { at: ms("2027-03-14T15:00:00Z"), tz: "Africa/Lagos" };
   }
+  world.readinessDetail.milestones = world.readinessDetail.milestones.map((m) =>
+    m.milestone_id === id(703) ? { ...m, due_at: ms("2027-03-11T15:00:00Z") } : m,
+  );
+  world.alertsDelivery.schedule = [
+    ...world.alertsDelivery.schedule.map((slot) =>
+      slot.status === "scheduled" || slot.status === "deferred_quiet"
+        ? { ...slot, status: "cancelled" as const, quiet_deferred_to: null }
+        : slot,
+    ),
+    {
+      alert_id: id(821),
+      code: "N-01",
+      label: "D-7 revised submission deadline reminder (Addendum 1)",
+      scheduled_at: ms("2027-03-07T15:00:00Z"),
+      channel: "email",
+      recipient_person: "Ngozi Eze",
+      recipient_role: "authority",
+      recipient_tz: "Europe/London",
+      status: "scheduled",
+      quiet_deferred_to: null,
+      attempt_count: 0,
+      standby_escalated: false,
+      error_code: null,
+    },
+    {
+      alert_id: id(822),
+      code: "N-01",
+      label: "D-3 revised deadline reminder (Calendar .ics & SMS)",
+      scheduled_at: ms("2027-03-11T15:00:00Z"),
+      channel: "ics",
+      recipient_person: "Ngozi Eze",
+      recipient_role: "authority",
+      recipient_tz: "Europe/London",
+      status: "scheduled",
+      quiet_deferred_to: null,
+      attempt_count: 0,
+      standby_escalated: false,
+      error_code: null,
+    },
+    {
+      alert_id: id(823),
+      code: "N-01",
+      label: "D-1 revised final 24-hour reminder",
+      scheduled_at: ms("2027-03-13T15:00:00Z"),
+      channel: "sms",
+      recipient_person: "Ngozi Eze",
+      recipient_role: "authority",
+      recipient_tz: "Europe/London",
+      status: "scheduled",
+      quiet_deferred_to: null,
+      attempt_count: 0,
+      standby_escalated: false,
+      error_code: null,
+    },
+    {
+      alert_id: id(824),
+      code: "N-01",
+      label: "Revised submission morning 07:00 alert",
+      scheduled_at: ms("2027-03-14T07:00:00Z"),
+      channel: "os",
+      recipient_person: "Ngozi Eze",
+      recipient_role: "authority",
+      recipient_tz: "Europe/London",
+      status: "scheduled",
+      quiet_deferred_to: null,
+      attempt_count: 0,
+      standby_escalated: false,
+      error_code: null,
+    },
+  ];
+  world.finalPolish.suggestions = world.finalPolish.suggestions.map((sg) => {
+    if (sg.suggestion_id === ids.suggestion.iso45001Stale) {
+      return {
+        ...sg,
+        req_id: replacementIsoId,
+        clause_ref: "A1-6.2.1",
+        doc_id: ids.doc.addendum,
+        page: 4,
+        text: "Our company holds renewed ISO 45001:2018 certificate SGS-NG-2027-0188 valid through 14 February 2030 (Addendum 1 clause A1-6.2.1).",
+        sources: [
+          {
+            source_ref: "OWN-2027-ISO45001",
+            title: "Renewed ISO 45001:2018 Certificate (SGS-NG-2027-0188)",
+            doc_id: null,
+            page: 1,
+            doc_date: "2027-02-15",
+            stale: false,
+          },
+        ],
+        checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
+        state: "passed_checks" as const,
+        refusal_reason: null,
+      };
+    }
+    return sg;
+  });
+  world.sync.last_synced_at = ms("2027-03-01T09:45:00Z");
   recomputeWorldReadiness(world);
   world.readinessDetail.trend.push({
     at: ms("2027-03-01T09:50:00Z"),
@@ -399,22 +537,23 @@ function buildReadyGoScenario(): { world: MemoryWorld; now: number } {
   for (const sec of world.desk.sections) {
     sec.status = "published";
   }
-  world.desk.missing_items = world.desk.missing_items.map((item) =>
-    item.status === "open" || item.status === "requested"
-      ? {
-          ...item,
-          status: "resolved" as const,
-          resolved_at: ms("2027-03-07T16:00:00Z"),
-          evidence: {
-            evidence_id: id(199),
-            form: "whole_file" as const,
-            content_hash: hash("99"),
-            doc_date: "2027-02-20",
-            expires_on: "2029-12-31",
-          },
-        }
-      : item,
-  );
+  world.desk.missing_items = world.desk.missing_items.map((item, idx) => {
+    if (item.status !== "open" && item.status !== "requested") return item;
+    const reqEv = world.desk.requirements.find((q) => q.req_id === item.req_id)?.evidence.at(-1);
+    return {
+      ...item,
+      status: "resolved" as const,
+      resolved_at: ms("2027-03-07T16:00:00Z"),
+      evidence: reqEv ?? {
+        evidence_id: id(190 + idx),
+        form: "whole_file" as const,
+        content_hash: hash("99"),
+        doc_date: "2027-02-20",
+        expires_on: "2029-12-31",
+      },
+    };
+  });
+  markPastRemindersDelivered(world, now);
   world.finalPolish.suggestions = world.finalPolish.suggestions.map((sg) => {
     if (sg.suggestion_id === ids.suggestion.routeSurvey) {
       return {
@@ -515,7 +654,14 @@ export function createSampleController(
     },
     scenarios: SCENARIOS,
     personas: PERSONAS,
-    transport: (command, args) => core.transport(command, args),
+    transport: async (command, args) => {
+      const reply = await core.transport(command, args);
+      if (command === "pin_authority" && persona === "unenrolled") {
+        persona = PERSONAS.find((p) => p.keyId === state.world.session.key_id)?.id ?? "authority";
+        notify();
+      }
+      return reply;
+    },
     clock: () => state.now + (Date.now() - anchorRealNow),
     setScenario(next) {
       rebuild(next, persona);

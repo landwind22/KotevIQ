@@ -17,8 +17,10 @@ use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
 use kotev_domain::ids::ReqId;
 use kotev_domain::readiness::ScoreReason;
-use kotev_domain::tender::RequirementStatus;
-use kotev_testkit::fixtures::{date, evidence, id, text};
+use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
+use kotev_domain::tender::{PageNo, RequirementStatus};
+use kotev_store::{NewChunk, SourceFile};
+use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
 use serde::Serialize;
 
 fn fixture(name: &str) -> PathBuf {
@@ -95,14 +97,63 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     team.set_clocks("2027-02-02T12:00:00Z");
     let sync_status = after_one_window_pass(&mut team.hse_lead);
     let lead = team.hse_lead.app();
-    vec![
+    let authority = team.authority.app();
+    let mut views = vec![
         ("session", pretty(&lead.session().unwrap())),
         ("sync_status", pretty(&sync_status)),
-        ("authority_desk", pretty(&team.authority.app().authority_desk(tender_id()).unwrap())),
+        ("authority_desk", pretty(&authority.authority_desk(tender_id()).unwrap())),
         ("my_section", pretty(&lead.my_section(tender_id()).unwrap())),
         ("this_pc", pretty(&lead.this_pc().unwrap())),
         ("errors", pretty(&ERROR_CODES.map(CommandError::new))),
-    ]
+    ];
+    let hse_req =
+        lead.my_section(tender_id()).unwrap().requirements.into_iter().find(|r| r.req_id == hse_gate).unwrap();
+    let source_hash = sha(77);
+    let local_file = SourceFile {
+        file_id: id(901),
+        folder_id: id(902),
+        path: std::path::Path::new("/home/lead/PastBids/ISO-45001-2027-Certificate.pdf"),
+        sha256: &source_hash,
+        size: 4096,
+        modified_at: ts("2027-02-01T08:00:00Z"),
+    };
+    lead.index_local_file(
+        &local_file,
+        &[NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &["Safety Certification".to_owned()],
+            text: "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
+            embedding: None,
+        }],
+    )
+    .unwrap();
+    let mut suggestion = Suggestion::propose(
+        id(910),
+        hse_gate,
+        1,
+        text("Our ISO 45001 occupational health and safety certificate is valid through 2030."),
+        text("Section 6.2 — Safety Certification"),
+        Origin::OwnRecord,
+        vec![SuggestionSource {
+            source_ref: text("OWN-ISO-45001-2027"),
+            page: Some(PageNo::MIN),
+            doc_date: Some(date("2027-02-01")),
+            stale: false,
+        }],
+    );
+    suggestion
+        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+        .unwrap();
+    authority.save_suggestion(tender_id(), &suggestion).unwrap();
+    views.extend([
+        ("source_page", pretty(&lead.source_page(hse_req.doc_id, hse_req.page).unwrap())),
+        ("readiness_detail", pretty(&authority.readiness_detail(tender_id()).unwrap())),
+        ("final_polish", pretty(&authority.final_polish(tender_id()).unwrap())),
+        ("alerts_delivery", pretty(&authority.alerts_delivery(tender_id()).unwrap())),
+        ("pilot_metrics", pretty(&authority.pilot_metrics(tender_id()).unwrap())),
+        ("heritage_search", pretty(&lead.heritage_search(tender_id(), "ISO 45001").unwrap())),
+    ]);
+    views
 }
 
 #[test]
@@ -224,8 +275,137 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
     team.sync_all();
     let desk_after = authority.authority_desk(workpack_id).unwrap();
     assert!(desk_after.missing_items.iter().all(|m| m.req_id != hse_gate || !m.status.is_open()));
-    // Toggling publishable off must persist across subsequent `my_section` reads.
     let toggled_private = lead.set_section_publishable_view(workpack_id, false).unwrap();
     assert_eq!(toggled_private.section.status, kotev_domain::tender::SectionStatus::Drafting);
     assert_eq!(lead.my_section(workpack_id).unwrap().section.status, kotev_domain::tender::SectionStatus::Drafting);
+    assert_eq!(
+        lead.update_requirement_status(workpack_id, hse_gate, RequirementStatus::PartlyMet).unwrap_err().code,
+        ErrorCode::NotAllowed
+    );
+    assert_eq!(
+        lead.log_missing_item(workpack_id, hse_gate, text("Private missing item"), None).unwrap_err().code,
+        ErrorCode::NotAllowed
+    );
+    assert_eq!(
+        lead.attach_evidence(kotev_desktop::views::AttachEvidenceInput {
+            tender_id: workpack_id,
+            req_id: hse_gate,
+            content_hash: kotev_testkit::fixtures::sha(43),
+            form: kotev_domain::tender::EvidenceForm::WholeFile,
+            doc_date: Some(date("2027-02-15")),
+            expires_on: None,
+        })
+        .unwrap_err()
+        .code,
+        ErrorCode::NotAllowed
+    );
+}
+
+#[test]
+fn c_19_heritage_search_strips_paths_and_returns_fts_hits() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let lead = team.hse_lead.app();
+
+    let hash = sha(88);
+    let file = SourceFile {
+        file_id: id(920),
+        folder_id: id(921),
+        path: std::path::Path::new("C:\\Users\\tunde\\Secret\\Renewed_ISO_45001.pdf"),
+        sha256: &hash,
+        size: 2048,
+        modified_at: ts("2027-02-10T08:00:00Z"),
+    };
+    lead.index_local_file(
+        &file,
+        &[NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &[],
+            text: "Renewed ISO 45001 certificate valid for onshore gas pipeline works.",
+            embedding: None,
+        }],
+    )
+    .unwrap();
+    let found = lead.heritage_search(workpack_id, "ISO 45001").unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].title.as_str(), "Renewed_ISO_45001.pdf");
+    assert_eq!(found.hits[0].content_hash, hash);
+}
+
+#[test]
+fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let authority = team.authority.app();
+    let hse_gate = gate(&team.hse_lead, hse_section());
+
+    let mut good = Suggestion::propose(
+        id(930),
+        hse_gate,
+        1,
+        text("Renewed ISO 45001 certificate enclosed."),
+        text("Section 6.2"),
+        Origin::OwnRecord,
+        vec![
+            SuggestionSource {
+                source_ref: text("OWN-ISO-45001"),
+                page: Some(PageNo::MIN),
+                doc_date: None,
+                stale: false,
+            },
+            SuggestionSource {
+                source_ref: text("OWN-ISO-45001"),
+                page: Some(PageNo::MIN),
+                doc_date: None,
+                stale: false,
+            },
+        ],
+    );
+    good.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();
+    authority.save_suggestion(workpack_id, &good).unwrap();
+
+    let mut unsourced = Suggestion::propose(
+        id(931),
+        hse_gate,
+        1,
+        text("Zero incidents claimed without source."),
+        text("Section 6.3"),
+        Origin::OwnRecord,
+        vec![],
+    );
+    unsourced
+        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+        .unwrap();
+    authority.save_suggestion(workpack_id, &unsourced).unwrap();
+
+    assert_eq!(authority.decide_suggestion(workpack_id, id(931), true).unwrap_err().code, ErrorCode::Refused);
+    let after_accept = authority.decide_suggestion(workpack_id, id(930), true).unwrap();
+    let accepted = after_accept.suggestions.iter().find(|s| s.suggestion_id == id(930)).unwrap();
+    assert_eq!(accepted.state, "accepted");
+    assert_eq!(accepted.sources.len(), 1);
+    assert_eq!(authority.decide_suggestion(workpack_id, id(930), false).unwrap_err().code, ErrorCode::Refused);
+}
+
+#[test]
+fn c_12_alerts_delivery_reads_persisted_sqlite_reminders_and_logs() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let authority = team.authority.app();
+
+    let _ = authority.deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    team.set_clocks("2027-03-03T15:01:00Z");
+    let _ = authority.deliver_due(&[], &Addresses::new(), ts("2027-03-03T15:01:00Z")).unwrap();
+    let alerts = authority.alerts_delivery(workpack_id).unwrap();
+    assert_ne!(alerts.schedule.len(), 0);
+    assert_ne!(alerts.deliveries.len(), 0);
+    assert!(alerts.deliveries.iter().any(|d| {
+        d.outcome == "escalated_desk"
+            && d.error_code.as_ref().map(kotev_domain::tender::NonEmptyText::as_str) == Some("NO_ROUTE")
+    }));
+    assert!(
+        alerts
+            .schedule
+            .iter()
+            .any(|s| s.error_code.as_ref().map(kotev_domain::tender::NonEmptyText::as_str) == Some("NO_ROUTE"))
+    );
 }

@@ -490,7 +490,7 @@ const SuggestionChecks = z.strictObject({
 });
 
 const SuggestionSource = z.strictObject({
-  source_ref: NonEmptyText,
+  source_ref: DisplayName,
   title: DisplayName,
   doc_id: DocId.nullable(),
   page: PageNo.nullable(),
@@ -543,17 +543,26 @@ const SuggestionView = z
     }
   });
 
-export const FinalPolish = z.strictObject({
-  tender_id: TenderId,
-  tender_title: NonEmptyText,
-  tender_status: TenderStatus,
-  round: z.int().min(1),
-  blocked: z.boolean(),
-  open_gates: z.int().min(0),
-  overall_basis_points: BasisPoints.nullable(),
-  overall_band: Band.nullable(),
-  suggestions: z.array(SuggestionView),
-});
+export const FinalPolish = z
+  .strictObject({
+    tender_id: TenderId,
+    tender_title: NonEmptyText,
+    tender_status: TenderStatus,
+    round: z.int().min(1),
+    blocked: z.boolean(),
+    open_gates: z.int().min(0),
+    overall_basis_points: BasisPoints.nullable(),
+    overall_band: Band.nullable(),
+    suggestions: z.array(SuggestionView),
+  })
+  .superRefine((view, ctx) => {
+    if (view.blocked !== view.open_gates > 0) {
+      ctx.addIssue({ code: "custom", message: "blocked must match whether open_gates > 0" });
+    }
+    if ((view.overall_basis_points === null) !== (view.overall_band === null)) {
+      ctx.addIssue({ code: "custom", message: "overall_basis_points and overall_band must both be present or null" });
+    }
+  });
 
 const AlertCode = z.enum(["N-01", "N-03", "N-04", "N-17", "N-19"]);
 const AlertChannel = z.enum(["in_app", "os", "ics", "email", "push", "sms"]);

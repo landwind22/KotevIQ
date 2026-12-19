@@ -6,11 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kotev_app::ports::{LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
+use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
+use kotev_app::ports::{Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
-use kotev_deadline::plan::deadline_reminder_times;
+use kotev_deadline::plan::{Reminder, deadline_reminder_times};
 use kotev_domain::event::{EventBody, MissingItemOpened, MissingItemResolved};
 use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionId, WorkpackId};
+use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
 use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
@@ -20,7 +22,9 @@ use kotev_domain::tender::{
     RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
+use kotev_heritage::{RRF_K, hybrid_search};
 use kotev_readiness::Rail;
+use kotev_store::SuggestionDecision;
 use serde::Serialize;
 
 use crate::app::{App, SyncReport};
@@ -482,8 +486,12 @@ impl App {
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
         let Workspace { mut section, requirements, documents } = workspace(&state, key_id)?;
-        if section.status == kotev_domain::tender::SectionStatus::Published
-            && !self.store.section_publishable(section.section_id)?
+        if matches!(
+            section.status,
+            kotev_domain::tender::SectionStatus::Published
+                | kotev_domain::tender::SectionStatus::WithAuthority
+                | kotev_domain::tender::SectionStatus::Reviewed
+        ) && !self.store.section_publishable(section.section_id)?
         {
             section.status = kotev_domain::tender::SectionStatus::Drafting;
         }
@@ -634,7 +642,7 @@ impl App {
         Ok(ReadinessDetailView { documents, milestones, trend, deadline_changes })
     }
 
-    /// Final Polish state for the Authority (C-10).
+    /// Final Polish state for the Authority (C-10), reading persisted local suggestions.
     pub fn final_polish(&self, tender_id: WorkpackId) -> Result<FinalPolishView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
@@ -643,6 +651,87 @@ impl App {
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
         let readiness = self.readiness(&state)?;
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
+        let authority_person = person(Role::Authority, None)?;
+        let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
+        let stored = self.store.suggestions_for_tender(tender_id)?;
+        let mut suggestions = Vec::with_capacity(stored.len());
+        for item in stored {
+            let Some(req) = state.requirements.get(&item.req_id) else { continue };
+            let Some(sec) = state.sections.get(&req.section_id) else { continue };
+            let all_ok = item.checks.all_passed();
+            let has_source = !item.sources.is_empty();
+            let view_state = match item.decision {
+                SuggestionDecision::Accepted if released => "released",
+                SuggestionDecision::Accepted => "accepted",
+                SuggestionDecision::Rejected => "rejected",
+                SuggestionDecision::Proposed if all_ok && has_source => "passed_checks",
+                SuggestionDecision::Proposed => "failed_checks",
+            };
+            let decided = match (item.decision, item.decided_at) {
+                (SuggestionDecision::Accepted, Some(at)) => {
+                    Some(SuggestionDecidedView { accepted: true, by_person: authority_person.clone(), at })
+                }
+                (SuggestionDecision::Rejected, Some(at)) => {
+                    Some(SuggestionDecidedView { accepted: false, by_person: authority_person.clone(), at })
+                }
+                _ => None,
+            };
+            let refusal_reason = if !has_source {
+                Some(non_empty("Blocked by rule C-09: suggestion cites no verified source")?)
+            } else if !all_ok {
+                Some(non_empty("Failed one or more Final Polish verification checks (FR-34, FR-92)")?)
+            } else {
+                None
+            };
+            let sources = item
+                .sources
+                .into_iter()
+                .map(|src| -> Result<SuggestionSourceView, CommandError> {
+                    let clean_ref = strip_path_segments(src.source_ref.as_str())?;
+                    Ok(SuggestionSourceView {
+                        source_ref: clean_ref.clone(),
+                        title: clean_ref,
+                        doc_id: None,
+                        page: src.page,
+                        doc_date: src.doc_date,
+                        stale: src.stale,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let external_meta = (item.origin == Origin::External)
+                .then(|| -> Result<ExternalMetaView, CommandError> {
+                    Ok(ExternalMetaView {
+                        source: non_empty("Reference Library")?,
+                        jurisdiction: None,
+                        effective_date: None,
+                    })
+                })
+                .transpose()?;
+            suggestions.push(SuggestionView {
+                suggestion_id: item.suggestion_id,
+                req_id: item.req_id,
+                clause_ref: req.clause_ref.clone(),
+                doc_id: req.doc_id,
+                page: req.page,
+                department: sec.department,
+                round: item.round,
+                anchor: item.anchor,
+                original_excerpt: req.quote.clone(),
+                text: item.text,
+                origin: item.origin,
+                external_meta,
+                sources,
+                checks: Some(SuggestionChecksView {
+                    freshness: item.checks.freshness,
+                    confidentiality: item.checks.confidentiality,
+                    consistency: item.checks.consistency,
+                    coverage: item.checks.coverage,
+                }),
+                state: view_state,
+                decided,
+                refusal_reason,
+            });
+        }
         Ok(FinalPolishView {
             tender_id: tender.tender_id,
             tender_title: tender.title,
@@ -652,7 +741,7 @@ impl App {
             open_gates,
             overall_basis_points: readiness.basis_points,
             overall_band: readiness.band,
-            suggestions: Vec::new(),
+            suggestions,
         })
     }
 
@@ -660,14 +749,25 @@ impl App {
     pub fn decide_suggestion(
         &self,
         tender_id: WorkpackId,
-        _suggestion_id: SuggestionId,
-        _accepted: bool,
+        suggestion_id: SuggestionId,
+        accepted: bool,
     ) -> Result<FinalPolishView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let _ = self.tender(tender_id)?;
-        Err(NOT_FOUND)
+        let stored = self.store.suggestions_for_tender(tender_id)?;
+        let item = stored.iter().find(|s| s.suggestion_id == suggestion_id).ok_or(NOT_FOUND)?;
+        if item.decision != SuggestionDecision::Proposed {
+            return Err(REFUSED);
+        }
+        if accepted && (item.sources.is_empty() || !item.checks.all_passed()) {
+            return Err(REFUSED);
+        }
+        if !self.store.decide_suggestion(suggestion_id, accepted, self.clock.now())? {
+            return Err(REFUSED);
+        }
+        self.final_polish(tender_id)
     }
 
     /// Releases the bid once every mandatory gate is closed (C-10, FR-41).
@@ -684,6 +784,83 @@ impl App {
         Err(CommandError::new(ErrorCode::Unavailable))
     }
 
+    fn persisted_alerts_and_deliveries(
+        &self,
+        state: &TenderState,
+        persisted: Vec<kotev_deadline::plan::NotificationRow>,
+        holders: &BTreeMap<KeyId, KeyHolder>,
+        authority_person: &NonEmptyText,
+    ) -> Result<(Vec<ScheduledAlertView>, Vec<DeliveryAttemptView>), CommandError> {
+        let now = self.clock.now();
+        let mut schedule = Vec::with_capacity(persisted.len());
+        let mut deliveries = Vec::new();
+        for row in persisted {
+            let code = match row.slot.reminder {
+                Reminder::Deadline => "N-01",
+                Reminder::Milestone(_) => "N-03",
+            };
+            let label = match row.slot.reminder {
+                Reminder::Deadline => non_empty("Submission deadline reminder")?,
+                Reminder::Milestone(mid) => {
+                    state.milestones.get(&mid).map_or(non_empty("Milestone reminder")?, |m| m.name.clone())
+                }
+            };
+            let recipient_role = holders.get(&row.slot.recipient).map_or(Role::Authority, |h| h.role);
+            let recipient_person = holders
+                .get(&row.slot.recipient)
+                .and_then(|h| NonEmptyText::new(&h.person).ok())
+                .unwrap_or_else(|| authority_person.clone());
+            let logged = self.reminder_log(row.notification_id)?;
+            let attempt_count = u32::try_from(logged.len()).unwrap_or(u32::MAX);
+            let (status, standby_escalated) = match row.status.as_of(now) {
+                NotificationStatus::Scheduled => ("scheduled", false),
+                NotificationStatus::Sending { .. } | NotificationStatus::Sent => ("sent", false),
+                NotificationStatus::Delivered => ("delivered", false),
+                NotificationStatus::Failed { .. } => ("failed", false),
+                NotificationStatus::Escalated => ("failed", true),
+                NotificationStatus::Cancelled => ("cancelled", false),
+            };
+            let last_error = logged.last().and_then(|a| match &a.outcome {
+                Ok(_) => None,
+                Err(_) if a.route.is_none() => Some("NO_ROUTE"),
+                Err(_) => Some("DELIVERY_FAILED"),
+            });
+            for attempt in logged {
+                let (outcome, error_code, standby_used) = match &attempt.outcome {
+                    Ok(_) => ("sent", None, false),
+                    Err(_) if attempt.route.is_none() => ("escalated_desk", Some(non_empty("NO_ROUTE")?), true),
+                    Err(_) => ("failed", Some(non_empty("DELIVERY_FAILED")?), false),
+                };
+                deliveries.push(DeliveryAttemptView {
+                    attempt_id: self.ids.next(),
+                    attempted_at: attempt.at,
+                    code,
+                    channel: row.slot.channel,
+                    recipient_person: recipient_person.clone(),
+                    outcome,
+                    error_code,
+                    standby_used,
+                });
+            }
+            schedule.push(ScheduledAlertView {
+                alert_id: row.notification_id.get(),
+                code,
+                label,
+                scheduled_at: row.slot.scheduled_at,
+                channel: row.slot.channel,
+                recipient_person,
+                recipient_role,
+                recipient_tz: self.time_zone.clone(),
+                status,
+                quiet_deferred_to: None,
+                attempt_count,
+                standby_escalated,
+                error_code: last_error.map(non_empty).transpose()?,
+            });
+        }
+        Ok((schedule, deliveries))
+    }
+
     /// Reminder schedule, privacy-safe delivery log (C-12) and sync integrity alerts.
     pub fn alerts_delivery(&self, tender_id: WorkpackId) -> Result<AlertsDeliveryView, CommandError> {
         let actor = self.actor()?;
@@ -692,34 +869,48 @@ impl App {
         }
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
+        let holders: BTreeMap<KeyId, KeyHolder> =
+            self.key_holders(&state)?.into_iter().map(|h| (h.key_id, h)).collect();
         let authority_person = person(Role::Authority, None)?;
-        let mut schedule = Vec::new();
-        if let Some(confirmed) = tender.confirmed.as_ref() {
-            for scheduled_at in deadline_reminder_times(&confirmed.deadline, &self.time_zone) {
-                schedule.push(ScheduledAlertView {
-                    alert_id: self.ids.next(),
-                    code: "N-01",
-                    label: non_empty("Submission deadline reminder")?,
-                    scheduled_at,
-                    channel: Channel::InApp,
-                    recipient_person: authority_person.clone(),
-                    recipient_role: Role::Authority,
-                    recipient_tz: self.time_zone.clone(),
-                    status: "scheduled",
-                    quiet_deferred_to: None,
-                    attempt_count: 0,
-                    standby_escalated: false,
-                    error_code: None,
-                });
+        let persisted = self.reminders(tender_id)?;
+        let (schedule, deliveries) = if persisted.is_empty() {
+            let mut schedule = Vec::new();
+            let active =
+                matches!(tender.status, TenderStatus::Open | TenderStatus::WithAuthority | TenderStatus::Approved);
+            if active && let Some(confirmed) = tender.confirmed.as_ref() {
+                for scheduled_at in deadline_reminder_times(&confirmed.deadline, &self.time_zone) {
+                    schedule.push(ScheduledAlertView {
+                        alert_id: self.ids.next(),
+                        code: "N-01",
+                        label: non_empty("Submission deadline reminder")?,
+                        scheduled_at,
+                        channel: Channel::InApp,
+                        recipient_person: authority_person.clone(),
+                        recipient_role: Role::Authority,
+                        recipient_tz: self.time_zone.clone(),
+                        status: "scheduled",
+                        quiet_deferred_to: None,
+                        attempt_count: 0,
+                        standby_escalated: false,
+                        error_code: None,
+                    });
+                }
             }
-        }
+            (schedule, Vec::new())
+        } else {
+            self.persisted_alerts_and_deliveries(&state, persisted, &holders, &authority_person)?
+        };
         let last_pass = *self.lock_last_pass();
+        let clock_offset_minutes = (*self.lock_last_clock_offset())
+            .map(|ms| i32::try_from(ms / 60_000).unwrap_or(if ms >= 0 { i32::MAX } else { i32::MIN }));
+        let store_mode =
+            if self.hosted_workpack { "Hosted encrypted Work Pack API" } else { "Local encrypted Work Pack folder" };
         let sync_integrity = SyncIntegrityView {
             n_17: last_pass.is_some_and(|p| p.n_17),
             n_19: last_pass.is_some_and(|p| p.n_19),
-            clock_offset_minutes: None,
+            clock_offset_minutes,
             succession_unchecked: last_pass.and_then(|p| u32::try_from(p.succession_unchecked).ok()).unwrap_or(0),
-            workpack_store_mode: non_empty("Local encrypted Work Pack folder")?,
+            workpack_store_mode: non_empty(store_mode)?,
             last_pass_failure: last_pass.and_then(|p| p.failure.map(|f| f.code)),
         };
         Ok(AlertsDeliveryView {
@@ -730,22 +921,55 @@ impl App {
             quiet_hours_start: "21:00",
             quiet_hours_end: "07:00",
             schedule,
-            deliveries: Vec::new(),
+            deliveries,
             sync_integrity,
         })
     }
 
-    /// Pilot metrics and verified local AI model inventory (FR-100, FR-105, ADR-0057).
+    /// Pilot metrics and verified local AI model inventory read directly from `kotev_ai::MANIFEST`.
     pub fn pilot_metrics(&self, tender_id: WorkpackId) -> Result<PilotMetricsView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let _ = self.tender(tender_id)?;
         let measured_on: PlainDate = "2026-12-19".parse().map_err(|_| INVALID)?;
+        let models = MANIFEST
+            .iter()
+            .map(|entry| -> Result<ModelInventoryView, CommandError> {
+                let role_label = match entry.role {
+                    ModelRole::Generation(Tier::Ram8Gb) => "Local generation (8 GB tier)",
+                    ModelRole::Generation(Tier::Ram16Gb) => "Local generation (16 GB tier)",
+                    ModelRole::Generation(Tier::Ram32Gb) => "Local generation (32 GB tier)",
+                    ModelRole::Embedding => "Local semantic embeddings (1,024-dim cosine)",
+                };
+                let (pin_state, sha256_prefix, size_mb, status_note) = match entry.pin {
+                    Pin::Sha256 { hex, size_bytes } => {
+                        let mb = u32::try_from((size_bytes + 500_000) / 1_000_000).ok();
+                        let prefix = hex.get(..12).map(non_empty).transpose()?;
+                        let note = if entry.role == ModelRole::Embedding {
+                            "Pinned SHA-256 verified (ADR-0057, 100+ languages)"
+                        } else {
+                            "Pinned SHA-256 verified on CPU (5.43 tok/s median)"
+                        };
+                        ("pinned", prefix, mb, note)
+                    }
+                    Pin::Unset => ("unpinned", None, None, "Unpinned: refused until reviewed GGUF hash is recorded"),
+                };
+                Ok(ModelInventoryView {
+                    name: non_empty(entry.file_name)?,
+                    role: non_empty(role_label)?,
+                    licence: non_empty(entry.licence)?,
+                    pin_state,
+                    sha256_prefix,
+                    size_mb,
+                    status_note: non_empty(status_note)?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(PilotMetricsView {
             dataset_kind: "synthetic",
             dataset_note: non_empty(
-                "No production tenders have run on this PC yet. Model hashes and CPU benchmark rows below reflect verified local runs.",
+                "No production tenders have run on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; CPU benchmark rows reflect verified local runs.",
             )?,
             useful_forgotten: Vec::new(),
             evaluator_agreement: Vec::new(),
@@ -760,60 +984,66 @@ impl App {
                 peak_rss_mib: Some(9070),
                 measured_on,
             }],
-            models: vec![
-                ModelInventoryView {
-                    name: non_empty("Qwen3-8B-Q4_K_M.gguf")?,
-                    role: non_empty("Local generation (16 GB tier)")?,
-                    licence: non_empty("Apache-2.0")?,
-                    pin_state: "pinned",
-                    sha256_prefix: Some(non_empty("d98cdcbd03e1")?),
-                    size_mb: Some(5028),
-                    status_note: non_empty("Pinned SHA-256 verified on CPU (5.43 tok/s median)")?,
-                },
-                ModelInventoryView {
-                    name: non_empty("bge-m3-q8_0.gguf")?,
-                    role: non_empty("Local semantic embeddings (1,024-dim cosine)")?,
-                    licence: non_empty("MIT")?,
-                    pin_state: "pinned",
-                    sha256_prefix: Some(non_empty("aa473d51f451")?),
-                    size_mb: Some(635),
-                    status_note: non_empty("Pinned SHA-256 verified (ADR-0057, 100+ languages)")?,
-                },
-                ModelInventoryView {
-                    name: non_empty("Phi-4-mini-instruct-Q4_K_M.gguf")?,
-                    role: non_empty("Local generation (8 GB tier)")?,
-                    licence: non_empty("MIT")?,
-                    pin_state: "unpinned",
-                    sha256_prefix: None,
-                    size_mb: None,
-                    status_note: non_empty("Unpinned: refused until reviewed GGUF hash is recorded")?,
-                },
-                ModelInventoryView {
-                    name: non_empty("Qwen3-14B-Q4_K_M.gguf")?,
-                    role: non_empty("Local generation (32 GB tier)")?,
-                    licence: non_empty("Apache-2.0")?,
-                    pin_state: "unpinned",
-                    sha256_prefix: None,
-                    size_mb: None,
-                    status_note: non_empty("Unpinned: refused until 32 GB laptop benchmark is pinned")?,
-                },
-            ],
+            models,
         })
     }
 
-    /// Hybrid heritage search scoped to the signed-in key's own section (C-11, FR-60).
+    /// Hybrid heritage search over this PC's local FTS5 + sqlite-vec index (C-11, C-19, FR-60).
     pub fn heritage_search(&self, tender_id: WorkpackId, query: &str) -> Result<HeritageSearchView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let _ = workspace(&state, key_id)?;
-        Ok(HeritageSearchView {
-            engine: non_empty("bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF")?,
-            query: query.trim().to_owned(),
-            hits: Vec::new(),
-        })
+        let trimmed = query.trim();
+        let embedder = self.embedder_client();
+        let (fused, used_vector) = if trimmed.is_empty() {
+            (Vec::new(), false)
+        } else if let Some(client) = embedder.as_ref() {
+            match hybrid_search(self.store.as_ref(), Some(client as &dyn Embedder), trimmed, 20) {
+                Ok(hits) => (hits, true),
+                Err(_) => (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false),
+            }
+        } else {
+            (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false)
+        };
+        let rowids: Vec<i64> = fused.iter().map(|f| f.chunk_rowid).collect();
+        let chunks = self.store.load_chunks(&rowids)?;
+        let max_score = (if used_vector { 2.0 } else { 1.0 }) / f64::from(RRF_K + 1);
+        let mut hits = Vec::with_capacity(fused.len());
+        for entry in fused {
+            let Some(chunk) = chunks.get(&entry.chunk_rowid) else { continue };
+            let scaled = ((entry.score / max_score) * 10_000.0).round().clamp(0.0, 10_000.0);
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0.0..=10000.0")]
+            let rrf_score_bp = scaled as u16;
+            let excerpt_raw: String = chunk.text.chars().take(400).collect();
+            let title = strip_path_segments(&chunk.file_name)?;
+            hits.push(HeritageHitView {
+                hit_id: self.ids.next(),
+                title,
+                excerpt: non_empty(excerpt_raw.trim()).unwrap_or(non_empty("Indexed passage")?),
+                origin: Origin::OwnRecord,
+                ownership: if chunk.ours == Some(false) { "not_ours" } else { "ours" },
+                source: None,
+                jurisdiction: None,
+                effective_date: None,
+                doc_date: chunk.doc_date,
+                expires_on: None,
+                stale: false,
+                page: chunk.page,
+                rrf_score_bp,
+                lexical_rank: entry.keyword_rank,
+                semantic_rank: entry.vector_rank,
+                content_hash: chunk.sha256.clone(),
+            });
+        }
+        let engine = if used_vector {
+            "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF"
+        } else {
+            "SQLite FTS5 RRF (local keyword index; bge-m3 loopback optional)"
+        };
+        Ok(HeritageSearchView { engine: non_empty(engine)?, query: trimmed.to_owned(), hits })
     }
 
-    /// Updates a requirement's status inside the lead's own section, enforcing C-04 and C-11.
+    /// Updates a requirement's status inside the lead's own section, enforcing C-04, C-11 and FR-86.
     pub fn update_requirement_status(
         &self,
         tender_id: WorkpackId,
@@ -827,21 +1057,21 @@ impl App {
         let (_, state) = self.tender(tender_id)?;
         let mine = workspace(&state, key_id)?;
         let req = mine.requirements.iter().find(|r| r.req_id == req_id).ok_or(NOT_FOUND)?;
-        if req.section_id != mine.section.section_id {
+        if req.section_id != mine.section.section_id || !self.store.section_publishable(mine.section.section_id)? {
             return Err(NOT_ALLOWED);
         }
+        let version = mine.section.versions.last().ok_or(NOT_ALLOWED)?;
         let today = state.today(self.clock.now());
         if status == RequirementStatus::Met && req.override_reason.is_none() && !req.has_valid_evidence(today) {
             return Err(REFUSED);
         }
-        let version = mine.section.versions.last().ok_or(REFUSED)?;
         let entry = kotev_domain::event::ManifestEntry { req_id, status, evidence: req.evidence.clone() };
         let manifest = kotev_domain::event::ManifestPublished { version_id: version.version_id, entries: vec![entry] };
         self.execute(tender_id, EventBody::ManifestPublished(manifest))?;
         self.my_section(tender_id)
     }
 
-    /// Attaches evidence by content hash to a requirement in the lead's own section (C-11, C-19).
+    /// Attaches evidence by content hash to a requirement in the lead's own section (C-11, C-19, FR-86).
     pub fn attach_evidence(&self, input: AttachEvidenceInput) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(input.tender_id)?;
@@ -850,7 +1080,10 @@ impl App {
         if req.section_id != mine.section.section_id {
             return Err(NOT_ALLOWED);
         }
-        let version = mine.section.versions.last().ok_or(REFUSED)?;
+        if !self.store.section_publishable(mine.section.section_id)? {
+            return Err(NOT_ALLOWED);
+        }
+        let version = mine.section.versions.last().ok_or(NOT_ALLOWED)?;
         let today = state.today(self.clock.now());
         let new_evidence = kotev_domain::tender::EvidenceRef {
             evidence_id: self.ids.next().into(),
@@ -862,7 +1095,11 @@ impl App {
         let valid_new = !new_evidence.is_expired(today);
         let next_status = if valid_new {
             RequirementStatus::Met
-        } else if matches!(req.status, RequirementStatus::Extracted | RequirementStatus::Assigned) {
+        } else if (req.status == RequirementStatus::Met
+            && req.override_reason.is_none()
+            && !req.has_valid_evidence(today))
+            || matches!(req.status, RequirementStatus::Extracted | RequirementStatus::Assigned)
+        {
             RequirementStatus::InProgress
         } else {
             req.status
@@ -876,7 +1113,7 @@ impl App {
             for item in state.missing_items.values() {
                 if item.req_id == input.req_id && item.status.is_open() {
                     let resolved = MissingItemResolved { item_id: item.item_id, evidence: new_evidence.clone() };
-                    let _ = self.execute(input.tender_id, EventBody::MissingItemResolved(resolved));
+                    self.execute(input.tender_id, EventBody::MissingItemResolved(resolved))?;
                 }
             }
         }
@@ -894,8 +1131,9 @@ impl App {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let mine = workspace(&state, key_id)?;
-        if !mine.requirements.iter().any(|r| r.req_id == req_id) {
-            return Err(NOT_FOUND);
+        let req = mine.requirements.iter().find(|r| r.req_id == req_id).ok_or(NOT_FOUND)?;
+        if req.section_id != mine.section.section_id || !self.store.section_publishable(mine.section.section_id)? {
+            return Err(NOT_ALLOWED);
         }
         let item = MissingItemOpened {
             item_id: self.ids.next().into(),
@@ -921,9 +1159,15 @@ impl App {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let mine = workspace(&state, key_id)?;
+        let was_publishable = self.store.section_publishable(mine.section.section_id)?;
         self.set_section_publishable(mine.section.section_id, publishable)?;
-        if publishable && mine.section.versions.is_empty() {
-            let _ = self.publish_version(tender_id, mine.section.section_id, b"Section published from desktop")?;
+        if publishable
+            && mine.section.versions.is_empty()
+            && let Err(error) =
+                self.publish_version(tender_id, mine.section.section_id, b"Section published from desktop")
+        {
+            let _ = self.set_section_publishable(mine.section.section_id, was_publishable);
+            return Err(error.into());
         }
         self.my_section(tender_id)
     }
@@ -1034,15 +1278,14 @@ fn workspace(state: &TenderState, key_id: KeyId) -> Result<Workspace, CommandErr
     Ok(Workspace { section, requirements, documents })
 }
 
+fn strip_path_segments(raw: &str) -> Result<NonEmptyText, CommandError> {
+    raw.rsplit(['/', '\\']).find_map(|part| NonEmptyText::new(part).ok()).ok_or(CommandError::new(ErrorCode::Corrupt))
+}
+
 /// A document as the interface may see it: its name without any folder. A peer's event is
 /// untrusted, and the domain does not refuse a name with a path in it.
 fn display_only(document: &TenderDocument) -> Result<TenderDocument, CommandError> {
-    let file_name = document
-        .file_name
-        .as_str()
-        .rsplit(['/', '\\'])
-        .find_map(|part| NonEmptyText::new(part).ok())
-        .ok_or(CommandError::new(ErrorCode::Corrupt))?;
+    let file_name = strip_path_segments(document.file_name.as_str())?;
     Ok(TenderDocument { file_name, ..document.clone() })
 }
 

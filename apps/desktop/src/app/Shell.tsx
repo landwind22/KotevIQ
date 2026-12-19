@@ -309,13 +309,17 @@ export function NoTender() {
 export function ErrorScreen({ error }: ErrorComponentProps) {
   const { t } = useTranslation();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const retry = () => {
+    void queryClient.resetQueries().then(() => router.invalidate());
+  };
   return (
     <section aria-labelledby="error-title" className="flex flex-col items-start gap-3">
       <h1 id="error-title" className="font-semibold text-2xl">
         {t("error.title")}
       </h1>
       <p className="max-w-prose">{error instanceof ContractError ? t("error.contract") : t("error.generic")}</p>
-      <Button onClick={() => router.invalidate()}>{t("error.retry")}</Button>
+      <Button onClick={retry}>{t("error.retry")}</Button>
     </section>
   );
 }

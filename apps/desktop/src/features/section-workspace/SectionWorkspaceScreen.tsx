@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import type {
+  EvidenceForm,
   HeritageHit,
   PlainDate,
   ReqId,
@@ -10,6 +11,7 @@ import type {
   RequirementStatus,
   ScoreLine,
   SectionWorkspace,
+  Sha256Hex,
   TenderId,
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
@@ -37,60 +39,103 @@ const QUALIFIES_A_MET_CLAIM: Record<ScoreLine["reason"], boolean> = {
   not_answered_yet: false,
 };
 
-function MissingItemForm({ tenderId, reqId, onDone }: { tenderId: TenderId; reqId: ReqId; onDone: () => void }) {
+const MAX_EVIDENCE_FILE_BYTES = 100 * 1024 * 1024;
+
+function stripControlChars(value: string): string {
+  return value.replace(/\p{Cc}/gu, "");
+}
+
+async function sha256FileHex(file: File): Promise<Sha256Hex> {
+  if (file.size > MAX_EVIDENCE_FILE_BYTES) throw new Error("file too large");
+  const bytes = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return hex as Sha256Hex;
+}
+
+function MissingItemForm({
+  tenderId,
+  sectionKey,
+  reqId,
+  onDone,
+}: {
+  tenderId: TenderId;
+  sectionKey: readonly unknown[];
+  reqId: ReqId;
+  onDone: () => void;
+}) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
   const [brief, setBrief] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const logMutation = useMutation({
     mutationFn: () =>
       api.logMissingItem({
         tenderId,
         reqId,
-        brief: brief.trim(),
+        brief: stripControlChars(brief).trim(),
         dueDate: dueDate ? (dueDate as PlainDate) : null,
       }),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["my-section", tenderId], updated);
+      setErrorMsg(null);
+      queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       setBrief("");
       setDueDate("");
       onDone();
     },
+    onError: (error) => {
+      if (error instanceof CoreRefusal && error.code === "not_allowed") {
+        setErrorMsg(t("workspace.privateEditRefused"));
+      } else if (error instanceof CoreRefusal && error.code === "refused") {
+        setErrorMsg(t("workspace.missingAlreadyOpen"));
+      } else {
+        setErrorMsg(t("workspace.missingFailed"));
+      }
+    },
   });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (brief.trim().length > 0) logMutation.mutate();
+    if (stripControlChars(brief).trim().length > 0) logMutation.mutate();
   };
 
   return (
-    <form onSubmit={submit} className="mt-2 flex flex-wrap items-end gap-3 border border-rule bg-paper p-3 text-xs">
-      <label className="flex min-w-56 flex-1 flex-col gap-1">
-        <span className="font-medium text-ink">{t("workspace.missingBriefLabel")}</span>
-        <input
-          type="text"
-          required
-          maxLength={180}
-          value={brief}
-          onChange={(e) => setBrief(e.target.value)}
-          placeholder={t("workspace.missingBriefPlaceholder")}
-          className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span className="font-medium text-ink">{t("workspace.missingDueLabel")}</span>
-        <input
-          type="date"
-          value={dueDate}
-          onChange={(e) => setDueDate(e.target.value)}
-          className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
-        />
-      </label>
-      <Button type="submit" disabled={logMutation.isPending || brief.trim().length === 0}>
-        {t("workspace.missingSubmit")}
-      </Button>
+    <form onSubmit={submit} className="mt-2 flex flex-col gap-2 border border-rule bg-paper p-3 text-xs">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex min-w-56 flex-1 flex-col gap-1">
+          <span className="font-medium text-ink">{t("workspace.missingBriefLabel")}</span>
+          <input
+            type="text"
+            required
+            maxLength={180}
+            value={brief}
+            onChange={(e) => setBrief(stripControlChars(e.target.value))}
+            placeholder={t("workspace.missingBriefPlaceholder")}
+            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="font-medium text-ink">{t("workspace.missingDueLabel")}</span>
+          <input
+            type="date"
+            value={dueDate}
+            onChange={(e) => setDueDate(e.target.value)}
+            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
+          />
+        </label>
+        <Button type="submit" disabled={logMutation.isPending || stripControlChars(brief).trim().length === 0}>
+          {t("workspace.missingSubmit")}
+        </Button>
+      </div>
+      {errorMsg && (
+        <p role="alert" className="inline-flex items-center gap-1.5 font-semibold text-nogo">
+          <BlockedIcon />
+          {errorMsg}
+        </p>
+      )}
     </form>
   );
 }
@@ -194,12 +239,14 @@ function RequirementNotices({
 
 function RequirementRow({
   tenderId,
+  sectionKey,
   requirement,
   line,
   workspace,
   today,
 }: {
   tenderId: TenderId;
+  sectionKey: readonly unknown[];
   requirement: Requirement;
   line: ScoreLine | undefined;
   workspace: SectionWorkspace;
@@ -212,6 +259,7 @@ function RequirementRow({
   const [editingStatus, setEditingStatus] = useState(false);
   const [showMissingForm, setShowMissingForm] = useState(false);
   const [missingLogged, setMissingLogged] = useState(false);
+  const ownsRequirement = requirement.section_id === workspace.section.section_id;
 
   const statusMutation = useMutation({
     mutationFn: (status: RequirementStatus) =>
@@ -219,11 +267,13 @@ function RequirementRow({
     onSuccess: (updated) => {
       setStatusError(null);
       setEditingStatus(false);
-      queryClient.setQueryData(["my-section", tenderId], updated);
+      queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
     },
-    onError: (error) => {
-      if (error instanceof CoreRefusal && error.code === "refused") {
+    onError: (error, attemptedStatus) => {
+      if (error instanceof CoreRefusal && error.code === "not_allowed") {
+        setStatusError(t("workspace.privateEditRefused"));
+      } else if (error instanceof CoreRefusal && error.code === "refused" && attemptedStatus === "met") {
         setStatusError(t("workspace.c04Refusal"));
       } else {
         setStatusError(t("workspace.updateFailed"));
@@ -251,17 +301,19 @@ function RequirementRow({
           <span className="font-semibold text-ink text-xs tracking-wide">{t("workspace.passFail")}</span>
         )}
         <SourceClauseButton docId={requirement.doc_id} page={requirement.page} label={sourceLabel} />
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Button aria-expanded={editingStatus} onClick={() => setEditingStatus((prev) => !prev)}>
-            {t("workspace.updateStatusToggle")}
-          </Button>
-          <Button aria-expanded={showMissingForm} onClick={() => setShowMissingForm((prev) => !prev)}>
-            {t("workspace.logMissingToggle")}
-          </Button>
-        </div>
+        {ownsRequirement && (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Button aria-expanded={editingStatus} onClick={() => setEditingStatus((prev) => !prev)}>
+              {t("workspace.updateStatusToggle")}
+            </Button>
+            <Button aria-expanded={showMissingForm} onClick={() => setShowMissingForm((prev) => !prev)}>
+              {t("workspace.logMissingToggle")}
+            </Button>
+          </div>
+        )}
       </div>
 
-      {editingStatus && (
+      {editingStatus && ownsRequirement && (
         <StatusEditor
           clause={requirement.clause_ref ?? requirement.req_id}
           status={requirement.status}
@@ -276,9 +328,10 @@ function RequirementRow({
 
       <EvidenceSummary requirement={requirement} today={today} />
 
-      {showMissingForm && (
+      {showMissingForm && ownsRequirement && (
         <MissingItemForm
           tenderId={tenderId}
+          sectionKey={sectionKey}
           reqId={requirement.req_id}
           onDone={() => {
             setShowMissingForm(false);
@@ -369,27 +422,148 @@ function HeritageHitRow({
   );
 }
 
-function HeritageSearchPanel({
+function LocalEvidenceForm({
   tenderId,
-  liveRequirements,
+  sectionKey,
+  targetReqId,
+  onAttached,
 }: {
   tenderId: TenderId;
-  liveRequirements: readonly Requirement[];
+  sectionKey: readonly unknown[];
+  targetReqId: ReqId | null;
+  onAttached: () => void;
 }) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [form, setForm] = useState<EvidenceForm>("whole_file");
+  const [docDate, setDocDate] = useState("");
+  const [expiresOn, setExpiresOn] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const fileMutation = useMutation({
+    mutationFn: async (chosen: File) => {
+      if (targetReqId === null) throw new Error("no target requirement");
+      const contentHash = await sha256FileHex(chosen);
+      return api.attachEvidence({
+        tenderId,
+        reqId: targetReqId,
+        contentHash,
+        form,
+        docDate: docDate ? (docDate as PlainDate) : null,
+        expiresOn: expiresOn ? (expiresOn as PlainDate) : null,
+      });
+    },
+    onSuccess: (updated) => {
+      setErrorMsg(null);
+      setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setDocDate("");
+      setExpiresOn("");
+      queryClient.setQueryData(sectionKey, updated);
+      void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
+      onAttached();
+    },
+    onError: (error) => {
+      if (error instanceof CoreRefusal && error.code === "not_allowed") {
+        setErrorMsg(t("workspace.privateEditRefused"));
+      } else {
+        setErrorMsg(t("workspace.attachFailed"));
+      }
+    },
+  });
+
+  if (targetReqId === null) return null;
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (file !== null) fileMutation.mutate(file);
+  };
+
+  return (
+    <form onSubmit={submit} className="mt-4 flex flex-col gap-2 border-rule border-t pt-3 text-xs">
+      <p className="font-semibold text-ink">{t("workspace.localFileTitle")}</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-ink-2">{t("workspace.localFileLabel")}</span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            className="text-xs file:mr-2 file:min-h-8 file:rounded-sm file:border file:border-rule-strong file:bg-paper file:px-2 file:text-ink"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-ink-2">{t("workspace.localFileForm")}</span>
+          <select
+            value={form}
+            onChange={(e) => setForm(e.target.value as EvidenceForm)}
+            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-xs"
+          >
+            <option value="whole_file">{t("evidenceForm.whole_file")}</option>
+            <option value="extract">{t("evidenceForm.extract")}</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-ink-2">{t("workspace.localFileDocDate")}</span>
+          <input
+            type="date"
+            value={docDate}
+            onChange={(e) => setDocDate(e.target.value)}
+            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-xs"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-ink-2">{t("workspace.localFileExpires")}</span>
+          <input
+            type="date"
+            value={expiresOn}
+            onChange={(e) => setExpiresOn(e.target.value)}
+            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-xs"
+          />
+        </label>
+        <Button type="submit" disabled={file === null || fileMutation.isPending}>
+          {t("workspace.localFileSubmit")}
+        </Button>
+      </div>
+      {errorMsg && (
+        <p role="alert" className="inline-flex items-center gap-1.5 font-semibold text-nogo">
+          <BlockedIcon />
+          {errorMsg}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function HeritageSearchPanel({
+  tenderId,
+  sectionKey,
+  ownedRequirements,
+}: {
+  tenderId: TenderId;
+  sectionKey: readonly unknown[];
+  ownedRequirements: readonly Requirement[];
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const session = useSession();
+  const queryClient = useQueryClient();
   const headingId = useId();
   const [input, setInput] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
-  const [targetReqId, setTargetReqId] = useState<ReqId | "">(liveRequirements[0]?.req_id ?? "");
+  const [targetReqId, setTargetReqId] = useState<ReqId | "">(ownedRequirements[0]?.req_id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
 
   const effectiveTarget =
-    liveRequirements.find((r) => r.req_id === targetReqId)?.req_id ?? liveRequirements[0]?.req_id ?? null;
+    ownedRequirements.find((r) => r.req_id === targetReqId)?.req_id ?? ownedRequirements[0]?.req_id ?? null;
 
-  const { data: searchResult } = useQuery({
-    queryKey: ["heritage-search", tenderId, submittedQuery],
+  const { data: searchResult, isError: searchFailed } = useQuery({
+    queryKey: ["heritage-search", session.key_id, tenderId, submittedQuery],
     queryFn: () => api.heritageSearch({ tenderId, query: submittedQuery }),
   });
 
@@ -406,16 +580,25 @@ function HeritageSearchPanel({
       });
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData(["my-section", tenderId], updated);
+      setAttachError(null);
+      queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
       setNotice(t("workspace.attachedNotice"));
+    },
+    onError: (error) => {
+      setNotice(null);
+      if (error instanceof CoreRefusal && error.code === "not_allowed") {
+        setAttachError(t("workspace.privateEditRefused"));
+      } else {
+        setAttachError(t("workspace.attachFailed"));
+      }
     },
   });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setSubmittedQuery(input.trim());
+    setSubmittedQuery(stripControlChars(input).trim());
   };
 
   return (
@@ -431,13 +614,14 @@ function HeritageSearchPanel({
           <span className="text-ink-2">{t("workspace.heritageLabel")}</span>
           <input
             type="search"
+            maxLength={200}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => setInput(stripControlChars(e.target.value))}
             placeholder={t("workspace.heritagePlaceholder")}
             className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-sm"
           />
         </label>
-        {liveRequirements.length > 0 && (
+        {ownedRequirements.length > 0 && (
           <label className="flex flex-col gap-1 text-xs">
             <span className="text-ink-2">{t("workspace.targetRequirement")}</span>
             <select
@@ -445,7 +629,7 @@ function HeritageSearchPanel({
               onChange={(e) => setTargetReqId(e.target.value as ReqId)}
               className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-sm"
             >
-              {liveRequirements.map((r) => (
+              {ownedRequirements.map((r) => (
                 <option key={r.req_id} value={r.req_id}>
                   {t("explain.clause", { clause: r.clause_ref ?? "?", page: r.page })}
                 </option>
@@ -461,6 +645,24 @@ function HeritageSearchPanel({
       {notice && (
         <p role="status" className="mb-3 border border-go bg-go-wash px-3 py-1.5 font-semibold text-go text-xs">
           {notice}
+        </p>
+      )}
+      {attachError && (
+        <p
+          role="alert"
+          className="mb-3 inline-flex items-center gap-1.5 border border-nogo bg-nogo-wash px-3 py-1.5 font-semibold text-nogo text-xs"
+        >
+          <BlockedIcon />
+          {attachError}
+        </p>
+      )}
+      {searchFailed && (
+        <p
+          role="alert"
+          className="mb-3 inline-flex items-center gap-1.5 border border-nogo bg-nogo-wash px-3 py-1.5 font-semibold text-nogo text-xs"
+        >
+          <BlockedIcon />
+          {t("workspace.heritageError")}
         </p>
       )}
       {searchResult &&
@@ -479,6 +681,15 @@ function HeritageSearchPanel({
             ))}
           </ul>
         ))}
+      <LocalEvidenceForm
+        tenderId={tenderId}
+        sectionKey={sectionKey}
+        targetReqId={effectiveTarget}
+        onAttached={() => {
+          setAttachError(null);
+          setNotice(t("workspace.attachedNotice"));
+        }}
+      />
     </section>
   );
 }
@@ -491,21 +702,28 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const session = useSession();
   const now = useNow();
   const queryClient = useQueryClient();
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const sectionKey = ["my-section", session.key_id, tenderId] as const;
 
   const { data: workspace } = useSuspenseQuery({
-    queryKey: ["my-section", tenderId],
+    queryKey: sectionKey,
     queryFn: () => api.mySection({ tenderId }),
   });
 
   const publishMutation = useMutation({
     mutationFn: (publishable: boolean) => api.setSectionPublishable({ tenderId, publishable }),
     onSuccess: (updated) => {
-      queryClient.setQueryData(["my-section", tenderId], updated);
+      setPublishError(null);
+      queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+    },
+    onError: () => {
+      setPublishError(t("workspace.publishFailed"));
     },
   });
 
   const live = workspace.requirements.filter((r) => r.superseded === null);
+  const ownedLive = live.filter((r) => r.section_id === workspace.section.section_id);
   const supersededCount = workspace.requirements.length - live.length;
   const lines = new Map(workspace.readiness.lines.map((l) => [l.req_id, l]));
   const deadline = workspace.tender.confirmed?.deadline ?? null;
@@ -541,9 +759,20 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
           <Button disabled={publishMutation.isPending} onClick={() => publishMutation.mutate(!isPublished)}>
             {isPublished ? t("workspace.unpublishButton") : t("workspace.publishButton")}
           </Button>
+          {publishError && (
+            <p role="alert" className="font-semibold text-nogo">
+              {publishError}
+            </p>
+          )}
         </div>
       </header>
       <Countdown deadline={deadline} userZone={session.time_zone} />
+      {!isPublished && (
+        <p className="flex items-center gap-2 border border-mid bg-mid-wash px-3 py-2 text-ink text-xs">
+          <AlertIcon />
+          <span>{t("workspace.privateEditBanner")}</span>
+        </p>
+      )}
       <section aria-labelledby="requirements-title" className="border border-rule-strong bg-sheet px-4 pt-3">
         <h2 id="requirements-title" className="font-semibold text-lg">
           {t("workspace.requirements")}
@@ -556,6 +785,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
               <RequirementRow
                 key={r.req_id}
                 tenderId={tenderId}
+                sectionKey={sectionKey}
                 requirement={r}
                 line={lines.get(r.req_id)}
                 workspace={workspace}
@@ -565,7 +795,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
           </ul>
         )}
       </section>
-      <HeritageSearchPanel tenderId={tenderId} liveRequirements={live} />
+      <HeritageSearchPanel tenderId={tenderId} sectionKey={sectionKey} ownedRequirements={ownedLive} />
     </div>
   );
 }

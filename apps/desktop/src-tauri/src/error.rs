@@ -102,8 +102,9 @@ impl CommandError {
     }
 }
 
-const REFUSALS: [(PortError, ErrorCode); 6] = [
+const REFUSALS: [(PortError, ErrorCode); 7] = [
     (NOT_ENROLLED, ErrorCode::NotEnrolled),
+    (crate::app::NOT_LISTED, ErrorCode::NotListed),
     (NOT_SYNCED_BEFORE_THE_LOSS, ErrorCode::NotSyncedBeforeTheLoss),
     (round::TAKE_OVER_UNSEALABLE, ErrorCode::TakeOverUnsealable),
     (round::KEY_NOT_COMMITTED, ErrorCode::KeyNotCommitted),

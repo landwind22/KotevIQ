@@ -1,0 +1,24 @@
+{
+  "engine": "SQLite FTS5 RRF (local keyword index; bge-m3 loopback optional)",
+  "query": "ISO 45001",
+  "hits": [
+    {
+      "hit_id": "01a0c47e-32c1-76c1-8000-0000002dc6c1",
+      "title": "ISO-45001-2027-Certificate.pdf",
+      "excerpt": "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
+      "origin": "own_record",
+      "ownership": "ours",
+      "source": null,
+      "jurisdiction": null,
+      "effective_date": null,
+      "doc_date": null,
+      "expires_on": null,
+      "stale": false,
+      "page": 1,
+      "rrf_score_bp": 10000,
+      "lexical_rank": 1,
+      "semantic_rank": null,
+      "content_hash": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+    }
+  ]
+}

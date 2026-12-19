@@ -60,7 +60,7 @@ function UsefulForgottenSection({ metrics, lng }: { metrics: PilotMetrics; lng: 
             {metrics.useful_forgotten.map((row) => {
               const total = Math.max(1, row.total_rated);
               const forgottenPct = Math.round((row.useful_forgotten / total) * 100);
-              const knownPct = Math.round((row.useful_known / total) * 100);
+              const knownPct = Math.min(Math.round((row.useful_known / total) * 100), Math.max(0, 100 - forgottenPct));
               const usefulBp = Math.floor(((row.useful_forgotten + row.useful_known) * 10_000) / total);
               return (
                 <tr key={row.department} className="border-rule border-b">

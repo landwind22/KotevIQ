@@ -1,0 +1,45 @@
+{
+  "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+  "tender_title": "Gas Pipeline EPC, Lot 2",
+  "tender_status": "open",
+  "round": 1,
+  "blocked": true,
+  "open_gates": 2,
+  "overall_basis_points": 5000,
+  "overall_band": "no_go",
+  "suggestions": [
+    {
+      "suggestion_id": "01a0c450-6f8e-738e-8000-00000000038e",
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "page": 1,
+      "department": "hse",
+      "round": 1,
+      "anchor": "Section 6.2 — Safety Certification",
+      "original_excerpt": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "text": "Our ISO 45001 occupational health and safety certificate is valid through 2030.",
+      "origin": "own_record",
+      "external_meta": null,
+      "sources": [
+        {
+          "source_ref": "OWN-ISO-45001-2027",
+          "title": "OWN-ISO-45001-2027",
+          "doc_id": null,
+          "page": 1,
+          "doc_date": "2027-02-01",
+          "stale": false
+        }
+      ],
+      "checks": {
+        "freshness": true,
+        "confidentiality": true,
+        "consistency": true,
+        "coverage": true
+      },
+      "state": "passed_checks",
+      "decided": null,
+      "refusal_reason": null
+    }
+  ]
+}

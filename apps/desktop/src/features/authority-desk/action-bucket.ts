@@ -2,12 +2,21 @@ import type { AuthorityDesk, KeyHolder, MissingItem, Requirement } from "../../b
 
 type OpenItem = Extract<MissingItem, { status: "open" | "requested" }>;
 
-interface BucketItem {
-  item: OpenItem;
-  requirement: Requirement | undefined;
-  /** The core marked this item's requirement as an unmet pass/fail gate. */
-  blocker: boolean;
-}
+type BucketItem =
+  | {
+      kind: "missing_document";
+      key: string;
+      item: OpenItem;
+      requirement: Requirement | undefined;
+      /** The core marked this item's requirement as an unmet pass/fail gate. */
+      blocker: boolean;
+    }
+  | {
+      kind: "unmet_requirement";
+      key: string;
+      requirement: Requirement;
+      blocker: boolean;
+    };
 
 export interface OwnerGroup {
   ownerKeyId: string;
@@ -18,32 +27,66 @@ export interface OwnerGroup {
 
 const isOpen = (item: MissingItem): item is OpenItem => item.status === "open" || item.status === "requested";
 
+function dueOf(entry: BucketItem): string {
+  return entry.kind === "missing_document" ? (entry.item.due_date ?? "9999") : "9999";
+}
+
 function byUrgency(a: BucketItem, b: BucketItem): number {
   if (a.blocker !== b.blocker) return a.blocker ? -1 : 1;
   // ISO dates sort as text; an item with no due date goes last.
-  return (a.item.due_date ?? "9999").localeCompare(b.item.due_date ?? "9999");
+  return dueOf(a).localeCompare(dueOf(b));
 }
 
-/** What is still missing, grouped by owner, blockers first (FR-33). */
+/** What is still missing or unmet, grouped by owner, blockers first (FR-33; mirrors kotev_readiness::action_bucket). */
 export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
   const blocking = new Set(
     desk.readiness.sections.flatMap((s) => s.lines.filter((l) => l.blocks_gate).map((l) => l.req_id)),
   );
+  const fullScored = new Set(
+    desk.readiness.sections.flatMap((s) => s.lines.filter((l) => l.score === "full").map((l) => l.req_id)),
+  );
+  const sections = new Map(desk.sections.map((s) => [s.section_id, s]));
   const requirements = new Map(desk.requirements.map((r) => [r.req_id, r]));
   const owners = new Map(desk.key_holders.map((k) => [k.key_id, k]));
   const groups = new Map<string, OwnerGroup>();
-  for (const item of desk.missing_items.filter(isOpen)) {
-    const group = groups.get(item.owner_key_id) ?? {
-      ownerKeyId: item.owner_key_id,
-      owner: owners.get(item.owner_key_id),
+  const hasOpenMissing = new Set<string>();
+
+  const pushTo = (ownerKeyId: KeyHolder["key_id"], entry: BucketItem) => {
+    const group = groups.get(ownerKeyId) ?? {
+      ownerKeyId,
+      owner: owners.get(ownerKeyId),
       items: [],
       blockers: 0,
     };
-    const blocker = blocking.has(item.req_id);
-    group.items.push({ item, requirement: requirements.get(item.req_id), blocker });
-    group.blockers += blocker ? 1 : 0;
-    groups.set(item.owner_key_id, group);
+    group.items.push(entry);
+    group.blockers += entry.blocker ? 1 : 0;
+    groups.set(ownerKeyId, group);
+  };
+
+  for (const item of desk.missing_items.filter(isOpen)) {
+    hasOpenMissing.add(item.req_id);
+    pushTo(item.owner_key_id, {
+      kind: "missing_document",
+      key: item.item_id,
+      item,
+      requirement: requirements.get(item.req_id),
+      blocker: blocking.has(item.req_id),
+    });
   }
+
+  for (const req of desk.requirements) {
+    if (req.superseded !== null || (!req.mandatory && !req.pass_fail)) continue;
+    if (fullScored.has(req.req_id) || hasOpenMissing.has(req.req_id)) continue;
+    const ownerKeyId = sections.get(req.section_id)?.owner_key_id;
+    if (!ownerKeyId) continue;
+    pushTo(ownerKeyId, {
+      kind: "unmet_requirement",
+      key: `unmet:${req.req_id}`,
+      requirement: req,
+      blocker: blocking.has(req.req_id),
+    });
+  }
+
   for (const group of groups.values()) group.items.sort(byUrgency);
   return [...groups.values()].sort((a, b) => b.blockers - a.blockers || b.items.length - a.items.length);
 }

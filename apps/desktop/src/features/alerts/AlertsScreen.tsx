@@ -67,7 +67,7 @@ function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language
           <dd className={`mt-1 flex items-center gap-1.5 font-semibold ${si.n_17 ? "text-nogo" : "text-go"}`}>
             {si.n_17 ? <AlertIcon /> : <GoIcon />}
             {si.n_17
-              ? t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? "contested" })
+              ? t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? t("alerts.contestedFallback") })
               : t("alerts.integrityN17Ok")}
           </dd>
         </div>

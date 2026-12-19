@@ -94,7 +94,7 @@ fn adr_0020_a_store_the_stored_key_does_not_open_is_refused_and_left_as_it_was()
     let lost_keystore = Platform { secrets: Arc::new(MemorySecretStore::default()), ..pc.platform() };
     let denied = PortError::new(PortErrorKind::Denied, "the store key does not open the file");
     assert_eq!(App::open(&config, lost_keystore).err(), Some(StartError::Port(denied)));
-    assert!(App::open(&config, pc.platform()).is_ok(), "the store still opens with its own key");
+    App::open(&config, pc.platform()).expect("the store still opens with its own key");
 }
 
 #[test]

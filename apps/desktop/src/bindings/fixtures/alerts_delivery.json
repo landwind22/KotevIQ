@@ -1,0 +1,97 @@
+{
+  "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+  "tender_title": "Gas Pipeline EPC, Lot 2",
+  "critical": false,
+  "deadline": {
+    "at": 1804690800000,
+    "tz": "Africa/Lagos"
+  },
+  "quiet_hours_start": "21:00",
+  "quiet_hours_end": "07:00",
+  "schedule": [
+    {
+      "alert_id": "01a0c45f-ae41-7241-8000-0000000f4241",
+      "code": "N-01",
+      "label": "Submission deadline reminder",
+      "scheduled_at": 1803481200000,
+      "channel": "in_app",
+      "recipient_person": "Authority",
+      "recipient_role": "authority",
+      "recipient_tz": "Africa/Lagos",
+      "status": "scheduled",
+      "quiet_deferred_to": null,
+      "attempt_count": 0,
+      "standby_escalated": false,
+      "error_code": null
+    },
+    {
+      "alert_id": "01a0c45f-ae42-7242-8000-0000000f4242",
+      "code": "N-01",
+      "label": "Submission deadline reminder",
+      "scheduled_at": 1804086000000,
+      "channel": "in_app",
+      "recipient_person": "Authority",
+      "recipient_role": "authority",
+      "recipient_tz": "Africa/Lagos",
+      "status": "scheduled",
+      "quiet_deferred_to": null,
+      "attempt_count": 0,
+      "standby_escalated": false,
+      "error_code": null
+    },
+    {
+      "alert_id": "01a0c45f-ae43-7243-8000-0000000f4243",
+      "code": "N-01",
+      "label": "Submission deadline reminder",
+      "scheduled_at": 1804431600000,
+      "channel": "in_app",
+      "recipient_person": "Authority",
+      "recipient_role": "authority",
+      "recipient_tz": "Africa/Lagos",
+      "status": "scheduled",
+      "quiet_deferred_to": null,
+      "attempt_count": 0,
+      "standby_escalated": false,
+      "error_code": null
+    },
+    {
+      "alert_id": "01a0c45f-ae44-7244-8000-0000000f4244",
+      "code": "N-01",
+      "label": "Submission deadline reminder",
+      "scheduled_at": 1804604400000,
+      "channel": "in_app",
+      "recipient_person": "Authority",
+      "recipient_role": "authority",
+      "recipient_tz": "Africa/Lagos",
+      "status": "scheduled",
+      "quiet_deferred_to": null,
+      "attempt_count": 0,
+      "standby_escalated": false,
+      "error_code": null
+    },
+    {
+      "alert_id": "01a0c45f-ae45-7245-8000-0000000f4245",
+      "code": "N-01",
+      "label": "Submission deadline reminder",
+      "scheduled_at": 1804658400000,
+      "channel": "in_app",
+      "recipient_person": "Authority",
+      "recipient_role": "authority",
+      "recipient_tz": "Africa/Lagos",
+      "status": "scheduled",
+      "quiet_deferred_to": null,
+      "attempt_count": 0,
+      "standby_escalated": false,
+      "error_code": null
+    }
+  ],
+  "deliveries": [],
+  "sync_integrity": {
+    "n_17": false,
+    "n_19": false,
+    "clock_offset_minutes": null,
+    "succession_unchecked": 0,
+    "workpack_store_mode": "Local encrypted Work Pack folder",
+    "last_pass_failure": null
+  }
+}
