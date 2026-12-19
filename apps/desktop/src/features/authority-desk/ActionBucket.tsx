@@ -1,9 +1,55 @@
 import { useTranslation } from "react-i18next";
-import type { AuthorityDesk } from "../../bindings/schema";
+import type { AuthorityDesk, PlainDate } from "../../bindings/schema";
 import { useNow } from "../../shared/core";
-import { asLanguage, formatCount, formatPlainDate, tenderToday } from "../../shared/i18n/format";
+import { asLanguage, formatCount, formatPlainDate, type Language, tenderToday } from "../../shared/i18n/format";
 import { BlockedIcon } from "../../shared/ui/icons";
-import { actionBucket } from "./action-bucket";
+import { actionBucket, type OwnerGroup } from "./action-bucket";
+
+type BucketEntry = OwnerGroup["items"][number];
+
+function MissingDueText({ dueDate, today, lng }: { dueDate: PlainDate | null; today: PlainDate; lng: Language }) {
+  const { t } = useTranslation();
+  if (!dueDate) return null;
+  if (dueDate < today) {
+    return (
+      <>
+        {", "}
+        <span className="font-semibold text-nogo">{t("bucket.overdue", { date: formatPlainDate(dueDate, lng) })}</span>
+      </>
+    );
+  }
+  return <>{`, ${t("bucket.due", { date: formatPlainDate(dueDate, lng) })}`}</>;
+}
+
+function BucketEntryRow({ entry, today, lng }: { entry: BucketEntry; today: PlainDate; lng: Language }) {
+  const { t } = useTranslation();
+  return (
+    <li className={`border-rule border-b px-2 py-2 text-sm ${entry.blocker ? "bg-nogo-wash" : ""}`}>
+      {entry.blocker && (
+        <span className="mb-0.5 flex items-center gap-1 font-semibold text-nogo text-xs">
+          <BlockedIcon />
+          {t("bucket.blocker")}
+        </span>
+      )}
+      <p className="font-medium">{entry.kind === "missing_document" ? entry.item.brief : entry.requirement.quote}</p>
+      <p className="text-ink-2 text-xs">
+        {entry.requirement &&
+          t("bucket.clause", {
+            clause: entry.requirement.clause_ref ?? "?",
+            page: formatCount(entry.requirement.page, lng),
+          })}
+        {entry.kind === "missing_document" ? (
+          <>
+            {`, ${t(`missingStatus.${entry.item.status}`)}`}
+            <MissingDueText dueDate={entry.item.due_date} today={today} lng={lng} />
+          </>
+        ) : (
+          `, ${t("bucket.unmetRequirement")}`
+        )}
+      </p>
+    </li>
+  );
+}
 
 /** What is still missing, by owner, blockers first (FR-33). */
 export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
@@ -29,34 +75,8 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
               </span>
             </h3>
             <ul>
-              {group.items.map(({ item, requirement, blocker }) => (
-                <li
-                  key={item.item_id}
-                  className={`border-rule border-b px-2 py-2 text-sm ${blocker ? "bg-nogo-wash" : ""}`}
-                >
-                  {blocker && (
-                    <span className="mb-0.5 flex items-center gap-1 font-semibold text-nogo text-xs">
-                      <BlockedIcon />
-                      {t("bucket.blocker")}
-                    </span>
-                  )}
-                  <p className="font-medium">{item.brief}</p>
-                  <p className="text-ink-2 text-xs">
-                    {requirement &&
-                      t("bucket.clause", { clause: requirement.clause_ref ?? "?", page: requirement.page })}
-                    {`, ${t(`missingStatus.${item.status}`)}`}
-                    {item.due_date && item.due_date < today ? (
-                      <>
-                        {", "}
-                        <span className="font-semibold text-nogo">
-                          {t("bucket.overdue", { date: formatPlainDate(item.due_date, lng) })}
-                        </span>
-                      </>
-                    ) : (
-                      item.due_date && `, ${t("bucket.due", { date: formatPlainDate(item.due_date, lng) })}`
-                    )}
-                  </p>
-                </li>
+              {group.items.map((entry) => (
+                <BucketEntryRow key={entry.key} entry={entry} today={today} lng={lng} />
               ))}
             </ul>
           </li>

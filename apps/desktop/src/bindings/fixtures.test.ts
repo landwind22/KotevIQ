@@ -1,12 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import alertsDelivery from "./fixtures/alerts_delivery.json";
 import authorityDesk from "./fixtures/authority_desk.json";
 import errors from "./fixtures/errors.json";
+import finalPolish from "./fixtures/final_polish.json";
+import heritageSearch from "./fixtures/heritage_search.json";
 import mySection from "./fixtures/my_section.json";
+import pilotMetrics from "./fixtures/pilot_metrics.json";
+import readinessDetail from "./fixtures/readiness_detail.json";
 import session from "./fixtures/session.json";
+import sourcePage from "./fixtures/source_page.json";
 import syncStatus from "./fixtures/sync_status.json";
 import thisPc from "./fixtures/this_pc.json";
-import { AuthorityDesk, CommandError, SectionWorkspace, Session, SyncStatus, ThisPc } from "./schema";
+import {
+  AlertsDelivery,
+  AuthorityDesk,
+  CommandError,
+  FinalPolish,
+  HeritageSearch,
+  PilotMetrics,
+  ReadinessDetail,
+  SectionWorkspace,
+  Session,
+  SourcePage,
+  SyncStatus,
+  ThisPc,
+} from "./schema";
 
 // The Rust test apps/desktop/src-tauri/tests/contract.rs writes these files from real replies
 // of the core and fails when they drift, so a pass here means both sides agree.
@@ -17,6 +36,12 @@ const replies: [string, z.ZodType, unknown][] = [
   ["my_section", SectionWorkspace, mySection],
   ["this_pc", ThisPc, thisPc],
   ["errors", z.array(CommandError), errors],
+  ["source_page", SourcePage, sourcePage],
+  ["readiness_detail", ReadinessDetail, readinessDetail],
+  ["final_polish", FinalPolish, finalPolish],
+  ["alerts_delivery", AlertsDelivery, alertsDelivery],
+  ["pilot_metrics", PilotMetrics, pilotMetrics],
+  ["heritage_search", HeritageSearch, heritageSearch],
 ];
 
 describe("the Rust core's committed replies", () => {

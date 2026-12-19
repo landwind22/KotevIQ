@@ -187,7 +187,16 @@ fn fr_86_nothing_is_published_from_a_section_marked_private() {
     assert!(lead.store.outbox(10).unwrap().is_empty(), "private work never reaches the outbox");
 
     lead.policy.mark_publishable(world.hse_section);
+    let version_id = match &version {
+        EventBody::SectionVersionPublished(v) => v.version_id,
+        _ => panic!("expected section version"),
+    };
     lead.service.execute(wp, &actor, version).unwrap();
+    assert_eq!(lead.store.outbox(10).unwrap().len(), 1);
+
+    lead.policy.mark_private(world.hse_section);
+    let manifest = EventBody::ManifestPublished(kotev_domain::event::ManifestPublished { version_id, entries: vec![] });
+    assert_eq!(lead.service.execute(wp, &actor, manifest), Err(AppError::SectionPrivate));
     assert_eq!(lead.store.outbox(10).unwrap().len(), 1);
 }
 

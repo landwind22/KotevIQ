@@ -98,8 +98,15 @@ impl App {
     pub(crate) fn pass(&self, routes: &[(Route, &dyn NotificationRoute)], addresses: &Addresses) -> PassView {
         let at = self.clock.now();
         let synced = self.sync().map_err(CommandError::from);
+        let clock_offset = synced.as_ref().ok().and_then(|report| report.clock_offset_ms);
+        let offline = synced.as_ref().map_or_else(
+            |err| err.code == crate::error::ErrorCode::Unavailable,
+            |report| report.offline || report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable),
+        );
         let delivered = self.deliver_due(routes, addresses, self.clock.now());
         let found = PassView::of(at, &synced, &delivered);
+        *self.lock_last_clock_offset() = clock_offset;
+        *self.lock_last_sync_offline() = offline;
         *self.lock_last_pass() = Some(found);
         found
     }

@@ -268,6 +268,29 @@ impl WorkPackService {
         }
         let events = self.deps.store.events(workpack_id)?;
         let before = Fold::of(&events);
+        let guarded_section = match &body {
+            EventBody::ManifestPublished(manifest) => before
+                .state
+                .sections
+                .values()
+                .find(|s| s.versions.iter().any(|v| v.version_id == manifest.version_id))
+                .map(|s| s.section_id),
+            EventBody::MissingItemOpened(opened) if actor.role == kotev_domain::org::Role::DepartmentLead => {
+                before.state.requirements.get(&opened.req_id).map(|r| r.section_id)
+            }
+            EventBody::MissingItemResolved(resolved) if actor.role == kotev_domain::org::Role::DepartmentLead => before
+                .state
+                .missing_items
+                .get(&resolved.item_id)
+                .and_then(|item| before.state.requirements.get(&item.req_id))
+                .map(|r| r.section_id),
+            _ => None,
+        };
+        if let Some(section_id) = guarded_section
+            && !self.deps.policy.section_publishable(section_id)?
+        {
+            return Err(AppError::SectionPrivate);
+        }
         // A take-over from this PC itself re-anchors its chain past an own event nobody holds.
         let reanchor = attest.is_some() && matches!(&body, EventBody::TakeOver(t) if t.from == actor.device_id);
         self.own_history_holds(workpack_id, actor.device_id, &events, &before, reanchor)?;

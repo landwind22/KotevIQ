@@ -127,19 +127,22 @@ describe("Section workspace", () => {
     }
   });
 
-  it("c_04_refuses_marking_an_unevidenced_requirement_as_met_and_supports_heritage_attach_and_publish", async () => {
+  it("c_04_and_fr_86_enforce_private_section_then_publish_c_04_heritage_attach_and_missing_item_rules", async () => {
     const user = userEvent.setup();
     await renderApp({ world: leadWorld() });
 
-    // Try marking LTI statistics (no evidence) as Met -> core refuses under C-04.
-    const ltiRow = (await screen.findByText("State lost-time injury statistics for the last five years.")).closest(
-      "li",
-    );
+    expect(await screen.findByText("Private on this PC (not synced)")).toBeTruthy();
+    const ltiRow = screen.getByText("State lost-time injury statistics for the last five years.").closest("li");
     if (!ltiRow) throw new Error("LTI row missing");
     await user.click(within(ltiRow).getByRole("button", { name: "Update status" }));
     await user.selectOptions(within(ltiRow).getByLabelText(/Status/), "met");
     expect(await within(ltiRow).findByRole("alert")).toBeTruthy();
-    expect(within(ltiRow).getByRole("alert").textContent).toContain("Refused (C-04)");
+    expect(within(ltiRow).getByRole("alert").textContent).toContain("FR-86");
+
+    await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
+    expect(await screen.findByText("Published to Work Pack")).toBeTruthy();
+    await user.selectOptions(within(ltiRow).getByLabelText(/Status/), "met");
+    await waitFor(() => expect(within(ltiRow).getByRole("alert").textContent).toContain("Refused (C-04)"));
 
     // Search Hybrid Heritage for ISO 45001 and attach the renewed 2030 certificate -> closes HSE's open gate live!
     const heritage = screen.getByRole("region", { name: "Hybrid Heritage Search" });
@@ -156,18 +159,36 @@ describe("Section workspace", () => {
       expect(header?.textContent).not.toContain("BLOCKED");
     });
 
-    // FR-86: toggle section from Private on this PC to Published to Work Pack.
-    expect(screen.getByText("Private on this PC (not synced)")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
-    expect(await screen.findByText("Published to Work Pack")).toBeTruthy();
-
-    // FR-15: log a missing item for LTI statistics.
     await user.click(within(ltiRow).getByRole("button", { name: "Log missing item" }));
-    await user.type(
-      within(ltiRow).getByLabelText(/What document or evidence is missing/),
-      "Signed 2022-2026 LTI table",
-    );
+    await user.type(within(ltiRow).getByLabelText(/What document or evidence is missing/), "Duplicate LTI request");
     await user.click(within(ltiRow).getByRole("button", { name: "Add to Action Bucket" }));
-    expect(await within(ltiRow).findByText("Missing item logged in the Action Bucket.")).toBeTruthy();
+    expect(await within(ltiRow).findByText(/already logged/i)).toBeTruthy();
+
+    const hsePlanRow = screen.getByText("Submit a project HSE plan covering pipeline construction.").closest("li");
+    if (!hsePlanRow) throw new Error("HSE plan row missing");
+    await user.click(within(hsePlanRow).getByRole("button", { name: "Log missing item" }));
+    await user.type(
+      within(hsePlanRow).getByLabelText(/What document or evidence is missing/),
+      "Signed addendum to HSE plan",
+    );
+    await user.click(within(hsePlanRow).getByRole("button", { name: "Add to Action Bucket" }));
+    expect(await within(hsePlanRow).findByText("Missing item logged in the Action Bucket.")).toBeTruthy();
+  });
+
+  it("c_19_hashes_a_local_evidence_file_client_side_and_attaches_only_its_sha256", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: leadWorld() });
+    await user.click(await screen.findByRole("button", { name: "Publish section to Work Pack" }));
+    await screen.findByText("Published to Work Pack");
+
+    const fileInput = screen.getByLabelText("Evidence file");
+    const pdf = new File(["renewed iso 45001 bytes"], "ISO45001-2027.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, pdf);
+    await user.click(screen.getByRole("button", { name: "Hash and attach file" }));
+    expect(await screen.findByText(/Evidence attached and section readiness recalculated/)).toBeTruthy();
+
+    const attachCall = [...core.calls].reverse().find((c) => c.command === "attach_evidence");
+    expect(attachCall?.args?.contentHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(attachCall?.args)).not.toContain("ISO45001-2027.pdf");
   });
 });

@@ -253,7 +253,7 @@ function halfPoints(score: WireLine["score"]): number {
   return score === "full" ? 2 : score === "half" ? 1 : 0;
 }
 
-/** Recomputes Compliance Rail readiness across every section and updates sections + Final Polish. */
+/** Recomputes Compliance Rail readiness across every section (mirrors kotev_readiness::Rail). */
 export function recomputeWorldReadiness(world: MemoryWorld): void {
   const { thresholds } = world.desk.readiness;
   let totalEarned = 0;
@@ -261,10 +261,20 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
   let totalGates = 0;
 
   world.desk.readiness.sections = world.desk.sections.map((sec) => {
-    const liveReqs = world.desk.requirements.filter((q) => q.section_id === sec.section_id && q.superseded === null);
+    const liveReqs = world.desk.requirements.filter(
+      (q) => q.section_id === sec.section_id && q.superseded === null && (q.mandatory || q.pass_fail),
+    );
     const lines = liveReqs.map((q) => scoreLineFor(q, world.today));
-    const possible = lines.reduce((sum, l) => sum + l.weight * 2, 0);
-    const earned = lines.reduce((sum, l) => sum + l.weight * halfPoints(l.score), 0);
+    let possible = 0;
+    let earned = 0;
+    for (let i = 0; i < liveReqs.length; i += 1) {
+      const q = liveReqs[i];
+      const l = lines[i];
+      if (q?.mandatory && l) {
+        possible += l.weight * 2;
+        earned += l.weight * halfPoints(l.score);
+      }
+    }
     const gateOpen = lines.filter((l) => l.blocks_gate).length;
     totalEarned += earned;
     totalPossible += possible;
@@ -516,6 +526,16 @@ function ownWorkspace(world: MemoryWorld): WireSection {
   return ws;
 }
 
+function checkTenderId(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (args?.tenderId !== undefined && args.tenderId !== world.desk.tender.tender_id) {
+    throw refusal("not_found");
+  }
+}
+
+function isPublishedSection(sec: Section): boolean {
+  return sec.status === "published" || sec.status === "with_authority" || sec.status === "reviewed";
+}
+
 function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   const docId = String(args?.docId ?? "");
   const page = Number(args?.page ?? 1);
@@ -577,26 +597,35 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
   return { engine: "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF", query: rawQuery, hits };
 }
 
-function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+function requireOwnedPublishedTarget(world: MemoryWorld, reqId: string): WireRequirement {
   const ws = ownWorkspace(world);
+  const visible = ws.requirements.find((q) => q.req_id === reqId);
+  if (!visible) throw refusal("not_found");
+  if (visible.section_id !== ws.section.section_id || !isPublishedSection(ws.section)) throw refusal("not_allowed");
+  const target = world.desk.requirements.find((q) => q.req_id === reqId && q.section_id === ws.section.section_id);
+  if (!target) throw refusal("not_found");
+  if (target.superseded !== null) throw refusal("refused");
+  return target;
+}
+
+function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   const reqId = String(args?.reqId ?? "");
   const status = String(args?.status ?? "") as RequirementStatus;
   if (status === "extracted" || status === "assigned") throw refusal("invalid");
-  const target = world.desk.requirements.find((q) => q.req_id === reqId && q.section_id === ws.section.section_id);
-  if (!target) throw refusal("not_found");
+  const target = requireOwnedPublishedTarget(world, reqId);
   if (status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) {
     throw refusal("refused");
   }
-  target.status = status;
+  if (target.override_reason === null) {
+    target.status = status;
+  }
   recomputeWorldReadiness(world);
   return ownWorkspace(world);
 }
 
 function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
-  const ws = ownWorkspace(world);
   const reqId = String(args?.reqId ?? "");
-  const target = world.desk.requirements.find((q) => q.req_id === reqId && q.section_id === ws.section.section_id);
-  if (!target) throw refusal("not_found");
+  const target = requireOwnedPublishedTarget(world, reqId);
   const ev = {
     evidence_id: id(900 + nextSeq()),
     form: (args?.form ?? "whole_file") as EvidenceForm,
@@ -604,27 +633,36 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
     doc_date: (args?.docDate ?? null) as string | null,
     expires_on: (args?.expiresOn ?? null) as string | null,
   };
+  const validNew = ev.expires_on === null || ev.expires_on >= world.today;
   target.evidence = [...target.evidence, ev];
-  if (ev.expires_on === null || ev.expires_on >= world.today) {
-    target.status = "met";
+  if (validNew) {
+    if (target.override_reason === null) target.status = "met";
     world.desk.missing_items = world.desk.missing_items.map((item) =>
       item.req_id === reqId && (item.status === "open" || item.status === "requested")
         ? { ...item, status: "resolved" as const, resolved_at: SAMPLE_NOW, evidence: ev }
         : item,
     );
+  } else {
+    const needsFallback =
+      (target.status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) ||
+      target.status === "extracted" ||
+      target.status === "assigned";
+    if (needsFallback) target.status = "in_progress";
   }
   recomputeWorldReadiness(world);
   return ownWorkspace(world);
 }
 
 function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
-  const ws = ownWorkspace(world);
   const reqId = String(args?.reqId ?? "");
   const brief = String(args?.brief ?? "").trim();
   const dueDate = (args?.dueDate ?? null) as string | null;
   if (!brief) throw refusal("invalid");
-  const owns = ws.requirements.some((q) => q.req_id === reqId);
-  if (!owns) throw refusal("not_found");
+  requireOwnedPublishedTarget(world, reqId);
+  const alreadyOpen = world.desk.missing_items.some(
+    (item) => item.req_id === reqId && (item.status === "open" || item.status === "requested"),
+  );
+  if (alreadyOpen) throw refusal("refused");
   world.desk.missing_items.push({
     item_id: id(950 + nextSeq()),
     req_id: reqId,
@@ -659,11 +697,15 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
   const replies: Record<string, (args?: Record<string, unknown>) => unknown> = {
     session: () => world.session,
     sync_status: () => world.sync,
-    authority_desk: () => {
+    authority_desk: (args) => {
+      checkTenderId(world, args);
       if (world.session.role === "department_lead") throw refusal("not_allowed");
       return world.desk;
     },
-    my_section: () => ownWorkspace(world),
+    my_section: (args) => {
+      checkTenderId(world, args);
+      return ownWorkspace(world);
+    },
     open_source: (args) => handleOpenSource(world, args),
     this_pc: () => thisPc,
     pin_authority: () => {
@@ -671,29 +713,54 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       delete world.enrolment;
       return null;
     },
-    readiness_detail: () => {
+    readiness_detail: (args) => {
+      checkTenderId(world, args);
       if (world.session.role === "department_lead") throw refusal("not_allowed");
       return world.readinessDetail;
     },
-    final_polish: () => {
+    final_polish: (args) => {
+      checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
       return world.finalPolish;
     },
-    decide_suggestion: (args) => handleDecideSuggestion(world, args),
-    release_bid: () => handleReleaseBid(world),
-    alerts_delivery: () => {
+    decide_suggestion: (args) => {
+      checkTenderId(world, args);
+      return handleDecideSuggestion(world, args);
+    },
+    release_bid: (args) => {
+      checkTenderId(world, args);
+      return handleReleaseBid(world);
+    },
+    alerts_delivery: (args) => {
+      checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
       return world.alertsDelivery;
     },
-    pilot_metrics: () => {
+    pilot_metrics: (args) => {
+      checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
       return world.pilotMetrics;
     },
-    heritage_search: (args) => handleHeritageSearch(world, args),
-    update_requirement_status: (args) => handleUpdateStatus(world, args),
-    attach_evidence: (args) => handleAttachEvidence(world, args, nextSeq),
-    log_missing_item: (args) => handleLogMissingItem(world, args, nextSeq),
-    set_section_publishable: (args) => handlePublishable(world, args),
+    heritage_search: (args) => {
+      checkTenderId(world, args);
+      return handleHeritageSearch(world, args);
+    },
+    update_requirement_status: (args) => {
+      checkTenderId(world, args);
+      return handleUpdateStatus(world, args);
+    },
+    attach_evidence: (args) => {
+      checkTenderId(world, args);
+      return handleAttachEvidence(world, args, nextSeq);
+    },
+    log_missing_item: (args) => {
+      checkTenderId(world, args);
+      return handleLogMissingItem(world, args, nextSeq);
+    },
+    set_section_publishable: (args) => {
+      checkTenderId(world, args);
+      return handlePublishable(world, args);
+    },
   };
   const transport: Transport = async (command, args) => {
     calls.push({ command, args });

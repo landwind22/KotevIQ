@@ -21,6 +21,7 @@ mod policy;
 mod project;
 mod reminders;
 mod shred;
+mod suggestions;
 mod vec;
 mod work_pack;
 
@@ -33,10 +34,11 @@ use kotev_app::ports::{Digest, PortError, PortErrorKind, PortResult};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 use zeroize::Zeroizing;
 
-pub use index::{EMBEDDING_DIM, NewChunk, SourceFile};
+pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
 pub use reminders::{Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
+pub use suggestions::{StoredSuggestion, SuggestionDecision};
 
 /// The local store. It implements `WorkPackStore`, `SectionFiles`, `AuditLog`, `ChunkIndex`,
 /// `LocalPolicy`, and from `kotev-crypto` the `KeyVault` and the `PinStore`.
@@ -58,9 +60,7 @@ impl Store {
     pub fn open(path: &Path, key: &[u8; 32], digest: Arc<dyn Digest>) -> PortResult<Self> {
         wait_for_sqlcipher();
         let conn = Connection::open(path).map_err(db("open the store file"))?;
-        // SQLCipher writes failed page checks to stderr by default; the app keeps stderr clean.
-        conn.pragma_update_and_check(None, "cipher_log_level", "NONE", |_| Ok(()))
-            .map_err(db("silence the cipher log"))?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(db("set the store busy timeout"))?;
         conn.execute_batch(&key_pragma(key)).map_err(db("set the store key"))?;
         Self::init(conn, digest)
     }
@@ -117,8 +117,11 @@ fn wait_for_sqlcipher() {
     static READY: Once = Once::new();
     READY.call_once(|| {
         for _ in 0..1000 {
-            let keyed = Connection::open_in_memory().and_then(|conn| conn.execute_batch(&key_pragma(&[0; 32])));
-            if keyed.is_ok() {
+            if let Ok(conn) = Connection::open_in_memory()
+                && conn.execute_batch(&key_pragma(&[0; 32])).is_ok()
+            {
+                // Process-global SQLCipher setting: keep stderr clean of failed page checks.
+                let _ = conn.pragma_update_and_check(None, "cipher_log_level", "NONE", |_| Ok(()));
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));

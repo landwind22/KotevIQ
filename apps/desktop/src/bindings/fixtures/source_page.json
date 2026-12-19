@@ -1,0 +1,41 @@
+{
+  "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+  "file_name": "ITT Volume 1.pdf",
+  "kind": "main",
+  "sha256": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+  "page": 1,
+  "total_pages": 2,
+  "readability": {
+    "pages_scanned": 0,
+    "pages_unreadable": 0,
+    "password_protected": false,
+    "ocr_confidence": null
+  },
+  "clauses": [
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "mandatory": true,
+      "pass_fail": true,
+      "status": "partly_met"
+    },
+    {
+      "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+      "clause_ref": "6.2",
+      "quote": "The bidder shall submit a project HSE plan covering emergency response.",
+      "mandatory": true,
+      "pass_fail": false,
+      "status": "met"
+    },
+    {
+      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+      "clause_ref": "6.3",
+      "quote": "The bidder shall state lost time injury statistics for the last five years.",
+      "mandatory": true,
+      "pass_fail": false,
+      "status": "met"
+    }
+  ],
+  "page_excerpt": "6.1: The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.\n\n6.2: The bidder shall submit a project HSE plan covering emergency response.\n\n6.3: The bidder shall state lost time injury statistics for the last five years."
+}

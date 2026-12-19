@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CoreRefusal } from "../../bindings/api";
 import type { FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant, formatPlainDate, type Language } from "../../shared/i18n/format";
@@ -138,7 +139,7 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
         <ul className="flex flex-col gap-2">
           {item.sources.map((src) => (
             <li
-              key={src.source_ref}
+              key={`${src.source_ref}:${src.page ?? ""}`}
               className="flex flex-wrap items-center justify-between gap-2 border border-rule bg-paper px-3 py-2 text-sm"
             >
               <div>
@@ -262,18 +263,22 @@ function SuggestionInspector({
 function ReleaseBar({
   polish,
   busy,
-  failed,
+  error,
   onRelease,
 }: {
   polish: FinalPolish;
   busy: boolean;
-  failed: boolean;
+  error: Error | null;
   onRelease: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const headingId = useId();
   const approved = polish.tender_status === "approved" || polish.tender_status === "submitted";
+  const failureMessage =
+    error instanceof CoreRefusal && error.code === "unavailable"
+      ? t("polish.releaseUnavailable")
+      : t("polish.releaseFailed");
 
   return (
     <section aria-labelledby={headingId} className="border border-rule-strong bg-sheet p-4">
@@ -295,10 +300,10 @@ function ReleaseBar({
           ) : (
             <p className="text-ink-2 text-sm">{t("polish.releaseReady")}</p>
           )}
-          {failed && (
+          {error && (
             <p role="alert" className="inline-flex items-center gap-1.5 font-semibold text-nogo text-xs">
               <BlockedIcon />
-              {t("polish.releaseFailed")}
+              {failureMessage}
             </p>
           )}
         </div>
@@ -531,7 +536,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       <ReleaseBar
         polish={polish}
         busy={releaseMutation.isPending}
-        failed={releaseMutation.isError}
+        error={releaseMutation.error}
         onRelease={() => releaseMutation.mutate()}
       />
     </div>

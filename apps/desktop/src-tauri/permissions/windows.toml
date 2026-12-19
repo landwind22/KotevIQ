@@ -27,9 +27,10 @@ permissions = [
 
 [[set]]
 identifier = "polish-window"
-description = "Final Polish: the session, the Authority Desk it polishes, tracked-change decisions, release, and opening a cited source page."
+description = "Final Polish: the session, sync status, the Authority Desk it polishes, tracked-change decisions, release, and opening a cited source page."
 permissions = [
   "allow-session",
+  "allow-sync-status",
   "allow-authority-desk",
   "allow-open-source",
   "allow-final-polish",

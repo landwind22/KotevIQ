@@ -1,0 +1,28 @@
+{
+  "documents": [
+    {
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "file_name": "ITT Volume 1.pdf",
+      "sha256": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "pages": 2,
+      "kind": "main",
+      "readability": {
+        "pages_scanned": 0,
+        "pages_unreadable": 0,
+        "password_protected": false,
+        "ocr_confidence": null
+      },
+      "received_at": 1801472400000
+    }
+  ],
+  "milestones": [],
+  "trend": [
+    {
+      "at": 1801569600000,
+      "basis_points": 5000,
+      "gate_open": 2,
+      "label": "Latest Compliance Rail pass"
+    }
+  ],
+  "deadline_changes": []
+}

@@ -10,10 +10,12 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient};
 use kotev_app::ports::{
     Clock, Digest as _, IdGenerator, ObjectKind, ObjectName, OwnHistory, ParsedDocument, PortError, PortErrorKind,
-    PortResult, SectionFiles as _, Transport, WorkPackStore as _,
+    PortResult, SectionFiles as _, TextGenerator, Transport, WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_audit::AuditError;
@@ -33,11 +35,14 @@ use kotev_domain::event::{
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
+use kotev_domain::suggestion::Suggestion;
 use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::{TzName, UtcMillis};
+use kotev_polish::{PolishError, PolishRequest, Polished};
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{Extraction, extract, scan};
-use kotev_store::Store;
+use kotev_store::{NewChunk, SourceFile, Store};
+use kotev_sync::hosted::HostedTransport;
 use kotev_sync::round::UNREACHABLE_AFTER_MS;
 use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
 use serde::{Deserialize, Serialize};
@@ -109,6 +114,10 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 struct Settings {
     workpack_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workpack_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    embedder_url: Option<String>,
 }
 
 impl Config {
@@ -125,7 +134,8 @@ impl Config {
     pub fn load_or_create(data_dir: &Path) -> PortResult<Self> {
         let path = data_dir.join(SETTINGS_FILE);
         if read_local_json::<Settings>(&path)?.is_none() {
-            let settings = Settings { workpack_dir: data_dir.join("workpacks") };
+            let settings =
+                Settings { workpack_dir: data_dir.join("workpacks"), workpack_url: None, embedder_url: None };
             fs::create_dir_all(&settings.workpack_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
             let json = serde_json::to_vec_pretty(&settings).map_err(|_| LOCAL_FILE_CORRUPT)?;
             write_atomically(&path, &json).map_err(|_| DATA_DIR_UNAVAILABLE)?;
@@ -336,6 +346,8 @@ const _: fn() = || {
 pub struct App {
     data_dir: PathBuf,
     workpack_dir: PathBuf,
+    pub(crate) hosted_workpack: bool,
+    embedder_url: Option<String>,
     pub(crate) store: Arc<Store>,
     identity: Arc<DeviceIdentity>,
     pub(crate) org: Arc<OrgDirectory>,
@@ -350,7 +362,9 @@ pub struct App {
     local: Mutex<LocalState>,
     without_a_tender: Mutex<WithoutATender>,
     last_pass: Mutex<Option<PassView>>,
-    _data_dir_lock_released_after_the_store: File,
+    last_clock_offset_ms: Mutex<Option<i64>>,
+    last_sync_offline: Mutex<bool>,
+    _data_dir_lock_released_after_the_store: DataDirLock,
 }
 
 impl App {
@@ -390,10 +404,22 @@ impl App {
             own_history: history.clone(),
         };
         let service = WorkPackService::new(deps, Bus::default());
+        let settings = read_local_json::<Settings>(&config.data_dir.join(SETTINGS_FILE))?;
+        let (transport, hosted_workpack): (Arc<dyn Transport>, bool) = match settings
+            .as_ref()
+            .and_then(|s| s.workpack_url.as_deref())
+        {
+            Some(url) => (
+                Arc::new(HostedTransport::new(url, identity.clone(), platform.clock.clone(), Duration::from_secs(30))?),
+                true,
+            ),
+            None => (Arc::new(SharedFolder(config.workpack_dir.clone())), false),
+        };
+        let embedder_url = settings.and_then(|s| s.embedder_url);
         let sync = WorkPackSync {
             service: service.clone(),
             store: store.clone(),
-            transport: Arc::new(SharedFolder(config.workpack_dir.clone())),
+            transport,
             files: store.clone(),
             envelopes: store.clone(),
             identity: identity.clone(),
@@ -405,6 +431,8 @@ impl App {
         Ok(Self {
             data_dir: config.data_dir.clone(),
             workpack_dir: config.workpack_dir.clone(),
+            hosted_workpack,
+            embedder_url,
             store,
             identity,
             org,
@@ -419,6 +447,8 @@ impl App {
             local: Mutex::new(local),
             without_a_tender: Mutex::default(),
             last_pass: Mutex::default(),
+            last_clock_offset_ms: Mutex::default(),
+            last_sync_offline: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         })
     }
@@ -560,8 +590,11 @@ impl App {
         let mut report = SyncReport { pushed: self.sync.push(), ..SyncReport::default() };
         report.offline = report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable);
         let remembered = self.lock_local()?.workpacks.clone();
-        let new_workpacks: BTreeSet<WorkpackId> =
-            discover(&self.workpack_dir).into_iter().filter(|id| !remembered.contains(id)).collect();
+        let new_workpacks: BTreeSet<WorkpackId> = if self.hosted_workpack {
+            BTreeSet::new()
+        } else {
+            discover(&self.workpack_dir).into_iter().filter(|id| !remembered.contains(id)).collect()
+        };
         let mut without_a_tender = self.lock_without_a_tender()?;
         let pinned = self.org.pinned().ok();
         if without_a_tender.pinned != pinned {
@@ -933,9 +966,49 @@ impl App {
         self.earlier_pulls.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "pull report lock poisoned"))
     }
 
+    /// Indexes one local file's chunks into this PC's private FTS5 + sqlite-vec Heritage index.
+    pub fn index_local_file(&self, file: &SourceFile<'_>, chunks: &[NewChunk<'_>]) -> PortResult<Vec<i64>> {
+        self.store.index_file(file, chunks)
+    }
+
+    /// Saves a verified Final Polish suggestion to this PC's local encrypted store.
+    pub fn save_suggestion(&self, workpack_id: WorkpackId, suggestion: &Suggestion) -> PortResult<()> {
+        self.store.save_suggestion(workpack_id, suggestion)
+    }
+
+    /// Runs Final Polish (generate + 4-check verification) for one requirement and persists any
+    /// suggestion that passes into this PC's local store.
+    pub fn polish_requirement(
+        &self,
+        workpack_id: WorkpackId,
+        request: &PolishRequest<'_>,
+        model: &dyn TextGenerator,
+    ) -> Result<Polished, PolishError> {
+        let outcome = kotev_polish::polish(request, model, self.ids.as_ref())?;
+        if let Polished::Suggested(suggestion) = &outcome {
+            self.store.save_suggestion(workpack_id, suggestion).map_err(PolishError::Generator)?;
+        }
+        Ok(outcome)
+    }
+
     /// A pass that panicked while holding the lock left a whole value or none, so poison is ignored.
     pub(crate) fn lock_last_pass(&self) -> MutexGuard<'_, Option<PassView>> {
         self.last_pass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_last_clock_offset(&self) -> MutexGuard<'_, Option<i64>> {
+        self.last_clock_offset_ms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_last_sync_offline(&self) -> MutexGuard<'_, bool> {
+        self.last_sync_offline.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn embedder_client(&self) -> Option<LlamaClient> {
+        let url = self.embedder_url.as_deref()?;
+        let raw_key = std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())?;
+        let key = ApiKey::new(raw_key).ok()?;
+        LlamaClient::new(url, key, Duration::from_secs(10)).ok()
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {
@@ -943,7 +1016,11 @@ impl App {
     }
 
     pub(crate) fn workpack_folder_reachable(&self) -> bool {
-        FolderTransport::new(self.workpack_dir.clone()).is_ok()
+        if self.hosted_workpack {
+            !*self.lock_last_sync_offline()
+        } else {
+            FolderTransport::new(self.workpack_dir.clone()).is_ok()
+        }
     }
 
     fn remember(&self, workpack_id: WorkpackId) -> PortResult<()> {
@@ -1023,10 +1100,19 @@ fn discover(root: &Path) -> Vec<WorkpackId> {
         .collect()
 }
 
+struct DataDirLock(File);
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        // Unlock before close so a concurrent fork before execve cannot hold the flock past drop.
+        let _ = self.0.unlock();
+    }
+}
+
 /// One process per data folder: the own-history record lives in the OS secret store, which has
 /// no compare-and-set (ADR-0045). The operating system releases the lock when the process ends,
 /// so a crash never leaves the folder locked.
-fn lock_data_dir(data_dir: &Path) -> Result<File, StartError> {
+fn lock_data_dir(data_dir: &Path) -> Result<DataDirLock, StartError> {
     let file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -1034,7 +1120,7 @@ fn lock_data_dir(data_dir: &Path) -> Result<File, StartError> {
         .open(data_dir.join(LOCK_FILE))
         .map_err(|_| DATA_DIR_UNAVAILABLE)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(DataDirLock(file)),
         Err(TryLockError::WouldBlock) => Err(StartError::DataFolderInUse),
         Err(TryLockError::Error(_)) => Err(DATA_DIR_UNAVAILABLE.into()),
     }

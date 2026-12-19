@@ -1,0 +1,57 @@
+{
+  "dataset_kind": "synthetic",
+  "dataset_note": "No production tenders have run on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; CPU benchmark rows reflect verified local runs.",
+  "useful_forgotten": [],
+  "evaluator_agreement": [],
+  "benchmark_runs": [
+    {
+      "fixture_id": "t01-t03 synthetic golden suite",
+      "mode": "Qwen3-8B Q4_K_M (CPU)",
+      "requirements_scored": 36,
+      "confident_wrong_met": 0,
+      "decoy_passed": 23,
+      "decoy_total": 23,
+      "median_tok_s_hundredths": 543,
+      "peak_rss_mib": 9070,
+      "measured_on": "2026-12-19"
+    }
+  ],
+  "models": [
+    {
+      "name": "Phi-4-mini-instruct-Q4_K_M.gguf",
+      "role": "Local generation (8 GB tier)",
+      "licence": "MIT",
+      "pin_state": "unpinned",
+      "sha256_prefix": null,
+      "size_mb": null,
+      "status_note": "Unpinned: refused until reviewed GGUF hash is recorded"
+    },
+    {
+      "name": "Qwen3-8B-Q4_K_M.gguf",
+      "role": "Local generation (16 GB tier)",
+      "licence": "Apache-2.0",
+      "pin_state": "pinned",
+      "sha256_prefix": "d98cdcbd03e1",
+      "size_mb": 5028,
+      "status_note": "Pinned SHA-256 verified on CPU (5.43 tok/s median)"
+    },
+    {
+      "name": "Qwen3-14B-Q4_K_M.gguf",
+      "role": "Local generation (32 GB tier)",
+      "licence": "Apache-2.0",
+      "pin_state": "unpinned",
+      "sha256_prefix": null,
+      "size_mb": null,
+      "status_note": "Unpinned: refused until reviewed GGUF hash is recorded"
+    },
+    {
+      "name": "bge-m3-q8_0.gguf",
+      "role": "Local semantic embeddings (1,024-dim cosine)",
+      "licence": "MIT",
+      "pin_state": "pinned",
+      "sha256_prefix": "aa473d51f451",
+      "size_mb": 635,
+      "status_note": "Pinned SHA-256 verified (ADR-0057, 100+ languages)"
+    }
+  ]
+}

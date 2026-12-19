@@ -1,13 +1,14 @@
 //! `ChunkIndex`: the keyword (FTS5) and vector (sqlite-vec) indexes over this PC's own files.
 //! Local only. Paths and chunk text never leave this file.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kotev_app::ports::{ChunkIndex, IndexHit, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::Uuid7;
 use kotev_domain::tender::{PageNo, Sha256Hex};
-use kotev_domain::time::UtcMillis;
-use rusqlite::TransactionBehavior;
+use kotev_domain::time::{PlainDate, UtcMillis};
+use rusqlite::{OptionalExtension as _, TransactionBehavior};
 
 use crate::{Store, db, encoding_error};
 
@@ -29,6 +30,20 @@ pub struct SourceFile<'a> {
     pub sha256: &'a Sha256Hex,
     pub size: u64,
     pub modified_at: UtcMillis,
+}
+
+/// Safe display view of one indexed chunk. Never carries a file path (C-19).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedChunk {
+    pub chunk_rowid: i64,
+    pub file_id: Uuid7,
+    /// File name without any folder prefix.
+    pub file_name: String,
+    pub sha256: Sha256Hex,
+    pub page: Option<PageNo>,
+    pub text: String,
+    pub doc_date: Option<PlainDate>,
+    pub ours: Option<bool>,
 }
 
 /// One searchable piece of a file.
@@ -98,6 +113,56 @@ impl Store {
         conn.execute("DELETE FROM source_file WHERE file_id = ?1", [file_id.to_string()])
             .map_err(db("remove an indexed file"))?;
         Ok(())
+    }
+
+    /// Loads safe display metadata for indexed chunk rowids. Paths are stripped to their display
+    /// file name before leaving this module (C-19).
+    pub fn load_chunks(&self, rowids: &[i64]) -> PortResult<BTreeMap<i64, IndexedChunk>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date, f.ours
+                 FROM chunk c
+                 JOIN source_file f ON f.file_id = c.file_id
+                 WHERE c.chunk_rowid = ?1",
+            )
+            .map_err(db("load an indexed chunk"))?;
+        let mut out = BTreeMap::new();
+        for &rowid in rowids {
+            let parsed = stmt
+                .query_row([rowid], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<u32>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<bool>>(7)?,
+                    ))
+                })
+                .optional()
+                .map_err(db("load an indexed chunk"))?;
+            let Some((chunk_rowid, file_id, raw_path, sha256, page, text, doc_date, ours)) = parsed else {
+                continue;
+            };
+            let file_id = file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk file_id"))?;
+            let sha256 =
+                Sha256Hex::parse(&sha256).map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk sha256"))?;
+            let page = page.and_then(PageNo::new);
+            let doc_date = doc_date
+                .as_deref()
+                .map(str::parse::<PlainDate>)
+                .transpose()
+                .map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk doc_date"))?;
+            let file_name = raw_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned();
+            out.insert(
+                chunk_rowid,
+                IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date, ours },
+            );
+        }
+        Ok(out)
     }
 }
 
