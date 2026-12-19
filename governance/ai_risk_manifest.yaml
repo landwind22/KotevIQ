@@ -7,7 +7,7 @@
 # `verified_by` lists test function names, or the literal `none-yet`.
 # `node scripts/requirements-report.mjs` fails if a listed name is not a test in the repository.
 
-as_of: 2026-11-27
+as_of: 2026-12-19
 system: KotevIQ desktop app, local-first, with an optional cloud generation mode (Mode B)
 owners: the two technical founders (CODEOWNERS)
 references:
@@ -15,12 +15,14 @@ references:
   model_card: docs/MODEL_CARD.md
   model_licences: docs/adr/ADR-0011-model-and-data-licences.md
   standards: docs/adr/ADR-0012-standards-baseline-november-2026.md
+  december_2026_standards: docs/adr/ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md
 
 risks:
   - id: AIR-01
     title: Indirect prompt injection from a tender or a source file
     nist_ai_rmf: [MAP, MEASURE, MANAGE]
-    owasp_llm_2025: LLM01
+    owasp_llm_2026: "LLM01:2026"
+    owasp_agentic_2026: ASI01
     severity: high
     control: >-
       Document text goes only into the user turn. Model output is held to a JSON Schema and
@@ -37,7 +39,8 @@ risks:
   - id: AIR-02
     title: A confident wrong "met" answer
     nist_ai_rmf: [MEASURE, MANAGE]
-    owasp_llm_2025: LLM09
+    owasp_llm_2026: "LLM07:2026"
+    owasp_agentic_2026: ASI08
     severity: high
     control: >-
       "Met" needs at least one attached, unexpired piece of evidence or a logged Authority
@@ -55,7 +58,7 @@ risks:
   - id: AIR-03
     title: A generated insertion states a fact its source does not hold
     nist_ai_rmf: [MEASURE, MANAGE]
-    owasp_llm_2025: LLM09
+    owasp_llm_2026: "LLM07:2026"
     severity: high
     control: >-
       Every suggestion cites sources it was given. Every figure with its unit, every named
@@ -77,7 +80,7 @@ risks:
   - id: AIR-04
     title: An extracted requirement or quote that is not in the tender
     nist_ai_rmf: [MEASURE]
-    owasp_llm_2025: LLM09
+    owasp_llm_2026: "LLM07:2026"
     severity: high
     control: >-
       Each quote must appear word for word on its cited page (C-03). A failing quote is dropped,
@@ -91,7 +94,7 @@ risks:
   - id: AIR-05
     title: Client data sent to a cloud model provider (Mode B)
     nist_ai_rmf: [GOVERN, MAP, MANAGE]
-    owasp_llm_2025: LLM02
+    owasp_llm_2026: "LLM02:2026"
     severity: high
     control: >-
       Mode B is off by default and can be locked off for the organisation. A send needs a
@@ -118,7 +121,7 @@ risks:
   - id: AIR-06
     title: A tampered or substituted model file
     nist_ai_rmf: [MAP, MANAGE]
-    owasp_llm_2025: LLM03
+    owasp_llm_2026: "LLM04:2026"
     severity: high
     control: >-
       Each model file is pinned by size and SHA-256 and loads only after the check. An entry
@@ -132,6 +135,7 @@ risks:
   - id: AIR-07
     title: A model licence that the product cannot honour
     nist_ai_rmf: [GOVERN, MAP]
+    owasp_llm_2026: "LLM04:2026"
     severity: medium
     control: >-
       A model ships only after its supplier, licence, version and SHA-256 are recorded in
@@ -144,7 +148,7 @@ risks:
   - id: AIR-08
     title: Model output used outside its schema or bounds
     nist_ai_rmf: [MEASURE, MANAGE]
-    owasp_llm_2025: LLM05
+    owasp_llm_2026: "LLM10:2026"
     severity: medium
     control: Replies are size-bounded and parsed strictly. Off-schema output is discarded.
     verified_by:
@@ -157,7 +161,7 @@ risks:
   - id: AIR-09
     title: The model acts or decides on its own
     nist_ai_rmf: [GOVERN, MANAGE]
-    owasp_llm_2025: LLM06
+    owasp_llm_2026: "LLM03:2026"
     severity: medium
     control: >-
       The model calls no tools and sets no status. Only the Authority key decides a suggestion
@@ -169,7 +173,7 @@ risks:
   - id: AIR-10
     title: Learning or retrieval across organisations
     nist_ai_rmf: [GOVERN, MAP]
-    owasp_llm_2025: LLM08
+    owasp_llm_2026: "LLM09:2026"
     severity: high
     control: >-
       No model is trained or fine-tuned on client data. Each PC's index stays on that PC and is
@@ -183,7 +187,7 @@ risks:
   - id: AIR-11
     title: Local generation too slow or too heavy for an ordinary laptop
     nist_ai_rmf: [MEASURE]
-    owasp_llm_2025: LLM10
+    owasp_llm_2026: "LLM06:2026"
     severity: medium
     control: >-
       Hardware tiers pick the model. Indexing stays under 20% CPU and pauses on battery. The
@@ -195,6 +199,7 @@ risks:
   - id: AIR-12
     title: Over-trust by the person approving suggestions
     nist_ai_rmf: [GOVERN, MANAGE]
+    owasp_agentic_2026: ASI09
     severity: medium
     control: >-
       Each insertion is a tracked change with its source one click away. Model suggestions are

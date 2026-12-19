@@ -22,7 +22,7 @@ it.
 | [ADR-0009](ADR-0009-specification-inconsistencies.md) | Resolve six places where the specification contradicts itself | accepted | lead, not reviewed |
 | [ADR-0010](ADR-0010-supply-chain-and-release-signing.md) | Sign release provenance with cosign v3, ship CycloneDX 1.7 SBOMs, and pin every action | accepted | lead, not reviewed |
 | [ADR-0011](ADR-0011-model-and-data-licences.md) | Record each model's and dataset's licence before it ships | accepted | lead, not reviewed |
-| [ADR-0012](ADR-0012-standards-baseline-november-2026.md) | Measure the repository against the standards current in November 2026 | accepted | lead, not reviewed |
+| [ADR-0012](ADR-0012-standards-baseline-november-2026.md) | Measure the repository against the standards current in November 2026 | accepted; extended for December 2026 by ADR-0055 | lead, not reviewed |
 | [ADR-0013](ADR-0013-key-hierarchy-and-key-delivery.md) | Use one content key per tender and epoch, deliver it in signed grants, and remove a PC in the event stream | accepted | lead, not reviewed |
 | [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted; extended by ADR-0046 | lead, not reviewed |
 | [ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md) | Pin the Authority's key on each PC by a code two people compare | accepted | delegated |
@@ -65,6 +65,7 @@ it.
 | [ADR-0052](ADR-0052-describe-the-architecture-in-five-pages-with-diagrams-and-check-every-pointer-in-the-gate.md) | Describe the architecture in five pages with diagrams, and check every pointer in the gate | accepted | lead, not reviewed |
 | [ADR-0053](ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md) | A take-over settles a contested key epoch, any PC grants a later key to the Authority's PC, and every holder puts the creation back | accepted | lead, not reviewed |
 | [ADR-0054](ADR-0054-an-entry-of-the-wrong-kind-in-the-work-pack-folder-is-set-aside-and-one-work-pack-that-fails-stops-no-other.md) | An entry of the wrong kind in the Work Pack folder is set aside, and one Work Pack that fails stops no other | accepted | lead, not reviewed |
+| [ADR-0055](ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md) | Align the repository with December 2026 standards, Rust 1.100.1, and a post-quantum migration roadmap | accepted | lead, not reviewed |
 
 ## Write a new record
 

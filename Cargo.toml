@@ -46,8 +46,8 @@ kotev-heritage = { path = "crates/kotev-heritage" }
 kotev-polish = { path = "crates/kotev-polish" }
 kotev-deadline = { path = "crates/kotev-deadline" }
 
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 uuid = { version = "1", features = ["serde"] }
 # One time-zone database on every PC: the bundled one, never the operating system's (ADR-0024).
 jiff = { version = "1.0.3", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }

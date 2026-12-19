@@ -222,42 +222,40 @@ fold was built and could not remove it:
 | E | A pull request reaches the signing key | No `pull_request_target`. No secrets in pull-request jobs. Signing runs in the protected `release` environment on tags only. | zizmor in CI. The environment rule is a repository setting. |
 | E | A crate gains network access it should not have | Only five crates may link a network client (ADR-0003) | `only the named crates may link a network client` in `scripts/check-boundaries.test.mjs`; Opengrep rule `kotev-network-outside-allowed-crates` |
 
-## OWASP Top 10 for LLM Applications
+## OWASP Top 10 for LLM Applications (2026 edition)
 
-The 2026 edition was published on 4 August 2026. This page has not yet been checked against its
-text. The rows below use the risk names and IDs of the 2025 list, which the tests in
-`kotev-ai` also use (`owasp_llm01_*` and so on). When someone reads the 2026 list, they update
-the IDs here and in [ADR-0012](../adr/ADR-0012-standards-baseline-november-2026.md).
+Mapped against the published 4 August 2026 edition ([ADR-0055](../adr/ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md)).
+Existing tests in `kotev-ai` retain their original 2025-era prefixes (`owasp_llm01_*` and so on)
+for traceability; the table below records the authoritative 2026 IDs.
 
-| 2025 risk | Applies to KotevIQ | Where above |
+| 2026 risk | Applies to KotevIQ | Where above |
 |---|---|---|
-| LLM01 Prompt injection | Yes. Every tender and every source file is untrusted text. | B3 |
-| LLM02 Sensitive information disclosure | Yes, through Mode B and logs | B6, B7 |
-| LLM03 Supply chain | Yes. Model files ship in packs. | B3, B8, B10 |
-| LLM04 Data and model poisoning | Partly. No model is trained or fine-tuned on client data. Success Log learning is not built. | [Model card](../MODEL_CARD.md) |
-| LLM05 Improper output handling | Yes. Output is data checked against a schema and rules. | B3 |
-| LLM06 Excessive agency | Low. The model has no tools and sets no status. | B3 |
-| LLM07 System prompt leakage | Low. System prompts hold no secret. | none |
-| LLM08 Vector and embedding weaknesses | Partly. Each PC's index stays on that PC and is never synced. Embedding replies are checked. | B5; `embeddings_that_do_not_match_the_input_are_refused`, `an_embedding_of_the_wrong_width_or_not_finite_is_refused` |
-| LLM09 Misinformation | Yes. A wrong "met" can lose a bid. | B3 |
-| LLM10 Unbounded consumption | Yes, on a laptop's CPU and memory. Replies are size-bounded. The indexing CPU budget has no test yet. | B3 |
+| LLM01:2026 Prompt Injection | Yes. Every tender and every source file is untrusted text. | B3 |
+| LLM02:2026 Sensitive Information Disclosure | Yes, through Mode B and logs | B6, B7 |
+| LLM03:2026 Excessive Agency | Low. The model has no tools and sets no status. | B3 |
+| LLM04:2026 Supply Chain | Yes. Model files ship in packs pinned by SHA-256 and size. | B3, B8, B10 |
+| LLM05:2026 Data and Model Poisoning | Partly. No model is trained or fine-tuned on client data. Success Log learning is not built. | [Model card](../MODEL_CARD.md) |
+| LLM06:2026 Unbounded Consumption | Yes, on a laptop's CPU and memory. Replies are size-bounded. The indexing CPU budget has no test yet. | B3 |
+| LLM07:2026 Misinformation | Yes. A wrong "met" can lose a bid. | B3 |
+| LLM08:2026 Hidden Context Exposure | Low. System prompts hold no secret, and document text stays in the user turn. | B3 |
+| LLM09:2026 Vector and Embedding Weaknesses | Partly. Each PC's index stays on that PC and is never synced. Embedding replies are checked. | B5; `embeddings_that_do_not_match_the_input_are_refused`, `an_embedding_of_the_wrong_width_or_not_finite_is_refused` |
+| LLM10:2026 Improper Output Handling | Yes. Output is data checked against a JSON Schema and rules before touching the domain. | B3 |
 
-## OWASP Top 10 for Agentic Applications
+## OWASP Top 10 for Agentic Applications (2026 edition)
 
-KotevIQ has no agent. The model calls no tools, keeps no memory between requests, and cannot
-act. Its output is data that rules check and a person accepts. Three of the agentic risks still
-apply in a reduced form:
+KotevIQ has no autonomous agent. The model calls no tools (`ASI02`), holds no delegated
+credentials (`ASI03`), executes no code (`ASI05`), keeps no persistent memory (`ASI06`), and
+cannot act across agents (`ASI07`, `ASI10`). Three risks from the 2026 agentic taxonomy still
+apply in reduced form ([ADR-0055](../adr/ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md)):
 
-- **Goal hijack through injected text.** This is prompt injection (B3). The controls are the
-  same.
-- **Over-trust by the person approving.** A busy Authority may accept suggestions without
-  reading them. Each insertion shows its source in one click, and the specification's
-  evaluation targets zero confident wrong "met" answers. No test yet proves the one-click
-  source view in the shell. The interface test
-  `shows each requirement's status and opens its source clause and page in one click` covers
-  the readiness view.
-- **Cascading failure.** A wrong extraction flows into readiness and the Action Bucket. The
-  mandatory gate (FR-41) and the quote check (C-03) stop the worst case. A blind evaluation on
-  golden tenders measures the rest. Its harness, in `eval/`, does not run yet.
-
-The agentic list's risk names above are paraphrased. Check them against the published list.
+- **ASI01 Agent Goal Hijack.** Indirect prompt injection via tender or source text (B3). The
+  controls are the same as `LLM01:2026`.
+- **ASI08 Cascading Failures.** A wrong extraction flows into readiness and the Action Bucket.
+  The mandatory gate (FR-41) and the quote check (C-03) stop the worst case. Blind evaluation in
+  `eval/` measures the rest.
+- **ASI09 Human-Agent Trust Exploitation.** A busy Authority may accept suggestions without
+  reading them. Each insertion shows its source in one click, and the specification's evaluation
+  targets zero confident wrong "met" answers. No test yet proves the one-click source view in
+  the shell. The interface test
+  `shows each requirement's status and opens its source clause and page in one click` covers the
+  readiness view.
