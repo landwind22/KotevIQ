@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_first_held_attestation_envelopes.sql"),
     include_str!("../migrations/0011_narrow_sync_reads.sql"),
     include_str!("../migrations/0012_first_listed.sql"),
+    include_str!("../migrations/0013_bge_m3_vectors.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -130,5 +131,37 @@ mod tests {
             .query_row("SELECT count(*) FROM sqlite_schema WHERE name = 'suggestion'", [], |row| row.get(0))
             .unwrap();
         assert_eq!(half_applied, 0);
+    }
+
+    #[test]
+    fn migration_0013_rebuilds_chunk_vec_and_delete_trigger_survives_for_pre_existing_chunks() {
+        let mut conn = connection();
+        to_version(&mut conn, 12).unwrap();
+        conn.execute(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+             VALUES ('f1', 'd1', '/docs/a.pdf', '00', 10, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO chunk (file_id, page, heading_path, text) VALUES ('f1', 1, '[]', 'legacy chunk')",
+            [],
+        )
+        .unwrap();
+        let rowid = conn.last_insert_rowid();
+        let legacy_blob: Vec<u8> = vec![1.0_f32; 256].iter().flat_map(|x| x.to_le_bytes()).collect();
+        conn.execute("INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)", rusqlite::params![rowid, legacy_blob])
+            .unwrap();
+
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        // Deleting a pre-existing file cascades to `chunk` and fires `t05_chunk_ad` even though
+        // `chunk_vec` was recreated empty at float[1024].
+        conn.execute("DELETE FROM source_file WHERE file_id = 'f1'", []).unwrap();
+        let remaining_chunks: i64 = conn.query_row("SELECT count(*) FROM chunk", [], |row| row.get(0)).unwrap();
+        let remaining_fts: i64 = conn
+            .query_row("SELECT count(*) FROM chunk_fts WHERE chunk_fts MATCH '\"legacy\"'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((remaining_chunks, remaining_fts), (0, 0));
     }
 }

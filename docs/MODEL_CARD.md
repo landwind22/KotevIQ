@@ -5,12 +5,13 @@ trains no model. It runs third-party open models on the user's PC and, only if a
 turns it on, a cloud model (Mode B). This card covers how KotevIQ uses each model, the limits it
 puts on them, and how they are evaluated.
 
-**Status on 2026-12-19.** The 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`, Apache-2.0)
-is pinned by size (`5,027,783,488` bytes) and SHA-256 in `crates/kotev-ai/src/manifest.rs` and
-has been benchmarked on one 16 GB CPU-only laptop (Intel Core i7-1355U) against the three
-synthetic golden tenders via `llama-server b13501`. The 8 GB, 32 GB and embedding models remain
-unpinned, and no real tender has run yet. Targets below come from the specification; measured
-figures appear in [Quantitative analyses](#quantitative-analyses).
+**Status on 2026-12-19.** Two models are pinned by size and SHA-256 in
+`crates/kotev-ai/src/manifest.rs` and benchmarked on one 16 GB CPU-only laptop (Intel Core
+i7-1355U) via `llama-server b13501`: the 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`,
+Apache-2.0, `5,027,783,488` bytes) and the multilingual embedding model (`bge-m3-q8_0.gguf`, MIT,
+`634,553,760` bytes, 1,024 dimensions, [ADR-0057](adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md)).
+The 8 GB and 32 GB generation models remain unpinned, and no real tender has run yet. Targets below
+come from the specification; measured figures appear in [Quantitative analyses](#quantitative-analyses).
 
 ## Model details
 
@@ -19,7 +20,7 @@ figures appear in [Quantitative analyses](#quantitative-analyses).
 | Generation, 8 GB laptops | Phi-4-mini (`Phi-4-mini-instruct-Q4_K_M.gguf`) | `llama-server` on the PC | MIT |
 | Generation, 16 GB laptops | Qwen3-8B (`Qwen3-8B-Q4_K_M.gguf`) | `llama-server` on the PC | Apache-2.0 |
 | Generation, the Authority's PC (32 GB or a GPU) | Qwen3-14B (`Qwen3-14B-Q4_K_M.gguf`). The specification also names Gemma 4 12B (Apache-2.0). | `llama-server` on the PC | Apache-2.0 |
-| Embeddings | EmbeddingGemma-300m (`embeddinggemma-300m-Q8_0.gguf`). Blocked on its licence; embeddinggemma-2 is the alternative. | `llama-server` on the PC | Gemma Terms of Use (not permissive). embeddinggemma-2: Apache-2.0. |
+| Embeddings | BAAI/bge-m3 (`bge-m3-q8_0.gguf`, `ggml-org/bge-m3-Q8_0-GGUF`, 1,024-dim dense multilingual, 8,192-token context) | `llama-server` on the PC | MIT |
 | Optional, hard document pages | Granite-Docling-258M | The parsing worker on the PC | Not recorded yet |
 | Mode B, optional | An open-weight model on the client's own server, or a commercial API the client chooses | Off the PC, only after counsel's opinion | The provider's contract |
 
@@ -27,8 +28,9 @@ figures appear in [Quantitative analyses](#quantitative-analyses).
 - `llama-server` is a sidecar that listens on 127.0.0.1 on a random port with a per-session key,
   and stops when the app exits.
 - Each model file is pinned by size and SHA-256 in `crates/kotev-ai/src/manifest.rs`. A file
-  whose hash is not pinned refuses to load. Today `Qwen3-8B-Q4_K_M.gguf` (16 GB tier) is pinned;
-  the remaining three manifest entries stay unset until benchmarked and cleared.
+  whose hash is not pinned refuses to load. Today `Qwen3-8B-Q4_K_M.gguf` (16 GB tier) and
+  `bge-m3-q8_0.gguf` (embeddings) are pinned; the remaining two generation entries stay unset until
+  benchmarked and cleared.
 - Licences, suppliers and hashes are recorded in the AI bill of materials,
   [`governance/ai_risk_manifest.yaml`](../governance/ai_risk_manifest.yaml), and the licence
   rule is [ADR-0011](adr/ADR-0011-model-and-data-licences.md).
@@ -183,6 +185,51 @@ these runs.
   open pending prompt refinement (explicit department and `pass_fail` definitions), wiring tuned
   CPU flags into `llama_server_args`, and multi-laptop testing.
 
+### Semantic search embeddings (`bge-m3-q8_0.gguf`, CPU-only, 2026-12-19)
+
+Measured on the same Intel Core i7-1355U (`nproc = 12`, 15 GiB RAM) running `llama-server` `b13501`
+against SHA-256-verified `bge-m3-q8_0.gguf` (`ggml-org/bge-m3-Q8_0-GGUF` rev
+`9eba04c5d75ba5a1595e45de734d36bef4e5cb98`, `634,553,760` bytes = `605.16 MiB`, MIT licence,
+native `CLS` pooling encoded in GGUF metadata, 1,024-dimensional unit-L2-normalized output).
+Alternating 5-repeat benchmark (`A1, B1, ..., A5, B5`, load average `1.09` before to `1.87` after,
+`0` errors on both sides, unauthenticated HTTP `401` on both sides). Side B's `-t 8 -tb 10 -c
+2048` flags are not yet wired into `llama_server_args` in `crates/kotev-ai/src/llama.rs`:
+
+- **Side A — shipped `llama_server_args` (`--embeddings --ubatch-size 2048 --batch-size 2048` +
+  `--no-webui`, 5 alternating repeats):**
+  - Model load `1.11 s`, process RSS `770.3–777.6 MiB` (`0.75–0.76 GiB`).
+  - Single-query embedding latency: **64.37 ms median** (range `62.10–83.70 ms`).
+  - 8-chunk batch (`199` tokens): **757.45 ms median** (range `745.36–786.10 ms`), **10.56
+    chunks/s** (`262.7 tok/s`).
+- **Side B — tuned CPU flags (`--embeddings --ubatch-size 2048 --batch-size 2048 -t 8 -tb 10 -c
+  2048 --no-webui`, 5 alternating repeats):**
+  - Model load `1.01 s`, process RSS `770.5–778.2 MiB` (`0.75–0.76 GiB`).
+  - Single-query embedding latency: **72.45 ms median** (range `64.06–93.32 ms`). Ranges overlap
+    Side A (`62.10–83.70 ms`), so single-query latency shows **no measurable difference
+    (inconclusive)** between shipped and 8-thread flags.
+  - 8-chunk batch (`199` tokens): **609.09 ms median** (range `594.15–612.27 ms`), **13.13
+    chunks/s** (`326.7 tok/s`), `1.24x` faster than Side A with non-overlapping ranges.
+- **Measured limiter (dedicated non-reported 12-second continuous 8-chunk batch profile on Side B,
+  `/proc/<pid>/stat` + sysfs `cpufreq` + `x86_pkg_temp`):** `782.0%` median CPU (range
+  `697.4–813.3%`; `774.0%` user, `6.5%` sys), P-cores `2,868.9 MHz` median (range
+  `1,847.4–3,737.9 MHz`), E-cores `2,232.2 MHz` median (range `1,899.9–2,599.9 MHz`), package
+  temperature `85.0°C` median (range `79.0–93.0°C`). Batch embedding is CPU-compute-bound rather
+  than DRAM-bandwidth-bound.
+- **End-to-end search latency caveat:** Query embedding uses `~64 ms` of the 1-second p95 search
+  latency budget (200,000 chunks). Full 200,000-chunk `sqlite-vec` (`781.25 MiB` of `float[1024]`
+  vectors) + SQLCipher scan latency has **not yet been measured** and must be benchmarked before
+  closing the 1-second target.
+- **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
+  default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
+  shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,
+  `640` tokens). Against an 8-chunk EPC corpus with zero keyword overlap across 5 queries (4
+  English paraphrases and 1 cross-lingual French query), `bge-m3` achieved **4/5 top-1** (**5/5
+  top-2**), including ranking the English ISO 14001 waste/spill chunk first for the French query
+  (`0.5594` cosine, `+0.1356` margin over rank 2). End-to-end Rust execution through
+  `verify_model`, `llama_server_args`, `LlamaClient::embed`, `kotev_store::Store` (`float[1024]
+  distance_metric=cosine`), and `kotev_heritage::hybrid_search` passed in
+  `crates/kotev-heritage/tests/store_hybrid.rs`.
+
 ## Ethical considerations
 
 - Tenders carry personal data: CVs, IDs and directors' details. It stays on the PC unless Mode B
@@ -197,9 +244,9 @@ these runs.
 
 ## Caveats and recommendations
 
-- EmbeddingGemma's Gemma Terms of Use are not permissive and pass terms down to recipients. Do not
-  ship it until counsel has reviewed them. embeddinggemma-2 is Apache-2.0 but untested with
-  llama.cpp.
+- `BAAI/bge-m3` (MIT) replaced `EmbeddingGemma-300m` for embeddings ([ADR-0057](adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md)),
+  so no model under the Gemma Terms of Use ships. `llama-server` uses BGE-M3's dense CLS head;
+  exact lexical matching stays in SQLite FTS5 and merges via Reciprocal Rank Fusion (`RRF_K = 60`).
 - Phi-4-mini has no official GGUF build. Review any conversion and pin its hash.
 - Do not market local mode as the main experience until the three-laptop benchmark has run.
 - The coverage check on a suggestion is rule-based and cannot read meaning. A sentence that

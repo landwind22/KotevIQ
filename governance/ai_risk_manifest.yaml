@@ -133,9 +133,9 @@ risks:
       - owasp_llm03_an_unset_hash_refuses_to_load_instead_of_skipping_the_check
       - owasp_llm03_cli_refuses_tampered_model_file_when_verify_model_is_given
     status: >-
-      check built and verified on real 5.03 GB Qwen3-8B-Q4_K_M.gguf (16 GB tier pinned in
-      crates/kotev-ai/src/manifest.rs); 8 GB, 32 GB and embedding models remain unpinned and pack
-      signing is not built
+      check built and verified on real 5.03 GB Qwen3-8B-Q4_K_M.gguf (16 GB tier) and 634.6 MB
+      bge-m3-q8_0.gguf (embeddings, ADR-0057) in crates/kotev-ai/src/manifest.rs; 8 GB and 32 GB
+      generation models remain unpinned and pack signing is not built
 
   - id: AIR-07
     title: A model licence that the product cannot honour
@@ -144,11 +144,13 @@ risks:
     severity: medium
     control: >-
       A model ships only after its supplier, licence, version and SHA-256 are recorded in
-      aibom_inventory below (ADR-0011). EmbeddingGemma's Gemma Terms of Use need counsel's
-      opinion first.
+      aibom_inventory below (ADR-0011). EmbeddingGemma-300m (Gemma Terms of Use) was replaced by
+      MIT-licensed BAAI/bge-m3 (ADR-0057).
     verified_by:
       - the_manifest_covers_each_tier_and_the_embedding_model_with_a_licence
-    status: open; the embedding model is blocked on a licence decision
+    status: >-
+      mitigated for pinned models (Qwen3-8B Apache-2.0, bge-m3 MIT); optional worker models
+      (Granite-Docling-258M, RapidOCR, presidio) still need licences recorded before shipping
 
   - id: AIR-08
     title: Model output used outside its schema or bounds
@@ -252,15 +254,27 @@ aibom_inventory:
       version: unpinned
       hash: unset
       note: The specification's named alternative for this tier is Gemma 4 12B (Apache-2.0).
+    - bom_ref: model-bge-m3
+      type: machine-learning-model
+      name: bge-m3-q8_0.gguf
+      role: embeddings (1,024-dim dense multilingual semantic search, ADR-0057)
+      supplier: BAAI (GGUF conversion by ggml-org/bge-m3-Q8_0-GGUF)
+      licence: MIT
+      version: rev-9eba04c5d75ba5a1595e45de734d36bef4e5cb98
+      hash: sha256:aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173
+      note: >-
+        634,553,760 bytes (605.16 MiB); verified and benchmarked on CPU 2026-12-19 (shipped args
+        64.37 ms/query median, 10.56 chunks/s batch, 0.75-0.76 GiB RSS; 13.13 chunks/s batch with
+        -t 8 -tb 10 -c 2048 not yet wired in llama_server_args). Replaces blocked EmbeddingGemma-300m.
     - bom_ref: model-embeddinggemma-300m
       type: machine-learning-model
       name: embeddinggemma-300m-Q8_0.gguf
-      role: embeddings
+      role: embeddings (retired candidate, not shipped)
       supplier: Google
       licence: LicenseRef-Gemma-Terms-of-Use
       version: unpinned
       hash: unset
-      note: Not permissive, with flow-down terms. Blocked until counsel reviews them.
+      note: Superseded by MIT-licensed bge-m3 (ADR-0057); not permissive, with flow-down terms.
     - bom_ref: model-embeddinggemma-2
       type: machine-learning-model
       name: embeddinggemma-2

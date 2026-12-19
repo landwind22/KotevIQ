@@ -1,13 +1,16 @@
 # How to pin a model so the app will load it
 
 Use this guide when you have chosen a generation or embedding model and want KotevIQ to run it.
-Until a model is pinned, the app refuses to load it: every entry in the model manifest has an
-unset hash, and an unset hash is a refusal, not a skipped check
-([ADR-0019](../adr/ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md)).
+Until a model is pinned, the app refuses to load it: any entry in the model manifest whose hash is
+unset is a refusal, not a skipped check
+([ADR-0019](../adr/ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md),
+[ADR-0057](../adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md)).
 
-**Status.** No model is pinned. Search works without one, on keywords only. Final Polish and
-model-assisted classification need a pinned generation model. Shipping model files inside a
-signed update bundle is **not available yet**: for now the file is placed on the PC by hand.
+**Status.** `Qwen3-8B-Q4_K_M.gguf` (16 GB generation, Apache-2.0) and `bge-m3-q8_0.gguf`
+(multilingual semantic search embeddings, MIT, [ADR-0057](../adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md))
+are pinned in `crates/kotev-ai/src/manifest.rs`; the 8 GB and 32 GB generation tiers stay unpinned.
+Shipping model files inside a signed update bundle is **not available yet**: for now the file is
+placed on the PC by hand.
 
 ## Before you start
 
@@ -50,9 +53,7 @@ You need:
 
 	scripts/verify.sh
 
-5. Run the evaluation with the model serving locally. This step is **not available yet**: the
-   harness in `eval/` runs with no model, and the seam for a real one is the `model` argument of
-   `kotev_eval::evaluate`.
+5. Run the evaluation with the model serving locally via `kotev-eval --set full --verify-model <file.gguf> --llama-url http://127.0.0.1:<port>` (for generation models) or `cargo test -p kotev-heritage --test store_hybrid -- --ignored` (for the embedding model).
 6. Open a pull request. A model change is an AI system change, so the model card, the risk
    manifest and this manifest entry go in the same pull request.
 

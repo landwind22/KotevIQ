@@ -81,7 +81,16 @@ fn the_manifest_covers_each_tier_and_the_embedding_model_with_a_licence() {
             size_bytes: 5_027_783_488,
         }
     );
-    assert_eq!(model_for(ModelRole::Embedding).unwrap().licence, "LicenseRef-Gemma-Terms-of-Use");
+    let embedding = model_for(ModelRole::Embedding).unwrap();
+    assert_eq!(embedding.file_name, "bge-m3-q8_0.gguf");
+    assert_eq!(embedding.licence, "MIT");
+    assert_eq!(
+        embedding.pin,
+        Pin::Sha256 {
+            hex: "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173",
+            size_bytes: 634_553_760,
+        }
+    );
 }
 
 #[test]
@@ -98,6 +107,8 @@ fn the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_mod
 
     let embedding = pinned(ModelRole::Embedding, true_hash(), MODEL_BYTES.len() as u64);
     let args = llama_server_args(&verify_model(&embedding, file.path()).unwrap(), 49732);
-    assert_eq!(args.last(), Some(&OsString::from("--embeddings")));
+    let expected_tail: Vec<OsString> =
+        ["--embeddings", "--ubatch-size", "2048", "--batch-size", "2048"].into_iter().map(OsString::from).collect();
+    assert!(args.ends_with(&expected_tail), "unexpected embedding args: {args:?}");
     assert!(!args.iter().any(|arg| arg.to_string_lossy().contains("key")), "the key travels in the environment");
 }

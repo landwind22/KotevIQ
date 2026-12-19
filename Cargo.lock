@@ -2700,8 +2700,10 @@ dependencies = [
 name = "kotev-heritage"
 version = "0.1.0"
 dependencies = [
+ "kotev-ai",
  "kotev-app",
  "kotev-domain",
+ "kotev-store",
  "kotev-testkit",
  "proptest",
 ]
