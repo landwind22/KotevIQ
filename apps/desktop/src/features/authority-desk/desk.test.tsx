@@ -93,24 +93,24 @@ describe("Authority Desk home", () => {
 
   it("fr_41_blocked_is_impossible_to_miss_and_names_each_unmet_gate", async () => {
     await renderApp({ path: DESK });
-    const banner = screen.getByRole("region", { name: "BLOCKED" });
+    const banner = screen.getByRole("region", { name: "NON-CONFORMING" });
     expect(banner.textContent).toContain("Open mandatory gates: 2");
     // Who owns each gate is on the banner, above the fold, not two panels down.
     expect(banner.textContent).toContain(
       "HSE, Tunde Bakare Clause 6.2.1, page 21: The bidder shall hold a valid ISO 45001",
     );
     expect(banner.textContent).toContain("Nigerian Content Plan");
-    expect(within(tile("Overall readiness")).getByText("BLOCKED")).toBeTruthy();
+    expect(within(tile("Overall readiness")).getByText("NON-CONFORMING")).toBeTruthy();
     expect(within(tile("Open mandatory gates")).getByText("2")).toBeTruthy();
   });
 
   it("fr_41_an_open_gate_outranks_a_go_score", async () => {
     await renderApp({ world: goButForOneGate(), path: DESK });
-    expect(screen.getByRole("region", { name: "BLOCKED" })).toBeTruthy();
-    expect(within(tile("Overall readiness")).getByText("BLOCKED")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "NON-CONFORMING" })).toBeTruthy();
+    expect(within(tile("Overall readiness")).getByText("NON-CONFORMING")).toBeTruthy();
     expect(within(tile("Overall readiness")).queryByText("GO")).toBeNull();
     const core = sectionRow("Core Technical");
-    expect(within(core).getByText("BLOCKED")).toBeTruthy();
+    expect(within(core).getByText("NON-CONFORMING")).toBeTruthy();
     expect(within(core).queryByText("GO")).toBeNull();
     expect(within(sectionRow("HSE")).getByText("GO")).toBeTruthy();
   });
@@ -124,7 +124,7 @@ describe("Authority Desk home", () => {
     core.lines[2] = { ...core.lines[2], score: "full", reason: "met_with_evidence", blocks_gate: false };
     world.desk.readiness.blocked = false;
     await renderApp({ world, path: DESK });
-    expect(screen.queryByRole("region", { name: "BLOCKED" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull();
     expect(within(tile("Overall readiness")).getByText("GO")).toBeTruthy();
   });
 
@@ -239,7 +239,7 @@ describe("Authority Desk home", () => {
       expect(document.activeElement).toBe(screen.getByRole("region", { name: region }));
     };
     await goes("Overall readiness 64%: show the sections behind it", "Readiness by section");
-    await goes("Open mandatory gates 2: show each gate", "BLOCKED");
+    await goes("Open mandatory gates 2: show each gate", "NON-CONFORMING");
     await goes("Missing documents 5: show who owns each one", "Action Bucket");
     await goes("Sections published 2 of 5: show each section's status", "Readiness by section");
   });

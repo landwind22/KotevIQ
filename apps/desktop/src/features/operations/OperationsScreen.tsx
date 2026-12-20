@@ -8,6 +8,7 @@ import type {
   IndexSummary,
   IngestResult,
   InterrogationAnswer,
+  ModeBStatus,
   OperationsOverview,
   TenderId,
   TenderOutcome,
@@ -19,6 +20,7 @@ import { Chip } from "../../shared/ui/chip";
 import { CheckboxField, Field, SelectInput, TextArea, TextInput } from "../../shared/ui/field";
 import { AlertIcon, GoIcon, NoGoIcon, SearchIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
+import { MODE_B_LOOK } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 
@@ -182,6 +184,155 @@ function SecurityPostureSection({
         <StatusRegion tone="go" message={lockNotice} />
         <InlineAlert message={lockError} />
       </div>
+    </Panel>
+  );
+}
+
+function ModeBPolicyForm({
+  modeB,
+  isAuthority,
+  onSaved,
+}: {
+  modeB: ModeBStatus;
+  isAuthority: boolean;
+  onSaved: (notice: string) => void;
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [modeALock, setModeALock] = useState(modeB.mode_a_lock);
+  const [providerName, setProviderName] = useState(modeB.provider_name ?? "");
+  const [baseUrl, setBaseUrl] = useState(modeB.base_url ?? "");
+  const [model, setModel] = useState(modeB.model ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [contractVerified, setContractVerified] = useState(modeB.contract_verified);
+  const [error, setError] = useState<string | null>(null);
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      api.configureModeB({
+        modeALock,
+        providerName: providerName.trim() || null,
+        baseUrl: baseUrl.trim() || null,
+        model: model.trim() || null,
+        apiKey: apiKey.trim() || null,
+        contractVerified,
+      }),
+    onSuccess: () => {
+      setApiKey("");
+      setError(null);
+      onSaved(t("modeB.policySaved"));
+    },
+    onError: (err) => {
+      if (!(err instanceof CoreRefusal && err.code === "denied")) {
+        setError(t("modeB.policyFailed"));
+      }
+    },
+  });
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    saveMutation.mutate();
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+      <CheckboxField label={t("modeB.lockLabel")} checked={modeALock} onChange={setModeALock} disabled={!isAuthority} />
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field label={t("modeB.providerNameLabel")}>
+          <TextInput
+            type="text"
+            maxLength={120}
+            value={providerName}
+            onChange={(e) => setProviderName(e.target.value)}
+            disabled={!isAuthority}
+          />
+        </Field>
+        <Field label={t("modeB.baseUrlLabel")}>
+          <TextInput
+            type="url"
+            maxLength={300}
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="https://api.provider.example/v1"
+            disabled={!isAuthority}
+          />
+        </Field>
+        <Field label={t("modeB.modelLabel")}>
+          <TextInput
+            type="text"
+            maxLength={120}
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            disabled={!isAuthority}
+          />
+        </Field>
+        <Field label={t("modeB.apiKeyLabel")}>
+          <TextInput
+            type="password"
+            maxLength={300}
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={modeB.has_api_key ? t("modeB.apiKeyPlaceholderSet") : t("modeB.apiKeyPlaceholderUnset")}
+            disabled={!isAuthority}
+          />
+        </Field>
+      </div>
+      <CheckboxField
+        label={t("modeB.contractVerifiedLabel")}
+        checked={contractVerified}
+        onChange={setContractVerified}
+        disabled={!isAuthority}
+      />
+      <div>
+        <Button type="submit" disabled={!isAuthority || saveMutation.isPending}>
+          {t("modeB.savePolicyButton")}
+        </Button>
+      </div>
+      <InlineAlert message={error} />
+    </form>
+  );
+}
+
+function ModeBPolicySection({
+  modeB,
+  isAuthority,
+  onUpdated,
+}: {
+  modeB: ModeBStatus;
+  isAuthority: boolean;
+  onUpdated: () => void;
+}) {
+  const { t } = useTranslation();
+  const [notice, setNotice] = useState<string | null>(null);
+  const formKey = [
+    modeB.mode_a_lock,
+    modeB.provider_name ?? "",
+    modeB.base_url ?? "",
+    modeB.model ?? "",
+    modeB.contract_verified,
+    modeB.has_api_key,
+  ].join("|");
+
+  return (
+    <Panel
+      title={t("modeB.policyTitle")}
+      subtitle={t("modeB.policySubtitle")}
+      headerAction={
+        <Chip wrap look={MODE_B_LOOK[modeB.readiness]}>
+          {t(`modeB.status.${modeB.readiness}`)}
+        </Chip>
+      }
+    >
+      <ModeBPolicyForm
+        key={formKey}
+        modeB={modeB}
+        isAuthority={isAuthority}
+        onSaved={(msg) => {
+          setNotice(msg);
+          onUpdated();
+        }}
+      />
+      <StatusRegion tone="go" message={notice} />
     </Panel>
   );
 }
@@ -589,10 +740,11 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     return Number.isSafeInteger(n) && n >= 0 && n <= 100_000 ? n : null;
   };
 
-  const [{ data: overview }, { data: readiness }] = useSuspenseQueries({
+  const [{ data: overview }, { data: readiness }, { data: modeB }] = useSuspenseQueries({
     queries: [
       { queryKey: ["operations", tenderId], queryFn: () => api.operationsOverview({ tenderId }) },
       { queryKey: ["readiness-detail", tenderId], queryFn: () => api.readinessDetail({ tenderId }) },
+      { queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() },
     ],
   });
 
@@ -602,6 +754,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     void queryClient.invalidateQueries({ queryKey: ["operations", tenderId] });
     void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
     void queryClient.invalidateQueries({ queryKey: ["readiness-detail", tenderId] });
+    void queryClient.invalidateQueries({ queryKey: ["mode-b-status"] });
   };
 
   const criticalMutation = useMutation({
@@ -697,6 +850,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       />
 
       <SecurityPostureSection overview={overview} lng={lng} onLockMutated={invalidateAll} />
+
+      <ModeBPolicySection modeB={modeB} isAuthority={isAuthority} onUpdated={invalidateAll} />
 
       <HeritageFoldersSection overview={overview} lng={lng} onUpdated={invalidateAll} />
 

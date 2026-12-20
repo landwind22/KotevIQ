@@ -34,7 +34,7 @@ kotev-readiness.workspace = true
 kotev-sectionalizer.workspace = true
 kotev-audit.workspace = true
 kotev-deadline.workspace = true
-kotev-ai.workspace = true
+kotev-ai = { workspace = true, features = ["mode-b"] }
 kotev-heritage.workspace = true
 kotev-polish.workspace = true
 kotev-worker-client.workspace = true
@@ -47,6 +47,7 @@ subtle = "2.6.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+url.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 # Only the shell asks the operating system which zone the key holder is in. Zone rules still
 # come from the bundled database.

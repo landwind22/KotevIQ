@@ -40,6 +40,10 @@ const COMMANDS: &[&str] = &[
     "import_evaluator_scorecards",
     "import_eval_report",
     "export_analytics_bundle",
+    "mode_b_status",
+    "configure_mode_b",
+    "preview_online_draft",
+    "generate_online_draft",
 ];
 
 #[cfg(feature = "shell")]

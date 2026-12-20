@@ -2702,6 +2702,7 @@ dependencies = [
  "tauri-specta",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
  "uuid",
  "windows",
  "windows-collections",

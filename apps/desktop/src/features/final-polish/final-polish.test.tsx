@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids } from "../../bindings/memory";
+import { ids, sampleWorld } from "../../bindings/memory";
 import { buildScenarioWorld } from "../../bindings/sample-scenarios";
 import { expectNoAxeViolations, renderApp } from "../../test/render";
 
@@ -89,6 +89,37 @@ describe("Final Polish screen", () => {
     expect(hygiene.textContent).toContain("4 consecutive accepts under 2 s");
     expect(hygiene.textContent).toContain("30.0%");
     await expectNoAxeViolations();
+  });
+
+  it("c_13_c_09_authority_generates_online_replacement_draft_and_queues_it_as_external_suggestion", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.modeB = {
+      readiness: "ready",
+      mode_a_lock: false,
+      provider_name: "Zero-Retention Cloud",
+      base_url: "https://api.zero-retention.example/v1",
+      model: "gpt-4o-mini",
+      contract_verified: true,
+      contract_verified_at: Date.parse("2027-02-20T09:00:00Z"),
+      has_api_key: true,
+      external_send_count: 0,
+    };
+    await renderApp({ world, path: POLISH });
+    const assistant = await screen.findByRole("region", { name: /Online Draft Assistant/ });
+    await user.selectOptions(within(assistant).getByLabelText("Why draft online"), "outdated_local");
+    await user.type(
+      within(assistant).getByLabelText(/Drafting focus/),
+      "Replace outdated 2022 HSE policy narrative with current structure",
+    );
+    await user.click(within(assistant).getByRole("button", { name: "Redact & preview before sending" }));
+    await user.click(await within(assistant).findByLabelText(/I reviewed the exact redacted excerpt/));
+    await user.click(within(assistant).getByRole("button", { name: "Generate online draft (Mode B)" }));
+
+    expect(
+      await within(assistant).findByText(/Saved into the Final Polish queue as an External suggestion/),
+    ).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("Decided 1 of 7")).toBeTruthy());
   });
 
   it("passes axe and asks for no missing translation in English and French", async () => {

@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createApi } from "../../bindings/api";
@@ -313,6 +313,39 @@ describe("Operations and governance screen", () => {
     expect(await screen.findByText("-12 h overrun")).toBeTruthy();
     expect(screen.getByRole("cell", { name: "No bid / No decision" })).toBeTruthy();
     expect(screen.getByText("$25M-$50M · USD · capacity")).toBeTruthy();
+  });
+
+  it("fr_71_fr_102_configures_mode_b_policy_validates_https_and_toggles_mode_a_lock", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: OPS });
+    const panel = await screen.findByRole("region", { name: /Online drafting policy/ });
+    expect(within(panel).getByText("Not configured")).toBeTruthy();
+
+    const providerInput = within(panel).getByLabelText("Provider display name");
+    const urlInput = within(panel).getByLabelText(/Verified HTTPS endpoint/);
+    const modelInput = within(panel).getByLabelText("Model identifier");
+    const keyInput = within(panel).getByLabelText(/Provider API key/);
+
+    await user.type(providerInput, "Insecure HTTP");
+    await user.type(urlInput, "http://public.example.com/v1");
+    await user.type(modelInput, "gpt-4o-mini");
+    await user.type(keyInput, "sk-test-secret");
+    await user.click(within(panel).getByLabelText(/No-retention & no-training contract verified/));
+    await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
+    expect(await within(panel).findByText(/Could not save Mode B policy/)).toBeTruthy();
+
+    await user.clear(providerInput);
+    await user.type(providerInput, "Zero-Retention Cloud");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://api.zero-retention.example/v1");
+    await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
+    expect(await within(panel).findByText(/Mode B online drafting policy updated/)).toBeTruthy();
+    expect(await within(panel).findByText("Verified & ready")).toBeTruthy();
+
+    await user.click(within(panel).getByLabelText(/Lock installation to Mode A/));
+    await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
+    expect(await within(panel).findByText("Locked to Mode A (local only)")).toBeTruthy();
+    await expectNoAxeViolations();
   });
 
   it("passes axe and asks for no missing translation in English and French", async () => {

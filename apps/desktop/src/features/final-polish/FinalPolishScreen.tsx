@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
@@ -21,6 +21,7 @@ import {
   UnscoredIcon,
 } from "../../shared/ui/icons";
 import { InlineAlert } from "../../shared/ui/notice";
+import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 
@@ -336,10 +337,13 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const [shortcutsOn, setShortcutsOn] = useState(true);
   const [announcement, setAnnouncement] = useState("");
 
-  const { data: polish } = useSuspenseQuery({
-    queryKey: ["final-polish", tenderId],
-    queryFn: () => api.finalPolish({ tenderId }),
+  const [{ data: polish }, { data: desk }] = useSuspenseQueries({
+    queries: [
+      { queryKey: ["final-polish", tenderId], queryFn: () => api.finalPolish({ tenderId }) },
+      { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }) },
+    ],
   });
+  const liveRequirements = useMemo(() => desk.requirements.filter((r) => r.superseded === null), [desk.requirements]);
 
   const visible = useMemo(
     () => (filter === "all" ? polish.suggestions : polish.suggestions.filter((s) => s.state === filter)),
@@ -561,6 +565,13 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
           )}
         </Panel>
       </div>
+
+      <OnlineDraftPanel
+        tenderId={tenderId}
+        requirements={liveRequirements}
+        defaultReqId={active?.req_id}
+        saveAsSuggestion={true}
+      />
 
       <ReleaseBar
         polish={polish}

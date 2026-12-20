@@ -39,6 +39,10 @@ permissions = [
   "allow-import-evaluator-scorecards",
   "allow-import-eval-report",
   "allow-export-analytics-bundle",
+  "allow-mode-b-status",
+  "allow-configure-mode-b",
+  "allow-preview-online-draft",
+  "allow-generate-online-draft",
 ]
 
 [[set]]
@@ -53,4 +57,7 @@ permissions = [
   "allow-decide-suggestion",
   "allow-release-bid",
   "allow-app-lock-action",
+  "allow-mode-b-status",
+  "allow-preview-online-draft",
+  "allow-generate-online-draft",
 ]

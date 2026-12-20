@@ -1419,7 +1419,12 @@ fn build_suggestion_view(
         .collect::<Result<Vec<_>, _>>()?;
     let external_meta = (item.origin == Origin::External)
         .then(|| -> Result<ExternalMetaView, CommandError> {
-            Ok(ExternalMetaView { source: non_empty("Reference Library")?, jurisdiction: None, effective_date: None })
+            let mode_b_source = sources
+                .iter()
+                .find_map(|s| s.source_ref.as_str().strip_prefix("External · "))
+                .filter(|rest| rest.starts_with("Online draft (Mode B)"));
+            let source = non_empty(mode_b_source.unwrap_or("Reference Library"))?;
+            Ok(ExternalMetaView { source, jurisdiction: None, effective_date: None })
         })
         .transpose()?;
     Ok(Some(SuggestionView {

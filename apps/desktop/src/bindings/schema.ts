@@ -982,6 +982,49 @@ export const IndexSummary = z.strictObject({
   chunks_written: z.int().min(0),
 });
 
+const ModeBReadiness = z.enum(["locked_mode_a", "unconfigured", "unverified", "missing_api_key", "ready"]);
+
+export const ModeBStatus = z.strictObject({
+  readiness: ModeBReadiness,
+  mode_a_lock: z.boolean(),
+  contract_verified: z.boolean(),
+  provider_name: z.string().nullable(),
+  base_url: z.string().nullable(),
+  model: z.string().nullable(),
+  contract_verified_at: UtcMillis.nullable(),
+  has_api_key: z.boolean(),
+  external_send_count: z.int().min(0),
+});
+
+export const OnlineDraftReason = z.enum(["insufficient_local", "outdated_local", "flawed_local"]);
+
+export const OnlineDraftPreview = z.strictObject({
+  tender_id: TenderId,
+  req_id: ReqId,
+  reason: OnlineDraftReason,
+  provider_name: z.string().nullable(),
+  model: z.string().nullable(),
+  redacted_excerpt: z.string(),
+  excerpt_hash: Sha256Hex,
+  redactions: z.int().min(0),
+  includes_never_send_item: z.boolean(),
+  blocked_reason: z.enum(["mode_a_locked", "provider_not_verified", "missing_api_key", "never_send_item"]).nullable(),
+});
+
+export const OnlineDraftResult = z.strictObject({
+  tender_id: TenderId,
+  req_id: ReqId,
+  reason: OnlineDraftReason,
+  provider_name: NonEmptyText,
+  model: NonEmptyText,
+  origin_label: NonEmptyText,
+  draft_text: NonEmptyText,
+  caveats: z.array(z.string()),
+  excerpt_hash: Sha256Hex,
+  redactions: z.int().min(0),
+  suggestion_id: SuggestionId.nullable(),
+});
+
 export const CalendarIcs = NonEmptyText;
 export const AuditLogJson = NonEmptyText;
 export type ExportFormat = "csv" | "json";
@@ -1016,3 +1059,7 @@ export type OperationsOverview = z.infer<typeof OperationsOverview>;
 export type InterrogationAnswer = z.infer<typeof InterrogationAnswer>;
 export type IngestResult = z.infer<typeof IngestResult>;
 export type IndexSummary = z.infer<typeof IndexSummary>;
+export type ModeBStatus = z.infer<typeof ModeBStatus>;
+export type OnlineDraftReason = z.infer<typeof OnlineDraftReason>;
+export type OnlineDraftPreview = z.infer<typeof OnlineDraftPreview>;
+export type OnlineDraftResult = z.infer<typeof OnlineDraftResult>;

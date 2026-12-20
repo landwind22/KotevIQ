@@ -25,6 +25,7 @@ import { Field, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, BlockedIcon, ExternalIcon, GoIcon, LockIcon, SearchIcon } from "../../shared/ui/icons";
 import { MaterialItem } from "../../shared/ui/material";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
+import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
@@ -778,6 +779,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
         )}
       </Panel>
       <HeritageSearchPanel tenderId={tenderId} sectionKey={sectionKey} ownedRequirements={ownedLive} />
+      <OnlineDraftPanel tenderId={tenderId} requirements={ownedLive} saveAsSuggestion={false} />
     </div>
   );
 }

@@ -21,6 +21,8 @@ import type {
   EvidenceForm,
   FinalPolish,
   HeritageSearch,
+  ModeBStatus,
+  OnlineDraftReason,
   OperationsOverview,
   PilotMetrics,
   ReadinessDetail,
@@ -41,6 +43,7 @@ type WireFinalPolish = z.input<typeof FinalPolish>;
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireOperations = z.input<typeof OperationsOverview>;
+type WireModeBStatus = z.input<typeof ModeBStatus>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
 type WireRequirement = WireDesk["requirements"][number];
 type WireSectionReadiness = WireDesk["readiness"]["sections"][number];
@@ -57,6 +60,14 @@ export interface MemoryWorld {
   alertsDelivery: WireAlertsDelivery;
   pilotMetrics: WirePilotMetrics;
   operations: WireOperations;
+  modeB: WireModeBStatus;
+  pendingModeBPreview?: {
+    reqId: string;
+    reason: OnlineDraftReason;
+    redactedExcerpt: string;
+    excerptHash: string;
+    redactions: number;
+  } | null;
   appLockPasscode: string | null;
   heritageCorpus: Record<Department, WireHeritageHit[]>;
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
@@ -520,6 +531,17 @@ export function sampleWorld(): MemoryWorld {
       ],
     },
     appLockPasscode: null,
+    modeB: {
+      readiness: "unconfigured",
+      mode_a_lock: false,
+      contract_verified: false,
+      provider_name: null,
+      base_url: null,
+      model: null,
+      contract_verified_at: null,
+      has_api_key: false,
+      external_send_count: 0,
+    },
     heritageCorpus: sampleHeritageCorpus(),
     today: "2027-02-26",
   };
@@ -589,6 +611,10 @@ const NEEDS_ENROLMENT = new Set([
   "import_evaluator_scorecards",
   "import_eval_report",
   "export_analytics_bundle",
+  "mode_b_status",
+  "configure_mode_b",
+  "preview_online_draft",
+  "generate_online_draft",
 ]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
@@ -1160,6 +1186,272 @@ function handleImportEvalReport(world: MemoryWorld, args: Record<string, unknown
   return world.pilotMetrics;
 }
 
+function computeModeBReadiness(m: WireModeBStatus): WireModeBStatus["readiness"] {
+  if (m.mode_a_lock) return "locked_mode_a";
+  if (!m.provider_name || !m.base_url || !m.model) return "unconfigured";
+  if (!m.contract_verified) return "unverified";
+  if (!m.has_api_key) return "missing_api_key";
+  return "ready";
+}
+
+function modeBBlockedReason(
+  m: WireModeBStatus,
+  includesNeverSend: boolean,
+): "mode_a_locked" | "provider_not_verified" | "missing_api_key" | "never_send_item" | null {
+  if (m.mode_a_lock) return "mode_a_locked";
+  if (!m.contract_verified || !m.base_url || !m.model) return "provider_not_verified";
+  if (!m.has_api_key) return "missing_api_key";
+  if (includesNeverSend) return "never_send_item";
+  return null;
+}
+
+const NEVER_SEND_RE =
+  /(?<![\p{L}\p{N}])(curriculum vitae|cv|resume|passport|passeport|national id|pi[eè]ce d['’]identit[eé]|carte d['’]identit[eé]|bank account|compte bancaire|account number|iban|rib|swift code|salary|salaire|unit rate|unit price|prix unitaire|price schedule|bordereau des prix|bill of quantities|boq|confidential pricing|tarification confidentielle|never send|bvn|nin|tin|tax id)(?![\p{L}\p{N}])/iu;
+
+function redactModeBText(raw: string): { redacted: string; count: number } {
+  let count = 0;
+  const sub = (text: string, re: RegExp, tag: string) =>
+    text.replace(re, () => {
+      count += 1;
+      return tag;
+    });
+  let out = sub(
+    raw,
+    /(?:(?:[A-Za-z_][\w-]*=)?(?:file:\/\/\S+|(?:[A-Za-z]:\\|\\\\)[^\r\n]*?\\[^\s,;)]+|[A-Za-z]:\/\S+|~\/\S+|\/(?!\/)[^\s/]+\/\S+))/g,
+    "[REDACTED:PATH]",
+  );
+  out = sub(out, /[\w.+-]+@[\w-]+\.[\w.-]+/g, "[REDACTED:EMAIL]");
+  out = sub(out, /\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[REDACTED:IP]");
+  out = sub(
+    out,
+    /(?:[$€£₦]\s?\d[\d.,]*|\d[\d.,]*\s?[$€£₦]|\b(?:USD|EUR|GBP|NGN|XOF|XAF)\s*\d[\d.,kKmMbB]*|\b\d[\d.,kKmMbB]*\s*(?:USD|EUR|GBP|NGN|XOF|XAF)\b)/gi,
+    "[REDACTED:AMOUNT]",
+  );
+  out = sub(out, /(?:\+\d[\d ()-]{7,}\d|\b\d{3}-\d{3}-\d{4}\b|\b\d{10,15}\b)/g, "[REDACTED:PHONE]");
+  return { redacted: out, count };
+}
+
+function deterministicHashHex(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`.repeat(4);
+}
+
+function validModeBUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (!u.hostname || u.username || u.password || u.search || u.hash) return false;
+    const loopback =
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(u.hostname) || u.hostname === "::1" || u.hostname === "[::1]";
+    return u.protocol === "https:" || (u.protocol === "http:" && loopback);
+  } catch {
+    return false;
+  }
+}
+
+function applyModeBProvider(world: MemoryWorld, name: string, baseUrl: string, model: string, verified: boolean) {
+  if (name || baseUrl || model) {
+    if (!name || !baseUrl || !model || !validModeBUrl(baseUrl)) throw refusal("invalid");
+    const sameProvider =
+      world.modeB.provider_name === name && world.modeB.base_url === baseUrl && world.modeB.model === model;
+    world.modeB.provider_name = name;
+    world.modeB.base_url = baseUrl;
+    world.modeB.model = model;
+    world.modeB.contract_verified = verified;
+    world.modeB.contract_verified_at = verified
+      ? sameProvider
+        ? (world.modeB.contract_verified_at ?? SAMPLE_NOW)
+        : SAMPLE_NOW
+      : null;
+  } else if (!verified) {
+    world.modeB.provider_name = null;
+    world.modeB.base_url = null;
+    world.modeB.model = null;
+    world.modeB.contract_verified = false;
+    world.modeB.contract_verified_at = null;
+  }
+}
+
+function handleConfigureModeB(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const modeALock = Boolean(args?.modeALock);
+  const name = typeof args?.providerName === "string" ? args.providerName.trim() : "";
+  const baseUrl = typeof args?.baseUrl === "string" ? args.baseUrl.trim() : "";
+  const model = typeof args?.model === "string" ? args.model.trim() : "";
+  applyModeBProvider(world, name, baseUrl, model, Boolean(args?.contractVerified));
+
+  if (typeof args?.apiKey === "string") {
+    world.modeB.has_api_key = args.apiKey.trim().length > 0;
+  }
+  world.modeB.mode_a_lock = modeALock;
+  world.modeB.readiness = computeModeBReadiness(world.modeB);
+  world.modeB.external_send_count = world.operations.external_send_count;
+  world.pendingModeBPreview = null;
+  return world.modeB;
+}
+
+function findAuthorisedReq(world: MemoryWorld, reqId: string): WireRequirement {
+  const req = world.desk.requirements.find((r) => r.req_id === reqId);
+  if (!req) throw refusal("not_found");
+  if (world.session.role === "department_lead") {
+    const ws = ownWorkspace(world);
+    if (req.section_id !== ws.section.section_id) throw refusal("not_allowed");
+  }
+  return req;
+}
+
+function handlePreviewOnlineDraft(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const reqId = String(args?.reqId ?? "");
+  const reason = String(args?.reason ?? "") as OnlineDraftReason;
+  const req = findAuthorisedReq(world, reqId);
+  const prior = typeof args?.priorDraft === "string" ? args.priorDraft.trim() : "";
+  const guidance = typeof args?.guidance === "string" ? args.guidance.trim() : "";
+  const parts = [`Reason: ${reason}`, `Clause ${req.clause_ref ?? "unnumbered"}: ${req.quote}`];
+  if (prior) parts.push(`Existing local draft to replace or fix:\n${prior}`);
+  if (guidance) parts.push(`Drafting guidance:\n${guidance}`);
+  const raw = parts.join("\n\n");
+  const includesNeverSend = NEVER_SEND_RE.test(raw);
+  const { redacted, count } = redactModeBText(raw);
+  const excerptHash = deterministicHashHex(redacted);
+  const blockedReason = modeBBlockedReason(world.modeB, includesNeverSend);
+  world.pendingModeBPreview =
+    blockedReason === null
+      ? { reqId: req.req_id, reason, redactedExcerpt: redacted, excerptHash, redactions: count }
+      : null;
+  return {
+    tender_id: world.desk.tender.tender_id,
+    req_id: req.req_id,
+    reason,
+    provider_name: world.modeB.provider_name,
+    model: world.modeB.model,
+    redacted_excerpt: redacted,
+    excerpt_hash: excerptHash,
+    redactions: count,
+    includes_never_send_item: includesNeverSend,
+    blocked_reason: blockedReason,
+  };
+}
+
+function consumeMatchingModeBPreview(
+  world: MemoryWorld,
+  reqId: string,
+  reason: OnlineDraftReason,
+  redactedExcerpt: string,
+  actualHash: string,
+  redactions: number,
+): boolean {
+  const pending = world.pendingModeBPreview ?? null;
+  world.pendingModeBPreview = null;
+  return (
+    pending !== null &&
+    pending.reqId === reqId &&
+    pending.reason === reason &&
+    pending.redactedExcerpt === redactedExcerpt &&
+    pending.excerptHash === actualHash &&
+    pending.redactions === redactions
+  );
+}
+
+function handleGenerateOnlineDraft(
+  world: MemoryWorld,
+  args: Record<string, unknown> | undefined,
+  nextSeq: () => number,
+) {
+  const reqId = String(args?.reqId ?? "");
+  const reason = String(args?.reason ?? "") as OnlineDraftReason;
+  const redactedExcerpt = String(args?.redactedExcerpt ?? "");
+  const expectedHash = String(args?.expectedExcerptHash ?? "");
+  const redactions = Number(args?.redactions ?? 0);
+  const previewConfirmed = Boolean(args?.previewConfirmed);
+  const saveAsSuggestion = Boolean(args?.saveAsSuggestion);
+
+  const req = findAuthorisedReq(world, reqId);
+  const actualHash = deterministicHashHex(redactedExcerpt);
+  const matchesPending = consumeMatchingModeBPreview(
+    world,
+    req.req_id,
+    reason,
+    redactedExcerpt,
+    actualHash,
+    redactions,
+  );
+  const residual = redactModeBText(redactedExcerpt).count;
+  const includesNeverSend = NEVER_SEND_RE.test(redactedExcerpt);
+  const blocked = modeBBlockedReason(world.modeB, includesNeverSend);
+  if (!previewConfirmed || !matchesPending || actualHash !== expectedHash || residual > 0 || blocked !== null) {
+    throw refusal("refused");
+  }
+  const providerName = world.modeB.provider_name ?? "Verified Mode B";
+  const model = world.modeB.model ?? "online-model";
+  const draftText = `Compliant response draft for clause ${req.clause_ref ?? "unnumbered"} (${reason.replaceAll("_", " ")}): The Contractor shall implement documented controls meeting the stated specification [VERIFY: insert organisation certificate reference, effective date, and responsible sign-off].`;
+  const caveats = [
+    "External online draft (Mode B): verify all statements against your organisation's authoritative records before submission.",
+    "Attach valid, unexpired supporting evidence before changing requirement status to Met (C-04).",
+  ];
+
+  world.operations.external_send_count += 1;
+  world.modeB.external_send_count = world.operations.external_send_count;
+
+  let suggestionId: string | null = null;
+  if (saveAsSuggestion && world.session.role === "authority") {
+    suggestionId = id(200 + nextSeq());
+    const section = world.desk.sections.find((s) => s.section_id === req.section_id);
+    const department = section?.department ?? "core_technical";
+    const sourceLabel = `External · Online draft (Mode B) (${providerName} - ${model})`;
+    world.finalPolish.suggestions.unshift({
+      suggestion_id: suggestionId,
+      req_id: req.req_id,
+      clause_ref: req.clause_ref,
+      doc_id: req.doc_id,
+      page: req.page,
+      department,
+      round: world.finalPolish.round,
+      anchor: `Clause ${req.clause_ref ?? "unnumbered"} — Online draft (Mode B)`,
+      original_excerpt: req.quote,
+      text: draftText,
+      origin: "external",
+      external_meta: {
+        source: `Online draft (Mode B: ${providerName})`,
+        jurisdiction: null,
+        effective_date: world.today,
+      },
+      sources: [
+        {
+          source_ref: sourceLabel,
+          title: sourceLabel,
+          doc_id: null,
+          page: 1,
+          doc_date: world.today,
+          stale: false,
+        },
+      ],
+      checks: { freshness: true, confidentiality: true, consistency: true, coverage: false },
+      state: "failed_checks",
+      decided: null,
+      refusal_reason: "External online draft requires local source verification before acceptance (C-09).",
+    });
+  }
+
+  return {
+    tender_id: world.desk.tender.tender_id,
+    req_id: req.req_id,
+    reason,
+    provider_name: providerName,
+    model,
+    origin_label: "External · Online draft (Mode B)",
+    draft_text: draftText,
+    caveats,
+    excerpt_hash: actualHash,
+    redactions,
+    suggestion_id: suggestionId,
+  };
+}
+
 function handleExportAnalyticsBundle(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
   const format = String(args?.format ?? "").toLowerCase();
@@ -1400,6 +1692,19 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     export_analytics_bundle: (args) => {
       checkTenderId(world, args);
       return handleExportAnalyticsBundle(world, args);
+    },
+    mode_b_status: () => ({
+      ...world.modeB,
+      external_send_count: world.operations.external_send_count,
+    }),
+    configure_mode_b: (args) => handleConfigureModeB(world, args),
+    preview_online_draft: (args) => {
+      checkTenderId(world, args);
+      return handlePreviewOnlineDraft(world, args);
+    },
+    generate_online_draft: (args) => {
+      checkTenderId(world, args);
+      return handleGenerateOnlineDraft(world, args, nextSeq);
     },
   };
   const transport: Transport = async (command, args) => {

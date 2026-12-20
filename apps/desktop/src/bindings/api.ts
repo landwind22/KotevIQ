@@ -25,6 +25,10 @@ import {
   InterrogationAnswer,
   type LockAction,
   MatchRatingAck,
+  ModeBStatus,
+  OnlineDraftPreview,
+  type OnlineDraftReason,
+  OnlineDraftResult,
   OperationsOverview,
   type PageNo,
   PilotMetrics,
@@ -141,6 +145,32 @@ export interface Api {
     peakRssMib: number | null;
   }): Promise<PilotMetrics>;
   exportAnalyticsBundle(args: { tenderId: TenderId; format: ExportFormat }): Promise<SignedAnalyticsBundle>;
+  modeBStatus(): Promise<ModeBStatus>;
+  configureModeB(args: {
+    modeALock: boolean;
+    providerName: string | null;
+    baseUrl: string | null;
+    model: string | null;
+    apiKey: string | null;
+    contractVerified: boolean;
+  }): Promise<ModeBStatus>;
+  previewOnlineDraft(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    reason: OnlineDraftReason;
+    priorDraft: string | null;
+    guidance: string | null;
+  }): Promise<OnlineDraftPreview>;
+  generateOnlineDraft(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    reason: OnlineDraftReason;
+    redactedExcerpt: string;
+    expectedExcerptHash: Sha256Hex;
+    redactions: number;
+    previewConfirmed: boolean;
+    saveAsSuggestion: boolean;
+  }): Promise<OnlineDraftResult>;
 }
 
 export class ContractError extends Error {
@@ -225,5 +255,9 @@ export function createApi(raw: Transport): Api {
     importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),
     importEvalReport: (args) => call(transport, PilotMetrics, "import_eval_report", args),
     exportAnalyticsBundle: (args) => call(transport, SignedAnalyticsBundle, "export_analytics_bundle", args),
+    modeBStatus: () => call(transport, ModeBStatus, "mode_b_status"),
+    configureModeB: (args) => call(transport, ModeBStatus, "configure_mode_b", args),
+    previewOnlineDraft: (args) => call(transport, OnlineDraftPreview, "preview_online_draft", args),
+    generateOnlineDraft: (args) => call(transport, OnlineDraftResult, "generate_online_draft", args),
   };
 }

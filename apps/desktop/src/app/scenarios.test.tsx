@@ -49,9 +49,9 @@ describe("Simulation scenarios and multi-department persona switching", () => {
     expect(await screen.findByText("Final 24 hours")).toBeTruthy();
     expect(await screen.findByText(/Clock skew detected \(N-19\)/)).toBeTruthy();
 
-    // Switch to Ready for Release GO scenario -> no BLOCKED banner, overall GO at 100%.
+    // Switch to Ready for Release GO scenario -> no NON-CONFORMING banner, overall GO at 100%.
     await user.selectOptions(screen.getByLabelText("Scenario"), "ready_go");
-    await waitFor(() => expect(screen.queryByRole("region", { name: "BLOCKED" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull());
     expect(screen.getByRole("button", { name: /Overall readiness 100%/ })).toBeTruthy();
 
     // Switch to Post-Addendum 1 and Finance lead -> Finance now has live bid-security requirements.

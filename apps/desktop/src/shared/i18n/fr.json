@@ -37,7 +37,7 @@
     "persona": "Clé connectée",
     "reset": "Réinitialiser",
     "scenarios": {
-      "active_blocked": "1. Offre active — BLOQUÉ (2 conditions, 64 %)",
+      "active_blocked": "1. Offre active — NON CONFORME (2 conditions, 64 %)",
       "final_24h_critical": "2. Dernières 24 h critique + Hors ligne + Décalage (N-19)",
       "post_addendum": "3. Après additif 1 (Finances actif, clauses remplacées)",
       "ready_go": "4. Prêt à diffuser — GO (100 %, 0 condition)"
@@ -53,7 +53,7 @@
     "go": "GO",
     "intermediate": "INTERMÉDIAIRE",
     "no_go": "NO-GO",
-    "blocked": "BLOQUÉ",
+    "blocked": "NON CONFORME",
     "unscored": "Sans note"
   },
   "countdown": {
@@ -68,7 +68,7 @@
     "reference": "réf. {{ref}}",
     "critical": "Appel d’offres critique : rappels SMS tout du long",
     "blocked": {
-      "body": "Conditions obligatoires ouvertes : {{n}}. L’offre est bloquée quel que soit son pourcentage.",
+      "body": "Conditions obligatoires ouvertes : {{n}}. L’offre est non conforme quel que soit son pourcentage.",
       "line": "{{clause}} : {{quote}}"
     },
     "tiles": {
@@ -710,5 +710,61 @@
       "directory_refused": "Ce fichier n’est pas un annuaire d’appareils signé, ou il a changé après la signature de l’Autorité. Demandez à l’Autorité de renvoyer le fichier.",
       "failed": "KotevIQ n’a pas pu épingler la clé. Réessayez. Si cela se reproduit, prévenez votre administrateur informatique."
     }
+  },
+  "modeB": {
+    "policyTitle": "Politique de rédaction en ligne (Mode B — C-13, FR-71, FR-102)",
+    "policySubtitle": "Configurez un fournisseur vérifié sans conservation (compatible OpenAI) lorsque les fichiers locaux sont insuffisants, obsolètes ou défectueux. La clé API reste dans le trousseau du système.",
+    "lockLabel": "Verrouiller sur le Mode A (local uniquement — désactive toute rédaction en ligne, FR-71)",
+    "providerNameLabel": "Nom du fournisseur",
+    "baseUrlLabel": "Point de terminaison HTTPS vérifié (ou boucle locale)",
+    "modelLabel": "Identifiant du modèle",
+    "apiKeyLabel": "Clé API du fournisseur (trousseau système)",
+    "apiKeyPlaceholderSet": "Enregistrée dans le trousseau (saisir une nouvelle clé pour remplacer)",
+    "apiKeyPlaceholderUnset": "Saisir la clé API Bearer",
+    "contractVerifiedLabel": "Contrat sans conservation ni entraînement vérifié (FR-102)",
+    "savePolicyButton": "Enregistrer la politique Mode B",
+    "policySaved": "Politique de rédaction en ligne Mode B enregistrée et auditée (C-14).",
+    "policyFailed": "Impossible d’enregistrer la politique Mode B. Utilisez une URL https:// (ou locale) avec un fournisseur et un modèle renseignés.",
+    "status": {
+      "locked_mode_a": "Verrouillé en Mode A (local uniquement)",
+      "unconfigured": "Non configuré",
+      "unverified": "Contrat non vérifié",
+      "missing_api_key": "Clé API absente",
+      "ready": "Vérifié et prêt"
+    },
+    "assistantTitle": "Assistant de rédaction en ligne (Mode B — C-13, FR-60)",
+    "assistantSubtitle": "À utiliser uniquement lorsque les fichiers locaux sont insuffisants ou qu’un brouillon existant est obsolète ou défectueux. Chaque extrait est expurgé localement et exige votre confirmation explicite avant l’émission d’un permis unique de 60 secondes.",
+    "requirementLabel": "Exigence cible",
+    "reasonLabel": "Motif de rédaction en ligne",
+    "reason": {
+      "insufficient_local": "Ressources locales insuffisantes",
+      "outdated_local": "Brouillon local obsolète",
+      "flawed_local": "Brouillon précédent défectueux ou non conforme"
+    },
+    "priorDraftLabel": "Brouillon local précédent à corriger ou remplacer (facultatif)",
+    "priorDraftPlaceholder": "Collez ici l’extrait obsolète ou défectueux — chemins, courriels, téléphones et montants sont masqués localement avant l’aperçu.",
+    "guidanceLabel": "Consigne de rédaction (facultatif)",
+    "guidancePlaceholder": "ex. Aligner sur ISO 45001:2018 clause 6.2 sans inventer de dates de certificat",
+    "previewButton": "Expurger et prévisualiser avant envoi",
+    "previewFailed": "Impossible de préparer l’aperçu expurgé.",
+    "previewTitle": "Aperçu de l’extrait expurgé (règle C-13)",
+    "previewMeta": "Masquages appliqués : {{redactions}} · SHA-256 : {{hash}}… · Fournisseur : {{provider}} ({{model}})",
+    "blocked": {
+      "mode_a_locked": "Bloqué par FR-71 : l’organisation a verrouillé cette installation en Mode A (local uniquement).",
+      "provider_not_verified": "Bloqué par FR-102 : demandez à l’Autorité de configurer et vérifier un fournisseur Mode B sans conservation dans Opérations.",
+      "missing_api_key": "Bloqué : aucune clé API Mode B n’est enregistrée dans le trousseau de ce PC.",
+      "never_send_item": "Bloqué par C-13 : l’extrait contient des données interdites (CV, données personnelles, bancaires ou prix). Supprimez-les avant l’envoi."
+    },
+    "confirmCheckbox": "J’ai relu l’extrait expurgé exact ci-dessus, confirmé l’absence de prix confidentiels ou de données personnelles, et j’autorise un envoi Mode B unique de 60 secondes (C-13).",
+    "generateButton": "Générer le brouillon en ligne (Mode B)",
+    "generateFailed": "La génération en ligne a été refusée ou est indisponible.",
+    "resultTitle": "Brouillon généré en ligne",
+    "resultBadge": "Externe · Brouillon en ligne (Mode B)",
+    "resultProvenance": "Fournisseur : {{provider}} · Modèle : {{model}} · SHA-256 journalisé : {{hash}}…",
+    "resultWarning": "Brouillon externe en ligne (FR-60) : vérifiez chaque affirmation sur vos justificatifs et joignez une preuve valide avant de passer à Satisfait (C-04, C-09).",
+    "queuedNotice": "Ajouté à la file de Finition comme suggestion Externe (retenue sous C-09 jusqu’à vérification).",
+    "copyButton": "Copier le brouillon",
+    "copiedNotice": "Texte du brouillon copié dans le presse-papiers.",
+    "noRequirements": "Aucune exigence active disponible pour la rédaction."
   }
 }

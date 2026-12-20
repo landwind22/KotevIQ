@@ -37,7 +37,7 @@
     "persona": "Signed-in key",
     "reset": "Reset scenario",
     "scenarios": {
-      "active_blocked": "1. Active tender — BLOCKED (2 gates, 64%)",
+      "active_blocked": "1. Active tender — NON-CONFORMING (2 gates, 64%)",
       "final_24h_critical": "2. Final 24h critical + Offline + Clock skew (N-19)",
       "post_addendum": "3. Post-Addendum 1 (Finance active, superseded clauses)",
       "ready_go": "4. Ready for Release — GO (100%, 0 gates)"
@@ -53,7 +53,7 @@
     "go": "GO",
     "intermediate": "INTERMEDIATE",
     "no_go": "NO-GO",
-    "blocked": "BLOCKED",
+    "blocked": "NON-CONFORMING",
     "unscored": "Not scored"
   },
   "countdown": {
@@ -68,7 +68,7 @@
     "reference": "ref. {{ref}}",
     "critical": "Critical tender: SMS reminders throughout",
     "blocked": {
-      "body": "Open mandatory gates: {{n}}. The bid is blocked whatever its percentage.",
+      "body": "Open mandatory gates: {{n}}. The bid is non-conforming whatever its percentage.",
       "line": "{{clause}}: {{quote}}"
     },
     "tiles": {
@@ -710,5 +710,61 @@
       "directory_refused": "This file is not a signed device directory, or it changed after the Authority signed it. Ask the Authority to send the file again.",
       "failed": "KotevIQ could not pin the key. Try again. If it happens again, tell your IT administrator."
     }
+  },
+  "modeB": {
+    "policyTitle": "Online drafting policy (Mode B — C-13, FR-71, FR-102)",
+    "policySubtitle": "Configure a verified no-retention OpenAI-compatible provider for online drafts when local files are missing, outdated, or flawed. API keys are stored only in the OS keystore and are not written to SQLite.",
+    "lockLabel": "Lock installation to Mode A (local only — disables all online drafting, FR-71)",
+    "providerNameLabel": "Provider display name",
+    "baseUrlLabel": "Verified HTTPS endpoint (or loopback)",
+    "modelLabel": "Model identifier",
+    "apiKeyLabel": "Provider API key (stored in OS keystore)",
+    "apiKeyPlaceholderSet": "Stored in OS keystore (enter a new key to replace)",
+    "apiKeyPlaceholderUnset": "Enter bearer API key",
+    "contractVerifiedLabel": "No-retention & no-training contract verified (FR-102)",
+    "savePolicyButton": "Save Mode B policy",
+    "policySaved": "Mode B online drafting policy updated and audited (C-14).",
+    "policyFailed": "Could not save Mode B policy. Use an https:// URL (or loopback) and non-empty provider and model names.",
+    "status": {
+      "locked_mode_a": "Locked to Mode A (local only)",
+      "unconfigured": "Not configured",
+      "unverified": "Contract unverified",
+      "missing_api_key": "API key missing",
+      "ready": "Verified & ready"
+    },
+    "assistantTitle": "Online Draft Assistant (Mode B — C-13, FR-60)",
+    "assistantSubtitle": "Use only when local files lack sufficient material or an existing draft is flawed or outdated. Every excerpt is redacted locally and requires your explicit confirmation before a 60-second single-use permit is spent.",
+    "requirementLabel": "Target requirement",
+    "reasonLabel": "Why draft online",
+    "reason": {
+      "insufficient_local": "No sufficient resources in local files",
+      "outdated_local": "Existing local draft is outdated",
+      "flawed_local": "Previously written draft is flawed or non-conforming"
+    },
+    "priorDraftLabel": "Prior local draft to fix or replace (optional)",
+    "priorDraftPlaceholder": "Paste the outdated or flawed excerpt here — paths, emails, phones, and amounts are redacted locally before preview.",
+    "guidanceLabel": "Drafting focus (optional)",
+    "guidancePlaceholder": "e.g. Align with ISO 45001:2018 clause 6.2 without inventing certificate dates",
+    "previewButton": "Redact & preview before sending",
+    "previewFailed": "Could not prepare redacted preview.",
+    "previewTitle": "Redacted excerpt preview (C-13 gate)",
+    "previewMeta": "Redactions applied: {{redactions}} · SHA-256: {{hash}}… · Provider: {{provider}} ({{model}})",
+    "blocked": {
+      "mode_a_locked": "Blocked by FR-71: the organisation has locked this installation to Mode A (local only).",
+      "provider_not_verified": "Blocked by FR-102: ask the Authority to configure and verify a no-retention Mode B provider in Operations.",
+      "missing_api_key": "Blocked: no Mode B API key is stored in the OS keystore on this PC.",
+      "never_send_item": "Blocked by C-13: excerpt contains forbidden personal, CV, banking, or pricing material. Remove it before sending."
+    },
+    "confirmCheckbox": "I reviewed the exact redacted excerpt above, confirmed it contains no confidential pricing or personal data, and authorise a single-use 60-second Mode B send (C-13).",
+    "generateButton": "Generate online draft (Mode B)",
+    "generateFailed": "Online draft generation refused or unavailable.",
+    "resultTitle": "Generated online draft",
+    "resultBadge": "External · Online draft (Mode B)",
+    "resultProvenance": "Provider: {{provider}} · Model: {{model}} · Logged excerpt SHA-256: {{hash}}…",
+    "resultWarning": "External online draft (FR-60): verify all statements against authoritative records and attach valid evidence before marking Met (C-04, C-09).",
+    "queuedNotice": "Saved into the Final Polish queue as an External suggestion (held under C-09 until verified).",
+    "copyButton": "Copy draft",
+    "copiedNotice": "Draft text copied to clipboard.",
+    "noRequirements": "No live requirements available to draft for."
   }
 }

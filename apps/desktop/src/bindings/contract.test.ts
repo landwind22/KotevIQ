@@ -14,6 +14,9 @@ import {
   IndexSummary,
   IngestResult,
   InterrogationAnswer,
+  ModeBStatus,
+  OnlineDraftPreview,
+  OnlineDraftResult,
   OperationsOverview,
   PilotMetrics,
   ReadinessDetail,
@@ -157,9 +160,13 @@ describe("the bindings contract", () => {
       IndexSummary,
       AppLockStatus,
       DiskEncryptionStatus,
+      ModeBStatus,
+      OnlineDraftPreview,
+      OnlineDraftResult,
     ].forEach(walk);
     expect(keys.has("file_name")).toBe(true);
-    expect([...keys].filter((k) => /path|dir|folder|location|url/i.test(k))).toEqual([]);
+    // `base_url` on ModeBStatus is the verified external HTTPS provider endpoint (FR-102), never a local file path.
+    expect([...keys].filter((k) => /path|dir|folder|location|url/i.test(k))).toEqual(["base_url"]);
   });
 
   it("c_09_refuses_an_accepted_suggestion_without_sources_or_passing_checks", async () => {

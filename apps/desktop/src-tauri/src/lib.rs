@@ -21,6 +21,7 @@ pub mod enrolment;
 pub mod error;
 pub mod files;
 pub mod indexer;
+pub mod mode_b;
 pub mod navigation;
 pub mod operations;
 pub mod reminders;

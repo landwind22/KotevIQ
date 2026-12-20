@@ -378,7 +378,7 @@ pub struct App {
     worker_command: Option<WorkerCommand>,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
-    secrets: Arc<dyn SecretStore>,
+    pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) identity: Arc<DeviceIdentity>,
     pub(crate) org: Arc<OrgDirectory>,
     pub(crate) service: WorkPackService,
@@ -395,6 +395,7 @@ pub struct App {
     last_clock_offset_ms: Mutex<Option<i64>>,
     last_sync_offline: Mutex<bool>,
     passcode_lock: Mutex<AppLockState>,
+    pub(crate) pending_mode_b_preview: Mutex<Option<crate::mode_b::PendingModeBPreview>>,
     _data_dir_lock_released_after_the_store: DataDirLock,
 }
 
@@ -524,6 +525,7 @@ impl App {
             last_clock_offset_ms: Mutex::default(),
             last_sync_offline: Mutex::default(),
             passcode_lock: Mutex::new(lock_state),
+            pending_mode_b_preview: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         };
         app.check_env_licence();

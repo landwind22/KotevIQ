@@ -76,11 +76,17 @@ These hold whatever the model outputs. Each has a test or a type behind it
 - **Nothing is shared between organisations.** Each PC's index stays on that PC. Suggestions
   draw only on the organisation's own record and on public reference material labelled
   "external".
-- **Mode B is off by default.** A send needs every condition of C-13, and an organisation can
-  lock its installation to local models only. A permit covers only the excerpt the user
-  confirmed and the provider record the organisation verified, lives 60 seconds and is spent by
-  one send. Beside the excerpt, only text fixed in the product reaches the provider, and the
-  send is logged before it leaves.
+- **Mode B is off by default.** When local files lack sufficient material or a prior local
+  draft is outdated or flawed, an Authority can configure and verify a no-retention HTTPS
+  OpenAI-compatible provider in Operations & Governance (with the bearer API key stored only in
+  the OS keystore) or lock the installation to Mode A only (FR-71). Every send requires every
+  condition of C-13: local redaction of paths, emails, phones, IPv4 addresses, and currency
+  amounts, never-send screening, and explicit confirmation of the exact redacted preview. A
+  permit covers only the excerpt the user confirmed and the provider record the organisation
+  verified, lives 60 seconds and is spent by one send. Beside the excerpt, only text fixed in
+  the product reaches the provider, the excerpt SHA-256 hash is logged before it leaves, and
+  every returned draft is labelled `External · Online draft (Mode B)` (FR-60) and held with
+  `coverage = false` under C-09 if queued into Final Polish.
 
 ## Factors
 

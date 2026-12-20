@@ -176,6 +176,41 @@ describe("the isolation hook", () => {
         },
       },
       { cmd: "export_analytics_bundle", payload: { tenderId, format: "json" } },
+      { cmd: "mode_b_status", payload: {} },
+      {
+        cmd: "configure_mode_b",
+        payload: {
+          modeALock: false,
+          providerName: "Verified Gateway",
+          baseUrl: `https://llm.example.com/v1/${"a".repeat(220)}`,
+          model: "Qwen3-32B",
+          apiKey: `sk-${"k".repeat(240)}`,
+          contractVerified: true,
+        },
+      },
+      {
+        cmd: "preview_online_draft",
+        payload: {
+          tenderId,
+          reqId: docId,
+          reason: "flawed_local",
+          priorDraft: "Previous draft text",
+          guidance: "Align with ISO 45001 ".repeat(18).trim(),
+        },
+      },
+      {
+        cmd: "generate_online_draft",
+        payload: {
+          tenderId,
+          reqId: docId,
+          reason: "insufficient_local",
+          redactedExcerpt: "Clause 6.2.1",
+          expectedExcerptHash: "c".repeat(64),
+          redactions: 2,
+          previewConfirmed: true,
+          saveAsSuggestion: false,
+        },
+      },
     ]) {
       expect(hook(message)).toEqual(message);
     }
@@ -200,6 +235,49 @@ describe("the isolation hook", () => {
       { cmd: "export_audit_log", payload: { extra: 1 } },
       { cmd: "export_analytics_bundle", payload: { tenderId, format: "xml" } },
       { cmd: "rate_heritage_match", payload: { tenderId, contentHash: "/etc/passwd", useful: true, forgotten: false } },
+      {
+        cmd: "configure_mode_b",
+        payload: {
+          modeALock: false,
+          providerName: "Verified Gateway",
+          baseUrl: `https://llm.example.com/${"a".repeat(520)}`,
+          model: "Qwen3-32B",
+          apiKey: "secret-token",
+          contractVerified: true,
+        },
+      },
+      {
+        cmd: "configure_mode_b",
+        payload: {
+          modeALock: false,
+          providerName: "Verified Gateway",
+          baseUrl: "https://llm.example.com/v1",
+          model: "Qwen3-32B",
+          apiKey: "secret token with space",
+          contractVerified: true,
+        },
+      },
+      {
+        cmd: "preview_online_draft",
+        payload: { tenderId, reqId: docId, reason: "invented", priorDraft: null, guidance: null },
+      },
+      {
+        cmd: "preview_online_draft",
+        payload: { tenderId, reqId: docId, reason: "flawed_local", priorDraft: null, guidance: "g".repeat(513) },
+      },
+      {
+        cmd: "generate_online_draft",
+        payload: {
+          tenderId,
+          reqId: docId,
+          reason: "flawed_local",
+          redactedExcerpt: "ok",
+          expectedExcerptHash: "not-a-hash",
+          redactions: 0,
+          previewConfirmed: true,
+          saveAsSuggestion: false,
+        },
+      },
       { cmd: "unknown_unregistered_command", payload: {} },
     ]) {
       expect(hook(bad).cmd).toBe("refused_by_isolation");

@@ -14,6 +14,7 @@ use tauri_plugin_shell::process::CommandChild;
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
+use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftReason};
 use crate::navigation::is_app_url;
 use crate::reminders::{Addresses, WINDOW_TICK, WindowTick, default_data_dir};
 use crate::views::AttachEvidenceInput;
@@ -480,6 +481,88 @@ async fn export_analytics_bundle(
     on_core(core, move |app| app.export_analytics_bundle(tender_id, &format)).await
 }
 
+#[tauri::command]
+#[specta::specta]
+async fn mode_b_status(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::mode_b_status).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn configure_mode_b(
+    core: State<'_, Core>,
+    mode_a_lock: bool,
+    provider_name: Option<String>,
+    base_url: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+    contract_verified: bool,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| {
+        app.configure_mode_b(ConfigureModeBInput {
+            mode_a_lock,
+            provider_name: provider_name.as_deref(),
+            base_url: base_url.as_deref(),
+            model: model.as_deref(),
+            api_key: api_key.as_deref(),
+            contract_verified,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn preview_online_draft(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    reason: String,
+    prior_draft: Option<String>,
+    guidance: Option<String>,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let reason = OnlineDraftReason::parse(&reason)?;
+    on_core(core, move |app| {
+        app.preview_online_draft(tender_id, req_id, reason, prior_draft.as_deref(), guidance.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+#[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
+async fn generate_online_draft(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    reason: String,
+    redacted_excerpt: String,
+    expected_excerpt_hash: String,
+    redactions: u32,
+    preview_confirmed: bool,
+    save_as_suggestion: bool,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let reason = OnlineDraftReason::parse(&reason)?;
+    let expected_excerpt_hash = Sha256Hex::parse(&expected_excerpt_hash).map_err(|_| INVALID)?;
+    on_core(core, move |app| {
+        app.generate_online_draft(&GenerateOnlineDraftInput {
+            tender_id,
+            req_id,
+            reason,
+            redacted_excerpt: &redacted_excerpt,
+            expected_excerpt_hash,
+            redactions,
+            preview_confirmed,
+            save_as_suggestion,
+        })
+    })
+    .await
+}
+
 /// The only two programs the app may start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sidecar {
@@ -589,7 +672,11 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         rate_heritage_match,
         import_evaluator_scorecards,
         import_eval_report,
-        export_analytics_bundle
+        export_analytics_bundle,
+        mode_b_status,
+        configure_mode_b,
+        preview_online_draft,
+        generate_online_draft
     ])
 }
 
@@ -679,5 +766,9 @@ mod tests {
         assert!(ts.contains("import_evaluator_scorecards"));
         assert!(ts.contains("import_eval_report"));
         assert!(ts.contains("export_analytics_bundle"));
+        assert!(ts.contains("mode_b_status"));
+        assert!(ts.contains("configure_mode_b"));
+        assert!(ts.contains("preview_online_draft"));
+        assert!(ts.contains("generate_online_draft"));
     }
 }

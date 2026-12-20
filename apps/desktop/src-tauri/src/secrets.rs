@@ -1,7 +1,7 @@
-//! Where this PC keeps its two long-lived secrets, the store key and the device identity
-//! (ADR-0020, ADR-0023). Only the operating system protects them. There is no file fallback:
-//! where the operating system has no store the product supports, or it does not answer, the
-//! app does not start.
+//! Where this PC keeps its long-lived secrets: store key, device identity, passcode lock, and
+//! optional Mode B API key (ADR-0020, ADR-0023, FR-102). Only the operating system protects them.
+//! There is no file fallback: where the operating system has no store the product supports, or it
+//! does not answer, the app does not start.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,6 +31,8 @@ pub enum SecretName {
     OwnHistory,
     /// Salted KDF digest and idle timeout for this PC's local application passcode lock (FR-74).
     AppLock,
+    /// Bearer API key for the verified Mode B online drafting provider (FR-72, FR-102).
+    ModeBApiKey,
 }
 
 impl SecretName {
@@ -41,6 +43,7 @@ impl SecretName {
             Self::DeviceIdentity => "device-identity",
             Self::OwnHistory => "own-history",
             Self::AppLock => "app-lock",
+            Self::ModeBApiKey => "mode-b-api-key",
         }
     }
 }

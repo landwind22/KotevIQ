@@ -78,7 +78,7 @@ describe("Section workspace", () => {
     const heading = await screen.findByRole("heading", { level: 1, name: "HSE section" });
     const header = heading.closest("header");
     if (!header) throw new Error("heading outside the header");
-    expect(within(header).getByText("BLOCKED")).toBeTruthy();
+    expect(within(header).getByText("NON-CONFORMING")).toBeTruthy();
     expect(within(header).queryByText("NO-GO")).toBeNull();
   });
 
@@ -156,7 +156,7 @@ describe("Section workspace", () => {
     await waitFor(() => {
       const header = screen.getByRole("heading", { level: 1, name: "HSE section" }).closest("header");
       expect(header?.textContent).toContain("INTERMEDIATE");
-      expect(header?.textContent).not.toContain("BLOCKED");
+      expect(header?.textContent).not.toContain("NON-CONFORMING");
     });
 
     await user.click(within(ltiRow).getByRole("button", { name: "Log missing item" }));
@@ -213,5 +213,51 @@ describe("Section workspace", () => {
     expect([...core.calls].reverse().find((c) => c.command === "rate_heritage_match")?.args?.forgotten).toBe(false);
     await user.click(within(hitItem).getByRole("button", { name: "Not useful" }));
     expect([...core.calls].reverse().find((c) => c.command === "rate_heritage_match")?.args?.useful).toBe(false);
+  });
+
+  it("c_13_fr_60_redacts_preview_blocks_never_send_and_generates_external_online_draft", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    world.modeB = {
+      readiness: "ready",
+      mode_a_lock: false,
+      provider_name: "Zero-Retention Cloud",
+      base_url: "https://api.zero-retention.example/v1",
+      model: "gpt-4o-mini",
+      contract_verified: true,
+      contract_verified_at: Date.parse("2027-02-20T09:00:00Z"),
+      has_api_key: true,
+      external_send_count: 0,
+    };
+
+    const { core } = await renderApp({ world });
+    const panel = await screen.findByRole("region", { name: /Online Draft Assistant/ });
+    expect(within(panel).getByText("Verified & ready")).toBeTruthy();
+
+    await user.selectOptions(within(panel).getByLabelText("Why draft online"), "flawed_local");
+    const priorInput = within(panel).getByLabelText(/Prior local draft/);
+    await user.type(priorInput, "Our confidential pricing schedule is USD 2,500,000 from C:\\bids\\draft.docx");
+    await user.click(within(panel).getByRole("button", { name: "Redact & preview before sending" }));
+    expect(await within(panel).findByText(/Blocked by C-13: excerpt contains forbidden/)).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "Generate online draft (Mode B)" })).toBeNull();
+
+    await user.clear(priorInput);
+    await user.type(priorInput, "Draft from C:\\bids\\hse.docx by lead@example.com for $250,000");
+    await user.click(within(panel).getByRole("button", { name: "Redact & preview before sending" }));
+    expect(await within(panel).findByText(/Redactions applied: 3/)).toBeTruthy();
+    expect(within(panel).getByText(/\[REDACTED:PATH\]/)).toBeTruthy();
+    expect(within(panel).getByText(/\[REDACTED:EMAIL\]/)).toBeTruthy();
+    expect(within(panel).getByText(/\[REDACTED:AMOUNT\]/)).toBeTruthy();
+
+    const generateBtn = within(panel).getByRole("button", { name: "Generate online draft (Mode B)" });
+    expect(generateBtn).toHaveProperty("disabled", true);
+    await user.click(within(panel).getByLabelText(/I reviewed the exact redacted excerpt/));
+    expect(generateBtn).toHaveProperty("disabled", false);
+
+    await user.click(generateBtn);
+    expect(await within(panel).findByText("External · Online draft (Mode B)")).toBeTruthy();
+    expect(within(panel).getByText(/External online draft \(FR-60\)/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "generate_online_draft")).toBe(true);
+    await expectNoAxeViolations();
   });
 });
