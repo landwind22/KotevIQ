@@ -21,12 +21,14 @@ import type {
   EvidenceForm,
   FinalPolish,
   HeritageSearch,
+  OperationsOverview,
   PilotMetrics,
   ReadinessDetail,
   RequirementStatus,
   SectionWorkspace,
   Session,
   SyncStatus,
+  TenderOutcome,
   ThisPc,
 } from "./schema";
 
@@ -38,6 +40,7 @@ type WireReadinessDetail = z.input<typeof ReadinessDetail>;
 type WireFinalPolish = z.input<typeof FinalPolish>;
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
+type WireOperations = z.input<typeof OperationsOverview>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
 type WireRequirement = WireDesk["requirements"][number];
 type WireSectionReadiness = WireDesk["readiness"]["sections"][number];
@@ -53,6 +56,8 @@ export interface MemoryWorld {
   finalPolish: WireFinalPolish;
   alertsDelivery: WireAlertsDelivery;
   pilotMetrics: WirePilotMetrics;
+  operations: WireOperations;
+  appLockPasscode: string | null;
   heritageCorpus: Record<Department, WireHeritageHit[]>;
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
   today: string;
@@ -457,6 +462,48 @@ export function sampleWorld(): MemoryWorld {
     finalPolish: sampleFinalPolish(ids, theTender.title),
     alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
     pilotMetrics: samplePilotMetrics(),
+    operations: {
+      tender_id: ids.tender,
+      tender_title: theTender.title,
+      critical: theTender.critical,
+      deadline_confirmed: theTender.confirmed !== null,
+      disk_encryption: { encrypted: true, method: "LUKS/dm-crypt", enforced: false },
+      app_lock: { configured: false, locked: false, timeout_minutes: 15 },
+      activation_challenge: "KOTEV-7H29-8P4M-9X1Q-4T8N-2B6R-5C3W-1D9J-6F4K-3L7P-8M2S-9V5Z",
+      audit_chain_valid: true,
+      external_send_count: 0,
+      heritage_folders: [
+        { folder_path: "PastBids/2024-2026-EPC", rule: "allow", updated_at: created },
+        { folder_path: "PastBids/Personal", rule: "exclude", updated_at: created },
+      ],
+      locked_files: [],
+      in_app_alerts: [
+        {
+          code: "N-02",
+          summary: `Submission deadline confirmed for ${theTender.title}`,
+          created_at: ms("2027-02-03T10:00:00Z"),
+        },
+        {
+          code: "N-15",
+          summary: "Local indexing finished: 14 files indexed, 0 locked",
+          created_at: ms("2027-02-25T16:10:00Z"),
+        },
+      ],
+      success_log: [
+        {
+          tender_id: hash("02"),
+          title: "Offshore Compressor Station Overhaul, Lot 1",
+          outcome: "won",
+          score_bps: 9920,
+          debrief: "Full technical & HSE score; bid bond verified 72h early.",
+          baseline_hours: 160,
+          actual_hours: 34,
+          hours_saved: 126,
+          recorded_at: ms("2026-11-18T14:00:00Z"),
+        },
+      ],
+    },
+    appLockPasscode: null,
     heritageCorpus: sampleHeritageCorpus(),
     today: "2027-02-26",
   };
@@ -511,6 +558,17 @@ const NEEDS_ENROLMENT = new Set([
   "attach_evidence",
   "log_missing_item",
   "set_section_publishable",
+  "operations_overview",
+  "confirm_or_change_deadline",
+  "interrogate_tender",
+  "export_calendar_ics",
+  "export_audit_log",
+  "save_heritage_folder",
+  "run_heritage_index",
+  "record_outcome",
+  "toggle_critical_flag",
+  "ingest_document_text",
+  "override_requirement",
 ]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
@@ -687,6 +745,218 @@ function handlePublishable(world: MemoryWorld, args: Record<string, unknown> | u
   return ws;
 }
 
+function syncOperationsSnapshot(world: MemoryWorld): WireOperations {
+  world.operations.tender_id = world.desk.tender.tender_id;
+  world.operations.tender_title = world.desk.tender.title;
+  world.operations.critical = world.desk.tender.critical;
+  world.operations.deadline_confirmed = world.desk.tender.confirmed !== null;
+  return world.operations;
+}
+
+function handleConfirmOrChangeDeadline(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const deadlineMs = Number(args?.deadlineMs);
+  const tz = String(args?.tz ?? "").trim();
+  const method = String(args?.submissionMethod ?? "").trim();
+  if (!Number.isSafeInteger(deadlineMs) || !tz || !method) throw refusal("invalid");
+  const prev = world.desk.tender.confirmed?.deadline;
+  if (prev && prev.at === deadlineMs && prev.tz === tz) throw refusal("refused");
+  if (prev) {
+    world.readinessDetail.deadline_changes.push({
+      from_at: prev.at,
+      from_tz: prev.tz,
+      to_at: deadlineMs,
+      to_tz: tz,
+      reason: method,
+      changed_at: SAMPLE_NOW,
+    });
+  }
+  world.desk.tender.confirmed = {
+    deadline: { at: deadlineMs, tz },
+    submission_method: method,
+    confirmed_by: world.session.key_id,
+    confirmed_at: SAMPLE_NOW,
+  };
+  world.alertsDelivery.deadline = { at: deadlineMs, tz };
+  world.operations.in_app_alerts.unshift({
+    code: "N-02",
+    summary: `Submission deadline updated for ${world.desk.tender.title}`,
+    created_at: SAMPLE_NOW,
+  });
+  return syncOperationsSnapshot(world);
+}
+
+function answerStatusFor(reqItem: WireRequirement, today: string) {
+  const line = scoreLineFor(reqItem, today);
+  if (line.score === "full") return "met" as const;
+  if (line.score === "half") return "partly_met" as const;
+  return reqItem.status === "not_found" ? ("not_found" as const) : ("not_met" as const);
+}
+
+function handleInterrogateTender(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const query = String(args?.question ?? "").trim();
+  if (!query) throw refusal("invalid");
+  const terms = query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 2);
+  const scopedReqs =
+    world.session.role === "department_lead" ? ownWorkspace(world).requirements : world.desk.requirements;
+  let best: { req: WireRequirement; hits: number } | null = null;
+  for (const r of scopedReqs) {
+    if (r.superseded !== null) continue;
+    const hay = `${r.clause_ref ?? ""} ${r.quote}`.toLowerCase();
+    const hits = terms.filter((t) => hay.includes(t)).length;
+    if (hits > 0 && (!best || hits > best.hits)) best = { req: r, hits };
+  }
+  if (!best) {
+    return {
+      status: "not_found" as const,
+      req_id: null,
+      clause_ref: null,
+      page: null,
+      evidence_count: 0,
+      confidence: "low" as const,
+      needs_review: true,
+    };
+  }
+  const status = answerStatusFor(best.req, world.today);
+  const confidence = best.hits >= 2 ? ("high" as const) : ("medium" as const);
+  return {
+    status,
+    req_id: best.req.req_id,
+    clause_ref: best.req.clause_ref,
+    page: best.req.page,
+    evidence_count: best.req.evidence.length,
+    confidence,
+    needs_review: confidence !== "high" || status !== "met",
+  };
+}
+
+function handleAppLockAction(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const action = String(args?.action ?? "");
+  const code = typeof args?.passcode === "string" ? args.passcode.trim() : "";
+  const timeout = typeof args?.timeoutMinutes === "number" ? args.timeoutMinutes : 15;
+  switch (action) {
+    case "status":
+      return world.operations.app_lock;
+    case "lock":
+      if (world.operations.app_lock.configured) world.operations.app_lock.locked = true;
+      return world.operations.app_lock;
+    case "configure":
+      if (world.operations.app_lock.locked) throw refusal("denied");
+      if (code.length < 6) throw refusal("invalid");
+      world.appLockPasscode = code;
+      world.operations.app_lock = {
+        configured: true,
+        locked: false,
+        timeout_minutes: Math.max(1, Math.min(240, timeout)),
+      };
+      return world.operations.app_lock;
+    case "unlock":
+      if (!code || world.appLockPasscode !== code) throw refusal("not_allowed");
+      world.operations.app_lock.locked = false;
+      return world.operations.app_lock;
+    default:
+      throw refusal("invalid");
+  }
+}
+
+function handleIngestDocument(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  const fileName = String(args?.fileName ?? "")
+    .split(/[/\\]/)
+    .pop()
+    ?.trim();
+  const text = String(args?.text ?? "").trim();
+  const amends = args?.amends ? String(args.amends) : null;
+  if (!fileName || !text) throw refusal("invalid");
+  const docId = id(700 + nextSeq());
+  const lines = text
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 12);
+  const candidates = lines.length > 0 ? lines : [text];
+  const nextAddendum =
+    world.readinessDetail.documents.reduce(
+      (max, d) => (d.kind === "addendum" && d.addendum_no > max ? d.addendum_no : max),
+      0,
+    ) + 1;
+  world.readinessDetail.documents.push(
+    amends
+      ? {
+          doc_id: docId,
+          file_name: fileName,
+          sha256: hash("cc"),
+          pages: 1,
+          kind: "addendum",
+          addendum_no: nextAddendum,
+          readability: { pages_scanned: 1, pages_unreadable: 0, password_protected: false, ocr_confidence: null },
+          received_at: SAMPLE_NOW,
+        }
+      : {
+          doc_id: docId,
+          file_name: fileName,
+          sha256: hash("cd"),
+          pages: 1,
+          kind: "main",
+          readability: { pages_scanned: 1, pages_unreadable: 0, password_protected: false, ocr_confidence: null },
+          received_at: SAMPLE_NOW,
+        },
+  );
+  let added = 0;
+  for (const quote of candidates.slice(0, 10)) {
+    added += 1;
+    world.desk.requirements.push(
+      req(id(800 + nextSeq()), ids.section.core, 1, `NEW.${added}`, quote, {
+        doc_id: docId,
+        status: "assigned",
+      }),
+    );
+  }
+  if (amends) {
+    world.operations.in_app_alerts.unshift({
+      code: "N-08",
+      summary: `Addendum ${nextAddendum} extracted (${added} requirement(s))`,
+      created_at: SAMPLE_NOW,
+    });
+  }
+  recomputeWorldReadiness(world);
+  return { doc_id: docId, requirements_added: added, superseded_count: 0 };
+}
+
+function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const outcome = String(args?.outcome) as TenderOutcome;
+  const debrief = String(args?.debrief).trim();
+  const baselineHours = Number(args?.baselineHours);
+  const actualHours = Number(args?.actualHours);
+  if (outcome === "no_bid" && world.desk.tender.status === "submitted") {
+    throw refusal("refused");
+  }
+  if (
+    (outcome === "won" || outcome === "lost") &&
+    world.desk.tender.status !== "approved" &&
+    world.desk.tender.status !== "submitted"
+  ) {
+    throw refusal("refused");
+  }
+  world.desk.tender.status = "closed";
+  world.desk.tender.outcome = outcome === "no_bid" ? "withdrawn" : outcome;
+  world.desk.tender.closed_at = SAMPLE_NOW;
+  world.operations.success_log.unshift({
+    tender_id: world.desk.tender.tender_id,
+    title: world.desk.tender.title,
+    outcome,
+    score_bps: world.desk.readiness.basis_points,
+    debrief,
+    baseline_hours: baselineHours,
+    actual_hours: actualHours,
+    hours_saved: Math.max(0, baselineHours - actualHours),
+    recorded_at: SAMPLE_NOW,
+  });
+  return syncOperationsSnapshot(world);
+}
+
 export function memoryCore(world: MemoryWorld): MemoryCore {
   const calls: MemoryCore["calls"] = [];
   let seq = 1;
@@ -761,11 +1031,129 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       checkTenderId(world, args);
       return handlePublishable(world, args);
     },
+    operations_overview: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      return syncOperationsSnapshot(world);
+    },
+    confirm_or_change_deadline: (args) => {
+      checkTenderId(world, args);
+      return handleConfirmOrChangeDeadline(world, args);
+    },
+    interrogate_tender: (args) => {
+      checkTenderId(world, args);
+      return handleInterrogateTender(world, args);
+    },
+    export_calendar_ics: (args) => {
+      checkTenderId(world, args);
+      const dl = world.desk.tender.confirmed?.deadline;
+      const dt = dl
+        ? new Date(dl.at)
+            .toISOString()
+            .replace(/[-:]/g, "")
+            .replace(/\.\d{3}Z$/, "Z")
+        : "20270310T150000Z";
+      return [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//KotevIQ//Tender Schedule//EN",
+        "BEGIN:VEVENT",
+        `UID:${world.desk.tender.tender_id}@koteviq.local`,
+        `DTSTART:${dt}`,
+        `SUMMARY:${world.desk.tender.title}`,
+        "BEGIN:VALARM",
+        "TRIGGER:-PT24H",
+        "ACTION:DISPLAY",
+        "DESCRIPTION:Tender submission in 24 hours",
+        "END:VALARM",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n");
+    },
+    export_audit_log: () =>
+      JSON.stringify(
+        {
+          report: {
+            format_version: 1,
+            device_id: id(90),
+            exported_at: SAMPLE_NOW,
+            chain_head: hash("aa"),
+            records: [],
+          },
+          signature: "sample-ed25519-signature",
+        },
+        null,
+        2,
+      ),
+    save_heritage_folder: (args) => {
+      const folderPath = String(args?.folderPath ?? "").trim();
+      const allow = Boolean(args?.allow);
+      if (!folderPath) throw refusal("invalid");
+      const existing = world.operations.heritage_folders.find((f) => f.folder_path === folderPath);
+      if (existing) {
+        existing.rule = allow ? "allow" : "exclude";
+        existing.updated_at = SAMPLE_NOW;
+      } else {
+        world.operations.heritage_folders.push({
+          folder_path: folderPath,
+          rule: allow ? "allow" : "exclude",
+          updated_at: SAMPLE_NOW,
+        });
+      }
+      return world.operations.heritage_folders;
+    },
+    run_heritage_index: () => {
+      const allowedCount = world.operations.heritage_folders.filter((f) => f.rule === "allow").length;
+      const summary = {
+        files_scanned: allowedCount * 6,
+        files_indexed: allowedCount * 2,
+        files_skipped_unchanged: allowedCount * 3,
+        files_skipped_private: allowedCount,
+        files_locked: 0,
+        chunks_written: allowedCount * 14,
+      };
+      world.operations.in_app_alerts.unshift({
+        code: "N-15",
+        summary: `Local indexing finished: ${summary.files_indexed} files indexed, 0 locked`,
+        created_at: SAMPLE_NOW,
+      });
+      return summary;
+    },
+    record_outcome: (args) => {
+      checkTenderId(world, args);
+      return handleRecordOutcome(world, args);
+    },
+    toggle_critical_flag: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      world.desk.tender.critical = Boolean(args?.critical);
+      world.alertsDelivery.critical = world.desk.tender.critical;
+      return syncOperationsSnapshot(world);
+    },
+    app_lock_action: (args) => handleAppLockAction(world, args),
+    ingest_document_text: (args) => {
+      checkTenderId(world, args);
+      return handleIngestDocument(world, args, nextSeq);
+    },
+    override_requirement: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const reqId = String(args?.reqId ?? "");
+      const status = String(args?.status ?? "") as RequirementStatus;
+      const reason = String(args?.reason ?? "").trim();
+      const target = world.desk.requirements.find((q) => q.req_id === reqId);
+      if (!target || !reason) throw refusal("invalid");
+      target.status = status;
+      target.override_reason = reason;
+      recomputeWorldReadiness(world);
+      return syncOperationsSnapshot(world);
+    },
   };
   const transport: Transport = async (command, args) => {
     calls.push({ command, args });
     const reply = replies[command];
     if (!reply) throw new Error(`unknown command ${command}`);
+    if (world.operations.app_lock.locked && command !== "app_lock_action") throw refusal("denied");
     if (world.enrolment && NEEDS_ENROLMENT.has(command)) throw refusal("not_enrolled");
     return structuredClone(reply(args));
   };

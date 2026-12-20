@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use kotev_app::ports::{DocumentParser, PortErrorKind};
-use kotev_worker_client::{WorkerClient, WorkerCommand};
+use kotev_worker_client::{DocxInsertion, DocxParagraph, DocxRun, WorkerClient, WorkerCommand};
 
 fn worker_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../worker")
@@ -98,4 +98,27 @@ fn refusals_from_the_real_worker_keep_their_kind_and_the_worker_keeps_serving() 
     let text = dir.path().join("ok.txt");
     std::fs::write(&text, "still serving").unwrap();
     assert_eq!(client.parse(&text).unwrap().pages[0].text, "still serving");
+}
+
+#[test]
+fn fr_36_and_c_13_build_docx_and_redact_pii_run_through_the_real_worker() {
+    let Some(client) = real_worker() else { return };
+    let docx = client
+        .build_docx(&[DocxParagraph {
+            runs: vec![
+                DocxRun { text: "Base text. ".into(), inserted: None },
+                DocxRun {
+                    text: "Verified insertion.".into(),
+                    inserted: Some(DocxInsertion { author: "Authority".into(), at: "2027-02-26T10:00:00Z".into() }),
+                },
+            ],
+        }])
+        .unwrap();
+    assert!(docx.bytes.starts_with(b"PK\x03\x04"));
+    assert_eq!(docx.sha256.as_str().len(), 64);
+
+    let redacted = client.redact_pii("Email qa@epc.example or call +234 800 123 4567.").unwrap();
+    assert_eq!(redacted.redactions, 2);
+    assert!(redacted.text.contains("[EMAIL]"));
+    assert!(redacted.text.contains("[PHONE]"));
 }

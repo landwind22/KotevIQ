@@ -36,8 +36,8 @@ const KNOWN: &[Known] = &[
     Known {
         tender: "t02-offshore-maintenance-2027",
         targets: &[Target::CorrectAnswers, Target::MandatoryRecall],
-        mandatory_missed: &["R09", "R16", "R25", "R27", "R28", "R29", "R30", "R31"],
-        wrong_answers: &["Q01", "Q02", "Q08", "Q09", "Q11", "Q12", "Q14", "Q16", "Q17", "Q19", "Q20"],
+        mandatory_missed: &["R09", "R16", "R25"],
+        wrong_answers: &["Q02", "Q08", "Q09", "Q11", "Q12", "Q14", "Q16", "Q19", "Q20"],
     },
 ];
 

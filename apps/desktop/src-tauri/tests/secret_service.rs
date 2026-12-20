@@ -10,7 +10,8 @@ use std::sync::Arc;
 use kotev_desktop::secrets::{SecretName, SecretStore, os_secret_store};
 use kotev_desktop::{App, Config};
 
-const NAMES: [SecretName; 3] = [SecretName::StoreKey, SecretName::DeviceIdentity, SecretName::OwnHistory];
+const NAMES: [SecretName; 4] =
+    [SecretName::StoreKey, SecretName::DeviceIdentity, SecretName::OwnHistory, SecretName::AppLock];
 
 /// Deletes the folder's secrets when the test ends, failed or not.
 struct Forget(Arc<dyn SecretStore>);

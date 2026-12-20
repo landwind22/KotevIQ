@@ -23,6 +23,18 @@ permissions = [
   "allow-attach-evidence",
   "allow-log-missing-item",
   "allow-set-section-publishable",
+  "allow-operations-overview",
+  "allow-confirm-or-change-deadline",
+  "allow-interrogate-tender",
+  "allow-export-calendar-ics",
+  "allow-export-audit-log",
+  "allow-save-heritage-folder",
+  "allow-run-heritage-index",
+  "allow-record-outcome",
+  "allow-toggle-critical-flag",
+  "allow-app-lock-action",
+  "allow-ingest-document-text",
+  "allow-override-requirement",
 ]
 
 [[set]]
@@ -36,4 +48,5 @@ permissions = [
   "allow-final-polish",
   "allow-decide-suggestion",
   "allow-release-bid",
+  "allow-app-lock-action",
 ]

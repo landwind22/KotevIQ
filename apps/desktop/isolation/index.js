@@ -15,8 +15,21 @@ const isBool = (value) => typeof value === "boolean";
 const isCode = (value) => typeof value === "string" && CODE_SYMBOLS.test(value);
 const isByte = (value) => Number.isInteger(value) && value >= 0 && value <= 255;
 const isDirectory = (value) => Array.isArray(value) && value.length <= MAX_DIRECTORY_BYTES && value.every(isByte);
+const OUTCOME = new Set(["won", "lost", "withdrawn", "no_bid"]);
+const LOCK_ACTION = new Set(["status", "lock", "unlock", "configure"]);
 const isShortText = (value) => typeof value === "string" && value.length <= MAX_TEXT_LENGTH && !/[\p{Cc}]/u.test(value);
 const isNonEmptyShortText = (value) => isShortText(value) && value.trim().length > 0;
+const isLongText = (value) => typeof value === "string" && value.length <= 250_000;
+const isPathText = (value) =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= 4096 && !/[\p{Cc}]/u.test(value);
+const isOptPasscode = (value) =>
+  value === null || (typeof value === "string" && value.length <= 128 && !/[\p{Cc}]/u.test(value));
+const isOptUint = (value) => value === null || (Number.isInteger(value) && value >= 0 && value <= 100_000);
+const isUint = (value) => Number.isInteger(value) && value >= 0 && value <= 100_000;
+const isMillis = (value) => Number.isSafeInteger(value);
+const isOptId = (value) => value === null || isId(value);
+const isOutcome = (value) => typeof value === "string" && OUTCOME.has(value);
+const isLockAction = (value) => typeof value === "string" && LOCK_ACTION.has(value);
 const isReqStatus = (value) => typeof value === "string" && REQ_STATUS.has(value);
 const isEvidenceForm = (value) => typeof value === "string" && EVIDENCE_FORM.has(value);
 const isOptDate = (value) => value === null || (typeof value === "string" && PLAIN_DATE.test(value));
@@ -47,6 +60,29 @@ const ARGUMENTS = {
   },
   log_missing_item: { tenderId: isName, reqId: isId, brief: isNonEmptyShortText, dueDate: isOptDate },
   set_section_publishable: { tenderId: isName, publishable: isBool },
+  operations_overview: { tenderId: isName },
+  confirm_or_change_deadline: {
+    tenderId: isName,
+    deadlineMs: isMillis,
+    tz: isNonEmptyShortText,
+    submissionMethod: isNonEmptyShortText,
+  },
+  interrogate_tender: { tenderId: isName, question: isNonEmptyShortText },
+  export_calendar_ics: { tenderId: isName },
+  export_audit_log: {},
+  save_heritage_folder: { folderPath: isPathText, allow: isBool },
+  run_heritage_index: {},
+  record_outcome: {
+    tenderId: isName,
+    outcome: isOutcome,
+    debrief: isShortText,
+    baselineHours: isUint,
+    actualHours: isUint,
+  },
+  toggle_critical_flag: { tenderId: isName, critical: isBool },
+  app_lock_action: { action: isLockAction, passcode: isOptPasscode, timeoutMinutes: isOptUint },
+  ingest_document_text: { tenderId: isName, fileName: isNonEmptyShortText, amends: isOptId, text: isLongText },
+  override_requirement: { tenderId: isName, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
 };
 
 function allowed(message) {

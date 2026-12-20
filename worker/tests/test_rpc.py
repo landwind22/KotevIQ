@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import subprocess
 import sys
+import zipfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -248,8 +251,8 @@ def test_handle_refuses_ids_outside_the_schema() -> None:
 
 
 def test_a_crashing_backend_costs_one_reply_and_says_nothing_of_the_crash() -> None:
-    def crash(path: str) -> Mapping[str, object]:
-        raise RuntimeError(f"cannot open {path}: secret text")
+    def crash(params: Mapping[str, object]) -> Mapping[str, object]:
+        raise RuntimeError(f"cannot open {params.get('path')}: secret text")
 
     line = b'{"jsonrpc": "2.0", "id": 3, "method": "parse", "params": {"path": "/Client X.txt"}}'
     reply = rpc.handle(line, {"parse": crash})
@@ -257,11 +260,69 @@ def test_a_crashing_backend_costs_one_reply_and_says_nothing_of_the_crash() -> N
 
 
 def test_each_refusal_maps_to_its_own_code() -> None:
-    def refuse(path: str) -> Mapping[str, object]:
+    def refuse(_params: Mapping[str, object]) -> Mapping[str, object]:
         raise Refusal("password_protected")
 
     line = b'{"jsonrpc": "2.0", "id": 4, "method": "parse", "params": {"path": "/a.docx"}}'
     assert rpc.handle(line, {"parse": refuse}) == rpc._error(4, rpc.Code.PASSWORD_PROTECTED)
+
+
+def test_fr_01_zip_pack_parses_nested_documents_and_rejects_traversal(worker: Worker, tmp_path: Path) -> None:
+    pack = tmp_path / "tender-pack.zip"
+    pack.write_bytes(
+        zip_bytes(
+            {
+                "01_itt.md": b"# Scope\nThe contractor shall hold ISO 9001.",
+                "02_annex.txt": b"Annex A\fAnnex B",
+                "../escape.txt": b"must be ignored",
+                "__MACOSX/._junk.txt": b"ignored",
+            }
+        )
+    )
+    parsed = worker.call("parse", {"path": str(pack)})["result"]
+    assert_conforms(parsed, "parse.result.json")
+    assert [(p["number"], p["heading_path"][0]) for p in parsed["pages"]] == [
+        (1, "01_itt.md"),
+        (2, "02_annex.txt"),
+        (3, "02_annex.txt"),
+    ]
+    assert all("must be ignored" not in p["text"] for p in parsed["pages"])
+
+
+def test_fr_36_build_docx_rpc_emits_valid_tracked_changes_word_file(worker: Worker) -> None:
+    reply = worker.call(
+        "build_docx",
+        {
+            "paragraphs": [
+                {
+                    "runs": [
+                        {"text": "Original text. "},
+                        {
+                            "text": "Added compliance clause.",
+                            "inserted": {"author": "Authority", "at": "2027-02-26T10:00:00Z"},
+                        },
+                    ]
+                }
+            ]
+        },
+    )["result"]
+    assert_conforms(reply, "build_docx.result.json")
+    raw = base64.b64decode(reply["docx_base64"])
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        xml = zf.read("word/document.xml").decode("utf-8")
+    assert "<w:ins " in xml
+    assert "Added compliance clause." in xml
+
+
+def test_c_13_redact_pii_rpc_redacts_identifiers_over_stdio(worker: Worker) -> None:
+    reply = worker.call(
+        "redact_pii",
+        {"text": "Contact bid@epc.example or +234 800 555 0199 ref 123456789."},
+    )["result"]
+    assert_conforms(reply, "redact_pii.result.json")
+    assert reply["redactions"] == 3
+    assert "bid@epc.example" not in reply["text"]
+    assert "[EMAIL]" in reply["text"]
 
 
 def test_a_reply_too_long_for_the_client_becomes_too_large(monkeypatch: pytest.MonkeyPatch) -> None:

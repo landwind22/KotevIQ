@@ -27,7 +27,7 @@ it.
 | [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted; extended by ADR-0046 | lead, not reviewed |
 | [ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md) | Pin the Authority's key on each PC by a code two people compare | accepted | delegated |
 | [ADR-0016](ADR-0016-distribute-the-device-directory-through-the-work-pack.md) | Send the signed device directory through the Work Pack, one immutable object per serial | accepted; amended by ADR-0046 | delegated |
-| [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted | delegated |
+| [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted; public-log restriction superseded by ADR-0058 | delegated |
 | [ADR-0018](ADR-0018-code-ownership-until-a-founders-team-exists.md) | Name the repository owner as code owner until a second reviewer's account is added | accepted | delegated |
 | [ADR-0019](ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md) | Ship keyword search only until a permissively licensed embedding model is benchmarked and pinned | superseded by ADR-0057 | lead, not reviewed |
 | [ADR-0020](ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md) | Protect the database key and the device identity with the operating system's own APIs | accepted; "no Linux implementation" replaced by ADR-0036 | lead, not reviewed |
@@ -68,6 +68,7 @@ it.
 | [ADR-0055](ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md) | Align the repository with December 2026 standards, Rust 1.100.1, and a post-quantum migration roadmap | accepted | lead, not reviewed |
 | [ADR-0056](ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md) | Place Sia decentralized blob storage behind the hosted Work Pack API's `Store` seam, not directly in the desktop client | accepted | lead, not reviewed |
 | [ADR-0057](ADR-0057-adopt-bge-m3-for-local-semantic-search.md) | Adopt BAAI/bge-m3 (MIT) at native 1,024 dimensions for local semantic search | accepted | lead, not reviewed |
+| [ADR-0058](ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md) | Complete Milestones 1–4: pilot wiring, field security UI, eval & AIBOM, chunked AEAD, PQ grant agility, and Sia S3d storage | accepted | lead, not reviewed |
 
 ## Write a new record
 

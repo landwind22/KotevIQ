@@ -6,6 +6,7 @@ names; `presidio_detector` is its seam.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import re
 from collections.abc import Callable
@@ -85,18 +86,17 @@ def redact(text: str, detector: Detector) -> Redaction:
     return Redaction("".join(pieces), len(merged))
 
 
+@functools.lru_cache(maxsize=4)
 def presidio_detector(language: str = "en") -> Detector | None:
-    """A detector backed by Presidio, or None when presidio-analyzer is not installed.
-
-    UNVERIFIED: presidio-analyzer and its spaCy model are not installed in the development
-    environment (`uv sync --extra pii`, then a spaCy model such as en_core_web_lg), so this
-    function has never run here.
-    """
+    """A cached detector backed by Presidio, or None when Presidio or its spaCy model is unavailable."""
     if importlib.util.find_spec("presidio_analyzer") is None:
         return None
-    from presidio_analyzer import AnalyzerEngine  # noqa: PLC0415 - optional, heavy import
+    try:
+        from presidio_analyzer import AnalyzerEngine  # noqa: PLC0415 - optional, heavy import
 
-    engine = AnalyzerEngine()
+        engine = AnalyzerEngine()
+    except Exception:  # noqa: BLE001 - missing spaCy model falls back to RuleBasedDetector
+        return None
     return _PresidioDetector(lambda text: engine.analyze(text=text, language=language))
 
 

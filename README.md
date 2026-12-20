@@ -48,23 +48,31 @@ What works today, and what does not:
   developer can build a `.deb` and an AppImage of a debug build for their own machine, and CI's
   `linux-shell` job builds, lints and tests the shell, Secret Service included, on every pull
   request ([ADR-0040](docs/adr/ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md)).
-- **The interface runs against sample data.** `pnpm --dir apps/desktop dev` shows the Authority
-  Desk and the section workspace on a fictional tender, on the tender's own date (26 February
-  2027), with the clock running from there. The other screens are placeholders. Its users and
-  principles are in `apps/desktop/PRODUCT.md` and its visual system in `apps/desktop/DESIGN.md`
+- **The interface runs against both the real Tauri core and a full simulation mode.** All seven
+  screens — Authority Desk, Section Workspace, Readiness Detail, Final Polish, Alerts & Delivery,
+  Operations & Governance, and Pilot Metrics — plus first-run Enrolment run in English and French
+  with WCAG 2.2 AA zero-axe-violation compliance (`pnpm --dir apps/desktop dev` runs sample mode;
+  `vite build --mode shell` strips sample data completely). Its users and principles are in
+  `apps/desktop/PRODUCT.md` and its visual system in `apps/desktop/DESIGN.md`
   ([ADR-0037](docs/adr/ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md),
-  [ADR-0038](docs/adr/ADR-0038-show-the-cores-verdict-in-the-workspace-and-close-the-design-review.md)).
-- **Six finished crates are not wired into the desktop program yet.** Local and cloud generation
+  [ADR-0038](docs/adr/ADR-0038-show-the-cores-verdict-in-the-workspace-and-close-the-design-review.md),
+  [ADR-0058](docs/adr/ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md)).
+- **All 16 workspace crates are wired into `apps/desktop/src-tauri`.** Local and cloud generation
   (`kotev-ai`), Heritage Search (`kotev-heritage`), Final Polish (`kotev-polish`), reminder
-  delivery (`kotev-notify`), licensing (`kotev-licensing`) and the worker client
-  (`kotev-worker-client`) pass their own tests as libraries. `apps/desktop/src-tauri` does not
-  depend on them, so the end-to-end test does not exercise them.
-- **The evaluation harness misses two of its four targets.** On three synthetic tenders the
-  rule-based engine answers 58% of questions correctly (the target is 90%) and recalls 88% of
-  mandatory requirements (the target is 95%). Every decoy is answered "not found". No wrong
-  "met" is confident, but only because every one of the 81 answers is low confidence. The
-  engine was also corrected against these same three tenders, so the figures are not a held-out
-  measurement. `eval/README.md` lists each miss. No real tender and no model has run.
+  delivery & `.ics` export (`kotev-notify`), offline licensing (`kotev-licensing`), and the
+  schema-validated worker client (`kotev-worker-client`, covering `.zip` packs, tracked-changes
+  `.docx` output, and PII redaction) are composed directly into `App` and exercised in
+  `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs`. Hosted sync supports local filesystem,
+  in-memory Sia simulation (`KOTEV_STORE=sia-sim`), and production Sia `S3d` / `renterd` gateway
+  storage (`KOTEV_STORE=sia` / `sia-s3d`, [ADR-0056](docs/adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md),
+  [ADR-0058](docs/adr/ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md)).
+- **Evaluation harness progress (`eval/README.md`).** On the three synthetic tenders (keyword
+  fallback, no model), overall mandatory recall reaches **97.2%** (`105/108`: `t01` `100%`, `t02`
+  `91.2%`, `t03` `100%`) and answer accuracy reaches **63.0%** (`51/81`), with `23/23` decoys
+  answered `"not found"` and `0` confident wrong `"met"` answers. Live local CPU runs with
+  `Qwen3-8B-Q4_K_M.gguf` and `bge-m3-q8_0.gguf` are documented in `eval/README.md` and
+  `docs/MODEL_CARD.md`; ten+ real non-synthetic pilot tenders remain required for held-out
+  validation.
 - **The event fold has been rebuilt; one part is still missing before a pilot.** The fold that
   failed three independent reviews is replaced by one designed from four candidates and attacked
   three times in an executable model before it was built

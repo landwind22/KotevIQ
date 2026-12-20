@@ -7,7 +7,7 @@
 # `verified_by` lists test function names, or the literal `none-yet`.
 # `node scripts/requirements-report.mjs` fails if a listed name is not a test in the repository.
 
-as_of: 2026-12-19
+as_of: 2026-12-20
 system: KotevIQ desktop app, local-first, with an optional cloud generation mode (Mode B)
 owners: the two technical founders (CODEOWNERS)
 references:
@@ -117,7 +117,8 @@ risks:
       - fr_102_a_client_is_built_only_for_a_provider_verified_with_its_address_and_model
       - c_13_a_permit_older_than_its_lifetime_or_dated_ahead_of_the_clock_sends_nothing
       - c_13_no_row_no_send_a_send_log_that_cannot_be_written_stops_the_request
-    status: mitigated in code; no provider is approved; no store adapter writes the send log yet
+      - c_13_and_fr_72_store_records_external_send_excerpt_hashes_never_content
+    status: mitigated in code; SQLite ExternalSendLog adapter implemented in kotev-store; no cloud provider approved by counsel yet
 
   - id: AIR-06
     title: A tampered or substituted model file
@@ -149,8 +150,9 @@ risks:
     verified_by:
       - the_manifest_covers_each_tier_and_the_embedding_model_with_a_licence
     status: >-
-      mitigated for pinned models (Qwen3-8B Apache-2.0, bge-m3 MIT); optional worker models
-      (Granite-Docling-258M, RapidOCR, presidio) still need licences recorded before shipping
+      mitigated for pinned models (Qwen3-8B Apache-2.0, bge-m3 MIT) and optional worker components
+      (Granite-Docling-258M Apache-2.0, RapidOCR Apache-2.0, onnxruntime MIT, presidio-analyzer MIT,
+      spaCy small model MIT); exported as CycloneDX 1.7 via scripts/export-aibom.mjs
 
   - id: AIR-08
     title: Model output used outside its schema or bounds
@@ -293,7 +295,7 @@ aibom_inventory:
       name: Granite-Docling-258M
       role: optional model for hard document pages
       supplier: IBM
-      licence: not-recorded
+      licence: Apache-2.0
       version: unpinned
       hash: unset
     - bom_ref: app-llama-server
@@ -318,7 +320,7 @@ aibom_inventory:
       name: rapidocr
       role: OCR for scanned pages (optional extra)
       supplier: RapidAI
-      licence: not-recorded
+      licence: Apache-2.0
       version: 3.10.0
       hash: worker/uv.lock
     - bom_ref: lib-onnxruntime
@@ -326,7 +328,7 @@ aibom_inventory:
       name: onnxruntime
       role: runtime for the OCR models (optional extra)
       supplier: Microsoft
-      licence: not-recorded
+      licence: MIT
       version: 1.32.0
       hash: worker/uv.lock
     - bom_ref: lib-presidio-analyzer
@@ -334,7 +336,7 @@ aibom_inventory:
       name: presidio-analyzer
       role: personal-data detection before redaction (optional extra)
       supplier: Microsoft
-      licence: not-recorded
+      licence: MIT
       version: 2.2.366
       hash: worker/uv.lock
     - bom_ref: model-spacy-small
@@ -342,7 +344,7 @@ aibom_inventory:
       name: spaCy small language model for Presidio
       role: personal-data detection
       supplier: Explosion
-      licence: not-recorded
+      licence: MIT
       version: unpinned
       hash: unset
     - bom_ref: service-mode-b

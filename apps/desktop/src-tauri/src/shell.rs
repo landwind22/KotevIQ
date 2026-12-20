@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use kotev_domain::ids::{DocId, ReqId, SuggestionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager as _, RunEvent, Runtime, State};
@@ -24,16 +24,56 @@ struct Core(Arc<App>);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
 const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
 
+#[derive(Serialize, specta::Type)]
+#[serde(transparent)]
+struct WireReply(#[specta(type = specta_typescript::Unknown)] Value);
+
+/// UTC epoch milliseconds passed from JavaScript `number` (`Number.isSafeInteger`).
+#[derive(Deserialize, specta::Type)]
+#[serde(transparent)]
+struct WireMillis(#[specta(type = specta_typescript::Number)] i64);
+
 /// Runs a core function on a blocking thread, because it holds the store for a whole SQLite
-/// transaction, and hands back its reply as JSON. The reply types are the plain-Rust views;
-/// tauri-specta sees JSON, and `schema.ts` holds the shape (ADR-0023).
+/// transaction, and hands back its reply as JSON. Enforces the local passcode lock and refreshes
+/// its idle timer on every unlocked command (FR-74).
 async fn on_core<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
-) -> Result<Value, CommandError> {
+) -> Result<WireReply, CommandError> {
+    let app = core.0.clone();
+    let reply = tauri::async_runtime::spawn_blocking(move || {
+        app.ensure_unlocked()?;
+        command(&app)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    serde_json::to_value(reply).map(WireReply).map_err(|_| INVALID)
+}
+
+/// Runs a passive background-polled command (such as `sync_status`): refuses while locked
+/// without resetting the idle timeout (FR-74).
+async fn on_core_passive<T: Serialize + Send + 'static>(
+    core: State<'_, Core>,
+    command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
+) -> Result<WireReply, CommandError> {
+    let app = core.0.clone();
+    let reply = tauri::async_runtime::spawn_blocking(move || {
+        app.check_unlocked()?;
+        command(&app)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    serde_json::to_value(reply).map(WireReply).map_err(|_| INVALID)
+}
+
+/// Runs a passcode-lock command even when the application is currently locked (FR-74).
+async fn on_core_allow_locked<T: Serialize + Send + 'static>(
+    core: State<'_, Core>,
+    command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
+) -> Result<WireReply, CommandError> {
     let app = core.0.clone();
     let reply = tauri::async_runtime::spawn_blocking(move || command(&app)).await.map_err(|_| UNAVAILABLE)??;
-    serde_json::to_value(reply).map_err(|_| INVALID)
+    serde_json::to_value(reply).map(WireReply).map_err(|_| INVALID)
 }
 
 /// An ID from the web view is text until it parses here.
@@ -43,33 +83,33 @@ fn parse<T: FromStr>(text: &str) -> Result<T, CommandError> {
 
 #[tauri::command]
 #[specta::specta]
-async fn session(core: State<'_, Core>) -> Result<Value, CommandError> {
+async fn session(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::session).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn sync_status(core: State<'_, Core>) -> Result<Value, CommandError> {
-    on_core(core, App::sync_status).await
+async fn sync_status(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core_passive(core, App::sync_status).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn authority_desk(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn authority_desk(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.authority_desk(tender_id)).await
+    on_core_passive(core, move |app| app.authority_desk(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.my_section(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result<Value, CommandError> {
+async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result<WireReply, CommandError> {
     let doc_id: DocId = parse(&doc_id)?;
     let page = PageNo::new(page).ok_or(INVALID)?;
     on_core(core, move |app| app.source_page(doc_id, page)).await
@@ -77,7 +117,7 @@ async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result
 
 #[tauri::command]
 #[specta::specta]
-async fn this_pc(core: State<'_, Core>) -> Result<Value, CommandError> {
+async fn this_pc(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::this_pc).await
 }
 
@@ -93,14 +133,14 @@ async fn pin_authority(
 
 #[tauri::command]
 #[specta::specta]
-async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.readiness_detail(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn final_polish(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn final_polish(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.final_polish(tender_id)).await
 }
@@ -112,7 +152,7 @@ async fn decide_suggestion(
     tender_id: String,
     suggestion_id: String,
     accepted: bool,
-) -> Result<Value, CommandError> {
+) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let suggestion_id: SuggestionId = parse(&suggestion_id)?;
     on_core(core, move |app| app.decide_suggestion(tender_id, suggestion_id, accepted)).await
@@ -120,28 +160,28 @@ async fn decide_suggestion(
 
 #[tauri::command]
 #[specta::specta]
-async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.release_bid(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn alerts_delivery(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn alerts_delivery(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.alerts_delivery(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn pilot_metrics(core: State<'_, Core>, tender_id: String) -> Result<Value, CommandError> {
+async fn pilot_metrics(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.pilot_metrics(tender_id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn heritage_search(core: State<'_, Core>, tender_id: String, query: String) -> Result<Value, CommandError> {
+async fn heritage_search(core: State<'_, Core>, tender_id: String, query: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.heritage_search(tender_id, &query)).await
 }
@@ -174,7 +214,7 @@ async fn update_requirement_status(
     tender_id: String,
     req_id: String,
     status: String,
-) -> Result<Value, CommandError> {
+) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let req_id: ReqId = parse(&req_id)?;
     let status = parse_req_status(&status)?;
@@ -191,7 +231,7 @@ async fn attach_evidence(
     form: String,
     doc_date: Option<String>,
     expires_on: Option<String>,
-) -> Result<Value, CommandError> {
+) -> Result<WireReply, CommandError> {
     let input = AttachEvidenceInput {
         tender_id: parse(&tender_id)?,
         req_id: parse(&req_id)?,
@@ -211,7 +251,7 @@ async fn log_missing_item(
     req_id: String,
     brief: String,
     due_date: Option<String>,
-) -> Result<Value, CommandError> {
+) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let req_id: ReqId = parse(&req_id)?;
     let brief = NonEmptyText::new(&brief).map_err(|_| INVALID)?;
@@ -225,9 +265,135 @@ async fn set_section_publishable(
     core: State<'_, Core>,
     tender_id: String,
     publishable: bool,
-) -> Result<Value, CommandError> {
+) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.set_section_publishable_view(tender_id, publishable)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn operations_overview(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.operations_overview(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn confirm_or_change_deadline(
+    core: State<'_, Core>,
+    tender_id: String,
+    deadline_ms: WireMillis,
+    tz: String,
+    submission_method: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.confirm_or_change_deadline(tender_id, deadline_ms.0, &tz, &submission_method)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn interrogate_tender(
+    core: State<'_, Core>,
+    tender_id: String,
+    question: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.interrogate_tender_view(tender_id, &question)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn export_calendar_ics(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.export_calendar_ics(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn export_audit_log(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::export_audit_log_json).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn save_heritage_folder(
+    core: State<'_, Core>,
+    folder_path: String,
+    allow: bool,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.save_heritage_folder_view(&folder_path, allow)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn run_heritage_index(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::run_heritage_index_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn record_outcome(
+    core: State<'_, Core>,
+    tender_id: String,
+    outcome: String,
+    debrief: String,
+    baseline_hours: u32,
+    actual_hours: u32,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.record_outcome_view(tender_id, &outcome, &debrief, baseline_hours, actual_hours)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn toggle_critical_flag(
+    core: State<'_, Core>,
+    tender_id: String,
+    critical: bool,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.toggle_critical_flag_view(tender_id, critical)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn app_lock_action(
+    core: State<'_, Core>,
+    action: String,
+    passcode: Option<String>,
+    timeout_minutes: Option<u32>,
+) -> Result<WireReply, CommandError> {
+    on_core_allow_locked(core, move |app| app.app_lock_action_view(&action, passcode.as_deref(), timeout_minutes)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn ingest_document_text(
+    core: State<'_, Core>,
+    tender_id: String,
+    file_name: String,
+    amends: Option<String>,
+    text: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let amends = amends.as_deref().map(parse::<DocId>).transpose()?;
+    on_core(core, move |app| app.ingest_document_text_view(tender_id, &file_name, amends, &text)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn override_requirement(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    status: String,
+    reason: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let status = parse_req_status(&status)?;
+    let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.override_requirement_view(tender_id, req_id, status, reason)).await
 }
 
 /// The only two programs the app may start.
@@ -304,10 +470,8 @@ fn say(message: &str) {
     eprintln!("{message}");
 }
 
-/// Opens the window. Exits with failure, and says why on stderr and in a message box, when the
-/// app cannot start.
-pub fn run() -> ExitCode {
-    let commands = tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
+fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
         session,
         sync_status,
         authority_desk,
@@ -325,18 +489,31 @@ pub fn run() -> ExitCode {
         update_requirement_status,
         attach_evidence,
         log_missing_item,
-        set_section_publishable
-    ]);
-    // shortcut: this export has never succeeded, because `serde_json::Value` holds i64 and u64,
-    // which specta-typescript refuses, so a failure is reported and the window opens anyway; make
-    // it stop the debug build again once the replies are remapped or typed (ADR-0023).
-    // Anchored to the source tree this binary was built from, so a packaged debug build started
-    // from any other folder never writes beside it.
+        set_section_publishable,
+        operations_overview,
+        confirm_or_change_deadline,
+        interrogate_tender,
+        export_calendar_ics,
+        export_audit_log,
+        save_heritage_folder,
+        run_heritage_index,
+        record_outcome,
+        toggle_critical_flag,
+        app_lock_action,
+        ingest_document_text,
+        override_requirement
+    ])
+}
+
+/// Opens the window. Exits with failure, and says why on stderr and in a message box, when the
+/// app cannot start.
+pub fn run() -> ExitCode {
+    let commands = build_commands();
     #[cfg(debug_assertions)]
-    {
+    if std::env::var("KOTEV_EXPORT_SPECTA").as_deref() == Ok("1") {
         const BINDINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings/commands.ts");
         if let Err(error) = commands.export(specta_typescript::Typescript::default(), BINDINGS) {
-            say(&format!("KotevIQ did not write {BINDINGS}: {error}"));
+            return refuse(&format!("KotevIQ could not write {BINDINGS}: {error}"));
         }
     }
     let core = match start() {
@@ -356,6 +533,9 @@ pub fn run() -> ExitCode {
         Ok(app) => app,
         Err(error) => return refuse(&format!("KotevIQ could not open its window: {error}")),
     };
+    if std::env::var("KOTEV_SPAWN_WORKER").as_deref() == Ok("1") {
+        let _ = app.state::<Sidecars>().spawn(app.handle(), Sidecar::Worker, Vec::new());
+    }
     // shortcut: no route or address is stored yet, so the window escalates each due external
     // reminder to the Authority Desk, as the headless run does; pass them once the organisation's
     // settings hold them.
@@ -393,6 +573,7 @@ fn refuse(message: &str) -> ExitCode {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
 mod tests {
     use super::*;
 
@@ -400,5 +581,16 @@ mod tests {
     fn adr_0047_a_second_launch_is_told_the_window_is_already_open() {
         let message = start_failure(&StartError::DataFolderInUse);
         assert!(message.contains("already open"), "{message}");
+    }
+
+    #[test]
+    fn adr_0023_tauri_specta_exports_all_shell_commands_to_typescript() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("commands.ts");
+        build_commands().export(specta_typescript::Typescript::default(), &out).unwrap();
+        let ts = std::fs::read_to_string(&out).unwrap();
+        assert!(ts.contains("operations_overview"));
+        assert!(ts.contains("confirm_or_change_deadline"));
+        assert!(ts.contains("release_bid"));
     }
 }

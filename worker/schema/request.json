@@ -8,20 +8,75 @@
   "required": ["jsonrpc", "id", "method", "params"],
   "properties": {
     "jsonrpc": { "const": "2.0" },
-    "id": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-    "method": { "enum": ["preflight", "parse"] },
+    "id": {
+      "description": "The request's id, or null when the request could not be read.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "method": { "enum": ["preflight", "parse", "build_docx", "redact_pii"] },
     "params": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path"],
       "properties": {
         "path": {
           "description": "An absolute path to the file. It is never logged.",
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "text": {
+          "description": "An excerpt to redact before a Mode B send (C-13).",
+          "type": "string",
+          "maxLength": 512000
+        },
+        "paragraphs": {
+          "description": "Paragraphs and tracked insertions to assemble into a .docx release file (FR-36).",
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runs"],
+            "properties": {
+              "runs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["text"],
+                  "properties": {
+                    "text": { "type": "string" },
+                    "inserted": {
+                      "type": ["object", "null"],
+                      "additionalProperties": false,
+                      "required": ["author", "at"],
+                      "properties": {
+                        "author": { "type": "string", "minLength": 1 },
+                        "at": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "method": { "enum": ["preflight", "parse"] } } },
+      "then": { "properties": { "params": { "required": ["path"] } } }
+    },
+    {
+      "if": { "properties": { "method": { "const": "build_docx" } } },
+      "then": { "properties": { "params": { "required": ["paragraphs"] } } }
+    },
+    {
+      "if": { "properties": { "method": { "const": "redact_pii" } } },
+      "then": { "properties": { "params": { "required": ["text"] } } }
+    }
+  ]
 }

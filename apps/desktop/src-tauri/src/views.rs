@@ -5,12 +5,13 @@
 //! points with the band and the thresholds beside it. No reply carries a path.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
 use kotev_app::ports::{Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_deadline::plan::{Reminder, deadline_reminder_times};
-use kotev_domain::event::{EventBody, MissingItemOpened, MissingItemResolved};
+use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish, MissingItemOpened, MissingItemResolved};
 use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionId, WorkpackId};
 use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
@@ -18,17 +19,20 @@ use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Origin;
 use kotev_domain::tender::{
-    Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, PageNo, ReadabilityReport, Requirement,
-    RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
+    Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, OutputFile, OutputKind, PageNo, ReadabilityReport,
+    Requirement, RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
 use kotev_heritage::{RRF_K, hybrid_search};
 use kotev_readiness::Rail;
-use kotev_store::SuggestionDecision;
+use kotev_store::{InAppAlert, SuggestionDecision};
+use kotev_worker_client::{DocxInsertion, DocxParagraph, DocxRun};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::app::{App, SyncReport};
 use crate::error::{CommandError, ErrorCode};
+use crate::files::write_atomically;
 
 /// Who is signed in on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -770,18 +774,88 @@ impl App {
         self.final_polish(tender_id)
     }
 
-    /// Releases the bid once every mandatory gate is closed (C-10, FR-41).
+    /// Releases the bid once every mandatory gate is closed (C-10, FR-21, FR-35, FR-36, FR-41, UC-09, E-04).
     pub fn release_bid(&self, tender_id: WorkpackId) -> Result<FinalPolishView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
+        let tender = state.tender.as_ref().ok_or(NOT_FOUND)?;
         if self.readiness(&state)?.blocked {
             return Err(REFUSED);
         }
-        // Final Polish pack assembly and ApprovalReleased sealing are not wired to disk yet;
-        // fail closed rather than pretending the bid was released.
-        Err(CommandError::new(ErrorCode::Unavailable))
+        let round = state
+            .round_in_progress
+            .map_or_else(|| state.approvals.iter().map(|a| a.round).max().unwrap_or(0).saturating_add(1), |r| r.round);
+        if state.round_in_progress.is_none() {
+            self.execute(tender_id, EventBody::ImportedForPolish(ImportedForPolish { round }))?;
+        }
+        let accepted: Vec<_> = self
+            .store
+            .suggestions_for_tender(tender_id)?
+            .into_iter()
+            .filter(|s| s.decision == SuggestionDecision::Accepted)
+            .collect();
+        let now = self.clock.now();
+        let iso_now = jiff::Timestamp::from_millisecond(now.get())
+            .map_or_else(|_| "2027-01-01T00:00:00Z".to_owned(), |t| t.to_string());
+        let mut paragraphs = vec![DocxParagraph {
+            runs: vec![DocxRun {
+                text: format!("{} — Final Polish Release (Round {round})", tender.title),
+                inserted: None,
+            }],
+        }];
+        for item in &accepted {
+            paragraphs.push(DocxParagraph {
+                runs: vec![
+                    DocxRun { text: format!("[{}] ", item.anchor), inserted: None },
+                    DocxRun {
+                        text: item.text.to_string(),
+                        inserted: Some(DocxInsertion { author: "Authority".to_owned(), at: iso_now.clone() }),
+                    },
+                ],
+            });
+        }
+        let (release_bytes, sha256, output_kind, ext) = if let Some(worker) = self.worker_client() {
+            let built = worker.build_docx(&paragraphs)?;
+            (built.bytes, built.sha256, OutputKind::TrackedDocx, "docx")
+        } else {
+            let mut summary = format!("KotevIQ Final Polish Release\nTender: {}\nRound: {round}\n", tender.title);
+            for item in &accepted {
+                let _ = writeln!(summary, "- [{}] {}", item.anchor, item.text);
+            }
+            let raw = summary.into_bytes();
+            let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(&raw))).map_err(|_| INVALID)?;
+            (raw, digest, OutputKind::ChangeLog, "txt")
+        };
+        let releases_dir = self.data_dir().join("releases");
+        std::fs::create_dir_all(&releases_dir).map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
+        write_atomically(&releases_dir.join(format!("{tender_id}-round-{round}.{ext}")), &release_bytes)
+            .map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
+        let approval_id = self.ids.next().into();
+        let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
+        self.execute(
+            tender_id,
+            EventBody::ApprovalReleased(ApprovalReleased {
+                approval_id,
+                round,
+                change_count,
+                acknowledged_gaps: BTreeSet::new(),
+                outputs: vec![OutputFile { kind: output_kind, sha256 }],
+            }),
+        )?;
+        let alert = InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: Some(tender_id),
+            code: "N-10".to_owned(),
+            recipient_key: None,
+            summary: format!("Release approved for {} (round {round}, {change_count} insertions)", tender.title),
+            created_at: now,
+            acknowledged_at: None,
+            dedupe_key: format!("N-10/{tender_id}/{round}"),
+        };
+        let _ = self.store.record_in_app_alert(&alert);
+        self.final_polish(tender_id)
     }
 
     fn persisted_alerts_and_deliveries(
@@ -966,12 +1040,30 @@ impl App {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let ratings = self.store.match_ratings(tender_id)?;
+        let useful_forgotten = ratings
+            .into_iter()
+            .filter_map(|r| {
+                let dept = parse_department_name(&r.department)?;
+                let useful_known = r.useful.saturating_sub(r.forgotten);
+                Some(DepartmentUsefulView {
+                    department: dept,
+                    useful_known,
+                    useful_forgotten: r.forgotten,
+                    not_useful: r.total.saturating_sub(r.useful),
+                    total_rated: r.total,
+                })
+            })
+            .collect::<Vec<_>>();
+        let has_pilot_records = !useful_forgotten.is_empty() || !self.store.success_logs()?.is_empty();
         Ok(PilotMetricsView {
-            dataset_kind: "synthetic",
-            dataset_note: non_empty(
-                "No production tenders have run on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; CPU benchmark rows reflect verified local runs.",
-            )?,
-            useful_forgotten: Vec::new(),
+            dataset_kind: if has_pilot_records { "pilot" } else { "synthetic" },
+            dataset_note: non_empty(if has_pilot_records {
+                "Live pilot match ratings and Success Log records from this PC combined with kotev_ai::MANIFEST."
+            } else {
+                "No production tenders have run on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; CPU benchmark rows reflect verified local runs."
+            })?,
+            useful_forgotten,
             evaluator_agreement: Vec::new(),
             benchmark_runs: vec![BenchmarkRunView {
                 fixture_id: non_empty("t01-t03 synthetic golden suite")?,
@@ -1240,6 +1332,17 @@ fn live(state: &TenderState) -> Option<&Tender> {
 
 fn non_empty(text: &str) -> Result<NonEmptyText, CommandError> {
     NonEmptyText::new(text).map_err(|_| INVALID)
+}
+
+fn parse_department_name(value: &str) -> Option<Department> {
+    match value {
+        "qa_qc" => Some(Department::QaQc),
+        "hse" => Some(Department::Hse),
+        "finance" => Some(Department::Finance),
+        "core_technical" => Some(Department::CoreTechnical),
+        "legal_hr_national_content" => Some(Department::LegalHrNationalContent),
+        _ => None,
+    }
 }
 
 fn owned_department(state: &TenderState, key_id: KeyId) -> Option<Department> {

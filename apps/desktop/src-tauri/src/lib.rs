@@ -14,10 +14,14 @@
 //! - `shell`, behind the `shell` feature, is the Tauri window around the same functions.
 
 pub mod app;
+pub mod app_lock;
+pub mod disk_encryption;
 pub mod enrolment;
 pub mod error;
 pub mod files;
+pub mod indexer;
 pub mod navigation;
+pub mod operations;
 pub mod reminders;
 pub mod secrets;
 #[cfg(feature = "shell")]

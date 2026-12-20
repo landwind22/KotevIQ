@@ -1,0 +1,490 @@
+//! Pilot persistence: `ExternalSendLog` (C-13/FR-72), Success Log & lifecycle timestamps
+//! (FR-50/FR-98), local Heritage folder rules (FR-10), in-app alerts (N-01..N-20), and
+//! useful/forgotten document ratings (FR-105). All tables are strictly local and never synced.
+
+use kotev_app::ports::{ExternalSendLog, ExternalSendRecord, PortError, PortErrorKind, PortResult};
+use kotev_domain::ids::{KeyId, Uuid7, WorkpackId};
+use kotev_domain::time::UtcMillis;
+use rusqlite::{OptionalExtension, params};
+
+use crate::{Store, db};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenderOutcome {
+    Won,
+    Lost,
+    Withdrawn,
+    NoBid,
+}
+
+impl TenderOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Won => "won",
+            Self::Lost => "lost",
+            Self::Withdrawn => "withdrawn",
+            Self::NoBid => "no_bid",
+        }
+    }
+
+    pub fn parse(value: &str) -> PortResult<Self> {
+        match value {
+            "won" => Ok(Self::Won),
+            "lost" => Ok(Self::Lost),
+            "withdrawn" => Ok(Self::Withdrawn),
+            "no_bid" => Ok(Self::NoBid),
+            _ => Err(PortError::new(PortErrorKind::Corrupt, "unknown tender outcome")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuccessLogEntry {
+    pub tender_id: WorkpackId,
+    pub title: String,
+    pub outcome: TenderOutcome,
+    pub score_bps: Option<u16>,
+    pub debrief: String,
+    pub pack_loaded_at: Option<UtcMillis>,
+    pub first_draft_at: Option<UtcMillis>,
+    pub go_reached_at: Option<UtcMillis>,
+    pub approved_at: Option<UtcMillis>,
+    pub submitted_at: Option<UtcMillis>,
+    pub baseline_hours: u32,
+    pub actual_hours: u32,
+    pub recorded_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InAppAlert {
+    pub alert_id: Uuid7,
+    pub tender_id: Option<WorkpackId>,
+    pub code: String,
+    pub recipient_key: Option<KeyId>,
+    pub summary: String,
+    pub created_at: UtcMillis,
+    pub acknowledged_at: Option<UtcMillis>,
+    pub dedupe_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderRuleKind {
+    Allow,
+    Exclude,
+}
+
+impl FolderRuleKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Exclude => "exclude",
+        }
+    }
+
+    pub fn parse(value: &str) -> PortResult<Self> {
+        match value {
+            "allow" => Ok(Self::Allow),
+            "exclude" => Ok(Self::Exclude),
+            _ => Err(PortError::new(PortErrorKind::Corrupt, "unknown heritage folder rule")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeritageFolderRule {
+    pub folder_path: String,
+    pub rule: FolderRuleKind,
+    pub updated_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewMatchRating<'a> {
+    pub rating_id: Uuid7,
+    pub tender_id: WorkpackId,
+    pub department: &'a str,
+    pub file_id: &'a str,
+    pub useful: bool,
+    pub forgotten: bool,
+    pub at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMatchRating {
+    pub department: String,
+    pub total: u32,
+    pub useful: u32,
+    pub forgotten: u32,
+}
+
+impl ExternalSendLog for Store {
+    fn append(&self, record: ExternalSendRecord) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO external_send_log
+                (send_id, tender_id, provider, excerpt_hash, redactions, confirmed_by, sent_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.send_id.to_string(),
+                record.tender_id.to_string(),
+                record.provider,
+                record.excerpt_hash.as_str(),
+                i64::from(record.redactions),
+                record.confirmed_by.to_string(),
+                record.sent_at.get(),
+            ],
+        )
+        .map_err(db("record an external send"))?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Counts recorded Mode B external sends (excerpt hashes only, never excerpts; C-13).
+    pub fn external_send_count(&self) -> PortResult<u64> {
+        let conn = self.conn()?;
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM external_send_log", [], |row| row.get(0))
+            .map_err(db("count external sends"))?;
+        u64::try_from(count).map_err(|_| PortError::new(PortErrorKind::Corrupt, "negative send count"))
+    }
+
+    /// Saves or updates a Success Log archive entry (FR-50, FR-98). Survives tender shred.
+    pub fn record_success_log(&self, entry: &SuccessLogEntry) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO success_log (
+                tender_id, title, outcome, score_bps, debrief,
+                pack_loaded_at, first_draft_at, go_reached_at, approved_at, submitted_at,
+                baseline_hours, actual_hours, recorded_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT (tender_id) DO UPDATE SET
+                title = excluded.title,
+                outcome = excluded.outcome,
+                score_bps = excluded.score_bps,
+                debrief = excluded.debrief,
+                pack_loaded_at = COALESCE(excluded.pack_loaded_at, success_log.pack_loaded_at),
+                first_draft_at = COALESCE(excluded.first_draft_at, success_log.first_draft_at),
+                go_reached_at = COALESCE(excluded.go_reached_at, success_log.go_reached_at),
+                approved_at = COALESCE(excluded.approved_at, success_log.approved_at),
+                submitted_at = COALESCE(excluded.submitted_at, success_log.submitted_at),
+                baseline_hours = excluded.baseline_hours,
+                actual_hours = excluded.actual_hours,
+                recorded_at = excluded.recorded_at",
+            params![
+                entry.tender_id.to_string(),
+                entry.title,
+                entry.outcome.as_str(),
+                entry.score_bps.map(i64::from),
+                entry.debrief,
+                entry.pack_loaded_at.map(UtcMillis::get),
+                entry.first_draft_at.map(UtcMillis::get),
+                entry.go_reached_at.map(UtcMillis::get),
+                entry.approved_at.map(UtcMillis::get),
+                entry.submitted_at.map(UtcMillis::get),
+                i64::from(entry.baseline_hours),
+                i64::from(entry.actual_hours),
+                entry.recorded_at.get(),
+            ],
+        )
+        .map_err(db("record a success log entry"))?;
+        Ok(())
+    }
+
+    pub fn success_logs(&self) -> PortResult<Vec<SuccessLogEntry>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT tender_id, title, outcome, score_bps, debrief,
+                        pack_loaded_at, first_draft_at, go_reached_at, approved_at, submitted_at,
+                        baseline_hours, actual_hours, recorded_at
+                 FROM success_log ORDER BY recorded_at DESC",
+            )
+            .map_err(db("read the success log"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, Option<i64>>(9)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, i64>(11)?,
+                    row.get::<_, i64>(12)?,
+                ))
+            })
+            .map_err(db("read the success log"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                tid,
+                title,
+                outcome,
+                score_bps,
+                debrief,
+                pack_loaded,
+                first_draft,
+                go_reached,
+                approved,
+                submitted,
+                baseline_h,
+                actual_h,
+                recorded,
+            ) = row.map_err(db("read a success log row"))?;
+            out.push(SuccessLogEntry {
+                tender_id: tid.parse().map_err(|_| corrupt("success_log tender_id"))?,
+                title,
+                outcome: TenderOutcome::parse(&outcome)?,
+                score_bps: score_bps
+                    .map(|v| u16::try_from(v).map_err(|_| corrupt("success_log score_bps")))
+                    .transpose()?,
+                debrief,
+                pack_loaded_at: opt_ts(pack_loaded)?,
+                first_draft_at: opt_ts(first_draft)?,
+                go_reached_at: opt_ts(go_reached)?,
+                approved_at: opt_ts(approved)?,
+                submitted_at: opt_ts(submitted)?,
+                baseline_hours: u32::try_from(baseline_h).map_err(|_| corrupt("baseline_hours"))?,
+                actual_hours: u32::try_from(actual_h).map_err(|_| corrupt("actual_hours"))?,
+                recorded_at: UtcMillis::new(recorded).map_err(|_| corrupt("recorded_at"))?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn has_success_log(&self, tender_id: WorkpackId) -> PortResult<bool> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM success_log WHERE tender_id = ?1)",
+            [tender_id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(db("check success log"))
+    }
+
+    /// Inserts an in-app alert if its `dedupe_key` is not already recorded (N-01..N-20).
+    /// Alerts for an already-shredded Work Pack are skipped.
+    pub fn record_in_app_alert(&self, alert: &InAppAlert) -> PortResult<bool> {
+        let conn = self.conn()?;
+        let inserted = conn
+            .execute(
+                "INSERT INTO in_app_alert
+                    (alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                 WHERE ?2 IS NULL OR NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
+                 ON CONFLICT (dedupe_key) DO NOTHING",
+                params![
+                    alert.alert_id.to_string(),
+                    alert.tender_id.map(|id| id.to_string()),
+                    alert.code,
+                    alert.recipient_key.map(|k| k.to_string()),
+                    alert.summary,
+                    alert.created_at.get(),
+                    alert.acknowledged_at.map(UtcMillis::get),
+                    alert.dedupe_key,
+                ],
+            )
+            .map_err(db("record an in-app alert"))?;
+        Ok(inserted > 0)
+    }
+
+    pub fn in_app_alerts(&self, tender_id: Option<WorkpackId>) -> PortResult<Vec<InAppAlert>> {
+        let conn = self.conn()?;
+        let tid = tender_id.map(|id| id.to_string());
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key
+                 FROM in_app_alert
+                 WHERE (?1 IS NULL OR tender_id = ?1 OR tender_id IS NULL)
+                 ORDER BY created_at DESC",
+            )
+            .map_err(db("read in-app alerts"))?;
+        let rows = stmt
+            .query_map([tid], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .map_err(db("read in-app alerts"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (aid, t, code, rkey, summary, created, ack, dedupe) = row.map_err(db("read an alert"))?;
+            out.push(InAppAlert {
+                alert_id: aid.parse().map_err(|_| corrupt("alert_id"))?,
+                tender_id: t.map(|s| s.parse().map_err(|_| corrupt("alert tender_id"))).transpose()?,
+                code,
+                recipient_key: rkey.map(|s| s.parse().map_err(|_| corrupt("alert recipient_key"))).transpose()?,
+                summary,
+                created_at: UtcMillis::new(created).map_err(|_| corrupt("alert created_at"))?,
+                acknowledged_at: opt_ts(ack)?,
+                dedupe_key: dedupe,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn save_heritage_folder(&self, folder_path: &str, rule: FolderRuleKind, at: UtcMillis) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO heritage_folder (folder_path, rule, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (folder_path) DO UPDATE SET rule = excluded.rule, updated_at = excluded.updated_at",
+            params![folder_path, rule.as_str(), at.get()],
+        )
+        .map_err(db("save a heritage folder rule"))?;
+        Ok(())
+    }
+
+    pub fn remove_heritage_folder(&self, folder_path: &str) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM heritage_folder WHERE folder_path = ?1", [folder_path])
+            .map_err(db("remove a heritage folder rule"))?;
+        Ok(())
+    }
+
+    pub fn heritage_folders(&self) -> PortResult<Vec<HeritageFolderRule>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached("SELECT folder_path, rule, updated_at FROM heritage_folder ORDER BY folder_path")
+            .map_err(db("read heritage folders"))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
+            .map_err(db("read heritage folders"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (folder_path, rule, updated) = row.map_err(db("read a heritage folder"))?;
+            out.push(HeritageFolderRule {
+                folder_path,
+                rule: FolderRuleKind::parse(&rule)?,
+                updated_at: UtcMillis::new(updated).map_err(|_| corrupt("folder updated_at"))?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Records a useful/forgotten rating for one local heritage document (FR-105).
+    /// Ratings for an already-shredded Work Pack are skipped.
+    pub fn record_match_rating(&self, rating: &NewMatchRating<'_>) -> PortResult<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO match_rating (rating_id, tender_id, department, file_id, useful, forgotten, recorded_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+             WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
+             ON CONFLICT (tender_id, department, file_id) DO UPDATE SET
+               useful = excluded.useful,
+               forgotten = excluded.forgotten,
+               recorded_at = excluded.recorded_at",
+            params![
+                rating.rating_id.to_string(),
+                rating.tender_id.to_string(),
+                rating.department,
+                rating.file_id,
+                i64::from(rating.useful),
+                i64::from(rating.forgotten),
+                rating.at.get(),
+            ],
+        )
+        .map_err(db("record a match rating"))?;
+        Ok(())
+    }
+
+    pub fn match_ratings(&self, tender_id: WorkpackId) -> PortResult<Vec<StoredMatchRating>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT department, COUNT(*), SUM(useful), SUM(forgotten)
+                 FROM match_rating WHERE tender_id = ?1
+                 GROUP BY department ORDER BY department",
+            )
+            .map_err(db("read match ratings"))?;
+        let rows = stmt
+            .query_map([tender_id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
+            })
+            .map_err(db("read match ratings"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (department, total, useful, forgotten) = row.map_err(db("read a match rating"))?;
+            out.push(StoredMatchRating {
+                department,
+                total: u32::try_from(total).map_err(|_| corrupt("total count"))?,
+                useful: u32::try_from(useful).map_err(|_| corrupt("useful count"))?,
+                forgotten: u32::try_from(forgotten).map_err(|_| corrupt("forgotten count"))?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Looks up the cached `(modified_at, size)` of an already indexed file so the
+    /// incremental walker (FR-11) can skip unchanged files without reparsing.
+    pub fn indexed_file_stamp(&self, path: &str) -> PortResult<Option<(i64, i64)>> {
+        let conn = self.conn()?;
+        conn.query_row("SELECT modified_at, size FROM source_file WHERE path = ?1", [path], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()
+        .map_err(db("check indexed file stamp"))
+    }
+
+    /// Records a password-protected local file without altering it (FR-12).
+    pub fn record_locked_file(
+        &self,
+        file_id: Uuid7,
+        folder_id: &str,
+        path: &str,
+        size: u64,
+        modified_at: UtcMillis,
+        indexed_at: UtcMillis,
+    ) -> PortResult<()> {
+        let conn = self.conn()?;
+        let size = i64::try_from(size).map_err(|_| PortError::new(PortErrorKind::Invalid, "file size overflow"))?;
+        let placeholder_sha = "0".repeat(64);
+        conn.execute(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at, locked, indexed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)
+             ON CONFLICT (path) DO UPDATE SET
+               size = excluded.size,
+               modified_at = excluded.modified_at,
+               locked = 1,
+               indexed_at = excluded.indexed_at",
+            params![file_id.to_string(), folder_id, path, placeholder_sha, size, modified_at.get(), indexed_at.get()],
+        )
+        .map_err(db("record a locked source file"))?;
+        Ok(())
+    }
+
+    /// Lists locked local files needing user password confirmation (FR-12). Returns file names only (C-19).
+    pub fn locked_file_names(&self) -> PortResult<Vec<String>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached("SELECT path FROM source_file WHERE locked = 1 ORDER BY path")
+            .map_err(db("list locked source files"))?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(db("list locked source files"))?;
+        let mut names = Vec::new();
+        for row in rows {
+            let full = row.map_err(db("read locked path"))?;
+            let name = full.rsplit(['/', '\\']).next().unwrap_or(&full).to_owned();
+            names.push(name);
+        }
+        Ok(names)
+    }
+}
+
+fn opt_ts(raw: Option<i64>) -> PortResult<Option<UtcMillis>> {
+    raw.map(|ms| UtcMillis::new(ms).map_err(|_| corrupt("timestamp"))).transpose()
+}
+
+const fn corrupt(context: &'static str) -> PortError {
+    PortError::new(PortErrorKind::Corrupt, context)
+}

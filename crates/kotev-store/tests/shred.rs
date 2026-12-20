@@ -21,7 +21,7 @@ use kotev_domain::ids::{VersionId, WorkpackId};
 use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::Outcome;
 use kotev_domain::time::UtcMillis;
-use kotev_store::{SHREDDED, Store};
+use kotev_store::{InAppAlert, NewMatchRating, SHREDDED, Store, SuccessLogEntry, TenderOutcome};
 use kotev_testkit::World;
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{self, id, ts, workpack};
@@ -31,6 +31,7 @@ const QUOTE: &[u8] = b"The bidder shall provide a valid certificate.";
 const DRAFT: &[u8] = b"HSE method statement, draft 7: lift plan for the 40-tonne skid";
 const SEALED: &[u8] = b"the sealed bytes of the section version, as they travel";
 const ENVELOPE: &[u8] = b"the sealed envelope of the creation event, as it travelled";
+const ALERT_SECRET: &[u8] = b"Overdue missing item: classified bank guarantee for Lot 2";
 const OTHER_DRAFT: &[u8] = b"Finance schedule of another tender, which is not shredded";
 
 fn now() -> UtcMillis {
@@ -63,6 +64,46 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
     store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
     store.store(&key(world.workpack_id, 0xa7)).unwrap();
+    store
+        .record_in_app_alert(&InAppAlert {
+            alert_id: id(801),
+            tender_id: Some(world.workpack_id),
+            code: "N-09".into(),
+            recipient_key: None,
+            summary: String::from_utf8(ALERT_SECRET.to_vec()).unwrap(),
+            created_at: now(),
+            acknowledged_at: None,
+            dedupe_key: "N-09/shred-test".into(),
+        })
+        .unwrap();
+    store
+        .record_match_rating(&NewMatchRating {
+            rating_id: id(802),
+            tender_id: world.workpack_id,
+            department: "hse",
+            file_id: "doc-shred-test",
+            useful: true,
+            forgotten: false,
+            at: now(),
+        })
+        .unwrap();
+    store
+        .record_success_log(&SuccessLogEntry {
+            tender_id: world.workpack_id,
+            title: "Archived outcome metadata".into(),
+            outcome: TenderOutcome::Won,
+            score_bps: Some(9_900),
+            debrief: "Kept per C-15".into(),
+            pack_loaded_at: Some(now()),
+            first_draft_at: None,
+            go_reached_at: Some(now()),
+            approved_at: Some(now()),
+            submitted_at: Some(now()),
+            baseline_hours: 120,
+            actual_hours: 20,
+            recorded_at: now(),
+        })
+        .unwrap();
     store.keep(workpack(51), fixtures::version(900), b"sealed", OTHER_DRAFT).unwrap();
     store.store(&key(workpack(51), 0xb8)).unwrap();
     version
@@ -79,7 +120,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 6] = [TITLE, QUOTE, DRAFT, SEALED, ENVELOPE, &tender_key.to_keystore_bytes()[..]];
+    let secrets: [&[u8]; 7] =
+        [TITLE, QUOTE, DRAFT, SEALED, ENVELOPE, ALERT_SECRET, &tender_key.to_keystore_bytes()[..]];
     let before = decrypted_pages(&temp.path);
     assert!(secrets.iter().all(|secret| holds(&before, secret)), "the page reader finds what is stored");
 
@@ -93,10 +135,20 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         assert!(!holds(&after, secret), "{:?} is still in a page", String::from_utf8_lossy(secret));
     }
     assert!(holds(&after, OTHER_DRAFT), "another tender is untouched");
-    let tables = ["sync_event", "sync_envelope", "outbox", "readiness_snapshot", "notification", "suggestion"];
+    let tables = [
+        "sync_event",
+        "sync_envelope",
+        "outbox",
+        "readiness_snapshot",
+        "notification",
+        "suggestion",
+        "in_app_alert",
+        "match_rating",
+    ];
     for table in READ_MODELS.iter().chain(&tables) {
         assert_eq!(rows(&temp.path, table), 0, "{table}");
     }
+    assert_eq!(rows(&temp.path, "success_log"), 1, "Success Log metadata survives shred per C-15");
     assert_eq!((rows(&temp.path, "content_key"), rows(&temp.path, "section_file")), (1, 1), "the other Work Pack's");
     let tombstone = Tombstone { shredded_at: now() };
     assert_eq!(temp.store.shredded(world.workpack_id), Ok(Some(tombstone)), "the Work Pack's ID and a time stay");
@@ -109,6 +161,33 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     assert_eq!(temp.store.holds(world.workpack_id, version), Ok(false));
     temp.store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
     assert_eq!(temp.store.envelope(world.workpack_id, world.events[0].meta.event_id), Ok(None));
+    assert!(
+        !temp
+            .store
+            .record_in_app_alert(&InAppAlert {
+                alert_id: id(803),
+                tender_id: Some(world.workpack_id),
+                code: "N-09".into(),
+                recipient_key: None,
+                summary: "Should not be stored after shred".into(),
+                created_at: now(),
+                acknowledged_at: None,
+                dedupe_key: "N-09/after-shred".into(),
+            })
+            .unwrap()
+    );
+    temp.store
+        .record_match_rating(&NewMatchRating {
+            rating_id: id(804),
+            tender_id: world.workpack_id,
+            department: "hse",
+            file_id: "doc-after-shred",
+            useful: true,
+            forgotten: false,
+            at: now(),
+        })
+        .unwrap();
+    assert_eq!(temp.store.match_ratings(world.workpack_id).unwrap(), Vec::new());
     let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     let written = pc.execute(world.workpack_id, &world.actor(world.authority), flag);
     assert_eq!(written, Err(AppError::Domain(DomainError::Shredded)));

@@ -15,14 +15,17 @@ use std::time::Duration;
 
 use kotev_app::ports::{LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult};
 use kotev_deadline::delivery::{Attempt, Route, after_failure, next_route};
-use kotev_deadline::plan::{Audience, NotificationRow, Recipient, Reminder, Slot};
+use kotev_deadline::plan::{
+    Audience, NotificationRow, Recipient, Reminder, Slot, deadline_reminder_times, milestone_reminder_times,
+};
 use kotev_deadline::schedule::{LATE_AFTER_MS, Tick, tick};
 use kotev_domain::ids::{KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::Role;
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
-use kotev_store::{LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
+use kotev_notify::ics::{CalendarRequest, MilestoneEntry, calendar as render_ics};
+use kotev_store::{InAppAlert, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::error::CommandError;
@@ -203,10 +206,118 @@ impl App {
             let route = route.and_then(route_name);
             let outcome_ref = outcome.as_deref().map_err(|error| *error);
             let attempt = ReminderAttempt { route: route.as_deref(), late: due.late, outcome: outcome_ref };
-            self.store.record_reminder_attempt(claim, &attempt, status)?;
+            self.store.record_reminder_attempt_by_device(claim, &attempt, status, Some(self.device_id()))?;
             deliveries.push(Delivery { notification_id: row.notification_id, channel, late: due.late, outcome });
         }
+        let _ = self.evaluate_in_app_alerts(workpack_id, now);
         Ok(deliveries)
+    }
+
+    /// Exports an RFC 5545 `.ics` calendar file for the tender's deadline and internal milestones (FR-30, E-02).
+    pub fn export_calendar_ics(&self, workpack_id: WorkpackId) -> Result<String, CommandError> {
+        let state = self.service.view(workpack_id)?.state;
+        let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(crate::error::ErrorCode::NotFound))?;
+        let now = self.clock.now();
+        let payload = ExternalPayload::for_tender(tender, now)
+            .ok_or_else(|| CommandError::new(crate::error::ErrorCode::Refused))?;
+        let deadline_alarms = deadline_reminder_times(&payload.deadline, &payload.deadline.tz);
+        let milestones: Vec<MilestoneEntry> = state
+            .milestones
+            .values()
+            .map(|m| MilestoneEntry {
+                milestone_id: m.milestone_id,
+                due_at: m.due_at,
+                alarms: milestone_reminder_times(m.due_at, &payload.deadline),
+            })
+            .collect();
+        let sequence = u32::try_from(state.deadline_changes.len()).unwrap_or(u32::MAX);
+        Ok(render_ics(&CalendarRequest {
+            tender_id: workpack_id,
+            payload: &payload,
+            deadline_alarms: &deadline_alarms,
+            milestones: &milestones,
+            sequence,
+            stamped_at: now,
+        }))
+    }
+
+    /// Evaluates overdue missing items (E-09/N-09), expiring evidence within 30 days (N-20),
+    /// and upcoming shred windows within 7 days (N-18), persisting deduplicated in-app alerts.
+    pub fn evaluate_in_app_alerts(&self, workpack_id: WorkpackId, now: UtcMillis) -> PortResult<usize> {
+        let state = self.service.view(workpack_id).map_err(|_| DATA_DIR_UNAVAILABLE)?.state;
+        let today = now.date_in(&self.time_zone);
+        let mut added = 0usize;
+        for item in state.missing_items.values() {
+            if item.status.is_open()
+                && let Some(due) = item.due_date
+                && today > due
+            {
+                let alert = InAppAlert {
+                    alert_id: self.ids.next(),
+                    tender_id: Some(workpack_id),
+                    code: "N-09".to_owned(),
+                    recipient_key: Some(item.owner_key_id),
+                    summary: format!("Missing item overdue since {due}: {}", item.brief),
+                    created_at: now,
+                    acknowledged_at: None,
+                    dedupe_key: format!("N-09/{}/{}", item.item_id, due),
+                };
+                if self.store.record_in_app_alert(&alert)? {
+                    added += 1;
+                }
+            }
+        }
+        let thirty_days_later =
+            UtcMillis::new(now.get().saturating_add(30 * 86_400_000)).map_or(today, |ts| ts.date_in(&self.time_zone));
+        for req in state.requirements.values() {
+            if !req.is_live() {
+                continue;
+            }
+            for ev in &req.evidence {
+                if let Some(exp) = ev.expires_on
+                    && exp >= today
+                    && exp <= thirty_days_later
+                {
+                    let alert = InAppAlert {
+                        alert_id: self.ids.next(),
+                        tender_id: Some(workpack_id),
+                        code: "N-20".to_owned(),
+                        recipient_key: None,
+                        summary: format!(
+                            "Evidence for {} expires on {exp}",
+                            req.clause_ref.as_deref().unwrap_or("requirement")
+                        ),
+                        created_at: now,
+                        acknowledged_at: None,
+                        dedupe_key: format!("N-20/{}/{exp}", req.req_id),
+                    };
+                    if self.store.record_in_app_alert(&alert)? {
+                        added += 1;
+                    }
+                }
+            }
+        }
+        if let Some(tender) = state.tender.as_ref()
+            && let Some(until) = tender.retention_until
+        {
+            let seven_days = 7 * 86_400_000_i64;
+            if until.get().saturating_sub(now.get()) <= seven_days && until.get() > now.get() {
+                let alert = InAppAlert {
+                    alert_id: self.ids.next(),
+                    tender_id: Some(workpack_id),
+                    code: "N-18".to_owned(),
+                    recipient_key: None,
+                    summary: format!("Scheduled retention shred approaches for {}", tender.title),
+                    created_at: now,
+                    acknowledged_at: None,
+                    dedupe_key: format!("N-18/{workpack_id}/{}", until.get()),
+                };
+                if self.store.record_in_app_alert(&alert)? {
+                    added += 1;
+                }
+            }
+        }
+        Ok(added)
     }
 
     /// The reminder rows of one Work Pack, cancelled ones included, as the engine reads them.
@@ -232,16 +343,14 @@ impl App {
         self.store.apply_reminder_tick(&decided.cancel, &decided.escalate, &create, now)
     }
 
-    /// The row's attempts, oldest first, as the engine's retry rules read them. The log never
-    /// leaves this PC, so each attempt was this PC's.
     fn attempts(&self, notification_id: NotificationId) -> PortResult<Vec<Attempt>> {
-        let device_id = self.device_id();
+        let local_device = self.device_id();
         let logged = self.store.reminder_log(notification_id)?;
         Ok(logged
             .into_iter()
             .filter_map(|attempt| {
                 let route = serde_json::from_value(serde_json::Value::String(attempt.route?)).ok()?;
-                Some(Attempt { device_id, route, at: attempt.at })
+                Some(Attempt { device_id: attempt.device_id.unwrap_or(local_device), route, at: attempt.at })
             })
             .collect())
     }

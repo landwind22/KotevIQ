@@ -233,6 +233,7 @@ fn e_10_a_failed_send_is_tried_again_at_its_retry_time_and_both_attempts_are_log
     let retried = deliver(&team.authority, &[&email, &push], plus(D7, 15 * MINUTE));
     let ids: Vec<_> = retried.iter().map(|d| (d.notification_id, d.outcome.clone())).collect();
     assert_eq!(ids, [(failed.notification_id, Ok("Email-ref-2".into()))], "email waits fifteen minutes to retry");
+    let auth_dev = Some(team.authority.app().device_id());
     assert_eq!(
         log(&team.authority, failed),
         [
@@ -240,13 +241,15 @@ fn e_10_a_failed_send_is_tried_again_at_its_retry_time_and_both_attempts_are_log
                 at: ts(D7),
                 route: Some("email".into()),
                 late: false,
-                outcome: Err("unavailable: smtp timeout".into())
+                outcome: Err("unavailable: smtp timeout".into()),
+                device_id: auth_dev,
             },
             LoggedAttempt {
                 at: plus(D7, 15 * MINUTE),
                 route: Some("email".into()),
                 late: false,
-                outcome: Ok("Email-ref-2".into())
+                outcome: Ok("Email-ref-2".into()),
+                device_id: auth_dev,
             },
         ]
     );

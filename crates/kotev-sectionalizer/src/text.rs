@@ -258,10 +258,18 @@ const ABBREVIATIONS: &[&str] = &[
     "rev",
 ];
 
+const LABEL_NOUNS: &[&str] = &[
+    "form", "annex", "appendix", "schedule", "section", "part", "volume", "lot", "class", "grade", "option",
+    "category", "envelope", "table", "exhibit", "figure", "item",
+];
+
 fn ends_with_abbreviation(before: &str) -> bool {
-    let last = before.rsplit(' ').next().unwrap_or_default();
+    let mut parts = before.rsplit(' ');
+    let last = parts.next().unwrap_or_default();
+    let prev = parts.next().unwrap_or_default().trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let last = last.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    let initial = last.chars().count() == 1 && last.chars().all(char::is_alphabetic);
+    let initial =
+        last.chars().count() == 1 && last.chars().all(char::is_alphabetic) && !LABEL_NOUNS.contains(&prev.as_str());
     initial || ABBREVIATIONS.contains(&last.as_str())
 }
 

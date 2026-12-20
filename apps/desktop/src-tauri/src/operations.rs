@@ -1,0 +1,390 @@
+//! Field operations, governance, intake, Q&A interrogation, security ceremonies,
+//! audit export, local heritage folder indexing, app lock, and Success Log views.
+
+use std::num::NonZeroU32;
+
+use kotev_app::ports::{ParsedDocument, ParsedPage};
+use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, RequirementOverridden};
+use kotev_domain::ids::{DocId, ReqId, WorkpackId};
+use kotev_domain::tender::{DocKind, NonEmptyText, RequirementStatus, Sha256Hex};
+use kotev_domain::time::{Deadline, TzName, UtcMillis};
+use kotev_sectionalizer::AnswerStatus;
+use kotev_store::{FolderRuleKind, InAppAlert, TenderOutcome};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+use crate::app::App;
+use crate::app_lock::AppLockStatus;
+use crate::disk_encryption::DiskEncryptionStatus;
+use crate::error::{CommandError, ErrorCode};
+use crate::indexer::IndexSummary;
+
+const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
+const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeritageFolderView {
+    pub folder_path: String,
+    pub rule: &'static str,
+    pub updated_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InAppAlertView {
+    pub code: String,
+    pub summary: String,
+    pub created_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuccessLogView {
+    pub tender_id: WorkpackId,
+    pub title: String,
+    pub outcome: &'static str,
+    pub score_bps: Option<u16>,
+    pub debrief: String,
+    pub baseline_hours: u32,
+    pub actual_hours: u32,
+    pub hours_saved: u32,
+    pub recorded_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OperationsOverviewView {
+    pub tender_id: WorkpackId,
+    pub tender_title: String,
+    pub critical: bool,
+    pub deadline_confirmed: bool,
+    pub disk_encryption: DiskEncryptionStatus,
+    pub app_lock: AppLockStatus,
+    pub activation_challenge: String,
+    pub audit_chain_valid: bool,
+    pub external_send_count: u64,
+    pub heritage_folders: Vec<HeritageFolderView>,
+    pub locked_files: Vec<String>,
+    pub in_app_alerts: Vec<InAppAlertView>,
+    pub success_log: Vec<SuccessLogView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InterrogationAnswerView {
+    pub status: &'static str,
+    pub req_id: Option<ReqId>,
+    pub clause_ref: Option<String>,
+    pub page: Option<u32>,
+    pub evidence_count: u32,
+    pub confidence: &'static str,
+    pub needs_review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IngestResultView {
+    pub doc_id: DocId,
+    pub requirements_added: u32,
+    pub superseded_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexSummaryView {
+    pub files_scanned: u32,
+    pub files_indexed: u32,
+    pub files_skipped_unchanged: u32,
+    pub files_skipped_private: u32,
+    pub files_locked: u32,
+    pub chunks_written: u32,
+}
+
+impl From<IndexSummary> for IndexSummaryView {
+    fn from(s: IndexSummary) -> Self {
+        Self {
+            files_scanned: s.files_scanned,
+            files_indexed: s.files_indexed,
+            files_skipped_unchanged: s.files_skipped_unchanged,
+            files_skipped_private: s.files_skipped_private,
+            files_locked: s.files_locked,
+            chunks_written: s.chunks_written,
+        }
+    }
+}
+
+impl App {
+    /// Returns the consolidated Operations, Governance & Security overview for the active tender.
+    pub fn operations_overview(&self, tender_id: WorkpackId) -> Result<OperationsOverviewView, CommandError> {
+        if !self.actor()?.runs_the_bid() {
+            return Err(NOT_ALLOWED);
+        }
+        let state = self.service.view(tender_id)?.state;
+        let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
+        let _ = self.evaluate_in_app_alerts(tender_id, self.clock.now());
+        let heritage_folders = self
+            .store
+            .heritage_folders()?
+            .into_iter()
+            .map(|f| HeritageFolderView { folder_path: f.folder_path, rule: f.rule.as_str(), updated_at: f.updated_at })
+            .collect();
+        let in_app_alerts = self
+            .store
+            .in_app_alerts(Some(tender_id))?
+            .into_iter()
+            .map(|a| InAppAlertView { code: a.code, summary: a.summary, created_at: a.created_at })
+            .collect();
+        let success_log = self
+            .store
+            .success_logs()?
+            .into_iter()
+            .map(|s| SuccessLogView {
+                tender_id: s.tender_id,
+                title: s.title,
+                outcome: s.outcome.as_str(),
+                score_bps: s.score_bps,
+                debrief: s.debrief,
+                baseline_hours: s.baseline_hours,
+                actual_hours: s.actual_hours,
+                hours_saved: s.baseline_hours.saturating_sub(s.actual_hours),
+                recorded_at: s.recorded_at,
+            })
+            .collect();
+        Ok(OperationsOverviewView {
+            tender_id,
+            tender_title: tender.title.as_str().to_owned(),
+            critical: tender.critical,
+            deadline_confirmed: tender.confirmed.is_some(),
+            disk_encryption: self.disk_encryption_status(),
+            app_lock: self.app_lock_status()?,
+            activation_challenge: self.activation_challenge()?,
+            audit_chain_valid: self.verify_audit_log().is_ok(),
+            external_send_count: self.store.external_send_count()?,
+            heritage_folders,
+            locked_files: self.store.locked_file_names()?,
+            in_app_alerts,
+            success_log,
+        })
+    }
+
+    /// Confirms or updates the tender's submission deadline (C-06, C-18, E-02, N-02).
+    pub fn confirm_or_change_deadline(
+        &self,
+        tender_id: WorkpackId,
+        deadline_ms: i64,
+        tz: &str,
+        submission_method: &str,
+    ) -> Result<OperationsOverviewView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let at = UtcMillis::new(deadline_ms).map_err(|_| INVALID)?;
+        let zone = TzName::parse(tz).map_err(|_| INVALID)?;
+        let deadline = Deadline { at, tz: zone };
+        let state = self.service.view(tender_id)?.state;
+        let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
+        if tender.confirmed.is_none() {
+            let method = NonEmptyText::new(submission_method).map_err(|_| INVALID)?;
+            self.execute(
+                tender_id,
+                EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: method }),
+            )?;
+        } else {
+            let change_id = self.ids.next().into();
+            self.execute(
+                tender_id,
+                EventBody::DeadlineChanged(DeadlineChanged { change_id, deadline, source_doc_id: None }),
+            )?;
+        }
+        let now = self.clock.now();
+        let alert = InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: Some(tender_id),
+            code: "N-02".to_owned(),
+            recipient_key: None,
+            summary: format!("Submission deadline updated for {}", tender.title),
+            created_at: now,
+            acknowledged_at: None,
+            dedupe_key: format!("N-02/{tender_id}/{deadline_ms}"),
+        };
+        let _ = self.store.record_in_app_alert(&alert);
+        self.operations_overview(tender_id)
+    }
+
+    /// Answers a free-text question over the active tender without fabricating status (FR-97, UC-14).
+    pub fn interrogate_tender_view(
+        &self,
+        tender_id: WorkpackId,
+        question: &str,
+    ) -> Result<InterrogationAnswerView, CommandError> {
+        let trimmed = question.trim();
+        if trimmed.is_empty() {
+            return Err(INVALID);
+        }
+        let ans = self.interrogate_tender(tender_id, trimmed)?;
+        let status = match ans.status {
+            AnswerStatus::Met => "met",
+            AnswerStatus::PartlyMet => "partly_met",
+            AnswerStatus::NotMet => "not_met",
+            AnswerStatus::NotFound => "not_found",
+        };
+        let confidence = match ans.confidence {
+            kotev_domain::tender::Confidence::High => "high",
+            kotev_domain::tender::Confidence::Medium => "medium",
+            kotev_domain::tender::Confidence::Low => "low",
+        };
+        Ok(InterrogationAnswerView {
+            status,
+            req_id: ans.req_id,
+            clause_ref: ans.source.as_ref().and_then(|s| s.clause_ref.clone()),
+            page: ans.source.as_ref().map(|s| s.page.get()),
+            evidence_count: u32::try_from(ans.evidence.len()).unwrap_or(u32::MAX),
+            confidence,
+            needs_review: ans.needs_review(),
+        })
+    }
+
+    /// Exports the signed, hash-chained local audit log as UTF-8 JSON (C-14, FR-73).
+    pub fn export_audit_log_json(&self) -> Result<String, CommandError> {
+        let bytes = self.export_audit_log().map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
+        String::from_utf8(bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
+    }
+
+    /// Adds or updates a local Heritage folder rule and returns the refreshed list (FR-10, UC-03).
+    pub fn save_heritage_folder_view(
+        &self,
+        folder_path: &str,
+        allow: bool,
+    ) -> Result<Vec<HeritageFolderView>, CommandError> {
+        let trimmed = folder_path.trim();
+        if trimmed.is_empty() {
+            return Err(INVALID);
+        }
+        let rule = if allow { FolderRuleKind::Allow } else { FolderRuleKind::Exclude };
+        self.store.save_heritage_folder(trimmed, rule, self.clock.now())?;
+        Ok(self
+            .store
+            .heritage_folders()?
+            .into_iter()
+            .map(|f| HeritageFolderView { folder_path: f.folder_path, rule: f.rule.as_str(), updated_at: f.updated_at })
+            .collect())
+    }
+
+    /// Runs incremental read-only Heritage indexing over configured folders (FR-11, UC-03, N-15).
+    pub fn run_heritage_index_view(&self) -> Result<IndexSummaryView, CommandError> {
+        Ok(self.index_heritage_folders()?.into())
+    }
+
+    /// Records the Authority's logged override reason on a requirement (C-04, C-10).
+    pub fn override_requirement_view(
+        &self,
+        tender_id: WorkpackId,
+        req_id: ReqId,
+        status: RequirementStatus,
+        reason: NonEmptyText,
+    ) -> Result<OperationsOverviewView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        self.execute(tender_id, EventBody::RequirementOverridden(RequirementOverridden { req_id, status, reason }))?;
+        self.operations_overview(tender_id)
+    }
+
+    /// Toggles the tender's critical flag for full-window SMS reminders (FR-90).
+    pub fn toggle_critical_flag_view(
+        &self,
+        tender_id: WorkpackId,
+        critical: bool,
+    ) -> Result<OperationsOverviewView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        self.execute(tender_id, EventBody::CriticalFlagSet(CriticalFlagSet { critical }))?;
+        self.operations_overview(tender_id)
+    }
+
+    /// Records the final tender outcome and archives the Success Log entry (FR-50, FR-98, UC-15, E-05).
+    pub fn record_outcome_view(
+        &self,
+        tender_id: WorkpackId,
+        outcome: &str,
+        debrief: &str,
+        baseline_hours: u32,
+        actual_hours: u32,
+    ) -> Result<OperationsOverviewView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let parsed = TenderOutcome::parse(outcome).map_err(|_| INVALID)?;
+        self.record_outcome_and_archive(tender_id, parsed, debrief.trim().to_owned(), baseline_hours, actual_hours)?;
+        self.operations_overview(tender_id)
+    }
+
+    /// Ingests plain text or Markdown of a tender document or addendum and extracts requirements (FR-01, FR-02, FR-06, E-03).
+    pub fn ingest_document_text_view(
+        &self,
+        tender_id: WorkpackId,
+        file_name: &str,
+        amends: Option<DocId>,
+        text: &str,
+    ) -> Result<IngestResultView, CommandError> {
+        let clean_name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name).trim();
+        let name = NonEmptyText::new(clean_name).map_err(|_| INVALID)?;
+        if text.trim().is_empty() {
+            return Err(INVALID);
+        }
+        let sha256 = Sha256Hex::parse(&hex::encode(Sha256::digest(text.as_bytes()))).map_err(|_| INVALID)?;
+        let pages: Vec<ParsedPage> = text
+            .split('\u{c}')
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let num = NonZeroU32::new(u32::try_from(i + 1).ok()?)?;
+                Some(ParsedPage { number: num, text: p.to_owned(), heading_path: Vec::new(), ocr_used: false })
+            })
+            .collect();
+        let parsed = ParsedDocument { sha256, pages };
+        let kind = if amends.is_some() {
+            let next_no = self
+                .service
+                .view(tender_id)?
+                .state
+                .documents
+                .values()
+                .filter_map(|d| match d.kind {
+                    DocKind::Addendum { addendum_no } => Some(addendum_no),
+                    DocKind::Main | DocKind::Annex => None,
+                })
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            DocKind::Addendum { addendum_no: next_no }
+        } else {
+            DocKind::Main
+        };
+        let (doc_id, added, superseded) = self.ingest_tender_document(tender_id, name, kind, &parsed, None)?;
+        Ok(IngestResultView {
+            doc_id,
+            requirements_added: u32::try_from(added).unwrap_or(u32::MAX),
+            superseded_count: u32::try_from(superseded).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Configures, locks, or unlocks the local passcode lock (FR-74).
+    pub fn app_lock_action_view(
+        &self,
+        action: &str,
+        passcode: Option<&str>,
+        timeout_minutes: Option<u32>,
+    ) -> Result<AppLockStatus, CommandError> {
+        match action {
+            "status" => Ok(self.app_lock_status()?),
+            "lock" => Ok(self.lock_app_now()?),
+            "configure" => {
+                let code = passcode.ok_or(INVALID)?;
+                Ok(self.configure_app_lock(code, timeout_minutes.unwrap_or(15))?)
+            }
+            "unlock" => {
+                let code = passcode.ok_or(INVALID)?;
+                if !self.unlock_app(code)? {
+                    return Err(NOT_ALLOWED);
+                }
+                Ok(self.app_lock_status()?)
+            }
+            _ => Err(INVALID),
+        }
+    }
+}

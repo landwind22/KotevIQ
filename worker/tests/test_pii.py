@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 import time
+import types
 
 import pytest
 
@@ -52,5 +54,21 @@ def test_the_rule_based_detector_says_it_does_not_replace_presidio() -> None:
 
 
 def test_presidio_is_absent_when_not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    pii.presidio_detector.cache_clear()
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     assert pii.presidio_detector() is None
+    pii.presidio_detector.cache_clear()
+
+
+def test_presidio_init_failure_falls_back_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    pii.presidio_detector.cache_clear()
+    fake_mod = types.ModuleType("presidio_analyzer")
+
+    def boom() -> object:
+        raise OSError("missing spacy model en_core_web_lg")
+
+    fake_mod.AnalyzerEngine = boom  # type: ignore[attr-defined]
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setitem(sys.modules, "presidio_analyzer", fake_mod)
+    assert pii.presidio_detector() is None
+    pii.presidio_detector.cache_clear()

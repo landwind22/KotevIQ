@@ -1,14 +1,14 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ErrorComponentProps, Link, Outlet, useNavigate, useRouter } from "@tanstack/react-router";
-import { type ReactNode, Suspense, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ContractError } from "../bindings/api";
+import { ContractError, CoreRefusal } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
 import { useApi, useNow, useSampleController, useSession } from "../shared/core";
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { Button } from "../shared/ui/button";
-import { AlertIcon, BlockedIcon } from "../shared/ui/icons";
+import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 
 const STALE_AFTER = 24 * 3_600_000;
@@ -306,10 +306,84 @@ export function NoTender() {
   );
 }
 
+export function LockScreen() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const router = useRouter();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const headingId = useId();
+  const [passcode, setPasscode] = useState("");
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const unlockMutation = useMutation({
+    mutationFn: (code: string) => api.appLockAction({ action: "unlock", passcode: code, timeoutMinutes: null }),
+    onSuccess: async () => {
+      setPasscode("");
+      setFeedback(null);
+      queryClient.clear();
+      await navigate({ to: "/" });
+      await router.invalidate();
+    },
+    onError: () => setFeedback(t("operations.lock.wrongPasscode")),
+  });
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (passcode.trim()) unlockMutation.mutate(passcode);
+  };
+
+  return (
+    <section aria-labelledby={headingId} className="mx-auto max-w-md border border-rule-strong bg-sheet p-6">
+      <div className="mb-3 flex items-center gap-2">
+        <LockIcon />
+        <h1 id={headingId} className="font-semibold text-2xl">
+          {t("lockScreen.title")}
+        </h1>
+      </div>
+      <p className="mb-4 text-ink-2 text-sm">{t("lockScreen.body")}</p>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-ink-2">{t("operations.lock.unlockLabel")}</span>
+          <input
+            type="password"
+            value={passcode}
+            onChange={(e) => setPasscode(e.target.value)}
+            minLength={6}
+            required
+            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
+          />
+        </label>
+        <div>
+          <Button type="submit" disabled={unlockMutation.isPending}>
+            {t("operations.lock.unlockButton")}
+          </Button>
+        </div>
+      </form>
+      {feedback && (
+        <p role="status" className="mt-3 font-medium text-nogo text-sm">
+          {feedback}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function ErrorScreen({ error }: ErrorComponentProps) {
   const { t } = useTranslation();
   const router = useRouter();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const isLocked = error instanceof CoreRefusal && error.code === "denied";
+  useEffect(() => {
+    if (isLocked) {
+      void queryClient.cancelQueries();
+      void navigate({ to: "/locked", replace: true }).then(() => {
+        queryClient.removeQueries();
+      });
+    }
+  }, [isLocked, navigate, queryClient]);
+  if (isLocked) return null;
   const retry = () => {
     void queryClient.resetQueries().then(() => router.invalidate());
   };

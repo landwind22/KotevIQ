@@ -2637,6 +2637,7 @@ name = "kotev-desktop"
 version = "0.1.0"
 dependencies = [
  "dbus-secret-service",
+ "hex",
  "jiff 1.0.3",
  "kotev-ai",
  "kotev-app",
@@ -2645,18 +2646,23 @@ dependencies = [
  "kotev-deadline",
  "kotev-domain",
  "kotev-heritage",
+ "kotev-licensing",
+ "kotev-notify",
  "kotev-polish",
  "kotev-readiness",
  "kotev-sectionalizer",
  "kotev-store",
  "kotev-sync",
  "kotev-testkit",
+ "kotev-worker-client",
  "rfd",
  "security-framework",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "specta",
  "specta-typescript",
+ "subtle",
  "tauri",
  "tauri-build",
  "tauri-plugin-shell",
@@ -2827,11 +2833,14 @@ dependencies = [
 name = "kotev-worker-client"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "hex",
  "jsonschema",
  "kotev-app",
  "kotev-domain",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tracing",
 ]
@@ -2842,7 +2851,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
+ "hex",
  "http-body-util",
+ "jiff 1.0.3",
  "kotev-app",
  "kotev-crypto",
  "kotev-domain",
@@ -2850,14 +2861,18 @@ dependencies = [
  "kotev-store",
  "kotev-sync",
  "kotev-testkit",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tower",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

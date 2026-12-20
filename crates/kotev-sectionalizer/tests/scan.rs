@@ -676,3 +676,25 @@ Clauses 7.1 and 7.2 are withdrawn.";
     assert_eq!(deleted, ["4.2.3", "7.1", "7.2"]);
     assert!(found.stripped.iter().all(|s| s.reason == StripReason::AmendmentInstruction));
 }
+
+#[test]
+fn fr_02_non_colon_below_lead_in_and_spec_guarantee_table_extract_rows_cleanly() {
+    let found = scanned(vec![page(
+        9,
+        "8.1 Your submission must include the items below, in this order.\n\n\
+         Section   Item                              Format\n\
+         A         Signed cover letter               PDF\n\
+         B         HSE management plan               PDF\n\n\
+         9.1 Failing any process guarantee below will result in disqualification.\n\n\
+         Parameter              Guaranteed Value    Unit\n\
+         Effluent turbidity     <= 1.0              NTU\n\
+         Plant availability     >= 98.5             %\n\n\
+         9.2 Submit pricing in Form E. Unsigned pricing sheets will be rejected.",
+    )]);
+    let quotes: Vec<(&str, Strength)> = found.candidates.iter().map(|c| (c.quote.as_str(), c.strength)).collect();
+    assert!(quotes.contains(&("A Signed cover letter PDF", Strength::Mandatory)));
+    assert!(quotes.contains(&("B HSE management plan PDF", Strength::Mandatory)));
+    assert!(quotes.contains(&("Effluent turbidity <= 1.0 NTU", Strength::Disqualifying)));
+    assert!(quotes.contains(&("Plant availability >= 98.5 %", Strength::Disqualifying)));
+    assert!(quotes.contains(&("Unsigned pricing sheets will be rejected.", Strength::Disqualifying)));
+}

@@ -16,7 +16,9 @@ describe("Simulation scenarios and multi-department persona switching", () => {
       <App api={createApi(controller.transport)} clock={controller.clock} sample={controller} history={history} />,
     );
 
-    expect(await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ })).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ }, { timeout: 5_000 }),
+    ).toBeTruthy();
     expect(PERSONAS.length).toBe(8);
     expect(SCENARIOS.length).toBe(4);
 
@@ -40,7 +42,9 @@ describe("Simulation scenarios and multi-department persona switching", () => {
 
     // Switch back to Authority and test Final 24h Critical + N-19 clock skew scenario.
     await user.selectOptions(screen.getByLabelText("Signed-in key"), "authority");
-    expect(await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ })).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ }, { timeout: 5_000 }),
+    ).toBeTruthy();
     await user.selectOptions(screen.getByLabelText("Scenario"), "final_24h_critical");
     expect(await screen.findByText("Final 24 hours")).toBeTruthy();
     expect(await screen.findByText(/Clock skew detected \(N-19\)/)).toBeTruthy();

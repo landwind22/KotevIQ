@@ -7,6 +7,8 @@ code and message, and the loop ends only when stdin closes.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -14,19 +16,26 @@ import sys
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from enum import IntEnum
 from typing import IO, Final
 
-from kotev_worker import docling_backend, parse
+from kotev_worker import docling_backend, docx, parse, pii
 from kotev_worker.builtin import BuiltinBackend
 
 MAX_REQUEST_BYTES: Final = 1 << 20
 MAX_REPLY_BYTES: Final = 64 << 20
 MAX_PATH_CHARS: Final = 4096
+MAX_REDACT_CHARS: Final = 512_000
+MAX_DOCX_PARAGRAPHS: Final = 5_000
 MAX_ID: Final = (1 << 53) - 1
 _DISCARD_CHUNK: Final = 1 << 16
 
 log = logging.getLogger("kotev_worker")
+
+
+class _InvalidParams(Exception):
+    pass
 
 
 class Code(IntEnum):
@@ -44,15 +53,80 @@ class Code(IntEnum):
     FILE_NOT_FOUND = -32005
 
 
-Handler = Callable[[str], Mapping[str, object]]
+Handler = Callable[[Mapping[str, object]], Mapping[str, object]]
 Reply = dict[str, object]
 
 
 def methods(backends: Sequence[parse.Backend]) -> dict[str, Handler]:
     return {
-        "preflight": lambda path: parse.preflight_file(path, backends),
-        "parse": lambda path: parse.parse_file(path, backends),
+        "preflight": lambda params: parse.preflight_file(_require_path(params), backends),
+        "parse": lambda params: parse.parse_file(_require_path(params), backends),
+        "build_docx": _build_docx_handler,
+        "redact_pii": _redact_pii_handler,
     }
+
+
+def _require_path(params: Mapping[str, object]) -> str:
+    path = _path_param(params)
+    if path is None:
+        raise _InvalidParams
+    return path
+
+
+def _parse_insertion(raw: object) -> docx.Insertion | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.keys() != {"author", "at"}:
+        raise _InvalidParams
+    author, at_raw = raw["author"], raw["at"]
+    if not isinstance(author, str) or not isinstance(at_raw, str) or not author.strip():
+        raise _InvalidParams
+    try:
+        parsed_at = datetime.fromisoformat(at_raw)
+        return docx.Insertion(author=author, at=parsed_at)
+    except ValueError as err:
+        raise _InvalidParams from err
+
+
+def _parse_paragraph(raw: object) -> docx.Paragraph:
+    if not isinstance(raw, dict) or raw.keys() != {"runs"} or not isinstance(raw["runs"], list):
+        raise _InvalidParams
+    runs: list[docx.Run] = []
+    for item in raw["runs"]:
+        if not isinstance(item, dict) or not set(item).issubset({"text", "inserted"}) or "text" not in item:
+            raise _InvalidParams
+        text = item["text"]
+        if not isinstance(text, str):
+            raise _InvalidParams
+        runs.append(docx.Run(text=text, inserted=_parse_insertion(item.get("inserted"))))
+    return docx.Paragraph(runs=tuple(runs))
+
+
+def _build_docx_handler(params: Mapping[str, object]) -> Mapping[str, object]:
+    if params.keys() != {"paragraphs"} or not isinstance(params["paragraphs"], list):
+        raise _InvalidParams
+    raw_paragraphs = params["paragraphs"]
+    if len(raw_paragraphs) > MAX_DOCX_PARAGRAPHS:
+        raise parse.Refusal("too_large")
+    paragraphs = [_parse_paragraph(item) for item in raw_paragraphs]
+    content = docx.write_docx(paragraphs)
+    return {
+        "docx_base64": base64.b64encode(content).decode("ascii"),
+        "sha256": hashlib.sha256(content).hexdigest(),
+    }
+
+
+def _redact_pii_handler(params: Mapping[str, object]) -> Mapping[str, object]:
+    if params.keys() != {"text"} or not isinstance(params["text"], str):
+        raise _InvalidParams
+    text = params["text"]
+    if len(text) > MAX_REDACT_CHARS:
+        raise parse.Refusal("too_large")
+    presidio = pii.presidio_detector()
+    detector: pii.Detector = presidio if presidio is not None else pii.RuleBasedDetector()
+    engine = "presidio" if presidio is not None else "rule_based"
+    result = pii.redact(text, detector)
+    return {"text": result.text, "redactions": result.count, "engine": engine}
 
 
 def handle(line: bytes, handlers: Mapping[str, Handler]) -> Reply | None:
@@ -76,10 +150,10 @@ def _dispatch(request_id: int, request: dict[str, object], handlers: Mapping[str
     handler = handlers.get(method) if isinstance(method, str) else None
     if handler is None:
         return _error(request_id, Code.METHOD_NOT_FOUND)
-    path = _path_param(request.get("params"))
-    if path is None:
+    params = request.get("params")
+    if not isinstance(params, dict):
         return _error(request_id, Code.INVALID_PARAMS)
-    return _call(request_id, str(method), handler, path)
+    return _call(request_id, str(method), handler, params)
 
 
 def _path_param(params: object) -> str | None:
@@ -92,10 +166,12 @@ def _path_param(params: object) -> str | None:
     return path if os.path.isabs(path) else None
 
 
-def _call(request_id: int, method: str, handler: Handler, path: str) -> Reply:
+def _call(request_id: int, method: str, handler: Handler, params: Mapping[str, object]) -> Reply:
     started = time.monotonic()
     try:
-        result = dict(handler(path))
+        result = dict(handler(params))
+    except _InvalidParams:
+        code = Code.INVALID_PARAMS
     except parse.Refusal as refusal:
         code = Code[refusal.reason.upper()]
     except Exception as error:  # noqa: BLE001 - a parser bug must cost one reply, not the worker

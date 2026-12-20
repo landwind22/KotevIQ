@@ -1,8 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useState } from "react";
 import { I18nextProvider } from "react-i18next";
-import type { Api } from "../bindings/api";
+import { type Api, CoreRefusal } from "../bindings/api";
 import type { SampleController } from "../bindings/sample-scenarios";
 import { CoreProvider } from "../shared/core";
 import { createI18n } from "../shared/i18n";
@@ -20,10 +20,27 @@ export interface AppProps {
 
 export function App({ api, language = "en", history, clock, sample, onMissingKey }: AppProps) {
   const [{ queryClient, router, i18n }] = useState(() => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 10_000 } } });
+    let appRouter: ReturnType<typeof createAppRouter> | null = null;
+    const onError = (error: Error) => {
+      if (error instanceof CoreRefusal && error.code === "denied" && appRouter) {
+        if (appRouter.state.location.pathname === "/locked") return;
+        void queryClient.cancelQueries();
+        void appRouter.navigate({ to: "/locked", replace: true }).then(() => {
+          queryClient.removeQueries();
+        });
+      }
+    };
+    const queryClient = new QueryClient({
+      queryCache: new QueryCache({ onError }),
+      mutationCache: new MutationCache({ onError }),
+      defaultOptions: {
+        queries: { retry: false, staleTime: 10_000, refetchOnReconnect: false, refetchOnWindowFocus: false },
+      },
+    });
+    appRouter = createAppRouter({ api, queryClient }, history);
     return {
       queryClient,
-      router: createAppRouter({ api, queryClient }, history),
+      router: appRouter,
       i18n: createI18n(language, onMissingKey),
     };
   });

@@ -2,7 +2,7 @@
 
 This page shows how to get from a question about KotevIQ to the evidence that answers it: from a
 requirement, a decision, a threat or an operation to the code and the test. It also lists the
-limits that are admitted and still open. It describes the tree on 2026-12-04.
+limits that are admitted and still open. It describes the tree on 2026-12-20.
 
 ## Follow one of five chains
 
@@ -29,19 +29,19 @@ Each row gives the records to read in order, where the code is and where its tes
 | Tender rules | ADR-0004, ADR-0006, ADR-0007, ADR-0009, ADR-0025 | `crates/kotev-domain/src/state.rs`, `crates/kotev-readiness` | `crates/kotev-domain/tests/tender_rules.rs` |
 | The event fold | ADR-0004, ADR-0024, ADR-0032, ADR-0033, ADR-0041, ADR-0044, ADR-0048 | `crates/kotev-domain/src/fold.rs` | `crates/kotev-domain/tests/fold_scenarios.rs`, `crates/kotev-domain/tests/fold_invariants.rs`, `crates/kotev-domain/tests/fold_properties.rs` |
 | Names | ADR-0030 | `crates/kotev-crypto/src/names.rs` | `crates/kotev-app/tests/service.rs` |
-| Keys and grants | ADR-0013, ADR-0044, ADR-0048, ADR-0051, ADR-0053 | `crates/kotev-sync/src/round.rs`, `crates/kotev-crypto/src/grant.rs` | `crates/kotev-sync/tests/key_management.rs`, `crates/kotev-sync/tests/review_44.rs`, `crates/kotev-sync/tests/review_53.rs` |
+| Keys and grants | ADR-0013, ADR-0044, ADR-0048, ADR-0051, ADR-0053, ADR-0055, ADR-0058 | `crates/kotev-sync/src/round.rs`, `crates/kotev-crypto/src/grant.rs`, `crates/kotev-crypto/src/object.rs` | `crates/kotev-sync/tests/key_management.rs`, `crates/kotev-sync/tests/review_44.rs`, `crates/kotev-sync/tests/review_53.rs` |
 | Devices and enrolment | ADR-0015, ADR-0016, ADR-0039 | `crates/kotev-sync/src/directory.rs`, `crates/kotev-crypto/src/directory.rs`, `apps/desktop/src-tauri/src/enrolment.rs` | `apps/desktop/src-tauri/tests/enrolment.rs`, `crates/kotev-sync/tests/key_management.rs` |
 | Sync and folder repair | ADR-0042, ADR-0045, ADR-0048, ADR-0054 | `crates/kotev-sync/src/round.rs`, `crates/kotev-sync/src/folder.rs` | `crates/kotev-sync/tests/sync.rs`, `crates/kotev-sync/tests/repair.rs`, `crates/kotev-sync/tests/review_54.rs`, `apps/desktop/src-tauri/tests/work_pack_folder.rs`, `apps/desktop/src-tauri/tests/review_54.rs` |
 | Succession: hand-over, take-over, re-anchor | ADR-0031, ADR-0034, ADR-0041, ADR-0043, ADR-0044, ADR-0047, ADR-0048, ADR-0049, ADR-0053 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-sync/src/round.rs`, `crates/kotev-app/src/service.rs`, `apps/desktop/src-tauri/src/app.rs` | `crates/kotev-sync/tests/succession.rs`, `apps/desktop/src-tauri/tests/succession.rs`, `crates/kotev-domain/tests/review_41.rs`, `crates/kotev-sync/tests/review_53.rs` |
 | Deletion | ADR-0034, ADR-0035, ADR-0044 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-app/src/service.rs` | `apps/desktop/src-tauri/tests/shred.rs`, `apps/desktop/src-tauri/tests/thief.rs` |
-| The hosted Work Pack | ADR-0014, ADR-0046, ADR-0050 | `services/workpack-api/src` | `services/workpack-api/tests` |
-| The local store | ADR-0029, ADR-0042 | `crates/kotev-store`, [data model](data-model.md) | `crates/kotev-store/tests` |
-| Local secrets and the start | ADR-0020, ADR-0036, ADR-0045, ADR-0047 | `apps/desktop/src-tauri/src/secrets.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/startup.rs`, `apps/desktop/src-tauri/tests/one_process.rs`, `apps/desktop/src-tauri/tests/secret_service.rs` |
-| The window and its commands | ADR-0023, ADR-0037, ADR-0038, ADR-0040 | `apps/desktop/src-tauri/src/shell.rs`, `apps/desktop/src-tauri/src/views.rs`, `apps/desktop/src` | `apps/desktop/src-tauri/tests/contract.rs` |
-| Reminders | ADR-0028, ADR-0029, ADR-0047 | `apps/desktop/src-tauri/src/reminders.rs`, `crates/kotev-deadline`, `crates/kotev-notify` | `apps/desktop/src-tauri/tests/reminders.rs` |
+| The hosted Work Pack & Sia storage | ADR-0014, ADR-0046, ADR-0050, ADR-0056, ADR-0058 | `services/workpack-api/src`, `services/workpack-api/src/sia_s3d.rs` | `services/workpack-api/tests`, `services/workpack-api/tests/sia_s3d.rs` |
+| The local store | ADR-0029, ADR-0042, ADR-0058 | `crates/kotev-store`, `crates/kotev-store/src/pilot.rs`, [data model](data-model.md) | `crates/kotev-store/tests`, `crates/kotev-store/tests/pilot.rs` |
+| Local secrets, disk encryption & app lock | ADR-0020, ADR-0036, ADR-0045, ADR-0047, ADR-0058 | `apps/desktop/src-tauri/src/secrets.rs`, `apps/desktop/src-tauri/src/disk_encryption.rs`, `apps/desktop/src-tauri/src/app_lock.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/startup.rs`, `apps/desktop/src-tauri/tests/one_process.rs`, `apps/desktop/src-tauri/tests/secret_service.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs` |
+| The window, operations & Heritage indexer | ADR-0023, ADR-0037, ADR-0038, ADR-0040, ADR-0058 | `apps/desktop/src-tauri/src/shell.rs`, `apps/desktop/src-tauri/src/views.rs`, `apps/desktop/src-tauri/src/operations.rs`, `apps/desktop/src-tauri/src/indexer.rs`, `apps/desktop/src` | `apps/desktop/src-tauri/tests/contract.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs`, `apps/desktop/src/features/operations/operations.test.tsx` |
+| Reminders | ADR-0028, ADR-0029, ADR-0047, ADR-0058 | `apps/desktop/src-tauri/src/reminders.rs`, `crates/kotev-deadline`, `crates/kotev-notify` | `apps/desktop/src-tauri/tests/reminders.rs` |
 | Clocks and alerts | ADR-0042, ADR-0048, ADR-0049 | `crates/kotev-app/src/service.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/clock.rs` |
-| Models and Mode B | ADR-0011, ADR-0019, ADR-0025, ADR-0028 | `crates/kotev-ai`, [model card](../MODEL_CARD.md) | `crates/kotev-ai/tests` |
-| Supply chain and releases | ADR-0010, ADR-0017, ADR-0021, ADR-0026 | `.github/workflows`, [how to verify a release](../runbooks/verify-a-release.md) | The CI jobs `supply-chain` and `static-analysis` |
+| Models, AIBOM and Mode B | ADR-0011, ADR-0019, ADR-0025, ADR-0028, ADR-0057, ADR-0058 | `crates/kotev-ai`, `scripts/export-aibom.mjs`, [model card](../MODEL_CARD.md) | `crates/kotev-ai/tests`, `scripts/export-aibom.test.mjs` |
+| Supply chain and releases | ADR-0010, ADR-0017, ADR-0021, ADR-0026, ADR-0058 | `.github/workflows`, `worker/kotev-worker.spec`, [how to verify a release](../runbooks/verify-a-release.md) | The CI jobs `supply-chain` and `static-analysis` |
 | Documentation | ADR-0001, ADR-0027, ADR-0052 | `scripts/check-doc-pointers.mjs` | `scripts/check-doc-pointers.test.mjs` |
 
 Every record is in the [decision index](../adr/README.md) under its number.
@@ -111,9 +111,8 @@ These limits are admitted in a record and no code closes them yet.
 | No screen shows the refusals of a take-over or of a key | ADR-0049 |
 | No screen shows what the window's last pass found | The [threat model](threat-model.md), B7 |
 | No route or address is stored, so each due external reminder is escalated to the Authority Desk | ADR-0047 |
-| Two PCs that run the window for one tender each act on a due reminder, because `reminder_log` holds no device for the standby-sender rule to read. Once a route is stored, each of them sends it | ADR-0029 |
 | A PC that holds no tender and whose directory file is deleted from the folder does not see a new tender until the folder changes again or the app starts again | ADR-0047 |
-| The Windows and macOS secret stores are type-checked and have never run | ADR-0023, ADR-0047 |
+| The macOS Keychain secret store is type-checked and has not yet run on macOS CI; Windows DPAPI roundtrip now runs on `verify (windows-2025)` | ADR-0023, ADR-0047, ADR-0058 |
 
 The [README](../../README.md#status) says what works today and what does not, in full.
 

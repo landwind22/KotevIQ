@@ -10,6 +10,7 @@
     "readiness": "Détail de la préparation",
     "finalPolish": "Finition",
     "alerts": "Alertes et envois",
+    "operations": "Opérations et gouvernance",
     "pilotMetrics": "Mesures du pilote"
   },
   "header": {
@@ -422,6 +423,114 @@
       "escalated_desk": "Escaladé au Bureau de l’Autorité"
     }
   },
+  "operations": {
+    "title": "Opérations et gouvernance",
+    "criticalActive": "Indicateur critique : ACTIF (SMS sur toute la fenêtre)",
+    "criticalInactive": "Indicateur critique : INACTIF",
+    "criticalOnNotice": "Indicateur critique activé pour l’escalade SMS.",
+    "criticalOffNotice": "Indicateur critique désactivé.",
+    "exportIcsButton": "Télécharger le calendrier (.ics)",
+    "exportAuditButton": "Exporter le journal d’audit signé",
+    "icsExported": "Fichier de rappel calendrier (.ics) exporté.",
+    "auditExported": "Journal d’audit signé et chaîné exporté.",
+    "securityTitle": "Sécurité de l’appareil et posture de conformité (FR-70, FR-74, FR-101, C-14)",
+    "diskEncryptionLabel": "Chiffrement disque OS (FR-101)",
+    "diskEncrypted": "Chiffré",
+    "diskUnencrypted": "Volume non chiffré",
+    "auditChainLabel": "Chaîne d’audit et envois Mode B (C-13, C-14)",
+    "auditValid": "Chaîne d’empreintes vérifiée",
+    "auditBroken": "Erreur d’intégrité de chaîne",
+    "externalSends": "Envois externes Mode B journalisés : {{n}}",
+    "challengeLabel": "Défi d’activation de licence hors ligne (FR-70)",
+    "lock": {
+      "title": "Verrouillage local par code secret (FR-74)",
+      "stateReady": "Actif (délai d’inactivité {{min}} min)",
+      "stateUnconfigured": "Non configuré",
+      "passcodeLabel": "Définir un code (6 caractères min.)",
+      "unlockLabel": "Saisir le code pour déverrouiller",
+      "timeoutLabel": "Délai d’inactivité (min)",
+      "saveButton": "Enregistrer le code",
+      "lockNowButton": "Verrouiller maintenant",
+      "unlockButton": "Déverrouiller",
+      "configuredNotice": "Verrouillage configuré avec un délai d’inactivité de {{min}} minutes.",
+      "wrongPasscode": "Code incorrect.",
+      "invalidPasscode": "Le code doit comporter au moins 6 caractères."
+    },
+    "qa": {
+      "title": "Interrogation conformité de l’appel d’offres (FR-97, UC-14)",
+      "subtitle": "Posez une question sur une clause ou une obligation. Les réponses s’appuient uniquement sur les exigences vérifiées et n’inventent jamais un statut.",
+      "inputLabel": "Question de conformité",
+      "placeholder": "ex. Certificat ISO 45001 ou Nigerian Content Plan",
+      "askButton": "Interroger",
+      "confidence": "Confiance : {{level}}",
+      "needsReview": "Relecture manuelle requise",
+      "sourceDetail": "Clause {{clause}}, page {{page}} · Pièces jointes : {{evidence}}",
+      "noSource": "Aucune exigence correspondante trouvée dans cet appel d’offres.",
+      "status": {
+        "met": "Satisfaite",
+        "partly_met": "Partiellement satisfaite",
+        "not_met": "Non satisfaite",
+        "not_found": "Non trouvée"
+      }
+    },
+    "intake": {
+      "title": "Import de documents et d’avenants (FR-01, FR-06, E-03)",
+      "fileNameLabel": "Nom d’affichage du document",
+      "addendumToggle": "Traiter comme un avenant",
+      "textLabel": "Texte du document ou de l’avenant",
+      "textPlaceholder": "Collez les clauses ou les lignes modifiées par l’avenant…",
+      "submitButton": "Importer et extraire",
+      "ingestedNotice": "{{added}} exigence(s) extraite(s), {{superseded}} remplacée(s).",
+      "failed": "Impossible d’importer le texte du document."
+    },
+    "deadline": {
+      "title": "Confirmer ou réviser l’échéance de dépôt (C-06, N-02)",
+      "instantLabel": "Échéance de dépôt (UTC)",
+      "tzLabel": "Fuseau horaire IANA de l’appel d’offres",
+      "methodLabel": "Mode de dépôt",
+      "saveButton": "Mettre à jour l’échéance",
+      "updatedNotice": "Échéance de dépôt mise à jour et journalisée (N-02).",
+      "failed": "Impossible de mettre à jour l’échéance."
+    },
+    "heritage": {
+      "title": "Dossiers Heritage locaux et indexeur incrémental (FR-10, FR-11, UC-03)",
+      "runButton": "Lancer l’indexation incrémentale",
+      "folderLabel": "Chemin du dossier local (reste sur ce PC)",
+      "folderPlaceholder": "ex. PastBids/2026-Pipelines",
+      "ruleLabel": "Règle",
+      "ruleAllow": "Autoriser",
+      "ruleExclude": "Exclure",
+      "addButton": "Enregistrer la règle",
+      "savedNotice": "Règle de dossier Heritage local enregistrée.",
+      "indexedNotice": "{{indexed}} fichier(s) indexé(s) ({{chunks}} extrait(s)).",
+      "lockedFiles": "Fichiers protégés par mot de passe ignorés (FR-12) : {{count}}"
+    },
+    "alertsTitle": "Alertes opérationnelles intégrées (N-01 à N-20)",
+    "alertsEmpty": "Aucune alerte intégrée enregistrée pour cet appel d’offres.",
+    "successLog": {
+      "title": "Résultat de l’appel d’offres et journal des succès (FR-50, FR-98, UC-15)",
+      "outcomeLabel": "Résultat final",
+      "debriefLabel": "Notes de débriefing",
+      "debriefPlaceholder": "Points forts, écarts ou retour acheteur",
+      "baselineLabel": "Heures de référence",
+      "actualLabel": "Heures réelles",
+      "saveButton": "Enregistrer le résultat",
+      "recordedNotice": "Résultat enregistré et archivé dans le journal des succès.",
+      "refusedNotice": "Refusé : seul « Retiré » ou « Sans suite » est autorisé avant approbation ou dépôt.",
+      "colTender": "Appel d’offres",
+      "colOutcome": "Résultat",
+      "colScore": "Préparation",
+      "colSaved": "Heures économisées",
+      "colDebrief": "Débriefing",
+      "hoursSaved": "{{h}} h",
+      "outcome": {
+        "won": "Remporté",
+        "lost": "Perdu",
+        "withdrawn": "Retiré",
+        "no_bid": "Sans suite / Non déposé"
+      }
+    }
+  },
   "pilot": {
     "title": "Mesures du pilote",
     "syntheticBadge": "Jeu de données synthétique — aucune offre réelle exécutée",
@@ -474,6 +583,10 @@
   "noTender": {
     "title": "Aucun appel d’offres ouvert",
     "body": "Quand un appel d’offres est partagé avec votre clé, il apparaît ici."
+  },
+  "lockScreen": {
+    "title": "KotevIQ est verrouillé",
+    "body": "Saisissez votre code local pour reprendre l’accès aux appels d’offres stockés sur ce PC."
   },
   "enrol": {
     "title": "Inscrire ce PC",

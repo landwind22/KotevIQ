@@ -42,6 +42,8 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 3 | `0003_index.sql` | The keyword and vector index over the PC's own files |
 | 4 | `0004_keys.sql` | The content-key vault and the pinned device directory |
 | 5 | `0005_shred.sql` | The tombstones of shredded Work Packs and this PC's section files (ADR-0024) |
+| 6–13 | `0006_...` to `0013_...` | Reminder claims, standby log, suggestions, section publish flags, and native 1,024-dim `bge-m3` vectors (ADR-0057) |
+| 14 | `0014_pilot_wiring.sql` | Standby `reminder_log.device_id`, `success_log`, `in_app_alert`, `heritage_folder`, and `match_rating` (ADR-0058) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -112,9 +114,13 @@ Nothing in these tables is synced.
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
 | `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09) |
 | `notification` | `notification_id`; unique `dedupe_key` | One reminder row per slot and generation: the deadline it was planned for, its status, and `claimed_at` exactly when it is being sent or `retry_at` exactly when it failed. No message text: the message is built from the tender at send time (C-12, ADR-0029) |
-| `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route and a provider reference or a fixed error text. Never the message or the address |
+| `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address |
 | `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app |
-| `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). The row is written before the request leaves. No adapter writes this table yet: the store does not implement the `ExternalSendLog` port |
+| `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). `Store` implements `kotev_app::ports::ExternalSendLog` over this table (`crates/kotev-store/src/pilot.rs`) |
+| `success_log` | `tender_id` | Closed tender outcomes, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `UC-15`) |
+| `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event |
+| `heritage_folder` | `folder_path` | Local read-only folder allow/exclude rules (`FR-10`, `UC-03`) — never leaves this PC |
+| `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`) |
 | `org_policy` | `id` = 1 | The organisation policy as JSON |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
 | `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |

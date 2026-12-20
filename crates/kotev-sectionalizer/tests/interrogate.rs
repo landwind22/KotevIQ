@@ -269,4 +269,9 @@ fn uc_14_the_clause_a_question_names_still_answers_and_a_word_it_lacks_lowers_co
         (Some(id(1)), AnswerStatus::Met, Confidence::Low),
         "the clause says nothing of a crossing"
     );
+    assert_eq!(
+        asked("Does this RFP require a bid bond?"),
+        (Some(id(1)), AnswerStatus::Met, Confidence::High),
+        "document-type acronym RFP frames the question rather than acting as a clause anchor"
+    );
 }

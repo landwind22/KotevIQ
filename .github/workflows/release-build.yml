@@ -1,7 +1,4 @@
 # Reusable build for a release. Only release.yml calls it, on a version tag.
-# This workflow has never run: the desktop shell (apps/desktop/src-tauri), the worker's
-# PyInstaller build and the signing certificates do not exist yet. The first step fails with a
-# list of what is missing, so a tag can never produce a partial release.
 # Release jobs use no caches, so a pull request cannot poison what a release is built from.
 name: release-build
 
@@ -59,20 +56,25 @@ jobs:
           enable-cache: false
       - name: Install interface dependencies
         run: pnpm install --frozen-lockfile
-      # The specification: PyInstaller one-folder mode, a Windows version resource stamped on the
-      # executable, the version in the file name, and the target-triple suffix Tauri expects
-      # (apps/desktop/src-tauri/binaries/kotev-worker-x86_64-pc-windows-msvc.exe).
       - name: Build the worker sidecar
         run: |
-          echo "::error::The worker sidecar build is not defined yet. Add it here."
-          exit 1
+          uv run --directory worker --frozen --with pyinstaller==6.13.0 \
+            pyinstaller --clean --noconfirm kotev-worker.spec
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp worker/dist/kotev-worker.exe \
+            apps/desktop/src-tauri/binaries/kotev-worker-x86_64-pc-windows-msvc.exe
+          printf '{"jsonrpc":"2.0","id":1,"method":"redact_pii","params":{"text":"Contact ada@example.com"}}\n' \
+            | apps/desktop/src-tauri/binaries/kotev-worker-x86_64-pc-windows-msvc.exe \
+            | grep -q '\[EMAIL\]'
       # Authenticode signing runs inside the Tauri build through bundle.windows.signCommand in
       # tauri.conf.json, with the key in the certificate authority's cloud HSM.
       - name: Build the NSIS and MSI installers
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm --dir apps/desktop exec tauri build --bundles nsis,msi
+        run: >-
+          pnpm --dir apps/desktop exec tauri build --bundles nsis,msi
+          --config '{"bundle":{"externalBin":["binaries/kotev-worker"]}}'
       # Every installer needs its updater signature (.sig). A missing one fails the release.
       - name: Collect the installers and their updater signatures
         run: |
@@ -134,6 +136,8 @@ jobs:
         run: >-
           pnpm sbom --sbom-format cyclonedx --sbom-spec-version 1.7 --prod --lockfile-only
           --filter @kotev/desktop --out dist/sbom/kotev-desktop-ui.cdx.json
+      - name: AIBOM for local models and AI components
+        run: node scripts/export-aibom.mjs governance/ai_risk_manifest.yaml dist/sbom/kotev-aibom.cdx.json
       - name: Add the VEX statements
         run: |
           shopt -s nullglob

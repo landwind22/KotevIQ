@@ -19,7 +19,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kotev_domain::ids::WorkpackId;
@@ -30,16 +30,16 @@ const TMP: &str = "tmp";
 const WORKPACKS: &str = "workpacks";
 const DELETED: &str = "deleted";
 
+#[derive(Debug, Default)]
+struct WorkpackCommitState {
+    newest_stored_at: Option<u64>,
+}
+
 /// A [`Store`] in a local folder.
 #[derive(Debug)]
 pub struct FsStore {
     root: PathBuf,
-    /// The commit lock, over the newest `stored_at` per Work Pack. An object is linked into place,
-    /// compared with a put of its name, and set aside under it, so `stored_at` grows in the order
-    /// objects become readable and no object goes between a comparison and its outcome.
-    // shortcut: one lock for every Work Pack serialises the commit step (two flushes), move
-    // to PostgreSQL or per-Work-Pack locks when commits per second matter.
-    commits: Mutex<HashMap<WorkpackId, u64>>,
+    commit_locks: Mutex<HashMap<WorkpackId, Arc<Mutex<WorkpackCommitState>>>>,
     next_temp: AtomicU64,
 }
 
@@ -53,7 +53,12 @@ impl FsStore {
         for leftover in fs::read_dir(root.join(TMP))? {
             fs::remove_file(leftover?.path())?;
         }
-        Ok(Self { root: root.to_path_buf(), commits: Mutex::new(HashMap::new()), next_temp: AtomicU64::new(0) })
+        Ok(Self { root: root.to_path_buf(), commit_locks: Mutex::new(HashMap::new()), next_temp: AtomicU64::new(0) })
+    }
+
+    fn workpack_lock(&self, workpack_id: WorkpackId) -> Arc<Mutex<WorkpackCommitState>> {
+        let mut map = self.commit_locks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(map.entry(workpack_id).or_insert_with(|| Arc::new(Mutex::new(WorkpackCommitState::default()))))
     }
 
     fn workpack_dir(&self, workpack_id: WorkpackId) -> PathBuf {
@@ -109,12 +114,13 @@ impl FsStore {
         file.write_all(bytes)?;
         file.sync_all()?;
 
-        let mut newest = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        let wp_lock = self.workpack_lock(workpack_id);
+        let mut state = wp_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_deleted(workpack_id)? {
             return Ok(Put::WorkpackDeleted);
         }
-        let known = match newest.get(&workpack_id) {
-            Some(&known) => Some(known),
+        let known = match state.newest_stored_at {
+            Some(known) => Some(known),
             None => self.scan(workpack_id)?.last().map(|entry| entry.stored_at),
         };
         let stored_at = next_stored_at(now, known);
@@ -125,7 +131,7 @@ impl FsStore {
         match fs::hard_link(temp, path) {
             Ok(()) => {
                 sync_dir(folder)?;
-                newest.insert(workpack_id, stored_at);
+                state.newest_stored_at = Some(stored_at);
                 Ok(Put::Created)
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -170,7 +176,8 @@ impl Store for FsStore {
 
     fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError> {
         let path = self.workpack_dir(workpack_id).join(name.to_string());
-        let _commits = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        let wp_lock = self.workpack_lock(workpack_id);
+        let _commits = wp_lock.lock().unwrap_or_else(PoisonError::into_inner);
         match fs::read(&path) {
             Ok(stored) if stored == seen => {}
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
@@ -182,12 +189,13 @@ impl Store for FsStore {
     }
 
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError> {
-        // The marker goes down under the commit lock, so no commit can land after it.
+        // The marker goes down under this Work Pack's commit lock, so no commit can land after it.
         {
-            let mut newest = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+            let wp_lock = self.workpack_lock(workpack_id);
+            let mut state = wp_lock.lock().unwrap_or_else(PoisonError::into_inner);
             File::create(self.tombstone(workpack_id))?.sync_all()?;
             sync_dir(&self.root.join(DELETED))?;
-            newest.remove(&workpack_id);
+            state.newest_stored_at = None;
         }
         // Reads check the marker first, so a crash part-way through leaves nothing readable,
         // and a repeated delete finishes the job.

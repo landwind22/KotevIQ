@@ -39,3 +39,5 @@ transferts = "transferts"
 # India Standard Time, in the list of ambiguous zone abbreviations.
 IST = "IST"
 NIN = "NIN"
+# PyInstaller Analysis/COLLECT parameter name in worker/kotev-worker.spec.
+datas = "datas"

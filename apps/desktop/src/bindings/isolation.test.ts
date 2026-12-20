@@ -119,4 +119,45 @@ describe("the isolation hook", () => {
       expect(hook(bad).cmd).toBe("refused_by_isolation");
     }
   });
+
+  it("passes the operations, security, intake, and governance commands and refuses malformed payloads", () => {
+    for (const message of [
+      { cmd: "operations_overview", payload: { tenderId } },
+      {
+        cmd: "confirm_or_change_deadline",
+        payload: { tenderId, deadlineMs: 1_804_700_000_000, tz: "Africa/Lagos", submissionMethod: "Portal" },
+      },
+      { cmd: "interrogate_tender", payload: { tenderId, question: "ISO 45001" } },
+      { cmd: "export_calendar_ics", payload: { tenderId } },
+      { cmd: "export_audit_log", payload: {} },
+      { cmd: "save_heritage_folder", payload: { folderPath: "PastBids/2026", allow: true } },
+      { cmd: "run_heritage_index", payload: {} },
+      {
+        cmd: "record_outcome",
+        payload: { tenderId, outcome: "won", debrief: "Strong score", baselineHours: 140, actualHours: 24 },
+      },
+      { cmd: "toggle_critical_flag", payload: { tenderId, critical: true } },
+      { cmd: "app_lock_action", payload: { action: "configure", passcode: "secret123", timeoutMinutes: 15 } },
+      {
+        cmd: "ingest_document_text",
+        payload: { tenderId, fileName: "Addendum_1.md", amends: docId, text: "4.1 Amended text." },
+      },
+      {
+        cmd: "override_requirement",
+        payload: { tenderId, reqId: docId, status: "met", reason: "Verified signed original" },
+      },
+    ]) {
+      expect(hook(message)).toEqual(message);
+    }
+
+    for (const bad of [
+      { cmd: "record_outcome", payload: { tenderId, outcome: "bribe", debrief: "", baselineHours: 1, actualHours: 1 } },
+      { cmd: "app_lock_action", payload: { action: "bypass", passcode: null, timeoutMinutes: null } },
+      { cmd: "save_heritage_folder", payload: { folderPath: "   ", allow: true } },
+      { cmd: "interrogate_tender", payload: { tenderId, question: "bad\u0000query" } },
+      { cmd: "export_audit_log", payload: { extra: 1 } },
+    ]) {
+      expect(hook(bad).cmd).toBe("refused_by_isolation");
+    }
+  });
 });

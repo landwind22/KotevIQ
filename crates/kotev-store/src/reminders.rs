@@ -8,7 +8,7 @@
 use std::str::FromStr;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{KeyId, MilestoneId, NotificationId, Uuid7, WorkpackId};
+use kotev_domain::ids::{DeviceId, KeyId, MilestoneId, NotificationId, Uuid7, WorkpackId};
 use kotev_domain::notification::{DeliveryStep, NotificationStatus};
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
@@ -73,6 +73,8 @@ pub struct LoggedAttempt {
     pub late: bool,
     /// The provider's reference, or the port error as text.
     pub outcome: Result<String, String>,
+    /// Which PC recorded this send attempt (ADR-0029 standby-sender coordination).
+    pub device_id: Option<DeviceId>,
 }
 
 impl Store {
@@ -137,6 +139,17 @@ impl Store {
         attempt: &ReminderAttempt<'_>,
         status: NotificationStatus,
     ) -> PortResult<()> {
+        self.record_reminder_attempt_by_device(claim, attempt, status, None)
+    }
+
+    /// Records a reminder attempt attributed to `device_id` so standby PCs can avoid duplicate sends (ADR-0029).
+    pub fn record_reminder_attempt_by_device(
+        &self,
+        claim: Claim,
+        attempt: &ReminderAttempt<'_>,
+        status: NotificationStatus,
+        device_id: Option<DeviceId>,
+    ) -> PortResult<()> {
         use NotificationStatus::{Escalated, Failed, Sent};
         if !matches!(status, Sent | Failed { .. } | Escalated) {
             return Err(PortError::new(PortErrorKind::Invalid, "a send ends sent, failed or escalated"));
@@ -146,13 +159,14 @@ impl Store {
             Err(error) => (None, Some(error.to_string())),
         };
         let id = claim.notification_id.to_string();
+        let dev = device_id.map(|d| d.to_string());
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a send record"))?;
         tx.execute(
-            "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, late, route, provider_ref, error)
-             SELECT ?1 || '/' || n, ?1, n, ?2, ?3, ?4, ?5, ?6
+            "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, late, route, provider_ref, error, device_id)
+             SELECT ?1 || '/' || n, ?1, n, ?2, ?3, ?4, ?5, ?6, ?7
              FROM (SELECT count(*) + 1 AS n FROM reminder_log WHERE notification_id = ?1)",
-            params![id, claim.claimed_at.get(), attempt.late, attempt.route, provider_ref, error],
+            params![id, claim.claimed_at.get(), attempt.late, attempt.route, provider_ref, error, dev],
         )
         .map_err(db("log a send attempt"))?;
         let (name, _, retry_at) = columns(status);
@@ -170,23 +184,31 @@ impl Store {
         let conn = self.conn()?;
         let mut stmt = conn
             .prepare_cached(
-                "SELECT sent_at, route, late, provider_ref, error FROM reminder_log
+                "SELECT sent_at, route, late, provider_ref, error, device_id FROM reminder_log
                  WHERE notification_id = ?1 ORDER BY attempt_no",
             )
             .map_err(db("read the reminder log"))?;
         let rows = stmt
             .query_map([notification_id.to_string()], |row| {
-                Ok((row.get::<_, Option<i64>>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
             })
             .map_err(db("read the reminder log"))?;
         rows.map(|row| {
-            let (at, route, late, provider_ref, error) = row.map_err(db("read a logged attempt"))?;
+            let (at, route, late, provider_ref, error, dev) = row.map_err(db("read a logged attempt"))?;
             let outcome = match (provider_ref, error) {
                 (Some(reference), None) => Ok(reference),
                 (None, Some(error)) => Err(error),
                 _ => return Err(corrupt()),
             };
-            Ok(LoggedAttempt { at: instant(at.ok_or_else(corrupt)?)?, route, late, outcome })
+            let device_id = dev.map(|s| s.parse().map_err(|_| corrupt())).transpose()?;
+            Ok(LoggedAttempt { at: instant(at.ok_or_else(corrupt)?)?, route, late, outcome, device_id })
         })
         .collect()
     }

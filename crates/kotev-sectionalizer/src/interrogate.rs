@@ -133,10 +133,30 @@ const STOPWORDS: &[&str] = &[
     "requires",
     "requirement",
     "tender",
+    "tenders",
+    "tenderer",
+    "tenderers",
     "bid",
+    "bids",
     "bidder",
     "bidders",
     "contractor",
+    "contractors",
+    "proposal",
+    "proposals",
+    "submission",
+    "submissions",
+    "rfp",
+    "itt",
+    "rfq",
+    "itb",
+    "requirements",
+    "mandatory",
+    "currently",
+    "current",
+    "whether",
+    "still",
+    "already",
     "what",
     "which",
     "who",
@@ -201,6 +221,32 @@ fn from_requirement(req: &Requirement, today: PlainDate, match_confidence: Confi
 }
 
 fn stem(word: &str) -> String {
+    if word.len() > 5
+        && let Some(base) = word.strip_suffix("ies")
+    {
+        return format!("{base}y");
+    }
+    if word.len() > 6
+        && let Some(base) = word.strip_suffix("ing")
+    {
+        return base.to_owned();
+    }
+    if word.len() > 5
+        && let Some(base) = word.strip_suffix("ed")
+        && !base.ends_with('e')
+    {
+        return base.to_owned();
+    }
+    if word.len() > 4
+        && (word.ends_with("shes")
+            || word.ends_with("ches")
+            || word.ends_with("xes")
+            || word.ends_with("ses")
+            || word.ends_with("zes"))
+        && let Some(base) = word.strip_suffix("es")
+    {
+        return base.to_owned();
+    }
     match word.strip_suffix('s') {
         Some(stem) if word.len() > 3 && !word.ends_with("ss") => stem.to_owned(),
         _ => word.to_owned(),
@@ -279,6 +325,8 @@ fn shared_phrases(asked: &[String], clause: &[String]) -> usize {
         .count()
 }
 
+const IGNORED_FRAMING_ACRONYMS: &[&str] = &["rfp", "itt", "rfq", "itb"];
+
 /// Numbers and acronyms in the question. A clause that lacks one is about something else.
 fn anchors(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -287,6 +335,7 @@ fn anchors(text: &str) -> Vec<String> {
             t.chars().any(|c| c.is_ascii_digit()) || acronym
         })
         .map(str::to_lowercase)
+        .filter(|t| !IGNORED_FRAMING_ACRONYMS.contains(&t.as_str()))
         .collect()
 }
 

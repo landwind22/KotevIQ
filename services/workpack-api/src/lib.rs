@@ -42,12 +42,14 @@ pub mod api;
 pub mod auth;
 pub mod fs_store;
 pub mod registry;
+pub mod sia_s3d;
 pub mod sia_store;
 pub mod store;
 
 pub use api::{App, Clock, router};
 pub use fs_store::FsStore;
-pub use registry::{Registry, Role};
+pub use registry::{Registry, RegistrySource, Role};
+pub use sia_s3d::{SiaS3dClient, SiaS3dConfig};
 pub use sia_store::{InMemorySiaClient, SiaBlobClient, SiaConfig, SiaObjectRef, SiaStats, SiaStore};
 pub use store::{IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError};
 

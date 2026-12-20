@@ -373,6 +373,27 @@ accuracy stayed `58.0%`, decoys `23/23`, and confident wrong "met" `0` because
 of the model; what the live 8B model exercised directly was JSON Schema enforcement, quote
 verification, and rule-strictness floors on `mandatory` and `pass_fail`.
 
+## Results on 20 December 2026 (Milestone 3 principled rules)
+
+Keyword fallback, no model. `cargo run -p kotev-eval -- --set full` after adding general non-colon
+table lead-ins (`"items below"` / `"listed below"` outside existing checklists), standalone
+specification/guarantee table header detection, form-label sentence splitting (`"Form E."`),
+and procurement document-type acronym framing (`RFP`/`ITT`/`RFQ`/`ITB`) + inflectional stemming
+in `interrogate::answer` (ADR-0058):
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department |
+|---|---|---|---|---|---|---|
+| t01 | 17/27 (63.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
+| t02 | 19/28 (67.9%) | 31/34 (91.2%) | 8/8 | 0 | 33/41 (80.5%) | 18/33 (54.5%) |
+| t03 | 15/26 (57.7%) | 37/37 (100.0%) | 7/7 | 0 | 39/49 (79.6%) | 27/39 (69.2%) |
+| All | 51/81 (63.0%) | 105/108 (97.2%) | 23/23 | 0 | 111/136 (81.6%) | 74/111 (66.7%) |
+
+Overall mandatory recall increased by **+9.2 percentage points** (`88.0%` → `97.2%`, clearing the
+`95%` target on `t01`, `t03`, and overall; `t02` retains only the three deliberately polite
+non-obligation sentences `R09`, `R16`, `R25`). Answer accuracy rose by **+5.0 percentage points**
+(`58.0%` → `63.0%`) while preserving `23/23` decoys (`100%`) and `0` confident wrong `"met"`.
+`eval/tests/smoke.rs` has been tightened to remove `R27–R31`, `Q01`, and `Q17` from `KNOWN`.
+
 ## What a synthetic set cannot show
 
 - **One author.** All three tenders and their reference lists come from one agent, not two people

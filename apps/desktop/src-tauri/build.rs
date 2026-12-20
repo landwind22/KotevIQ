@@ -24,6 +24,18 @@ const COMMANDS: &[&str] = &[
     "attach_evidence",
     "log_missing_item",
     "set_section_publishable",
+    "operations_overview",
+    "confirm_or_change_deadline",
+    "interrogate_tender",
+    "export_calendar_ics",
+    "export_audit_log",
+    "save_heritage_folder",
+    "run_heritage_index",
+    "record_outcome",
+    "toggle_critical_flag",
+    "app_lock_action",
+    "ingest_document_text",
+    "override_requirement",
 ];
 
 #[cfg(feature = "shell")]

@@ -12,7 +12,7 @@ import { TenderId } from "../bindings/schema";
 import { DeskScreen } from "../features/authority-desk/DeskScreen";
 import { SectionWorkspaceScreen } from "../features/section-workspace/SectionWorkspaceScreen";
 import { sessionQuery } from "../shared/core";
-import { BareShell, ErrorScreen, NoTender, Shell } from "./Shell";
+import { BareShell, ErrorScreen, LockScreen, NoTender, Shell } from "./Shell";
 import { SCREENS_BY_ROLE, type Screen } from "./screens";
 
 // Secondary routes split into separate chunks so first paint parses only the landing workspace.
@@ -24,6 +24,9 @@ const FinalPolishScreen = lazy(() =>
   import("../features/final-polish/FinalPolishScreen").then((m) => ({ default: m.FinalPolishScreen })),
 );
 const AlertsScreen = lazy(() => import("../features/alerts/AlertsScreen").then((m) => ({ default: m.AlertsScreen })));
+const OperationsScreen = lazy(() =>
+  import("../features/operations/OperationsScreen").then((m) => ({ default: m.OperationsScreen })),
+);
 const PilotMetricsScreen = lazy(() =>
   import("../features/pilot-metrics/PilotMetricsScreen").then((m) => ({ default: m.PilotMetricsScreen })),
 );
@@ -36,23 +39,40 @@ interface RouterContext {
 const loadSession = ({ context }: { context: RouterContext }) =>
   context.queryClient.ensureQueryData(sessionQuery(context.api));
 
-async function enrolled(context: RouterContext): Promise<boolean> {
+async function sessionGate(context: RouterContext): Promise<"ok" | "locked" | "not_enrolled"> {
   try {
     await loadSession({ context });
-    return true;
+    return "ok";
   } catch (error) {
-    if (error instanceof CoreRefusal && error.code === "not_enrolled") return false;
+    if (error instanceof CoreRefusal && error.code === "denied") return "locked";
+    if (error instanceof CoreRefusal && error.code === "not_enrolled") return "not_enrolled";
     throw error;
   }
 }
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({ errorComponent: ErrorScreen });
 
+const lockedRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "locked",
+  beforeLoad: async ({ context }) => {
+    const status = await context.api.appLockAction({ action: "status", passcode: null, timeoutMinutes: null });
+    if (!status.locked) throw redirect({ to: "/" });
+  },
+  component: () => (
+    <BareShell>
+      <LockScreen />
+    </BareShell>
+  ),
+});
+
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "app",
   beforeLoad: async ({ context }) => {
-    if (!(await enrolled(context))) throw redirect({ to: "/enrol" });
+    const gate = await sessionGate(context);
+    if (gate === "locked") throw redirect({ to: "/locked" });
+    if (gate === "not_enrolled") throw redirect({ to: "/enrol" });
   },
   component: Shell,
 });
@@ -61,7 +81,9 @@ const enrolRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "enrol",
   beforeLoad: async ({ context }) => {
-    if (await enrolled(context)) throw redirect({ to: "/" });
+    const gate = await sessionGate(context);
+    if (gate === "locked") throw redirect({ to: "/locked" });
+    if (gate === "ok") throw redirect({ to: "/" });
   },
   component: () => (
     <BareShell>
@@ -112,6 +134,7 @@ function screenRoute<P extends Screen>(path: P, Component: ComponentType<{ tende
 }
 
 const routeTree = rootRoute.addChildren([
+  lockedRoute,
   enrolRoute,
   appRoute.addChildren([
     indexRoute,
@@ -121,6 +144,7 @@ const routeTree = rootRoute.addChildren([
       screenRoute("readiness", ReadinessScreen),
       screenRoute("final-polish", FinalPolishScreen),
       screenRoute("alerts", AlertsScreen),
+      screenRoute("operations", OperationsScreen),
       screenRoute("pilot-metrics", PilotMetricsScreen),
     ]),
   ]),

@@ -2,17 +2,26 @@
 // apps/desktop/src-tauri. The generated file replaces this module and is never edited by hand.
 // It is the only place allowed to reach the core: a lint rule bans importing @tauri-apps/api
 // or calling invoke( anywhere else. Every reply is parsed before the interface sees it.
-import type { z } from "zod";
+import { z } from "zod";
 import {
   AlertsDelivery,
+  AppLockStatus,
+  AuditLogJson,
   AuthorityDesk,
+  CalendarIcs,
   type CodeSymbols,
   CommandError,
   type DocId,
   type ErrorCode,
   type EvidenceForm,
   FinalPolish,
+  HeritageFolder,
   HeritageSearch,
+  IndexSummary,
+  IngestResult,
+  InterrogationAnswer,
+  type LockAction,
+  OperationsOverview,
   type PageNo,
   PilotMetrics,
   type PlainDate,
@@ -26,6 +35,7 @@ import {
   type SuggestionId,
   SyncStatus,
   type TenderId,
+  type TenderOutcome,
   ThisPc,
 } from "./schema";
 
@@ -69,6 +79,43 @@ export interface Api {
     dueDate: PlainDate | null;
   }): Promise<SectionWorkspace>;
   setSectionPublishable(args: { tenderId: TenderId; publishable: boolean }): Promise<SectionWorkspace>;
+  operationsOverview(args: { tenderId: TenderId }): Promise<OperationsOverview>;
+  confirmOrChangeDeadline(args: {
+    tenderId: TenderId;
+    deadlineMs: number;
+    tz: string;
+    submissionMethod: string;
+  }): Promise<OperationsOverview>;
+  interrogateTender(args: { tenderId: TenderId; question: string }): Promise<InterrogationAnswer>;
+  exportCalendarIcs(args: { tenderId: TenderId }): Promise<string>;
+  exportAuditLog(): Promise<string>;
+  saveHeritageFolder(args: { folderPath: string; allow: boolean }): Promise<HeritageFolder[]>;
+  runHeritageIndex(): Promise<IndexSummary>;
+  recordOutcome(args: {
+    tenderId: TenderId;
+    outcome: TenderOutcome;
+    debrief: string;
+    baselineHours: number;
+    actualHours: number;
+  }): Promise<OperationsOverview>;
+  toggleCriticalFlag(args: { tenderId: TenderId; critical: boolean }): Promise<OperationsOverview>;
+  appLockAction(args: {
+    action: LockAction;
+    passcode: string | null;
+    timeoutMinutes: number | null;
+  }): Promise<AppLockStatus>;
+  ingestDocumentText(args: {
+    tenderId: TenderId;
+    fileName: string;
+    amends: DocId | null;
+    text: string;
+  }): Promise<IngestResult>;
+  overrideRequirement(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    status: RequirementStatus;
+    reason: string;
+  }): Promise<OperationsOverview>;
 }
 
 export class ContractError extends Error {
@@ -127,5 +174,17 @@ export function createApi(raw: Transport): Api {
     attachEvidence: (args) => call(transport, SectionWorkspace, "attach_evidence", args),
     logMissingItem: (args) => call(transport, SectionWorkspace, "log_missing_item", args),
     setSectionPublishable: (args) => call(transport, SectionWorkspace, "set_section_publishable", args),
+    operationsOverview: (args) => call(transport, OperationsOverview, "operations_overview", args),
+    confirmOrChangeDeadline: (args) => call(transport, OperationsOverview, "confirm_or_change_deadline", args),
+    interrogateTender: (args) => call(transport, InterrogationAnswer, "interrogate_tender", args),
+    exportCalendarIcs: (args) => call(transport, CalendarIcs, "export_calendar_ics", args),
+    exportAuditLog: () => call(transport, AuditLogJson, "export_audit_log"),
+    saveHeritageFolder: (args) => call(transport, z.array(HeritageFolder), "save_heritage_folder", args),
+    runHeritageIndex: () => call(transport, IndexSummary, "run_heritage_index"),
+    recordOutcome: (args) => call(transport, OperationsOverview, "record_outcome", args),
+    toggleCriticalFlag: (args) => call(transport, OperationsOverview, "toggle_critical_flag", args),
+    appLockAction: (args) => call(transport, AppLockStatus, "app_lock_action", args),
+    ingestDocumentText: (args) => call(transport, IngestResult, "ingest_document_text", args),
+    overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
   };
 }

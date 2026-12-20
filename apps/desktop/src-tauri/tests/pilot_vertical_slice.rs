@@ -1,0 +1,243 @@
+//! End-to-end vertical-slice tests for Milestone 1 & Milestone 2 desktop wiring:
+//! tender intake, addendum diff (E-03/N-08), deadline confirmation & .ics export (FR-30/N-02),
+//! Q&A interrogation (FR-97/UC-14), real `release_bid` (FR-21/FR-35/FR-36/UC-09/E-04/N-10),
+//! Heritage folder walker (FR-10/FR-11/UC-03/N-15), licensing (FR-70/FR-104/E-11/N-14),
+//! app lock (FR-74), disk encryption (FR-101), Success Log (FR-50/FR-98/E-05), and audit export (C-14/FR-73).
+#![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use common::{Team, hse_section, open_tender};
+use kotev_crypto::SigningKey;
+use kotev_crypto::entropy::SeededEntropy;
+use kotev_desktop::ErrorCode;
+use kotev_domain::event::{EventBody, MissingItemOpened, RequirementOverridden};
+use kotev_domain::org::Package;
+use kotev_domain::tender::{NonEmptyText, RequirementStatus, TenderStatus};
+use kotev_licensing::{DeviceHash, Licence, LicenceStanding, issue};
+use kotev_store::TenderOutcome;
+use kotev_testkit::fixtures::{date, id, text, ts};
+
+fn unblock_all_gates(team: &Team, wp: kotev_domain::ids::WorkpackId) {
+    let authority = team.authority.app();
+    let desk = authority.authority_desk(wp).unwrap();
+    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines) {
+        if line.blocks_gate {
+            authority
+                .execute(
+                    wp,
+                    EventBody::RequirementOverridden(RequirementOverridden {
+                        req_id: line.req_id,
+                        status: RequirementStatus::Met,
+                        reason: text("Verified against signed original on file"),
+                    }),
+                )
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn fr_35_release_bid_seals_approval_writes_changelog_and_purges_release_on_shred() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    unblock_all_gates(&team, wp);
+    let released = authority.release_bid(wp).unwrap();
+    assert_eq!(released.tender_status, TenderStatus::Approved);
+    assert!(!released.blocked);
+    let overview = authority.operations_overview(wp).unwrap();
+    assert!(overview.in_app_alerts.iter().any(|a| a.code == "N-10"));
+    let release_txt = authority.data_dir().join("releases").join(format!("{wp}-round-1.txt"));
+    let release_docx = authority.data_dir().join("releases").join(format!("{wp}-round-1.docx"));
+    assert!(release_txt.is_file(), "without worker, release writes a ChangeLog .txt, never fake .docx");
+    assert!(!release_docx.exists());
+
+    // Close as NoBid on an Approved tender: must NOT record submitted_at (MED-1).
+    let entry = authority.record_outcome_and_archive(wp, TenderOutcome::NoBid, "No bid".into(), 100, 10).unwrap();
+    assert!(entry.submitted_at.is_none());
+
+    // Early shred purges the local release artifact as well as encrypted SQLite rows (BLOCK-5).
+    authority.request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
+    assert!(!release_txt.exists(), "shred must delete local release files under data_dir/releases");
+}
+
+#[test]
+fn c_11_department_lead_cannot_open_operations_overview_or_interrogate_other_departments() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    assert!(team.bid_manager.app().operations_overview(wp).is_ok());
+    assert_eq!(team.hse_lead.app().operations_overview(wp).unwrap_err().code, ErrorCode::NotAllowed);
+
+    let hse_hit = team.hse_lead.app().interrogate_tender_view(wp, "ISO 45001").unwrap();
+    assert_ne!(hse_hit.status, "not_found");
+    let finance_leak = team.hse_lead.app().interrogate_tender_view(wp, "bid security Nigerian naira").unwrap();
+    assert_eq!(finance_leak.status, "not_found", "HSE lead must not interrogate Finance clauses");
+}
+
+#[test]
+fn e_03_addendum_intake_diffs_clauses_and_raises_n_08() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let ingested = authority
+        .ingest_document_text_view(
+            wp,
+            "ITT_Additional.md",
+            None,
+            "4.1 The contractor shall submit a valid ISO 14001 environmental certificate.",
+        )
+        .unwrap();
+    assert!(ingested.requirements_added >= 1);
+
+    let addendum = authority
+        .ingest_document_text_view(
+            wp,
+            "Addendum_1.md",
+            Some(ingested.doc_id),
+            "Clause 4.1 is amended to read: The contractor shall submit ISO 14001:2015 and waste plan.",
+        )
+        .unwrap();
+    assert!(addendum.requirements_added >= 1);
+    let answer = authority.interrogate_tender_view(wp, "ISO 14001").unwrap();
+    assert_ne!(answer.status, "not_found");
+    let overview = authority.operations_overview(wp).unwrap();
+    assert!(overview.in_app_alerts.iter().any(|a| a.code == "N-08"));
+}
+
+#[test]
+fn fr_30_calendar_ics_export_and_deadline_revision_emit_n_02() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let ics = authority.export_calendar_ics(wp).unwrap();
+    assert!(ics.contains("BEGIN:VCALENDAR"));
+    assert!(ics.contains("BEGIN:VEVENT"));
+    assert!(ics.contains("BEGIN:VALARM"));
+
+    let updated = authority
+        .confirm_or_change_deadline(wp, ts("2027-03-15T16:00:00Z").get(), "Africa/Lagos", "Portal upload")
+        .unwrap();
+    assert!(updated.deadline_confirmed);
+    assert!(updated.in_app_alerts.iter().any(|a| a.code == "N-02"));
+}
+
+#[test]
+fn fr_11_local_heritage_indexer_walks_allowed_folders_skips_private_and_emits_n_15() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let root = tempfile::tempdir().unwrap();
+    let docs = root.path().join("PastBids");
+    let personal = docs.join("Personal");
+    std::fs::create_dir_all(&personal).unwrap();
+    std::fs::write(docs.join("safety.md"), "ISO 45001 HSE safety management system manual.").unwrap();
+    std::fs::write(personal.join("bank.txt"), "Private personal banking records.").unwrap();
+    let canon = std::fs::canonicalize(&docs).unwrap();
+    let folders = authority.save_heritage_folder_view(&canon.to_string_lossy(), true).unwrap();
+    assert_eq!(folders.len(), 1);
+    let summary = authority.run_heritage_index_view().unwrap();
+    assert_eq!(summary.files_indexed, 1);
+    assert_eq!(summary.files_skipped_private, 1);
+    assert!(authority.operations_overview(wp).unwrap().in_app_alerts.iter().any(|a| a.code == "N-15"));
+}
+
+#[test]
+fn e_11_offline_licence_verification_reports_challenge_and_expiry_n_14() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let challenge = authority.activation_challenge().unwrap();
+    assert_eq!(challenge.split('-').count(), 12);
+    let entropy = SeededEntropy::new(99);
+    let vendor = SigningKey::generate(&entropy).unwrap();
+    let licence = Licence {
+        licence_id: id::<kotev_domain::ids::Uuid7>(500).into(),
+        org_id: id(1),
+        key_id: authority.actor().unwrap().key_id,
+        device_hash: DeviceHash::of(authority.device_id()),
+        package: Package::Core,
+        expires_at: ts("2027-02-20T00:00:00Z"),
+    };
+    let signed = issue(&licence, &vendor).unwrap();
+    let (_, standing) = authority.verify_licence(&signed, &vendor.verifying_key()).unwrap();
+    assert_eq!(standing, LicenceStanding::ExpiresWithin30Days);
+    assert!(authority.operations_overview(wp).unwrap().in_app_alerts.iter().any(|a| a.code == "N-14"));
+}
+
+#[test]
+fn fr_74_app_lock_and_fr_101_disk_encryption_posture_work_end_to_end() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let configured = authority.app_lock_action_view("configure", Some("kotev-pilot-2026"), Some(15)).unwrap();
+    assert!(configured.configured && !configured.locked);
+    assert!(authority.ensure_unlocked().is_ok());
+
+    assert!(authority.app_lock_action_view("lock", None, None).unwrap().locked);
+    assert_eq!(authority.ensure_unlocked().unwrap_err().code, ErrorCode::Denied);
+    assert_eq!(
+        authority.app_lock_action_view("configure", Some("attacker-passcode"), Some(60)).unwrap_err().code,
+        ErrorCode::Denied,
+        "cannot overwrite passcode while locked"
+    );
+    assert!(authority.app_lock_action_view("unlock", Some("wrong-passcode"), None).is_err());
+    assert!(!authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap().locked);
+
+    // Activity resets idle timeout: +10m stays unlocked and touches, +20m (10m since touch) stays unlocked,
+    // passive polling (`check_unlocked`) at +28m does NOT extend the timer, so +36m (16m since last active touch,
+    // 8m since passive poll) locks automatically.
+    team.set_clocks("2027-02-01T10:10:00Z");
+    assert!(authority.ensure_unlocked().is_ok());
+    team.set_clocks("2027-02-01T10:20:00Z");
+    assert!(authority.ensure_unlocked().is_ok());
+    team.set_clocks("2027-02-01T10:28:00Z");
+    assert!(authority.check_unlocked().is_ok());
+    team.set_clocks("2027-02-01T10:36:00Z");
+    assert_eq!(authority.check_unlocked().unwrap_err().code, ErrorCode::Denied);
+    assert_eq!(authority.ensure_unlocked().unwrap_err().code, ErrorCode::Denied);
+
+    let _ = authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap();
+    let overview = authority.operations_overview(wp).unwrap();
+    assert_ne!(overview.disk_encryption.method, "");
+}
+
+#[test]
+fn fr_98_outcome_success_log_overdue_n_09_critical_flag_and_signed_audit_export() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let desk = authority.authority_desk(wp).unwrap();
+    let req_id = desk.readiness.sections.iter().flat_map(|s| &s.lines).next().unwrap().req_id;
+    authority
+        .execute(
+            wp,
+            EventBody::MissingItemOpened(MissingItemOpened {
+                item_id: id(600),
+                req_id,
+                brief: NonEmptyText::new("Updated tax clearance").unwrap(),
+                required_format: None,
+                standard_ref: None,
+                source_hint: None,
+                owner_key_id: team.hse_lead.app().actor().unwrap().key_id,
+                due_date: Some(date("2027-01-15")),
+            }),
+        )
+        .unwrap();
+    let _ = hse_section();
+
+    let crit = authority.toggle_critical_flag_view(wp, true).unwrap();
+    assert!(crit.critical);
+    assert!(authority.record_outcome_view(wp, "won", "Too early", 140, 22).is_err());
+    unblock_all_gates(&team, wp);
+    assert_eq!(authority.release_bid(wp).unwrap().tender_status, TenderStatus::Approved);
+
+    let archived = authority.record_outcome_view(wp, "won", "Strong technical and HSE score", 140, 22).unwrap();
+    assert_eq!(archived.success_log.len(), 1);
+    assert_eq!(archived.success_log[0].hours_saved, 118);
+    assert!(archived.audit_chain_valid);
+    assert!(archived.in_app_alerts.iter().any(|a| a.code == "N-09"));
+
+    let audit_json = authority.export_audit_log_json().unwrap();
+    assert!(audit_json.contains("\"records\"") && audit_json.contains("\"signature\""));
+}

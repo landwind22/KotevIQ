@@ -22,9 +22,11 @@ from kotev_worker.parse import MAX_PAGES, Document, Page, PageBuilder, Refusal
 TEXT_SUFFIXES: Final = frozenset({".txt", ".text"})
 MARKDOWN_SUFFIXES: Final = frozenset({".md", ".markdown"})
 DOCX_SUFFIX: Final = ".docx"
+ZIP_SUFFIX: Final = ".zip"
 
 MAX_ZIP_ENTRIES: Final = 10_000
 MAX_CENTRAL_DIRECTORY_BYTES: Final = 4 << 20
+MAX_ZIP_PACK_BYTES: Final = 64 << 20
 MAX_XML_BYTES: Final = 64 << 20
 # Word nests a few dozen elements at most, even with tables in tables and text boxes. Each open
 # element holds parser state, so a small file of unclosed elements would otherwise fill memory.
@@ -42,11 +44,13 @@ _CODE_FENCE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
 class BuiltinBackend:
     @property
     def suffixes(self) -> frozenset[str]:
-        return TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX}
+        return TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX, ZIP_SUFFIX}
 
     def read(self, data: bytes, suffix: str) -> Document:
         if suffix == DOCX_SUFFIX:
             return read_docx(data)
+        if suffix == ZIP_SUFFIX:
+            return read_zip(data)
         return read_text(data, markdown=suffix in MARKDOWN_SUFFIXES)
 
 
@@ -96,6 +100,93 @@ def _atx_title(rest: str) -> str:
     if without_closing != title and (not without_closing or without_closing[-1] in " \t"):
         return without_closing.rstrip()
     return title
+
+
+def read_zip(data: bytes) -> Document:
+    """Reads a tender ZIP pack containing plain text, Markdown, or .docx files (FR-01)."""
+    if not _central_directory_fits(data):
+        return Document.unreadable()
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return _read_pack_archive(archive)
+    except Refusal:
+        raise
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        struct.error,
+        EOFError,
+        OSError,
+        ValueError,
+        NotImplementedError,
+        RuntimeError,
+    ):
+        return Document.unreadable()
+
+
+def _safe_pack_member(name: str) -> str | None:
+    if not name or name.endswith("/") or name.startswith(("/", "\\")) or "\\" in name:
+        return None
+    parts = [part for part in name.split("/") if part]
+    if not parts or any(part in {".", ".."} or part.startswith(".") or part == "__MACOSX" for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _read_pack_archive(archive: zipfile.ZipFile) -> Document:
+    entries = archive.infolist()
+    if len(entries) > MAX_ZIP_ENTRIES:
+        return Document.unreadable()
+    if any(entry.flag_bits & 0x1 for entry in entries):
+        return Document.locked()
+    supported = TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX}
+    selected: list[tuple[str, str, zipfile.ZipInfo]] = []
+    for entry in entries:
+        clean = _safe_pack_member(entry.filename)
+        if clean is None:
+            continue
+        dot = clean.rfind(".")
+        suffix = clean[dot:].lower() if dot > clean.rfind("/") else ""
+        if suffix in supported:
+            selected.append((clean, suffix, entry))
+    if not selected:
+        return Document.unreadable()
+    selected.sort(key=lambda item: item[0])
+    return _collect_pack_pages(archive, selected)
+
+
+def _collect_pack_pages(
+    archive: zipfile.ZipFile, selected: list[tuple[str, str, zipfile.ZipInfo]]
+) -> Document:
+    pages: list[Page] = []
+    total_bytes = 0
+    for clean, suffix, entry in selected:
+        total_bytes += entry.file_size
+        if total_bytes > MAX_ZIP_PACK_BYTES:
+            raise Refusal("too_large")
+        with archive.open(entry) as stream:
+            raw = stream.read(MAX_ZIP_PACK_BYTES - (total_bytes - entry.file_size) + 1)
+        if len(raw) > entry.file_size or (total_bytes - entry.file_size + len(raw)) > MAX_ZIP_PACK_BYTES:
+            raise Refusal("too_large")
+        doc = (
+            read_docx(raw) if suffix == DOCX_SUFFIX else read_text(raw, markdown=suffix in MARKDOWN_SUFFIXES)
+        )
+        if doc.password_protected:
+            return Document.locked()
+        for page in doc.pages:
+            if len(pages) >= MAX_PAGES:
+                raise Refusal("too_large")
+            pages.append(
+                Page(
+                    number=len(pages) + 1,
+                    text=page.text,
+                    heading_path=(clean, *page.heading_path),
+                    scanned=page.scanned,
+                    ocr_used=page.ocr_used,
+                )
+            )
+    return Document(tuple(pages)) if pages else Document.unreadable()
 
 
 def read_docx(data: bytes) -> Document:

@@ -11,4 +11,6 @@
 mod client;
 mod wire;
 
-pub use client::{WorkerClient, WorkerCommand};
+pub use client::{
+    BuiltDocx, DocxInsertion, DocxParagraph, DocxRun, RedactedExcerpt, RedactionEngine, WorkerClient, WorkerCommand,
+};

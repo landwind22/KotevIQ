@@ -12,7 +12,7 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Security::Cryptography::DataProtection::DataProtectionProvider;
 use windows::Storage::Streams::IBuffer;
 use windows::core::{Array, HSTRING};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{SECRET_STORE_FAILED, SecretName, SecretStore};
 use crate::files::write_atomically;
@@ -37,9 +37,9 @@ impl DpapiStore {
 fn bytes_of(buffer: &IBuffer) -> PortResult<Zeroizing<Vec<u8>>> {
     let mut array = Array::<u8>::new();
     CryptographicBuffer::CopyToByteArray(buffer, &mut array).map_err(|_| SECRET_STORE_FAILED)?;
-    // shortcut: the WinRT buffer and array are not wiped, only the copy we keep; wipe them when
-    // the projection offers a way to.
-    Ok(Zeroizing::new(array.to_vec()))
+    let out = Zeroizing::new(array.to_vec());
+    (*array).zeroize();
+    Ok(out)
 }
 
 impl SecretStore for DpapiStore {
@@ -73,5 +73,24 @@ impl SecretStore for DpapiStore {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(SECRET_STORE_FAILED),
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_roundtrips_and_deletes_a_secret_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DpapiStore::new(dir.path());
+        assert!(store.load(SecretName::StoreKey).unwrap().is_none());
+        let secret = b"koteviq-dpapi-roundtrip-key-material-32b";
+        store.store(SecretName::StoreKey, secret).unwrap();
+        let loaded = store.load(SecretName::StoreKey).unwrap().unwrap();
+        assert_eq!(loaded.as_slice(), secret);
+        store.delete(SecretName::StoreKey).unwrap();
+        assert!(store.load(SecretName::StoreKey).unwrap().is_none());
     }
 }

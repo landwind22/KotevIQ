@@ -223,6 +223,65 @@ const TABLE_HEADER_WORDS: &[&str] = &[
     "comments",
 ];
 
+const TABLE_INTRO_PHRASES: &[&str] = &[
+    "items below",
+    "documents below",
+    "table below",
+    "schedule below",
+    "listed below",
+    "set out below",
+    "specified below",
+    "detailed below",
+    "following items",
+    "following documents",
+    "following schedule",
+    "following table",
+];
+
+const SPEC_HEADER_LEFT: &[&str] = &[
+    "parameter",
+    "parameters",
+    "guarantee",
+    "guarantees",
+    "criterion",
+    "criteria",
+    "requirement",
+    "requirements",
+    "item",
+    "performance",
+];
+
+const SPEC_HEADER_RIGHT: &[&str] = &[
+    "guaranteed",
+    "value",
+    "values",
+    "limit",
+    "limits",
+    "minimum",
+    "maximum",
+    "target",
+    "standard",
+    "unit",
+    "units",
+    "basis",
+    "threshold",
+    "compliance",
+    "amount",
+    "validity",
+];
+
+fn is_spec_table_header(raw: &str) -> bool {
+    if !has_cells(raw) {
+        return false;
+    }
+    let w = words(raw);
+    w.len() >= 2 && w.len() <= 14 && has_any(&w, SPEC_HEADER_LEFT) && has_any(&w, SPEC_HEADER_RIGHT)
+}
+
+fn introduces_table_below(line: &str) -> bool {
+    has_any(&words(line), TABLE_INTRO_PHRASES)
+}
+
 const OPTIONAL_ROWS: &[&str] = &["optional", "if available"];
 const ROW_CONDITIONS: &[&str] = &["if applicable", "where applicable", "if any"];
 
@@ -664,22 +723,24 @@ struct Block<'a> {
 
 impl Block<'_> {
     fn ends_lead_in(&self) -> bool {
-        self.item.is_none() && self.lines.last().is_some_and(|line| line.ends_with(':'))
+        self.item.is_none() && self.lines.last().is_some_and(|line| line.ends_with(':') || introduces_table_below(line))
     }
 }
 
-/// A sentence ending with a colon, held until it is known whether a list or table follows. Its
-/// scope is that list or table: every item up to the next paragraph, numbered clause or heading,
-/// across page breaks, or every row of the table.
+/// A sentence ending with a colon (or explicitly referencing items/table below), held until it is
+/// known whether a list or table follows. Its scope is that list or table: every item up to the
+/// next paragraph, numbered clause or heading, across page breaks, or every row of the table.
 struct LeadIn {
     candidate: Candidate,
     used: bool,
+    table_intro: bool,
 }
 
 impl LeadIn {
-    /// A lead-in that asks for documents can introduce a table with no checklist heading.
+    /// A lead-in that asks for documents or references the table below can introduce a table with
+    /// no checklist heading.
     fn wants_table(&self) -> bool {
-        !self.used && self.candidate.kind == RequirementKind::ReturnableDocument
+        !self.used && (self.candidate.kind == RequirementKind::ReturnableDocument || self.table_intro)
     }
 }
 
@@ -704,16 +765,16 @@ struct Scanner {
     /// Clauses a disqualification sentence names. They are made pass/fail when the scan ends,
     /// because the sentence may name a clause that comes later.
     named: Vec<String>,
+    in_checklist: bool,
 }
 
 impl Scanner {
     fn page(&mut self, page: &ParsedPage) {
         self.start_clause();
         let mut in_checklist = page.heading_path.iter().any(|heading| is_checklist_heading(heading));
-        // Prose under a checklist heading introduces the table, so rows start at the first line
-        // that looks like one. Without a heading, a table follows only a lead-in that asks for
-        // documents, and ends at the first line without cells.
+        self.in_checklist = in_checklist;
         let mut in_table = false;
+        let mut spec_table = false;
         let mut block: Option<Block<'_>> = None;
         let mut after_boundary = false;
         for raw in page.text.lines() {
@@ -726,17 +787,31 @@ impl Scanner {
                 }
                 line => line,
             };
+            let starts_spec_table = !in_checklist && !in_table && is_spec_table_header(raw);
             let row = if in_checklist {
                 in_table || is_table_row(raw)
+            } else if starts_spec_table {
+                true
             } else {
                 has_cells(raw) && (in_table || self.lead_in.as_ref().is_some_and(LeadIn::wants_table))
             };
             match &line {
-                Line::Blank | Line::ChecklistHeading => after_boundary = true,
+                Line::Blank | Line::ChecklistHeading => {
+                    after_boundary = true;
+                    if matches!(&line, Line::Blank) && !in_checklist {
+                        in_table = false;
+                        spec_table = false;
+                    }
+                }
                 Line::Strip(_) => {}
                 Line::Clause(..) | Line::Item(..) | Line::Text(_) => {
                     after_boundary = ends_boundary(raw);
                     in_table = row;
+                    if starts_spec_table {
+                        spec_table = true;
+                    } else if !row {
+                        spec_table = false;
+                    }
                 }
             }
             match line {
@@ -751,13 +826,17 @@ impl Scanner {
                     self.lead_in.take_if(|lead| lead.used);
                     self.start_clause();
                     in_checklist = true;
+                    self.in_checklist = true;
                     in_table = false;
+                    spec_table = false;
                 }
                 // shortcut: a checklist's table runs to the end of its page and a wrapped cell
                 // splits into two rows; use the worker's table structure once it reports one.
                 _ if row => {
                     self.flush(block.take(), page);
-                    self.row(page, raw);
+                    if !starts_spec_table {
+                        self.row(page, raw, spec_table);
+                    }
                 }
                 Line::Clause(clause, rest) => {
                     self.flush(block.take(), page);
@@ -898,9 +977,10 @@ impl Scanner {
             ocr: page.ocr_used,
             suspicious,
         };
-        if text.ends_with(':') {
+        let table_intro = !self.in_checklist && introduces_table_below(text);
+        if text.ends_with(':') || table_intro {
             self.finish_lead_in();
-            self.lead_in = Some(LeadIn { candidate, used: false });
+            self.lead_in = Some(LeadIn { candidate, used: false, table_intro });
         } else {
             self.push(candidate);
         }
@@ -951,7 +1031,7 @@ impl Scanner {
         }
     }
 
-    fn row(&mut self, page: &ParsedPage, raw: &str) {
+    fn row(&mut self, page: &ParsedPage, raw: &str, spec_table: bool) {
         // A lead-in just above the table introduces its rows, as it does a list's items.
         let lead = self.lead_in.as_mut().map(|lead| {
             lead.used = true;
@@ -959,9 +1039,9 @@ impl Scanner {
         });
         let text = canonical(raw);
         let w = words(&text);
-        let header_or_index = w
-            .iter()
-            .all(|word| TABLE_HEADER_WORDS.contains(&word.as_str()) || word.chars().all(|c| c.is_ascii_digit()));
+        let header_or_index = is_spec_table_header(raw)
+            || w.iter()
+                .all(|word| TABLE_HEADER_WORDS.contains(&word.as_str()) || word.chars().all(|c| c.is_ascii_digit()));
         if w.len() < 2 || header_or_index {
             return;
         }
@@ -980,10 +1060,10 @@ impl Scanner {
         let condition = ROW_CONDITIONS.iter().find_map(|phrase| find_as_written(&text, phrase)).map(str::to_owned);
         self.push(Candidate {
             page: page.number,
-            clause_ref: None,
+            clause_ref: if spec_table { self.clause.clone() } else { None },
             suspicious: has_any(&w, INJECTION_MARKERS),
             quote: text,
-            kind: RequirementKind::ReturnableDocument,
+            kind: if spec_table { RequirementKind::Requirement } else { RequirementKind::ReturnableDocument },
             strength,
             condition,
             heading_path: page.heading_path.clone(),

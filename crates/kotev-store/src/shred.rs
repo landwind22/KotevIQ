@@ -42,6 +42,8 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
         ("delete a shredded work pack's keys", "DELETE FROM content_key WHERE workpack_id = ?1"),
         ("delete a shredded work pack's section files", "DELETE FROM section_file WHERE workpack_id = ?1"),
         ("delete a shredded work pack's envelopes", "DELETE FROM sync_envelope WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's in-app alerts", "DELETE FROM in_app_alert WHERE tender_id = ?1"),
+        ("delete a shredded work pack's match ratings", "DELETE FROM match_rating WHERE tender_id = ?1"),
     ] {
         conn.execute(sql, [&workpack]).map_err(db(step))?;
     }

@@ -7,30 +7,43 @@
 use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
+use base64::Engine as _;
 use jsonschema::Validator;
 use kotev_app::ports::{ParsedDocument, ParsedPage, PortError, PortErrorKind};
 use kotev_domain::tender::{ReadabilityReport, Sha256Hex};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+
+use crate::client::{BuiltDocx, DocxParagraph, RedactedExcerpt, RedactionEngine};
 
 const REPLY_SCHEMA: &str = include_str!("../../../worker/schema/reply.json");
 const PREFLIGHT_SCHEMA: &str = include_str!("../../../worker/schema/preflight.result.json");
 const PARSE_SCHEMA: &str = include_str!("../../../worker/schema/parse.result.json");
+const BUILD_DOCX_SCHEMA: &str = include_str!("../../../worker/schema/build_docx.result.json");
+const REDACT_PII_SCHEMA: &str = include_str!("../../../worker/schema/redact_pii.result.json");
 
+/// The longest request line sent to the worker, newline included (`request.json`).
+pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
 /// The longest reply line read from the worker, newline included (`reply.json`).
 pub(crate) const MAX_REPLY_BYTES: usize = 64 << 20;
 /// The longest path sent to the worker, in characters (`request.json`).
 pub(crate) const MAX_PATH_CHARS: usize = 4096;
+/// The longest excerpt sent for PII redaction (`request.json`).
+pub(crate) const MAX_REDACT_CHARS: usize = 512_000;
 /// The largest request id the schema allows: the largest integer a JSON reader keeps exact.
 pub(crate) const MAX_ID: u64 = (1 << 53) - 1;
 const MAX_PAGES: usize = 20_000;
 const MAX_PAGE_CHARS: usize = 2_000_000;
 const MAX_HEADING_DEPTH: usize = 32;
 const MAX_HEADING_CHARS: usize = 1_000;
+const MAX_DOCX_PARAGRAPHS: usize = 5_000;
 
 static REPLY: LazyLock<Option<Validator>> = LazyLock::new(|| compile(REPLY_SCHEMA));
 static PREFLIGHT: LazyLock<Option<Validator>> = LazyLock::new(|| compile(PREFLIGHT_SCHEMA));
 static PARSE: LazyLock<Option<Validator>> = LazyLock::new(|| compile(PARSE_SCHEMA));
+static BUILD_DOCX: LazyLock<Option<Validator>> = LazyLock::new(|| compile(BUILD_DOCX_SCHEMA));
+static REDACT_PII: LazyLock<Option<Validator>> = LazyLock::new(|| compile(REDACT_PII_SCHEMA));
 
 fn compile(schema: &str) -> Option<Validator> {
     serde_json::from_str(schema).ok().and_then(|schema: Value| jsonschema::validator_for(&schema).ok())
@@ -40,6 +53,8 @@ fn compile(schema: &str) -> Option<Validator> {
 pub(crate) enum Method {
     Preflight,
     Parse,
+    BuildDocx,
+    RedactPii,
 }
 
 impl Method {
@@ -47,6 +62,8 @@ impl Method {
         match self {
             Self::Preflight => "preflight",
             Self::Parse => "parse",
+            Self::BuildDocx => "build_docx",
+            Self::RedactPii => "redact_pii",
         }
     }
 
@@ -54,21 +71,50 @@ impl Method {
         match self {
             Self::Preflight => &PREFLIGHT,
             Self::Parse => &PARSE,
+            Self::BuildDocx => &BUILD_DOCX,
+            Self::RedactPii => &REDACT_PII,
         }
     }
 }
 
-/// One request line, newline included.
+#[cfg(test)]
 pub(crate) fn request_line(id: u64, method: Method, path: &str) -> Vec<u8> {
+    params_request_line(id, method, &serde_json::json!({ "path": path })).unwrap_or_default()
+}
+
+pub(crate) fn params_request_line(id: u64, method: Method, params: &Value) -> Result<Vec<u8>, PortError> {
     let request = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": method.name(),
-        "params": { "path": path },
+        "params": params,
     });
     let mut line = request.to_string().into_bytes();
     line.push(b'\n');
-    line
+    if line.len() > MAX_REQUEST_BYTES {
+        return Err(PortError::new(PortErrorKind::Invalid, "request exceeds worker line size limit"));
+    }
+    Ok(line)
+}
+
+pub(crate) fn build_docx_params(paragraphs: &[DocxParagraph]) -> Result<Value, PortError> {
+    if paragraphs.len() > MAX_DOCX_PARAGRAPHS {
+        return Err(PortError::new(PortErrorKind::Invalid, "too many paragraphs for docx export"));
+    }
+    serde_json::to_value(WireDocxParams { paragraphs })
+        .map_err(|_| PortError::new(PortErrorKind::Invalid, "docx paragraphs could not be encoded"))
+}
+
+pub(crate) fn redact_pii_params(text: &str) -> Result<Value, PortError> {
+    if text.chars().count() > MAX_REDACT_CHARS {
+        return Err(PortError::new(PortErrorKind::Invalid, "excerpt is too long to redact"));
+    }
+    Ok(serde_json::json!({ "text": text }))
+}
+
+#[derive(Serialize)]
+struct WireDocxParams<'a> {
+    paragraphs: &'a [DocxParagraph],
 }
 
 /// Why a reply was not accepted.
@@ -220,6 +266,44 @@ pub(crate) fn document(result: Value) -> Result<ParsedDocument, PortError> {
     Ok(ParsedDocument { sha256, pages })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireBuildDocx {
+    docx_base64: String,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRedactPii {
+    text: String,
+    redactions: u32,
+    engine: String,
+}
+
+pub(crate) fn built_docx(result: Value) -> Result<BuiltDocx, PortError> {
+    let wire: WireBuildDocx = typed(result)?;
+    let expected = Sha256Hex::parse(&wire.sha256).map_err(|_| corrupt("worker docx hash is malformed"))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&wire.docx_base64)
+        .map_err(|_| corrupt("worker docx base64 is malformed"))?;
+    let actual = hex::encode(Sha256::digest(&bytes));
+    if actual != expected.as_str() {
+        return Err(corrupt("worker docx sha256 mismatch"));
+    }
+    Ok(BuiltDocx { bytes, sha256: expected })
+}
+
+pub(crate) fn redacted_excerpt(result: Value) -> Result<RedactedExcerpt, PortError> {
+    let wire: WireRedactPii = typed(result)?;
+    let engine = match wire.engine.as_str() {
+        "presidio" => RedactionEngine::Presidio,
+        "rule_based" => RedactionEngine::RuleBased,
+        _ => return Err(corrupt("worker redaction engine is unknown")),
+    };
+    Ok(RedactedExcerpt { text: wire.text, redactions: wire.redactions, engine })
+}
+
 fn typed<T: serde::de::DeserializeOwned>(result: Value) -> Result<T, PortError> {
     serde_json::from_value(result).map_err(|_| corrupt("worker result has the wrong shape"))
 }
@@ -255,7 +339,8 @@ mod tests {
 
     #[test]
     fn contract_every_schema_compiles() {
-        for text in [REQUEST_SCHEMA, REPLY_SCHEMA, PREFLIGHT_SCHEMA, PARSE_SCHEMA] {
+        for text in [REQUEST_SCHEMA, REPLY_SCHEMA, PREFLIGHT_SCHEMA, PARSE_SCHEMA, BUILD_DOCX_SCHEMA, REDACT_PII_SCHEMA]
+        {
             assert!(compile(text).is_some());
         }
     }
@@ -282,6 +367,7 @@ mod tests {
         let preflight = schema(PREFLIGHT_SCHEMA);
         let page = &parse["$defs"]["page"]["properties"];
         let as_usize = |value: &Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+        assert_eq!(as_usize(&request["x-kotev-max-line-bytes"]), MAX_REQUEST_BYTES);
         assert_eq!(as_usize(&reply["x-kotev-max-line-bytes"]), MAX_REPLY_BYTES);
         assert_eq!(as_usize(&request["properties"]["params"]["properties"]["path"]["maxLength"]), MAX_PATH_CHARS);
         assert_eq!(request["properties"]["id"]["maximum"].as_u64(), Some(MAX_ID));
@@ -300,12 +386,31 @@ mod tests {
         let request = schema(REQUEST_SCHEMA);
         let methods: BTreeSet<&str> =
             request["properties"]["method"]["enum"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
-        assert_eq!(methods, BTreeSet::from([Method::Preflight.name(), Method::Parse.name()]));
+        assert_eq!(
+            methods,
+            BTreeSet::from([
+                Method::Preflight.name(),
+                Method::Parse.name(),
+                Method::BuildDocx.name(),
+                Method::RedactPii.name(),
+            ])
+        );
         for method in [Method::Preflight, Method::Parse] {
             let line = request_line(MAX_ID, method, "/tmp/pack/itt.pdf");
             assert_eq!(line.last(), Some(&b'\n'));
             assert!(conforms(REQUEST_SCHEMA, &serde_json::from_slice(&line).unwrap()));
         }
+        let docx_req = params_request_line(1, Method::BuildDocx, &build_docx_params(&[]).unwrap()).unwrap();
+        assert!(conforms(REQUEST_SCHEMA, &serde_json::from_slice(&docx_req).unwrap()));
+        let pii_req = params_request_line(2, Method::RedactPii, &redact_pii_params("hello").unwrap()).unwrap();
+        assert!(conforms(REQUEST_SCHEMA, &serde_json::from_slice(&pii_req).unwrap()));
+
+        let oversized_text = "€".repeat(MAX_REDACT_CHARS);
+        let oversized_params = redact_pii_params(&oversized_text).unwrap();
+        assert_eq!(
+            params_request_line(3, Method::RedactPii, &oversized_params).unwrap_err().kind,
+            PortErrorKind::Invalid
+        );
     }
 
     #[test]

@@ -5,11 +5,13 @@ trains no model. It runs third-party open models on the user's PC and, only if a
 turns it on, a cloud model (Mode B). This card covers how KotevIQ uses each model, the limits it
 puts on them, and how they are evaluated.
 
-**Status on 2026-12-19.** Two models are pinned by size and SHA-256 in
+**Status on 2026-12-20.** Two models are pinned by size and SHA-256 in
 `crates/kotev-ai/src/manifest.rs` and benchmarked on one 16 GB CPU-only laptop (Intel Core
 i7-1355U) via `llama-server b13501`: the 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`,
 Apache-2.0, `5,027,783,488` bytes) and the multilingual embedding model (`bge-m3-q8_0.gguf`, MIT,
 `634,553,760` bytes, 1,024 dimensions, [ADR-0057](adr/ADR-0057-adopt-bge-m3-for-local-semantic-search.md)).
+All optional worker model/library licences are recorded and exported to CycloneDX 1.7 AIBOM via
+`scripts/export-aibom.mjs` ([ADR-0058](adr/ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md)).
 The 8 GB and 32 GB generation models remain unpinned, and no real tender has run yet. Targets below
 come from the specification; measured figures appear in [Quantitative analyses](#quantitative-analyses).
 
@@ -21,7 +23,7 @@ come from the specification; measured figures appear in [Quantitative analyses](
 | Generation, 16 GB laptops | Qwen3-8B (`Qwen3-8B-Q4_K_M.gguf`) | `llama-server` on the PC | Apache-2.0 |
 | Generation, the Authority's PC (32 GB or a GPU) | Qwen3-14B (`Qwen3-14B-Q4_K_M.gguf`). The specification also names Gemma 4 12B (Apache-2.0). | `llama-server` on the PC | Apache-2.0 |
 | Embeddings | BAAI/bge-m3 (`bge-m3-q8_0.gguf`, `ggml-org/bge-m3-Q8_0-GGUF`, 1,024-dim dense multilingual, 8,192-token context) | `llama-server` on the PC | MIT |
-| Optional, hard document pages | Granite-Docling-258M | The parsing worker on the PC | Not recorded yet |
+| Optional, hard document pages | Granite-Docling-258M | The parsing worker on the PC | Apache-2.0 |
 | Mode B, optional | An open-weight model on the client's own server, or a commercial API the client chooses | Off the PC, only after counsel's opinion | The provider's contract |
 
 - KotevIQ picks the generation model from the PC's hardware tier at first run.

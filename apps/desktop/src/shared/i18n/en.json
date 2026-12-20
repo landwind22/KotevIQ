@@ -10,6 +10,7 @@
     "readiness": "Readiness detail",
     "finalPolish": "Final Polish",
     "alerts": "Alerts and delivery",
+    "operations": "Operations and governance",
     "pilotMetrics": "Pilot metrics"
   },
   "header": {
@@ -422,6 +423,114 @@
       "escalated_desk": "Escalated to Authority Desk"
     }
   },
+  "operations": {
+    "title": "Operations and governance",
+    "criticalActive": "Critical flag: ON (full-window SMS)",
+    "criticalInactive": "Critical flag: OFF",
+    "criticalOnNotice": "Critical flag enabled for full-window SMS escalation.",
+    "criticalOffNotice": "Critical flag disabled.",
+    "exportIcsButton": "Download calendar (.ics)",
+    "exportAuditButton": "Export signed audit log",
+    "icsExported": "Calendar reminder file (.ics) exported.",
+    "auditExported": "Signed hash-chained audit log exported.",
+    "securityTitle": "Device security and compliance posture (FR-70, FR-74, FR-101, C-14)",
+    "diskEncryptionLabel": "OS disk encryption (FR-101)",
+    "diskEncrypted": "Encrypted",
+    "diskUnencrypted": "Unencrypted volume",
+    "auditChainLabel": "Audit chain and Mode B sends (C-13, C-14)",
+    "auditValid": "Hash chain verified",
+    "auditBroken": "Chain integrity error",
+    "externalSends": "External Mode B sends logged: {{n}}",
+    "challengeLabel": "Offline licence activation challenge (FR-70)",
+    "lock": {
+      "title": "Local application passcode lock (FR-74)",
+      "stateReady": "Active ({{min}} min idle timeout)",
+      "stateUnconfigured": "Not configured",
+      "passcodeLabel": "Set passcode (6+ characters)",
+      "unlockLabel": "Enter passcode to unlock",
+      "timeoutLabel": "Idle timeout (min)",
+      "saveButton": "Save passcode",
+      "lockNowButton": "Lock now",
+      "unlockButton": "Unlock",
+      "configuredNotice": "Passcode lock configured with {{min}} minute idle timeout.",
+      "wrongPasscode": "Incorrect passcode.",
+      "invalidPasscode": "Passcode must be at least 6 characters."
+    },
+    "qa": {
+      "title": "Tender compliance Q&A interrogation (FR-97, UC-14)",
+      "subtitle": "Ask about any clause or obligation in the live tender. Answers are derived strictly from verified requirements and never invent compliance status.",
+      "inputLabel": "Compliance question",
+      "placeholder": "e.g. ISO 45001 certificate or Nigerian Content Plan",
+      "askButton": "Ask",
+      "confidence": "Confidence: {{level}}",
+      "needsReview": "Needs manual review",
+      "sourceDetail": "Clause {{clause}}, page {{page}} · Evidence items attached: {{evidence}}",
+      "noSource": "No matching requirement found in this tender.",
+      "status": {
+        "met": "Met",
+        "partly_met": "Partly met",
+        "not_met": "Not met",
+        "not_found": "Not found"
+      }
+    },
+    "intake": {
+      "title": "Tender document and addendum intake (FR-01, FR-06, E-03)",
+      "fileNameLabel": "Document display name",
+      "addendumToggle": "Treat as addendum",
+      "textLabel": "Document or addendum text",
+      "textPlaceholder": "Paste clause text or addendum amendment lines…",
+      "submitButton": "Ingest and extract",
+      "ingestedNotice": "Extracted {{added}} requirement(s), superseded {{superseded}}.",
+      "failed": "Could not ingest document text."
+    },
+    "deadline": {
+      "title": "Confirm or revise submission deadline (C-06, N-02)",
+      "instantLabel": "Submission deadline (UTC)",
+      "tzLabel": "Tender IANA time zone",
+      "methodLabel": "Submission method",
+      "saveButton": "Update deadline",
+      "updatedNotice": "Submission deadline updated and logged (N-02).",
+      "failed": "Could not update submission deadline."
+    },
+    "heritage": {
+      "title": "Local Heritage folders and incremental indexer (FR-10, FR-11, UC-03)",
+      "runButton": "Run incremental index",
+      "folderLabel": "Local folder path (stays on this PC)",
+      "folderPlaceholder": "e.g. PastBids/2026-Pipelines",
+      "ruleLabel": "Rule",
+      "ruleAllow": "Allow",
+      "ruleExclude": "Exclude",
+      "addButton": "Save rule",
+      "savedNotice": "Local Heritage folder rule saved.",
+      "indexedNotice": "Indexed {{indexed}} file(s) ({{chunks}} chunk(s)).",
+      "lockedFiles": "Password-protected files skipped (FR-12): {{count}}"
+    },
+    "alertsTitle": "In-app operational alerts (N-01 to N-20)",
+    "alertsEmpty": "No in-app alerts recorded for this tender.",
+    "successLog": {
+      "title": "Tender outcome and Success Log archive (FR-50, FR-98, UC-15)",
+      "outcomeLabel": "Final outcome",
+      "debriefLabel": "Debrief notes",
+      "debriefPlaceholder": "Key strengths, gaps, or buyer feedback",
+      "baselineLabel": "Baseline hours",
+      "actualLabel": "Actual hours",
+      "saveButton": "Record outcome",
+      "recordedNotice": "Tender outcome recorded and archived to Success Log.",
+      "refusedNotice": "Refused: only Withdrawn or No bid is allowed before approval/submission.",
+      "colTender": "Tender",
+      "colOutcome": "Outcome",
+      "colScore": "Readiness",
+      "colSaved": "Hours saved",
+      "colDebrief": "Debrief",
+      "hoursSaved": "{{h}} h",
+      "outcome": {
+        "won": "Won",
+        "lost": "Lost",
+        "withdrawn": "Withdrawn",
+        "no_bid": "No bid / No decision"
+      }
+    }
+  },
   "pilot": {
     "title": "Pilot metrics",
     "syntheticBadge": "Synthetic dataset — no production tenders run",
@@ -474,6 +583,10 @@
   "noTender": {
     "title": "No open tender",
     "body": "When a tender is shared with your key, it appears here."
+  },
+  "lockScreen": {
+    "title": "KotevIQ is locked",
+    "body": "Enter your local passcode to resume access to tenders stored on this PC."
   },
   "enrol": {
     "title": "Enrol this PC",

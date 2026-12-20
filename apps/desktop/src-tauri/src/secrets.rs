@@ -29,6 +29,8 @@ pub enum SecretName {
     /// roll it back, except on Windows, where `DpapiStore` writes its DPAPI blob into that folder
     /// (ADR-0043).
     OwnHistory,
+    /// Salted KDF digest and idle timeout for this PC's local application passcode lock (FR-74).
+    AppLock,
 }
 
 impl SecretName {
@@ -38,6 +40,7 @@ impl SecretName {
             Self::StoreKey => "store-key",
             Self::DeviceIdentity => "device-identity",
             Self::OwnHistory => "own-history",
+            Self::AppLock => "app-lock",
         }
     }
 }

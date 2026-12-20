@@ -35,10 +35,12 @@
 use kotev_app::ports::{ObjectKind, ObjectName, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{ContentHash, DeviceId, WorkpackId};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::b64;
 use crate::content_key::{ContentKey, ContentKeyId};
 use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic};
+use crate::digest::sha256;
 use crate::directory::VerifiedDirectory;
 use crate::entropy::Entropy;
 use crate::framing::Framed;
@@ -52,6 +54,46 @@ pub const MAX_GRANT_BYTES: usize = 2048;
 
 const FORMAT_VERSION: u16 = 1;
 const SIGNATURE_DOMAIN: &str = "KotevIQ/key-grant/signature/v1";
+/// Domain separator for the FIPS 203 / ML-KEM-768 + X25519 hybrid KDF combiner (ADR-0055).
+pub const HYBRID_KDF_DOMAIN: &str = "KotevIQ/key-grant/hybrid-xwing-kdf/v2";
+
+/// Versioned key-encapsulation scheme carried by key grants for post-quantum agility (ADR-0055).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum GrantScheme {
+    /// Current v1 wire format: X25519 ephemeral-static ECDH + HKDF-SHA256 + XChaCha20-Poly1305.
+    X25519HpkeV1 = 1,
+    /// Reserved v2 hybrid post-quantum format: ML-KEM-768 + X25519 (X-Wing) combined via
+    /// [`combine_hybrid_shared_secret`] once `RustCrypto` `ml-kem` reaches stable 1.0.
+    HybridXWingV2 = 2,
+}
+
+impl GrantScheme {
+    /// Parses a wire format version number into a known [`GrantScheme`].
+    pub const fn from_version(version: u16) -> Option<Self> {
+        match version {
+            1 => Some(Self::X25519HpkeV1),
+            2 => Some(Self::HybridXWingV2),
+            _ => None,
+        }
+    }
+
+    /// Wire format version tag written to the grant header.
+    pub const fn version(self) -> u16 {
+        self as u16
+    }
+}
+
+/// Combines a classical X25519 shared secret with a post-quantum ML-KEM shared secret and
+/// transcript context into a 32-byte key-wrapping secret (ADR-0055, RFC 9794 hybrid combiner).
+pub fn combine_hybrid_shared_secret(
+    classical_ss: &[u8; 32],
+    pq_ss: &[u8; 32],
+    context: &Framed,
+) -> Zeroizing<[u8; 32]> {
+    let input = Framed::new(HYBRID_KDF_DOMAIN, &[classical_ss, pq_ss, context.as_bytes()]);
+    Zeroizing::new(sha256(input.as_bytes()))
+}
 
 /// The grant is larger than [`MAX_GRANT_BYTES`]. Nothing was parsed.
 pub const TOO_LARGE: PortError = PortError::new(PortErrorKind::Invalid, "grant too large");
@@ -781,6 +823,22 @@ mod tests {
             assert_ne!(bytes, text, "{case}");
             assert_eq!(scene.accept(bytes.as_bytes(), &grant.name, &scene.member), Err(refusal), "{case}");
         }
+    }
+
+    #[test]
+    fn adr_0055_grant_scheme_and_hybrid_combiner_bind_classical_pq_and_context() {
+        assert_eq!(GrantScheme::from_version(1), Some(GrantScheme::X25519HpkeV1));
+        assert_eq!(GrantScheme::from_version(2), Some(GrantScheme::HybridXWingV2));
+        assert_eq!(GrantScheme::from_version(99), None);
+        assert_eq!(GrantScheme::HybridXWingV2.version(), 2);
+
+        let ctx_a = Framed::new("KotevIQ/test/ctx", &[b"wp-a"]);
+        let ctx_b = Framed::new("KotevIQ/test/ctx", &[b"wp-b"]);
+        let base = combine_hybrid_shared_secret(&[1; 32], &[2; 32], &ctx_a);
+        assert_eq!(base.as_slice(), combine_hybrid_shared_secret(&[1; 32], &[2; 32], &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[9; 32], &[2; 32], &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[1; 32], &[9; 32], &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[1; 32], &[2; 32], &ctx_b).as_slice());
     }
 
     proptest! {

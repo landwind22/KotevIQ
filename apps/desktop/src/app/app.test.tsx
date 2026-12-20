@@ -17,6 +17,7 @@ describe("App shell", () => {
     ["readiness", "Readiness detail"],
     ["final-polish", "Final Polish"],
     ["alerts", "Alerts and delivery"],
+    ["operations", "Operations and governance"],
     ["pilot-metrics", "Pilot metrics"],
   ])("routes %s to its built screen with its heading and zero axe violations", async (path, heading) => {
     const { missingKeys } = await renderApp({ path: at(path) });

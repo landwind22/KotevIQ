@@ -234,9 +234,16 @@ fn e_10_a_failed_attempt_is_stored_with_its_retry_time_and_logged_without_its_me
                 at,
                 route: Some("email".into()),
                 late: true,
-                outcome: Err("unavailable: smtp timeout".into())
+                outcome: Err("unavailable: smtp timeout".into()),
+                device_id: None,
             },
-            LoggedAttempt { at: retry_at, route: Some("email".into()), late: false, outcome: Ok("ref-2".into()) },
+            LoggedAttempt {
+                at: retry_at,
+                route: Some("email".into()),
+                late: false,
+                outcome: Ok("ref-2".into()),
+                device_id: None,
+            },
         ]
     );
 }
@@ -299,7 +306,8 @@ fn c_12_the_reminder_tables_have_no_column_for_a_message_or_an_address() {
             "late",
             "route",
             "provider_ref",
-            "error"
+            "error",
+            "device_id"
         ]
     );
 }

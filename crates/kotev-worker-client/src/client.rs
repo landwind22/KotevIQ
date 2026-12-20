@@ -11,10 +11,54 @@ use std::thread;
 use std::time::Duration;
 
 use kotev_app::ports::{DocumentParser, ParsedDocument, PortError, PortErrorKind, PortResult};
-use kotev_domain::tender::ReadabilityReport;
+use kotev_domain::tender::{ReadabilityReport, Sha256Hex};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::wire::{self, MAX_ID, MAX_PATH_CHARS, MAX_REPLY_BYTES, Method, ReplyError};
+
+/// Who accepted a tracked insertion into the assembled `.docx` release (FR-36).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocxInsertion {
+    pub author: String,
+    pub at: String,
+}
+
+/// One text run inside a `.docx` paragraph; `inserted` marks it as a Word tracked change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocxRun {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inserted: Option<DocxInsertion>,
+}
+
+/// One paragraph in an assembled `.docx` release document (FR-36).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocxParagraph {
+    pub runs: Vec<DocxRun>,
+}
+
+/// A tracked-changes Word document returned by `build_docx` with verified SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltDocx {
+    pub bytes: Vec<u8>,
+    pub sha256: Sha256Hex,
+}
+
+/// Which personal-data detector ran inside the worker for `redact_pii` (C-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedactionEngine {
+    Presidio,
+    RuleBased,
+}
+
+/// A redacted excerpt returned by the worker before a Mode B preview (C-13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactedExcerpt {
+    pub text: String,
+    pub redactions: u32,
+    pub engine: RedactionEngine,
+}
 
 /// How to start the worker: a program and fixed arguments, run directly with no shell.
 ///
@@ -77,23 +121,38 @@ impl WorkerClient {
 
     fn call<T>(&self, method: Method, file: &Path, decode: fn(Value) -> PortResult<T>) -> PortResult<T> {
         let path = request_path(file)?;
+        self.call_params(method, &serde_json::json!({ "path": path }), decode)
+    }
+
+    fn call_params<T>(&self, method: Method, params: &Value, decode: fn(Value) -> PortResult<T>) -> PortResult<T> {
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
-        session.last_id = if session.last_id >= MAX_ID { 1 } else { session.last_id + 1 };
-        let id = session.last_id;
-        // Outer error: the worker failed or broke the contract. Inner: its answer for this file.
+        let next_id = if session.last_id >= MAX_ID { 1 } else { session.last_id + 1 };
+        let request = wire::params_request_line(next_id, method, params)?;
+        session.last_id = next_id;
         let outcome =
-            self.exchange(&mut session, &wire::request_line(id, method, &path)).and_then(
-                |line| match wire::read_reply(&line, id, method) {
-                    Ok(result) => decode(result).map(Ok),
-                    Err(ReplyError::Declined(error)) => Ok(Err(error)),
-                    Err(ReplyError::Broken(error)) => Err(error),
-                },
-            );
+            self.exchange(&mut session, &request).and_then(|line| match wire::read_reply(&line, next_id, method) {
+                Ok(result) => decode(result).map(Ok),
+                Err(ReplyError::Declined(error)) => Ok(Err(error)),
+                Err(ReplyError::Broken(error)) => Err(error),
+            });
         outcome.unwrap_or_else(|error| {
             tracing::warn!(method = method.name(), reason = error.context, "parsing worker replaced");
             session.worker = None;
             Err(error)
         })
+    }
+
+    /// Assembles a `.docx` release document with OOXML tracked changes (`w:ins`) for every
+    /// accepted Final Polish insertion (FR-36).
+    pub fn build_docx(&self, paragraphs: &[DocxParagraph]) -> PortResult<BuiltDocx> {
+        let params = wire::build_docx_params(paragraphs)?;
+        self.call_params(Method::BuildDocx, &params, wire::built_docx)
+    }
+
+    /// Redacts personal data in an excerpt through the worker before Mode B preview (C-13).
+    pub fn redact_pii(&self, text: &str) -> PortResult<RedactedExcerpt> {
+        let params = wire::redact_pii_params(text)?;
+        self.call_params(Method::RedactPii, &params, wire::redacted_excerpt)
     }
 
     fn exchange(&self, session: &mut Session, request: &[u8]) -> PortResult<Vec<u8>> {

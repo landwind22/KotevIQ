@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Result of redact_pii: personal-data redaction before Mode B preview (C-13)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["text", "redactions", "engine"],
+  "properties": {
+    "text": {
+      "type": "string",
+      "maxLength": 1024000
+    },
+    "redactions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "engine": {
+      "enum": ["presidio", "rule_based"]
+    }
+  }
+}

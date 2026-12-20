@@ -12,8 +12,11 @@ workspace = true
 [dependencies]
 kotev-domain.workspace = true
 kotev-app.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
 tracing.workspace = true
 # Validates each worker reply against the same schema files the worker is tested against.
 # No default features: they add HTTP and file resolution of remote `$ref`s.

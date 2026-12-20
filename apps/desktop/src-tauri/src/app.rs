@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient};
 use kotev_app::ports::{
-    Clock, Digest as _, IdGenerator, ObjectKind, ObjectName, OwnHistory, ParsedDocument, PortError, PortErrorKind,
-    PortResult, SectionFiles as _, TextGenerator, Transport, WorkPackStore as _,
+    Clock, Digest as _, IdGenerator, LocalPolicy as _, ObjectKind, ObjectName, OwnHistory, ParsedDocument, PortError,
+    PortErrorKind, PortResult, SectionFiles as _, TextGenerator, Transport, WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_audit::AuditError;
@@ -25,30 +25,41 @@ use kotev_crypto::enrolment::{self, Pinned, RePin};
 use kotev_crypto::object::seal_object;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
-    DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, envelope, readable,
+    DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, VerifyingKey, envelope,
+    readable,
 };
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    EventBody, HandOver, RecordedEvent, SectionVersionPublished, ShredReason, TakeOver, TenderCreated,
-    TenderShredRequested,
+    DocumentAdded, EventBody, HandOver, OutcomeRecorded, RecordedEvent, SectionSeed, SectionVersionPublished,
+    ShredReason, TakeOver, TenderCreated, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Actor, Package};
 use kotev_domain::suggestion::Suggestion;
-use kotev_domain::tender::Sha256Hex;
+use kotev_domain::tender::{DocKind, NonEmptyText, Outcome, ReadabilityReport, Sha256Hex, TenderStatus};
 use kotev_domain::time::{TzName, UtcMillis};
+use kotev_licensing::{
+    ActivationChallenge, LicenceError, LicenceStanding, VerifiedLicence, verify as verify_licence_doc,
+};
 use kotev_polish::{PolishError, PolishRequest, Polished};
 use kotev_readiness::Rail;
-use kotev_sectionalizer::{Extraction, extract, scan};
-use kotev_store::{NewChunk, SourceFile, Store};
+use kotev_sectionalizer::{
+    AddendumScope, Answer, Extraction, Question, answer as answer_question, diff_addendum, draft_tender_record,
+    extract, scan, scan_addendum,
+};
+use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
 use kotev_sync::hosted::HostedTransport;
 use kotev_sync::round::UNREACHABLE_AFTER_MS;
 use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
+use kotev_worker_client::{WorkerClient, WorkerCommand};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_passcode};
+use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::files::write_atomically;
+use crate::indexer::{IndexSummary, index_selected_folders};
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
 use crate::views::PassView;
 
@@ -118,6 +129,12 @@ struct Settings {
     workpack_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     embedder_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_program: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    worker_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    require_disk_encryption: Option<bool>,
 }
 
 impl Config {
@@ -134,8 +151,14 @@ impl Config {
     pub fn load_or_create(data_dir: &Path) -> PortResult<Self> {
         let path = data_dir.join(SETTINGS_FILE);
         if read_local_json::<Settings>(&path)?.is_none() {
-            let settings =
-                Settings { workpack_dir: data_dir.join("workpacks"), workpack_url: None, embedder_url: None };
+            let settings = Settings {
+                workpack_dir: data_dir.join("workpacks"),
+                workpack_url: None,
+                embedder_url: None,
+                worker_program: None,
+                worker_args: Vec::new(),
+                require_disk_encryption: None,
+            };
             fs::create_dir_all(&settings.workpack_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
             let json = serde_json::to_vec_pretty(&settings).map_err(|_| LOCAL_FILE_CORRUPT)?;
             write_atomically(&path, &json).map_err(|_| DATA_DIR_UNAVAILABLE)?;
@@ -348,7 +371,10 @@ pub struct App {
     workpack_dir: PathBuf,
     pub(crate) hosted_workpack: bool,
     embedder_url: Option<String>,
+    worker_command: Option<WorkerCommand>,
+    require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
+    secrets: Arc<dyn SecretStore>,
     identity: Arc<DeviceIdentity>,
     pub(crate) org: Arc<OrgDirectory>,
     pub(crate) service: WorkPackService,
@@ -364,6 +390,7 @@ pub struct App {
     last_pass: Mutex<Option<PassView>>,
     last_clock_offset_ms: Mutex<Option<i64>>,
     last_sync_offline: Mutex<bool>,
+    passcode_lock: Mutex<AppLockState>,
     _data_dir_lock_released_after_the_store: DataDirLock,
 }
 
@@ -415,7 +442,20 @@ impl App {
             ),
             None => (Arc::new(SharedFolder(config.workpack_dir.clone())), false),
         };
-        let embedder_url = settings.and_then(|s| s.embedder_url);
+        let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
+        let worker_command = settings.as_ref().and_then(|s| {
+            s.worker_program.as_ref().map(|program| WorkerCommand {
+                program: program.clone(),
+                args: s.worker_args.iter().map(Into::into).collect(),
+            })
+        });
+        let require_disk_encryption = settings.and_then(|s| s.require_disk_encryption).unwrap_or(false);
+        if require_disk_encryption && !check_disk_encryption(&config.data_dir, true).encrypted {
+            return Err(StartError::Port(PortError::new(
+                PortErrorKind::Denied,
+                "operating-system disk encryption is required (FR-101)",
+            )));
+        }
         let sync = WorkPackSync {
             service: service.clone(),
             store: store.clone(),
@@ -428,12 +468,16 @@ impl App {
             entropy: platform.entropy.clone(),
         };
         let local = read_local_json(&config.data_dir.join(LOCAL_FILE))?.unwrap_or_default();
+        let lock_state = AppLockState::load(platform.secrets.as_ref(), platform.clock.now())?;
         Ok(Self {
             data_dir: config.data_dir.clone(),
             workpack_dir: config.workpack_dir.clone(),
             hosted_workpack,
             embedder_url,
+            worker_command,
+            require_disk_encryption,
             store,
+            secrets: platform.secrets,
             identity,
             org,
             service,
@@ -449,6 +493,7 @@ impl App {
             last_pass: Mutex::default(),
             last_clock_offset_ms: Mutex::default(),
             last_sync_offline: Mutex::default(),
+            passcode_lock: Mutex::new(lock_state),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         })
     }
@@ -638,6 +683,11 @@ impl App {
             report.pushed.uploaded.extend(again.uploaded);
             report.pushed.stopped = report.pushed.stopped.or(again.stopped);
         }
+        for workpack_id in held {
+            if self.store.shredded(workpack_id)?.is_some() {
+                purge_release_files(&self.data_dir, workpack_id);
+            }
+        }
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
         if report.offline || report.pushed.stopped.is_some() {
@@ -705,6 +755,7 @@ impl App {
     ) -> Result<(), AppError> {
         let actor = self.actor_after_first_pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
+            purge_release_files(&self.data_dir, workpack_id);
             return Ok(());
         }
         let fold = self.service.view(workpack_id)?;
@@ -712,7 +763,12 @@ impl App {
             write(&actor)?;
         }
         self.push()?;
-        if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) }
+        let outcome =
+            if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) };
+        if self.store.shredded(workpack_id)?.is_some() {
+            purge_release_files(&self.data_dir, workpack_id);
+        }
+        outcome
     }
 
     /// UC-13: this PC, the Authority key's new PC, takes back a tender's keys with two shares of
@@ -877,6 +933,9 @@ impl App {
 
     fn pull(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
         let pulled = self.sync.pull(workpack_id)?;
+        if self.store.shredded(workpack_id)?.is_some() {
+            purge_release_files(&self.data_dir, workpack_id);
+        }
         self.lock_earlier_pulls()?.push((workpack_id, pulled));
         Ok(())
     }
@@ -903,6 +962,9 @@ impl App {
             done => done,
         }?;
         self.push()?;
+        if self.store.shredded(workpack_id)?.is_some() {
+            purge_release_files(&self.data_dir, workpack_id);
+        }
         Ok(confirmation)
     }
 
@@ -989,6 +1051,312 @@ impl App {
             self.store.save_suggestion(workpack_id, suggestion).map_err(PolishError::Generator)?;
         }
         Ok(outcome)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Creates a `WorkerClient` when a parsing worker executable is configured in `settings.json`.
+    pub fn worker_client(&self) -> Option<WorkerClient> {
+        self.worker_command.clone().map(|cmd| WorkerClient::new(cmd, Duration::from_secs(60)))
+    }
+
+    /// Offline activation challenge code carrying only `key_id` and `DeviceHash` (FR-70).
+    pub fn activation_challenge(&self) -> PortResult<String> {
+        let actor = self.actor()?;
+        Ok(ActivationChallenge::for_device(actor.key_id, self.device_id()).code())
+    }
+
+    /// Verifies a signed offline licence file against `vendor_key` and raises N-14 when expiring (FR-70, FR-104, E-11).
+    pub fn verify_licence(
+        &self,
+        bytes: &[u8],
+        vendor_key: &VerifyingKey,
+    ) -> Result<(VerifiedLicence, LicenceStanding), LicenceError> {
+        let now = self.clock.now();
+        let verified = verify_licence_doc(bytes, vendor_key, self.device_id(), now)?;
+        let standing = verified.standing(now);
+        if matches!(standing, LicenceStanding::ExpiresWithin30Days | LicenceStanding::ExpiresWithin7Days) {
+            let days_left = verified.days_to_expiry(now);
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: None,
+                code: "N-14".to_owned(),
+                recipient_key: Some(verified.licence().key_id),
+                summary: format!("Licence expires in {days_left} days"),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-14/{}/{}", verified.licence().licence_id, days_left),
+            };
+            let _ = self.store.record_in_app_alert(&alert);
+        }
+        Ok((verified, standing))
+    }
+
+    /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
+    pub fn index_heritage_folders(&self) -> PortResult<IndexSummary> {
+        let now = self.clock.now();
+        let rules = self.store.heritage_folders()?;
+        let worker = self.worker_client();
+        let embedder = self.embedder_client();
+        let summary = index_selected_folders(
+            self.store.as_ref(),
+            &rules,
+            worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
+            embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
+            self.ids.as_ref(),
+            now,
+        )?;
+        let alert = InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: None,
+            code: "N-15".to_owned(),
+            recipient_key: self.actor().ok().map(|a| a.key_id),
+            summary: format!(
+                "Local indexing finished: {} files indexed, {} locked",
+                summary.files_indexed, summary.files_locked
+            ),
+            created_at: now,
+            acknowledged_at: None,
+            dedupe_key: format!("N-15/{}/{}", now.get(), summary.files_indexed),
+        };
+        let _ = self.store.record_in_app_alert(&alert);
+        Ok(summary)
+    }
+
+    /// OS disk encryption posture for `data_dir` (FR-101).
+    pub fn disk_encryption_status(&self) -> DiskEncryptionStatus {
+        check_disk_encryption(&self.data_dir, self.require_disk_encryption)
+    }
+
+    /// Current passcode lock status with idle timeout check (FR-74).
+    pub fn app_lock_status(&self) -> PortResult<AppLockStatus> {
+        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(lock.status(self.clock.now()))
+    }
+
+    /// Passive lock check for background polling (e.g. `sync_status`): enforces idle expiry
+    /// without extending the idle timer (FR-74).
+    pub fn check_unlocked(&self) -> Result<(), crate::error::CommandError> {
+        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if lock.status(self.clock.now()).locked {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
+        }
+        Ok(())
+    }
+
+    /// Rejects access while the local passcode lock is engaged and refreshes the idle timer
+    /// for user-initiated commands (FR-74).
+    pub fn ensure_unlocked(&self) -> Result<(), crate::error::CommandError> {
+        let now = self.clock.now();
+        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if lock.status(now).locked {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
+        }
+        lock.touch(now);
+        Ok(())
+    }
+
+    pub fn configure_app_lock(&self, passcode: &str, timeout_minutes: u32) -> PortResult<AppLockStatus> {
+        let now = self.clock.now();
+        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if lock.status(now).locked {
+            return Err(PortError::new(PortErrorKind::Denied, "unlock before changing passcode"));
+        }
+        let applied_timeout =
+            configure_passcode(self.secrets.as_ref(), passcode, timeout_minutes, self.entropy.as_ref())?;
+        lock.mark_configured(applied_timeout, now);
+        Ok(lock.status(now))
+    }
+
+    pub fn unlock_app(&self, passcode: &str) -> PortResult<bool> {
+        if !verify_passcode(self.secrets.as_ref(), passcode)? {
+            return Ok(false);
+        }
+        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        lock.unlock(self.clock.now());
+        Ok(true)
+    }
+
+    pub fn lock_app_now(&self) -> PortResult<AppLockStatus> {
+        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        lock.lock_now();
+        Ok(lock.status(self.clock.now()))
+    }
+
+    /// Answers a free-text question over live tender state (FR-97, UC-14) without fabricating status.
+    /// Department Leads see only their own section and clauses explicitly shared with them (C-11).
+    pub fn interrogate_tender(&self, workpack_id: WorkpackId, question: &str) -> Result<Answer, AppError> {
+        let actor = self.actor()?;
+        let mut state = self.service.view(workpack_id)?.state;
+        if !actor.runs_the_bid() {
+            let my_section = state
+                .sections
+                .values()
+                .find(|s| s.owner_key_id == actor.key_id)
+                .map(|s| s.section_id)
+                .ok_or(DomainError::NotAllowed)?;
+            state.requirements.retain(|_, r| r.section_id == my_section || r.shared_with.contains(&my_section));
+            state.missing_items.retain(|_, m| state.requirements.contains_key(&m.req_id));
+        }
+        let today = self.clock.now().date_in(&self.time_zone);
+        Ok(answer_question(&state, Question::Text(question), today))
+    }
+
+    /// Ingests a parsed tender document or addendum, extracts requirements, runs addendum diff (E-03/N-08),
+    /// and returns `(doc_id, requirements_added, superseded_count)`.
+    pub fn ingest_tender_document(
+        &self,
+        workpack_id: WorkpackId,
+        file_name: NonEmptyText,
+        kind: DocKind,
+        parsed: &ParsedDocument,
+        model: Option<&dyn TextGenerator>,
+    ) -> Result<(DocId, usize, usize), AppError> {
+        let doc_id: DocId = self.ids.next().into();
+        let pages = u32::try_from(parsed.pages.len()).ok();
+        let added_doc = DocumentAdded {
+            doc_id,
+            file_name,
+            sha256: parsed.sha256.clone(),
+            pages,
+            kind,
+            readability: ReadabilityReport::default(),
+        };
+        self.execute(workpack_id, EventBody::DocumentAdded(added_doc))?;
+        let state = self.service.view(workpack_id)?.state;
+        let sections: BTreeMap<_, _> = state.sections.iter().map(|(&id, s)| (s.department, id)).collect();
+        let (event, added_count, superseded_count) = match kind {
+            DocKind::Addendum { .. } => {
+                let scanned = scan_addendum(parsed);
+                let extracted = extract(doc_id, parsed, &scanned, &sections, model, self.ids.as_ref())
+                    .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "extraction failed")))?;
+                let live: Vec<_> =
+                    state.requirements.values().filter(|r| r.doc_id != doc_id && r.is_live()).cloned().collect();
+                let confirmed = state.tender.as_ref().and_then(|t| t.confirmed.as_ref().map(|c| &c.deadline));
+                let draft = draft_tender_record(parsed);
+                let diff = diff_addendum(&live, &extracted, &draft, AddendumScope::Partial, confirmed);
+                let affected_sections: BTreeSet<SectionId> =
+                    diff.event.requirements.iter().map(|r| r.section_id).collect();
+                for sid in affected_sections {
+                    if let Some(sec) = state.sections.get(&sid) {
+                        let alert = InAppAlert {
+                            alert_id: self.ids.next(),
+                            tender_id: Some(workpack_id),
+                            code: "N-08".to_owned(),
+                            recipient_key: Some(sec.owner_key_id),
+                            summary: format!(
+                                "Addendum updated your section ({} added, {} changed, {} removed)",
+                                diff.added.len(),
+                                diff.changed.len(),
+                                diff.removed.len()
+                            ),
+                            created_at: self.clock.now(),
+                            acknowledged_at: None,
+                            dedupe_key: format!("N-08/{doc_id}/{sid}"),
+                        };
+                        let _ = self.store.record_in_app_alert(&alert);
+                    }
+                }
+                let added = diff.added.len() + diff.changed.len();
+                let sup = diff.event.superseded.len();
+                (diff.event, added, sup)
+            }
+            DocKind::Main | DocKind::Annex => {
+                let scanned = scan(parsed);
+                let extracted = extract(doc_id, parsed, &scanned, &sections, model, self.ids.as_ref())
+                    .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "extraction failed")))?;
+                let added = extracted.event.requirements.len();
+                (extracted.event, added, 0)
+            }
+        };
+        if !event.requirements.is_empty() || !event.superseded.is_empty() {
+            self.execute(workpack_id, EventBody::RequirementsExtracted(event))?;
+        }
+        Ok((doc_id, added_count, superseded_count))
+    }
+
+    /// Records the final tender outcome on the Work Pack and archives the Success Log entry (FR-50, FR-98, E-05).
+    pub fn record_outcome_and_archive(
+        &self,
+        workpack_id: WorkpackId,
+        outcome: TenderOutcome,
+        debrief: String,
+        baseline_hours: u32,
+        actual_hours: u32,
+    ) -> Result<SuccessLogEntry, AppError> {
+        let state = self.service.view(workpack_id)?.state;
+        let tender = state
+            .tender
+            .as_ref()
+            .ok_or_else(|| AppError::Port(PortError::new(PortErrorKind::NotFound, "tender not found")))?;
+        let policy = self.store.org_policy()?;
+        let rail = {
+            use kotev_app::ports::ReadinessCalculator as _;
+            Rail.compute(&state, policy.bands, self.clock.now())
+        };
+        let score_bps = rail.tally.basis_points();
+        let domain_outcome = match outcome {
+            TenderOutcome::Won => Outcome::Won,
+            TenderOutcome::Lost => Outcome::Lost,
+            TenderOutcome::Withdrawn | TenderOutcome::NoBid => Outcome::Withdrawn,
+        };
+        if outcome == TenderOutcome::NoBid && tender.status == TenderStatus::Submitted {
+            return Err(DomainError::WrongTenderState.into());
+        }
+        if tender.status == TenderStatus::Approved && matches!(outcome, TenderOutcome::Won | TenderOutcome::Lost) {
+            let _ = self.execute(workpack_id, EventBody::TenderSubmitted(TenderSubmitted {}))?;
+        }
+        let retention_days = policy.retention_days_after_close;
+        let _ = self.execute(
+            workpack_id,
+            EventBody::OutcomeRecorded(OutcomeRecorded { outcome: domain_outcome, retention_days }),
+        )?;
+        let refreshed = self.service.view(workpack_id)?.state;
+        let refreshed_tender = refreshed.tender.as_ref().unwrap_or(tender);
+        let now = self.clock.now();
+        let first_draft_at = refreshed.sections.values().flat_map(|s| s.versions.iter().map(|v| v.created_at)).min();
+        let go_reached_at = (!rail.blocked && score_bps.is_some_and(|b| b >= policy.bands.go_bp())).then_some(now);
+        let entry = SuccessLogEntry {
+            tender_id: workpack_id,
+            title: refreshed_tender.title.as_str().to_owned(),
+            outcome,
+            score_bps,
+            debrief,
+            pack_loaded_at: Some(refreshed_tender.created_at),
+            first_draft_at,
+            go_reached_at,
+            approved_at: refreshed.approvals.iter().map(|a| a.approved_at).max(),
+            submitted_at: refreshed_tender.submitted_at,
+            baseline_hours,
+            actual_hours,
+            recorded_at: now,
+        };
+        self.store.record_success_log(&entry)?;
+        Ok(entry)
+    }
+
+    /// Opens a fresh tender for the pinned organisation with the supplied section assignments.
+    pub fn create_tender_for_org(
+        &self,
+        title: NonEmptyText,
+        buyer: Option<String>,
+        reference_no: Option<String>,
+        jurisdiction: Option<String>,
+        sections: Vec<SectionSeed>,
+    ) -> Result<WorkpackId, AppError> {
+        let dir = self.org.current()?;
+        let created = TenderCreated {
+            org_id: dir.org_id(),
+            sequencer: self.device_id(),
+            title,
+            buyer,
+            reference_no,
+            jurisdiction,
+            sections,
+        };
+        self.open_work_pack(created)
     }
 
     /// A pass that panicked while holding the lock left a whole value or none, so poison is ignored.
@@ -1168,6 +1536,18 @@ fn read_local_json<T: for<'de> Deserialize<'de>>(path: &Path) -> PortResult<Opti
     }
     let bytes = fs::read(path).map_err(|_| DATA_DIR_UNAVAILABLE)?;
     serde_json::from_slice(&bytes).map(Some).map_err(|_| LOCAL_FILE_CORRUPT)
+}
+
+fn purge_release_files(data_dir: &Path, workpack_id: WorkpackId) {
+    let releases = data_dir.join("releases");
+    let Ok(entries) = fs::read_dir(&releases) else { return };
+    let prefix = format!("{workpack_id}-");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn save_local(data_dir: &Path, local: &LocalState) -> PortResult<()> {

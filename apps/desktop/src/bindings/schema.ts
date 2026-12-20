@@ -697,6 +697,89 @@ export const HeritageSearch = z.strictObject({
   hits: z.array(HeritageHit),
 });
 
+export const TenderOutcome = z.enum(["won", "lost", "withdrawn", "no_bid"]);
+export const LockAction = z.enum(["status", "lock", "unlock", "configure"]);
+
+const DiskEncryptionStatus = z.strictObject({
+  encrypted: z.boolean(),
+  method: NonEmptyText,
+  enforced: z.boolean(),
+});
+
+export const AppLockStatus = z.strictObject({
+  configured: z.boolean(),
+  locked: z.boolean(),
+  timeout_minutes: z.int().min(1),
+});
+
+export const HeritageFolder = z.strictObject({
+  folder_path: NonEmptyText,
+  rule: z.enum(["allow", "exclude"]),
+  updated_at: UtcMillis,
+});
+
+const InAppAlert = z.strictObject({
+  code: NonEmptyText,
+  summary: NonEmptyText,
+  created_at: UtcMillis,
+});
+
+const SuccessLog = z.strictObject({
+  tender_id: TenderId,
+  title: NonEmptyText,
+  outcome: TenderOutcome,
+  score_bps: BasisPoints.nullable(),
+  debrief: z.string(),
+  baseline_hours: z.int().min(0),
+  actual_hours: z.int().min(0),
+  hours_saved: z.int().min(0),
+  recorded_at: UtcMillis,
+});
+
+export const OperationsOverview = z.strictObject({
+  tender_id: TenderId,
+  tender_title: NonEmptyText,
+  critical: z.boolean(),
+  deadline_confirmed: z.boolean(),
+  disk_encryption: DiskEncryptionStatus,
+  app_lock: AppLockStatus,
+  activation_challenge: NonEmptyText,
+  audit_chain_valid: z.boolean(),
+  external_send_count: z.int().min(0),
+  heritage_folders: z.array(HeritageFolder),
+  locked_files: z.array(NonEmptyText),
+  in_app_alerts: z.array(InAppAlert),
+  success_log: z.array(SuccessLog),
+});
+
+export const InterrogationAnswer = z.strictObject({
+  status: z.enum(["met", "partly_met", "not_met", "not_found"]),
+  req_id: ReqId.nullable(),
+  clause_ref: z.string().nullable(),
+  page: PageNo.nullable(),
+  evidence_count: z.int().min(0),
+  confidence: Confidence,
+  needs_review: z.boolean(),
+});
+
+export const IngestResult = z.strictObject({
+  doc_id: DocId,
+  requirements_added: z.int().min(0),
+  superseded_count: z.int().min(0),
+});
+
+export const IndexSummary = z.strictObject({
+  files_scanned: z.int().min(0),
+  files_indexed: z.int().min(0),
+  files_skipped_unchanged: z.int().min(0),
+  files_skipped_private: z.int().min(0),
+  files_locked: z.int().min(0),
+  chunks_written: z.int().min(0),
+});
+
+export const CalendarIcs = NonEmptyText;
+export const AuditLogJson = NonEmptyText;
+
 export type ErrorCode = z.infer<typeof ErrorCode>;
 export type ThisPc = z.infer<typeof ThisPc>;
 export type CodeSymbols = z.infer<typeof CodeSymbols>;
@@ -715,3 +798,11 @@ export type ScheduledAlert = AlertsDelivery["schedule"][number];
 export type PilotMetrics = z.infer<typeof PilotMetrics>;
 export type HeritageSearch = z.infer<typeof HeritageSearch>;
 export type HeritageHit = HeritageSearch["hits"][number];
+export type TenderOutcome = z.infer<typeof TenderOutcome>;
+export type LockAction = z.infer<typeof LockAction>;
+export type AppLockStatus = z.infer<typeof AppLockStatus>;
+export type HeritageFolder = z.infer<typeof HeritageFolder>;
+export type OperationsOverview = z.infer<typeof OperationsOverview>;
+export type InterrogationAnswer = z.infer<typeof InterrogationAnswer>;
+export type IngestResult = z.infer<typeof IngestResult>;
+export type IndexSummary = z.infer<typeof IndexSummary>;

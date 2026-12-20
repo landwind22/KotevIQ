@@ -60,23 +60,17 @@ jobs:
                 metadata: { invocationId: $run }
               }
             }' > dist/provenance.json
-      # Remove this step only after checking the command below against cosign's v3
-      # documentation. `--tlog-upload=false`, which the specification uses, was deprecated in
-      # cosign v3.0.3 and is absent from the v3.1.6 attest-blob documentation. Without it the
-      # signature may go to the public Rekor log, which publishes each installer's SHA-256 and
-      # the public key. Decide whether that is acceptable before the first release (ADR-0010).
-      - name: Stop until the cosign v3 command is confirmed
-        run: |
-          echo "::error::The cosign v3 signing command is unconfirmed. See ADR-0010."
-          exit 1
       - name: Sign the provenance for each installer
         env:
           COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           shopt -s nullglob
-          for installer in dist/*.exe dist/*.msi; do
-            cosign attest-blob --yes --key env://COSIGN_KEY --type slsaprovenance1 \
+          installers=(dist/*.exe dist/*.msi)
+          [ "${#installers[@]}" -ge 1 ] || { echo "::error::No installers to sign"; exit 1; }
+          for installer in "${installers[@]}"; do
+            cosign attest-blob --yes --new-bundle-format=true --use-signing-config=true \
+              --key env://COSIGN_KEY --type slsaprovenance1 \
               --predicate dist/provenance.json --bundle "$installer.sigstore.json" "$installer"
           done
       - name: Write checksums

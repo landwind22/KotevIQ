@@ -1,7 +1,7 @@
 //! Which devices belong to which Work Pack. This is all the server knows about a client.
 //!
-//! The registry is a JSON file read at start. It holds device IDs and public keys, never a
-//! name or an e-mail address:
+//! The registry is a JSON file hot-reloaded on change via [`RegistrySource`]. It holds device IDs
+//! and public keys, never a name or an e-mail address:
 //!
 //! ```json
 //! {
@@ -16,10 +16,14 @@
 //!
 //! A device entry is the `DevicePublic` each PC registers. The server checks request and
 //! envelope signatures with its Ed25519 key and never uses the X25519 key.
-// shortcut: the registry is a file read once at start, add registry management over the API
-// (with key rotation and an audit log of each change) when organisations enrol themselves.
+// shortcut: add registry management over the API (with key rotation and an audit log of each
+// change) when organisations enrol themselves.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use kotev_crypto::{DeviceDirectory, DevicePublic, PortResult};
 use kotev_domain::ids::{DeviceId, WorkpackId};
@@ -143,6 +147,75 @@ impl DeviceDirectory for WorkpackDevices<'_> {
         let member = self.registry.role(self.workpack_id, device_id).is_some();
         Ok(self.registry.device(device_id).filter(|_| member).copied())
     }
+}
+
+/// Source of the active [`Registry`]: either an immutable in-memory snapshot (for tests) or a
+/// JSON file on disk that reloads automatically whenever its modification time or byte length changes.
+#[derive(Debug)]
+pub struct RegistrySource {
+    inner: RegistryBacking,
+}
+
+#[derive(Debug)]
+enum RegistryBacking {
+    Static(Arc<Registry>),
+    File { path: PathBuf, cached: Mutex<CachedFile> },
+}
+
+#[derive(Debug)]
+struct CachedFile {
+    stamp: Option<(SystemTime, u64)>,
+    registry: Arc<Registry>,
+}
+
+impl RegistrySource {
+    /// Wraps a fixed in-memory registry.
+    pub fn from_static(registry: Registry) -> Self {
+        Self { inner: RegistryBacking::Static(Arc::new(registry)) }
+    }
+
+    /// Loads `path` immediately and reloads it whenever the file changes on disk.
+    pub fn from_file(path: PathBuf) -> Result<Self, std::io::Error> {
+        let (stamp, registry) = load_from_path(&path)?;
+        Ok(Self {
+            inner: RegistryBacking::File {
+                path,
+                cached: Mutex::new(CachedFile { stamp, registry: Arc::new(registry) }),
+            },
+        })
+    }
+
+    /// Returns the current registry snapshot, hot-reloading from disk if the file changed.
+    /// If a concurrent rewrite is temporarily unreadable or malformed, the last valid snapshot
+    /// remains active so in-flight requests are never disrupted.
+    pub fn current(&self) -> Arc<Registry> {
+        match &self.inner {
+            RegistryBacking::Static(reg) => Arc::clone(reg),
+            RegistryBacking::File { path, cached } => {
+                let mut guard = cached.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Ok(meta) = fs::metadata(path) {
+                    let stamp = meta.modified().ok().map(|m| (m, meta.len()));
+                    if stamp.is_some()
+                        && stamp != guard.stamp
+                        && let Ok((new_stamp, reg)) = load_from_path(path)
+                    {
+                        guard.stamp = new_stamp;
+                        guard.registry = Arc::new(reg);
+                    }
+                }
+                Arc::clone(&guard.registry)
+            }
+        }
+    }
+}
+
+fn load_from_path(path: &Path) -> Result<(Option<(SystemTime, u64)>, Registry), std::io::Error> {
+    let meta = fs::metadata(path)?;
+    let bytes = fs::read(path)?;
+    let registry =
+        Registry::from_json(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    let stamp = meta.modified().ok().map(|m| (m, meta.len()));
+    Ok((stamp, registry))
 }
 
 #[cfg(test)]

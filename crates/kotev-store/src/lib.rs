@@ -17,6 +17,7 @@ mod index;
 mod jobs;
 mod keys;
 mod migrate;
+mod pilot;
 mod policy;
 mod project;
 mod reminders;
@@ -37,6 +38,9 @@ use zeroize::Zeroizing;
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
+pub use pilot::{
+    FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, SuccessLogEntry, TenderOutcome,
+};
 pub use reminders::{Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
 pub use suggestions::{StoredSuggestion, SuggestionDecision};
 

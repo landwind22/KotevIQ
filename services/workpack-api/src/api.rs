@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,7 +32,7 @@ use tokio::sync::Semaphore;
 
 use crate::auth::{self, MAX_CLOCK_SKEW_MS};
 use crate::canonical;
-use crate::registry::{Registry, Role};
+use crate::registry::{Registry, RegistrySource, Role};
 use crate::store::{ObjectName, Put, Store, StoreError};
 
 /// A request that takes longer than this, body upload included, is cut off with `408`.
@@ -53,13 +55,24 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
 
+#[derive(Default)]
+struct Metrics {
+    requests: AtomicU64,
+    auth_failed: AtomicU64,
+    rate_limited: AtomicU64,
+    puts_created: AtomicU64,
+    gets_ok: AtomicU64,
+    deletes_ok: AtomicU64,
+}
+
 struct Inner {
-    registry: Registry,
+    registry: RegistrySource,
     store: Arc<dyn Store>,
     clock: Clock,
     /// Per device, the time from which its next request is within its rate (GCRA).
     free_at: Mutex<HashMap<DeviceId, u64>>,
     permits: Semaphore,
+    metrics: Metrics,
 }
 
 impl fmt::Debug for App {
@@ -69,15 +82,33 @@ impl fmt::Debug for App {
 }
 
 impl App {
-    /// Wires the registry, the store and the clock together.
+    /// Wires a static registry, the store and the clock together.
     pub fn new(registry: Registry, store: Arc<dyn Store>, clock: Clock) -> Self {
+        Self::with_source(RegistrySource::from_static(registry), store, clock)
+    }
+
+    /// Wires a hot-reloading registry file, the store and the clock together.
+    pub fn with_registry_file(
+        registry_path: PathBuf,
+        store: Arc<dyn Store>,
+        clock: Clock,
+    ) -> Result<Self, std::io::Error> {
+        Ok(Self::with_source(RegistrySource::from_file(registry_path)?, store, clock))
+    }
+
+    fn with_source(registry: RegistrySource, store: Arc<dyn Store>, clock: Clock) -> Self {
         Self(Arc::new(Inner {
             registry,
             store,
             clock,
             free_at: Mutex::new(HashMap::new()),
             permits: Semaphore::new(MAX_CONCURRENT_REQUESTS),
+            metrics: Metrics::default(),
         }))
+    }
+
+    fn registry(&self) -> Arc<Registry> {
+        self.0.registry.current()
     }
 
     fn now(&self) -> u64 {
@@ -88,22 +119,33 @@ impl App {
     ///
     /// The cheap refusals come before the body is read, and the signature is checked before
     /// anything about membership is revealed.
-    async fn authenticate(&self, parts: &Parts, body: Body, limit: usize) -> Result<(DevicePublic, Bytes), ApiError> {
-        let claim = auth::claim(&parts.headers).ok_or_else(|| unauthenticated("missing or malformed credentials"))?;
-        let device = *self.0.registry.device(claim.device_id).ok_or_else(|| unauthenticated("unknown device"))?;
+    async fn authenticate(
+        &self,
+        registry: &Registry,
+        parts: &Parts,
+        body: Body,
+        limit: usize,
+    ) -> Result<(DevicePublic, Bytes), ApiError> {
+        let auth_err = |reason: &'static str| {
+            self.0.metrics.auth_failed.fetch_add(1, Ordering::Relaxed);
+            unauthenticated(reason)
+        };
+        let claim = auth::claim(&parts.headers).ok_or_else(|| auth_err("missing or malformed credentials"))?;
+        let device = *registry.device(claim.device_id).ok_or_else(|| auth_err("unknown device"))?;
         let now = self.now();
         if now.abs_diff(claim.timestamp) > MAX_CLOCK_SKEW_MS {
-            return Err(unauthenticated("timestamp outside the allowed skew"));
+            return Err(auth_err("timestamp outside the allowed skew"));
         }
         let body = read_body(&parts.headers, body, limit).await?;
         let path = parts.uri.path_and_query().map_or("", |path| path.as_str());
         let signed_at = i64::try_from(claim.timestamp)
             .ok()
             .and_then(|millis| UtcMillis::new(millis).ok())
-            .ok_or_else(|| unauthenticated("timestamp out of range"))?;
+            .ok_or_else(|| auth_err("timestamp out of range"))?;
         let message = request_message(parts.method.as_str(), path, &body, signed_at, claim.device_id);
-        device.ed25519_public.verify(&message, &claim.signature).map_err(|_| unauthenticated("bad signature"))?;
+        device.ed25519_public.verify(&message, &claim.signature).map_err(|_| auth_err("bad signature"))?;
         if !self.within_rate(claim.device_id, now) {
+            self.0.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
             return Err(ApiError::RateLimited);
         }
         Ok((device, body))
@@ -120,8 +162,8 @@ impl App {
         allowed
     }
 
-    fn role(&self, workpack_id: WorkpackId, device_id: DeviceId) -> Result<Role, ApiError> {
-        self.0.registry.role(workpack_id, device_id).ok_or(ApiError::Forbidden)
+    fn role(registry: &Registry, workpack_id: WorkpackId, device_id: DeviceId) -> Result<Role, ApiError> {
+        registry.role(workpack_id, device_id).ok_or(ApiError::Forbidden)
     }
 
     /// Runs a store call on a blocking thread.
@@ -150,6 +192,7 @@ pub fn router(app: App) -> Router {
     // `Put::Created`. Until then clients poll the index.
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics))
         .route("/v1/workpacks/{workpack_id}", delete(delete_workpack))
         .route("/v1/workpacks/{workpack_id}/index", get(get_index))
         .route("/v1/workpacks/{workpack_id}/{*object}", put(put_object).get(get_object).delete(set_aside_grant))
@@ -218,6 +261,7 @@ fn unauthenticated(reason: &'static str) -> ApiError {
 async fn guard(State(app): State<App>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
+    app.0.metrics.requests.fetch_add(1, Ordering::Relaxed);
     let mut response = match app.0.permits.try_acquire() {
         Err(_) => ApiError::Busy.into_response(),
         Ok(_permit) => tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
@@ -338,6 +382,31 @@ async fn healthz() -> StatusCode {
     StatusCode::OK
 }
 
+async fn metrics(State(app): State<App>) -> Response {
+    let m = &app.0.metrics;
+    let body = format!(
+        "# TYPE kotev_workpack_requests_total counter\n\
+         kotev_workpack_requests_total {}\n\
+         # TYPE kotev_workpack_auth_failed_total counter\n\
+         kotev_workpack_auth_failed_total {}\n\
+         # TYPE kotev_workpack_rate_limited_total counter\n\
+         kotev_workpack_rate_limited_total {}\n\
+         # TYPE kotev_workpack_puts_created_total counter\n\
+         kotev_workpack_puts_created_total {}\n\
+         # TYPE kotev_workpack_gets_ok_total counter\n\
+         kotev_workpack_gets_ok_total {}\n\
+         # TYPE kotev_workpack_deletes_ok_total counter\n\
+         kotev_workpack_deletes_ok_total {}\n",
+        m.requests.load(Ordering::Relaxed),
+        m.auth_failed.load(Ordering::Relaxed),
+        m.rate_limited.load(Ordering::Relaxed),
+        m.puts_created.load(Ordering::Relaxed),
+        m.gets_ok.load(Ordering::Relaxed),
+        m.deletes_ok.load(Ordering::Relaxed),
+    );
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], body).into_response()
+}
+
 async fn put_object(
     State(app): State<App>,
     path: Segments<(String, String)>,
@@ -345,9 +414,10 @@ async fn put_object(
 ) -> Result<StatusCode, ApiError> {
     let (workpack_id, name) = object_path(path)?;
     let (parts, body) = request.into_parts();
-    let (device, bytes) = app.authenticate(&parts, body, name.max_bytes()).await?;
-    app.role(workpack_id, device.device_id)?;
-    if let Some(creation) = check_contents(&app.0.registry, workpack_id, name, &device, &bytes)?
+    let registry = app.registry();
+    let (device, bytes) = app.authenticate(&registry, &parts, body, name.max_bytes()).await?;
+    App::role(&registry, workpack_id, device.device_id)?;
+    if let Some(creation) = check_contents(&registry, workpack_id, name, &device, &bytes)?
         && app.store(move |store| store.get(workpack_id, ObjectName::Event(creation))).await?.is_some()
     {
         return Err(ApiError::Forbidden);
@@ -356,7 +426,10 @@ async fn put_object(
     let outcome = app.store(move |store| store.put(workpack_id, name, &bytes, now)).await?;
     tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, ?outcome, "put");
     match outcome {
-        Put::Created => Ok(StatusCode::CREATED),
+        Put::Created => {
+            app.0.metrics.puts_created.fetch_add(1, Ordering::Relaxed);
+            Ok(StatusCode::CREATED)
+        }
         Put::AlreadyStored => Ok(StatusCode::OK),
         Put::Conflict => Err(ApiError::Conflict),
         Put::WorkpackDeleted => Err(ApiError::Gone),
@@ -370,9 +443,11 @@ async fn get_object(
 ) -> Result<Response, ApiError> {
     let (workpack_id, name) = object_path(path)?;
     let (parts, body) = request.into_parts();
-    let (device, _) = app.authenticate(&parts, body, 0).await?;
-    app.role(workpack_id, device.device_id)?;
+    let registry = app.registry();
+    let (device, _) = app.authenticate(&registry, &parts, body, 0).await?;
+    App::role(&registry, workpack_id, device.device_id)?;
     let bytes = app.store(move |store| store.get(workpack_id, name)).await?.ok_or(ApiError::NotFound)?;
+    app.0.metrics.gets_ok.fetch_add(1, Ordering::Relaxed);
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
@@ -385,8 +460,9 @@ async fn set_aside_grant(
     let seen = request.uri().query().and_then(|query| query.strip_prefix("seen="));
     let seen = seen.and_then(|hex| Sha256Hex::parse(hex).ok()).ok_or(ApiError::BadRequest)?;
     let (parts, body) = request.into_parts();
-    let (device, _) = app.authenticate(&parts, body, 0).await?;
-    app.role(workpack_id, device.device_id)?;
+    let registry = app.registry();
+    let (device, _) = app.authenticate(&registry, &parts, body, 0).await?;
+    App::role(&registry, workpack_id, device.device_id)?;
     if !matches!(name, ObjectName::KeyGrant { device_id, .. } if device_id == device.device_id) {
         return Err(ApiError::Forbidden);
     }
@@ -411,8 +487,9 @@ async fn get_index(State(app): State<App>, path: Segments<String>, request: Requ
         Some(query) => Some(query.strip_prefix("after=").and_then(canonical).ok_or(ApiError::BadRequest)?),
     };
     let (parts, body) = request.into_parts();
-    let (device, _) = app.authenticate(&parts, body, 0).await?;
-    app.role(workpack_id, device.device_id)?;
+    let registry = app.registry();
+    let (device, _) = app.authenticate(&registry, &parts, body, 0).await?;
+    App::role(&registry, workpack_id, device.device_id)?;
     let mut entries = app.store(move |store| store.index(workpack_id, after, INDEX_PAGE + 1)).await?;
     let more = entries.len() > INDEX_PAGE;
     entries.truncate(INDEX_PAGE);
@@ -433,11 +510,13 @@ async fn delete_workpack(
 ) -> Result<StatusCode, ApiError> {
     let workpack_id = workpack_path(path)?;
     let (parts, body) = request.into_parts();
-    let (device, _) = app.authenticate(&parts, body, 0).await?;
-    if app.role(workpack_id, device.device_id)? != Role::Authority {
+    let registry = app.registry();
+    let (device, _) = app.authenticate(&registry, &parts, body, 0).await?;
+    if App::role(&registry, workpack_id, device.device_id)? != Role::Authority {
         return Err(ApiError::Forbidden);
     }
     app.store(move |store| store.delete(workpack_id)).await?;
+    app.0.metrics.deletes_ok.fetch_add(1, Ordering::Relaxed);
     tracing::info!(%workpack_id, device_id = %device.device_id, "work pack deleted");
     Ok(StatusCode::NO_CONTENT)
 }
