@@ -2,6 +2,8 @@
 //! (FR-50/FR-98), local Heritage folder rules (FR-10), in-app alerts (N-01..N-20), and
 //! useful/forgotten document ratings (FR-105). All tables are strictly local and never synced.
 
+use std::collections::BTreeMap;
+
 use kotev_app::ports::{ExternalSendLog, ExternalSendRecord, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{KeyId, Uuid7, WorkpackId};
 use kotev_domain::time::UtcMillis;
@@ -53,6 +55,16 @@ pub struct SuccessLogEntry {
     pub baseline_hours: u32,
     pub actual_hours: u32,
     pub recorded_at: UtcMillis,
+    pub buyer: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub contract_value_band: Option<String>,
+    pub currency: Option<String>,
+    pub loss_reason_code: Option<String>,
+    pub addendum_count: u32,
+    pub deadline_revision_count: u32,
+    pub override_count: u32,
+    pub gate_blocks_at_submit: u32,
+    pub dept_scores_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +177,7 @@ impl ExternalSendLog for Store {
 impl Store {
     /// Counts recorded Mode B external sends (excerpt hashes only, never excerpts; C-13).
     pub fn external_send_count(&self) -> PortResult<u64> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let count: i64 = conn
                 .query_row("SELECT count(*) FROM external_send_log", [], |row| row.get(0))
                 .map_err(db("count external sends"))?;
@@ -180,8 +192,10 @@ impl Store {
                 "INSERT INTO success_log (
                     tender_id, title, outcome, score_bps, debrief,
                     pack_loaded_at, first_draft_at, go_reached_at, approved_at, submitted_at,
-                    baseline_hours, actual_hours, recorded_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    baseline_hours, actual_hours, recorded_at,
+                    buyer, jurisdiction, contract_value_band, currency, loss_reason_code,
+                    addendum_count, deadline_revision_count, override_count, gate_blocks_at_submit, dept_scores_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
                  ON CONFLICT (tender_id) DO UPDATE SET
                     title = excluded.title,
                     outcome = excluded.outcome,
@@ -194,7 +208,17 @@ impl Store {
                     submitted_at = COALESCE(excluded.submitted_at, success_log.submitted_at),
                     baseline_hours = excluded.baseline_hours,
                     actual_hours = excluded.actual_hours,
-                    recorded_at = excluded.recorded_at",
+                    recorded_at = excluded.recorded_at,
+                    buyer = COALESCE(excluded.buyer, success_log.buyer),
+                    jurisdiction = COALESCE(excluded.jurisdiction, success_log.jurisdiction),
+                    contract_value_band = COALESCE(excluded.contract_value_band, success_log.contract_value_band),
+                    currency = COALESCE(excluded.currency, success_log.currency),
+                    loss_reason_code = COALESCE(excluded.loss_reason_code, success_log.loss_reason_code),
+                    addendum_count = excluded.addendum_count,
+                    deadline_revision_count = excluded.deadline_revision_count,
+                    override_count = excluded.override_count,
+                    gate_blocks_at_submit = excluded.gate_blocks_at_submit,
+                    dept_scores_json = COALESCE(excluded.dept_scores_json, success_log.dept_scores_json)",
                 params![
                     entry.tender_id.to_string(),
                     entry.title,
@@ -209,6 +233,16 @@ impl Store {
                     i64::from(entry.baseline_hours),
                     i64::from(entry.actual_hours),
                     entry.recorded_at.get(),
+                    entry.buyer,
+                    entry.jurisdiction,
+                    entry.contract_value_band,
+                    entry.currency,
+                    entry.loss_reason_code,
+                    i64::from(entry.addendum_count),
+                    i64::from(entry.deadline_revision_count),
+                    i64::from(entry.override_count),
+                    i64::from(entry.gate_blocks_at_submit),
+                    entry.dept_scores_json,
                 ],
             )
             .map_err(db("record a success log entry"))?;
@@ -217,75 +251,30 @@ impl Store {
     }
 
     pub fn success_logs(&self) -> PortResult<Vec<SuccessLogEntry>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT tender_id, title, outcome, score_bps, debrief,
                             pack_loaded_at, first_draft_at, go_reached_at, approved_at, submitted_at,
-                            baseline_hours, actual_hours, recorded_at
+                            baseline_hours, actual_hours, recorded_at,
+                            buyer, jurisdiction, contract_value_band, currency, loss_reason_code,
+                            addendum_count, deadline_revision_count, override_count, gate_blocks_at_submit,
+                            dept_scores_json
                      FROM success_log ORDER BY recorded_at DESC",
                 )
                 .map_err(db("read the success log"))?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<i64>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, Option<i64>>(5)?,
-                        row.get::<_, Option<i64>>(6)?,
-                        row.get::<_, Option<i64>>(7)?,
-                        row.get::<_, Option<i64>>(8)?,
-                        row.get::<_, Option<i64>>(9)?,
-                        row.get::<_, i64>(10)?,
-                        row.get::<_, i64>(11)?,
-                        row.get::<_, i64>(12)?,
-                    ))
-                })
-                .map_err(db("read the success log"))?;
+            let rows = stmt.query_map([], read_success_log_row).map_err(db("read the success log"))?;
             let mut out = Vec::new();
             for row in rows {
-                let (
-                    tid,
-                    title,
-                    outcome,
-                    score_bps,
-                    debrief,
-                    pack_loaded,
-                    first_draft,
-                    go_reached,
-                    approved,
-                    submitted,
-                    baseline_h,
-                    actual_h,
-                    recorded,
-                ) = row.map_err(db("read a success log row"))?;
-                out.push(SuccessLogEntry {
-                    tender_id: tid.parse().map_err(|_| corrupt("success_log tender_id"))?,
-                    title,
-                    outcome: TenderOutcome::parse(&outcome)?,
-                    score_bps: score_bps
-                        .map(|v| u16::try_from(v).map_err(|_| corrupt("success_log score_bps")))
-                        .transpose()?,
-                    debrief,
-                    pack_loaded_at: opt_ts(pack_loaded)?,
-                    first_draft_at: opt_ts(first_draft)?,
-                    go_reached_at: opt_ts(go_reached)?,
-                    approved_at: opt_ts(approved)?,
-                    submitted_at: opt_ts(submitted)?,
-                    baseline_hours: u32::try_from(baseline_h).map_err(|_| corrupt("baseline_hours"))?,
-                    actual_hours: u32::try_from(actual_h).map_err(|_| corrupt("actual_hours"))?,
-                    recorded_at: UtcMillis::new(recorded).map_err(|_| corrupt("recorded_at"))?,
-                });
+                let raw = row.map_err(db("read a success log row"))?;
+                out.push(raw.into_entry()?);
             }
             Ok(out)
         })
     }
 
     pub fn has_success_log(&self, tender_id: WorkpackId) -> PortResult<bool> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM success_log WHERE tender_id = ?1)",
                 [tender_id.to_string()],
@@ -615,7 +604,7 @@ impl Store {
     }
 
     pub fn match_ratings(&self, tender_id: WorkpackId) -> PortResult<Vec<StoredMatchRating>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT department, COUNT(*), SUM(useful), SUM(forgotten)
@@ -642,10 +631,37 @@ impl Store {
         })
     }
 
+    /// Returns persisted `(useful, forgotten)` flags keyed by `file_id` (content hash) for one department.
+    pub fn match_ratings_for_department(
+        &self,
+        tender_id: WorkpackId,
+        department: &str,
+    ) -> PortResult<BTreeMap<String, (bool, bool)>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT file_id, useful, forgotten FROM match_rating
+                     WHERE tender_id = ?1 AND department = ?2",
+                )
+                .map_err(db("read department match ratings"))?;
+            let rows = stmt
+                .query_map(params![tender_id.to_string(), department], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                })
+                .map_err(db("read department match ratings"))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (file_id, useful, forgotten) = row.map_err(db("read a department match rating"))?;
+                out.insert(file_id, (useful != 0, forgotten != 0));
+            }
+            Ok(out)
+        })
+    }
+
     /// Looks up the cached `(modified_at, size)` of an already indexed file so the
     /// incremental walker (FR-11) can skip unchanged files without reparsing.
     pub fn indexed_file_stamp(&self, path: &str) -> PortResult<Option<(i64, i64)>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row("SELECT modified_at, size FROM source_file WHERE path = ?1", [path], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
@@ -692,7 +708,7 @@ impl Store {
 
     /// Lists locked local files needing user password confirmation (FR-12). Returns file names only (C-19).
     pub fn locked_file_names(&self) -> PortResult<Vec<String>> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached("SELECT path FROM source_file WHERE locked = 1 ORDER BY path")
                 .map_err(db("list locked source files"))?;
@@ -704,6 +720,95 @@ impl Store {
                 names.push(name);
             }
             Ok(names)
+        })
+    }
+}
+
+struct RawSuccessLogRow {
+    tid: String,
+    title: String,
+    outcome: String,
+    score_bps: Option<i64>,
+    debrief: String,
+    pack_loaded: Option<i64>,
+    first_draft: Option<i64>,
+    go_reached: Option<i64>,
+    approved: Option<i64>,
+    submitted: Option<i64>,
+    baseline_h: i64,
+    actual_h: i64,
+    recorded: i64,
+    buyer: Option<String>,
+    jurisdiction: Option<String>,
+    contract_value_band: Option<String>,
+    currency: Option<String>,
+    loss_reason_code: Option<String>,
+    addendum_count: i64,
+    deadline_revision_count: i64,
+    override_count: i64,
+    gate_blocks_at_submit: i64,
+    dept_scores_json: Option<String>,
+}
+
+fn read_success_log_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSuccessLogRow> {
+    Ok(RawSuccessLogRow {
+        tid: row.get(0)?,
+        title: row.get(1)?,
+        outcome: row.get(2)?,
+        score_bps: row.get(3)?,
+        debrief: row.get(4)?,
+        pack_loaded: row.get(5)?,
+        first_draft: row.get(6)?,
+        go_reached: row.get(7)?,
+        approved: row.get(8)?,
+        submitted: row.get(9)?,
+        baseline_h: row.get(10)?,
+        actual_h: row.get(11)?,
+        recorded: row.get(12)?,
+        buyer: row.get(13)?,
+        jurisdiction: row.get(14)?,
+        contract_value_band: row.get(15)?,
+        currency: row.get(16)?,
+        loss_reason_code: row.get(17)?,
+        addendum_count: row.get(18)?,
+        deadline_revision_count: row.get(19)?,
+        override_count: row.get(20)?,
+        gate_blocks_at_submit: row.get(21)?,
+        dept_scores_json: row.get(22)?,
+    })
+}
+
+impl RawSuccessLogRow {
+    fn into_entry(self) -> PortResult<SuccessLogEntry> {
+        Ok(SuccessLogEntry {
+            tender_id: self.tid.parse().map_err(|_| corrupt("success_log tender_id"))?,
+            title: self.title,
+            outcome: TenderOutcome::parse(&self.outcome)?,
+            score_bps: self
+                .score_bps
+                .map(|v| u16::try_from(v).map_err(|_| corrupt("success_log score_bps")))
+                .transpose()?,
+            debrief: self.debrief,
+            pack_loaded_at: opt_ts(self.pack_loaded)?,
+            first_draft_at: opt_ts(self.first_draft)?,
+            go_reached_at: opt_ts(self.go_reached)?,
+            approved_at: opt_ts(self.approved)?,
+            submitted_at: opt_ts(self.submitted)?,
+            baseline_hours: u32::try_from(self.baseline_h).map_err(|_| corrupt("baseline_hours"))?,
+            actual_hours: u32::try_from(self.actual_h).map_err(|_| corrupt("actual_hours"))?,
+            recorded_at: UtcMillis::new(self.recorded).map_err(|_| corrupt("recorded_at"))?,
+            buyer: self.buyer,
+            jurisdiction: self.jurisdiction,
+            contract_value_band: self.contract_value_band,
+            currency: self.currency,
+            loss_reason_code: self.loss_reason_code,
+            addendum_count: u32::try_from(self.addendum_count).map_err(|_| corrupt("addendum_count"))?,
+            deadline_revision_count: u32::try_from(self.deadline_revision_count)
+                .map_err(|_| corrupt("deadline_revision_count"))?,
+            override_count: u32::try_from(self.override_count).map_err(|_| corrupt("override_count"))?,
+            gate_blocks_at_submit: u32::try_from(self.gate_blocks_at_submit)
+                .map_err(|_| corrupt("gate_blocks_at_submit"))?,
+            dept_scores_json: self.dept_scores_json,
         })
     }
 }

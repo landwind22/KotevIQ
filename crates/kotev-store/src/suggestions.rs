@@ -39,6 +39,16 @@ pub struct StoredSuggestion {
 impl Store {
     /// Persists a Final Polish suggestion and its cited sources in one transaction.
     pub fn save_suggestion(&self, workpack_id: WorkpackId, suggestion: &Suggestion) -> PortResult<()> {
+        self.save_suggestion_at(workpack_id, suggestion, None)
+    }
+
+    /// Persists a Final Polish suggestion with an explicit proposal timestamp for review-latency telemetry.
+    pub fn save_suggestion_at(
+        &self,
+        workpack_id: WorkpackId,
+        suggestion: &Suggestion,
+        proposed_at: Option<UtcMillis>,
+    ) -> PortResult<()> {
         let checks = suggestion.checks().unwrap_or(Checks {
             freshness: false,
             confidentiality: false,
@@ -77,8 +87,8 @@ impl Store {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db("begin saving suggestion"))?;
             tx.execute(
-                "INSERT INTO suggestion (suggestion_id, tender_id, req_id, round, text, anchor, origin, checks, checks_passed, decision, decided_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO suggestion (suggestion_id, tender_id, req_id, round, text, anchor, origin, checks, checks_passed, decision, decided_at, proposed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     id,
                     workpack_id.to_string(),
@@ -91,6 +101,7 @@ impl Store {
                     i64::from(checks.all_passed()),
                     decision,
                     decided_at,
+                    proposed_at.map(UtcMillis::get),
                 ],
             )
             .map_err(db("save a suggestion"))?;
@@ -109,7 +120,7 @@ impl Store {
     /// Loads every persisted suggestion for a tender's requirements, oldest first.
     pub fn suggestions_for_tender(&self, workpack_id: WorkpackId) -> PortResult<Vec<StoredSuggestion>> {
         let tid = workpack_id.to_string();
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT suggestion_id, req_id, round, text, anchor, origin, checks, decision, decided_at

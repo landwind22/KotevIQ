@@ -27,7 +27,7 @@ import { Countdown } from "../../shared/ui/Countdown";
 import { Chip } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
 import { Field, SelectInput, TextInput } from "../../shared/ui/field";
-import { AlertIcon, BlockedIcon, GoIcon } from "../../shared/ui/icons";
+import { AlertIcon, BlockedIcon, GoIcon, NoGoIcon } from "../../shared/ui/icons";
 import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
@@ -334,6 +334,165 @@ function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng:
   );
 }
 
+function ForecastAndAdvisory({ detail, desk, lng }: { detail: ReadinessDetail; desk: AuthorityDesk; lng: Language }) {
+  const { t } = useTranslation();
+  const { forecast, bid_advisory: advisory, expiring_evidence: expiring } = detail;
+  const reqById = new Map(desk.requirements.map((r) => [r.req_id, r]));
+
+  const riskLook =
+    forecast.risk === "on_track"
+      ? { icon: GoIcon, className: "text-go bg-go-wash border-go" }
+      : forecast.risk === "at_risk"
+        ? { icon: NoGoIcon, className: "text-nogo bg-nogo-wash border-nogo" }
+        : { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" };
+
+  const advisoryLook =
+    advisory.recommendation === "go_bid"
+      ? { icon: GoIcon, className: "text-go bg-go-wash border-go" }
+      : advisory.recommendation === "no_bid_watch"
+        ? { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" }
+        : { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" };
+
+  return (
+    <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-2">
+      <Panel
+        title={t("readiness.forecastTitle")}
+        headerAction={
+          <Chip wrap look={riskLook}>
+            {t(`readiness.forecastRisk.${forecast.risk}`)}
+          </Chip>
+        }
+      >
+        {forecast.velocity_bp_per_day === null ? (
+          <p className="text-ink-2 text-sm">
+            {t("readiness.forecastInsufficient", { n: formatCount(forecast.snapshots_used, lng) })}
+          </p>
+        ) : (
+          <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="border border-rule bg-paper px-3 py-2 text-xs">
+              <dt className="text-ink-2">{t("readiness.forecastTitle")}</dt>
+              <dd className="font-semibold text-sm">
+                {t("readiness.forecastVelocity", {
+                  val: `${forecast.velocity_bp_per_day >= 0 ? "+" : ""}${(forecast.velocity_bp_per_day / 100).toFixed(1)}%`,
+                })}
+              </dd>
+            </div>
+            <div className="border border-rule bg-paper px-3 py-2 text-xs">
+              <dt className="text-ink-2">{t("readiness.forecastProjected", { val: "" }).replace(": ", "")}</dt>
+              <dd className="font-semibold text-sm">
+                {forecast.projected_bp_at_deadline !== null
+                  ? formatPercent(forecast.projected_bp_at_deadline, lng)
+                  : "—"}
+              </dd>
+            </div>
+            <div className="border border-rule bg-paper px-3 py-2 text-xs">
+              <dt className="text-ink-2">{t("readiness.forecastDaysToGo", { n: "" }).replace(": ", "")}</dt>
+              <dd className="font-semibold text-sm">
+                {forecast.estimated_days_to_go !== null ? formatCount(forecast.estimated_days_to_go, lng) : "—"}
+              </dd>
+            </div>
+          </dl>
+        )}
+
+        <div className="flex flex-col gap-1.5 border-rule border-t pt-3">
+          <h3 className="font-semibold text-sm">{t("readiness.expiringTitle")}</h3>
+          {expiring.length === 0 ? (
+            <p className="text-ink-2 text-xs">{t("readiness.expiringEmpty")}</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5 text-xs">
+              {expiring.map((alert) => {
+                const req = reqById.get(alert.req_id);
+                return (
+                  <li
+                    key={`${alert.req_id}-${alert.evidence_id}`}
+                    className={`flex flex-wrap items-center justify-between gap-2 border px-3 py-2 ${
+                      alert.blocks_gate ? "border-nogo bg-nogo-wash" : "border-mid bg-mid-wash"
+                    }`}
+                  >
+                    <span className="font-medium">
+                      {req?.clause_ref ?? alert.req_id.slice(0, 8)}
+                      {alert.blocks_gate ? ` · ${t("explain.gate")}` : ""}
+                    </span>
+                    <span className="font-semibold">
+                      {alert.days_remaining < 0
+                        ? t("readiness.expiringExpired", {
+                            date: formatPlainDate(alert.expires_on, lng),
+                            days: formatCount(Math.abs(alert.days_remaining), lng),
+                          })
+                        : t("readiness.expiringDays", {
+                            date: formatPlainDate(alert.expires_on, lng),
+                            days: formatCount(alert.days_remaining, lng),
+                          })}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </Panel>
+
+      <Panel
+        title={t("readiness.advisoryTitle")}
+        headerAction={
+          <Chip wrap look={advisoryLook}>
+            {t(`readiness.advisoryRecommendation.${advisory.recommendation}`)}
+          </Chip>
+        }
+      >
+        <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {advisory.dimensions.map((dim) => (
+            <div
+              key={dim.code}
+              className="flex items-center justify-between gap-2 border border-rule bg-paper px-3 py-2 text-xs"
+            >
+              <dt className="font-medium text-ink">{t(`readiness.advisoryDimensions.${dim.code}`)}</dt>
+              <dd className="font-semibold text-ink-2">
+                {dim.code === "historical_win_rate" &&
+                advisory.historical_win_rate_bp !== null &&
+                advisory.historical_win_ci_low_bp !== null &&
+                advisory.historical_win_ci_high_bp !== null
+                  ? t("readiness.advisoryHistoryCi", {
+                      rate: formatPercent(advisory.historical_win_rate_bp, lng),
+                      low: formatPercent(advisory.historical_win_ci_low_bp, lng),
+                      high: formatPercent(advisory.historical_win_ci_high_bp, lng),
+                      n: formatCount(advisory.historical_sample_size, lng),
+                    })
+                  : dim.code === "historical_win_rate"
+                    ? t("readiness.advisoryHistorySuppressed", { n: formatCount(advisory.historical_sample_size, lng) })
+                    : t(`readiness.advisoryStatus.${dim.status}`)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+
+        {advisory.counterfactuals.length > 0 && (
+          <div className="flex flex-col gap-1.5 border-rule border-t pt-3">
+            <h3 className="font-semibold text-sm">{t("readiness.advisoryCounterfactuals")}</h3>
+            <ul className="flex flex-col gap-1 text-xs">
+              {advisory.counterfactuals.map((cf) => {
+                const req = reqById.get(cf.req_id);
+                return (
+                  <li
+                    key={cf.req_id}
+                    className="flex flex-wrap items-center justify-between gap-2 border border-rule bg-paper px-3 py-1.5"
+                  >
+                    <span className="font-medium">
+                      {req ? `Clause ${req.clause_ref ?? "?"} (p. ${req.page})` : cf.req_id.slice(0, 8)}
+                      {cf.blocks_gate ? ` · ${t("bucket.blocker")}` : ""}
+                    </span>
+                    <span className="font-mono font-semibold text-go">+{formatPercent(cf.score_impact_bp, lng)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
 /** Full cross-department readiness compliance matrix, trend line, and tender pack audit. */
 export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
@@ -404,6 +563,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
       </header>
 
       <Countdown deadline={desk.tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
+      <ForecastAndAdvisory detail={detail} desk={desk} lng={lng} />
       <TrendChart detail={detail} desk={desk} lng={lng} />
 
       <Panel

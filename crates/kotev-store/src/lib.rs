@@ -12,6 +12,7 @@
 //! Every port call takes the one connection behind a mutex. A commit is a single
 //! `BEGIN IMMEDIATE` transaction, so it lands whole or not at all.
 
+mod analytics;
 mod audit;
 mod index;
 mod jobs;
@@ -32,9 +33,15 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use kotev_app::ports::{Digest, PortError, PortErrorKind, PortResult};
-use rusqlite::{Connection, ErrorCode, OptionalExtension};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 use zeroize::Zeroizing;
 
+pub use analytics::{
+    AiModelTelemetrySummary, AiTelemetryEvent, AutomationHygieneSummary, ChannelDeliveryMetric, DeptRoiRollup,
+    JobQueueSummary, MIN_ROI_COHORT_TENDERS, OperationalAnalytics, PolishRoiSummary, RAPID_ACCEPT_THRESHOLD_MS,
+    ReminderSlaSummary, StoredEvalRun, StoredEvaluatorScorecard, TenderAnalyticsStamp, TenderReadinessPoint,
+};
+pub use audit::AuditVerification;
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
@@ -47,9 +54,14 @@ pub use suggestions::{StoredSuggestion, SuggestionDecision};
 
 /// The local store. It implements `WorkPackStore`, `SectionFiles`, `AuditLog`, `ChunkIndex`,
 /// `LocalPolicy`, and from `kotev-crypto` the `KeyVault` and the `PinStore`.
+///
+/// File-backed stores keep a dedicated read-only WAL connection alongside the writer so analytics,
+/// audit reads, and hybrid search do not block behind write transactions. Lock acquisition order
+/// is always `conn` then `read_conn` to prevent deadlocks during FR-74 lock/unlock sealing.
 pub struct Store {
     path: Option<PathBuf>,
     conn: Mutex<Option<Connection>>,
+    read_conn: Mutex<Option<Connection>>,
     digest: Arc<dyn Digest>,
 }
 
@@ -65,24 +77,35 @@ impl Store {
     /// A wrong key fails with `PortErrorKind::Denied`.
     pub fn open(path: &Path, key: &[u8; 32], digest: Arc<dyn Digest>) -> PortResult<Self> {
         let conn = Self::open_file_conn(path, key, true)?;
-        Ok(Self { path: Some(path.to_path_buf()), conn: Mutex::new(Some(conn)), digest })
+        let read_conn = Self::open_read_conn(path, key)?;
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+            conn: Mutex::new(Some(conn)),
+            read_conn: Mutex::new(Some(read_conn)),
+            digest,
+        })
     }
 
     /// A store in memory, for tests. Nothing reaches the disk, so nothing is encrypted.
     pub fn open_in_memory(digest: Arc<dyn Digest>) -> PortResult<Self> {
         let conn = Connection::open_in_memory().map_err(db("open the store in memory"))?;
         let conn = Self::init_conn(conn, true)?;
-        Ok(Self { path: None, conn: Mutex::new(Some(conn)), digest })
+        Ok(Self { path: None, conn: Mutex::new(Some(conn)), read_conn: Mutex::new(None), digest })
     }
 
-    /// Closes the live SQLCipher connection for file-backed stores when the app is locked (FR-74),
-    /// releasing SQLCipher's in-memory page cache and key context until [`Self::reopen_connection`].
+    /// Closes both writer and reader SQLCipher connections for file-backed stores when the app is
+    /// locked (FR-74), releasing SQLCipher's page caches and key contexts until [`Self::reopen_connection`].
     pub fn seal_connection(&self) -> PortResult<()> {
         if self.path.is_none() {
             return Ok(());
         }
         let mut guard =
             self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
+        let mut read_guard = self
+            .read_conn
+            .lock()
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store read lock is poisoned"))?;
+        *read_guard = None;
         *guard = None;
         Ok(())
     }
@@ -93,11 +116,17 @@ impl Store {
         };
         let mut guard =
             self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
-        if guard.is_some() {
+        let mut read_guard = self
+            .read_conn
+            .lock()
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store read lock is poisoned"))?;
+        if guard.is_some() && read_guard.is_some() {
             return Ok(());
         }
         let conn = Self::open_file_conn(path, key, false)?;
+        let read_conn = Self::open_read_conn(path, key)?;
         *guard = Some(conn);
+        *read_guard = Some(read_conn);
         Ok(())
     }
 
@@ -111,6 +140,20 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5)).map_err(db("set the store busy timeout"))?;
         conn.execute_batch(&key_pragma(key)).map_err(db("set the store key"))?;
         Self::init_conn(conn, run_migrations)
+    }
+
+    fn open_read_conn(path: &Path, key: &[u8; 32]) -> PortResult<Connection> {
+        wait_for_sqlcipher();
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags).map_err(db("open the store reader"))?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(db("set the store reader busy timeout"))?;
+        conn.execute_batch(&key_pragma(key)).map_err(db("set the store reader key"))?;
+        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get::<_, i64>(0))
+            .map_err(db("verify the store reader schema"))?;
+        conn.pragma_update(None, "query_only", true).map_err(db("enable query_only on store reader"))?;
+        conn.set_prepared_statement_cache_capacity(128);
+        vec::register(&conn)?;
+        Ok(conn)
     }
 
     fn init_conn(mut conn: Connection, run_migrations: bool) -> PortResult<Connection> {
@@ -149,6 +192,28 @@ impl Store {
             self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
         let conn = guard.as_mut().ok_or_else(|| PortError::new(PortErrorKind::Denied, "the store is locked"))?;
         f(conn)
+    }
+
+    pub(crate) fn with_read_conn<T>(&self, f: impl FnOnce(&Connection) -> PortResult<T>) -> PortResult<T> {
+        if self.path.is_none() {
+            return self.with_conn(|conn| f(conn));
+        }
+        let guard = self
+            .read_conn
+            .lock()
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store read lock is poisoned"))?;
+        let conn = guard.as_ref().ok_or_else(|| PortError::new(PortErrorKind::Denied, "the store is locked"))?;
+        f(conn)
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` while briefly holding the read-connection lock
+    /// (always acquired after the writer lock) so no active reader can pin WAL frames during a shred.
+    pub(crate) fn empty_the_log_quiesced(&self, writer: &Connection) -> PortResult<()> {
+        let _read_guard = self
+            .read_conn
+            .lock()
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store read lock is poisoned"))?;
+        keys::empty_the_log(writer)
     }
 }
 

@@ -75,7 +75,7 @@ impl KeyVault for Store {
                 params![id.workpack_id.to_string(), id.epoch],
             )
             .map_err(db("delete a content key"))?;
-            empty_the_log(conn)
+            self.empty_the_log_quiesced(conn)
         })
     }
 
@@ -84,7 +84,7 @@ impl KeyVault for Store {
         self.with_conn(|conn| {
             conn.execute("DELETE FROM content_key WHERE workpack_id = ?1", [workpack_id.to_string()])
                 .map_err(db("shred a work pack's keys"))?;
-            empty_the_log(conn)
+            self.empty_the_log_quiesced(conn)
         })
     }
 }

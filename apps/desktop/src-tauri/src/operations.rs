@@ -13,6 +13,7 @@ use kotev_store::{FolderRuleKind, InAppAlert, TenderOutcome};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::analytics::TelemetryGenerator;
 use crate::app::App;
 use crate::app_lock::AppLockStatus;
 use crate::disk_encryption::DiskEncryptionStatus;
@@ -44,10 +45,25 @@ pub struct SuccessLogView {
     pub outcome: &'static str,
     pub score_bps: Option<u16>,
     pub debrief: String,
+    pub pack_loaded_at: Option<UtcMillis>,
+    pub first_draft_at: Option<UtcMillis>,
+    pub go_reached_at: Option<UtcMillis>,
+    pub approved_at: Option<UtcMillis>,
+    pub submitted_at: Option<UtcMillis>,
     pub baseline_hours: u32,
     pub actual_hours: u32,
     pub hours_saved: u32,
+    pub hours_delta: i32,
     pub recorded_at: UtcMillis,
+    pub buyer: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub contract_value_band: Option<String>,
+    pub currency: Option<String>,
+    pub loss_reason_code: Option<String>,
+    pub addendum_count: u32,
+    pub deadline_revision_count: u32,
+    pub override_count: u32,
+    pub gate_blocks_at_submit: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,6 +76,7 @@ pub struct OperationsOverviewView {
     pub app_lock: AppLockStatus,
     pub activation_challenge: String,
     pub audit_chain_valid: bool,
+    pub audit_records_verified: u64,
     pub external_send_count: u64,
     pub heritage_scopes: Vec<HeritageScopeView>,
     pub locked_files: Vec<String>,
@@ -92,6 +109,7 @@ pub struct IndexSummaryView {
     pub files_skipped_unchanged: u32,
     pub files_skipped_private: u32,
     pub files_locked: u32,
+    pub files_failed: u32,
     pub chunks_written: u32,
 }
 
@@ -103,6 +121,7 @@ impl From<IndexSummary> for IndexSummaryView {
             files_skipped_unchanged: s.files_skipped_unchanged,
             files_skipped_private: s.files_skipped_private,
             files_locked: s.files_locked,
+            files_failed: s.files_failed,
             chunks_written: s.chunks_written,
         }
     }
@@ -128,18 +147,42 @@ impl App {
             .store
             .success_logs()?
             .into_iter()
-            .map(|s| SuccessLogView {
-                tender_id: s.tender_id,
-                title: s.title,
-                outcome: s.outcome.as_str(),
-                score_bps: s.score_bps,
-                debrief: s.debrief,
-                baseline_hours: s.baseline_hours,
-                actual_hours: s.actual_hours,
-                hours_saved: s.baseline_hours.saturating_sub(s.actual_hours),
-                recorded_at: s.recorded_at,
+            .map(|s| {
+                let hours_delta = i32::try_from(i64::from(s.baseline_hours) - i64::from(s.actual_hours))
+                    .unwrap_or(if s.baseline_hours >= s.actual_hours { i32::MAX } else { i32::MIN });
+                SuccessLogView {
+                    tender_id: s.tender_id,
+                    title: s.title,
+                    outcome: s.outcome.as_str(),
+                    score_bps: s.score_bps,
+                    debrief: s.debrief,
+                    pack_loaded_at: s.pack_loaded_at,
+                    first_draft_at: s.first_draft_at,
+                    go_reached_at: s.go_reached_at,
+                    approved_at: s.approved_at,
+                    submitted_at: s.submitted_at,
+                    baseline_hours: s.baseline_hours,
+                    actual_hours: s.actual_hours,
+                    hours_saved: s.baseline_hours.saturating_sub(s.actual_hours),
+                    hours_delta,
+                    recorded_at: s.recorded_at,
+                    buyer: s.buyer,
+                    jurisdiction: s.jurisdiction,
+                    contract_value_band: s.contract_value_band,
+                    currency: s.currency,
+                    loss_reason_code: s.loss_reason_code,
+                    addendum_count: s.addendum_count,
+                    deadline_revision_count: s.deadline_revision_count,
+                    override_count: s.override_count,
+                    gate_blocks_at_submit: s.gate_blocks_at_submit,
+                }
             })
             .collect();
+        let audit_check = self.store.verify_audit_chain_incremental(self.clock.now());
+        let (audit_chain_valid, audit_records_verified) = match audit_check {
+            Ok(v) => (true, v.total_records),
+            Err(_) => (false, 0),
+        };
         Ok(OperationsOverviewView {
             tender_id,
             tender_title: tender.title.as_str().to_owned(),
@@ -148,7 +191,8 @@ impl App {
             disk_encryption: self.disk_encryption_status(),
             app_lock: self.app_lock_status()?,
             activation_challenge: self.activation_challenge()?,
-            audit_chain_valid: self.verify_audit_log().is_ok(),
+            audit_chain_valid,
+            audit_records_verified,
             external_send_count: self.store.external_send_count()?,
             heritage_scopes,
             locked_files: self.store.locked_file_names()?,
@@ -302,11 +346,37 @@ impl App {
         baseline_hours: u32,
         actual_hours: u32,
     ) -> Result<OperationsOverviewView, CommandError> {
+        self.record_outcome_detailed_view(tender_id, outcome, debrief, baseline_hours, actual_hours, None, None, None)
+    }
+
+    /// Records the final tender outcome with optional structured EPC win/loss metadata.
+    #[expect(clippy::too_many_arguments, reason = "optional structured EPC win/loss attributes")]
+    pub fn record_outcome_detailed_view(
+        &self,
+        tender_id: WorkpackId,
+        outcome: &str,
+        debrief: &str,
+        baseline_hours: u32,
+        actual_hours: u32,
+        contract_value_band: Option<&str>,
+        currency: Option<&str>,
+        loss_reason_code: Option<&str>,
+    ) -> Result<OperationsOverviewView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let parsed = TenderOutcome::parse(outcome).map_err(|_| INVALID)?;
-        self.record_outcome_and_archive(tender_id, parsed, debrief.trim().to_owned(), baseline_hours, actual_hours)?;
+        let opt_trim = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        self.record_outcome_and_archive_detailed(
+            tender_id,
+            parsed,
+            debrief.trim().to_owned(),
+            baseline_hours,
+            actual_hours,
+            opt_trim(contract_value_band),
+            opt_trim(currency),
+            opt_trim(loss_reason_code),
+        )?;
         self.operations_overview(tender_id)
     }
 
@@ -352,12 +422,15 @@ impl App {
             DocKind::Main
         };
         let generator = self.generator_client();
+        let telemetry = generator
+            .as_ref()
+            .map(|g| TelemetryGenerator::new(g, self.store.as_ref(), "Qwen3-8B-Q4_K_M.gguf", self.clock.now()));
         let (doc_id, added, superseded) = self.ingest_tender_document(
             tender_id,
             name,
             kind,
             &parsed,
-            generator.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
+            telemetry.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
         )?;
         Ok(IngestResultView {
             doc_id,

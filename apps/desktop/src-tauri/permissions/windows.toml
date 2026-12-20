@@ -35,6 +35,10 @@ permissions = [
   "allow-app-lock-action",
   "allow-ingest-document-text",
   "allow-override-requirement",
+  "allow-rate-heritage-match",
+  "allow-import-evaluator-scorecards",
+  "allow-import-eval-report",
+  "allow-export-analytics-bundle",
 ]
 
 [[set]]

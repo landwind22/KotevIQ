@@ -16,17 +16,19 @@ pub mod golden;
 pub mod run;
 pub mod score;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kotev_app::ports::TextGenerator;
+use kotev_domain::org::Department;
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::golden::{GoldenError, Set};
 use crate::run::RunError;
 use crate::score::{
-    MAX_CONFIDENT_WRONG_MET, MIN_CORRECT_ANSWERS, MIN_DECOYS_NOT_FOUND, MIN_MANDATORY_RECALL, Scores, Target,
-    TenderScore,
+    CalibrationBucket, DeptConfusion, MAX_CONFIDENT_WRONG_MET, MIN_CORRECT_ANSWERS, MIN_DECOYS_NOT_FOUND,
+    MIN_MANDATORY_RECALL, Scores, StatisticalMetrics, Target, TenderScore, compute_department_f1, wilson_ci_95,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -64,6 +66,8 @@ pub struct Report {
     pub tenders: Vec<TenderScore>,
     /// Every tender's numbers added together, for reading. The targets gate each tender.
     pub overall: Scores,
+    /// Aggregate Wilson 95% confidence intervals, calibration (Brier/ECE), and macro-F1.
+    pub overall_statistics: StatisticalMetrics,
     /// Every target any tender missed.
     pub failed: Vec<Target>,
     pub passed: bool,
@@ -84,13 +88,35 @@ pub fn evaluate(dir: &Path, set: Set, model: Option<&dyn TextGenerator>) -> Resu
     let mut failed: Vec<Target> = scored.iter().flat_map(|t| t.failed.iter().copied()).collect();
     failed.sort();
     failed.dedup();
+    let overall = Scores::sum(scored.iter().map(|t| &t.scores));
+    let mut cal = CalibrationBucket::default();
+    let mut dept_counts: BTreeMap<Department, DeptConfusion> = BTreeMap::new();
+    for t in &scored {
+        cal.merge(t.calibration_bucket);
+        for (&dept, &c) in &t.dept_confusion {
+            let entry = dept_counts.entry(dept).or_default();
+            entry.tp += c.tp;
+            entry.fp += c.fp;
+            entry.fn_count += c.fn_count;
+        }
+    }
+    let (macro_f1_pct, per_department_f1) = compute_department_f1(&dept_counts);
+    let overall_statistics = StatisticalMetrics {
+        correct_answers_ci95: wilson_ci_95(overall.correct_answers.part, overall.correct_answers.whole),
+        mandatory_recall_ci95: wilson_ci_95(overall.mandatory_recall.part, overall.mandatory_recall.whole),
+        precision_ci95: wilson_ci_95(overall.precision.part, overall.precision.whole),
+        calibration: cal.finalize(),
+        macro_f1_pct,
+        per_department_f1,
+    };
     Ok(Report {
         set: match set {
             Set::Smoke => "smoke",
             Set::Full => "full",
         },
         targets: TARGETS,
-        overall: Scores::sum(scored.iter().map(|t| &t.scores)),
+        overall,
+        overall_statistics,
         passed: failed.is_empty(),
         failed,
         tenders: scored,

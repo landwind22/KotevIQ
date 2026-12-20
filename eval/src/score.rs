@@ -30,6 +30,7 @@
 use std::collections::BTreeMap;
 
 use kotev_domain::org::Department;
+use kotev_domain::readiness::Band;
 use kotev_domain::tender::{Confidence, PageNo};
 use serde::Serialize;
 
@@ -276,18 +277,239 @@ pub struct WrongAnswer {
     pub confident_wrong_met: bool,
 }
 
+/// Wilson 95% confidence interval for a binomial proportion (in percent, 0.0..=100.0).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ConfidenceInterval {
+    pub lower_pct: f64,
+    pub upper_pct: f64,
+}
+
+/// Computes the Wilson score 95% confidence interval for `part / whole`.
+pub fn wilson_ci_95(part: usize, whole: usize) -> ConfidenceInterval {
+    if whole == 0 {
+        return ConfidenceInterval { lower_pct: 0.0, upper_pct: 100.0 };
+    }
+    let as_f64 = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+    let n = as_f64(whole);
+    let p = as_f64(part.min(whole)) / n;
+    let z = 1.959_963_984_540_054_f64;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let radius = (z / denom) * ((p * (1.0 - p) / n) + (z2 / (4.0 * n * n))).sqrt();
+    let round_1dp = |v: f64| (v.clamp(0.0, 1.0) * 1000.0).round() / 10.0;
+    ConfidenceInterval { lower_pct: round_1dp(center - radius), upper_pct: round_1dp(center + radius) }
+}
+
+const fn confidence_prob(c: Confidence) -> f64 {
+    match c {
+        Confidence::High => 0.90,
+        Confidence::Medium => 0.65,
+        Confidence::Low => 0.35,
+    }
+}
+
+/// Calibration diagnostics over answer confidence buckets (`High = 0.90`, `Medium = 0.65`, `Low = 0.35`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct CalibrationMetrics {
+    pub brier_score: f64,
+    pub ece: f64,
+    pub high_accuracy_pct: f64,
+    pub medium_accuracy_pct: f64,
+    pub low_accuracy_pct: f64,
+    pub sample_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct DepartmentF1 {
+    pub department: Department,
+    pub precision_pct: f64,
+    pub recall_pct: f64,
+    pub f1_pct: f64,
+    pub support: usize,
+}
+
+/// Statistical rigor report attached to every golden tender and aggregate eval run (AN-12).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatisticalMetrics {
+    pub correct_answers_ci95: ConfidenceInterval,
+    pub mandatory_recall_ci95: ConfidenceInterval,
+    pub precision_ci95: ConfidenceInterval,
+    pub calibration: CalibrationMetrics,
+    pub macro_f1_pct: f64,
+    pub per_department_f1: Vec<DepartmentF1>,
+}
+
+/// Cohen's kappa inter-rater agreement between Rail band verdicts and blind human evaluator bands.
+pub fn cohens_kappa(pairs: &[(Band, Band)]) -> Option<f64> {
+    if pairs.is_empty() {
+        return None;
+    }
+    let idx = |b: Band| match b {
+        Band::NoGo => 0usize,
+        Band::Intermediate => 1usize,
+        Band::Go => 2usize,
+    };
+    let mut matrix = [[0usize; 3]; 3];
+    for &(r, h) in pairs {
+        matrix[idx(r)][idx(h)] += 1;
+    }
+    let n = f64::from(u32::try_from(pairs.len()).unwrap_or(u32::MAX));
+    let agree: usize = (0..3).map(|i| matrix[i][i]).sum();
+    let po = f64::from(u32::try_from(agree).unwrap_or(u32::MAX)) / n;
+    let mut pe = 0.0;
+    for i in 0..3 {
+        let row_sum: usize = matrix[i].iter().sum();
+        let col_sum: usize = (0..3).map(|r| matrix[r][i]).sum();
+        pe += (f64::from(u32::try_from(row_sum).unwrap_or(u32::MAX)) / n)
+            * (f64::from(u32::try_from(col_sum).unwrap_or(u32::MAX)) / n);
+    }
+    if (1.0 - pe).abs() < 1e-12 {
+        return Some(1.0);
+    }
+    Some((((po - pe) / (1.0 - pe)) * 1000.0).round() / 1000.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct CalibrationBucket {
+    pub(crate) high_ok: usize,
+    pub(crate) high_n: usize,
+    pub(crate) med_ok: usize,
+    pub(crate) med_n: usize,
+    pub(crate) low_ok: usize,
+    pub(crate) low_n: usize,
+}
+
+impl CalibrationBucket {
+    fn record(&mut self, confidence: Confidence, correct: bool) {
+        let ok = usize::from(correct);
+        match confidence {
+            Confidence::High => {
+                self.high_n += 1;
+                self.high_ok += ok;
+            }
+            Confidence::Medium => {
+                self.med_n += 1;
+                self.med_ok += ok;
+            }
+            Confidence::Low => {
+                self.low_n += 1;
+                self.low_ok += ok;
+            }
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.high_ok += other.high_ok;
+        self.high_n += other.high_n;
+        self.med_ok += other.med_ok;
+        self.med_n += other.med_n;
+        self.low_ok += other.low_ok;
+        self.low_n += other.low_n;
+    }
+
+    pub(crate) fn finalize(self) -> CalibrationMetrics {
+        let total = self.high_n + self.med_n + self.low_n;
+        if total == 0 {
+            return CalibrationMetrics {
+                brier_score: 0.0,
+                ece: 0.0,
+                high_accuracy_pct: 100.0,
+                medium_accuracy_pct: 100.0,
+                low_accuracy_pct: 100.0,
+                sample_count: 0,
+            };
+        }
+        let as_f = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+        let buckets = [
+            (Confidence::High, self.high_ok, self.high_n),
+            (Confidence::Medium, self.med_ok, self.med_n),
+            (Confidence::Low, self.low_ok, self.low_n),
+        ];
+        let mut brier_sum = 0.0;
+        let mut ece = 0.0;
+        for (conf, ok, n) in buckets {
+            if n == 0 {
+                continue;
+            }
+            let p = confidence_prob(conf);
+            let wrong = n - ok;
+            brier_sum += as_f(ok) * (p - 1.0).powi(2) + as_f(wrong) * p.powi(2);
+            let acc = as_f(ok) / as_f(n);
+            ece += (as_f(n) / as_f(total)) * (acc - p).abs();
+        }
+        let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+        let pct = |ok: usize, n: usize| Ratio::new(ok, n).percent;
+        CalibrationMetrics {
+            brier_score: round4(brier_sum / as_f(total)),
+            ece: round4(ece),
+            high_accuracy_pct: pct(self.high_ok, self.high_n),
+            medium_accuracy_pct: pct(self.med_ok, self.med_n),
+            low_accuracy_pct: pct(self.low_ok, self.low_n),
+            sample_count: total,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DeptConfusion {
+    pub(crate) tp: usize,
+    pub(crate) fp: usize,
+    pub(crate) fn_count: usize,
+}
+
+const ALL_DEPARTMENTS: [Department; 5] = [
+    Department::QaQc,
+    Department::Hse,
+    Department::Finance,
+    Department::CoreTechnical,
+    Department::LegalHrNationalContent,
+];
+
+pub(crate) fn compute_department_f1(counts: &BTreeMap<Department, DeptConfusion>) -> (f64, Vec<DepartmentF1>) {
+    let as_f = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+    let mut rows = Vec::with_capacity(ALL_DEPARTMENTS.len());
+    let mut f1_sum = 0.0;
+    let mut active = 0usize;
+    for dept in ALL_DEPARTMENTS {
+        let c = counts.get(&dept).copied().unwrap_or_default();
+        let support = c.tp + c.fn_count;
+        let prec = if c.tp + c.fp == 0 { 1.0 } else { as_f(c.tp) / as_f(c.tp + c.fp) };
+        let rec = if support == 0 { 1.0 } else { as_f(c.tp) / as_f(support) };
+        let f1 = if prec + rec == 0.0 { 0.0 } else { 2.0 * prec * rec / (prec + rec) };
+        if support > 0 {
+            f1_sum += f1;
+            active += 1;
+        }
+        rows.push(DepartmentF1 {
+            department: dept,
+            precision_pct: (prec * 1000.0).round() / 10.0,
+            recall_pct: (rec * 1000.0).round() / 10.0,
+            f1_pct: (f1 * 1000.0).round() / 10.0,
+            support,
+        });
+    }
+    let macro_f1 = if active == 0 { 100.0 } else { ((f1_sum / as_f(active)) * 1000.0).round() / 10.0 };
+    (macro_f1, rows)
+}
+
 /// Every score and every miss for one tender.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TenderScore {
     pub tender: String,
     pub synthetic: bool,
     pub scores: Scores,
+    pub statistics: StatisticalMetrics,
     pub failed: Vec<Target>,
     pub missed: Vec<Missed>,
     pub misrouted: Vec<Misrouted>,
     pub wrong_flags: Vec<WrongFlag>,
     pub extra: Vec<Extra>,
     pub wrong_answers: Vec<WrongAnswer>,
+    #[serde(skip)]
+    pub(crate) calibration_bucket: CalibrationBucket,
+    #[serde(skip)]
+    pub(crate) dept_confusion: BTreeMap<Department, DeptConfusion>,
 }
 
 /// Lowercase words and how often each occurs.
@@ -369,6 +591,7 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
     let mut missed = Vec::new();
     let mut misrouted = Vec::new();
     let mut wrong_flags = Vec::new();
+    let mut dept_confusion: BTreeMap<Department, DeptConfusion> = BTreeMap::new();
     let (mut mandatory, mut mandatory_found, mut found) = (0, 0, 0);
     let (mut department_ok, mut mandatory_ok, mut pass_fail_ok) = (0, 0, 0);
     for (reference, extraction) in refs.iter().zip(&paired) {
@@ -396,7 +619,10 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
         }
         if e.department == reference.department {
             department_ok += 1;
+            dept_confusion.entry(reference.department).or_default().tp += 1;
         } else {
+            dept_confusion.entry(reference.department).or_default().fn_count += 1;
+            dept_confusion.entry(e.department).or_default().fp += 1;
             misrouted.push(Misrouted {
                 requirement: reference.id.clone(),
                 expected: reference.department,
@@ -436,16 +662,28 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
         mandatory_flag_agrees: Ratio::new(mandatory_ok, found),
         pass_fail_agrees: Ratio::new(pass_fail_ok, found),
     };
+    let (macro_f1_pct, per_department_f1) = compute_department_f1(&dept_confusion);
+    let statistics = StatisticalMetrics {
+        correct_answers_ci95: wilson_ci_95(scores.correct_answers.part, scores.correct_answers.whole),
+        mandatory_recall_ci95: wilson_ci_95(scores.mandatory_recall.part, scores.mandatory_recall.whole),
+        precision_ci95: wilson_ci_95(scores.precision.part, scores.precision.whole),
+        calibration: answers.calibration.finalize(),
+        macro_f1_pct,
+        per_department_f1,
+    };
     TenderScore {
         tender: golden.id.clone(),
         synthetic: golden.synthetic,
         failed: scores.failed(),
         scores,
+        statistics,
         missed,
         misrouted,
         wrong_flags,
         extra,
         wrong_answers: answers.wrong,
+        calibration_bucket: answers.calibration,
+        dept_confusion,
     }
 }
 
@@ -455,6 +693,7 @@ struct AnswerTally {
     decoys: usize,
     decoys_ok: usize,
     confident_wrong_met: usize,
+    calibration: CalibrationBucket,
     wrong: Vec<WrongAnswer>,
 }
 
@@ -478,6 +717,7 @@ fn tally_answers(golden: &GoldenTender, observed: &Observed, paired: &[Option<us
                 (Status::from(status), reference, right_source && asked.status == Status::from(status))
             }
         };
+        tally.calibration.record(asked.confidence, right);
         if right {
             tally.correct += 1;
             tally.decoys_ok += usize::from(expected == Status::NotFound);

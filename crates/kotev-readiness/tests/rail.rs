@@ -212,3 +212,81 @@ fn fr_33_the_action_bucket_groups_what_is_left_by_owner_with_blockers_first() {
     assert_eq!(bucket[&w.finance_lead].len(), 1);
     assert!(!bucket.contains_key(&w.authority));
 }
+
+#[test]
+fn an_15_action_bucket_ranks_score_impact_and_computes_forecast_advisory_and_expiring_evidence() {
+    use kotev_readiness::{
+        BidRecommendation, ForecastRisk, HistoricalOutcomeSample, SnapshotSample, bid_advisory, expiring_evidence,
+        forecast_readiness, wilson_ci_95_bp,
+    };
+
+    let (mut w, reqs) = World::open_tender(|w| {
+        vec![
+            ReqSpec::weighted(w.hse_section, 1_000),
+            ReqSpec::weighted(w.hse_section, 4_000),
+            ReqSpec::pass_fail(w.hse_section),
+        ]
+    });
+    let entry = World::entry(reqs[0], Met, vec![evidence(1, Some("2027-01-20"))]);
+    w.answer(w.hse_lead, w.hse_section, vec![entry]).unwrap();
+
+    let bucket = action_bucket(&w.state(), date("2027-01-11"));
+    let hse = &bucket[&w.hse_lead];
+    assert!(hse[0].blocks_gate);
+    assert_eq!(hse[1].req_id, reqs[1]);
+    assert!(hse[1].score_impact_bp > 6_000);
+
+    let expiring = expiring_evidence(&w.state(), date("2027-01-11"), 30);
+    assert_eq!(expiring.len(), 1);
+    assert_eq!(expiring[0].days_remaining, 9);
+
+    let insufficient = forecast_readiness(
+        &[SnapshotSample { computed_at: ts("2027-01-11T09:00:00Z"), score_bp: 2_000, blocked: true }],
+        Some(2_000),
+        9_900,
+        true,
+        Some(ts("2027-02-01T09:00:00Z")),
+        ts("2027-01-11T09:00:00Z"),
+    );
+    assert_eq!(insufficient.risk, ForecastRisk::InsufficientData);
+    assert_eq!(insufficient.velocity_bp_per_day, None);
+
+    let tracked = forecast_readiness(
+        &[
+            SnapshotSample { computed_at: ts("2027-01-10T09:00:00Z"), score_bp: 5_000, blocked: false },
+            SnapshotSample { computed_at: ts("2027-01-12T09:00:00Z"), score_bp: 7_000, blocked: false },
+            SnapshotSample { computed_at: ts("2027-01-14T09:00:00Z"), score_bp: 9_000, blocked: false },
+        ],
+        Some(9_000),
+        9_900,
+        false,
+        Some(ts("2027-01-20T09:00:00Z")),
+        ts("2027-01-14T09:00:00Z"),
+    );
+    assert_eq!(tracked.velocity_bp_per_day, Some(1_000));
+    assert_eq!(tracked.estimated_days_to_go, Some(1));
+    assert_eq!(tracked.risk, ForecastRisk::OnTrack);
+
+    let readiness = rail(&w, "2027-01-11T09:00:00Z");
+    let small_history = vec![HistoricalOutcomeSample { score_bps: Some(9_900), won: true, decided: true }; 4];
+    let suppressed =
+        bid_advisory(&w.state(), &readiness, BandThresholds::default(), &small_history, ts("2027-01-11T09:00:00Z"));
+    assert_eq!(suppressed.historical_win_rate_bp, None);
+    assert_eq!(suppressed.recommendation, BidRecommendation::ConditionalBid);
+
+    let full_history = vec![
+        HistoricalOutcomeSample { score_bps: Some(9_900), won: true, decided: true },
+        HistoricalOutcomeSample { score_bps: Some(9_950), won: true, decided: true },
+        HistoricalOutcomeSample { score_bps: Some(9_900), won: true, decided: true },
+        HistoricalOutcomeSample { score_bps: Some(9_200), won: false, decided: true },
+        HistoricalOutcomeSample { score_bps: Some(9_910), won: true, decided: true },
+    ];
+    let advised =
+        bid_advisory(&w.state(), &readiness, BandThresholds::default(), &full_history, ts("2027-01-11T09:00:00Z"));
+    assert_eq!(advised.historical_win_rate_bp, Some(8_000));
+    assert_eq!((advised.historical_win_ci_low_bp, advised.historical_win_ci_high_bp), {
+        let (lo, hi) = wilson_ci_95_bp(4, 5);
+        (Some(lo), Some(hi))
+    });
+    assert_ne!(advised.counterfactuals.len(), 0);
+}

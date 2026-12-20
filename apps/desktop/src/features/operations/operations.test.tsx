@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createApi } from "../../bindings/api";
 import { ids, leadWorld, memoryCore, sampleWorld } from "../../bindings/memory";
-import { ReqId, TenderId } from "../../bindings/schema";
+import { PlainDate, ReqId, TenderId } from "../../bindings/schema";
 import { expectNoAxeViolations, renderApp } from "../../test/render";
 
 const OPS = `/tenders/${ids.tender}/operations`;
@@ -216,6 +216,37 @@ describe("Operations and governance screen", () => {
     expect(authFinance.status).not.toBe("not_found");
     const leadScoped = await leadApi.interrogateTender({ tenderId, question: "tax clearance" });
     expect(leadScoped.status).toBe("not_found");
+    await expect(
+      api.importEvalReport({
+        tenderId,
+        payload: JSON.stringify({
+          set: "smoke",
+          tenders: [],
+          overall: {
+            answers: { ok: 10, total: 10 },
+            mandatory_recall: { ok: 10, total: 10 },
+            decoys: { ok: 3, total: 3 },
+            confident_wrong_met: 0,
+          },
+        }),
+        mode: "keyword",
+        datasetKind: "pilot",
+        measuredOn: PlainDate.parse("2026-12-20"),
+        medianToksHundredths: null,
+        peakRssMib: null,
+      }),
+    ).resolves.toMatchObject({ dataset_kind: "pilot" });
+    await expect(
+      api.importEvalReport({
+        tenderId,
+        payload: "{bad",
+        mode: "keyword",
+        datasetKind: "pilot",
+        measuredOn: PlainDate.parse("2026-12-20"),
+        medianToksHundredths: null,
+        peakRssMib: null,
+      }),
+    ).rejects.toThrow(/invalid/);
     await api.appLockAction({ action: "configure", passcode: "lock-pass-2026", timeoutMinutes: 10 });
     await api.appLockAction({ action: "lock", passcode: null, timeoutMinutes: null });
     await expect(api.operationsOverview({ tenderId })).rejects.toThrow(/denied/);
@@ -237,6 +268,51 @@ describe("Operations and governance screen", () => {
     await expect(
       leadApi.overrideRequirement({ tenderId, reqId, status: "met", reason: "Not allowed" }),
     ).rejects.toThrow(/not_allowed/);
+    await expect(leadApi.exportAnalyticsBundle({ tenderId, format: "json" })).rejects.toThrow(/not_allowed/);
+    await expect(
+      leadApi.importEvaluatorScorecards({ format: "csv", payload: "T1,9900,go,9900,go,true" }),
+    ).rejects.toThrow(/not_allowed/);
+    await expect(
+      leadApi.rateHeritageMatch({ tenderId, contentHash: "a".repeat(64), useful: false, forgotten: true }),
+    ).rejects.toThrow(/invalid/);
+    await expect(
+      leadApi.importEvalReport({
+        tenderId,
+        payload: "{}",
+        mode: "keyword",
+        datasetKind: "pilot",
+        measuredOn: PlainDate.parse("2026-12-20"),
+        medianToksHundredths: null,
+        peakRssMib: null,
+      }),
+    ).rejects.toThrow(/not_allowed/);
+  });
+
+  it("an_03_an_09_an_19_validates_hours_renders_negative_overrun_and_records_no_bid_with_epc_metadata", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: OPS });
+    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+
+    const actualInput = screen.getByLabelText("Actual hours");
+    await user.clear(actualInput);
+    await user.selectOptions(screen.getByLabelText("Final outcome"), "no_bid");
+    await user.click(screen.getByRole("button", { name: "Record outcome" }));
+    expect(await screen.findByText(/Enter non-negative whole numbers/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "record_outcome_and_archive")).toBe(false);
+
+    const baselineInput = screen.getByLabelText("Baseline hours");
+    await user.clear(baselineInput);
+    await user.type(baselineInput, "40");
+    await user.type(actualInput, "52");
+    await user.type(screen.getByLabelText("Contract value band (optional)"), "$25M-$50M");
+    await user.type(screen.getByLabelText("Currency (optional)"), "USD");
+    await user.type(screen.getByLabelText("Loss / No-Bid reason code (optional)"), "capacity");
+    await user.type(screen.getByLabelText("Debrief notes"), "Declined due to EPC vessel conflict");
+    await user.click(screen.getByRole("button", { name: "Record outcome" }));
+
+    expect(await screen.findByText("-12 h overrun")).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "No bid / No decision" })).toBeTruthy();
+    expect(screen.getByText("$25M-$50M · USD · capacity")).toBeTruthy();
   });
 
   it("passes axe and asks for no missing translation in English and French", async () => {

@@ -117,6 +117,7 @@ function SecurityPostureSection({
             </Chip>
           </dd>
           <dd className="text-ink-2 text-xs">
+            {t("operations.successLog.auditVerifiedCount", { n: formatCount(overview.audit_records_verified, lng) })} ·{" "}
             {t("operations.externalSends", { n: formatCount(overview.external_send_count, lng) })}
           </dd>
         </div>
@@ -465,10 +466,16 @@ function HeritageFoldersSection({
       setLastIndex(summary);
       onUpdated();
       setFolderNotice(
-        t("operations.heritage.indexedNotice", {
-          indexed: formatCount(summary.files_indexed, lng),
-          chunks: formatCount(summary.chunks_written, lng),
-        }),
+        summary.files_failed > 0
+          ? t("operations.heritage.indexedWithFailures", {
+              indexed: formatCount(summary.files_indexed, lng),
+              chunks: formatCount(summary.chunks_written, lng),
+              failed: formatCount(summary.files_failed, lng),
+            })
+          : t("operations.heritage.indexedNotice", {
+              indexed: formatCount(summary.files_indexed, lng),
+              chunks: formatCount(summary.chunks_written, lng),
+            }),
       );
     },
   });
@@ -510,13 +517,19 @@ function HeritageFoldersSection({
         </Button>
       </form>
       <StatusRegion
-        tone="go"
+        tone={lastIndex && lastIndex.files_failed > 0 ? "neutral" : "go"}
         message={
           lastIndex
-            ? t("operations.heritage.indexedNotice", {
-                indexed: formatCount(lastIndex.files_indexed, lng),
-                chunks: formatCount(lastIndex.chunks_written, lng),
-              })
+            ? lastIndex.files_failed > 0
+              ? t("operations.heritage.indexedWithFailures", {
+                  indexed: formatCount(lastIndex.files_indexed, lng),
+                  chunks: formatCount(lastIndex.chunks_written, lng),
+                  failed: formatCount(lastIndex.files_failed, lng),
+                })
+              : t("operations.heritage.indexedNotice", {
+                  indexed: formatCount(lastIndex.files_indexed, lng),
+                  chunks: formatCount(lastIndex.chunks_written, lng),
+                })
             : folderNotice
         }
       />
@@ -563,8 +576,18 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const [debrief, setDebrief] = useState("");
   const [baselineHours, setBaselineHours] = useState("140");
   const [actualHours, setActualHours] = useState("28");
+  const [contractValueBand, setContractValueBand] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [lossReasonCode, setLossReasonCode] = useState("");
   const [outcomeNotice, setOutcomeNotice] = useState<string | null>(null);
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
+
+  const parseWholeHours = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(n) && n >= 0 && n <= 100_000 ? n : null;
+  };
 
   const [{ data: overview }, { data: readiness }] = useSuspenseQueries({
     queries: [
@@ -590,17 +613,23 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   });
 
   const outcomeMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ base, actual }: { base: number; actual: number }) =>
       api.recordOutcome({
         tenderId,
         outcome,
         debrief,
-        baselineHours: Number.parseInt(baselineHours, 10) || 0,
-        actualHours: Number.parseInt(actualHours, 10) || 0,
+        baselineHours: base,
+        actualHours: actual,
+        contractValueBand: contractValueBand.trim() || null,
+        currency: currency.trim() || null,
+        lossReasonCode: lossReasonCode.trim() || null,
       }),
     onSuccess: () => {
       setOutcomeError(null);
       setDebrief("");
+      setContractValueBand("");
+      setCurrency("");
+      setLossReasonCode("");
       invalidateAll();
       setOutcomeNotice(t("operations.successLog.recordedNotice"));
     },
@@ -697,9 +726,18 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       <Panel title={t("operations.successLog.title")}>
         {isAuthority && (
           <form
+            noValidate
             onSubmit={(e) => {
               e.preventDefault();
-              outcomeMutation.mutate();
+              const base = parseWholeHours(baselineHours);
+              const actual = parseWholeHours(actualHours);
+              if (base === null || actual === null) {
+                setOutcomeNotice(null);
+                setOutcomeError(t("operations.successLog.invalidHours"));
+                return;
+              }
+              setOutcomeError(null);
+              outcomeMutation.mutate({ base, actual });
             }}
             className="flex flex-col gap-3 border-rule border-b pb-4"
           >
@@ -725,6 +763,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                 <TextInput
                   type="number"
                   min={0}
+                  step={1}
+                  required
                   value={baselineHours}
                   onChange={(e) => setBaselineHours(e.target.value)}
                   className="w-24"
@@ -734,6 +774,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                 <TextInput
                   type="number"
                   min={0}
+                  step={1}
+                  required
                   value={actualHours}
                   onChange={(e) => setActualHours(e.target.value)}
                   className="w-24"
@@ -742,6 +784,35 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
               <Button type="submit" disabled={outcomeMutation.isPending}>
                 {t("operations.successLog.saveButton")}
               </Button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label={t("operations.successLog.valueBandLabel")}>
+                <TextInput
+                  type="text"
+                  maxLength={60}
+                  value={contractValueBand}
+                  onChange={(e) => setContractValueBand(e.target.value)}
+                  placeholder="$25M-$50M"
+                />
+              </Field>
+              <Field label={t("operations.successLog.currencyLabel")}>
+                <TextInput
+                  type="text"
+                  maxLength={12}
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                  placeholder="USD"
+                />
+              </Field>
+              <Field label={t("operations.successLog.lossReasonLabel")}>
+                <TextInput
+                  type="text"
+                  maxLength={60}
+                  value={lossReasonCode}
+                  onChange={(e) => setLossReasonCode(e.target.value)}
+                  placeholder="price_gap / capacity"
+                />
+              </Field>
             </div>
             <StatusRegion tone="go" message={outcomeNotice} />
             <InlineAlert message={outcomeError} />
@@ -770,26 +841,43 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
           </thead>
           <tbody>
             {overview.success_log.map((row) => (
-              <tr key={`${row.tender_id}-${row.recorded_at}`} className="border-rule border-b align-top">
-                <th scope="row" className={ROW_TH_CLASS}>
-                  {row.title}
-                </th>
-                <td className={TD_CLASS}>{t(`operations.successLog.outcome.${row.outcome}`)}</td>
-                <td className={`${TD_CLASS} text-right`}>
-                  {row.score_bps === null ? "—" : formatPercent(row.score_bps, lng)}
-                </td>
-                <td className={`${TD_CLASS} text-right font-semibold text-go`}>
-                  <span className="inline-flex items-center justify-end gap-1">
-                    <GoIcon />
-                    {t("operations.successLog.hoursSaved", { h: formatCount(row.hours_saved, lng) })}
-                  </span>
-                </td>
-                <td className={`${TD_CLASS} text-ink-2`}>{row.debrief || "—"}</td>
-              </tr>
+              <SuccessLogRow key={`${row.tender_id}-${row.recorded_at}`} row={row} lng={lng} />
             ))}
           </tbody>
         </DataTable>
       </Panel>
     </div>
+  );
+}
+
+function SuccessLogRow({ row, lng }: { row: OperationsOverview["success_log"][number]; lng: Language }) {
+  const { t } = useTranslation();
+  const deltaClass = row.hours_delta > 0 ? "text-go" : row.hours_delta < 0 ? "text-nogo" : "text-ink-2";
+  const deltaText =
+    row.hours_delta > 0
+      ? t("operations.successLog.hoursSaved", { h: formatCount(row.hours_delta, lng) })
+      : row.hours_delta < 0
+        ? t("operations.successLog.hoursOverrun", { h: formatCount(Math.abs(row.hours_delta), lng) })
+        : t("operations.successLog.hoursZero");
+  const metaParts = [row.contract_value_band, row.currency, row.loss_reason_code].filter(Boolean);
+
+  return (
+    <tr className="border-rule border-b align-top">
+      <th scope="row" className={ROW_TH_CLASS}>
+        {row.title}
+      </th>
+      <td className={TD_CLASS}>{t(`operations.successLog.outcome.${row.outcome}`)}</td>
+      <td className={`${TD_CLASS} text-right`}>{row.score_bps === null ? "—" : formatPercent(row.score_bps, lng)}</td>
+      <td className={`${TD_CLASS} text-right font-semibold ${deltaClass}`}>
+        <span className="inline-flex items-center justify-end gap-1">
+          {row.hours_delta > 0 ? <GoIcon /> : row.hours_delta < 0 ? <NoGoIcon /> : null}
+          {deltaText}
+        </span>
+      </td>
+      <td className={`${TD_CLASS} text-ink-2`}>
+        <span>{row.debrief || "—"}</span>
+        {metaParts.length > 0 && <span className="block font-mono text-xs">{metaParts.join(" · ")}</span>}
+      </td>
+    </tr>
   );
 }

@@ -73,7 +73,7 @@ export const RequirementStatus = z.enum([
 ]);
 const Confidence = z.enum(["low", "medium", "high"]);
 export const EvidenceForm = z.enum(["extract", "whole_file"]);
-const Outcome = z.enum(["won", "lost", "withdrawn", "no_decision"]);
+const Outcome = z.enum(["won", "lost", "withdrawn", "no_bid", "no_decision"]);
 const KeyStatus = z.enum(["issued", "active", "suspended", "revoked"]);
 
 export const Deadline = z.strictObject({ at: UtcMillis, tz: TzName });
@@ -472,11 +472,73 @@ const DeadlineChangeView = z.strictObject({
   changed_at: UtcMillis,
 });
 
+const ForecastRisk = z.enum(["on_track", "at_risk", "insufficient_data"]);
+
+const ReadinessForecast = z.strictObject({
+  snapshots_used: z.int().min(0),
+  velocity_bp_per_day: z.int().nullable(),
+  projected_bp_at_deadline: BasisPoints.nullable(),
+  estimated_days_to_go: z.int().min(0).nullable(),
+  risk: ForecastRisk,
+});
+
+const AdvisoryDimensionCode = z.enum([
+  "gate_compliance",
+  "readiness_score",
+  "schedule_margin",
+  "evidence_freshness",
+  "historical_win_rate",
+]);
+
+const AdvisoryDimensionStatus = z.enum(["strong", "caution", "critical", "insufficient_data"]);
+
+const BidAdvisoryDimension = z.strictObject({
+  code: AdvisoryDimensionCode,
+  status: AdvisoryDimensionStatus,
+  value_bp: BasisPoints.nullable(),
+  detail_count: z.int(),
+});
+
+const BidRecommendation = z.enum(["go_bid", "conditional_bid", "no_bid_watch", "insufficient_evidence"]);
+
+const CounterfactualLift = z.strictObject({
+  req_id: ReqId,
+  blocks_gate: z.boolean(),
+  score_impact_bp: BasisPoints,
+});
+
+const BidAdvisory = z.strictObject({
+  recommendation: BidRecommendation,
+  open_gate_count: z.int().min(0),
+  current_bp: BasisPoints.nullable(),
+  days_to_deadline: z.int().nullable(),
+  expiring_evidence_count: z.int().min(0),
+  historical_sample_size: z.int().min(0),
+  historical_win_rate_bp: BasisPoints.nullable(),
+  historical_win_ci_low_bp: BasisPoints.nullable(),
+  historical_win_ci_high_bp: BasisPoints.nullable(),
+  dimensions: z.array(BidAdvisoryDimension),
+  counterfactuals: z.array(CounterfactualLift),
+});
+
+const ExpiringEvidenceAlert = z.strictObject({
+  req_id: ReqId,
+  section_id: SectionId,
+  evidence_id: EvidenceId,
+  expires_on: PlainDate,
+  days_remaining: z.int(),
+  blocks_gate: z.boolean(),
+  expires_before_deadline: z.boolean(),
+});
+
 export const ReadinessDetail = z.strictObject({
   documents: z.array(TenderDocument),
   milestones: z.array(MilestoneView),
   trend: z.array(ReadinessPoint),
   deadline_changes: z.array(DeadlineChangeView),
+  forecast: ReadinessForecast,
+  bid_advisory: BidAdvisory,
+  expiring_evidence: z.array(ExpiringEvidenceAlert),
 });
 
 const SuggestionOrigin = z.enum(["own_record", "external"]);
@@ -543,6 +605,17 @@ const SuggestionView = z
     }
   });
 
+const AutomationHygiene = z.strictObject({
+  rapid_accept_count: z.int().min(0),
+  max_rapid_accept_streak: z.int().min(0),
+  median_review_ms: z.int().min(0).nullable(),
+  override_count: z.int().min(0),
+  live_requirement_count: z.int().min(0),
+  override_ratio_bp: BasisPoints,
+  rapid_accept_warning: z.boolean(),
+  high_override_warning: z.boolean(),
+});
+
 export const FinalPolish = z
   .strictObject({
     tender_id: TenderId,
@@ -554,6 +627,7 @@ export const FinalPolish = z
     overall_basis_points: BasisPoints.nullable(),
     overall_band: Band.nullable(),
     suggestions: z.array(SuggestionView),
+    automation_hygiene: AutomationHygiene,
   })
   .superRefine((view, ctx) => {
     if (view.blocked !== view.open_gates > 0) {
@@ -635,8 +709,26 @@ const EvaluatorAgreement = z.strictObject({
   delta_bp: z.int(),
 });
 
+const DeptRoiRollup = z.strictObject({
+  quarter: NonEmptyText,
+  department: Department,
+  tender_count: z.int().min(0),
+  useful_known: z.int().min(0),
+  useful_forgotten: z.int().min(0),
+  not_useful: z.int().min(0),
+});
+
+const EvaluatorAgreementSummary = z.strictObject({
+  tender_count: z.int().min(0),
+  mean_abs_delta_bp: z.int().min(0),
+  signed_bias_bp: z.int(),
+  gates_matched_count: z.int().min(0),
+  cohens_kappa_thousandths: z.int().nullable(),
+});
+
 const BenchmarkRun = z.strictObject({
   fixture_id: NonEmptyText,
+  dataset_kind: z.enum(["synthetic", "pilot"]),
   mode: NonEmptyText,
   requirements_scored: z.int().min(0),
   confident_wrong_met: z.int().min(0),
@@ -644,6 +736,9 @@ const BenchmarkRun = z.strictObject({
   decoy_total: z.int().min(0),
   median_tok_s_hundredths: z.int().min(0).nullable(),
   peak_rss_mib: z.int().min(0).nullable(),
+  brier_bp: BasisPoints.nullable(),
+  ece_bp: BasisPoints.nullable(),
+  macro_f1_bp: BasisPoints.nullable(),
   measured_on: PlainDate,
 });
 
@@ -657,13 +752,103 @@ const ModelInventory = z.strictObject({
   status_note: NonEmptyText,
 });
 
+const AiModelTelemetry = z.strictObject({
+  model_name: NonEmptyText,
+  operation_name: NonEmptyText,
+  invocations: z.int().min(0),
+  errors: z.int().min(0),
+  p50_duration_ms: z.int().min(0),
+  p95_duration_ms: z.int().min(0),
+  median_tok_s_hundredths: z.int().min(0).nullable(),
+  peak_rss_mib: z.int().min(0).nullable(),
+  total_input_tokens: z.int().min(0),
+  total_output_tokens: z.int().min(0),
+});
+
+const ChannelDeliveryMetric = z.strictObject({
+  route: NonEmptyText,
+  attempts: z.int().min(0),
+  delivered: z.int().min(0),
+  late: z.int().min(0),
+  failed: z.int().min(0),
+});
+
+const ReminderSla = z.strictObject({
+  total_attempts: z.int().min(0),
+  delivered_on_time: z.int().min(0),
+  late_deliveries: z.int().min(0),
+  failed_attempts: z.int().min(0),
+  on_time_bp: BasisPoints.nullable(),
+  channels: z.array(ChannelDeliveryMetric),
+});
+
+const PolishRoi = z.strictObject({
+  proposed: z.int().min(0),
+  accepted: z.int().min(0),
+  rejected: z.int().min(0),
+  accept_rate_bp: BasisPoints.nullable(),
+  stale_source_count: z.int().min(0),
+  freshness_failures: z.int().min(0),
+  confidentiality_failures: z.int().min(0),
+  consistency_failures: z.int().min(0),
+  coverage_failures: z.int().min(0),
+});
+
+const JobQueueSummary = z.strictObject({
+  queued: z.int().min(0),
+  running: z.int().min(0),
+  done: z.int().min(0),
+  failed: z.int().min(0),
+});
+
+const ProviderSendCount = z.strictObject({
+  provider: NonEmptyText,
+  sends: z.int().min(0),
+});
+
+const OperationalAnalytics = z.strictObject({
+  reminder_sla: ReminderSla,
+  polish_roi: PolishRoi,
+  automation_hygiene: AutomationHygiene,
+  jobs: JobQueueSummary,
+  external_sends: z.array(ProviderSendCount),
+  deadline_change_count: z.int().min(0),
+  addendum_count: z.int().min(0),
+});
+
 export const PilotMetrics = z.strictObject({
   dataset_kind: z.enum(["synthetic", "pilot"]),
   dataset_note: NonEmptyText,
   useful_forgotten: z.array(DepartmentUseful),
+  dept_roi_rollups: z.array(DeptRoiRollup),
+  suppressed_roi_cohorts: z.int().min(0),
   evaluator_agreement: z.array(EvaluatorAgreement),
+  evaluator_summary: EvaluatorAgreementSummary,
   benchmark_runs: z.array(BenchmarkRun),
   models: z.array(ModelInventory),
+  ai_telemetry: z.array(AiModelTelemetry),
+  operational_analytics: OperationalAnalytics,
+});
+
+export const MatchRatingAck = z.strictObject({
+  content_hash: Sha256Hex,
+  department: Department,
+  useful: z.boolean(),
+  forgotten: z.boolean(),
+});
+
+export const ImportScorecardsResult = z.strictObject({
+  imported: z.int().min(0),
+  total_scorecards: z.int().min(0),
+});
+
+export const SignedAnalyticsBundle = z.strictObject({
+  format: z.enum(["json", "csv"]),
+  generated_at: UtcMillis,
+  device_id: DeviceId,
+  payload_sha256: Sha256Hex,
+  signature_hex: NonEmptyText,
+  payload: z.string(),
 });
 
 const HeritageHit = z
@@ -684,6 +869,8 @@ const HeritageHit = z
     lexical_rank: z.int().min(1).nullable(),
     semantic_rank: z.int().min(1).nullable(),
     content_hash: Sha256Hex,
+    rated_useful: z.boolean().nullable(),
+    rated_forgotten: z.boolean().nullable(),
   })
   .superRefine((hit, ctx) => {
     if (hit.origin === "external" && hit.source === null) {
@@ -731,10 +918,25 @@ const SuccessLog = z.strictObject({
   outcome: TenderOutcome,
   score_bps: BasisPoints.nullable(),
   debrief: z.string(),
+  pack_loaded_at: UtcMillis.nullable(),
+  first_draft_at: UtcMillis.nullable(),
+  go_reached_at: UtcMillis.nullable(),
+  approved_at: UtcMillis.nullable(),
+  submitted_at: UtcMillis.nullable(),
   baseline_hours: z.int().min(0),
   actual_hours: z.int().min(0),
   hours_saved: z.int().min(0),
+  hours_delta: z.int(),
   recorded_at: UtcMillis,
+  buyer: z.string().nullable(),
+  jurisdiction: z.string().nullable(),
+  contract_value_band: z.string().nullable(),
+  currency: z.string().nullable(),
+  loss_reason_code: z.string().nullable(),
+  addendum_count: z.int().min(0),
+  deadline_revision_count: z.int().min(0),
+  override_count: z.int().min(0),
+  gate_blocks_at_submit: z.int().min(0),
 });
 
 export const OperationsOverview = z.strictObject({
@@ -746,6 +948,7 @@ export const OperationsOverview = z.strictObject({
   app_lock: AppLockStatus,
   activation_challenge: NonEmptyText,
   audit_chain_valid: z.boolean(),
+  audit_records_verified: z.int().min(0),
   external_send_count: z.int().min(0),
   heritage_scopes: z.array(HeritageScope),
   locked_files: z.array(NonEmptyText),
@@ -775,11 +978,17 @@ export const IndexSummary = z.strictObject({
   files_skipped_unchanged: z.int().min(0),
   files_skipped_private: z.int().min(0),
   files_locked: z.int().min(0),
+  files_failed: z.int().min(0),
   chunks_written: z.int().min(0),
 });
 
 export const CalendarIcs = NonEmptyText;
 export const AuditLogJson = NonEmptyText;
+export type ExportFormat = "csv" | "json";
+export type DatasetKind = "synthetic" | "pilot";
+export type MatchRatingAck = z.infer<typeof MatchRatingAck>;
+export type ImportScorecardsResult = z.infer<typeof ImportScorecardsResult>;
+export type SignedAnalyticsBundle = z.infer<typeof SignedAnalyticsBundle>;
 
 export type ErrorCode = z.infer<typeof ErrorCode>;
 export type ThisPc = z.infer<typeof ThisPc>;

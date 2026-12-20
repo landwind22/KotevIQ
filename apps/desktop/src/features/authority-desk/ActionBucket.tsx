@@ -1,7 +1,14 @@
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, PlainDate } from "../../bindings/schema";
 import { useNow } from "../../shared/core";
-import { asLanguage, formatCount, formatPlainDate, type Language, tenderToday } from "../../shared/i18n/format";
+import {
+  asLanguage,
+  formatCount,
+  formatPercent,
+  formatPlainDate,
+  type Language,
+  tenderToday,
+} from "../../shared/i18n/format";
 import { BlockedIcon } from "../../shared/ui/icons";
 import { actionBucket, type OwnerGroup } from "./action-bucket";
 
@@ -36,7 +43,14 @@ function BucketEntryRow({ entry, today, lng }: { entry: BucketEntry; today: Plai
           {t("bucket.blocker")}
         </span>
       )}
-      <p className="font-medium">{entry.kind === "missing_document" ? entry.item.brief : entry.requirement.quote}</p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="font-medium">{entry.kind === "missing_document" ? entry.item.brief : entry.requirement.quote}</p>
+        {entry.scoreImpactBp > 0 && (
+          <span className="shrink-0 rounded-sm border border-rule-strong bg-paper px-1.5 py-0.5 font-mono font-semibold text-ink text-xs">
+            {t("bucket.scoreImpact", { pct: formatPercent(entry.scoreImpactBp, lng) })}
+          </span>
+        )}
+      </div>
       <p className="text-ink-2 text-xs">
         {entry.requirement &&
           t("bucket.clause", {

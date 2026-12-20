@@ -216,6 +216,17 @@ fn print_report(report: &Report) {
         row(&name, &tender.scores, &tender.failed);
     }
     row("overall", &report.overall, &report.failed);
+    let st = &report.overall_statistics;
+    println!(
+        "statistics: answers_95ci=[{:.1}%, {:.1}%] mand_recall_95ci=[{:.1}%, {:.1}%] macro_f1={:.1}% brier={:.4} ece={:.4}",
+        st.correct_answers_ci95.lower_pct,
+        st.correct_answers_ci95.upper_pct,
+        st.mandatory_recall_ci95.lower_pct,
+        st.mandatory_recall_ci95.upper_pct,
+        st.macro_f1_pct,
+        st.calibration.brier_score,
+        st.calibration.ece,
+    );
     for tender in &report.tenders {
         print_misses(tender);
     }

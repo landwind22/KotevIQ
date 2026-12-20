@@ -134,7 +134,16 @@ describe("the isolation hook", () => {
       { cmd: "run_heritage_index", payload: {} },
       {
         cmd: "record_outcome",
-        payload: { tenderId, outcome: "won", debrief: "Strong score", baselineHours: 140, actualHours: 24 },
+        payload: {
+          tenderId,
+          outcome: "won",
+          debrief: "Strong score",
+          baselineHours: 140,
+          actualHours: 24,
+          contractValueBand: "$50M-$100M",
+          currency: "USD",
+          lossReasonCode: null,
+        },
       },
       { cmd: "toggle_critical_flag", payload: { tenderId, critical: true } },
       { cmd: "app_lock_action", payload: { action: "configure", passcode: "secret123", timeoutMinutes: 15 } },
@@ -146,16 +155,51 @@ describe("the isolation hook", () => {
         cmd: "override_requirement",
         payload: { tenderId, reqId: docId, status: "met", reason: "Verified signed original" },
       },
+      {
+        cmd: "rate_heritage_match",
+        payload: { tenderId, contentHash: "b".repeat(64), useful: true, forgotten: true },
+      },
+      {
+        cmd: "import_evaluator_scorecards",
+        payload: { format: "csv", payload: "Pilot-01,9900,go,9900,go,true" },
+      },
+      {
+        cmd: "import_eval_report",
+        payload: {
+          tenderId,
+          payload: "{}",
+          datasetKind: "synthetic",
+          mode: "Qwen3-8B CPU",
+          measuredOn: "2026-12-20",
+          medianToksHundredths: 543,
+          peakRssMib: 9070,
+        },
+      },
+      { cmd: "export_analytics_bundle", payload: { tenderId, format: "json" } },
     ]) {
       expect(hook(message)).toEqual(message);
     }
 
     for (const bad of [
-      { cmd: "record_outcome", payload: { tenderId, outcome: "bribe", debrief: "", baselineHours: 1, actualHours: 1 } },
+      {
+        cmd: "record_outcome",
+        payload: {
+          tenderId,
+          outcome: "bribe",
+          debrief: "",
+          baselineHours: 1,
+          actualHours: 1,
+          contractValueBand: null,
+          currency: null,
+          lossReasonCode: null,
+        },
+      },
       { cmd: "app_lock_action", payload: { action: "bypass", passcode: null, timeoutMinutes: null } },
       { cmd: "save_heritage_folder", payload: { folderPath: "   ", allow: true } },
       { cmd: "interrogate_tender", payload: { tenderId, question: "bad\u0000query" } },
       { cmd: "export_audit_log", payload: { extra: 1 } },
+      { cmd: "export_analytics_bundle", payload: { tenderId, format: "xml" } },
+      { cmd: "rate_heritage_match", payload: { tenderId, contentHash: "/etc/passwd", useful: true, forgotten: false } },
       { cmd: "unknown_unregistered_command", payload: {} },
     ]) {
       expect(hook(bad).cmd).toBe("refused_by_isolation");

@@ -3,7 +3,7 @@
 //! A released migration is never edited. A change to the schema is a new file at the end.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::db;
 
@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_bge_m3_vectors.sql"),
     include_str!("../migrations/0014_pilot_wiring.sql"),
     include_str!("../migrations/0015_ga_hardening.sql"),
+    include_str!("../migrations/0016_enterprise_analytics.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -40,12 +41,26 @@ fn to_version(conn: &mut Connection, target: usize) -> PortResult<()> {
         return Err(PortError::new(PortErrorKind::Invalid, "the store was written by a newer version of the app"));
     }
     for (done, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a migration"))?;
-        tx.execute_batch(sql).map_err(db("apply a migration"))?;
-        let version =
-            i64::try_from(done + 1).map_err(|_| PortError::new(PortErrorKind::Invalid, "too many migrations"))?;
-        tx.pragma_update(None, "user_version", version).map_err(db("record the schema version"))?;
-        tx.commit().map_err(db("commit a migration"))?;
+        conn.pragma_update(None, "foreign_keys", false).map_err(db("suspend foreign keys for migration"))?;
+        let outcome = (|| -> PortResult<()> {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a migration"))?;
+            tx.execute_batch(sql).map_err(db("apply a migration"))?;
+            let version =
+                i64::try_from(done + 1).map_err(|_| PortError::new(PortErrorKind::Invalid, "too many migrations"))?;
+            tx.pragma_update(None, "user_version", version).map_err(db("record the schema version"))?;
+            tx.commit().map_err(db("commit a migration"))?;
+            Ok(())
+        })();
+        let reenable = conn.pragma_update(None, "foreign_keys", true).map_err(db("re-enable foreign keys"));
+        outcome?;
+        reenable?;
+        let fk_violation: Option<String> = conn
+            .query_row("PRAGMA foreign_key_check", [], |row| row.get::<_, String>(0))
+            .optional()
+            .map_err(db("check foreign keys after migration"))?;
+        if fk_violation.is_some() {
+            return Err(PortError::new(PortErrorKind::Corrupt, "foreign key violation after migration"));
+        }
     }
     Ok(())
 }
@@ -165,5 +180,34 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk_fts WHERE chunk_fts MATCH '\"legacy\"'", [], |row| row.get(0))
             .unwrap();
         assert_eq!((remaining_chunks, remaining_fts), (0, 0));
+    }
+
+    #[test]
+    fn migration_0016_preserves_live_tender_and_section_rows_and_allows_no_bid_outcome() {
+        let mut conn = connection();
+        to_version(&mut conn, 15).unwrap();
+        conn.execute(
+            "INSERT INTO tender (
+                tender_id, org_id, title, status, critical, key_epoch, created_at
+             ) VALUES ('t1', 'o1', 'Live Draft', 'draft', 0, 1, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO section (tender_id, section_id, department, owner_key_id, status)
+             VALUES ('t1', 's1', 'hse', 'k1', 'not_started')",
+            [],
+        )
+        .unwrap();
+
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        conn.execute("UPDATE tender SET status = 'closed', outcome = 'no_bid' WHERE tender_id = 't1'", []).unwrap();
+        let outcome: String =
+            conn.query_row("SELECT outcome FROM tender WHERE tender_id = 't1'", [], |row| row.get(0)).unwrap();
+        assert_eq!(outcome, "no_bid");
+        let section_count: i64 =
+            conn.query_row("SELECT count(*) FROM section WHERE tender_id = 't1'", [], |row| row.get(0)).unwrap();
+        assert_eq!(section_count, 1);
     }
 }

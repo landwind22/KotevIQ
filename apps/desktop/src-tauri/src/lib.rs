@@ -13,6 +13,7 @@
 //! - [`navigation`] is the rule that keeps the web view on the app's own bundle.
 //! - `shell`, behind the `shell` feature, is the Tauri window around the same functions.
 
+pub mod analytics;
 pub mod app;
 pub mod app_lock;
 pub mod disk_encryption;

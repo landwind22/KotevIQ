@@ -5,7 +5,7 @@
 //! not a member gets the same `403` whether or not the Work Pack exists.
 
 use std::collections::HashMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -57,14 +57,82 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
 
+const LATENCY_BOUNDS_MICROS: [u64; 12] =
+    [5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000, 5_000_000, 10_000_000, 30_000_000];
+const LATENCY_LABELS: [&str; 12] =
+    ["0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1.0", "2.5", "5.0", "10.0", "30.0"];
+const BODY_BOUNDS_BYTES: [u64; 8] = [1_024, 16_384, 65_536, 262_144, 1_048_576, 4_194_304, 16_777_216, 67_108_864];
+const BODY_LABELS: [&str; 8] = ["1024", "16384", "65536", "262144", "1048576", "4194304", "16777216", "67108864"];
+
+struct FixedHistogram<const N: usize> {
+    buckets: [AtomicU64; N],
+    count: AtomicU64,
+    sum: AtomicU64,
+}
+
+impl<const N: usize> Default for FixedHistogram<N> {
+    fn default() -> Self {
+        Self { buckets: std::array::from_fn(|_| AtomicU64::new(0)), count: AtomicU64::new(0), sum: AtomicU64::new(0) }
+    }
+}
+
+impl<const N: usize> FixedHistogram<N> {
+    fn observe(&self, bounds: &[u64; N], value: u64) {
+        for (i, &bound) in bounds.iter().enumerate() {
+            if value <= bound {
+                self.buckets[i].fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+        }
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.sum.fetch_add(value, Ordering::Relaxed);
+    }
+
+    fn write_openmetrics(&self, out: &mut String, name: &str, labels: &[&str; N], sum_divisor: Option<f64>) {
+        let mut cumulative = 0u64;
+        for (i, label) in labels.iter().enumerate() {
+            cumulative = cumulative.saturating_add(self.buckets[i].load(Ordering::Relaxed));
+            let _ = writeln!(out, "{name}_bucket{{le=\"{label}\"}} {cumulative}");
+        }
+        let total = self.count.load(Ordering::Relaxed);
+        let _ = writeln!(out, "{name}_bucket{{le=\"+Inf\"}} {total}");
+        let raw_sum = self.sum.load(Ordering::Relaxed);
+        if let Some(div) = sum_divisor {
+            #[expect(clippy::cast_precision_loss, reason = "OpenMetrics histogram sum is an f64 second total")]
+            let scaled = (raw_sum as f64) / div;
+            let _ = writeln!(out, "{name}_sum {scaled:.6}");
+        } else {
+            let _ = writeln!(out, "{name}_sum {raw_sum}");
+        }
+        let _ = writeln!(out, "{name}_count {total}");
+    }
+}
+
+struct InFlightGuard<'a>(&'a AtomicU64);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct Metrics {
     requests: AtomicU64,
+    in_flight: AtomicU64,
     auth_failed: AtomicU64,
     rate_limited: AtomicU64,
+    concurrency_rejected: AtomicU64,
+    timeouts: AtomicU64,
+    store_errors: AtomicU64,
     puts_created: AtomicU64,
+    puts_duplicate: AtomicU64,
+    puts_conflict: AtomicU64,
+    puts_gone: AtomicU64,
     gets_ok: AtomicU64,
     deletes_ok: AtomicU64,
+    request_duration_micros: FixedHistogram<12>,
+    body_bytes: FixedHistogram<8>,
 }
 
 struct Inner {
@@ -106,7 +174,7 @@ impl App {
         clock: Clock,
         metrics_token: Option<String>,
     ) -> Self {
-        let metrics_token = metrics_token.filter(|t| !t.trim().is_empty()).map(Zeroizing::new);
+        let metrics_token = metrics_token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).map(Zeroizing::new);
         Self(Arc::new(Inner {
             registry,
             store,
@@ -188,10 +256,12 @@ impl App {
         match tokio::task::spawn_blocking(move || call(store.as_ref())).await {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => {
+                self.0.metrics.store_errors.fetch_add(1, Ordering::Relaxed);
                 tracing::error!(%error, "storage failed");
                 Err(ApiError::Internal)
             }
             Err(_) => {
+                self.0.metrics.store_errors.fetch_add(1, Ordering::Relaxed);
                 tracing::error!("storage task failed");
                 Err(ApiError::Internal)
             }
@@ -213,7 +283,7 @@ pub fn router(app: App) -> Router {
         .merge(sync_routes)
         .fallback(|| async { ApiError::NotFound })
         .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
-        .layer(middleware::from_fn_with_state(app.clone(), security_headers_guard))
+        .layer(middleware::from_fn(security_headers_guard))
         .with_state(app)
 }
 
@@ -272,18 +342,32 @@ fn unauthenticated(reason: &'static str) -> ApiError {
 }
 
 async fn concurrency_guard(State(app): State<App>, request: Request, next: Next) -> Response {
-    match app.0.permits.try_acquire() {
-        Err(_) => ApiError::Busy.into_response(),
-        Ok(_permit) => tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
-            .await
-            .unwrap_or_else(|_| ApiError::Timeout.into_response()),
-    }
+    let started = Instant::now();
+    app.0.metrics.requests.fetch_add(1, Ordering::Relaxed);
+    let response = match app.0.permits.try_acquire() {
+        Err(_) => {
+            app.0.metrics.concurrency_rejected.fetch_add(1, Ordering::Relaxed);
+            ApiError::Busy.into_response()
+        }
+        Ok(_permit) => {
+            app.0.metrics.in_flight.fetch_add(1, Ordering::Relaxed);
+            let _guard = InFlightGuard(&app.0.metrics.in_flight);
+            if let Ok(resp) = tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+                resp
+            } else {
+                app.0.metrics.timeouts.fetch_add(1, Ordering::Relaxed);
+                ApiError::Timeout.into_response()
+            }
+        }
+    };
+    let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    app.0.metrics.request_duration_micros.observe(&LATENCY_BOUNDS_MICROS, micros);
+    response
 }
 
-async fn security_headers_guard(State(app): State<App>, request: Request, next: Next) -> Response {
+async fn security_headers_guard(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
-    app.0.metrics.requests.fetch_add(1, Ordering::Relaxed);
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     for (name, value) in [
@@ -399,6 +483,22 @@ async fn healthz() -> StatusCode {
     StatusCode::OK
 }
 
+fn write_sia_metrics(out: &mut String, sia: crate::store::StoreMetricsSnapshot) {
+    let _ = write!(
+        out,
+        "# HELP kotev_workpack_sia_pending_unpins Queued Sia blob unpins awaiting retry.\n\
+         # TYPE kotev_workpack_sia_pending_unpins gauge\n\
+         kotev_workpack_sia_pending_unpins {}\n\
+         # HELP kotev_workpack_sia_gc_drained Total queued Sia blob unpins drained by GC.\n\
+         # TYPE kotev_workpack_sia_gc_drained counter\n\
+         kotev_workpack_sia_gc_drained_total {}\n\
+         # HELP kotev_workpack_sia_tamper_detected Total ciphertext integrity mismatches detected on Sia download.\n\
+         # TYPE kotev_workpack_sia_tamper_detected counter\n\
+         kotev_workpack_sia_tamper_detected_total {}\n",
+        sia.pending_unpins, sia.gc_drained_total, sia.tamper_detected_total
+    );
+}
+
 async fn metrics(State(app): State<App>, headers: HeaderMap) -> Response {
     if let Some(expected) = &app.0.metrics_token {
         let provided = headers
@@ -406,34 +506,96 @@ async fn metrics(State(app): State<App>, headers: HeaderMap) -> Response {
             .and_then(|value| value.to_str().ok())
             .and_then(|raw| raw.strip_prefix("Bearer "));
         if !provided.is_some_and(|token| bool::from(token.as_bytes().ct_eq(expected.as_bytes()))) {
-            return ApiError::Unauthenticated.into_response();
+            let mut resp = ApiError::Unauthenticated.into_response();
+            resp.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return resp;
         }
     }
     let m = &app.0.metrics;
-    let body = format!(
-        "# TYPE kotev_workpack_requests_total counter\n\
+    let mut body = String::with_capacity(2_048);
+    let _ = write!(
+        body,
+        "# HELP kotev_workpack_requests Total authenticated/sync HTTP requests (excludes /healthz and /metrics).\n\
+         # TYPE kotev_workpack_requests counter\n\
          kotev_workpack_requests_total {}\n\
-         # TYPE kotev_workpack_auth_failed_total counter\n\
+         # HELP kotev_workpack_in_flight_requests Currently executing sync HTTP requests.\n\
+         # TYPE kotev_workpack_in_flight_requests gauge\n\
+         kotev_workpack_in_flight_requests {}\n\
+         # HELP kotev_workpack_auth_failed Total rejected authentication attempts.\n\
+         # TYPE kotev_workpack_auth_failed counter\n\
          kotev_workpack_auth_failed_total {}\n\
-         # TYPE kotev_workpack_rate_limited_total counter\n\
+         # HELP kotev_workpack_rate_limited Total requests rejected by per-device GCRA rate limiting.\n\
+         # TYPE kotev_workpack_rate_limited counter\n\
          kotev_workpack_rate_limited_total {}\n\
-         # TYPE kotev_workpack_puts_created_total counter\n\
+         # HELP kotev_workpack_concurrency_rejected Total requests shed with 503 when concurrency semaphore is full.\n\
+         # TYPE kotev_workpack_concurrency_rejected counter\n\
+         kotev_workpack_concurrency_rejected_total {}\n\
+         # HELP kotev_workpack_request_timeouts Total requests aborted with 408 timeout.\n\
+         # TYPE kotev_workpack_request_timeouts counter\n\
+         kotev_workpack_request_timeouts_total {}\n\
+         # HELP kotev_workpack_store_errors Total backend storage I/O or integrity errors.\n\
+         # TYPE kotev_workpack_store_errors counter\n\
+         kotev_workpack_store_errors_total {}\n\
+         # HELP kotev_workpack_puts_created Total immutable ciphertext objects created.\n\
+         # TYPE kotev_workpack_puts_created counter\n\
          kotev_workpack_puts_created_total {}\n\
-         # TYPE kotev_workpack_gets_ok_total counter\n\
+         # HELP kotev_workpack_put_outcomes Total PUT outcomes broken down by deduplication and conflict state.\n\
+         # TYPE kotev_workpack_put_outcomes counter\n\
+         kotev_workpack_put_outcomes_total{{outcome=\"created\"}} {}\n\
+         kotev_workpack_put_outcomes_total{{outcome=\"duplicate\"}} {}\n\
+         kotev_workpack_put_outcomes_total{{outcome=\"conflict\"}} {}\n\
+         kotev_workpack_put_outcomes_total{{outcome=\"gone\"}} {}\n\
+         # HELP kotev_workpack_gets_ok Total ciphertext objects served.\n\
+         # TYPE kotev_workpack_gets_ok counter\n\
          kotev_workpack_gets_ok_total {}\n\
-         # TYPE kotev_workpack_deletes_ok_total counter\n\
+         # HELP kotev_workpack_deletes_ok Total Work Packs deleted.\n\
+         # TYPE kotev_workpack_deletes_ok counter\n\
          kotev_workpack_deletes_ok_total {}\n\
-         # TYPE kotev_workpack_registry_reload_errors_total counter\n\
-         kotev_workpack_registry_reload_errors_total {}\n",
+         # HELP kotev_workpack_registry_reload_errors Total failed hot-reload attempts for the device registry.\n\
+         # TYPE kotev_workpack_registry_reload_errors counter\n\
+         kotev_workpack_registry_reload_errors_total {}\n\
+         # HELP kotev_workpack_registry_last_reload_timestamp_seconds Unix epoch seconds of last successful registry reload.\n\
+         # TYPE kotev_workpack_registry_last_reload_timestamp_seconds gauge\n\
+         # UNIT kotev_workpack_registry_last_reload_timestamp_seconds seconds\n\
+         kotev_workpack_registry_last_reload_timestamp_seconds {}\n\
+         # HELP kotev_workpack_http_request_duration_seconds End-to-end sync request duration in seconds.\n\
+         # TYPE kotev_workpack_http_request_duration_seconds histogram\n\
+         # UNIT kotev_workpack_http_request_duration_seconds seconds\n",
         m.requests.load(Ordering::Relaxed),
+        m.in_flight.load(Ordering::Relaxed),
         m.auth_failed.load(Ordering::Relaxed),
         m.rate_limited.load(Ordering::Relaxed),
+        m.concurrency_rejected.load(Ordering::Relaxed),
+        m.timeouts.load(Ordering::Relaxed),
+        m.store_errors.load(Ordering::Relaxed),
         m.puts_created.load(Ordering::Relaxed),
+        m.puts_created.load(Ordering::Relaxed),
+        m.puts_duplicate.load(Ordering::Relaxed),
+        m.puts_conflict.load(Ordering::Relaxed),
+        m.puts_gone.load(Ordering::Relaxed),
         m.gets_ok.load(Ordering::Relaxed),
         m.deletes_ok.load(Ordering::Relaxed),
         app.0.registry.reload_errors(),
+        app.0.registry.last_reload_timestamp_seconds(),
     );
-    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], body).into_response()
+    m.request_duration_micros.write_openmetrics(
+        &mut body,
+        "kotev_workpack_http_request_duration_seconds",
+        &LATENCY_LABELS,
+        Some(1_000_000.0),
+    );
+    body.push_str(
+        "# HELP kotev_workpack_http_body_bytes Ciphertext payload sizes uploaded via PUT.\n\
+         # TYPE kotev_workpack_http_body_bytes histogram\n\
+         # UNIT kotev_workpack_http_body_bytes bytes\n",
+    );
+    m.body_bytes.write_openmetrics(&mut body, "kotev_workpack_http_body_bytes", &BODY_LABELS, None);
+    let store = Arc::clone(&app.0.store);
+    if let Ok(Some(sia)) = tokio::task::spawn_blocking(move || store.metrics_snapshot()).await {
+        write_sia_metrics(&mut body, sia);
+    }
+    body.push_str("# EOF\n");
+    ([(header::CONTENT_TYPE, "application/openmetrics-text; version=1.0.0; charset=utf-8")], body).into_response()
 }
 
 async fn put_object(
@@ -451,6 +613,8 @@ async fn put_object(
     {
         return Err(ApiError::Forbidden);
     }
+    let payload_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    app.0.metrics.body_bytes.observe(&BODY_BOUNDS_BYTES, payload_len);
     let now = app.now();
     let outcome = app.store(move |store| store.put_with_sha256(workpack_id, name, &bytes, &body_sha256, now)).await?;
     tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, ?outcome, "put");
@@ -459,9 +623,18 @@ async fn put_object(
             app.0.metrics.puts_created.fetch_add(1, Ordering::Relaxed);
             Ok(StatusCode::CREATED)
         }
-        Put::AlreadyStored => Ok(StatusCode::OK),
-        Put::Conflict => Err(ApiError::Conflict),
-        Put::WorkpackDeleted => Err(ApiError::Gone),
+        Put::AlreadyStored => {
+            app.0.metrics.puts_duplicate.fetch_add(1, Ordering::Relaxed);
+            Ok(StatusCode::OK)
+        }
+        Put::Conflict => {
+            app.0.metrics.puts_conflict.fetch_add(1, Ordering::Relaxed);
+            Err(ApiError::Conflict)
+        }
+        Put::WorkpackDeleted => {
+            app.0.metrics.puts_gone.fetch_add(1, Ordering::Relaxed);
+            Err(ApiError::Gone)
+        }
     }
 }
 

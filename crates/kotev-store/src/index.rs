@@ -141,7 +141,7 @@ impl Store {
         if rowids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut out = BTreeMap::new();
             for slice in rowids.chunks(BATCH) {
                 let placeholders = vec!["?"; slice.len()].join(", ");
@@ -235,7 +235,7 @@ impl ChunkIndex for Store {
     /// column filters and prefixes in user text are searched for as plain words.
     fn keyword_search(&self, query: &str, limit: u32) -> PortResult<Vec<IndexHit>> {
         let Some(expression) = fts_expression(query) else { return Ok(Vec::new()) };
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?1 ORDER BY rank LIMIT ?2")
                 .map_err(db("search keywords"))?;
@@ -251,7 +251,7 @@ impl ChunkIndex for Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance")
                 .map_err(db("search vectors"))?;

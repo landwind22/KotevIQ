@@ -239,7 +239,14 @@ Alternating 5-repeat benchmark (`A1, B1, ..., A5, B5`, load average `1.09` befor
 - A fabricated or wrong "met" answer can disqualify a bid. The limits above and the decoy test
   exist for that reason.
 - A busy Authority may accept suggestions without reading them. Each insertion is a tracked
-  change with its source one click away.
+  change with its source one click away, and Final Polish surfaces advisory automation-hygiene
+  warnings on rapid-accept streaks (`>= 3` consecutive accepts under 2 seconds) or high Authority
+  override ratios (`> 20%` with `>= 5` live requirements) in line with EU AI Act Article 14 and
+  ISO/IEC 42001 human-oversight guidance.
+- Local inference and embedding calls are instrumented via an in-store OpenTelemetry GenAI
+  (`gen_ai.*`) ring buffer (`ai_telemetry_ring`, capped at 2,000 rows) recording only operation,
+  model ID, latency, token counts, and fixed error class — never prompts, document prose, or file
+  paths.
 - The EU AI Act's Article 50 transparency duties apply from August 2026. Whether and how they
   apply to KotevIQ needs counsel's opinion
   ([ADR-0012](adr/ADR-0012-standards-baseline-november-2026.md)).

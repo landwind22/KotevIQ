@@ -217,6 +217,7 @@ describe("Authority Desk home", () => {
     if (!(tunde instanceof HTMLElement)) throw new Error("no items under the first owner");
     const items = within(tunde).getAllByRole("listitem");
     expect(items[0]?.textContent).toMatch(/^Blocks the bidRenewed ISO 45001 certificate/);
+    expect(items[0]?.textContent).toContain("score impact");
     expect(items[1]?.textContent).toMatch(/^Signed LTI statistics/);
     expect(bucket.textContent).not.toContain("HSE plan signed by the HSE manager");
   });

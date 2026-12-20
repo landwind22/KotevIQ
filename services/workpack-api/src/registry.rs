@@ -234,6 +234,19 @@ impl RegistrySource {
         }
     }
 
+    /// Unix epoch seconds of the most recent successful registry load (0 for static registries).
+    pub fn last_reload_timestamp_seconds(&self) -> u64 {
+        match self.inner.as_ref() {
+            RegistryBacking::Static(_) => 0,
+            RegistryBacking::File { cached, .. } => cached
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .last_loaded_at
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        }
+    }
+
     /// Returns the current registry snapshot, refreshing synchronously when backed by a file.
     pub fn current(&self) -> Arc<Registry> {
         refresh_backing(self.inner.as_ref())

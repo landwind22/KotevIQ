@@ -43,6 +43,16 @@ fn fr_50_and_fr_98_success_log_records_outcome_timestamps_and_hours_saved() {
         baseline_hours: 160,
         actual_hours: 24,
         recorded_at: ts("2027-03-10T09:00:00Z"),
+        buyer: Some("Delta Energy Ltd".into()),
+        jurisdiction: Some("Nigeria".into()),
+        contract_value_band: Some("$50M-$100M".into()),
+        currency: Some("USD".into()),
+        loss_reason_code: None,
+        addendum_count: 1,
+        deadline_revision_count: 0,
+        override_count: 0,
+        gate_blocks_at_submit: 0,
+        dept_scores_json: Some(r#"{"hse":9900}"#.into()),
     };
     t.store.record_success_log(&entry).unwrap();
     assert!(t.store.has_success_log(workpack(10)).unwrap());

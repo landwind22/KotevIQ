@@ -10,7 +10,7 @@ use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, TransactionBehavior};
 
-use crate::keys::{self, SHREDDED};
+use crate::keys::SHREDDED;
 use crate::{Store, audit, db, encoding_error, project, shred};
 
 impl WorkPackStore for Store {
@@ -53,7 +53,7 @@ impl WorkPackStore for Store {
                 None => false,
             };
             tx.commit().map_err(db("commit"))?;
-            if purged { keys::empty_the_log(conn) } else { Ok(()) }
+            if purged { self.empty_the_log_quiesced(conn) } else { Ok(()) }
         })
     }
 

@@ -345,12 +345,16 @@ function HeritageHitRow({
   hit,
   targetReqId,
   busy,
+  ratingBusy,
   onAttach,
+  onRate,
 }: {
   hit: HeritageHit;
   targetReqId: ReqId | null;
   busy: boolean;
+  ratingBusy: boolean;
   onAttach: (hit: HeritageHit) => void;
+  onRate: (hit: HeritageHit, useful: boolean, forgotten: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
@@ -410,6 +414,32 @@ function HeritageHitRow({
           </>
         )}
       </p>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <Button
+          type="button"
+          disabled={ratingBusy}
+          aria-pressed={hit.rated_useful === true && hit.rated_forgotten === true}
+          onClick={() => onRate(hit, true, true)}
+        >
+          {t("workspace.rateUsefulForgotten")}
+        </Button>
+        <Button
+          type="button"
+          disabled={ratingBusy}
+          aria-pressed={hit.rated_useful === true && hit.rated_forgotten === false}
+          onClick={() => onRate(hit, true, false)}
+        >
+          {t("workspace.rateUsefulKnown")}
+        </Button>
+        <Button
+          type="button"
+          disabled={ratingBusy}
+          aria-pressed={hit.rated_useful === false}
+          onClick={() => onRate(hit, false, false)}
+        >
+          {t("workspace.rateNotUseful")}
+        </Button>
+      </div>
     </li>
   );
 }
@@ -566,6 +596,21 @@ function HeritageSearchPanel({
     },
   });
 
+  const rateMutation = useMutation({
+    mutationFn: ({ hit, useful, forgotten }: { hit: HeritageHit; useful: boolean; forgotten: boolean }) =>
+      api.rateHeritageMatch({ tenderId, contentHash: hit.content_hash, useful, forgotten }),
+    onSuccess: () => {
+      setAttachError(null);
+      setNotice(t("workspace.ratedNotice"));
+      void queryClient.invalidateQueries({ queryKey: ["heritage-search", session.key_id, tenderId, submittedQuery] });
+      void queryClient.invalidateQueries({ queryKey: ["pilot-metrics", tenderId] });
+    },
+    onError: () => {
+      setNotice(null);
+      setAttachError(t("workspace.rateFailed"));
+    },
+  });
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setSubmittedQuery(stripControlChars(input).trim());
@@ -616,7 +661,9 @@ function HeritageSearchPanel({
                 hit={hit}
                 targetReqId={effectiveTarget}
                 busy={attachMutation.isPending}
+                ratingBusy={rateMutation.isPending}
                 onAttach={(chosen) => attachMutation.mutate(chosen)}
+                onRate={(chosen, useful, forgotten) => rateMutation.mutate({ hit: chosen, useful, forgotten })}
               />
             ))}
           </ul>

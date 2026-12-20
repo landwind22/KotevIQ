@@ -379,7 +379,7 @@ pub struct App {
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
     secrets: Arc<dyn SecretStore>,
-    identity: Arc<DeviceIdentity>,
+    pub(crate) identity: Arc<DeviceIdentity>,
     pub(crate) org: Arc<OrgDirectory>,
     pub(crate) service: WorkPackService,
     sync: WorkPackSync,
@@ -1099,7 +1099,7 @@ impl App {
 
     /// Saves a verified Final Polish suggestion to this PC's local encrypted store.
     pub fn save_suggestion(&self, workpack_id: WorkpackId, suggestion: &Suggestion) -> PortResult<()> {
-        self.store.save_suggestion(workpack_id, suggestion)
+        self.store.save_suggestion_at(workpack_id, suggestion, Some(self.clock.now()))
     }
 
     /// Runs Final Polish (generate + 4-check verification) for one requirement and persists any
@@ -1112,7 +1112,9 @@ impl App {
     ) -> Result<Polished, PolishError> {
         let outcome = kotev_polish::polish(request, model, self.ids.as_ref())?;
         if let Polished::Suggested(suggestion) = &outcome {
-            self.store.save_suggestion(workpack_id, suggestion).map_err(PolishError::Generator)?;
+            self.store
+                .save_suggestion_at(workpack_id, suggestion, Some(self.clock.now()))
+                .map_err(PolishError::Generator)?;
         }
         Ok(outcome)
     }
@@ -1418,21 +1420,46 @@ impl App {
         baseline_hours: u32,
         actual_hours: u32,
     ) -> Result<SuccessLogEntry, AppError> {
+        self.record_outcome_and_archive_detailed(
+            workpack_id,
+            outcome,
+            debrief,
+            baseline_hours,
+            actual_hours,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Records the final tender outcome with optional structured EPC win/loss attributes.
+    #[expect(clippy::too_many_arguments, reason = "structured optional outcome metadata fields")]
+    pub fn record_outcome_and_archive_detailed(
+        &self,
+        workpack_id: WorkpackId,
+        outcome: TenderOutcome,
+        debrief: String,
+        baseline_hours: u32,
+        actual_hours: u32,
+        contract_value_band: Option<String>,
+        currency: Option<String>,
+        loss_reason_code: Option<String>,
+    ) -> Result<SuccessLogEntry, AppError> {
         let state = self.service.view(workpack_id)?.state;
         let tender = state
             .tender
             .as_ref()
             .ok_or_else(|| AppError::Port(PortError::new(PortErrorKind::NotFound, "tender not found")))?;
         let policy = self.store.org_policy()?;
-        let rail = {
+        let live_rail = {
             use kotev_app::ports::ReadinessCalculator as _;
             Rail.compute(&state, policy.bands, self.clock.now())
         };
-        let score_bps = rail.tally.basis_points();
         let domain_outcome = match outcome {
             TenderOutcome::Won => Outcome::Won,
             TenderOutcome::Lost => Outcome::Lost,
-            TenderOutcome::Withdrawn | TenderOutcome::NoBid => Outcome::Withdrawn,
+            TenderOutcome::Withdrawn => Outcome::Withdrawn,
+            TenderOutcome::NoBid => Outcome::NoBid,
         };
         if outcome == TenderOutcome::NoBid && tender.status == TenderStatus::Submitted {
             return Err(DomainError::WrongTenderState.into());
@@ -1440,6 +1467,7 @@ impl App {
         if tender.status == TenderStatus::Approved && matches!(outcome, TenderOutcome::Won | TenderOutcome::Lost) {
             let _ = self.execute(workpack_id, EventBody::TenderSubmitted(TenderSubmitted {}))?;
         }
+        let stamp = self.store.tender_analytics_stamp(workpack_id)?;
         let retention_days = policy.retention_days_after_close;
         let _ = self.execute(
             workpack_id,
@@ -1449,7 +1477,30 @@ impl App {
         let refreshed_tender = refreshed.tender.as_ref().unwrap_or(tender);
         let now = self.clock.now();
         let first_draft_at = refreshed.sections.values().flat_map(|s| s.versions.iter().map(|v| v.created_at)).min();
-        let go_reached_at = (!rail.blocked && score_bps.is_some_and(|b| b >= policy.bands.go_bp())).then_some(now);
+        let go_reached_at = stamp.as_ref().and_then(|s| s.first_go_at);
+        let score_bps = stamp.as_ref().and_then(|s| s.submitted_score_bps).or_else(|| live_rail.tally.basis_points());
+        let gate_blocks_at_submit = stamp
+            .as_ref()
+            .map_or_else(|| live_rail.sections.iter().map(|s| s.gate_open).sum(), |s| s.submitted_gate_blocks);
+        let dept_scores_json = stamp.and_then(|s| s.submitted_dept_scores_json).or_else(|| {
+            let mut map: BTreeMap<String, Option<u16>> = BTreeMap::new();
+            for sr in &live_rail.sections {
+                if let Some(sec) = state.sections.get(&sr.section_id)
+                    && let Ok(serde_json::Value::String(name)) = serde_json::to_value(sec.department)
+                {
+                    map.insert(name, sr.tally.basis_points());
+                }
+            }
+            serde_json::to_string(&map).ok()
+        });
+        let addendum_count =
+            u32::try_from(refreshed.documents.values().filter(|d| matches!(d.kind, DocKind::Addendum { .. })).count())
+                .unwrap_or(u32::MAX);
+        let deadline_revision_count = u32::try_from(refreshed.deadline_changes.len()).unwrap_or(u32::MAX);
+        let override_count = u32::try_from(
+            refreshed.requirements.values().filter(|r| r.is_live() && r.override_reason.is_some()).count(),
+        )
+        .unwrap_or(u32::MAX);
         let entry = SuccessLogEntry {
             tender_id: workpack_id,
             title: refreshed_tender.title.as_str().to_owned(),
@@ -1464,6 +1515,16 @@ impl App {
             baseline_hours,
             actual_hours,
             recorded_at: now,
+            buyer: refreshed_tender.buyer.clone(),
+            jurisdiction: refreshed_tender.jurisdiction.clone(),
+            contract_value_band,
+            currency,
+            loss_reason_code,
+            addendum_count,
+            deadline_revision_count,
+            override_count,
+            gate_blocks_at_submit,
+            dept_scores_json,
         };
         self.store.record_success_log(&entry)?;
         Ok(entry)

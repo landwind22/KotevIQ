@@ -1,11 +1,21 @@
 {
   "dataset_kind": "synthetic",
-  "dataset_note": "No production tenders have run on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; CPU benchmark rows reflect verified local runs.",
+  "dataset_note": "No live pilot ratings or blind evaluator scorecards recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance.",
   "useful_forgotten": [],
+  "dept_roi_rollups": [],
+  "suppressed_roi_cohorts": 0,
   "evaluator_agreement": [],
+  "evaluator_summary": {
+    "tender_count": 0,
+    "mean_abs_delta_bp": 0,
+    "signed_bias_bp": 0,
+    "gates_matched_count": 0,
+    "cohens_kappa_thousandths": null
+  },
   "benchmark_runs": [
     {
       "fixture_id": "t01-t03 synthetic golden suite",
+      "dataset_kind": "synthetic",
       "mode": "Qwen3-8B Q4_K_M (CPU)",
       "requirements_scored": 108,
       "confident_wrong_met": 0,
@@ -13,6 +23,9 @@
       "decoy_total": 23,
       "median_tok_s_hundredths": 543,
       "peak_rss_mib": 9070,
+      "brier_bp": null,
+      "ece_bp": null,
+      "macro_f1_bp": null,
       "measured_on": "2026-12-19"
     }
   ],
@@ -33,7 +46,7 @@
       "pin_state": "pinned",
       "sha256_prefix": "d98cdcbd03e1",
       "size_mb": 5028,
-      "status_note": "Pinned SHA-256 verified on CPU (5.43 tok/s median)"
+      "status_note": "Pinned SHA-256 verified on reference CPU suite (5.43 tok/s median)"
     },
     {
       "name": "Qwen3-14B-Q4_K_M.gguf",
@@ -53,5 +66,46 @@
       "size_mb": 635,
       "status_note": "Pinned SHA-256 verified (ADR-0057, 100+ languages)"
     }
-  ]
+  ],
+  "ai_telemetry": [],
+  "operational_analytics": {
+    "reminder_sla": {
+      "total_attempts": 0,
+      "delivered_on_time": 0,
+      "late_deliveries": 0,
+      "failed_attempts": 0,
+      "on_time_bp": null,
+      "channels": []
+    },
+    "polish_roi": {
+      "proposed": 1,
+      "accepted": 0,
+      "rejected": 0,
+      "accept_rate_bp": null,
+      "stale_source_count": 0,
+      "freshness_failures": 0,
+      "confidentiality_failures": 0,
+      "consistency_failures": 0,
+      "coverage_failures": 0
+    },
+    "automation_hygiene": {
+      "rapid_accept_count": 0,
+      "max_rapid_accept_streak": 0,
+      "median_review_ms": null,
+      "override_count": 0,
+      "live_requirement_count": 5,
+      "override_ratio_bp": 0,
+      "rapid_accept_warning": false,
+      "high_override_warning": false
+    },
+    "jobs": {
+      "queued": 0,
+      "running": 0,
+      "done": 0,
+      "failed": 0
+    },
+    "external_sends": [],
+    "deadline_change_count": 0,
+    "addendum_count": 0
+  }
 }

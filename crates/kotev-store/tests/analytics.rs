@@ -1,0 +1,290 @@
+//! Integration tests for enterprise analytics persistence, k-anonymous shred ROI rollups,
+//! dual-connection WAL concurrency & FR-74 sealing, and incremental O(Δ) audit verification.
+#![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use common::{KEY, service, temp_store};
+use kotev_app::ports::{AuditLog as _, PortErrorKind, ReadinessCalculator as _, WorkPackStore as _};
+use kotev_domain::audit::AuditEntry;
+use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
+use kotev_domain::readiness::{Band, BandThresholds};
+use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
+use kotev_domain::tender::{Outcome, PageNo};
+use kotev_store::{
+    AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, Store, StoredEvalRun, StoredEvaluatorScorecard,
+};
+use kotev_testkit::fakes::FakeDigest;
+use kotev_testkit::fixtures::{date, id, sha, text, ts};
+
+fn audit_entry(n: u8) -> AuditEntry {
+    AuditEntry {
+        ts: ts("2027-02-01T10:00:00Z"),
+        actor_key_id: id(1),
+        event_type: text(&format!("Event{n}")),
+        object_id: Some(format!("obj-{n}")),
+        payload_hash: sha(n),
+    }
+}
+
+#[test]
+fn incremental_audit_verification_checkpoints_and_catches_tamper() {
+    let t = temp_store();
+    for n in 1..=25u8 {
+        t.store.append(audit_entry(n)).unwrap();
+    }
+    let first = t.store.verify_audit_chain_incremental(ts("2027-02-01T11:00:00Z")).unwrap();
+    assert!(!first.from_checkpoint);
+    assert_eq!((first.total_records, first.verified_delta), (25, 25));
+
+    let second = t.store.verify_audit_chain_incremental(ts("2027-02-01T11:01:00Z")).unwrap();
+    assert!(second.from_checkpoint);
+    assert_eq!((second.total_records, second.verified_delta), (25, 0));
+
+    for n in 26..=30u8 {
+        t.store.append(audit_entry(n)).unwrap();
+    }
+    let third = t.store.verify_audit_chain_incremental(ts("2027-02-01T11:02:00Z")).unwrap();
+    assert!(third.from_checkpoint);
+    assert_eq!((third.total_records, third.verified_delta), (30, 5));
+
+    for n in 31..=33u8 {
+        t.store.append(audit_entry(n)).unwrap();
+    }
+    let raw = common::raw(&t.path);
+    raw.execute_batch("DROP TRIGGER c07_audit_no_update;").unwrap();
+    raw.execute("UPDATE audit_event SET event_type = 'TamperedDelta' WHERE seq = 32", []).unwrap();
+    assert_eq!(
+        t.store.verify_audit_chain_incremental(ts("2027-02-01T11:03:00Z")).unwrap_err().kind,
+        PortErrorKind::Corrupt
+    );
+    raw.execute("UPDATE audit_event SET event_type = 'Event32' WHERE seq = 32", []).unwrap();
+    raw.execute("UPDATE audit_event SET event_type = 'TamperedAnchor' WHERE seq = 30", []).unwrap();
+    assert_eq!(
+        t.store.verify_audit_chain_incremental(ts("2027-02-01T11:04:00Z")).unwrap_err().kind,
+        PortErrorKind::Corrupt
+    );
+}
+
+#[test]
+fn fr_74_seal_connection_seals_both_writer_and_reader_atomically() {
+    let t = temp_store();
+    t.store.append(audit_entry(1)).unwrap();
+    assert_eq!(t.store.records().unwrap().len(), 1);
+
+    t.store.seal_connection().unwrap();
+    assert!(t.store.is_sealed());
+    assert_eq!(t.store.records().unwrap_err().kind, PortErrorKind::Denied);
+    assert_eq!(t.store.success_logs().unwrap_err().kind, PortErrorKind::Denied);
+
+    t.store.reopen_connection(&KEY).unwrap();
+    assert!(!t.store.is_sealed());
+    assert_eq!(t.store.records().unwrap().len(), 1);
+}
+
+#[test]
+fn ai_telemetry_ring_summarizes_percentiles_and_prunes_above_cap() {
+    let t = temp_store();
+    for i in 0..20u32 {
+        t.store
+            .record_ai_telemetry(&AiTelemetryEvent {
+                ts: ts("2027-02-10T10:00:00Z"),
+                operation_name: "generate_json".into(),
+                model_name: "Qwen3-8B-Q4_K_M.gguf".into(),
+                input_tokens: 400,
+                output_tokens: 100,
+                duration_ms: 1_000 + i * 100,
+                ttft_ms: Some(120),
+                error_type: (i == 19).then(|| "timeout".into()),
+                rss_mib: Some(8_500 + i * 10),
+            })
+            .unwrap();
+    }
+    let summary = t.store.ai_telemetry_summary().unwrap();
+    assert_eq!(summary.len(), 1);
+    let row = &summary[0];
+    assert_eq!(row.invocations, 20);
+    assert_eq!(row.errors, 1);
+    assert!(row.p95_duration_ms >= row.p50_duration_ms);
+    assert!(row.median_tok_s_hundredths.is_some());
+    assert_eq!(row.peak_rss_mib, Some(8_690));
+}
+
+#[test]
+fn fr_100_scorecards_and_eval_run_ledger_round_trip() {
+    let t = temp_store();
+    let card = StoredEvaluatorScorecard {
+        scorecard_id: id(101),
+        tender_label: "Pilot Tender 01".into(),
+        rail_basis_points: 9_920,
+        rail_band: Band::Go,
+        blind_evaluator_basis_points: 9_880,
+        blind_evaluator_band: Band::Intermediate,
+        gates_matched: true,
+        imported_at: ts("2027-02-15T12:00:00Z"),
+    };
+    t.store.save_evaluator_scorecard(&card).unwrap();
+    assert_eq!(t.store.evaluator_scorecards().unwrap(), vec![card]);
+
+    let run = StoredEvalRun {
+        run_id: id(102),
+        fixture_id: "t01-t03 smoke".into(),
+        dataset_kind: "synthetic".into(),
+        mode: "Qwen3-8B Q4_K_M (CPU)".into(),
+        requirements_scored: 108,
+        confident_wrong_met: 0,
+        decoy_passed: 23,
+        decoy_total: 23,
+        median_tok_s_hundredths: Some(543),
+        peak_rss_mib: Some(9_070),
+        brier_bp: Some(250),
+        ece_bp: Some(180),
+        macro_f1_bp: Some(9_850),
+        measured_on: date("2026-12-20"),
+        imported_at: ts("2027-02-15T12:05:00Z"),
+    };
+    t.store.save_eval_run(&run).unwrap();
+    assert_eq!(t.store.eval_runs().unwrap(), vec![run]);
+}
+
+#[test]
+fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analytics_stamp() {
+    let mut world = common::scripted_tender();
+    let t = temp_store();
+    let pc = service(t.store.clone(), ts("2027-02-01T12:00:00Z"));
+    pc.receive(world.workpack_id, world.events.clone()).unwrap();
+
+    t.store
+        .record_match_rating(&NewMatchRating {
+            rating_id: id(201),
+            tender_id: world.workpack_id,
+            department: "hse",
+            file_id: "hash-a",
+            useful: true,
+            forgotten: true,
+            at: ts("2027-02-02T10:00:00Z"),
+        })
+        .unwrap();
+    t.store
+        .record_match_rating(&NewMatchRating {
+            rating_id: id(202),
+            tender_id: world.workpack_id,
+            department: "hse",
+            file_id: "hash-b",
+            useful: false,
+            forgotten: false,
+            at: ts("2027-02-02T10:05:00Z"),
+        })
+        .unwrap();
+
+    let state = world.fold().state;
+    let first_req = *state.requirements.keys().next().unwrap();
+    let mut s1 = Suggestion::propose(
+        id(210),
+        first_req,
+        1,
+        text("Update ISO 45001 reference."),
+        text("Section 6.2"),
+        Origin::OwnRecord,
+        vec![SuggestionSource {
+            source_ref: text("ISO-45001"),
+            page: Some(PageNo::MIN),
+            doc_date: Some(date("2027-01-01")),
+            stale: false,
+        }],
+    );
+    s1.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();
+    t.store.save_suggestion_at(world.workpack_id, &s1, Some(ts("2027-02-03T10:00:00Z"))).unwrap();
+    t.store.decide_suggestion(id(210), true, ts("2027-02-03T10:00:01Z")).unwrap();
+
+    let ops = t.store.operational_analytics(world.workpack_id).unwrap();
+    assert_eq!(ops.polish_roi.accepted, 1);
+    assert_eq!(ops.automation_hygiene.rapid_accept_count, 1);
+    assert_eq!(ops.automation_hygiene.max_rapid_accept_streak, 1);
+
+    let (mut no_bid_world, _) = kotev_testkit::World::open_tender(|_| vec![]);
+    no_bid_world.write(
+        no_bid_world.authority,
+        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::NoBid, retention_days: 30 }),
+    );
+    let fold = no_bid_world.fold();
+    assert_eq!(fold.state.tender.as_ref().unwrap().outcome, Some(Outcome::NoBid));
+    let readiness = common::Rail.compute(&fold.state, BandThresholds::default(), ts("2027-02-04T12:00:00Z"));
+    let mem = Store::open_in_memory(std::sync::Arc::new(FakeDigest)).unwrap();
+    mem.commit(kotev_app::ports::Commit {
+        workpack_id: no_bid_world.workpack_id,
+        new_events: &no_bid_world.events,
+        upload: false,
+        fold: &fold,
+        readiness: &readiness,
+        audit: &[],
+        held_at: ts("2027-02-04T12:00:00Z"),
+    })
+    .unwrap();
+    assert_eq!(mem.tender_readiness_snapshots(no_bid_world.workpack_id).unwrap().len(), 0);
+
+    world.now = ts("2027-02-05T12:00:00Z");
+    world.write_attested(
+        world.authority,
+        EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested }),
+    );
+    let shredded = world.events.last().unwrap().clone();
+    pc.receive(world.workpack_id, vec![shredded]).unwrap();
+    assert_eq!(t.store.match_ratings(world.workpack_id).unwrap().len(), 0);
+    let rollups = t.store.dept_roi_rollups().unwrap();
+    assert_eq!(rollups.len(), 1);
+    assert_eq!(rollups[0].department, "hse");
+    assert_eq!(rollups[0].tender_count, 1);
+    assert_eq!(rollups[0].useful_forgotten, 1);
+    assert_eq!(rollups[0].not_useful, 1);
+    assert!(rollups[0].tender_count < MIN_ROI_COHORT_TENDERS);
+}
+
+#[test]
+fn reminder_sla_excludes_failed_attempts_from_delivered_and_on_time() {
+    let world = common::scripted_tender();
+    let t = temp_store();
+    let pc = service(t.store.clone(), ts("2027-02-01T12:00:00Z"));
+    pc.receive(world.workpack_id, world.events.clone()).unwrap();
+
+    let raw = common::raw(&t.path);
+    let tid = world.workpack_id.to_string();
+    let now = ts("2027-02-02T10:00:00Z").get();
+    for (nid, dedupe) in [("n1", "d1"), ("n2", "d2"), ("n3", "d3")] {
+        raw.execute(
+            "INSERT INTO notification (
+                notification_id, tender_id, milestone_id, code, channel, recipient_key,
+                deadline_at, scheduled_at, generation, status, claimed_at, retry_at, dedupe_key
+             ) VALUES (?1, ?2, NULL, 'N-01', 'email', 'k1', ?3, ?3, 0, 'sent', NULL, NULL, ?4)",
+            rusqlite::params![nid, tid, now, dedupe],
+        )
+        .unwrap();
+    }
+    raw.execute(
+        "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, delivered_at, late, route, error)
+         VALUES ('a1', 'n1', 1, ?1, NULL, 0, 'email', 'timeout')",
+        [now],
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, delivered_at, late, route, error)
+         VALUES ('a2', 'n2', 1, ?1, ?1, 0, 'email', NULL)",
+        [now],
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, delivered_at, late, route, error)
+         VALUES ('a3', 'n3', 1, ?1, NULL, 1, 'email', 'smtp_500')",
+        [now],
+    )
+    .unwrap();
+    drop(raw);
+
+    let sla = t.store.operational_analytics(world.workpack_id).unwrap().reminder_sla;
+    assert_eq!(sla.total_attempts, 3);
+    assert_eq!(sla.delivered_on_time, 1);
+    assert_eq!(sla.late_deliveries, 0);
+    assert_eq!(sla.failed_attempts, 2);
+    assert_eq!(sla.channels[0].delivered, 1);
+    assert_eq!(sla.channels[0].failed, 2);
+}

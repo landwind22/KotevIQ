@@ -72,6 +72,25 @@ describe("Final Polish screen", () => {
     expect(await within(releaseSection).findByText(/Accepted insertions are sealed/)).toBeTruthy();
   });
 
+  it("an_16_displays_advisory_automation_hygiene_banner_for_rapid_accepts_and_high_overrides", async () => {
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    world.finalPolish.automation_hygiene = {
+      rapid_accept_count: 4,
+      max_rapid_accept_streak: 4,
+      median_review_ms: 900,
+      override_count: 3,
+      live_requirement_count: 10,
+      override_ratio_bp: 3000,
+      rapid_accept_warning: true,
+      high_override_warning: true,
+    };
+    await renderApp({ world, now, path: POLISH });
+    const hygiene = await screen.findByRole("region", { name: /Human-oversight hygiene advisory/ });
+    expect(hygiene.textContent).toContain("4 consecutive accepts under 2 s");
+    expect(hygiene.textContent).toContain("30.0%");
+    await expectNoAxeViolations();
+  });
+
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
       const { missingKeys, unmount } = await renderApp({ path: POLISH, language });

@@ -36,6 +36,10 @@ const COMMANDS: &[&str] = &[
     "app_lock_action",
     "ingest_document_text",
     "override_requirement",
+    "rate_heritage_match",
+    "import_evaluator_scorecards",
+    "import_eval_report",
+    "export_analytics_bundle",
 ];
 
 #[cfg(feature = "shell")]

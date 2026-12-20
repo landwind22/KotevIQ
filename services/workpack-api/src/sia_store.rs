@@ -11,6 +11,7 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kotev_crypto::digest;
@@ -19,7 +20,7 @@ use kotev_domain::tender::Sha256Hex;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use crate::store::{IndexEntry, ObjectName, Put, Store, StoreError, next_stored_at};
+use crate::store::{IndexEntry, ObjectName, Put, Store, StoreError, StoreMetricsSnapshot, next_stored_at};
 
 const LEGACY_INDEX_FILE: &str = "sia-index.json";
 const LEGACY_INDEX_TMP: &str = "sia-index.json.tmp";
@@ -275,6 +276,8 @@ struct LegacyStoredObject {
 pub struct SiaStore<C: SiaBlobClient> {
     client: Arc<C>,
     db: Mutex<Connection>,
+    gc_drained: AtomicU64,
+    tamper_detected: AtomicU64,
 }
 
 impl<C: SiaBlobClient> fmt::Debug for SiaStore<C> {
@@ -364,7 +367,7 @@ impl<C: SiaBlobClient> SiaStore<C> {
     pub fn in_memory(client: Arc<C>) -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory().map_err(|e| map_sql_err(&e))?;
         init_connection(&conn, false)?;
-        Ok(Self { client, db: Mutex::new(conn) })
+        Ok(Self { client, db: Mutex::new(conn), gc_drained: AtomicU64::new(0), tamper_detected: AtomicU64::new(0) })
     }
 
     /// Opens a `SiaStore` backed by an indexed SQLite WAL database under `index_dir`.
@@ -374,7 +377,7 @@ impl<C: SiaBlobClient> SiaStore<C> {
         let mut conn = Connection::open(&db_path).map_err(|e| map_sql_err(&e))?;
         init_connection(&conn, true)?;
         migrate_legacy_json(&mut conn, index_dir)?;
-        Ok(Self { client, db: Mutex::new(conn) })
+        Ok(Self { client, db: Mutex::new(conn), gc_drained: AtomicU64::new(0), tamper_detected: AtomicU64::new(0) })
     }
 
     fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, StoreError>) -> Result<T, StoreError> {
@@ -449,6 +452,7 @@ impl<C: SiaBlobClient> SiaStore<C> {
                 tx.commit().map_err(|e| map_sql_err(&e))?;
                 Ok(())
             })?;
+            self.gc_drained.fetch_add(u64::try_from(cleared.len()).unwrap_or(u64::MAX), Ordering::Relaxed);
         }
         Ok(cleared.len())
     }
@@ -656,6 +660,7 @@ impl<C: SiaBlobClient> Store for SiaStore<C> {
         let actual_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let actual_sha = Sha256Hex::from_digest(digest::sha256(&bytes));
         if actual_size != record.size || actual_sha != record.content_sha256 {
+            self.tamper_detected.fetch_add(1, Ordering::Relaxed);
             return Err(StoreError(ErrorKind::InvalidData));
         }
         Ok(Some(bytes))
@@ -813,6 +818,15 @@ impl<C: SiaBlobClient> Store for SiaStore<C> {
             let _ = self.drain_pending_unpins();
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    fn metrics_snapshot(&self) -> Option<StoreMetricsSnapshot> {
+        let pending_unpins = u64::try_from(self.pending_unpins_count().unwrap_or(0)).unwrap_or(u64::MAX);
+        Some(StoreMetricsSnapshot {
+            pending_unpins,
+            gc_drained_total: self.gc_drained.load(Ordering::Relaxed),
+            tamper_detected_total: self.tamper_detected.load(Ordering::Relaxed),
+        })
     }
 }
 

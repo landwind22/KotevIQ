@@ -41,5 +41,15 @@
       "decided": null,
       "refusal_reason": null
     }
-  ]
+  ],
+  "automation_hygiene": {
+    "rapid_accept_count": 0,
+    "max_rapid_accept_streak": 0,
+    "median_review_ms": null,
+    "override_count": 0,
+    "live_requirement_count": 5,
+    "override_ratio_bp": 0,
+    "rapid_accept_warning": false,
+    "high_override_warning": false
+  }
 }

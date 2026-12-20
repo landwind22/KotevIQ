@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 
 use kotev_app::ports::{ObjectName, PortResult};
 use kotev_domain::ids::WorkpackId;
-use kotev_domain::readiness::TenderReadiness;
+use kotev_domain::readiness::{Band, TenderReadiness};
 use kotev_domain::state::{RoundInProgress, TenderState};
-use kotev_domain::tender::{DocKind, MissingItemStatus, Score, Supersession, Tender};
+use kotev_domain::tender::{DocKind, MissingItemStatus, Score, Supersession, Tender, TenderStatus};
 use kotev_domain::time::UtcMillis;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
@@ -159,7 +159,7 @@ pub(crate) fn write(
     sync(conn, &SHARE, &tid, shares.collect())?;
     sync(conn, &MISSING_ITEM, &tid, missing_item_rows(&tid, state)?)?;
     sync(conn, &READINESS_LINE, &tid, readiness_line_rows(&tid, readiness)?)?;
-    append_snapshots(conn, &tid, readiness)
+    append_snapshots(conn, &tid, state, readiness)
 }
 
 /// Deletes the rows of `table` in scope that `rows` lacks, updates the ones that differ and
@@ -494,9 +494,9 @@ fn readiness_line_rows(tid: &str, readiness: &TenderReadiness) -> PortResult<Vec
     rows.collect()
 }
 
-/// Appends a snapshot for each scored section whose score, band or gate differs from its last
-/// snapshot, so the table is the readiness trend and not one row per commit.
-fn append_snapshots(conn: &Connection, tid: &str, readiness: &TenderReadiness) -> PortResult<()> {
+/// Appends per-section and tender-level snapshots whenever score, band or gate changes, and
+/// freezes first-GO and submission-time analytics stamps without drifting at close.
+fn append_snapshots(conn: &Connection, tid: &str, state: &TenderState, readiness: &TenderReadiness) -> PortResult<()> {
     for section in &readiness.sections {
         // A section with nothing to score has no band; it is not a point on the trend.
         let (Some(score_bp), Some(band)) = (section.tally.basis_points(), section.band) else { continue };
@@ -519,6 +519,71 @@ fn append_snapshots(conn: &Connection, tid: &str, readiness: &TenderReadiness) -
             )
             .map_err(db("append a readiness snapshot"))?;
         }
+    }
+    if let (Some(score_bp), Some(band)) = (readiness.tally.basis_points(), readiness.band) {
+        let current = (i64::from(score_bp), name(&band)?, i64::from(readiness.blocked));
+        let latest = conn
+            .query_row(
+                "SELECT score_bp, band, blocked FROM tender_readiness_snapshot
+                 WHERE tender_id = ?1 ORDER BY snapshot_id DESC LIMIT 1",
+                [tid],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Value>(1)?, row.get::<_, i64>(2)?)),
+            )
+            .optional()
+            .map_err(db("read the last tender readiness snapshot"))?;
+        if latest.as_ref() != Some(&current) {
+            conn.execute(
+                "INSERT INTO tender_readiness_snapshot (tender_id, score_bp, band, blocked, computed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![tid, current.0, current.1, current.2, readiness.computed_at.get()],
+            )
+            .map_err(db("append a tender readiness snapshot"))?;
+        }
+    }
+    let first_go_at = (!readiness.blocked && readiness.band == Some(Band::Go)).then_some(readiness.computed_at.get());
+    let is_submitted = state.tender.as_ref().is_some_and(|t| t.status == TenderStatus::Submitted);
+    let submitted_score_bps = is_submitted.then(|| readiness.tally.basis_points().map(i64::from)).flatten();
+    let submitted_gate_blocks: i64 =
+        if is_submitted { readiness.sections.iter().map(|s| i64::from(s.gate_open)).sum() } else { 0 };
+    let submitted_dept_scores_json = if is_submitted {
+        let mut dept_scores: BTreeMap<String, Option<u16>> = BTreeMap::new();
+        for sr in &readiness.sections {
+            if let Some(sec) = state.sections.get(&sr.section_id)
+                && let Ok(serde_json::Value::String(dept_name)) = serde_json::to_value(sec.department)
+            {
+                dept_scores.insert(dept_name, sr.tally.basis_points());
+            }
+        }
+        Some(serde_json::to_string(&dept_scores).map_err(|_| encoding_error())?)
+    } else {
+        None
+    };
+    if first_go_at.is_some() || is_submitted {
+        conn.execute(
+            "INSERT INTO tender_analytics_stamp (
+                tender_id, first_go_at, submitted_score_bps, submitted_gate_blocks, submitted_dept_scores_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (tender_id) DO UPDATE SET
+                first_go_at = COALESCE(tender_analytics_stamp.first_go_at, excluded.first_go_at),
+                submitted_score_bps = COALESCE(tender_analytics_stamp.submitted_score_bps, excluded.submitted_score_bps),
+                submitted_gate_blocks = CASE
+                    WHEN tender_analytics_stamp.submitted_score_bps IS NULL AND excluded.submitted_score_bps IS NOT NULL
+                    THEN excluded.submitted_gate_blocks
+                    ELSE tender_analytics_stamp.submitted_gate_blocks
+                END,
+                submitted_dept_scores_json = COALESCE(
+                    tender_analytics_stamp.submitted_dept_scores_json,
+                    excluded.submitted_dept_scores_json
+                )",
+            rusqlite::params![
+                tid,
+                first_go_at,
+                submitted_score_bps,
+                submitted_gate_blocks,
+                submitted_dept_scores_json,
+            ],
+        )
+        .map_err(db("record tender analytics stamp"))?;
     }
     Ok(())
 }

@@ -25,8 +25,12 @@ built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feat
 `Store::open_in_memory` gives the same schema in memory for tests. Nothing reaches a disk, so
 nothing is encrypted.
 
-The store keeps one connection behind a mutex. Every write runs in a `BEGIN IMMEDIATE`
-transaction.
+The store keeps one writer connection (`conn`) behind a mutex and, for on-disk stores, a
+separate read-only SQLCipher WAL connection (`read_conn`, `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`)
+so analytical and read-model queries do not block behind writer commits. Every write runs in a
+`BEGIN IMMEDIATE` transaction. `seal_connection`, `reopen_connection`, and `empty_the_log_quiesced`
+acquire `conn` then `read_conn` in strict lock order so FR-74 RAM sealing and shred WAL truncation
+stay atomic with zero reader races.
 
 ## Migrations
 
@@ -44,6 +48,8 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 5 | `0005_shred.sql` | The tombstones of shredded Work Packs and this PC's section files (ADR-0024) |
 | 6–13 | `0006_...` to `0013_...` | Reminder claims, standby log, suggestions, section publish flags, and native 1,024-dim `bge-m3` vectors (ADR-0057) |
 | 14 | `0014_pilot_wiring.sql` | Standby `reminder_log.device_id`, `success_log`, `in_app_alert`, `heritage_folder`, and `match_rating` (ADR-0058) |
+| 15 | `0015_ga_hardening.sql` | `release_file`, `notification_address`, `local_licence`, `heritage_folder.folder_id`, and covering indexes |
+| 16 | `0016_enterprise_analytics.sql` | Rebuilds `tender` (`outcome` adds `'no_bid'`); extends `success_log` (structured EPC win/loss fields and frozen milestone timestamps) and `suggestion` (`proposed_at`); adds `tender_readiness_snapshot`, `tender_analytics_stamp`, `evaluator_scorecard`, `eval_run_ledger`, `ai_telemetry_ring`, `audit_checkpoint`, `dept_roi_rollup`, and four covering analytical indexes |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -120,7 +126,14 @@ Nothing in these tables is synced.
 | `success_log` | `tender_id` | Closed tender outcomes, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `UC-15`) |
 | `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event |
 | `heritage_folder` | `folder_path` | Local read-only folder allow/exclude rules (`FR-10`, `UC-03`) — never leaves this PC |
-| `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`) |
+| `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`), purged per tender on shred after rolling numeric counts into `dept_roi_rollup` |
+| `tender_readiness_snapshot` | `snapshot_id` | Per-tender persisted readiness trend snapshots appended when overall score, band, or open gates change |
+| `tender_analytics_stamp` | `tender_id` | Frozen tender milestones (`first_go_at`, `submitted_score_bps`, `submitted_gate_blocks`, `submitted_dept_scores_json`) |
+| `evaluator_scorecard` | `tender_label` | Imported blind evaluator scorecards (`FR-100`, CSV/JSON, zero tender prose or paths) |
+| `eval_run_ledger` | `run_id` | Persisted `kotev-eval` run summaries with provenance (`synthetic` vs `pilot`) and calibration metrics (Brier, ECE, macro-F1) |
+| `ai_telemetry_ring` | `telemetry_id` | Bounded (2,000 rows) OTel GenAI `gen_ai.*` local inference/embedding ring buffer (zero prompts/prose) |
+| `audit_checkpoint` | `id` = 1 | Incremental `O(Δ)` audit chain verification checkpoint (`last_seq`, `last_hash`, `verified_at`) |
+| `dept_roi_rollup` | (`quarter`, `department`) | Shred-surviving numeric quarterly ROI counters (`useful_forgotten`, `useful_known`, `not_useful`, `tender_count`); surfaced only when `tender_count >= 5` (NIST SP 800-226) |
 | `org_policy` | `id` = 1 | The organisation policy as JSON |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
 | `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |

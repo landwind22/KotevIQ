@@ -343,3 +343,29 @@ fn department_a_misrouted_requirement_is_listed_with_both_departments() {
     assert_eq!((scored.scores.correct_department.part, scored.scores.correct_department.whole), (0, 1));
     assert_eq!((scored.misrouted[0].expected, scored.misrouted[0].engine), (Department::Hse, Department::Finance));
 }
+
+#[test]
+fn an_12_wilson_ci_calibration_macro_f1_and_cohens_kappa_are_exact() {
+    use kotev_domain::readiness::Band;
+    use kotev_eval::score::{cohens_kappa, wilson_ci_95};
+
+    let ci = wilson_ci_95(95, 100);
+    assert!(ci.lower_pct >= 88.0 && ci.lower_pct <= 90.0, "lower={}", ci.lower_pct);
+    assert!(ci.upper_pct >= 97.5 && ci.upper_pct <= 99.0, "upper={}", ci.upper_pct);
+
+    let perfect_kappa =
+        cohens_kappa(&[(Band::Go, Band::Go), (Band::NoGo, Band::NoGo), (Band::Intermediate, Band::Intermediate)]);
+    assert_eq!(perfect_kappa, Some(1.0));
+    assert_eq!(cohens_kappa(&[]), None);
+
+    let refs = vec![reference("R1", 1, ISO_14001)];
+    let golden = tender(refs.clone(), vec![about("Q1", 0, ExpectedStatus::Met), decoy("D1")]);
+    let observed = Observed {
+        extracted: vec![exact(&refs[0])],
+        answers: vec![said(Status::Met, Some(0), Confidence::High), said(Status::NotFound, None, Confidence::High)],
+    };
+    let scored = score(&golden, &observed);
+    assert_eq!(scored.statistics.calibration.sample_count, 2);
+    assert!(scored.statistics.calibration.brier_score <= 0.02);
+    assert_eq!(scored.statistics.macro_f1_pct, 100.0);
+}

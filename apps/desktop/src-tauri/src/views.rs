@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
 use kotev_app::ports::{Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
@@ -24,12 +25,19 @@ use kotev_domain::tender::{
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
 use kotev_heritage::{RRF_K, hybrid_search};
-use kotev_readiness::Rail;
-use kotev_store::{InAppAlert, SuggestionDecision};
+use kotev_readiness::{
+    BidAdvisory, ExpiringEvidenceAlert, HistoricalOutcomeSample, Rail, ReadinessForecast, SnapshotSample, bid_advisory,
+    expiring_evidence, forecast_readiness,
+};
+use kotev_store::{AiTelemetryEvent, InAppAlert, SuggestionDecision, TenderOutcome};
 use kotev_worker_client::{DocxInsertion, DocxParagraph, DocxRun};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::analytics::{
+    AiModelTelemetryView, AutomationHygieneView, DeptRoiRollupView, EvaluatorAgreementSummaryView,
+    OperationalAnalyticsView, approx_tokens, build_evaluator_summary,
+};
 use crate::app::{App, SyncReport};
 use crate::error::{CommandError, ErrorCode};
 
@@ -224,6 +232,9 @@ pub struct ReadinessDetailView {
     pub milestones: Vec<MilestoneView>,
     pub trend: Vec<ReadinessPointView>,
     pub deadline_changes: Vec<DeadlineChangeView>,
+    pub forecast: ReadinessForecast,
+    pub bid_advisory: BidAdvisory,
+    pub expiring_evidence: Vec<ExpiringEvidenceAlert>,
 }
 
 #[expect(clippy::struct_excessive_bools, reason = "four independent verification checks")]
@@ -291,6 +302,7 @@ pub struct FinalPolishView {
     pub overall_basis_points: Option<u16>,
     pub overall_band: Option<Band>,
     pub suggestions: Vec<SuggestionView>,
+    pub automation_hygiene: AutomationHygieneView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -368,6 +380,7 @@ pub struct EvaluatorAgreementView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BenchmarkRunView {
     pub fixture_id: NonEmptyText,
+    pub dataset_kind: &'static str,
     pub mode: NonEmptyText,
     pub requirements_scored: u32,
     pub confident_wrong_met: u32,
@@ -375,6 +388,9 @@ pub struct BenchmarkRunView {
     pub decoy_total: u32,
     pub median_tok_s_hundredths: Option<u32>,
     pub peak_rss_mib: Option<u32>,
+    pub brier_bp: Option<u16>,
+    pub ece_bp: Option<u16>,
+    pub macro_f1_bp: Option<u16>,
     pub measured_on: PlainDate,
 }
 
@@ -394,9 +410,14 @@ pub struct PilotMetricsView {
     pub dataset_kind: &'static str,
     pub dataset_note: NonEmptyText,
     pub useful_forgotten: Vec<DepartmentUsefulView>,
+    pub dept_roi_rollups: Vec<DeptRoiRollupView>,
+    pub suppressed_roi_cohorts: u32,
     pub evaluator_agreement: Vec<EvaluatorAgreementView>,
+    pub evaluator_summary: EvaluatorAgreementSummaryView,
     pub benchmark_runs: Vec<BenchmarkRunView>,
     pub models: Vec<ModelInventoryView>,
+    pub ai_telemetry: Vec<AiModelTelemetryView>,
+    pub operational_analytics: OperationalAnalyticsView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -417,6 +438,8 @@ pub struct HeritageHitView {
     pub lexical_rank: Option<u32>,
     pub semantic_rank: Option<u32>,
     pub content_hash: Sha256Hex,
+    pub rated_useful: Option<bool>,
+    pub rated_forgotten: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -631,18 +654,70 @@ impl App {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let readiness = self.readiness(&state)?;
-        let gate_open = readiness.sections.iter().map(|s| s.gate_open).sum();
-        let trend = match readiness.basis_points {
-            Some(basis_points) => vec![ReadinessPointView {
-                at: readiness.computed_at,
-                basis_points,
-                gate_open,
-                label: non_empty("Latest Compliance Rail pass")?,
-            }],
-            None => Vec::new(),
+        let now = self.clock.now();
+        let thresholds = self.store.org_policy()?.bands;
+        let domain_readiness = Rail.compute(&state, thresholds, now);
+        let readiness = ReadinessView::of(&domain_readiness, thresholds);
+        let gate_open: u32 = readiness.sections.iter().map(|s| s.gate_open).sum();
+        let persisted_snapshots = self.store.tender_readiness_snapshots(tender_id)?;
+        let trend = if persisted_snapshots.is_empty() {
+            match readiness.basis_points {
+                Some(basis_points) => vec![ReadinessPointView {
+                    at: readiness.computed_at,
+                    basis_points,
+                    gate_open,
+                    label: non_empty("Latest Compliance Rail pass")?,
+                }],
+                None => Vec::new(),
+            }
+        } else {
+            persisted_snapshots
+                .iter()
+                .enumerate()
+                .map(|(i, snap)| -> Result<ReadinessPointView, CommandError> {
+                    Ok(ReadinessPointView {
+                        at: snap.computed_at,
+                        basis_points: snap.score_bp,
+                        gate_open: u32::from(snap.blocked),
+                        label: non_empty(&format!("Compliance Rail snapshot #{}", i + 1))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
         };
-        Ok(ReadinessDetailView { documents, milestones, trend, deadline_changes })
+        let samples: Vec<SnapshotSample> = persisted_snapshots
+            .iter()
+            .map(|s| SnapshotSample { computed_at: s.computed_at, score_bp: s.score_bp, blocked: s.blocked })
+            .collect();
+        let deadline_at = state.tender.as_ref().and_then(|t| t.confirmed.as_ref()).map(|c| c.deadline.at);
+        let forecast = forecast_readiness(
+            &samples,
+            readiness.basis_points,
+            thresholds.go_bp(),
+            readiness.blocked,
+            deadline_at,
+            now,
+        );
+        let history: Vec<HistoricalOutcomeSample> = self
+            .store
+            .success_logs()?
+            .into_iter()
+            .map(|s| HistoricalOutcomeSample {
+                score_bps: s.score_bps,
+                won: s.outcome == TenderOutcome::Won,
+                decided: matches!(s.outcome, TenderOutcome::Won | TenderOutcome::Lost),
+            })
+            .collect();
+        let advisory = bid_advisory(&state, &domain_readiness, thresholds, &history, now);
+        let expiring = expiring_evidence(&state, state.today(now), 30);
+        Ok(ReadinessDetailView {
+            documents,
+            milestones,
+            trend,
+            deadline_changes,
+            forecast,
+            bid_advisory: advisory,
+            expiring_evidence: expiring,
+        })
     }
 
     /// Final Polish state for the Authority (C-10), reading persisted local suggestions.
@@ -659,82 +734,11 @@ impl App {
         let stored = self.store.suggestions_for_tender(tender_id)?;
         let mut suggestions = Vec::with_capacity(stored.len());
         for item in stored {
-            let Some(req) = state.requirements.get(&item.req_id) else { continue };
-            let Some(sec) = state.sections.get(&req.section_id) else { continue };
-            let all_ok = item.checks.all_passed();
-            let has_source = !item.sources.is_empty();
-            let view_state = match item.decision {
-                SuggestionDecision::Accepted if released => "released",
-                SuggestionDecision::Accepted => "accepted",
-                SuggestionDecision::Rejected => "rejected",
-                SuggestionDecision::Proposed if all_ok && has_source => "passed_checks",
-                SuggestionDecision::Proposed => "failed_checks",
-            };
-            let decided = match (item.decision, item.decided_at) {
-                (SuggestionDecision::Accepted, Some(at)) => {
-                    Some(SuggestionDecidedView { accepted: true, by_person: authority_person.clone(), at })
-                }
-                (SuggestionDecision::Rejected, Some(at)) => {
-                    Some(SuggestionDecidedView { accepted: false, by_person: authority_person.clone(), at })
-                }
-                _ => None,
-            };
-            let refusal_reason = if !has_source {
-                Some(non_empty("Blocked by rule C-09: suggestion cites no verified source")?)
-            } else if !all_ok {
-                Some(non_empty("Failed one or more Final Polish verification checks (FR-34, FR-92)")?)
-            } else {
-                None
-            };
-            let sources = item
-                .sources
-                .into_iter()
-                .map(|src| -> Result<SuggestionSourceView, CommandError> {
-                    let clean_ref = strip_path_segments(src.source_ref.as_str())?;
-                    Ok(SuggestionSourceView {
-                        source_ref: clean_ref.clone(),
-                        title: clean_ref,
-                        doc_id: None,
-                        page: src.page,
-                        doc_date: src.doc_date,
-                        stale: src.stale,
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let external_meta = (item.origin == Origin::External)
-                .then(|| -> Result<ExternalMetaView, CommandError> {
-                    Ok(ExternalMetaView {
-                        source: non_empty("Reference Library")?,
-                        jurisdiction: None,
-                        effective_date: None,
-                    })
-                })
-                .transpose()?;
-            suggestions.push(SuggestionView {
-                suggestion_id: item.suggestion_id,
-                req_id: item.req_id,
-                clause_ref: req.clause_ref.clone(),
-                doc_id: req.doc_id,
-                page: req.page,
-                department: sec.department,
-                round: item.round,
-                anchor: item.anchor,
-                original_excerpt: req.quote.clone(),
-                text: item.text,
-                origin: item.origin,
-                external_meta,
-                sources,
-                checks: Some(SuggestionChecksView {
-                    freshness: item.checks.freshness,
-                    confidentiality: item.checks.confidentiality,
-                    consistency: item.checks.consistency,
-                    coverage: item.checks.coverage,
-                }),
-                state: view_state,
-                decided,
-                refusal_reason,
-            });
+            if let Some(view) = build_suggestion_view(&state, item, &authority_person, released)? {
+                suggestions.push(view);
+            }
         }
+        let automation_hygiene = self.build_operational_analytics_view(tender_id)?.automation_hygiene;
         Ok(FinalPolishView {
             tender_id: tender.tender_id,
             tender_title: tender.title,
@@ -745,6 +749,7 @@ impl App {
             overall_basis_points: readiness.basis_points,
             overall_band: readiness.band,
             suggestions,
+            automation_hygiene,
         })
     }
 
@@ -1004,83 +1009,71 @@ impl App {
         })
     }
 
-    /// Pilot metrics and verified local AI model inventory read directly from `kotev_ai::MANIFEST`.
+    /// Pilot metrics, FR-105 ratings, FR-100 evaluator agreement, k-anonymous ROI rollups,
+    /// verified local AI model inventory, and operational telemetry.
     pub fn pilot_metrics(&self, tender_id: WorkpackId) -> Result<PilotMetricsView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let _ = self.tender(tender_id)?;
-        let measured_on: PlainDate = "2026-12-19".parse().map_err(|_| INVALID)?;
-        let models = MANIFEST
-            .iter()
-            .map(|entry| -> Result<ModelInventoryView, CommandError> {
-                let role_label = match entry.role {
-                    ModelRole::Generation(Tier::Ram8Gb) => "Local generation (8 GB tier)",
-                    ModelRole::Generation(Tier::Ram16Gb) => "Local generation (16 GB tier)",
-                    ModelRole::Generation(Tier::Ram32Gb) => "Local generation (32 GB tier)",
-                    ModelRole::Embedding => "Local semantic embeddings (1,024-dim cosine)",
-                };
-                let (pin_state, sha256_prefix, size_mb, status_note) = match entry.pin {
-                    Pin::Sha256 { hex, size_bytes } => {
-                        let mb = u32::try_from((size_bytes + 500_000) / 1_000_000).ok();
-                        let prefix = hex.get(..12).map(non_empty).transpose()?;
-                        let note = if entry.role == ModelRole::Embedding {
-                            "Pinned SHA-256 verified (ADR-0057, 100+ languages)"
-                        } else {
-                            "Pinned SHA-256 verified on CPU (5.43 tok/s median)"
-                        };
-                        ("pinned", prefix, mb, note)
-                    }
-                    Pin::Unset => ("unpinned", None, None, "Unpinned: refused until reviewed GGUF hash is recorded"),
-                };
-                Ok(ModelInventoryView {
-                    name: non_empty(entry.file_name)?,
-                    role: non_empty(role_label)?,
-                    licence: non_empty(entry.licence)?,
-                    pin_state,
-                    sha256_prefix,
-                    size_mb,
-                    status_note: non_empty(status_note)?,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let ratings = self.store.match_ratings(tender_id)?;
-        let useful_forgotten = ratings
+        let ai_telemetry = self.build_ai_telemetry_views()?;
+        let models = build_model_inventory(&ai_telemetry)?;
+        let useful_forgotten = self
+            .store
+            .match_ratings(tender_id)?
             .into_iter()
             .filter_map(|r| {
                 let dept = parse_department_name(&r.department)?;
-                let useful_known = r.useful.saturating_sub(r.forgotten);
                 Some(DepartmentUsefulView {
                     department: dept,
-                    useful_known,
+                    useful_known: r.useful.saturating_sub(r.forgotten),
                     useful_forgotten: r.forgotten,
                     not_useful: r.total.saturating_sub(r.useful),
                     total_rated: r.total,
                 })
             })
             .collect::<Vec<_>>();
-        let has_pilot_records = !useful_forgotten.is_empty() || !self.store.success_logs()?.is_empty();
+        let (dept_roi_rollups, suppressed_roi_cohorts) = self.build_dept_roi_rollups()?;
+        let evaluator_agreement = self
+            .store
+            .evaluator_scorecards()?
+            .into_iter()
+            .map(|c| -> Result<EvaluatorAgreementView, CommandError> {
+                Ok(EvaluatorAgreementView {
+                    tender_label: non_empty(&c.tender_label)?,
+                    rail_basis_points: c.rail_basis_points,
+                    rail_band: c.rail_band,
+                    blind_evaluator_basis_points: c.blind_evaluator_basis_points,
+                    blind_evaluator_band: c.blind_evaluator_band,
+                    gates_matched: c.gates_matched,
+                    delta_bp: i32::from(c.rail_basis_points) - i32::from(c.blind_evaluator_basis_points),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let evaluator_summary = build_evaluator_summary(&evaluator_agreement);
+        let benchmark_runs = build_benchmark_runs(self.store.eval_runs()?)?;
+        let operational_analytics = self.build_operational_analytics_view(tender_id)?;
+        let has_pilot_evidence = !useful_forgotten.is_empty()
+            || !evaluator_agreement.is_empty()
+            || !dept_roi_rollups.is_empty()
+            || benchmark_runs.iter().any(|r| r.dataset_kind == "pilot");
+        let dataset_note = if has_pilot_evidence {
+            "Live pilot ratings, blind evaluator scorecards, or imported pilot benchmarks from this PC. Any benchmark row labelled Synthetic reflects golden test fixtures, never live bids."
+        } else {
+            "No live pilot ratings or blind evaluator scorecards recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance."
+        };
         Ok(PilotMetricsView {
-            dataset_kind: if has_pilot_records { "pilot" } else { "synthetic" },
-            dataset_note: non_empty(if has_pilot_records {
-                "Live pilot match ratings and Success Log records from this PC combined with kotev_ai::MANIFEST."
-            } else {
-                "No production tenders have run on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; CPU benchmark rows reflect verified local runs."
-            })?,
+            dataset_kind: if has_pilot_evidence { "pilot" } else { "synthetic" },
+            dataset_note: non_empty(dataset_note)?,
             useful_forgotten,
-            evaluator_agreement: Vec::new(),
-            benchmark_runs: vec![BenchmarkRunView {
-                fixture_id: non_empty("t01-t03 synthetic golden suite")?,
-                mode: non_empty("Qwen3-8B Q4_K_M (CPU)")?,
-                requirements_scored: 108,
-                confident_wrong_met: 0,
-                decoy_passed: 23,
-                decoy_total: 23,
-                median_tok_s_hundredths: Some(543),
-                peak_rss_mib: Some(9070),
-                measured_on,
-            }],
+            dept_roi_rollups,
+            suppressed_roi_cohorts,
+            evaluator_agreement,
+            evaluator_summary,
+            benchmark_runs,
             models,
+            ai_telemetry,
+            operational_analytics,
         })
     }
 
@@ -1088,15 +1081,50 @@ impl App {
     pub fn heritage_search(&self, tender_id: WorkpackId, query: &str) -> Result<HeritageSearchView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let _ = workspace(&state, key_id)?;
+        let ws = workspace(&state, key_id)?;
+        let dept_str = match ws.section.department {
+            Department::QaQc => "qa_qc",
+            Department::Hse => "hse",
+            Department::Finance => "finance",
+            Department::CoreTechnical => "core_technical",
+            Department::LegalHrNationalContent => "legal_hr_national_content",
+        };
+        let saved_ratings = self.store.match_ratings_for_department(tender_id, dept_str)?;
         let trimmed = query.trim();
         let embedder = self.embedder_client();
         let (fused, used_vector) = if trimmed.is_empty() {
             (Vec::new(), false)
         } else if let Some(client) = embedder.as_ref() {
+            let started = Instant::now();
             match hybrid_search(self.store.as_ref(), Some(client as &dyn Embedder), trimmed, 20) {
-                Ok(hits) => (hits, true),
-                Err(_) => (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false),
+                Ok(hits) => {
+                    let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
+                        ts: self.clock.now(),
+                        operation_name: "embeddings".to_owned(),
+                        model_name: "bge-m3-q8_0.gguf".to_owned(),
+                        input_tokens: approx_tokens(trimmed),
+                        output_tokens: 0,
+                        duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+                        ttft_ms: None,
+                        error_type: None,
+                        rss_mib: None,
+                    });
+                    (hits, true)
+                }
+                Err(err) => {
+                    let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
+                        ts: self.clock.now(),
+                        operation_name: "embeddings".to_owned(),
+                        model_name: "bge-m3-q8_0.gguf".to_owned(),
+                        input_tokens: approx_tokens(trimmed),
+                        output_tokens: 0,
+                        duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+                        ttft_ms: None,
+                        error_type: Some(format!("{:?}", err.kind)),
+                        rss_mib: None,
+                    });
+                    (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false)
+                }
             }
         } else {
             (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false)
@@ -1112,6 +1140,7 @@ impl App {
             let rrf_score_bp = scaled as u16;
             let excerpt_raw: String = chunk.text.chars().take(400).collect();
             let title = strip_path_segments(&chunk.file_name)?;
+            let rated = saved_ratings.get(chunk.sha256.as_str()).copied();
             hits.push(HeritageHitView {
                 hit_id: self.ids.next(),
                 title,
@@ -1129,6 +1158,8 @@ impl App {
                 lexical_rank: entry.keyword_rank,
                 semantic_rank: entry.vector_rank,
                 content_hash: chunk.sha256.clone(),
+                rated_useful: rated.map(|(u, _)| u),
+                rated_forgotten: rated.map(|(_, f)| f),
             });
         }
         let engine = if used_vector {
@@ -1271,7 +1302,7 @@ impl App {
     /// The tender with this ID among the Work Packs this PC holds; its ID is its Work Pack's.
     /// Of a shredded tender the store keeps only a tombstone, which is how the interface can
     /// say what happened to it.
-    fn tender(&self, tender_id: WorkpackId) -> Result<(WorkpackId, TenderState), CommandError> {
+    pub(crate) fn tender(&self, tender_id: WorkpackId) -> Result<(WorkpackId, TenderState), CommandError> {
         if self.store.shredded(tender_id)?.is_some() {
             return Err(CommandError::new(ErrorCode::Shredded));
         }
@@ -1338,7 +1369,179 @@ fn non_empty(text: &str) -> Result<NonEmptyText, CommandError> {
     NonEmptyText::new(text).map_err(|_| INVALID)
 }
 
-fn parse_department_name(value: &str) -> Option<Department> {
+fn build_suggestion_view(
+    state: &TenderState,
+    item: kotev_store::StoredSuggestion,
+    authority_person: &NonEmptyText,
+    released: bool,
+) -> Result<Option<SuggestionView>, CommandError> {
+    let Some(req) = state.requirements.get(&item.req_id) else { return Ok(None) };
+    let Some(sec) = state.sections.get(&req.section_id) else { return Ok(None) };
+    let all_ok = item.checks.all_passed();
+    let has_source = !item.sources.is_empty();
+    let view_state = match item.decision {
+        SuggestionDecision::Accepted if released => "released",
+        SuggestionDecision::Accepted => "accepted",
+        SuggestionDecision::Rejected => "rejected",
+        SuggestionDecision::Proposed if all_ok && has_source => "passed_checks",
+        SuggestionDecision::Proposed => "failed_checks",
+    };
+    let decided = match (item.decision, item.decided_at) {
+        (SuggestionDecision::Accepted, Some(at)) => {
+            Some(SuggestionDecidedView { accepted: true, by_person: authority_person.clone(), at })
+        }
+        (SuggestionDecision::Rejected, Some(at)) => {
+            Some(SuggestionDecidedView { accepted: false, by_person: authority_person.clone(), at })
+        }
+        _ => None,
+    };
+    let refusal_reason = if !has_source {
+        Some(non_empty("Blocked by rule C-09: suggestion cites no verified source")?)
+    } else if !all_ok {
+        Some(non_empty("Failed one or more Final Polish verification checks (FR-34, FR-92)")?)
+    } else {
+        None
+    };
+    let sources = item
+        .sources
+        .into_iter()
+        .map(|src| -> Result<SuggestionSourceView, CommandError> {
+            let clean_ref = strip_path_segments(src.source_ref.as_str())?;
+            Ok(SuggestionSourceView {
+                source_ref: clean_ref.clone(),
+                title: clean_ref,
+                doc_id: None,
+                page: src.page,
+                doc_date: src.doc_date,
+                stale: src.stale,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let external_meta = (item.origin == Origin::External)
+        .then(|| -> Result<ExternalMetaView, CommandError> {
+            Ok(ExternalMetaView { source: non_empty("Reference Library")?, jurisdiction: None, effective_date: None })
+        })
+        .transpose()?;
+    Ok(Some(SuggestionView {
+        suggestion_id: item.suggestion_id,
+        req_id: item.req_id,
+        clause_ref: req.clause_ref.clone(),
+        doc_id: req.doc_id,
+        page: req.page,
+        department: sec.department,
+        round: item.round,
+        anchor: item.anchor,
+        original_excerpt: req.quote.clone(),
+        text: item.text,
+        origin: item.origin,
+        external_meta,
+        sources,
+        checks: Some(SuggestionChecksView {
+            freshness: item.checks.freshness,
+            confidentiality: item.checks.confidentiality,
+            consistency: item.checks.consistency,
+            coverage: item.checks.coverage,
+        }),
+        state: view_state,
+        decided,
+        refusal_reason,
+    }))
+}
+
+fn build_benchmark_runs(
+    persisted_runs: Vec<kotev_store::StoredEvalRun>,
+) -> Result<Vec<BenchmarkRunView>, CommandError> {
+    if persisted_runs.is_empty() {
+        let measured_on: PlainDate = "2026-12-19".parse().map_err(|_| INVALID)?;
+        return Ok(vec![BenchmarkRunView {
+            fixture_id: non_empty("t01-t03 synthetic golden suite")?,
+            dataset_kind: "synthetic",
+            mode: non_empty("Qwen3-8B Q4_K_M (CPU)")?,
+            requirements_scored: 108,
+            confident_wrong_met: 0,
+            decoy_passed: 23,
+            decoy_total: 23,
+            median_tok_s_hundredths: Some(543),
+            peak_rss_mib: Some(9070),
+            brier_bp: None,
+            ece_bp: None,
+            macro_f1_bp: None,
+            measured_on,
+        }]);
+    }
+    persisted_runs
+        .into_iter()
+        .map(|r| -> Result<BenchmarkRunView, CommandError> {
+            Ok(BenchmarkRunView {
+                fixture_id: non_empty(&r.fixture_id)?,
+                dataset_kind: if r.dataset_kind == "pilot" { "pilot" } else { "synthetic" },
+                mode: non_empty(&r.mode)?,
+                requirements_scored: r.requirements_scored,
+                confident_wrong_met: r.confident_wrong_met,
+                decoy_passed: r.decoy_passed,
+                decoy_total: r.decoy_total,
+                median_tok_s_hundredths: r.median_tok_s_hundredths,
+                peak_rss_mib: r.peak_rss_mib,
+                brier_bp: r.brier_bp,
+                ece_bp: r.ece_bp,
+                macro_f1_bp: r.macro_f1_bp,
+                measured_on: r.measured_on,
+            })
+        })
+        .collect()
+}
+
+fn build_model_inventory(ai_telemetry: &[AiModelTelemetryView]) -> Result<Vec<ModelInventoryView>, CommandError> {
+    MANIFEST
+        .iter()
+        .map(|entry| -> Result<ModelInventoryView, CommandError> {
+            let role_label = match entry.role {
+                ModelRole::Generation(Tier::Ram8Gb) => "Local generation (8 GB tier)",
+                ModelRole::Generation(Tier::Ram16Gb) => "Local generation (16 GB tier)",
+                ModelRole::Generation(Tier::Ram32Gb) => "Local generation (32 GB tier)",
+                ModelRole::Embedding => "Local semantic embeddings (1,024-dim cosine)",
+            };
+            let live_tok_s = ai_telemetry
+                .iter()
+                .find(|t| t.model_name.as_str() == entry.file_name)
+                .and_then(|t| t.median_tok_s_hundredths);
+            let (pin_state, sha256_prefix, size_mb, status_note) = match entry.pin {
+                Pin::Sha256 { hex, size_bytes } => {
+                    let mb = u32::try_from((size_bytes + 500_000) / 1_000_000).ok();
+                    let prefix = hex.get(..12).map(non_empty).transpose()?;
+                    let note = if let Some(hundredths) = live_tok_s {
+                        format!(
+                            "Pinned SHA-256 verified ({}.{:02} tok/s median observed on this PC)",
+                            hundredths / 100,
+                            hundredths % 100
+                        )
+                    } else if entry.role == ModelRole::Embedding {
+                        "Pinned SHA-256 verified (ADR-0057, 100+ languages)".to_owned()
+                    } else if entry.role == ModelRole::Generation(Tier::Ram16Gb) {
+                        "Pinned SHA-256 verified on reference CPU suite (5.43 tok/s median)".to_owned()
+                    } else {
+                        "Pinned SHA-256 verified (unmeasured on this PC)".to_owned()
+                    };
+                    ("pinned", prefix, mb, note)
+                }
+                Pin::Unset => {
+                    ("unpinned", None, None, "Unpinned: refused until reviewed GGUF hash is recorded".to_owned())
+                }
+            };
+            Ok(ModelInventoryView {
+                name: non_empty(entry.file_name)?,
+                role: non_empty(role_label)?,
+                licence: non_empty(entry.licence)?,
+                pin_state,
+                sha256_prefix,
+                size_mb,
+                status_note: non_empty(&status_note)?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn parse_department_name(value: &str) -> Option<Department> {
     match value {
         "qa_qc" => Some(Department::QaQc),
         "hse" => Some(Department::Hse),

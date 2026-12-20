@@ -471,6 +471,7 @@ export function sampleWorld(): MemoryWorld {
       app_lock: { configured: false, locked: false, timeout_minutes: 15 },
       activation_challenge: "KOTEV-7H29-8P4M-9X1Q-4T8N-2B6R-5C3W-1D9J-6F4K-3L7P-8M2S-9V5Z",
       audit_chain_valid: true,
+      audit_records_verified: 42,
       external_send_count: 0,
       heritage_scopes: [
         { scope_id: "scope-epc", display_name: "2024-2026-EPC", rule: "allow", updated_at: created },
@@ -496,10 +497,25 @@ export function sampleWorld(): MemoryWorld {
           outcome: "won",
           score_bps: 9920,
           debrief: "Full technical & HSE score; bid bond verified 72h early.",
+          pack_loaded_at: ms("2026-10-20T09:00:00Z"),
+          first_draft_at: ms("2026-10-24T11:30:00Z"),
+          go_reached_at: ms("2026-11-10T16:00:00Z"),
+          approved_at: ms("2026-11-12T10:00:00Z"),
+          submitted_at: ms("2026-11-13T14:00:00Z"),
           baseline_hours: 160,
           actual_hours: 34,
           hours_saved: 126,
+          hours_delta: 126,
           recorded_at: ms("2026-11-18T14:00:00Z"),
+          buyer: "Delta Gas Infrastructure Ltd",
+          jurisdiction: "Nigeria",
+          contract_value_band: "$50M-$100M",
+          currency: "USD",
+          loss_reason_code: null,
+          addendum_count: 1,
+          deadline_revision_count: 0,
+          override_count: 0,
+          gate_blocks_at_submit: 0,
         },
       ],
     },
@@ -569,6 +585,10 @@ const NEEDS_ENROLMENT = new Set([
   "toggle_critical_flag",
   "ingest_document_text",
   "override_requirement",
+  "rate_heritage_match",
+  "import_evaluator_scorecards",
+  "import_eval_report",
+  "export_analytics_bundle",
 ]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
@@ -930,6 +950,9 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
   const debrief = String(args?.debrief).trim();
   const baselineHours = Number(args?.baselineHours);
   const actualHours = Number(args?.actualHours);
+  const contractValueBand = (args?.contractValueBand ?? null) as string | null;
+  const currency = (args?.currency ?? null) as string | null;
+  const lossReasonCode = (args?.lossReasonCode ?? null) as string | null;
   if (outcome === "no_bid" && world.desk.tender.status === "submitted") {
     throw refusal("refused");
   }
@@ -941,7 +964,7 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
     throw refusal("refused");
   }
   world.desk.tender.status = "closed";
-  world.desk.tender.outcome = outcome === "no_bid" ? "withdrawn" : outcome;
+  world.desk.tender.outcome = outcome;
   world.desk.tender.closed_at = SAMPLE_NOW;
   world.operations.success_log.unshift({
     tender_id: world.desk.tender.tender_id,
@@ -949,12 +972,226 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
     outcome,
     score_bps: world.desk.readiness.basis_points,
     debrief,
+    pack_loaded_at: world.desk.tender.created_at,
+    first_draft_at: created + 86_400_000,
+    go_reached_at: null,
+    approved_at: null,
+    submitted_at: world.desk.tender.submitted_at,
     baseline_hours: baselineHours,
     actual_hours: actualHours,
     hours_saved: Math.max(0, baselineHours - actualHours),
+    hours_delta: baselineHours - actualHours,
     recorded_at: SAMPLE_NOW,
+    buyer: world.desk.tender.buyer,
+    jurisdiction: world.desk.tender.jurisdiction,
+    contract_value_band: contractValueBand,
+    currency,
+    loss_reason_code: lossReasonCode,
+    addendum_count: world.readinessDetail.documents.filter((d) => d.kind === "addendum").length,
+    deadline_revision_count: world.readinessDetail.deadline_changes.length,
+    override_count: world.desk.requirements.filter((q) => q.override_reason !== null).length,
+    gate_blocks_at_submit: world.desk.readiness.sections.reduce((acc, s) => acc + s.gate_open, 0),
   });
   return syncOperationsSnapshot(world);
+}
+
+function recordRatingCount(world: MemoryWorld, department: string, useful: boolean, forgotten: boolean) {
+  const existing = world.pilotMetrics.useful_forgotten.find((row) => row.department === department);
+  if (existing) {
+    if (useful && forgotten) existing.useful_forgotten += 1;
+    else if (useful) existing.useful_known += 1;
+    else existing.not_useful += 1;
+    existing.total_rated += 1;
+    return;
+  }
+  world.pilotMetrics.useful_forgotten.push({
+    department: department as MemoryWorld["pilotMetrics"]["useful_forgotten"][number]["department"],
+    useful_known: useful && !forgotten ? 1 : 0,
+    useful_forgotten: useful && forgotten ? 1 : 0,
+    not_useful: useful ? 0 : 1,
+    total_rated: 1,
+  });
+}
+
+function handleRateHeritageMatch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const ws = ownWorkspace(world);
+  const contentHash = String(args?.contentHash ?? "");
+  const useful = Boolean(args?.useful);
+  const forgotten = Boolean(args?.forgotten);
+  if (forgotten && !useful) throw refusal("invalid");
+  for (const hit of world.heritageCorpus[ws.section.department] ?? []) {
+    if (hit.content_hash === contentHash) {
+      hit.rated_useful = useful;
+      hit.rated_forgotten = forgotten;
+    }
+  }
+  recordRatingCount(world, ws.section.department, useful, forgotten);
+  return { content_hash: contentHash, department: ws.section.department, useful, forgotten };
+}
+
+type ScorecardInputRow = {
+  tender_label: string;
+  rail_basis_points: number;
+  rail_band: "go" | "intermediate" | "no_go";
+  blind_evaluator_basis_points: number;
+  blind_evaluator_band: "go" | "intermediate" | "no_go";
+  gates_matched: boolean;
+};
+
+function isSafeLabel(label: string): boolean {
+  return label.length > 0 && !label.includes("/") && !label.includes("\\");
+}
+
+function isValidBp(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= 10_000;
+}
+
+function parseJsonScorecards(payload: string): ScorecardInputRow[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(payload);
+  } catch {
+    throw refusal("invalid");
+  }
+  if (!Array.isArray(raw) || raw.length === 0) throw refusal("invalid");
+  const parsed: ScorecardInputRow[] = [];
+  for (const item of raw as ScorecardInputRow[]) {
+    if (!isSafeLabel(item.tender_label ?? "") || !isValidBp(item.rail_basis_points)) {
+      throw refusal("invalid");
+    }
+    parsed.push(item);
+  }
+  return parsed;
+}
+
+function parseCsvScorecardLine(line: string): ScorecardInputRow {
+  const cols = line.split(",").map((c) => c.trim());
+  const [label, railStr, railBand, blindStr, blindBand, gatesStr] = cols;
+  if (cols.length !== 6 || !label || !railStr || !railBand || !blindStr || !blindBand || !gatesStr) {
+    throw refusal("invalid");
+  }
+  const railBp = Number.parseInt(railStr, 10);
+  const blindBp = Number.parseInt(blindStr, 10);
+  if (!isSafeLabel(label) || !isValidBp(railBp) || !isValidBp(blindBp)) {
+    throw refusal("invalid");
+  }
+  return {
+    tender_label: label,
+    rail_basis_points: railBp,
+    rail_band: railBand as ScorecardInputRow["rail_band"],
+    blind_evaluator_basis_points: blindBp,
+    blind_evaluator_band: blindBand as ScorecardInputRow["blind_evaluator_band"],
+    gates_matched: gatesStr.toLowerCase() === "true" || gatesStr === "1",
+  };
+}
+
+function parseCsvScorecards(payload: string): ScorecardInputRow[] {
+  const lines = payload
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const dataLines = lines[0]?.split(",")[0]?.trim().toLowerCase() === "tender_label" ? lines.slice(1) : lines;
+  if (dataLines.length === 0) throw refusal("invalid");
+  return dataLines.map(parseCsvScorecardLine);
+}
+
+function recomputeEvaluatorSummary(world: MemoryWorld) {
+  const all = world.pilotMetrics.evaluator_agreement;
+  const count = Math.max(1, all.length);
+  const absSum = all.reduce((a, r) => a + Math.abs(r.delta_bp), 0);
+  const signedSum = all.reduce((a, r) => a + r.delta_bp, 0);
+  world.pilotMetrics.evaluator_summary = {
+    tender_count: all.length,
+    mean_abs_delta_bp: Math.trunc(absSum / count),
+    signed_bias_bp: Math.trunc(signedSum / count),
+    gates_matched_count: all.filter((r) => r.gates_matched).length,
+    cohens_kappa_thousandths: 1000,
+  };
+}
+
+function handleImportScorecards(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const format = String(args?.format ?? "").toLowerCase();
+  const payload = String(args?.payload ?? "").trim();
+  if (!payload) throw refusal("invalid");
+  let parsed: ScorecardInputRow[];
+  if (format === "json") parsed = parseJsonScorecards(payload);
+  else if (format === "csv") parsed = parseCsvScorecards(payload);
+  else throw refusal("invalid");
+
+  for (const row of parsed) {
+    const idx = world.pilotMetrics.evaluator_agreement.findIndex((e) => e.tender_label === row.tender_label);
+    const view = { ...row, delta_bp: row.rail_basis_points - row.blind_evaluator_basis_points };
+    if (idx >= 0) world.pilotMetrics.evaluator_agreement[idx] = view;
+    else world.pilotMetrics.evaluator_agreement.unshift(view);
+  }
+  recomputeEvaluatorSummary(world);
+  world.pilotMetrics.dataset_kind = "pilot";
+  return { imported: parsed.length, total_scorecards: world.pilotMetrics.evaluator_agreement.length };
+}
+
+function handleImportEvalReport(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const rawPayload = String(args?.payload ?? "").trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawPayload);
+  } catch {
+    throw refusal("invalid");
+  }
+  if (!parsed || typeof parsed !== "object") throw refusal("invalid");
+  const datasetKind = String(args?.datasetKind ?? "synthetic") === "pilot" ? "pilot" : "synthetic";
+  if (datasetKind === "pilot") world.pilotMetrics.dataset_kind = "pilot";
+  world.pilotMetrics.benchmark_runs.unshift({
+    fixture_id: "kotev-eval imported run",
+    dataset_kind: datasetKind,
+    mode: String(args?.mode ?? "Local CPU"),
+    requirements_scored: 108,
+    confident_wrong_met: 0,
+    decoy_passed: 23,
+    decoy_total: 23,
+    median_tok_s_hundredths: (args?.medianToksHundredths ?? null) as number | null,
+    peak_rss_mib: (args?.peakRssMib ?? null) as number | null,
+    brier_bp: 180,
+    ece_bp: 120,
+    macro_f1_bp: 9850,
+    measured_on: String(args?.measuredOn ?? "2026-12-20"),
+  });
+  return world.pilotMetrics;
+}
+
+function handleExportAnalyticsBundle(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const format = String(args?.format ?? "").toLowerCase();
+  if (format !== "json" && format !== "csv") throw refusal("invalid");
+  const payload =
+    format === "json"
+      ? JSON.stringify(
+          {
+            schema_version: 1,
+            generated_at: SAMPLE_NOW,
+            tender_id: world.desk.tender.tender_id,
+            dataset_kind: world.pilotMetrics.dataset_kind,
+            evaluator_summary: world.pilotMetrics.evaluator_summary,
+            operational_analytics: world.pilotMetrics.operational_analytics,
+          },
+          null,
+          2,
+        )
+      : [
+          "section,key,metric,value",
+          `portfolio,outcomes,total_logged,${world.operations.success_log.length}`,
+          `advisory,current,open_gates,${world.readinessDetail.bid_advisory.open_gate_count}`,
+          `evaluator,summary,tender_count,${world.pilotMetrics.evaluator_summary.tender_count}`,
+        ].join("\n");
+  return {
+    format: format as "json" | "csv",
+    generated_at: SAMPLE_NOW,
+    device_id: id(90),
+    payload_sha256: hash("ee"),
+    signature_hex: "f".repeat(128),
+    payload,
+  };
 }
 
 export function memoryCore(world: MemoryWorld): MemoryCore {
@@ -1112,6 +1349,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
         files_skipped_unchanged: allowedCount * 3,
         files_skipped_private: allowedCount,
         files_locked: 0,
+        files_failed: 0,
         chunks_written: allowedCount * 14,
       };
       world.operations.in_app_alerts.unshift({
@@ -1149,6 +1387,19 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       target.override_reason = reason;
       recomputeWorldReadiness(world);
       return syncOperationsSnapshot(world);
+    },
+    rate_heritage_match: (args) => {
+      checkTenderId(world, args);
+      return handleRateHeritageMatch(world, args);
+    },
+    import_evaluator_scorecards: (args) => handleImportScorecards(world, args),
+    import_eval_report: (args) => {
+      checkTenderId(world, args);
+      return handleImportEvalReport(world, args);
+    },
+    export_analytics_bundle: (args) => {
+      checkTenderId(world, args);
+      return handleExportAnalyticsBundle(world, args);
     },
   };
   const transport: Transport = async (command, args) => {

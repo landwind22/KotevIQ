@@ -192,11 +192,19 @@ async fn registry_hot_reloads_on_disk_change_and_metrics_exposes_counters() {
         .await
         .unwrap();
     assert_eq!(metrics_resp.status(), StatusCode::OK);
+    assert_eq!(
+        metrics_resp.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/openmetrics-text; version=1.0.0; charset=utf-8")
+    );
     let body = http_body_util::BodyExt::collect(metrics_resp.into_body()).await.unwrap().to_bytes();
     let text = String::from_utf8(body.to_vec()).unwrap();
-    assert!(text.contains("kotev_workpack_requests_total 2"));
-    assert!(text.contains("kotev_workpack_puts_created_total 0"));
-    assert!(text.contains("kotev_workpack_registry_reload_errors_total 0"));
+    // /healthz and /metrics must not pollute kotev_workpack_requests_total.
+    assert!(text.contains("kotev_workpack_requests_total 0\n"), "{text}");
+    assert!(text.contains("kotev_workpack_puts_created_total 0\n"));
+    assert!(text.contains("kotev_workpack_registry_reload_errors_total 0\n"));
+    assert!(text.contains("kotev_workpack_http_request_duration_seconds_count 0\n"));
+    assert!(text.contains("kotev_workpack_http_body_bytes_count 0\n"));
+    assert!(text.ends_with("# EOF\n"));
 
     let guarded_app = App::with_options(
         RegistrySource::from_static(
@@ -224,6 +232,28 @@ async fn registry_hot_reloads_on_disk_change_and_metrics_exposes_counters() {
         .await
         .unwrap();
     assert_eq!(authed.status(), StatusCode::OK);
+
+    // SiaStore surfaces Sia GC and tamper counters on /metrics.
+    let sia_client = Arc::new(kotev_workpack_api::sia_store::InMemorySiaClient::new(
+        kotev_workpack_api::sia_store::SiaConfig::default(),
+    ));
+    let sia_store = Arc::new(kotev_workpack_api::sia_store::SiaStore::in_memory(sia_client).unwrap());
+    let sia_app = App::new(
+        kotev_workpack_api::Registry::from_json(&serde_json::to_vec(&updated).unwrap()).unwrap(),
+        sia_store,
+        Arc::new(|| 1_700_000_000_000),
+    );
+    let sia_metrics = router(sia_app)
+        .oneshot(axum::http::Request::builder().uri("/metrics").body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sia_metrics.status(), StatusCode::OK);
+    let sia_text =
+        String::from_utf8(http_body_util::BodyExt::collect(sia_metrics.into_body()).await.unwrap().to_bytes().to_vec())
+            .unwrap();
+    assert!(sia_text.contains("kotev_workpack_sia_pending_unpins 0\n"));
+    assert!(sia_text.contains("kotev_workpack_sia_gc_drained_total 0\n"));
+    assert!(sia_text.contains("kotev_workpack_sia_tamper_detected_total 0\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

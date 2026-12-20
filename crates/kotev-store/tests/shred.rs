@@ -102,6 +102,16 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
             baseline_hours: 120,
             actual_hours: 20,
             recorded_at: now(),
+            buyer: None,
+            jurisdiction: None,
+            contract_value_band: None,
+            currency: None,
+            loss_reason_code: None,
+            addendum_count: 0,
+            deadline_revision_count: 0,
+            override_count: 0,
+            gate_blocks_at_submit: 0,
+            dept_scores_json: None,
         })
         .unwrap();
     store.keep(workpack(51), fixtures::version(900), b"sealed", OTHER_DRAFT).unwrap();

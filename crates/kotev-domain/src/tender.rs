@@ -176,6 +176,7 @@ pub enum Outcome {
     Won,
     Lost,
     Withdrawn,
+    NoBid,
     NoDecision,
 }
 

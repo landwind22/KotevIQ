@@ -18,7 +18,9 @@
       "rrf_score_bp": 10000,
       "lexical_rank": 1,
       "semantic_rank": null,
-      "content_hash": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+      "content_hash": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+      "rated_useful": null,
+      "rated_forgotten": null
     }
   ]
 }

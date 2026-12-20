@@ -691,9 +691,8 @@ impl TenderState {
     fn record_outcome(&mut self, author: &Author, at: UtcMillis, e: OutcomeRecorded) -> Result<(), DomainError> {
         require_authority(author)?;
         let status = self.tender()?.status;
-        // Before submission the only outcome is to withdraw, which is how a client closes early (FR-88).
-        let allowed = status == TenderStatus::Submitted
-            || (BEFORE_SUBMISSION.contains(&status) && e.outcome == Outcome::Withdrawn);
+        let allowed = (status == TenderStatus::Submitted && e.outcome != Outcome::NoBid)
+            || (BEFORE_SUBMISSION.contains(&status) && matches!(e.outcome, Outcome::Withdrawn | Outcome::NoBid));
         if !allowed {
             return Err(DomainError::WrongTenderState);
         }

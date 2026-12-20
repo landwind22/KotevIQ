@@ -137,6 +137,14 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+/// Optional backend storage telemetry exposed on `/metrics`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StoreMetricsSnapshot {
+    pub pending_unpins: u64,
+    pub gc_drained_total: u64,
+    pub tamper_detected_total: u64,
+}
+
 /// Immutable object storage, one namespace per Work Pack.
 ///
 /// This is the seam for production storage: S3-compatible objects (`SeaweedFS` or Garage) for
@@ -165,6 +173,10 @@ pub trait Store: Send + Sync {
     fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError>;
     /// Removes every object of the Work Pack and refuses new ones from then on.
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError>;
+    /// Optional backend-specific metrics (e.g. Sia GC queue depth and tamper counter).
+    fn metrics_snapshot(&self) -> Option<StoreMetricsSnapshot> {
+        None
+    }
 }
 
 /// The `stored_at` for a new entry: the clock, unless that would not sort after the newest entry.

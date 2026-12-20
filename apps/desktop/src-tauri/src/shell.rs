@@ -332,6 +332,7 @@ async fn run_heritage_index(core: State<'_, Core>) -> Result<WireReply, CommandE
 
 #[tauri::command]
 #[specta::specta]
+#[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
 async fn record_outcome(
     core: State<'_, Core>,
     tender_id: String,
@@ -339,9 +340,24 @@ async fn record_outcome(
     debrief: String,
     baseline_hours: u32,
     actual_hours: u32,
+    contract_value_band: Option<String>,
+    currency: Option<String>,
+    loss_reason_code: Option<String>,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.record_outcome_view(tender_id, &outcome, &debrief, baseline_hours, actual_hours)).await
+    on_core(core, move |app| {
+        app.record_outcome_detailed_view(
+            tender_id,
+            &outcome,
+            &debrief,
+            baseline_hours,
+            actual_hours,
+            contract_value_band.as_deref(),
+            currency.as_deref(),
+            loss_reason_code.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -398,6 +414,70 @@ async fn override_requirement(
     let status = parse_req_status(&status)?;
     let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
     on_core(core, move |app| app.override_requirement_view(tender_id, req_id, status, reason)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn rate_heritage_match(
+    core: State<'_, Core>,
+    tender_id: String,
+    content_hash: String,
+    useful: bool,
+    forgotten: bool,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let content_hash = Sha256Hex::parse(&content_hash).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.rate_heritage_match(tender_id, content_hash, useful, forgotten)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn import_evaluator_scorecards(
+    core: State<'_, Core>,
+    format: String,
+    payload: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.import_evaluator_scorecards(&format, &payload)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+#[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
+async fn import_eval_report(
+    core: State<'_, Core>,
+    tender_id: String,
+    payload: String,
+    dataset_kind: String,
+    mode: String,
+    measured_on: String,
+    median_toks_hundredths: Option<u32>,
+    peak_rss_mib: Option<u32>,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let measured_on: PlainDate = parse(&measured_on)?;
+    on_core(core, move |app| {
+        app.import_eval_report(
+            tender_id,
+            &payload,
+            &dataset_kind,
+            &mode,
+            measured_on,
+            median_toks_hundredths,
+            peak_rss_mib,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn export_analytics_bundle(
+    core: State<'_, Core>,
+    tender_id: String,
+    format: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.export_analytics_bundle(tender_id, &format)).await
 }
 
 /// The only two programs the app may start.
@@ -505,7 +585,11 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         toggle_critical_flag,
         app_lock_action,
         ingest_document_text,
-        override_requirement
+        override_requirement,
+        rate_heritage_match,
+        import_evaluator_scorecards,
+        import_eval_report,
+        export_analytics_bundle
     ])
 }
 
@@ -591,5 +675,9 @@ mod tests {
         assert!(ts.contains("operations_overview"));
         assert!(ts.contains("confirm_or_change_deadline"));
         assert!(ts.contains("release_bid"));
+        assert!(ts.contains("rate_heritage_match"));
+        assert!(ts.contains("import_evaluator_scorecards"));
+        assert!(ts.contains("import_eval_report"));
+        assert!(ts.contains("export_analytics_bundle"));
     }
 }

@@ -94,6 +94,10 @@ targets, which gate.
 | Decoys | decoy questions answered `not_found`, out of decoy questions |
 | Correct answers | questions answered with the expected status and, unless a decoy, citing an extraction that matches the expected reference; out of all questions |
 | Confident wrong "met" | wrong answers whose status is `met` at medium or high confidence |
+| Wilson 95% confidence intervals | exact binomial Wilson 95% intervals (`[low_pct, high_pct]`) reported on answers, mandatory recall, precision, and department routing |
+| Calibration (Brier score & ECE) | Brier score and Expected Calibration Error across confidence buckets (`low` = 0.35, `medium` = 0.65, `high` = 0.90) for answer correctness |
+| Per-department F1 & macro-F1 | per-department TP/FP/FN precision, recall, F1, and unweighted macro-F1 across all 5 EPC departments |
+| Cohen's κ | chance-corrected agreement statistic (`cohens_kappa`) on multi-class department routing and FR-100 blind evaluator band agreement |
 
 A right status read from the wrong clause is a wrong answer, and if that status is "met" it is a
 confident wrong "met". A wrong "met" at low confidence is wrong but not confident: the engine has

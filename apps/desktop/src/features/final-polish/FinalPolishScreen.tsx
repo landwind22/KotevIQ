@@ -440,6 +440,34 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         <p className="max-w-[var(--prose-measure)]">{t("polish.oversightBody")}</p>
       </section>
 
+      {(polish.automation_hygiene.rapid_accept_warning || polish.automation_hygiene.high_override_warning) && (
+        <section
+          aria-label={t("polish.hygieneTitle")}
+          className="flex flex-col gap-1.5 border border-mid bg-mid-wash px-4 py-3 text-ink text-sm"
+        >
+          <p className="flex items-center gap-2 font-semibold text-mid">
+            <AlertIcon />
+            {t("polish.hygieneTitle")}
+          </p>
+          {polish.automation_hygiene.rapid_accept_warning && (
+            <p className="max-w-[var(--prose-measure)] text-xs">
+              {t("polish.hygieneRapidAccept", {
+                streak: formatCount(polish.automation_hygiene.max_rapid_accept_streak, lng),
+              })}
+            </p>
+          )}
+          {polish.automation_hygiene.high_override_warning && (
+            <p className="max-w-[var(--prose-measure)] text-xs">
+              {t("polish.hygieneHighOverride", {
+                pct: `${(polish.automation_hygiene.override_ratio_bp / 100).toFixed(1)}%`,
+                overrides: formatCount(polish.automation_hygiene.override_count, lng),
+                total: formatCount(polish.automation_hygiene.live_requirement_count, lng),
+              })}
+            </p>
+          )}
+        </section>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 border border-rule-strong bg-sheet px-4 py-2.5 text-sm">
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-2">

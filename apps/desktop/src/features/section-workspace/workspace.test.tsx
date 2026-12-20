@@ -191,4 +191,27 @@ describe("Section workspace", () => {
     expect(attachCall?.args?.contentHash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(attachCall?.args)).not.toContain("ISO45001-2027.pdf");
   });
+
+  it("fr_105_rates_heritage_matches_useful_forgotten_useful_known_and_not_useful", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: leadWorld() });
+    const heritage = await screen.findByRole("region", { name: "Hybrid Heritage Search" });
+    await user.type(within(heritage).getByLabelText(/Search past bids/), "ISO 45001");
+    await user.click(within(heritage).getByRole("button", { name: "Search" }));
+    const renewed = await within(heritage).findByText(/Renewed ISO 45001:2018 Certificate/);
+    const hitItem = renewed.closest("li");
+    if (!hitItem) throw new Error("heritage hit missing");
+
+    const forgottenBtn = within(hitItem).getByRole("button", { name: "Useful & forgotten" });
+    await user.click(forgottenBtn);
+    expect(await within(heritage).findByText("Heritage usefulness rating saved (FR-105).")).toBeTruthy();
+    const rateCall = [...core.calls].reverse().find((c) => c.command === "rate_heritage_match");
+    expect(rateCall?.args?.useful).toBe(true);
+    expect(rateCall?.args?.forgotten).toBe(true);
+
+    await user.click(within(hitItem).getByRole("button", { name: "Useful & known" }));
+    expect([...core.calls].reverse().find((c) => c.command === "rate_heritage_match")?.args?.forgotten).toBe(false);
+    await user.click(within(hitItem).getByRole("button", { name: "Not useful" }));
+    expect([...core.calls].reverse().find((c) => c.command === "rate_heritage_match")?.args?.useful).toBe(false);
+  });
 });

@@ -244,6 +244,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 1,
         semantic_rank: 1,
         content_hash: hash("21"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(602),
@@ -263,6 +265,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 3,
         semantic_rank: 2,
         content_hash: hash("22"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(603),
@@ -282,6 +286,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 2,
         semantic_rank: 4,
         content_hash: hash("23"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
     ],
     hse: [
@@ -303,6 +309,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 1,
         semantic_rank: 1,
         content_hash: hash("31"),
+        rated_useful: true,
+        rated_forgotten: true,
       },
       {
         hit_id: id(612),
@@ -322,6 +330,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 2,
         semantic_rank: 2,
         content_hash: hash("32"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(613),
@@ -341,6 +351,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 4,
         semantic_rank: 3,
         content_hash: hash("33"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(614),
@@ -359,6 +371,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 5,
         semantic_rank: 7,
         content_hash: hash("34"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
     ],
     finance: [
@@ -380,6 +394,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 1,
         semantic_rank: 1,
         content_hash: hash("41"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(622),
@@ -399,6 +415,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 2,
         semantic_rank: 2,
         content_hash: hash("42"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(623),
@@ -417,6 +435,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 3,
         semantic_rank: 3,
         content_hash: hash("43"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
     ],
     core_technical: [
@@ -438,6 +458,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 1,
         semantic_rank: 1,
         content_hash: hash("51"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(632),
@@ -457,6 +479,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 2,
         semantic_rank: 2,
         content_hash: hash("52"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(633),
@@ -476,6 +500,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 4,
         semantic_rank: 3,
         content_hash: hash("53"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
     ],
     legal_hr_national_content: [
@@ -497,6 +523,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 1,
         semantic_rank: 1,
         content_hash: hash("61"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(642),
@@ -516,6 +544,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 2,
         semantic_rank: 2,
         content_hash: hash("62"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
       {
         hit_id: id(643),
@@ -535,6 +565,8 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
         lexical_rank: 3,
         semantic_rank: 3,
         content_hash: hash("63"),
+        rated_useful: null,
+        rated_forgotten: null,
       },
     ],
   };
@@ -570,6 +602,47 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       { at: ms("2027-02-26T08:55:00Z"), basis_points: 6470, gate_open: 2, label: "Latest Compliance Rail pass" },
     ],
     deadline_changes: [],
+    forecast: {
+      snapshots_used: 4,
+      velocity_bp_per_day: 215,
+      projected_bp_at_deadline: 9050,
+      estimated_days_to_go: 16,
+      risk: "at_risk",
+    },
+    bid_advisory: {
+      recommendation: "conditional_bid",
+      open_gate_count: 2,
+      current_bp: 6470,
+      days_to_deadline: 12,
+      expiring_evidence_count: 1,
+      historical_sample_size: 1,
+      historical_win_rate_bp: null,
+      historical_win_ci_low_bp: null,
+      historical_win_ci_high_bp: null,
+      dimensions: [
+        { code: "gate_compliance", status: "critical", value_bp: null, detail_count: 2 },
+        { code: "readiness_score", status: "caution", value_bp: 6470, detail_count: 9900 },
+        { code: "schedule_margin", status: "caution", value_bp: null, detail_count: 12 },
+        { code: "evidence_freshness", status: "critical", value_bp: null, detail_count: 1 },
+        { code: "historical_win_rate", status: "insufficient_data", value_bp: null, detail_count: 1 },
+      ],
+      counterfactuals: [
+        { req_id: ids.req.iso45001, blocks_gate: true, score_impact_bp: 1176 },
+        { req_id: ids.req.ncdmbPlan, blocks_gate: true, score_impact_bp: 1176 },
+        { req_id: ids.req.taxClearance, blocks_gate: false, score_impact_bp: 588 },
+      ],
+    },
+    expiring_evidence: [
+      {
+        req_id: ids.req.iso45001,
+        section_id: ids.section.hse,
+        evidence_id: id(103),
+        expires_on: "2027-01-31",
+        days_remaining: -26,
+        blocks_gate: true,
+        expires_before_deadline: true,
+      },
+    ],
   };
 }
 
@@ -752,6 +825,16 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         refusal_reason: null,
       },
     ],
+    automation_hygiene: {
+      rapid_accept_count: 0,
+      max_rapid_accept_streak: 0,
+      median_review_ms: 14500,
+      override_count: 1,
+      live_requirement_count: 12,
+      override_ratio_bp: 833,
+      rapid_accept_warning: false,
+      high_override_warning: false,
+    },
   };
 }
 
@@ -965,6 +1048,8 @@ export function samplePilotMetrics(): WirePilotMetrics {
       { department: "core_technical", useful_known: 12, useful_forgotten: 5, not_useful: 3, total_rated: 20 },
       { department: "legal_hr_national_content", useful_known: 6, useful_forgotten: 5, not_useful: 1, total_rated: 12 },
     ],
+    dept_roi_rollups: [],
+    suppressed_roi_cohorts: 2,
     evaluator_agreement: [
       {
         tender_label: "t01 — Pipeline EPC (synthetic golden)",
@@ -994,9 +1079,17 @@ export function samplePilotMetrics(): WirePilotMetrics {
         delta_bp: 120,
       },
     ],
+    evaluator_summary: {
+      tender_count: 3,
+      mean_abs_delta_bp: 86,
+      signed_bias_bp: 0,
+      gates_matched_count: 3,
+      cohens_kappa_thousandths: 1000,
+    },
     benchmark_runs: [
       {
         fixture_id: "t01 + t02 + t03 (keyword baseline)",
+        dataset_kind: "synthetic",
         mode: "Deterministic keyword rail",
         requirements_scored: 108,
         confident_wrong_met: 0,
@@ -1004,10 +1097,14 @@ export function samplePilotMetrics(): WirePilotMetrics {
         decoy_total: 23,
         median_tok_s_hundredths: null,
         peak_rss_mib: 92,
+        brier_bp: 190,
+        ece_bp: 140,
+        macro_f1_bp: 9810,
         measured_on: "2026-12-19",
       },
       {
         fixture_id: "t01 + t02 + t03 (full CPU run, n = 1)",
+        dataset_kind: "synthetic",
         mode: "Qwen3-8B Q4_K_M + bge-m3 Q8_0 (CPU)",
         requirements_scored: 108,
         confident_wrong_met: 0,
@@ -1015,10 +1112,14 @@ export function samplePilotMetrics(): WirePilotMetrics {
         decoy_total: 23,
         median_tok_s_hundredths: 543,
         peak_rss_mib: 9070,
+        brier_bp: 165,
+        ece_bp: 115,
+        macro_f1_bp: 9880,
         measured_on: "2026-12-19",
       },
       {
         fixture_id: "t01 single-clause repeat (n = 5, thermally soaked)",
+        dataset_kind: "synthetic",
         mode: "Qwen3-8B Q4_K_M (CPU, 8 threads)",
         requirements_scored: 5,
         confident_wrong_met: 0,
@@ -1026,6 +1127,9 @@ export function samplePilotMetrics(): WirePilotMetrics {
         decoy_total: 0,
         median_tok_s_hundredths: 472,
         peak_rss_mib: 8420,
+        brier_bp: null,
+        ece_bp: null,
+        macro_f1_bp: null,
         measured_on: "2026-12-19",
       },
     ],
@@ -1067,6 +1171,72 @@ export function samplePilotMetrics(): WirePilotMetrics {
         status_note: "Unpinned: refused until 32 GB reference laptop run is completed",
       },
     ],
+    ai_telemetry: [
+      {
+        model_name: "bge-m3-q8_0.gguf",
+        operation_name: "embeddings",
+        invocations: 14,
+        errors: 0,
+        p50_duration_ms: 48,
+        p95_duration_ms: 112,
+        median_tok_s_hundredths: null,
+        peak_rss_mib: 780,
+        total_input_tokens: 1840,
+        total_output_tokens: 0,
+      },
+      {
+        model_name: "Qwen3-8B-Q4_K_M.gguf",
+        operation_name: "generate_json",
+        invocations: 6,
+        errors: 0,
+        p50_duration_ms: 14200,
+        p95_duration_ms: 21500,
+        median_tok_s_hundredths: 543,
+        peak_rss_mib: 8420,
+        total_input_tokens: 4620,
+        total_output_tokens: 510,
+      },
+    ],
+    operational_analytics: {
+      reminder_sla: {
+        total_attempts: 4,
+        delivered_on_time: 3,
+        late_deliveries: 0,
+        failed_attempts: 1,
+        on_time_bp: 7500,
+        channels: [
+          { route: "in_app", attempts: 1, delivered: 1, late: 0, failed: 0 },
+          { route: "sms", attempts: 1, delivered: 1, late: 0, failed: 0 },
+          { route: "email", attempts: 1, delivered: 0, late: 0, failed: 1 },
+          { route: "push", attempts: 1, delivered: 1, late: 0, failed: 0 },
+        ],
+      },
+      polish_roi: {
+        proposed: 5,
+        accepted: 1,
+        rejected: 0,
+        accept_rate_bp: 10000,
+        stale_source_count: 1,
+        freshness_failures: 2,
+        confidentiality_failures: 1,
+        consistency_failures: 1,
+        coverage_failures: 1,
+      },
+      automation_hygiene: {
+        rapid_accept_count: 0,
+        max_rapid_accept_streak: 0,
+        median_review_ms: 14500,
+        override_count: 1,
+        live_requirement_count: 12,
+        override_ratio_bp: 833,
+        rapid_accept_warning: false,
+        high_override_warning: false,
+      },
+      jobs: { queued: 0, running: 0, done: 4, failed: 0 },
+      external_sends: [],
+      deadline_change_count: 0,
+      addendum_count: 1,
+    },
   };
 }
 

@@ -62,6 +62,83 @@ describe("Readiness detail screen", () => {
     expect(matrix.textContent).toContain("Withdrawn by addendum");
   });
 
+  it("an_15_shows_velocity_forecast_5dim_bid_advisory_counterfactuals_and_expiring_evidence", async () => {
+    const world = buildScenarioWorld("ready_go", "authority").world;
+    await renderApp({ path: READINESS, world });
+    expect(await screen.findByRole("region", { name: /Readiness velocity and deadline forecast/ })).toBeTruthy();
+    const advisory = screen.getByRole("region", { name: /Bid \/ No-Bid decision advisory/ });
+    expect(advisory.textContent).toContain("Mandatory gates");
+    expect(advisory.textContent).toContain("Historical win rate");
+    expect(advisory.textContent).toContain("Win rate suppressed for small cohort");
+    expect(screen.getByRole("heading", { level: 3, name: /Pre-expiry evidence renewal alerts/ })).toBeTruthy();
+  });
+
+  it("an_15_renders_expiring_evidence_ci_history_and_no_bid_watch_counterfactuals", async () => {
+    const { world, now } = buildScenarioWorld("post_addendum", "authority");
+    world.readinessDetail.expiring_evidence = [
+      {
+        req_id: ids.req.iso45001,
+        section_id: ids.section.hse,
+        evidence_id: "01950000-0000-7000-8000-000000000081",
+        expires_on: "2027-01-31",
+        days_remaining: -26,
+        expires_before_deadline: true,
+        blocks_gate: true,
+      },
+      {
+        req_id: ids.req.hsePlan,
+        section_id: ids.section.hse,
+        evidence_id: "01950000-0000-7000-8000-000000000082",
+        expires_on: "2027-03-08",
+        days_remaining: 10,
+        expires_before_deadline: true,
+        blocks_gate: false,
+      },
+    ];
+    world.readinessDetail.bid_advisory = {
+      recommendation: "no_bid_watch",
+      open_gate_count: 2,
+      current_bp: 5100,
+      days_to_deadline: 12,
+      expiring_evidence_count: 2,
+      historical_sample_size: 10,
+      historical_win_rate_bp: 6000,
+      historical_win_ci_low_bp: 3127,
+      historical_win_ci_high_bp: 8318,
+      dimensions: [
+        { code: "gate_compliance", status: "critical", value_bp: null, detail_count: 2 },
+        { code: "readiness_score", status: "critical", value_bp: 5100, detail_count: 0 },
+        { code: "schedule_margin", status: "caution", value_bp: 6200, detail_count: 3 },
+        { code: "evidence_freshness", status: "caution", value_bp: null, detail_count: 2 },
+        { code: "historical_win_rate", status: "strong", value_bp: 6000, detail_count: 10 },
+      ],
+      counterfactuals: [
+        { req_id: ids.req.iso45001, blocks_gate: true, score_impact_bp: 1200 },
+        { req_id: ids.req.hsePlan, blocks_gate: false, score_impact_bp: 600 },
+      ],
+    };
+    await renderApp({ path: READINESS, world, now });
+    expect(await screen.findByText(/No-Bid watch/)).toBeTruthy();
+    expect(screen.getByText(/60% \(95% CI 31%–83%, n = 10\)/)).toBeTruthy();
+    expect(screen.getByText(/Expired .*26 d ago/)).toBeTruthy();
+    expect(screen.getByText(/Expires .*10 d/)).toBeTruthy();
+    expect(screen.getByText("+12%")).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
+  it("an_15_suppresses_forecast_when_fewer_than_three_snapshots_exist", async () => {
+    const { world, now } = buildScenarioWorld("post_addendum", "authority");
+    world.readinessDetail.forecast = {
+      snapshots_used: 2,
+      velocity_bp_per_day: null,
+      projected_bp_at_deadline: null,
+      estimated_days_to_go: null,
+      risk: "insufficient_data",
+    };
+    await renderApp({ path: READINESS, world, now });
+    expect(await screen.findByText(/Forecast suppressed until at least 3 historical snapshots/)).toBeTruthy();
+  });
+
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
       const { missingKeys, unmount } = await renderApp({ path: READINESS, language });

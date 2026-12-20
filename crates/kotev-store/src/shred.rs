@@ -25,6 +25,39 @@ fn waits_in_the_outbox(conn: &Connection, workpack: &str) -> PortResult<bool> {
         .map_err(db("read the outbox of a shredded work pack"))
 }
 
+fn quarter_of(at: UtcMillis) -> String {
+    let date = at.utc_date();
+    let quarter = (u8::try_from(date.month()).unwrap_or(1).saturating_sub(1) / 3) + 1;
+    format!("{}-Q{quarter}", date.year())
+}
+
+/// Rolls strictly numeric per-department counts into `dept_roi_rollup` before purging per-tender
+/// `match_rating` rows so longitudinal ROI survives shred without retaining any tender identifier.
+fn rollup_match_ratings_before_purge(conn: &Connection, workpack: &str, shredded_at: UtcMillis) -> PortResult<()> {
+    let quarter = quarter_of(shredded_at);
+    conn.execute(
+        "INSERT INTO dept_roi_rollup (quarter, department, tender_count, useful_known, useful_forgotten, not_useful)
+         SELECT ?1,
+                department,
+                1,
+                SUM(CASE WHEN useful = 1 AND forgotten = 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN forgotten = 1 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN useful = 0 THEN 1 ELSE 0 END)
+         FROM match_rating
+         WHERE tender_id = ?2
+           AND department IN ('qa_qc','hse','finance','core_technical','legal_hr_national_content')
+         GROUP BY department
+         ON CONFLICT (quarter, department) DO UPDATE SET
+            tender_count = dept_roi_rollup.tender_count + excluded.tender_count,
+            useful_known = dept_roi_rollup.useful_known + excluded.useful_known,
+            useful_forgotten = dept_roi_rollup.useful_forgotten + excluded.useful_forgotten,
+            not_useful = dept_roi_rollup.not_useful + excluded.not_useful",
+        params![quarter, workpack],
+    )
+    .map_err(db("roll up department ROI before shred"))?;
+    Ok(())
+}
+
 /// Deletes everything held for a shredded Work Pack and leaves its tombstone, unless events
 /// of it still wait to be uploaded. Returns whether it purged. It takes the fold's proof, so
 /// it cannot run on a set of events that the whole set would not shred.
@@ -36,6 +69,7 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
     if waits_in_the_outbox(conn, &workpack)? {
         return Ok(false);
     }
+    rollup_match_ratings_before_purge(conn, &workpack, shredded.at())?;
     for (step, sql) in [
         ("delete a shredded work pack's events", "DELETE FROM sync_event WHERE workpack_id = ?1"),
         (

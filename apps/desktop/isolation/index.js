@@ -17,7 +17,10 @@ const isByte = (value) => Number.isInteger(value) && value >= 0 && value <= 255;
 const isDirectory = (value) => Array.isArray(value) && value.length <= MAX_DIRECTORY_BYTES && value.every(isByte);
 const OUTCOME = new Set(["won", "lost", "withdrawn", "no_bid"]);
 const LOCK_ACTION = new Set(["status", "lock", "unlock", "configure"]);
+const EXPORT_FORMAT = new Set(["csv", "json"]);
+const DATASET_KIND = new Set(["synthetic", "pilot"]);
 const isShortText = (value) => typeof value === "string" && value.length <= MAX_TEXT_LENGTH && !/[\p{Cc}]/u.test(value);
+const isOptShortText = (value) => value === null || isShortText(value);
 const isNonEmptyShortText = (value) => isShortText(value) && value.trim().length > 0;
 const isLongText = (value) => typeof value === "string" && value.length <= 250_000;
 const isPathText = (value) =>
@@ -30,9 +33,12 @@ const isMillis = (value) => Number.isSafeInteger(value);
 const isOptId = (value) => value === null || isId(value);
 const isOutcome = (value) => typeof value === "string" && OUTCOME.has(value);
 const isLockAction = (value) => typeof value === "string" && LOCK_ACTION.has(value);
+const isExportFormat = (value) => typeof value === "string" && EXPORT_FORMAT.has(value);
+const isDatasetKind = (value) => typeof value === "string" && DATASET_KIND.has(value);
 const isReqStatus = (value) => typeof value === "string" && REQ_STATUS.has(value);
 const isEvidenceForm = (value) => typeof value === "string" && EVIDENCE_FORM.has(value);
-const isOptDate = (value) => value === null || (typeof value === "string" && PLAIN_DATE.test(value));
+const isDate = (value) => typeof value === "string" && PLAIN_DATE.test(value);
+const isOptDate = (value) => value === null || isDate(value);
 
 const ARGUMENTS = {
   session: {},
@@ -78,11 +84,26 @@ const ARGUMENTS = {
     debrief: isShortText,
     baselineHours: isUint,
     actualHours: isUint,
+    contractValueBand: isOptShortText,
+    currency: isOptShortText,
+    lossReasonCode: isOptShortText,
   },
   toggle_critical_flag: { tenderId: isName, critical: isBool },
   app_lock_action: { action: isLockAction, passcode: isOptPasscode, timeoutMinutes: isOptUint },
   ingest_document_text: { tenderId: isName, fileName: isNonEmptyShortText, amends: isOptId, text: isLongText },
   override_requirement: { tenderId: isName, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
+  rate_heritage_match: { tenderId: isName, contentHash: isName, useful: isBool, forgotten: isBool },
+  import_evaluator_scorecards: { format: isExportFormat, payload: isLongText },
+  import_eval_report: {
+    tenderId: isName,
+    payload: isLongText,
+    datasetKind: isDatasetKind,
+    mode: isNonEmptyShortText,
+    measuredOn: isDate,
+    medianToksHundredths: isOptUint,
+    peakRssMib: isOptUint,
+  },
+  export_analytics_bundle: { tenderId: isName, format: isExportFormat },
 };
 
 function allowed(message) {

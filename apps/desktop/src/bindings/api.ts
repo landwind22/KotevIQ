@@ -11,16 +11,20 @@ import {
   CalendarIcs,
   type CodeSymbols,
   CommandError,
+  type DatasetKind,
   type DocId,
   type ErrorCode,
   type EvidenceForm,
+  type ExportFormat,
   FinalPolish,
   HeritageScope,
   HeritageSearch,
+  ImportScorecardsResult,
   IndexSummary,
   IngestResult,
   InterrogationAnswer,
   type LockAction,
+  MatchRatingAck,
   OperationsOverview,
   type PageNo,
   PilotMetrics,
@@ -31,6 +35,7 @@ import {
   SectionWorkspace,
   Session,
   type Sha256Hex,
+  SignedAnalyticsBundle,
   SourcePage,
   type SuggestionId,
   SyncStatus,
@@ -97,6 +102,9 @@ export interface Api {
     debrief: string;
     baselineHours: number;
     actualHours: number;
+    contractValueBand?: string | null;
+    currency?: string | null;
+    lossReasonCode?: string | null;
   }): Promise<OperationsOverview>;
   toggleCriticalFlag(args: { tenderId: TenderId; critical: boolean }): Promise<OperationsOverview>;
   appLockAction(args: {
@@ -116,6 +124,23 @@ export interface Api {
     status: RequirementStatus;
     reason: string;
   }): Promise<OperationsOverview>;
+  rateHeritageMatch(args: {
+    tenderId: TenderId;
+    contentHash: Sha256Hex;
+    useful: boolean;
+    forgotten: boolean;
+  }): Promise<MatchRatingAck>;
+  importEvaluatorScorecards(args: { format: ExportFormat; payload: string }): Promise<ImportScorecardsResult>;
+  importEvalReport(args: {
+    tenderId: TenderId;
+    payload: string;
+    datasetKind: DatasetKind;
+    mode: string;
+    measuredOn: PlainDate;
+    medianToksHundredths: number | null;
+    peakRssMib: number | null;
+  }): Promise<PilotMetrics>;
+  exportAnalyticsBundle(args: { tenderId: TenderId; format: ExportFormat }): Promise<SignedAnalyticsBundle>;
 }
 
 export class ContractError extends Error {
@@ -181,10 +206,24 @@ export function createApi(raw: Transport): Api {
     exportAuditLog: () => call(transport, AuditLogJson, "export_audit_log"),
     saveHeritageFolder: (args) => call(transport, z.array(HeritageScope), "save_heritage_folder", args),
     runHeritageIndex: () => call(transport, IndexSummary, "run_heritage_index"),
-    recordOutcome: (args) => call(transport, OperationsOverview, "record_outcome", args),
+    recordOutcome: (args) =>
+      call(transport, OperationsOverview, "record_outcome", {
+        tenderId: args.tenderId,
+        outcome: args.outcome,
+        debrief: args.debrief,
+        baselineHours: args.baselineHours,
+        actualHours: args.actualHours,
+        contractValueBand: args.contractValueBand ?? null,
+        currency: args.currency ?? null,
+        lossReasonCode: args.lossReasonCode ?? null,
+      }),
     toggleCriticalFlag: (args) => call(transport, OperationsOverview, "toggle_critical_flag", args),
     appLockAction: (args) => call(transport, AppLockStatus, "app_lock_action", args),
     ingestDocumentText: (args) => call(transport, IngestResult, "ingest_document_text", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
+    rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
+    importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),
+    importEvalReport: (args) => call(transport, PilotMetrics, "import_eval_report", args),
+    exportAnalyticsBundle: (args) => call(transport, SignedAnalyticsBundle, "export_analytics_bundle", args),
   };
 }
