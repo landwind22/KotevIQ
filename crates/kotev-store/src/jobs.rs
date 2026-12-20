@@ -32,43 +32,45 @@ pub(crate) fn requeue_interrupted(conn: &Connection) -> PortResult<()> {
 impl Store {
     /// Adds a job behind the others of its kind. `kind` names the worker that runs it.
     pub fn enqueue_job(&self, kind: &str, payload: &str) -> PortResult<JobId> {
-        let conn = self.conn()?;
-        conn.execute("INSERT INTO job (kind, payload) VALUES (?1, ?2)", [kind, payload])
-            .map_err(db("enqueue a job"))?;
-        Ok(JobId(conn.last_insert_rowid()))
+        self.with_conn(|conn| {
+            conn.execute("INSERT INTO job (kind, payload) VALUES (?1, ?2)", [kind, payload])
+                .map_err(db("enqueue a job"))?;
+            Ok(JobId(conn.last_insert_rowid()))
+        })
     }
 
     /// Takes the oldest queued job of `kind`, if any, and marks it running.
     pub fn claim_job(&self, kind: &str) -> PortResult<Option<Job>> {
-        let conn = self.conn()?;
-        let claimed = conn
-            .query_row(
-                "UPDATE job SET status = 'running', attempts = attempts + 1
-                 WHERE job_id = (SELECT job_id FROM job WHERE kind = ?1 AND status = 'queued' ORDER BY job_id LIMIT 1)
-                 RETURNING job_id, kind, payload, attempts, progress_done, progress_total",
-                [kind],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, i64>(5)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(db("claim a job"))?;
-        let Some((id, kind, payload, attempts, done, total)) = claimed else { return Ok(None) };
-        let corrupt = |_| PortError::new(PortErrorKind::Corrupt, "a job counter is out of range");
-        Ok(Some(Job {
-            id: JobId(id),
-            kind,
-            payload,
-            attempts: u32::try_from(attempts).map_err(corrupt)?,
-            progress: (u64::try_from(done).map_err(corrupt)?, u64::try_from(total).map_err(corrupt)?),
-        }))
+        self.with_conn(|conn| {
+            let claimed = conn
+                .query_row(
+                    "UPDATE job SET status = 'running', attempts = attempts + 1
+                     WHERE job_id = (SELECT job_id FROM job WHERE kind = ?1 AND status = 'queued' ORDER BY job_id LIMIT 1)
+                     RETURNING job_id, kind, payload, attempts, progress_done, progress_total",
+                    [kind],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, i64>(5)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(db("claim a job"))?;
+            let Some((id, kind, payload, attempts, done, total)) = claimed else { return Ok(None) };
+            let corrupt = |_| PortError::new(PortErrorKind::Corrupt, "a job counter is out of range");
+            Ok(Some(Job {
+                id: JobId(id),
+                kind,
+                payload,
+                attempts: u32::try_from(attempts).map_err(corrupt)?,
+                progress: (u64::try_from(done).map_err(corrupt)?, u64::try_from(total).map_err(corrupt)?),
+            }))
+        })
     }
 
     /// Records how far a running job has got, so a restart resumes from here.
@@ -98,10 +100,9 @@ impl Store {
     }
 
     fn finish_step(&self, sql: &str, params: impl rusqlite::Params) -> PortResult<()> {
-        let conn = self.conn()?;
-        match conn.execute(sql, params).map_err(db("update a job"))? {
+        self.with_conn(|conn| match conn.execute(sql, params).map_err(db("update a job"))? {
             0 => Err(PortError::new(PortErrorKind::NotFound, "no running job with this ID")),
             _ => Ok(()),
-        }
+        })
     }
 }

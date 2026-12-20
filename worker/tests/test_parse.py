@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import struct
 import tracemalloc
 import zipfile
 from pathlib import Path
@@ -361,3 +362,104 @@ def test_the_first_backend_that_reads_a_type_wins(tmp_path: Path) -> None:
     first = FakeBackend(Document((Page(1, "first"),)))
     second = FakeBackend(Document((Page(1, "second"),)))
     assert parse.parse_file(str(path), (first, second))["pages"][0]["text"] == "first"
+
+
+def test_nested_docx_inside_zip_shares_cumulative_pack_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(builtin, "MAX_ZIP_PACK_BYTES", 2048)
+    docx_payload = zip_bytes(
+        {
+            "word/document.xml": (
+                b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                b"<w:body><w:p><w:r><w:t>" + (b"A" * 3000) + b"</w:t></w:r></w:p></w:body></w:document>"
+            )
+        }
+    )
+    assert len(docx_payload) < 2048
+    outer_zip = zip_bytes({"nested.docx": docx_payload})
+    with pytest.raises(Refusal) as refused:
+        builtin.read_zip(outer_zip)
+    assert refused.value.reason == "too_large"
+
+
+def test_zip64_oversized_directory_is_refused_before_zipfile_opens() -> None:
+    eocd64 = struct.pack(
+        "<4sQHHIIQQQQ",
+        b"PK\x06\x06",
+        44,
+        45,
+        45,
+        0,
+        0,
+        builtin.MAX_ZIP_ENTRIES + 1,
+        builtin.MAX_ZIP_ENTRIES + 1,
+        100,
+        0,
+    )
+    locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, 0, 1)
+    eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    assert not builtin._central_directory_fits(eocd64 + locator + eocd)
+
+
+def test_zip64_oversized_directory_without_32bit_sentinels_is_refused() -> None:
+    locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, 0, 1)
+    non_sentinel_eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 100, 0, 0)
+
+    too_many_entries = struct.pack(
+        "<4sQHHIIQQQQ",
+        b"PK\x06\x06",
+        44,
+        45,
+        45,
+        0,
+        0,
+        builtin.MAX_ZIP_ENTRIES + 1,
+        builtin.MAX_ZIP_ENTRIES + 1,
+        100,
+        0,
+    )
+    assert not builtin._central_directory_fits(too_many_entries + locator + non_sentinel_eocd)
+
+    oversized_cd = struct.pack(
+        "<4sQHHIIQQQQ",
+        b"PK\x06\x06",
+        44,
+        45,
+        45,
+        0,
+        0,
+        1,
+        1,
+        builtin.MAX_CENTRAL_DIRECTORY_BYTES + 1,
+        0,
+    )
+    assert not builtin._central_directory_fits(oversized_cd + locator + non_sentinel_eocd)
+
+
+def test_commentless_zip64_with_eocd_magic_in_offset_cd_is_refused_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_if_opened(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("zipfile.ZipFile must not open a refused ZIP64 archive")
+
+    monkeypatch.setattr(zipfile, "ZipFile", fail_if_opened)
+    eocd64 = struct.pack(
+        "<4sQHHIIQQQQ",
+        b"PK\x06\x06",
+        44,
+        45,
+        45,
+        0,
+        0,
+        builtin.MAX_ZIP_ENTRIES + 1,
+        builtin.MAX_ZIP_ENTRIES + 1,
+        builtin.MAX_CENTRAL_DIRECTORY_BYTES + 1,
+        0,
+    )
+    locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, 0, 1)
+    # Put 0x06054B50 (little-endian b"PK\x05\x06") inside 32-bit offset_cd so naive rfind hits -6.
+    crafted_eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 100, 0x06054B50, 0)
+    archive = eocd64 + locator + crafted_eocd
+
+    assert not builtin._central_directory_fits(archive)
+    assert builtin.read_docx(archive) == Document.unreadable()
+    assert builtin.read_zip(archive) == Document.unreadable()

@@ -4,10 +4,17 @@ import { type Api, ContractError, CoreRefusal, createApi } from "./api";
 import { ids, leadWorld, type MemoryWorld, memoryCore, sampleWorld, unenrolledWorld } from "./memory";
 import {
   AlertsDelivery,
+  AppLockStatus,
   AuthorityDesk,
+  DiskEncryptionStatus,
   DocId,
   FinalPolish,
+  HeritageScope,
   HeritageSearch,
+  IndexSummary,
+  IngestResult,
+  InterrogationAnswer,
+  OperationsOverview,
   PilotMetrics,
   ReadinessDetail,
   SectionWorkspace,
@@ -143,6 +150,13 @@ describe("the bindings contract", () => {
       AlertsDelivery,
       PilotMetrics,
       HeritageSearch,
+      OperationsOverview,
+      HeritageScope,
+      InterrogationAnswer,
+      IngestResult,
+      IndexSummary,
+      AppLockStatus,
+      DiskEncryptionStatus,
     ].forEach(walk);
     expect(keys.has("file_name")).toBe(true);
     expect([...keys].filter((k) => /path|dir|folder|location|url/i.test(k))).toEqual([]);

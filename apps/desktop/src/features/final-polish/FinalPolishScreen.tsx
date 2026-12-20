@@ -8,8 +8,10 @@ import { asLanguage, formatCount, formatInstant, formatPlainDate, type Language 
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Chip, type ChipLook } from "../../shared/ui/chip";
+import { SelectInput } from "../../shared/ui/field";
 import {
   AiDraftIcon,
+  AlertIcon,
   BlockedIcon,
   ExternalIcon,
   GoIcon,
@@ -18,6 +20,8 @@ import {
   NoGoIcon,
   UnscoredIcon,
 } from "../../shared/ui/icons";
+import { InlineAlert } from "../../shared/ui/notice";
+import { Panel } from "../../shared/ui/panel";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 
 type QueueFilter = "all" | "passed_checks" | "failed_checks" | "accepted" | "rejected" | "released";
@@ -93,18 +97,20 @@ function ChecksMatrix({ item }: { item: Suggestion }) {
   const { t } = useTranslation();
   const keys = ["freshness", "confidentiality", "consistency", "coverage"] as const;
   return (
-    <div>
-      <h3 className="mb-2 font-semibold text-sm">{t("polish.checksTitle")}</h3>
+    <div className="flex flex-col gap-2">
+      <h3 className="font-semibold text-sm">{t("polish.checksTitle")}</h3>
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {keys.map((key) => {
           const ok = item.checks?.[key] === true;
           return (
             <div
               key={key}
-              className={`border px-2.5 py-2 text-xs ${ok ? "border-go bg-go-wash" : "border-nogo bg-nogo-wash"}`}
+              className={`flex flex-col gap-1 border px-2.5 py-2 text-xs ${
+                ok ? "border-go bg-go-wash" : "border-nogo bg-nogo-wash"
+              }`}
             >
               <dt className="text-ink">{t(`polish.checks.${key}`)}</dt>
-              <dd className={`mt-1 flex items-center gap-1 font-semibold ${ok ? "text-go" : "text-nogo"}`}>
+              <dd className={`flex items-center gap-1 font-semibold ${ok ? "text-go" : "text-nogo"}`}>
                 {ok ? <GoIcon /> : <NoGoIcon />}
                 {ok ? t("polish.checkPass") : t("polish.checkFail")}
               </dd>
@@ -142,12 +148,17 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
               key={`${src.source_ref}:${src.page ?? ""}`}
               className="flex flex-wrap items-center justify-between gap-2 border border-rule bg-paper px-3 py-2 text-sm"
             >
-              <div>
+              <div className="flex flex-col gap-0.5">
                 <p className="font-medium">{src.title}</p>
-                <p className="text-ink-2 text-xs">
+                <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-2 text-xs">
                   <span className="font-mono">{src.source_ref}</span>
-                  {src.doc_date && ` · ${formatPlainDate(src.doc_date, lng)}`}
-                  {src.stale && <span className="ml-2 font-semibold text-mid">{t("material.stale")}</span>}
+                  {src.doc_date && <span>· {formatPlainDate(src.doc_date, lng)}</span>}
+                  {src.stale && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-mid">
+                      <AlertIcon />
+                      {t("material.stale")}
+                    </span>
+                  )}
                 </p>
               </div>
               {src.doc_id !== null && src.page !== null && (
@@ -190,16 +201,18 @@ function SuggestionInspector({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-2 border-rule border-b pb-3">
-        <div>
-          <div className="mb-1 flex flex-wrap items-center gap-2">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-sm border border-ink bg-paper px-2 py-0.5 font-semibold text-ink text-xs">
               <AiDraftIcon />
               {t("polish.aiBadge")}
             </span>
-            <Chip look={STATE_LOOK[item.state]}>{t(`polish.state.${item.state}`)}</Chip>
+            <Chip wrap look={STATE_LOOK[item.state]}>
+              {t(`polish.state.${item.state}`)}
+            </Chip>
             <span className="text-ink-2 text-xs">{t(`department.${item.department}`)}</span>
           </div>
-          <h3 className="font-semibold text-base">{item.anchor}</h3>
+          <h3 className="font-semibold text-base leading-[1.35]">{item.anchor}</h3>
         </div>
         <div ref={sourceContainerRef}>
           <SourceClauseButton
@@ -214,27 +227,26 @@ function SuggestionInspector({
       </div>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <div className="border border-rule bg-paper p-3">
-          <p className="mb-1 font-semibold text-ink-2 text-xs">{t("polish.beforeLabel")}</p>
-          <p className="text-ink-2 text-sm line-through">{item.original_excerpt}</p>
+        <div className="flex flex-col gap-1 border border-rule bg-paper p-3">
+          <p className="font-semibold text-ink-2 text-xs">{t("polish.beforeLabel")}</p>
+          <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm line-through">{item.original_excerpt}</p>
         </div>
-        <div className="border-2 border-ink bg-sheet p-3">
-          <p className="mb-1 font-semibold text-ink text-xs">{t("polish.afterLabel")}</p>
-          <p className="text-sm">{item.text}</p>
+        <div className="flex flex-col gap-1 border-2 border-ink bg-sheet p-3">
+          <p className="font-semibold text-ink text-xs">{t("polish.afterLabel")}</p>
+          <p className="max-w-[var(--prose-measure)] text-sm">{item.text}</p>
         </div>
       </div>
 
       <ChecksMatrix item={item} />
       <ProvenancePanel item={item} lng={lng} />
 
-      {!acceptable && !locked && (
-        <div role="alert" className="flex items-start gap-2 border-2 border-nogo bg-nogo-wash p-3 text-sm">
-          <BlockedIcon />
-          <p className="font-medium text-ink">
-            {t("polish.blockedNotice", { reason: item.refusal_reason ?? t("polish.noSources") })}
-          </p>
-        </div>
-      )}
+      <InlineAlert
+        message={
+          !acceptable && !locked
+            ? t("polish.blockedNotice", { reason: item.refusal_reason ?? t("polish.noSources") })
+            : null
+        }
+      />
 
       {item.decided && (
         <p className="text-ink-2 text-xs">
@@ -273,46 +285,39 @@ function ReleaseBar({
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const headingId = useId();
   const approved = polish.tender_status === "approved" || polish.tender_status === "submitted";
   const failureMessage =
-    error instanceof CoreRefusal && error.code === "unavailable"
-      ? t("polish.releaseUnavailable")
-      : t("polish.releaseFailed");
+    error === null
+      ? null
+      : error instanceof CoreRefusal && error.code === "unavailable"
+        ? t("polish.releaseUnavailable")
+        : t("polish.releaseFailed");
 
   return (
-    <section aria-labelledby={headingId} className="border border-rule-strong bg-sheet p-4">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 id={headingId} className="font-semibold text-lg">
-            {t("polish.releaseSection")}
-          </h2>
-          {approved ? (
-            <p className="inline-flex items-center gap-2 font-semibold text-go text-sm">
-              <GoIcon />
-              {t("polish.releasedBanner")}
-            </p>
-          ) : polish.open_gates > 0 ? (
-            <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
-              <BlockedIcon />
-              {t("polish.releaseBlocked", { n: formatCount(polish.open_gates, lng) })}
-            </p>
-          ) : (
-            <p className="text-ink-2 text-sm">{t("polish.releaseReady")}</p>
-          )}
-          {error && (
-            <p role="alert" className="inline-flex items-center gap-1.5 font-semibold text-nogo text-xs">
-              <BlockedIcon />
-              {failureMessage}
-            </p>
-          )}
-        </div>
+    <Panel
+      title={t("polish.releaseSection")}
+      headerAction={
         <Button disabled={approved || polish.open_gates > 0 || busy} onClick={onRelease}>
           <LockIcon />
           {t("polish.releaseButton")}
         </Button>
-      </div>
-    </section>
+      }
+    >
+      {approved ? (
+        <p className="inline-flex items-center gap-2 font-semibold text-go text-sm">
+          <GoIcon />
+          {t("polish.releasedBanner")}
+        </p>
+      ) : polish.open_gates > 0 ? (
+        <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
+          <BlockedIcon />
+          {t("polish.releaseBlocked", { n: formatCount(polish.open_gates, lng) })}
+        </p>
+      ) : (
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("polish.releaseReady")}</p>
+      )}
+      <InlineAlert message={failureMessage} />
+    </Panel>
   );
 }
 
@@ -323,8 +328,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const api = useApi();
   const queryClient = useQueryClient();
   const oversightId = useId();
-  const queueId = useId();
-  const inspectorId = useId();
+  const filterId = useId();
   const sourceContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [filter, setFilter] = useState<QueueFilter>("all");
@@ -413,9 +417,9 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       : null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-[var(--screen-gap)]">
       <header className="flex flex-wrap items-baseline justify-between gap-3">
-        <div>
+        <div className="flex flex-col gap-1">
           <h1 className="font-semibold text-2xl leading-tight">{t("polish.title")}</h1>
           <p className="text-ink-2 text-sm">
             {polish.tender_title} · {t("polish.round", { n: formatCount(polish.round, lng) })} ·{" "}
@@ -425,31 +429,32 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         <VerdictChip score={overallScore} blocked={polish.blocked} />
       </header>
 
-      <section aria-labelledby={oversightId} className="border border-ink bg-paper px-4 py-3 text-ink text-sm">
-        <h2 id={oversightId} className="flex items-center gap-2 font-semibold text-ink">
+      <section
+        aria-labelledby={oversightId}
+        className="flex flex-col gap-1 border border-ink bg-paper px-4 py-3 text-ink text-sm"
+      >
+        <h2 id={oversightId} className="flex items-center gap-2 font-semibold text-ink text-lg leading-[1.33]">
           <AiDraftIcon />
           {t("polish.oversightTitle")}
         </h2>
-        <p className="mt-1 max-w-prose">{t("polish.oversightBody")}</p>
+        <p className="max-w-[var(--prose-measure)]">{t("polish.oversightBody")}</p>
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border border-rule-strong bg-sheet px-4 py-2.5 text-sm">
         <div className="flex flex-wrap items-center gap-4">
-          <label className="flex items-center gap-2">
-            <span className="text-ink-2">{t("polish.filterLabel")}</span>
-            <select
-              value={filter}
-              onChange={(e) => setFilter(e.target.value as QueueFilter)}
-              className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-sm"
-            >
+          <div className="flex items-center gap-2">
+            <label htmlFor={filterId} className="font-medium text-ink-2 text-xs">
+              {t("polish.filterLabel")}
+            </label>
+            <SelectInput id={filterId} value={filter} onChange={(e) => setFilter(e.target.value as QueueFilter)}>
               <option value="all">{t("polish.filterAll")}</option>
               <option value="passed_checks">{t("polish.filterPending")}</option>
               <option value="failed_checks">{t("polish.filterBlocked")}</option>
               <option value="accepted">{t("polish.filterAccepted")}</option>
               <option value="rejected">{t("polish.filterRejected")}</option>
               <option value="released">{t("polish.filterReleased")}</option>
-            </select>
-          </label>
+            </SelectInput>
+          </div>
           <span className="font-semibold">
             {t("polish.progress", {
               decided: formatCount(decidedCount, lng),
@@ -469,11 +474,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         {announcement}
       </p>
 
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[2fr_3fr]">
-        <section aria-labelledby={queueId} className="min-w-0 border border-rule-strong bg-sheet p-4">
-          <h2 id={queueId} className="mb-3 font-semibold text-lg">
-            {t("polish.queueTitle")}
-          </h2>
+      <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[2fr_3fr]">
+        <Panel title={t("polish.queueTitle")}>
           {visible.length === 0 ? (
             <p className="text-ink-2 text-sm">{t("polish.queueEmpty")}</p>
           ) : (
@@ -487,11 +489,13 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
                       aria-current={selected ? "true" : undefined}
                       onClick={() => setSelectedId(item.suggestion_id)}
                       className={`flex w-full flex-col gap-1.5 rounded-sm border p-3 text-left text-sm hover:bg-paper ${
-                        selected ? "border-2 border-ink bg-paper" : "border-rule bg-sheet"
+                        selected ? "border-2 border-ink bg-paper" : "border-rule-strong bg-sheet"
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Chip look={STATE_LOOK[item.state]}>{t(`polish.state.${item.state}`)}</Chip>
+                        <Chip wrap look={STATE_LOOK[item.state]}>
+                          {t(`polish.state.${item.state}`)}
+                        </Chip>
                         {item.origin === "external" && (
                           <span className="inline-flex items-center gap-1 rounded-sm border border-ext bg-ext-wash px-1.5 py-0.5 font-semibold text-ext text-xs">
                             <ExternalIcon />
@@ -513,12 +517,9 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
               })}
             </ul>
           )}
-        </section>
+        </Panel>
 
-        <section aria-labelledby={inspectorId} className="min-w-0 border border-rule-strong bg-sheet p-4">
-          <h2 id={inspectorId} className="mb-3 font-semibold text-lg">
-            {t("polish.inspectorTitle")}
-          </h2>
+        <Panel title={t("polish.inspectorTitle")}>
           {active ? (
             <SuggestionInspector
               item={active}
@@ -530,7 +531,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
           ) : (
             <p className="text-ink-2 text-sm">{t("polish.selectPrompt")}</p>
           )}
-        </section>
+        </Panel>
       </div>
 
       <ReleaseBar

@@ -1,12 +1,11 @@
 """Finds personal data in an excerpt and redacts it, before a Mode B send (C-13).
 
 `RuleBasedDetector` finds only obvious identifiers. Presidio is the detector the specification
-names; `presidio_detector` is its seam.
+names; `presidio_detector` is its seam and supports English (`en`) and French (`fr`).
 """
 
 from __future__ import annotations
 
-import functools
 import importlib.util
 import re
 from collections.abc import Callable
@@ -20,6 +19,7 @@ _INTERNATIONAL_PHONE: Final = re.compile(r"(?<![\w+])\+\d[\d ()./-]{6,22}\d(?!\w
 _DIGIT_RUN: Final = re.compile(r"\d[\d -]*")
 _PHONE_DIGITS: Final = range(8, 16)  # E.164 allows at most 15 digits
 _ID_MIN_DIGITS: Final = 9
+_SPACY_MODELS: Final = {"en": "en_core_web_sm", "fr": "fr_core_news_sm"}
 
 
 @dataclass(frozen=True)
@@ -86,18 +86,48 @@ def redact(text: str, detector: Detector) -> Redaction:
     return Redaction("".join(pieces), len(merged))
 
 
-@functools.lru_cache(maxsize=4)
-def presidio_detector(language: str = "en") -> Detector | None:
-    """A cached detector backed by Presidio, or None when Presidio or its spaCy model is unavailable."""
-    if importlib.util.find_spec("presidio_analyzer") is None:
-        return None
-    try:
-        from presidio_analyzer import AnalyzerEngine  # noqa: PLC0415 - optional, heavy import
+class _PresidioCache:
+    def __init__(self) -> None:
+        self._detectors: dict[str, Detector] = {}
 
-        engine = AnalyzerEngine()
-    except Exception:  # noqa: BLE001 - missing spaCy model falls back to RuleBasedDetector
-        return None
-    return _PresidioDetector(lambda text: engine.analyze(text=text, language=language))
+    def __call__(self, language: str = "en") -> Detector | None:
+        lang = language.lower()
+        if lang not in _SPACY_MODELS:
+            return None
+        cached = self._detectors.get(lang)
+        if cached is not None:
+            return cached
+        if importlib.util.find_spec("presidio_analyzer") is None:
+            return None
+        try:
+            from presidio_analyzer import AnalyzerEngine  # noqa: PLC0415 - optional, heavy import
+
+            engine = _build_presidio_engine(AnalyzerEngine, lang)
+        except (OSError, ImportError):
+            return None
+        detector: Detector = _PresidioDetector(lambda text: engine.analyze(text=text, language=lang))
+        self._detectors[lang] = detector
+        return detector
+
+    def cache_clear(self) -> None:
+        self._detectors.clear()
+
+
+def _build_presidio_engine(analyzer_cls: Any, language: str) -> Any:
+    if language == "en":
+        return analyzer_cls()
+    from presidio_analyzer.nlp_engine import NlpEngineProvider  # noqa: PLC0415
+
+    provider = NlpEngineProvider(
+        nlp_configuration={
+            "nlp_engine_name": "spacy",
+            "models": [{"lang_code": language, "model_name": _SPACY_MODELS[language]}],
+        }
+    )
+    return analyzer_cls(nlp_engine=provider.create_engine(), supported_languages=[language])
+
+
+presidio_detector = _PresidioCache()
 
 
 class _PresidioDetector:

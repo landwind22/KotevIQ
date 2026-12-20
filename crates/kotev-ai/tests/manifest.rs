@@ -102,13 +102,29 @@ fn the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_mod
         .into_iter()
         .map(OsString::from)
         .chain([file.path().as_os_str().to_owned()])
+        .chain(["--no-webui", "--reasoning", "off"].into_iter().map(OsString::from))
         .collect();
     assert_eq!(llama_server_args(&model, 49731), expected);
 
     let embedding = pinned(ModelRole::Embedding, true_hash(), MODEL_BYTES.len() as u64);
     let args = llama_server_args(&verify_model(&embedding, file.path()).unwrap(), 49732);
-    let expected_tail: Vec<OsString> =
-        ["--embeddings", "--ubatch-size", "2048", "--batch-size", "2048"].into_iter().map(OsString::from).collect();
+    let expected_tail: Vec<OsString> = ["--no-webui", "--embeddings", "--ubatch-size", "2048", "--batch-size", "2048"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
     assert!(args.ends_with(&expected_tail), "unexpected embedding args: {args:?}");
     assert!(!args.iter().any(|arg| arg.to_string_lossy().contains("key")), "the key travels in the environment");
+}
+
+#[test]
+fn air_11_hardware_tiers_select_bounded_models_and_disable_webui_and_hidden_reasoning() {
+    let file = model_file();
+    for tier in [Tier::Ram8Gb, Tier::Ram16Gb, Tier::Ram32Gb] {
+        let entry = model_for(ModelRole::Generation(tier)).unwrap();
+        assert_eq!(entry.role, ModelRole::Generation(tier));
+        let verified = verify_model(&pinned(entry.role, true_hash(), MODEL_BYTES.len() as u64), file.path()).unwrap();
+        let args = llama_server_args(&verified, 49733);
+        assert!(args.contains(&OsString::from("--no-webui")));
+        assert!(args.windows(2).any(|w| w == [OsString::from("--reasoning"), OsString::from("off")]));
+    }
 }

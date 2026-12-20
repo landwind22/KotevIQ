@@ -21,8 +21,11 @@ import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
 import { Chip } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
+import { Field, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, BlockedIcon, ExternalIcon, GoIcon, LockIcon, SearchIcon } from "../../shared/ui/icons";
 import { MaterialItem } from "../../shared/ui/material";
+import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
+import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 
@@ -103,39 +106,27 @@ function MissingItemForm({
   };
 
   return (
-    <form onSubmit={submit} className="mt-2 flex flex-col gap-2 border border-rule bg-paper p-3 text-xs">
+    <form onSubmit={submit} className="flex flex-col gap-3 border border-rule bg-paper p-3 text-xs">
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex min-w-56 flex-1 flex-col gap-1">
-          <span className="font-medium text-ink">{t("workspace.missingBriefLabel")}</span>
-          <input
+        <Field label={t("workspace.missingBriefLabel")} className="min-w-0 flex-1 sm:min-w-52">
+          <TextInput
+            surface="paper"
             type="text"
             required
             maxLength={180}
             value={brief}
             onChange={(e) => setBrief(stripControlChars(e.target.value))}
             placeholder={t("workspace.missingBriefPlaceholder")}
-            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
           />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="font-medium text-ink">{t("workspace.missingDueLabel")}</span>
-          <input
-            type="date"
-            value={dueDate}
-            onChange={(e) => setDueDate(e.target.value)}
-            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
-          />
-        </label>
+        </Field>
+        <Field label={t("workspace.missingDueLabel")}>
+          <TextInput surface="paper" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+        </Field>
         <Button type="submit" disabled={logMutation.isPending || stripControlChars(brief).trim().length === 0}>
           {t("workspace.missingSubmit")}
         </Button>
       </div>
-      {errorMsg && (
-        <p role="alert" className="inline-flex items-center gap-1.5 font-semibold text-nogo">
-          <BlockedIcon />
-          {errorMsg}
-        </p>
-      )}
+      <InlineAlert message={errorMsg} />
     </form>
   );
 }
@@ -169,15 +160,19 @@ function StatusEditor({
   onChange: (next: RequirementStatus) => void;
 }) {
   const { t } = useTranslation();
+  const statusId = useId();
   return (
-    <label className="flex items-center gap-2 border border-rule bg-paper px-3 py-2 text-xs">
-      <span className="font-medium text-ink">{t("workspace.statusLabel")}</span>
-      <select
+    <div className="flex flex-wrap items-center gap-2 border border-rule bg-paper px-3 py-2 text-xs">
+      <label htmlFor={statusId} className="font-medium text-ink-2">
+        {t("workspace.statusLabel")}
+      </label>
+      <SelectInput
+        id={statusId}
+        surface="paper"
         aria-label={`${t("workspace.statusLabel")} — ${clause}`}
         value={status}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as RequirementStatus)}
-        className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-xs"
       >
         {(status === "extracted" || status === "assigned") && (
           <option value={status} disabled>
@@ -189,8 +184,8 @@ function StatusEditor({
             {t(`requirementStatus.${st}`)}
           </option>
         ))}
-      </select>
-    </label>
+      </SelectInput>
+    </div>
   );
 }
 
@@ -208,20 +203,8 @@ function RequirementNotices({
   const { t } = useTranslation();
   return (
     <>
-      {statusError && (
-        <p
-          role="alert"
-          className="inline-flex items-center gap-1.5 border border-nogo bg-nogo-wash px-2.5 py-1.5 font-semibold text-nogo text-xs"
-        >
-          <BlockedIcon />
-          {statusError}
-        </p>
-      )}
-      {missingLogged && (
-        <p role="status" className="font-medium text-go text-xs">
-          {t("workspace.missingLogged")}
-        </p>
-      )}
+      <InlineAlert message={statusError} />
+      <StatusRegion tone="go" message={missingLogged ? t("workspace.missingLogged") : null} />
       {(blocks || reason) && (
         <p className="flex flex-wrap items-center gap-x-2 text-sm">
           {blocks && (
@@ -293,10 +276,14 @@ function RequirementRow({
 
   return (
     <li
-      className={`flex flex-col gap-2 border-rule border-b py-3 last:border-b-0 ${blocks ? "-mx-4 bg-nogo-wash px-4" : ""}`}
+      className={`flex flex-col gap-2 border-rule border-b py-3 last:border-b-0 ${
+        blocks ? "-mx-4 bg-nogo-wash px-4" : ""
+      }`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Chip look={REQUIREMENT_STATUS_LOOK[requirement.status]}>{t(`requirementStatus.${requirement.status}`)}</Chip>
+        <Chip wrap look={REQUIREMENT_STATUS_LOOK[requirement.status]}>
+          {t(`requirementStatus.${requirement.status}`)}
+        </Chip>
         {requirement.pass_fail && (
           <span className="font-semibold text-ink text-xs tracking-wide">{t("workspace.passFail")}</span>
         )}
@@ -324,7 +311,7 @@ function RequirementRow({
 
       <RequirementNotices blocks={blocks} reason={reason} statusError={statusError} missingLogged={missingLogged} />
 
-      <p className="max-w-[75ch]">{requirement.quote}</p>
+      <p className="max-w-[var(--prose-measure)]">{requirement.quote}</p>
 
       <EvidenceSummary requirement={requirement} today={today} />
 
@@ -341,9 +328,9 @@ function RequirementRow({
       )}
 
       {material.length > 0 && (
-        <div>
-          <h3 className="text-ink-2 text-xs">{t("workspace.material")}</h3>
-          <ul className="mt-1 flex flex-col gap-1">
+        <div className="flex flex-col gap-1">
+          <h3 className="font-semibold text-ink-2 text-xs">{t("workspace.material")}</h3>
+          <ul className="flex flex-col gap-1">
             {material.map((m) => (
               <MaterialItem key={`${m.origin}:${m.title}`} item={m} />
             ))}
@@ -389,7 +376,12 @@ function HeritageHitRow({
             {hit.ownership === "ours" ? <GoIcon /> : <AlertIcon />}
             {t(`workspace.ownership.${hit.ownership}`)}
           </span>
-          {hit.stale && <span className="font-semibold text-mid text-xs">{t("material.stale")}</span>}
+          {hit.stale && (
+            <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
+              <AlertIcon />
+              {t("material.stale")}
+            </span>
+          )}
           <span className="font-semibold text-xs">
             {t("workspace.heritageRrf", { score: formatPercent(hit.rrf_score_bp, lng).replace("%", "").trim() })}
           </span>
@@ -401,7 +393,7 @@ function HeritageHitRow({
         )}
       </div>
       <p className="font-semibold">{hit.title}</p>
-      <p className="max-w-prose text-ink-2 text-xs">{hit.excerpt}</p>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{hit.excerpt}</p>
       <p className="text-ink-2 text-xs">
         {hit.source && `${hit.source}`}
         {hit.jurisdiction && ` · ${hit.jurisdiction}`}
@@ -442,6 +434,7 @@ function LocalEvidenceForm({
   const [expiresOn, setExpiresOn] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileId = useId();
 
   const fileMutation = useMutation({
     mutationFn: async (chosen: File) => {
@@ -484,57 +477,35 @@ function LocalEvidenceForm({
   };
 
   return (
-    <form onSubmit={submit} className="mt-4 flex flex-col gap-2 border-rule border-t pt-3 text-xs">
-      <p className="font-semibold text-ink">{t("workspace.localFileTitle")}</p>
+    <form onSubmit={submit} className="flex flex-col gap-3 border-rule border-t pt-3 text-xs">
+      <h3 className="font-semibold text-ink text-sm">{t("workspace.localFileTitle")}</h3>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-2">{t("workspace.localFileLabel")}</span>
+        <Field label={t("workspace.localFileLabel")} htmlFor={fileId}>
           <input
+            id={fileId}
             ref={fileInputRef}
             type="file"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="text-xs file:mr-2 file:min-h-8 file:rounded-sm file:border file:border-rule-strong file:bg-paper file:px-2 file:text-ink"
+            className="text-sm file:mr-2 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet"
           />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-2">{t("workspace.localFileForm")}</span>
-          <select
-            value={form}
-            onChange={(e) => setForm(e.target.value as EvidenceForm)}
-            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-xs"
-          >
+        </Field>
+        <Field label={t("workspace.localFileForm")}>
+          <SelectInput value={form} onChange={(e) => setForm(e.target.value as EvidenceForm)}>
             <option value="whole_file">{t("evidenceForm.whole_file")}</option>
             <option value="extract">{t("evidenceForm.extract")}</option>
-          </select>
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-2">{t("workspace.localFileDocDate")}</span>
-          <input
-            type="date"
-            value={docDate}
-            onChange={(e) => setDocDate(e.target.value)}
-            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-xs"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-2">{t("workspace.localFileExpires")}</span>
-          <input
-            type="date"
-            value={expiresOn}
-            onChange={(e) => setExpiresOn(e.target.value)}
-            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-xs"
-          />
-        </label>
+          </SelectInput>
+        </Field>
+        <Field label={t("workspace.localFileDocDate")}>
+          <TextInput type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} />
+        </Field>
+        <Field label={t("workspace.localFileExpires")}>
+          <TextInput type="date" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} />
+        </Field>
         <Button type="submit" disabled={file === null || fileMutation.isPending}>
           {t("workspace.localFileSubmit")}
         </Button>
       </div>
-      {errorMsg && (
-        <p role="alert" className="inline-flex items-center gap-1.5 font-semibold text-nogo">
-          <BlockedIcon />
-          {errorMsg}
-        </p>
-      )}
+      <InlineAlert message={errorMsg} />
     </form>
   );
 }
@@ -552,7 +523,6 @@ function HeritageSearchPanel({
   const api = useApi();
   const session = useSession();
   const queryClient = useQueryClient();
-  const headingId = useId();
   const [input, setInput] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [targetReqId, setTargetReqId] = useState<ReqId | "">(ownedRequirements[0]?.req_id ?? "");
@@ -602,69 +572,39 @@ function HeritageSearchPanel({
   };
 
   return (
-    <section aria-labelledby={headingId} className="border border-rule-strong bg-sheet p-4">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id={headingId} className="font-semibold text-lg">
-          {t("workspace.heritageTitle")}
-        </h2>
-        {searchResult && <span className="font-mono text-ink-2 text-xs">{searchResult.engine}</span>}
-      </div>
-      <form onSubmit={submit} className="mb-3 flex flex-wrap items-end gap-3">
-        <label className="flex min-w-60 flex-1 flex-col gap-1 text-xs">
-          <span className="text-ink-2">{t("workspace.heritageLabel")}</span>
-          <input
+    <Panel
+      title={t("workspace.heritageTitle")}
+      headerAction={searchResult && <span className="font-mono text-ink-2 text-xs">{searchResult.engine}</span>}
+    >
+      <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
+        <Field label={t("workspace.heritageLabel")} className="min-w-0 flex-1 sm:min-w-52">
+          <TextInput
             type="search"
             maxLength={200}
             value={input}
             onChange={(e) => setInput(stripControlChars(e.target.value))}
             placeholder={t("workspace.heritagePlaceholder")}
-            className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-sm"
+            className="w-full"
           />
-        </label>
+        </Field>
         {ownedRequirements.length > 0 && (
-          <label className="flex flex-col gap-1 text-xs">
-            <span className="text-ink-2">{t("workspace.targetRequirement")}</span>
-            <select
-              value={effectiveTarget ?? ""}
-              onChange={(e) => setTargetReqId(e.target.value as ReqId)}
-              className="min-h-8 rounded-sm border border-rule-strong bg-paper px-2 text-sm"
-            >
+          <Field label={t("workspace.targetRequirement")}>
+            <SelectInput value={effectiveTarget ?? ""} onChange={(e) => setTargetReqId(e.target.value as ReqId)}>
               {ownedRequirements.map((r) => (
                 <option key={r.req_id} value={r.req_id}>
                   {t("explain.clause", { clause: r.clause_ref ?? "?", page: r.page })}
                 </option>
               ))}
-            </select>
-          </label>
+            </SelectInput>
+          </Field>
         )}
         <Button type="submit">
           <SearchIcon />
           {t("workspace.heritageSubmit")}
         </Button>
       </form>
-      {notice && (
-        <p role="status" className="mb-3 border border-go bg-go-wash px-3 py-1.5 font-semibold text-go text-xs">
-          {notice}
-        </p>
-      )}
-      {attachError && (
-        <p
-          role="alert"
-          className="mb-3 inline-flex items-center gap-1.5 border border-nogo bg-nogo-wash px-3 py-1.5 font-semibold text-nogo text-xs"
-        >
-          <BlockedIcon />
-          {attachError}
-        </p>
-      )}
-      {searchFailed && (
-        <p
-          role="alert"
-          className="mb-3 inline-flex items-center gap-1.5 border border-nogo bg-nogo-wash px-3 py-1.5 font-semibold text-nogo text-xs"
-        >
-          <BlockedIcon />
-          {t("workspace.heritageError")}
-        </p>
-      )}
+      <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={attachError ?? (searchFailed ? t("workspace.heritageError") : null)} />
       {searchResult &&
         (searchResult.hits.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("workspace.heritageEmpty")}</p>
@@ -690,7 +630,7 @@ function HeritageSearchPanel({
           setNotice(t("workspace.attachedNotice"));
         }}
       />
-    </section>
+    </Panel>
   );
 }
 
@@ -734,14 +674,14 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
     workspace.section.status === "reviewed";
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-[var(--screen-gap)]">
       <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-ink-2 text-sm">{workspace.tender.title}</p>
-          <h1 className="font-semibold text-2xl">
+        <div className="flex flex-col gap-1">
+          <h1 className="font-semibold text-2xl leading-tight">
             {t("workspace.title", { section: t(`department.${workspace.section.department}`) })}
           </h1>
-          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
+          <p className="text-ink-2 text-sm">{workspace.tender.title}</p>
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
             {t(`sectionStatus.${workspace.section.status}`)}
             <VerdictChip score={workspace.readiness.score} blocked={workspace.readiness.gate_open > 0} />
             {supersededCount > 0 && (
@@ -751,7 +691,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
             )}
           </p>
         </div>
-        <div className="flex flex-col items-start gap-1 border border-rule-strong bg-sheet px-3 py-2 text-xs sm:items-end">
+        <div className="flex flex-col items-start gap-2 border border-rule-strong bg-sheet px-3 py-2 text-xs sm:items-end">
           <span className="flex items-center gap-1.5 font-semibold text-ink">
             <LockIcon />
             {isPublished ? t("workspace.publishedToWorkPack") : t("workspace.privateOnPc")}
@@ -759,26 +699,21 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
           <Button disabled={publishMutation.isPending} onClick={() => publishMutation.mutate(!isPublished)}>
             {isPublished ? t("workspace.unpublishButton") : t("workspace.publishButton")}
           </Button>
-          {publishError && (
-            <p role="alert" className="font-semibold text-nogo">
-              {publishError}
-            </p>
-          )}
+          <InlineAlert message={publishError} />
         </div>
       </header>
       <Countdown deadline={deadline} userZone={session.time_zone} />
       {!isPublished && (
-        <p className="flex items-center gap-2 border border-mid bg-mid-wash px-3 py-2 text-ink text-xs">
-          <AlertIcon />
-          <span>{t("workspace.privateEditBanner")}</span>
-        </p>
+        <div className="border border-mid bg-mid-wash px-3 py-2 text-ink text-xs">
+          <p className="flex max-w-[var(--prose-measure)] items-center gap-2">
+            <AlertIcon />
+            <span>{t("workspace.privateEditBanner")}</span>
+          </p>
+        </div>
       )}
-      <section aria-labelledby="requirements-title" className="border border-rule-strong bg-sheet px-4 pt-3">
-        <h2 id="requirements-title" className="font-semibold text-lg">
-          {t("workspace.requirements")}
-        </h2>
+      <Panel title={t("workspace.requirements")}>
         {live.length === 0 ? (
-          <p className="py-3 text-ink-2 text-sm">{t("workspace.none")}</p>
+          <p className="text-ink-2 text-sm">{t("workspace.none")}</p>
         ) : (
           <ul>
             {live.map((r) => (
@@ -794,7 +729,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
             ))}
           </ul>
         )}
-      </section>
+      </Panel>
       <HeritageSearchPanel tenderId={tenderId} sectionKey={sectionKey} ownedRequirements={ownedLive} />
     </div>
   );

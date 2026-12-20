@@ -35,7 +35,7 @@ fn stored_at(entries: &[IndexEntry]) -> Vec<u64> {
 #[test]
 fn adr_0056_sia_store_keeps_the_store_contract_and_unpins_deleted_objects() {
     let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
-    let store = SiaStore::in_memory(Arc::clone(&client));
+    let store = SiaStore::in_memory(Arc::clone(&client)).unwrap();
     let (a, b, c) =
         (ObjectName::Event(event(1)), ObjectName::SectionVersion(version(2)), ObjectName::RecoveryGrant { epoch: 1 });
 
@@ -108,7 +108,7 @@ fn adr_0056_sia_store_persists_index_and_tombstones_across_restarts() {
 #[test]
 fn adr_0056_sia_store_rejects_failed_uploads_and_tampered_downloads() {
     let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
-    let store = SiaStore::in_memory(Arc::clone(&client));
+    let store = SiaStore::in_memory(Arc::clone(&client)).unwrap();
     let name = ObjectName::Event(event(7));
 
     client.fail_next_upload(ErrorKind::ConnectionRefused);
@@ -129,7 +129,7 @@ fn adr_0056_sia_store_rejects_failed_uploads_and_tampered_downloads() {
 #[test]
 fn adr_0056_racing_writers_clean_up_unreferenced_sia_pins() {
     let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
-    let store = Arc::new(SiaStore::in_memory(Arc::clone(&client)));
+    let store = Arc::new(SiaStore::in_memory(Arc::clone(&client)).unwrap());
     let name = ObjectName::SectionVersion(version(9));
     let start = Arc::new(Barrier::new(8));
     let writers: Vec<_> = (0..8u8)
@@ -290,7 +290,7 @@ fn adr_0056_concurrent_get_and_set_aside_returns_none_instead_of_not_found_error
         entered_download: Arc::clone(&entered),
         allow_download: Arc::clone(&allow),
     });
-    let store = Arc::new(SiaStore::in_memory(client));
+    let store = Arc::new(SiaStore::in_memory(client).unwrap());
     let grant = ObjectName::KeyGrant { epoch: 1, device_id: id(103) };
     assert_eq!(store.put(wp(95), grant, b"grant-bytes", NOW).unwrap(), Put::Created);
 
@@ -308,7 +308,7 @@ fn adr_0056_concurrent_get_and_set_aside_returns_none_instead_of_not_found_error
 #[test]
 fn adr_0056_missing_live_blob_in_sia_still_returns_not_found_error() {
     let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
-    let store = SiaStore::in_memory(Arc::clone(&client));
+    let store = SiaStore::in_memory(Arc::clone(&client)).unwrap();
     let name = ObjectName::Event(event(99));
     assert_eq!(store.put(wp(96), name, b"evt-live", NOW).unwrap(), Put::Created);
 
@@ -319,4 +319,29 @@ fn adr_0056_missing_live_blob_in_sia_still_returns_not_found_error() {
         Err(StoreError(ErrorKind::NotFound)),
         "unexpected backend blob loss is reported as an error, never masked as None"
     );
+}
+
+#[test]
+fn adr_0056_failed_set_aside_unpin_is_queued_in_sqlite_wal_and_reclaimed_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
+    let grant = ObjectName::KeyGrant { epoch: 1, device_id: id(103) };
+
+    {
+        let store = SiaStore::open(dir.path(), Arc::clone(&client)).unwrap();
+        assert_eq!(store.put(wp(97), grant, b"stale-grant", NOW).unwrap(), Put::Created);
+        assert_eq!(client.stats().pinned_objects, 1);
+
+        client.fail_next_delete(ErrorKind::TimedOut);
+        store.set_aside(wp(97), grant, b"stale-grant").unwrap();
+        assert_eq!(store.get(wp(97), grant).unwrap(), None);
+        assert_eq!(client.stats().pinned_objects, 1, "failed unpin stays pinned until GC drains it");
+        assert_eq!(store.pending_unpins_count().unwrap(), 1);
+    }
+
+    let reopened = SiaStore::open(dir.path(), Arc::clone(&client)).unwrap();
+    assert_eq!(reopened.pending_unpins_count().unwrap(), 1);
+    assert_eq!(reopened.drain_pending_unpins().unwrap(), 1);
+    assert_eq!(reopened.pending_unpins_count().unwrap(), 0);
+    assert_eq!(client.stats().pinned_objects, 0, "durable pending_unpins queue reclaimed the orphaned Sia blob");
 }

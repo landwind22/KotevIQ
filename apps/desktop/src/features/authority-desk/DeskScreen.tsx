@@ -7,6 +7,7 @@ import { asLanguage, formatCount, formatPercent, formatRecent } from "../../shar
 import { VerdictChip } from "../../shared/ui/band";
 import { Countdown } from "../../shared/ui/Countdown";
 import { BlockedIcon } from "../../shared/ui/icons";
+import { Panel } from "../../shared/ui/panel";
 import { ActionBucket } from "./ActionBucket";
 import { SectionReadinessTable } from "./SectionReadiness";
 
@@ -29,7 +30,6 @@ function BlockedBanner({ desk }: { desk: AuthorityDesk }) {
   const gates = desk.readiness.sections.flatMap((s) =>
     s.lines.filter((l) => l.blocks_gate).map((l) => ({ line: l, section: sections.get(s.section_id) })),
   );
-  // The hatched frame marks the banner the way a drawing marks cut material, so BLOCKED reads without colour.
   return (
     <section
       id={TARGET.gates}
@@ -38,13 +38,13 @@ function BlockedBanner({ desk }: { desk: AuthorityDesk }) {
       className="hatch scroll-mt-4 border-2 border-nogo p-1.5"
     >
       <div className="flex flex-wrap items-start gap-x-6 gap-y-2 bg-nogo-wash px-4 py-3 text-ink">
-        <h2 id="blocked-title" className="flex items-center gap-2 font-bold text-2xl text-nogo tracking-wide">
-          <BlockedIcon size={24} />
+        <h2 id="blocked-title" className="flex items-center gap-2 font-semibold text-xl text-nogo tracking-wide">
+          <BlockedIcon size={22} />
           {t("band.blocked")}
         </h2>
-        <div className="min-w-72 flex-1">
-          <p className="font-medium">{t("desk.blocked.body", { n: gates.length })}</p>
-          <ul className="mt-1 text-sm">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p className="max-w-[var(--prose-measure)] font-medium">{t("desk.blocked.body", { n: gates.length })}</p>
+          <ul className="flex max-w-[var(--prose-measure)] flex-col gap-1 text-sm">
             {gates.map(({ line, section }) => {
               const requirement = requirements.get(line.req_id);
               const lead = section && people.get(section.owner_key_id);
@@ -75,6 +75,7 @@ function Tile({
   target,
   value,
   tone = "",
+  icon,
   note,
   children,
 }: {
@@ -83,6 +84,7 @@ function Tile({
   target: string;
   value: string;
   tone?: string;
+  icon?: ReactNode;
   note?: string;
   children?: ReactNode;
 }) {
@@ -94,9 +96,10 @@ function Tile({
           type="button"
           aria-label={show}
           onClick={() => showInputs(target)}
-          className={`-mx-1 rounded-sm px-1 font-semibold text-3xl underline decoration-2 decoration-dotted underline-offset-6 hover:bg-paper ${tone}`}
+          className={`inline-flex min-h-[var(--control-min-h)] min-w-[var(--control-min-h)] items-center gap-1.5 rounded-sm px-1 font-display font-semibold text-3xl leading-[1.15] tracking-tight underline decoration-2 decoration-dotted underline-offset-6 hover:bg-paper ${tone}`}
         >
-          {value}
+          {icon}
+          <span>{value}</span>
         </button>
         {children}
       </dd>
@@ -119,9 +122,8 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
     published: formatCount(published, lng),
     total: formatCount(desk.sections.length, lng),
   });
-  // Rules between the tiles are the strip's own colour showing through a 1px gap, in two columns or four.
   return (
-    <dl className="grid grid-cols-2 gap-px border border-rule-strong bg-rule-strong lg:grid-cols-4">
+    <dl className="grid grid-cols-1 gap-px border border-rule-strong bg-rule-strong sm:grid-cols-2 lg:grid-cols-4">
       <Tile
         label={t("desk.tiles.overall")}
         show={t("desk.tiles.show.overall", { value: overall })}
@@ -137,6 +139,7 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
         target={gates > 0 ? TARGET.gates : TARGET.sections}
         value={formatCount(gates, lng)}
         tone={gates > 0 ? "text-nogo" : ""}
+        icon={gates > 0 ? <BlockedIcon size={20} /> : undefined}
       />
       <Tile
         label={t("desk.tiles.missing")}
@@ -166,44 +169,30 @@ export function DeskScreen({ tenderId }: { tenderId: TenderId }) {
   });
   const { tender } = desk;
   return (
-    <div className="flex flex-col gap-5">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-        <div>
+    <div className="flex flex-col gap-[var(--screen-gap)]">
+      <header className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+        <div className="flex flex-col gap-1">
           <h1 className="font-semibold text-2xl leading-tight">{tender.title}</h1>
-          <p className="text-ink-2 text-sm">
-            {[tender.buyer, tender.reference_no && t("desk.reference", { ref: tender.reference_no })]
-              .filter(Boolean)
-              .join(", ")}
-            {tender.critical && <span className="ml-3 font-semibold text-ink">{t("desk.critical")}</span>}
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
+            <span>
+              {[tender.buyer, tender.reference_no && t("desk.reference", { ref: tender.reference_no })]
+                .filter(Boolean)
+                .join(", ")}
+            </span>
+            {tender.critical && <span className="font-semibold text-ink">{t("desk.critical")}</span>}
           </p>
         </div>
       </header>
       <Countdown deadline={tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
       {desk.readiness.blocked && <BlockedBanner desk={desk} />}
       <Tiles desk={desk} />
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[3fr_2fr]">
-        <section
-          id={TARGET.sections}
-          tabIndex={-1}
-          aria-labelledby="sections-title"
-          className="min-w-0 scroll-mt-4 border border-rule-strong bg-sheet p-4"
-        >
-          <h2 id="sections-title" className="mb-2 font-semibold text-lg">
-            {t("desk.sections.title")}
-          </h2>
+      <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[3fr_2fr]">
+        <Panel id={TARGET.sections} tabIndex={-1} title={t("desk.sections.title")}>
           <SectionReadinessTable desk={desk} />
-        </section>
-        <section
-          id={TARGET.bucket}
-          tabIndex={-1}
-          aria-labelledby="bucket-title"
-          className="min-w-0 scroll-mt-4 border border-rule-strong bg-sheet p-4"
-        >
-          <h2 id="bucket-title" className="mb-2 font-semibold text-lg">
-            {t("bucket.title")}
-          </h2>
+        </Panel>
+        <Panel id={TARGET.bucket} tabIndex={-1} title={t("bucket.title")}>
           <ActionBucket desk={desk} />
-        </section>
+        </Panel>
       </div>
     </div>
   );

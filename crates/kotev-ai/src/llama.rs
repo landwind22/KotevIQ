@@ -24,9 +24,10 @@ const MAX_EMBEDDING_DIMENSIONS: usize = 8192;
 /// 512 tokens, which dense 1,200-character technical or multilingual chunks can exceed).
 const EMBEDDING_BATCH_TOKENS: &str = "2048";
 
-/// The arguments for one llama-server sidecar: loopback only, on the port the shell picked at
-/// random, serving one verified model. Embedding models also get `--embeddings` and a 2,048-token
-/// batch ceiling so full chunks never fail with HTTP 400.
+/// The arguments for one llama-server sidecar: loopback only, web UI disabled (`--no-webui`),
+/// on the port the shell picked at random, serving one verified model. Generation models pass
+/// `--reasoning off` so Qwen3 emits direct JSON without hidden thinking tokens; embedding models
+/// pass `--embeddings` and a 2,048-token batch ceiling so full chunks never fail with HTTP 400.
 /// The shell spawns the process and sets [`API_KEY_ENV`] on it.
 pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
@@ -36,15 +37,21 @@ pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
         port.to_string().into(),
         "--model".into(),
         model.path().as_os_str().to_owned(),
+        "--no-webui".into(),
     ];
-    if model.entry().role == ModelRole::Embedding {
-        args.extend([
-            OsString::from("--embeddings"),
-            OsString::from("--ubatch-size"),
-            OsString::from(EMBEDDING_BATCH_TOKENS),
-            OsString::from("--batch-size"),
-            OsString::from(EMBEDDING_BATCH_TOKENS),
-        ]);
+    match model.entry().role {
+        ModelRole::Embedding => {
+            args.extend([
+                OsString::from("--embeddings"),
+                OsString::from("--ubatch-size"),
+                OsString::from(EMBEDDING_BATCH_TOKENS),
+                OsString::from("--batch-size"),
+                OsString::from(EMBEDDING_BATCH_TOKENS),
+            ]);
+        }
+        ModelRole::Generation(_) => {
+            args.extend([OsString::from("--reasoning"), OsString::from("off")]);
+        }
     }
     args
 }

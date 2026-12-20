@@ -72,7 +72,7 @@ describe("Operations and governance screen", () => {
     const folderInput = screen.getByLabelText("Local folder path (stays on this PC)");
     await user.type(folderInput, "PastBids/2026-Offshore");
     await user.click(screen.getByRole("button", { name: "Save rule" }));
-    expect(await screen.findByText("PastBids/2026-Offshore")).toBeTruthy();
+    expect(await screen.findByText("2026-Offshore")).toBeTruthy();
     await user.type(folderInput, "PastBids/2026-Offshore");
     await user.selectOptions(screen.getByLabelText("Rule"), "exclude");
     await user.click(screen.getByRole("button", { name: "Save rule" }));
@@ -87,7 +87,7 @@ describe("Operations and governance screen", () => {
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     expect(await screen.findByText("Withdrawn after client scope freeze")).toBeTruthy();
 
-    await user.type(screen.getByLabelText("Set passcode (6+ characters)"), "pilot-pass-2026");
+    await user.type(screen.getByLabelText("Set passcode (8+ characters)"), "pilot-pass-2026");
     await user.click(screen.getByRole("button", { name: "Save passcode" }));
     expect(await screen.findByText(/Passcode lock configured/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Lock now" }));

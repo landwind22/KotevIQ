@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use kotev_crypto::{ObjectKind, directory, envelope, grant, object};
 use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
+use kotev_domain::tender::Sha256Hex;
 
 use crate::canonical;
 
@@ -144,6 +145,17 @@ pub trait Store: Send + Sync {
     /// Stores `bytes` under `name` unless something is already there. `now` is the server
     /// clock; the entry's `stored_at` is `now`, or one past the Work Pack's newest entry.
     fn put(&self, workpack_id: WorkpackId, name: ObjectName, bytes: &[u8], now: u64) -> Result<Put, StoreError>;
+    /// Same as [`Self::put`] when the caller already hashed `bytes`.
+    fn put_with_sha256(
+        &self,
+        workpack_id: WorkpackId,
+        name: ObjectName,
+        bytes: &[u8],
+        _content_sha256: &Sha256Hex,
+        now: u64,
+    ) -> Result<Put, StoreError> {
+        self.put(workpack_id, name, bytes, now)
+    }
     /// The stored bytes, or `None` when nothing is stored under `name`.
     fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError>;
     /// Up to `limit` entries with `stored_at` greater than `after`, oldest first.
@@ -310,8 +322,8 @@ mod tests {
     fn each_kind_has_its_size_limit() {
         assert_eq!(ObjectName::Event(event(1)).max_bytes(), 8 * 1024 * 1024);
         assert_eq!(ObjectName::SectionVersion(version(1)).max_bytes(), 128 * 1024 * 1024);
-        assert_eq!(ObjectName::RecoveryGrant { epoch: 1 }.max_bytes(), 2048);
-        assert_eq!(ObjectName::KeyGrant { epoch: 1, device_id: id(1) }.max_bytes(), 2048);
+        assert_eq!(ObjectName::RecoveryGrant { epoch: 1 }.max_bytes(), 8192);
+        assert_eq!(ObjectName::KeyGrant { epoch: 1, device_id: id(1) }.max_bytes(), 8192);
         assert_eq!(ObjectName::Directory { serial: 1 }.max_bytes(), 64 * 1024);
     }
 }

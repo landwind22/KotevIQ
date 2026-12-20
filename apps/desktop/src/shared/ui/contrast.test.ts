@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
 import css from "./theme.css?raw";
 
-function block(selector: string): Record<string, string> {
-  const start = css.indexOf(`${selector} {`);
-  if (start < 0) throw new Error(`no block for ${selector}`);
-  const body = css.slice(start, css.indexOf("}", start));
-  return Object.fromEntries([...body.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]));
+function resolveThemeTokens(): { light: Record<string, string>; dark: Record<string, string> } {
+  const rootStart = css.indexOf(":root {");
+  if (rootStart < 0) throw new Error("no :root block in theme.css");
+  const rootBody = css.slice(rootStart, css.indexOf("}", rootStart));
+
+  const primitives = Object.fromEntries(
+    [...rootBody.matchAll(/--(p-[\w-]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]),
+  );
+
+  const light: Record<string, string> = {};
+  const dark: Record<string, string> = {};
+  for (const m of rootBody.matchAll(/--([\w-]+):\s*light-dark\(var\(--(p-[\w-]+)\),\s*var\(--(p-[\w-]+)\)\);/g)) {
+    const [, name, lightRef, darkRef] = m;
+    if (!name || !lightRef || !darkRef) continue;
+    light[name] = primitives[lightRef] ?? "";
+    dark[name] = primitives[darkRef] ?? "";
+  }
+  return { light, dark };
 }
 
 function luminance(hex: string): number {
@@ -21,17 +34,19 @@ function ratio(a: string, b: string): number {
   return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
 }
 
-// [foreground, background] pairs the components actually draw.
 const TEXT: [string, string][] = [
   ["ink", "paper"],
   ["ink", "sheet"],
   ["ink-2", "paper"],
   ["ink-2", "sheet"],
   ["sheet", "ink"],
+  ["sheet", "focus"],
   ["go", "go-wash"],
   ["go", "sheet"],
+  ["go", "paper"],
   ["mid", "mid-wash"],
   ["mid", "sheet"],
+  ["mid", "paper"],
   ["nogo", "nogo-wash"],
   ["nogo", "sheet"],
   ["nogo", "paper"],
@@ -39,34 +54,41 @@ const TEXT: [string, string][] = [
   ["ink-2", "nogo-wash"],
   ["go", "nogo-wash"],
   ["mid", "nogo-wash"],
-  ["go", "paper"],
-  ["mid", "paper"],
   ["ink", "mid-wash"],
   ["ink-2", "mid-wash"],
   ["ink", "go-wash"],
+  ["ink-2", "go-wash"],
   ["ink", "ext-wash"],
+  ["ink-2", "ext-wash"],
   ["ext", "ext-wash"],
   ["ext", "sheet"],
 ];
-// Focus rings, control borders and bar fills: WCAG 1.4.11 asks 3:1.
+
 const NON_TEXT: [string, string][] = [
   ["focus", "sheet"],
   ["focus", "paper"],
+  ["focus", "nogo-wash"],
+  ["focus", "mid-wash"],
+  ["focus", "go-wash"],
   ["rule-strong", "sheet"],
+  ["rule-strong", "paper"],
   ["go", "paper"],
   ["mid", "paper"],
   ["nogo", "paper"],
 ];
 
-describe("WCAG 2.2 AA contrast of the theme tokens", () => {
-  const themes = { light: block(":root"), dark: block(':root[data-theme="dark"]') };
+describe("WCAG 2.2 AA contrast of the three-layer theme tokens", () => {
+  const themes = resolveThemeTokens();
 
-  it("the system dark theme and the chosen dark theme are the same tokens", () => {
-    expect(block(':root:not([data-theme="light"])')).toEqual(themes.dark);
+  it("defines both light and dark semantic palettes from a single light-dark() source", () => {
+    expect(Object.keys(themes.light).length).toBeGreaterThanOrEqual(15);
+    expect(Object.keys(themes.dark)).toEqual(Object.keys(themes.light));
+    expect(css).toContain("--font-mono:");
+    expect(css).toContain("slashed-zero");
   });
 
   for (const [name, tokens] of Object.entries(themes)) {
-    it(`${name}: text reaches 4.5:1 and controls reach 3:1`, () => {
+    it(`${name}: text reaches 4.5:1 and interactive/focus boundaries reach 3:1`, () => {
       const fails = [
         ...TEXT.map(([f, b]) => [f, b, 4.5] as const),
         ...NON_TEXT.map(([f, b]) => [f, b, 3] as const),

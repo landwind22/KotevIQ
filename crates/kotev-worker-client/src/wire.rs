@@ -24,13 +24,14 @@ const BUILD_DOCX_SCHEMA: &str = include_str!("../../../worker/schema/build_docx.
 const REDACT_PII_SCHEMA: &str = include_str!("../../../worker/schema/redact_pii.result.json");
 
 /// The longest request line sent to the worker, newline included (`request.json`).
-pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
+pub(crate) const MAX_REQUEST_BYTES: usize = 4 << 20;
 /// The longest reply line read from the worker, newline included (`reply.json`).
 pub(crate) const MAX_REPLY_BYTES: usize = 64 << 20;
 /// The longest path sent to the worker, in characters (`request.json`).
 pub(crate) const MAX_PATH_CHARS: usize = 4096;
-/// The longest excerpt sent for PII redaction (`request.json`).
+/// The longest excerpt sent for PII redaction, in characters (`request.json`).
 pub(crate) const MAX_REDACT_CHARS: usize = 512_000;
+pub(crate) const MAX_REDACT_UTF8_BYTES: usize = 1 << 20;
 /// The largest request id the schema allows: the largest integer a JSON reader keeps exact.
 pub(crate) const MAX_ID: u64 = (1 << 53) - 1;
 const MAX_PAGES: usize = 20_000;
@@ -106,7 +107,7 @@ pub(crate) fn build_docx_params(paragraphs: &[DocxParagraph]) -> Result<Value, P
 }
 
 pub(crate) fn redact_pii_params(text: &str) -> Result<Value, PortError> {
-    if text.chars().count() > MAX_REDACT_CHARS {
+    if text.len() > MAX_REDACT_UTF8_BYTES || text.chars().count() > MAX_REDACT_CHARS {
         return Err(PortError::new(PortErrorKind::Invalid, "excerpt is too long to redact"));
     }
     Ok(serde_json::json!({ "text": text }))
@@ -406,11 +407,9 @@ mod tests {
         assert!(conforms(REQUEST_SCHEMA, &serde_json::from_slice(&pii_req).unwrap()));
 
         let oversized_text = "€".repeat(MAX_REDACT_CHARS);
-        let oversized_params = redact_pii_params(&oversized_text).unwrap();
-        assert_eq!(
-            params_request_line(3, Method::RedactPii, &oversized_params).unwrap_err().kind,
-            PortErrorKind::Invalid
-        );
+        assert_eq!(redact_pii_params(&oversized_text).unwrap_err().kind, PortErrorKind::Invalid);
+        let huge_params = serde_json::json!({ "text": "a".repeat(MAX_REQUEST_BYTES) });
+        assert_eq!(params_request_line(3, Method::RedactPii, &huge_params).unwrap_err().kind, PortErrorKind::Invalid);
     }
 
     #[test]

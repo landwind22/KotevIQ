@@ -8,7 +8,9 @@ import { useApi, useNow, useSampleController, useSession } from "../shared/core"
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { Button } from "../shared/ui/button";
+import { Field, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
+import { InlineAlert } from "../shared/ui/notice";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 
 const STALE_AFTER = 24 * 3_600_000;
@@ -23,19 +25,31 @@ function SyncIndicator() {
   const zone = session.time_zone;
   const at = data?.last_synced_at ?? null;
   const stale = data !== undefined && (at === null || now - at > STALE_AFTER);
-  // Always rendered, so a screen reader hears it when the PC goes offline (WCAG 4.1.3).
   return (
-    <p role="status" className="text-ink-2 text-sm">
-      {data && !data.online && <span className="mr-3 font-semibold text-mid">{t("header.offline")}</span>}
-      {stale && <span className="mr-2 font-semibold text-mid">{t("header.stale")}</span>}
-      {data &&
-        (at === null
-          ? t("header.neverSynced")
-          : t(stale ? "header.lastSyncedAgo" : "header.lastSynced", {
-              time: formatRecent(at, now, zone, lng),
-              city: zoneCity(zone, lng),
-              age: formatDaysAgo(at, now, lng),
-            }))}
+    <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
+      {data && !data.online && (
+        <span className="inline-flex items-center gap-1 font-semibold text-mid">
+          <AlertIcon />
+          {t("header.offline")}
+        </span>
+      )}
+      {stale && (
+        <span className="inline-flex items-center gap-1 font-semibold text-mid">
+          <AlertIcon />
+          {t("header.stale")}
+        </span>
+      )}
+      {data && (
+        <span>
+          {at === null
+            ? t("header.neverSynced")
+            : t(stale ? "header.lastSyncedAgo" : "header.lastSynced", {
+                time: formatRecent(at, now, zone, lng),
+                city: zoneCity(zone, lng),
+                age: formatDaysAgo(at, now, lng),
+              })}
+        </span>
+      )}
     </p>
   );
 }
@@ -82,6 +96,8 @@ function SampleBar() {
   const navigate = useNavigate();
   const router = useRouter();
   const [, setTick] = useState(0);
+  const scenarioId = useId();
+  const personaId = useId();
 
   useEffect(() => {
     if (!sample) return;
@@ -108,32 +124,38 @@ function SampleBar() {
         {t("sample.badge")}
       </span>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <label className="flex items-center gap-2">
-          <span className="font-medium text-ink-2">{t("sample.scenario")}</span>
-          <select
+        <div className="flex items-center gap-2">
+          <label htmlFor={scenarioId} className="font-medium text-ink-2">
+            {t("sample.scenario")}
+          </label>
+          <SelectInput
+            id={scenarioId}
+            surface="paper"
             value={sample.scenario}
             onChange={(e) => {
               sample.setScenario(e.target.value as ScenarioId);
               void reloadRoute();
             }}
-            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-xs"
           >
             {sample.scenarios.map((sc) => (
               <option key={sc} value={sc}>
                 {t(`sample.scenarios.${sc}`)}
               </option>
             ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-2">
-          <span className="font-medium text-ink-2">{t("sample.persona")}</span>
-          <select
+          </SelectInput>
+        </div>
+        <div className="flex items-center gap-2">
+          <label htmlFor={personaId} className="font-medium text-ink-2">
+            {t("sample.persona")}
+          </label>
+          <SelectInput
+            id={personaId}
+            surface="paper"
             value={sample.persona}
             onChange={(e) => {
               sample.setPersona(e.target.value as PersonaId);
               void reloadRoute();
             }}
-            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-xs"
           >
             {sample.personas.map((p) => (
               <option key={p.id} value={p.id}>
@@ -144,8 +166,8 @@ function SampleBar() {
                     : `${p.person} — ${t(`role.${p.role}`)}`}
               </option>
             ))}
-          </select>
-        </label>
+          </SelectInput>
+        </div>
         <Button
           onClick={() => {
             sample.reset();
@@ -161,16 +183,20 @@ function SampleBar() {
 
 function LanguageSelect() {
   const { t, i18n } = useTranslation();
+  const langId = useId();
   useEffect(() => {
     document.documentElement.lang = asLanguage(i18n.language);
   }, [i18n.language]);
   return (
-    <label className="flex items-center gap-2 text-sm">
-      {t("header.language")}
-      <select
+    <div className="flex items-center gap-2 text-xs">
+      <label htmlFor={langId} className="font-medium text-ink-2">
+        {t("header.language")}
+      </label>
+      <SelectInput
+        id={langId}
+        surface="sheet"
         value={asLanguage(i18n.language)}
         onChange={(e) => i18n.changeLanguage(asLanguage(e.target.value))}
-        className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2"
       >
         <option value="en" lang="en">
           English
@@ -178,8 +204,8 @@ function LanguageSelect() {
         <option value="fr" lang="fr">
           Français
         </option>
-      </select>
-    </label>
+      </SelectInput>
+    </div>
   );
 }
 
@@ -191,7 +217,6 @@ function savedTheme(): Theme | null {
     const saved = localStorage.getItem(THEME_KEY);
     return saved === "dark" || saved === "light" ? saved : null;
   } catch {
-    // Storage can be unavailable; the system preference still applies.
     return null;
   }
 }
@@ -208,7 +233,6 @@ function ThemeToggle() {
     return () => media?.removeEventListener("change", follow);
   }, []);
   useEffect(() => {
-    // No attribute means the stylesheet's own media query decides, so the system setting stays live.
     if (choice === null) delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = choice;
   }, [choice]);
@@ -218,9 +242,7 @@ function ThemeToggle() {
     setChoice(next);
     try {
       localStorage.setItem(THEME_KEY, next);
-    } catch {
-      // Not remembering the choice is harmless.
-    }
+    } catch {}
   };
   return (
     <Button aria-pressed={dark} onClick={pick}>
@@ -238,15 +260,15 @@ function Nav() {
       aria-label={t("app.screens")}
       className="flex flex-wrap items-center gap-x-6 gap-y-2 border-rule-strong border-b bg-sheet px-3 py-2 md:flex-col md:flex-nowrap md:items-stretch md:gap-6 md:border-r md:border-b-0 md:py-4"
     >
-      <p className="px-2 font-bold text-lg tracking-tight">{t("app.name")}</p>
+      <p className="px-2 font-semibold text-lg tracking-tight">{t("app.name")}</p>
       {tenderId !== null && (
-        <ul className="flex flex-wrap gap-0.5 md:flex-col">
+        <ul className="flex flex-wrap gap-1 md:flex-col">
           {SCREENS_BY_ROLE[session.role].map((screen) => (
             <li key={screen}>
               <Link
                 to={`/tenders/$tenderId/${screen}`}
                 params={{ tenderId }}
-                className="block min-h-8 rounded-sm px-2 py-1.5 text-sm hover:bg-paper aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-sheet"
+                className="flex min-h-[var(--control-min-h)] items-center rounded-sm px-2.5 py-1.5 text-sm hover:bg-paper aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-sheet"
               >
                 {t(SCREEN_LABEL[screen])}
               </Link>
@@ -264,11 +286,10 @@ function Nav() {
 export function Shell() {
   const { t } = useTranslation();
   return (
-    // Below 768px (a 1366 screen at 200% zoom) the rail lies across the top, so nothing scrolls sideways.
-    <div className="grid min-h-screen grid-rows-[auto_1fr] md:grid-cols-[13rem_1fr] md:grid-rows-none">
+    <div className="grid min-h-screen grid-rows-[auto_1fr] md:grid-cols-[var(--shell-rail-w)_1fr] md:grid-rows-none">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-10 focus:bg-sheet focus:p-2"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[var(--z-skip)] focus:bg-sheet focus:p-2"
       >
         {t("app.skip")}
       </a>
@@ -282,12 +303,16 @@ export function Shell() {
         </header>
         <SyncIntegrityBanner />
         <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
-          <Suspense fallback={null}>
-            <Outlet />
-          </Suspense>
+          <div className="mx-auto w-full max-w-[var(--shell-max-w)]">
+            <Suspense fallback={null}>
+              <Outlet />
+            </Suspense>
+          </div>
         </main>
         <footer className="border-rule-strong border-t px-6 py-2 text-ink-2 text-xs">
-          <p lang="en">{APPROVED_PRIVACY_WORDING}</p>
+          <p lang="en" className="max-w-[var(--prose-measure)]">
+            {APPROVED_PRIVACY_WORDING}
+          </p>
         </footer>
       </div>
     </div>
@@ -298,10 +323,10 @@ export function NoTender() {
   const { t } = useTranslation();
   return (
     <section aria-labelledby="no-tender" className="flex flex-col gap-2">
-      <h1 id="no-tender" className="font-semibold text-2xl">
+      <h1 id="no-tender" className="font-semibold text-2xl leading-tight">
         {t("noTender.title")}
       </h1>
-      <p className="text-ink-2">{t("noTender.body")}</p>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("noTender.body")}</p>
     </section>
   );
 }
@@ -330,41 +355,39 @@ export function LockScreen() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (passcode.trim()) unlockMutation.mutate(passcode);
+    if (passcode.length > 0) unlockMutation.mutate(passcode);
   };
 
   return (
-    <section aria-labelledby={headingId} className="mx-auto max-w-md border border-rule-strong bg-sheet p-6">
-      <div className="mb-3 flex items-center gap-2">
+    <section
+      aria-labelledby={headingId}
+      className="mx-auto flex max-w-md flex-col gap-[var(--panel-gap)] border border-rule-strong bg-sheet p-[var(--panel-pad)]"
+    >
+      <div className="flex items-center gap-2">
         <LockIcon />
-        <h1 id={headingId} className="font-semibold text-2xl">
+        <h1 id={headingId} className="font-semibold text-2xl leading-tight">
           {t("lockScreen.title")}
         </h1>
       </div>
-      <p className="mb-4 text-ink-2 text-sm">{t("lockScreen.body")}</p>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("lockScreen.body")}</p>
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-        <label className="flex flex-col gap-1 text-xs">
-          <span className="font-medium text-ink-2">{t("operations.lock.unlockLabel")}</span>
-          <input
+        <Field label={t("operations.lock.unlockLabel")}>
+          <TextInput
             type="password"
             value={passcode}
             onChange={(e) => setPasscode(e.target.value)}
-            minLength={6}
+            minLength={8}
             required
-            className="min-h-8 rounded-sm border border-rule-strong bg-sheet px-2 text-sm"
+            aria-invalid={feedback !== null}
           />
-        </label>
+        </Field>
         <div>
           <Button type="submit" disabled={unlockMutation.isPending}>
             {t("operations.lock.unlockButton")}
           </Button>
         </div>
       </form>
-      {feedback && (
-        <p role="status" className="mt-3 font-medium text-nogo text-sm">
-          {feedback}
-        </p>
-      )}
+      <InlineAlert message={feedback} />
     </section>
   );
 }
@@ -389,10 +412,12 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
   };
   return (
     <section aria-labelledby="error-title" className="flex flex-col items-start gap-3">
-      <h1 id="error-title" className="font-semibold text-2xl">
+      <h1 id="error-title" className="font-semibold text-2xl leading-tight">
         {t("error.title")}
       </h1>
-      <p className="max-w-prose">{error instanceof ContractError ? t("error.contract") : t("error.generic")}</p>
+      <p className="max-w-[var(--prose-measure)] text-sm">
+        {error instanceof ContractError ? t("error.contract") : t("error.generic")}
+      </p>
       <Button onClick={retry}>{t("error.retry")}</Button>
     </section>
   );
@@ -404,23 +429,25 @@ export function BareShell({ children }: { children: ReactNode }) {
     <div className="flex min-h-screen flex-col">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-10 focus:bg-sheet focus:p-2"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[var(--z-skip)] focus:bg-sheet focus:p-2"
       >
         {t("app.skip")}
       </a>
       <SampleBar />
       <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
-        <p className="font-bold text-lg tracking-tight">{t("app.name")}</p>
+        <p className="font-semibold text-lg tracking-tight">{t("app.name")}</p>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <LanguageSelect />
           <ThemeToggle />
         </div>
       </header>
       <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
-        {children}
+        <div className="mx-auto w-full max-w-[var(--shell-max-w)]">{children}</div>
       </main>
       <footer className="border-rule-strong border-t px-6 py-2 text-ink-2 text-xs">
-        <p lang="en">{APPROVED_PRIVACY_WORDING}</p>
+        <p lang="en" className="max-w-[var(--prose-measure)]">
+          {APPROVED_PRIVACY_WORDING}
+        </p>
       </footer>
     </div>
   );

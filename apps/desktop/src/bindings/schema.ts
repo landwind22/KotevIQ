@@ -700,7 +700,7 @@ export const HeritageSearch = z.strictObject({
 export const TenderOutcome = z.enum(["won", "lost", "withdrawn", "no_bid"]);
 export const LockAction = z.enum(["status", "lock", "unlock", "configure"]);
 
-const DiskEncryptionStatus = z.strictObject({
+export const DiskEncryptionStatus = z.strictObject({
   encrypted: z.boolean(),
   method: NonEmptyText,
   enforced: z.boolean(),
@@ -712,8 +712,9 @@ export const AppLockStatus = z.strictObject({
   timeout_minutes: z.int().min(1),
 });
 
-export const HeritageFolder = z.strictObject({
-  folder_path: NonEmptyText,
+export const HeritageScope = z.strictObject({
+  scope_id: NonEmptyText,
+  display_name: DisplayName,
   rule: z.enum(["allow", "exclude"]),
   updated_at: UtcMillis,
 });
@@ -746,7 +747,7 @@ export const OperationsOverview = z.strictObject({
   activation_challenge: NonEmptyText,
   audit_chain_valid: z.boolean(),
   external_send_count: z.int().min(0),
-  heritage_folders: z.array(HeritageFolder),
+  heritage_scopes: z.array(HeritageScope),
   locked_files: z.array(NonEmptyText),
   in_app_alerts: z.array(InAppAlert),
   success_log: z.array(SuccessLog),
@@ -801,7 +802,7 @@ export type HeritageHit = HeritageSearch["hits"][number];
 export type TenderOutcome = z.infer<typeof TenderOutcome>;
 export type LockAction = z.infer<typeof LockAction>;
 export type AppLockStatus = z.infer<typeof AppLockStatus>;
-export type HeritageFolder = z.infer<typeof HeritageFolder>;
+export type HeritageScope = z.infer<typeof HeritageScope>;
 export type OperationsOverview = z.infer<typeof OperationsOverview>;
 export type InterrogationAnswer = z.infer<typeof InterrogationAnswer>;
 export type IngestResult = z.infer<typeof IngestResult>;

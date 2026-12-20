@@ -23,10 +23,11 @@ from typing import IO, Final
 from kotev_worker import docling_backend, docx, parse, pii
 from kotev_worker.builtin import BuiltinBackend
 
-MAX_REQUEST_BYTES: Final = 1 << 20
+MAX_REQUEST_BYTES: Final = 4 << 20
 MAX_REPLY_BYTES: Final = 64 << 20
 MAX_PATH_CHARS: Final = 4096
 MAX_REDACT_CHARS: Final = 512_000
+MAX_REDACT_UTF8_BYTES: Final = 1 << 20
 MAX_DOCX_PARAGRAPHS: Final = 5_000
 MAX_ID: Final = (1 << 53) - 1
 _DISCARD_CHUNK: Final = 1 << 16
@@ -117,12 +118,15 @@ def _build_docx_handler(params: Mapping[str, object]) -> Mapping[str, object]:
 
 
 def _redact_pii_handler(params: Mapping[str, object]) -> Mapping[str, object]:
-    if params.keys() != {"text"} or not isinstance(params["text"], str):
+    if not set(params).issubset({"text", "language"}) or "text" not in params:
         raise _InvalidParams
     text = params["text"]
-    if len(text) > MAX_REDACT_CHARS:
+    language = params.get("language", "en")
+    if not isinstance(text, str) or not isinstance(language, str) or language not in {"en", "fr"}:
+        raise _InvalidParams
+    if len(text) > MAX_REDACT_CHARS or len(text.encode("utf-8")) > MAX_REDACT_UTF8_BYTES:
         raise parse.Refusal("too_large")
-    presidio = pii.presidio_detector()
+    presidio = pii.presidio_detector(language)
     detector: pii.Detector = presidio if presidio is not None else pii.RuleBasedDetector()
     engine = "presidio" if presidio is not None else "rule_based"
     result = pii.redact(text, detector)
@@ -239,5 +243,6 @@ def main() -> None:
     sys.stdout.flush()
     replies = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    backends: tuple[parse.Backend, ...] = (BuiltinBackend(), *docling_backend.available())
+    extra = docling_backend.available()
+    backends: tuple[parse.Backend, ...] = (BuiltinBackend(extra_backends=extra), *extra)
     serve(sys.stdin.buffer, replies, methods(backends))

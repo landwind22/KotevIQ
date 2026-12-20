@@ -22,7 +22,7 @@ use kotev_audit::AuditError;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, Directory};
 use kotev_crypto::enrolment::{self, Pinned, RePin};
-use kotev_crypto::object::seal_object;
+use kotev_crypto::object::seal_object_chunked;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
     DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, VerifyingKey, envelope,
@@ -130,6 +130,8 @@ struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     embedder_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    generator_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_program: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     worker_args: Vec<String>,
@@ -155,6 +157,7 @@ impl Config {
                 workpack_dir: data_dir.join("workpacks"),
                 workpack_url: None,
                 embedder_url: None,
+                generator_url: None,
                 worker_program: None,
                 worker_args: Vec::new(),
                 require_disk_encryption: None,
@@ -371,6 +374,7 @@ pub struct App {
     workpack_dir: PathBuf,
     pub(crate) hosted_workpack: bool,
     embedder_url: Option<String>,
+    generator_url: Option<String>,
     worker_command: Option<WorkerCommand>,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
@@ -401,6 +405,12 @@ impl App {
         Self::open(config, Platform::os(&config.data_dir)?)
     }
 
+    /// Starts the app for a single headless Layer 3 `--deliver-due` pass using the OS secret store,
+    /// without engaging the UI passcode seal.
+    pub fn start_headless(config: &Config) -> Result<Self, StartError> {
+        Self::open_headless(config, Platform::os(&config.data_dir)?)
+    }
+
     /// Opens, or on the first run creates, this PC's store and identity.
     ///
     /// Refused with [`StartError::DataFolderInUse`] while another `App`, in this process or
@@ -411,7 +421,16 @@ impl App {
     /// source and keeps them in its secret store. Later runs load them. A store file that the
     /// stored key does not open is refused, never replaced.
     pub fn open(config: &Config, platform: Platform) -> Result<Self, StartError> {
-        fs::create_dir_all(&config.data_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+        Self::open_with_lock_policy(config, platform, true)
+    }
+
+    /// Opens the store without sealing SQLCipher on startup, for headless `--deliver-due` passes.
+    pub fn open_headless(config: &Config, platform: Platform) -> Result<Self, StartError> {
+        Self::open_with_lock_policy(config, platform, false)
+    }
+
+    fn open_with_lock_policy(config: &Config, platform: Platform, seal_when_locked: bool) -> Result<Self, StartError> {
+        crate::files::create_private_dir(&config.data_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
         let data_dir_lock = lock_data_dir(&config.data_dir)?;
         let db_key = store_key(platform.secrets.as_ref(), platform.entropy.as_ref())?;
         let identity =
@@ -443,12 +462,19 @@ impl App {
             None => (Arc::new(SharedFolder(config.workpack_dir.clone())), false),
         };
         let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
-        let worker_command = settings.as_ref().and_then(|s| {
-            s.worker_program.as_ref().map(|program| WorkerCommand {
-                program: program.clone(),
-                args: s.worker_args.iter().map(Into::into).collect(),
+        let generator_url = settings
+            .as_ref()
+            .and_then(|s| s.generator_url.clone())
+            .or_else(|| std::env::var("KOTEV_LLAMA_URL").ok().filter(|v| !v.trim().is_empty()));
+        let worker_command = settings
+            .as_ref()
+            .and_then(|s| {
+                s.worker_program.as_ref().map(|program| WorkerCommand {
+                    program: program.clone(),
+                    args: s.worker_args.iter().map(Into::into).collect(),
+                })
             })
-        });
+            .or_else(discover_bundled_worker);
         let require_disk_encryption = settings.and_then(|s| s.require_disk_encryption).unwrap_or(false);
         if require_disk_encryption && !check_disk_encryption(&config.data_dir, true).encrypted {
             return Err(StartError::Port(PortError::new(
@@ -469,11 +495,15 @@ impl App {
         };
         let local = read_local_json(&config.data_dir.join(LOCAL_FILE))?.unwrap_or_default();
         let lock_state = AppLockState::load(platform.secrets.as_ref(), platform.clock.now())?;
-        Ok(Self {
+        if seal_when_locked && lock_state.status_snapshot().locked {
+            store.seal_connection()?;
+        }
+        let app = Self {
             data_dir: config.data_dir.clone(),
             workpack_dir: config.workpack_dir.clone(),
             hosted_workpack,
             embedder_url,
+            generator_url,
             worker_command,
             require_disk_encryption,
             store,
@@ -495,7 +525,20 @@ impl App {
             last_sync_offline: Mutex::default(),
             passcode_lock: Mutex::new(lock_state),
             _data_dir_lock_released_after_the_store: data_dir_lock,
-        })
+        };
+        app.check_env_licence();
+        Ok(app)
+    }
+
+    fn check_env_licence(&self) {
+        if !self.store_is_sealed()
+            && let Some(raw_vendor_key) = std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").ok().filter(|v| !v.is_empty())
+            && let Ok(key_bytes) = hex::decode(raw_vendor_key.trim())
+            && let Ok(arr) = <[u8; 32]>::try_from(key_bytes.as_slice())
+            && let Ok(vendor_key) = VerifyingKey::from_bytes(&arr)
+        {
+            let _ = self.check_stored_licence(&vendor_key);
+        }
     }
 
     /// This PC's public keys, for the Authority to list in the device directory.
@@ -597,7 +640,7 @@ impl App {
         let epoch = state.tender.as_ref().map(|t| t.key_epoch).ok_or(DomainError::NoTender)?;
         let key = self.store.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
         let last = state.sections.get(&section_id).ok_or(DomainError::UnknownReference)?.versions.last();
-        let sealed = seal_object(draft, &key, self.entropy.as_ref())?;
+        let sealed = seal_object_chunked(draft, &key, self.entropy.as_ref())?;
         let version_id = sealed.version_id;
         let body = SectionVersionPublished {
             version_id,
@@ -646,6 +689,10 @@ impl App {
             *without_a_tender = WithoutATender { pinned, listings: BTreeMap::new() };
         }
         for workpack_id in remembered.union(&new_workpacks).copied() {
+            if self.store.shredded(workpack_id)?.is_some() {
+                report.pulled.insert(workpack_id, PullReport::default());
+                continue;
+            }
             let listing = new_workpacks.contains(&workpack_id).then(|| self.listing(workpack_id)).flatten();
             if listing.is_some() && listing.as_ref() == without_a_tender.listings.get(&workpack_id) {
                 continue;
@@ -683,13 +730,26 @@ impl App {
             report.pushed.uploaded.extend(again.uploaded);
             report.pushed.stopped = report.pushed.stopped.or(again.stopped);
         }
+        let mut shredded_ids = Vec::new();
         for workpack_id in held {
             if self.store.shredded(workpack_id)?.is_some() {
-                purge_release_files(&self.data_dir, workpack_id);
+                purge_release_files(&self.data_dir, workpack_id)?;
+                shredded_ids.push(workpack_id);
             }
         }
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
+        let mut local_changed = false;
+        if self.hosted_workpack {
+            for id in shredded_ids {
+                if local.workpacks.remove(&id) {
+                    local_changed = true;
+                }
+            }
+        }
+        if local_changed {
+            save_local(&self.data_dir, &local)?;
+        }
         if report.offline || report.pushed.stopped.is_some() {
             let since = local.last_synced_at.unwrap_or(now);
             report.unreachable_for_over_an_hour = now.get().saturating_sub(since.get()) > UNREACHABLE_AFTER_MS;
@@ -755,7 +815,8 @@ impl App {
     ) -> Result<(), AppError> {
         let actor = self.actor_after_first_pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id);
+            purge_release_files(&self.data_dir, workpack_id)?;
+            self.forget_workpack(workpack_id)?;
             return Ok(());
         }
         let fold = self.service.view(workpack_id)?;
@@ -766,7 +827,8 @@ impl App {
         let outcome =
             if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) };
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id);
+            purge_release_files(&self.data_dir, workpack_id)?;
+            self.forget_workpack(workpack_id)?;
         }
         outcome
     }
@@ -934,7 +996,8 @@ impl App {
     fn pull(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
         let pulled = self.sync.pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id);
+            purge_release_files(&self.data_dir, workpack_id)?;
+            self.forget_workpack(workpack_id)?;
         }
         self.lock_earlier_pulls()?.push((workpack_id, pulled));
         Ok(())
@@ -963,7 +1026,8 @@ impl App {
         }?;
         self.push()?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id);
+            purge_release_files(&self.data_dir, workpack_id)?;
+            self.forget_workpack(workpack_id)?;
         }
         Ok(confirmation)
     }
@@ -1057,6 +1121,20 @@ impl App {
         &self.data_dir
     }
 
+    /// Reads an encrypted Final Polish release artifact stored inside SQLCipher (FR-35).
+    pub fn release_file(
+        &self,
+        workpack_id: WorkpackId,
+        round: u32,
+    ) -> PortResult<Option<kotev_store::StoredReleaseFile>> {
+        self.store.release_file(workpack_id, round)
+    }
+
+    /// Whether the underlying file-backed SQLCipher connection is currently closed in RAM (FR-74).
+    pub fn store_is_sealed(&self) -> bool {
+        self.store.is_sealed()
+    }
+
     /// Creates a `WorkerClient` when a parsing worker executable is configured in `settings.json`.
     pub fn worker_client(&self) -> Option<WorkerClient> {
         self.worker_command.clone().map(|cmd| WorkerClient::new(cmd, Duration::from_secs(60)))
@@ -1092,6 +1170,32 @@ impl App {
             let _ = self.store.record_in_app_alert(&alert);
         }
         Ok((verified, standing))
+    }
+
+    /// Verifies and persists a signed offline licence inside SQLCipher so startup checks run automatically.
+    pub fn install_licence(
+        &self,
+        bytes: &[u8],
+        vendor_key: &VerifyingKey,
+    ) -> PortResult<Result<(VerifiedLicence, LicenceStanding), LicenceError>> {
+        match self.verify_licence(bytes, vendor_key) {
+            Ok(verified) => {
+                self.store.save_local_licence(bytes, self.clock.now())?;
+                Ok(Ok(verified))
+            }
+            Err(err) => Ok(Err(err)),
+        }
+    }
+
+    /// Verifies the persisted offline licence (if installed), emitting N-14 when within 30 days of expiry.
+    pub fn check_stored_licence(
+        &self,
+        vendor_key: &VerifyingKey,
+    ) -> PortResult<Option<Result<(VerifiedLicence, LicenceStanding), LicenceError>>> {
+        let Some(bytes) = self.store.local_licence()? else {
+            return Ok(None);
+        };
+        Ok(Some(self.verify_licence(&bytes, vendor_key)))
     }
 
     /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
@@ -1133,7 +1237,11 @@ impl App {
     /// Current passcode lock status with idle timeout check (FR-74).
     pub fn app_lock_status(&self) -> PortResult<AppLockStatus> {
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(lock.status(self.clock.now()))
+        let status = lock.status(self.clock.now());
+        if status.locked {
+            self.store.seal_connection()?;
+        }
+        Ok(status)
     }
 
     /// Passive lock check for background polling (e.g. `sync_status`): enforces idle expiry
@@ -1141,6 +1249,7 @@ impl App {
     pub fn check_unlocked(&self) -> Result<(), crate::error::CommandError> {
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if lock.status(self.clock.now()).locked {
+            self.store.seal_connection()?;
             return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
         }
         Ok(())
@@ -1152,6 +1261,7 @@ impl App {
         let now = self.clock.now();
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if lock.status(now).locked {
+            self.store.seal_connection()?;
             return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
         }
         lock.touch(now);
@@ -1162,6 +1272,7 @@ impl App {
         let now = self.clock.now();
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if lock.status(now).locked {
+            self.store.seal_connection()?;
             return Err(PortError::new(PortErrorKind::Denied, "unlock before changing passcode"));
         }
         let applied_timeout =
@@ -1171,18 +1282,39 @@ impl App {
     }
 
     pub fn unlock_app(&self, passcode: &str) -> PortResult<bool> {
-        if !verify_passcode(self.secrets.as_ref(), passcode)? {
+        let now = self.clock.now();
+        if !verify_passcode(self.secrets.as_ref(), passcode, now, self.entropy.as_ref())? {
             return Ok(false);
         }
-        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        lock.unlock(self.clock.now());
+        let db_key = store_key(self.secrets.as_ref(), self.entropy.as_ref())?;
+        {
+            let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            self.store.reopen_connection(&db_key)?;
+            lock.unlock(self.clock.now());
+        }
+        self.check_env_licence();
         Ok(true)
     }
 
     pub fn lock_app_now(&self) -> PortResult<AppLockStatus> {
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         lock.lock_now();
-        Ok(lock.status(self.clock.now()))
+        let status = lock.status(self.clock.now());
+        if status.locked {
+            self.store.seal_connection()?;
+        }
+        Ok(status)
+    }
+
+    fn forget_workpack(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        if !self.hosted_workpack {
+            return Ok(());
+        }
+        let mut local = self.lock_local()?;
+        if local.workpacks.remove(&workpack_id) {
+            save_local(&self.data_dir, &local)?;
+        }
+        Ok(())
     }
 
     /// Answers a free-text question over live tender state (FR-97, UC-14) without fabricating status.
@@ -1376,7 +1508,14 @@ impl App {
         let url = self.embedder_url.as_deref()?;
         let raw_key = std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())?;
         let key = ApiKey::new(raw_key).ok()?;
-        LlamaClient::new(url, key, Duration::from_secs(10)).ok()
+        LlamaClient::new(url, key, Duration::from_secs(60)).ok()
+    }
+
+    pub(crate) fn generator_client(&self) -> Option<LlamaClient> {
+        let url = self.generator_url.as_deref()?;
+        let raw_key = std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())?;
+        let key = ApiKey::new(raw_key).ok()?;
+        LlamaClient::new(url, key, Duration::from_secs(60)).ok()
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {
@@ -1538,16 +1677,38 @@ fn read_local_json<T: for<'de> Deserialize<'de>>(path: &Path) -> PortResult<Opti
     serde_json::from_slice(&bytes).map(Some).map_err(|_| LOCAL_FILE_CORRUPT)
 }
 
-fn purge_release_files(data_dir: &Path, workpack_id: WorkpackId) {
+fn purge_release_files(data_dir: &Path, workpack_id: WorkpackId) -> PortResult<()> {
     let releases = data_dir.join("releases");
-    let Ok(entries) = fs::read_dir(&releases) else { return };
+    let entries = match fs::read_dir(&releases) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(DATA_DIR_UNAVAILABLE),
+    };
     let prefix = format!("{workpack_id}-");
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|_| DATA_DIR_UNAVAILABLE)?;
         let name = entry.file_name();
         if name.to_string_lossy().starts_with(&prefix) {
-            let _ = fs::remove_file(entry.path());
+            fs::remove_file(entry.path()).map_err(|_| {
+                PortError::new(
+                    PortErrorKind::Unavailable,
+                    "a legacy plaintext release file could not be removed during shred",
+                )
+            })?;
         }
     }
+    Ok(())
+}
+
+fn discover_bundled_worker() -> Option<WorkerCommand> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let bin = if cfg!(windows) { "kotev-worker.exe" } else { "kotev-worker" };
+    let candidates = [
+        exe_dir.join(bin),
+        exe_dir.join("kotev-worker").join(bin),
+        exe_dir.join("resources").join("kotev-worker").join(bin),
+    ];
+    candidates.into_iter().find(|path| path.is_file()).map(|program| WorkerCommand { program, args: Vec::new() })
 }
 
 fn save_local(data_dir: &Path, local: &LocalState) -> PortResult<()> {

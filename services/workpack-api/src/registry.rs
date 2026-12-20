@@ -20,12 +20,14 @@
 // change) when organisations enrol themselves.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, SystemTime};
 
-use kotev_crypto::{DeviceDirectory, DevicePublic, PortResult};
+use kotev_crypto::{DeviceDirectory, DevicePublic, PortResult, digest};
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use serde::Deserialize;
 
@@ -150,72 +152,173 @@ impl DeviceDirectory for WorkpackDevices<'_> {
 }
 
 /// Source of the active [`Registry`]: either an immutable in-memory snapshot (for tests) or a
-/// JSON file on disk that reloads automatically whenever its modification time or byte length changes.
-#[derive(Debug)]
+/// JSON file on disk that reloads automatically whenever its metadata or content digest changes.
+#[derive(Debug, Clone)]
 pub struct RegistrySource {
-    inner: RegistryBacking,
+    inner: Arc<RegistryBacking>,
 }
 
 #[derive(Debug)]
 enum RegistryBacking {
     Static(Arc<Registry>),
-    File { path: PathBuf, cached: Mutex<CachedFile> },
+    File { path: PathBuf, cached: RwLock<CachedFile>, reload_gate: Mutex<()>, reload_errors: AtomicU64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl FileStamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Self {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { modified: meta.modified().ok(), len: meta.len() }
+        }
+    }
 }
 
 #[derive(Debug)]
 struct CachedFile {
-    stamp: Option<(SystemTime, u64)>,
+    stamp: FileStamp,
+    content_sha256: [u8; 32],
+    last_loaded_at: SystemTime,
     registry: Arc<Registry>,
 }
 
 impl RegistrySource {
     /// Wraps a fixed in-memory registry.
     pub fn from_static(registry: Registry) -> Self {
-        Self { inner: RegistryBacking::Static(Arc::new(registry)) }
+        Self { inner: Arc::new(RegistryBacking::Static(Arc::new(registry))) }
     }
 
     /// Loads `path` immediately and reloads it whenever the file changes on disk.
     pub fn from_file(path: PathBuf) -> Result<Self, std::io::Error> {
-        let (stamp, registry) = load_from_path(&path)?;
+        let loaded = load_from_path(&path)?;
         Ok(Self {
-            inner: RegistryBacking::File {
+            inner: Arc::new(RegistryBacking::File {
                 path,
-                cached: Mutex::new(CachedFile { stamp, registry: Arc::new(registry) }),
-            },
+                cached: RwLock::new(loaded),
+                reload_gate: Mutex::new(()),
+                reload_errors: AtomicU64::new(0),
+            }),
         })
     }
 
-    /// Returns the current registry snapshot, hot-reloading from disk if the file changed.
-    /// If a concurrent rewrite is temporarily unreadable or malformed, the last valid snapshot
-    /// remains active so in-flight requests are never disrupted.
+    /// Count of failed hot-reload attempts since startup (exposed on `/metrics`).
+    pub fn reload_errors(&self) -> u64 {
+        match self.inner.as_ref() {
+            RegistryBacking::Static(_) => 0,
+            RegistryBacking::File { reload_errors, .. } => reload_errors.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Returns the current registry snapshot, refreshing synchronously when backed by a file.
     pub fn current(&self) -> Arc<Registry> {
-        match &self.inner {
+        refresh_backing(self.inner.as_ref())
+    }
+
+    /// Async-safe accessor for Tokio request handlers: serves static registries with zero overhead
+    /// and offloads file stat/read checks to Tokio's blocking thread pool so worker threads never
+    /// stall on filesystem I/O.
+    pub async fn current_async(&self) -> Arc<Registry> {
+        match self.inner.as_ref() {
             RegistryBacking::Static(reg) => Arc::clone(reg),
-            RegistryBacking::File { path, cached } => {
-                let mut guard = cached.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Ok(meta) = fs::metadata(path) {
-                    let stamp = meta.modified().ok().map(|m| (m, meta.len()));
-                    if stamp.is_some()
-                        && stamp != guard.stamp
-                        && let Ok((new_stamp, reg)) = load_from_path(path)
-                    {
-                        guard.stamp = new_stamp;
-                        guard.registry = Arc::new(reg);
+            RegistryBacking::File { .. } => {
+                let backing = Arc::clone(&self.inner);
+                tokio::task::spawn_blocking(move || refresh_backing(backing.as_ref())).await.unwrap_or_else(|_| {
+                    match self.inner.as_ref() {
+                        RegistryBacking::Static(reg) => Arc::clone(reg),
+                        RegistryBacking::File { cached, .. } => {
+                            Arc::clone(&cached.read().unwrap_or_else(PoisonError::into_inner).registry)
+                        }
                     }
-                }
-                Arc::clone(&guard.registry)
+                })
             }
         }
     }
 }
 
-fn load_from_path(path: &Path) -> Result<(Option<(SystemTime, u64)>, Registry), std::io::Error> {
-    let meta = fs::metadata(path)?;
-    let bytes = fs::read(path)?;
+const COARSE_MTIME_WINDOW: Duration = Duration::from_secs(2);
+
+fn refresh_backing(backing: &RegistryBacking) -> Arc<Registry> {
+    match backing {
+        RegistryBacking::Static(reg) => Arc::clone(reg),
+        RegistryBacking::File { path, cached, reload_gate, reload_errors } => {
+            let (old_stamp, old_hash, within_mtime_window, snapshot) = {
+                let guard = cached.read().unwrap_or_else(PoisonError::into_inner);
+                let recent = SystemTime::now()
+                    .duration_since(guard.last_loaded_at)
+                    .is_ok_and(|elapsed| elapsed < COARSE_MTIME_WINDOW);
+                (guard.stamp, guard.content_sha256, recent, Arc::clone(&guard.registry))
+            };
+            let meta = match fs::metadata(path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    reload_errors.fetch_add(1, Ordering::Relaxed);
+                    tracing::error!(kind = ?error.kind(), "registry stat failed; keeping last valid snapshot");
+                    return snapshot;
+                }
+            };
+            let current_stamp = FileStamp::of(&meta);
+            if current_stamp == old_stamp && !within_mtime_window {
+                return snapshot;
+            }
+            let _gate = reload_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            match load_from_path(path) {
+                Ok(loaded) => {
+                    if loaded.stamp == old_stamp && loaded.content_sha256 == old_hash {
+                        return snapshot;
+                    }
+                    let next = Arc::clone(&loaded.registry);
+                    *cached.write().unwrap_or_else(PoisonError::into_inner) = loaded;
+                    next
+                }
+                Err(error) => {
+                    reload_errors.fetch_add(1, Ordering::Relaxed);
+                    tracing::error!(kind = ?error.kind(), "registry hot-reload failed; keeping last valid snapshot");
+                    snapshot
+                }
+            }
+        }
+    }
+}
+
+fn load_from_path(path: &Path) -> Result<CachedFile, std::io::Error> {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes)?;
+    let content_sha256 = digest::sha256(&bytes);
     let registry =
         Registry::from_json(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-    let stamp = meta.modified().ok().map(|m| (m, meta.len()));
-    Ok((stamp, registry))
+    Ok(CachedFile {
+        stamp: FileStamp::of(&meta),
+        content_sha256,
+        last_loaded_at: SystemTime::now(),
+        registry: Arc::new(registry),
+    })
 }
 
 #[cfg(test)]

@@ -63,12 +63,31 @@ def test_presidio_is_absent_when_not_installed(monkeypatch: pytest.MonkeyPatch) 
 def test_presidio_init_failure_falls_back_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
     pii.presidio_detector.cache_clear()
     fake_mod = types.ModuleType("presidio_analyzer")
+    attempts = 0
 
-    def boom() -> object:
-        raise OSError("missing spacy model en_core_web_lg")
+    class FakeResult:
+        def __init__(self, start: int, end: int, entity_type: str) -> None:
+            self.start = start
+            self.end = end
+            self.entity_type = entity_type
 
-    fake_mod.AnalyzerEngine = boom  # type: ignore[attr-defined]
+    class FlakyAnalyzer:
+        def __init__(self) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError("transient missing spacy model")
+
+        def analyze(self, text: str, language: str) -> list[FakeResult]:
+            assert language == "en"
+            return [FakeResult(0, 4, "PERSON")] if text.startswith("Jane") else []
+
+    monkeypatch.setattr(fake_mod, "AnalyzerEngine", FlakyAnalyzer, raising=False)
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     monkeypatch.setitem(sys.modules, "presidio_analyzer", fake_mod)
-    assert pii.presidio_detector() is None
+    assert pii.presidio_detector("en") is None
+    recovered = pii.presidio_detector("en")
+    assert recovered is not None, "transient Presidio failure must not be pinned in cache"
+    assert redact("Jane Smith", recovered) == pii.Redaction("[PERSON] Smith", 1)
+    assert pii.presidio_detector("de") is None
     pii.presidio_detector.cache_clear()

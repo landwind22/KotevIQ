@@ -86,8 +86,8 @@ const ARGUMENTS = {
 };
 
 function allowed(message) {
-  // Plugin messages are left to the capability check in Rust; app commands are checked here.
-  if (!Object.hasOwn(ARGUMENTS, message.cmd)) return true;
+  if (typeof message?.cmd !== "string") return false;
+  if (!Object.hasOwn(ARGUMENTS, message.cmd)) return message.cmd.startsWith("plugin:");
   const expected = ARGUMENTS[message.cmd];
   const args = message.payload ?? {};
   if (typeof args !== "object" || Array.isArray(args)) return false;

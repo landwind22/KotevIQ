@@ -10,6 +10,7 @@ import {
   sameCalendarDay,
   zoneCity,
 } from "../i18n/format";
+import { AlertIcon } from "./icons";
 
 /**
  * The one-line countdown (FR-89): time left, then the deadline in the tender's zone and in the
@@ -20,7 +21,12 @@ export function Countdown({ deadline, userZone }: { deadline: Deadline | null; u
   const now = useNow();
   const lng = asLanguage(i18n.language);
   if (deadline === null) {
-    return <p className="font-semibold text-lg text-mid">{t("countdown.unconfirmed")}</p>;
+    return (
+      <p className="inline-flex items-center gap-2 font-semibold text-lg text-mid leading-[1.33]">
+        <AlertIcon />
+        <span>{t("countdown.unconfirmed")}</span>
+      </p>
+    );
   }
   const left = countdown(deadline.at, now);
   const [a, b] = countdownParts(left, lng);
@@ -29,11 +35,16 @@ export function Countdown({ deadline, userZone }: { deadline: Deadline | null; u
   return (
     <p className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
       {final && (
-        <span className="self-center rounded-sm border-2 border-nogo bg-nogo-wash px-2 py-0.5 font-semibold text-nogo text-sm tracking-wide">
+        <span className="inline-flex items-center gap-1 self-center rounded-sm border-2 border-nogo bg-nogo-wash px-2 py-0.5 font-semibold text-nogo text-sm tracking-wide">
+          <AlertIcon />
           {t("countdown.final")}
         </span>
       )}
-      <span className={`font-semibold text-3xl tracking-tight ${passed || final ? "text-nogo" : "text-ink"}`}>
+      <span
+        className={`font-display font-semibold text-3xl leading-[1.15] tracking-tight ${
+          passed || final ? "text-nogo" : "text-ink"
+        }`}
+      >
         {t(passed ? "countdown.passed" : "countdown.left", { a, b })}
       </span>
       <span className="text-base">

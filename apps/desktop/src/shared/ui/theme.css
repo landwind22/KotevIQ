@@ -1,68 +1,136 @@
 @import "tailwindcss";
 
-/* Tokens. Light is drafting film and ink; dark is the same drawing at night.
-   src/shared/ui/contrast.test.ts holds every text pair to WCAG 2.2 AA in both themes. */
 :root {
-  color-scheme: light;
-  --paper: #e8edea;
-  --sheet: #f7f9f8;
-  --ink: #12233b;
-  --ink-2: #45566b;
-  --rule: #b3bfba;
-  --rule-strong: #6f7f86;
-  --focus: #0a58ca;
-  --go: #156b3a;
-  --go-wash: #dceee2;
-  --mid: #8a4b00;
-  --mid-wash: #f7e8cf;
-  --nogo: #a11d1d;
-  --nogo-wash: #f6dcd8;
-  --ext: #4b3a8f;
-  --ext-wash: #e7e3f5;
-  /* What dims the screen behind the explanation drawer: ink in light, black in dark. */
-  --scrim: rgb(18 35 59 / 0.4);
+  --p-film-light: #e8edea;
+  --p-film-dark: #0d1522;
+  --p-sheet-light: #f7f9f8;
+  --p-sheet-dark: #142033;
+  --p-ink-light: #12233b;
+  --p-ink-dark: #e3e9f0;
+  --p-pencil-light: #45566b;
+  --p-pencil-dark: #a8b5c5;
+  --p-hairline-light: #b3bfba;
+  --p-hairline-dark: #2f3f56;
+  --p-border-light: #6f7f86;
+  --p-border-dark: #7e8da3;
+  --p-focus-light: #0a58ca;
+  --p-focus-dark: #8ab8ff;
+  --p-go-light: #156b3a;
+  --p-go-dark: #7ad69e;
+  --p-go-wash-light: #dceee2;
+  --p-go-wash-dark: #15301f;
+  --p-mid-light: #8a4b00;
+  --p-mid-dark: #f1b762;
+  --p-mid-wash-light: #f7e8cf;
+  --p-mid-wash-dark: #33260f;
+  --p-nogo-light: #a11d1d;
+  --p-nogo-dark: #ff928a;
+  --p-nogo-wash-light: #f6dcd8;
+  --p-nogo-wash-dark: #3c1a1a;
+  --p-ext-light: #4b3a8f;
+  --p-ext-dark: #c6b8ff;
+  --p-ext-wash-light: #e7e3f5;
+  --p-ext-wash-dark: #261f45;
+
+  --p-font-sans:
+    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", "Liberation Sans", sans-serif;
+  --p-font-display:
+    "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
+  --p-font-mono: "Cascadia Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --p-space-1: 0.25rem;
+  --p-space-2: 0.5rem;
+  --p-space-3: 0.75rem;
+  --p-space-4: 1rem;
+  --p-space-5: 1.25rem;
+  --p-space-6: 1.5rem;
+  --p-radius-sm: 4px;
+  --p-focus-width: 3px;
+  --p-focus-offset: 2px;
+  --p-z-skip: 10;
+  --p-z-scrim: 40;
+  --p-z-drawer: 50;
+  --p-z-nested-scrim: 60;
+  --p-z-nested-drawer: 70;
+  --p-dur-fast: 120ms;
+  --p-dur-normal: 180ms;
+
+  color-scheme: light dark;
+  --paper: light-dark(var(--p-film-light), var(--p-film-dark));
+  --sheet: light-dark(var(--p-sheet-light), var(--p-sheet-dark));
+  --ink: light-dark(var(--p-ink-light), var(--p-ink-dark));
+  --ink-2: light-dark(var(--p-pencil-light), var(--p-pencil-dark));
+  --rule: light-dark(var(--p-hairline-light), var(--p-hairline-dark));
+  --rule-strong: light-dark(var(--p-border-light), var(--p-border-dark));
+  --focus: light-dark(var(--p-focus-light), var(--p-focus-dark));
+  --go: light-dark(var(--p-go-light), var(--p-go-dark));
+  --go-wash: light-dark(var(--p-go-wash-light), var(--p-go-wash-dark));
+  --mid: light-dark(var(--p-mid-light), var(--p-mid-dark));
+  --mid-wash: light-dark(var(--p-mid-wash-light), var(--p-mid-wash-dark));
+  --nogo: light-dark(var(--p-nogo-light), var(--p-nogo-dark));
+  --nogo-wash: light-dark(var(--p-nogo-wash-light), var(--p-nogo-wash-dark));
+  --ext: light-dark(var(--p-ext-light), var(--p-ext-dark));
+  --ext-wash: light-dark(var(--p-ext-wash-light), var(--p-ext-wash-dark));
+  --scrim: light-dark(rgb(18 35 59 / 0.4), rgb(0 0 0 / 0.64));
+  --shadow-drawer: light-dark(0 20px 25px -5px rgb(18 35 59 / 0.14), 0 24px 32px -4px rgb(0 0 0 / 0.6));
+
+  --body-leading: 1.45;
+  --body-tracking: 0em;
+  --font-smoothing: auto;
+
+  --shell-rail-w: 13.5rem;
+  --shell-max-w: 90rem;
+  --screen-gap: var(--p-space-5);
+  --grid-gap: var(--p-space-5);
+  --panel-pad: var(--p-space-4);
+  --panel-gap: var(--p-space-3);
+  --drawer-pad: var(--p-space-6);
+  --drawer-gap: var(--p-space-4);
+  --control-min-h: 2.25rem;
+  --prose-measure: 68ch;
+  --motion-fast: var(--p-dur-fast);
+  --motion-normal: var(--p-dur-normal);
+  --z-skip: var(--p-z-skip);
+  --z-scrim: var(--p-z-scrim);
+  --z-drawer: var(--p-z-drawer);
+  --z-nested-scrim: var(--p-z-nested-scrim);
+  --z-nested-drawer: var(--p-z-nested-drawer);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --paper: #0d1522;
-    --sheet: #142033;
-    --ink: #e3e9f0;
-    --ink-2: #a8b5c5;
-    --rule: #2f3f56;
-    --rule-strong: #7e8da3;
-    --focus: #8ab8ff;
-    --go: #7ad69e;
-    --go-wash: #15301f;
-    --mid: #f1b762;
-    --mid-wash: #33260f;
-    --nogo: #ff928a;
-    --nogo-wash: #3c1a1a;
-    --ext: #c6b8ff;
-    --ext-wash: #261f45;
-    --scrim: rgb(0 0 0 / 0.6);
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --paper: #0d1522;
-  --sheet: #142033;
-  --ink: #e3e9f0;
-  --ink-2: #a8b5c5;
-  --rule: #2f3f56;
-  --rule-strong: #7e8da3;
-  --focus: #8ab8ff;
-  --go: #7ad69e;
-  --go-wash: #15301f;
-  --mid: #f1b762;
-  --mid-wash: #33260f;
-  --nogo: #ff928a;
-  --nogo-wash: #3c1a1a;
-  --ext: #c6b8ff;
-  --ext-wash: #261f45;
-  --scrim: rgb(0 0 0 / 0.6);
+  --body-leading: 1.5;
+  --body-tracking: 0.005em;
+  --font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --body-leading: 1.5;
+    --body-tracking: 0.005em;
+    --font-smoothing: antialiased;
+  }
+}
+
+@media (pointer: coarse) {
+  :root {
+    --control-min-h: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-normal: 0ms;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
 }
 
 @theme inline {
@@ -82,9 +150,10 @@
   --color-ext: var(--ext);
   --color-ext-wash: var(--ext-wash);
   --color-scrim: var(--scrim);
-  /* The operating system's own face: it matches the window chrome and ships nothing. */
-  --font-sans:
-    "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", "Liberation Sans", sans-serif;
+  --font-sans: var(--p-font-sans);
+  --font-display: var(--p-font-display);
+  --font-mono: var(--p-font-mono);
+  --shadow-drawer: var(--shadow-drawer);
 }
 
 @layer base {
@@ -92,20 +161,40 @@
     background: var(--paper);
     color: var(--ink);
     font-family: var(--font-sans);
+    font-size: 100%;
+    line-height: var(--body-leading);
+    letter-spacing: var(--body-tracking);
+    font-optical-sizing: auto;
     font-variant-numeric: tabular-nums;
-    -webkit-font-smoothing: antialiased;
+    -webkit-font-smoothing: var(--font-smoothing);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  p,
+  li,
+  td,
+  th {
+    text-wrap: pretty;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-variant-ligatures: none;
   }
 
   :focus-visible {
-    outline: 3px solid var(--focus);
-    outline-offset: 2px;
-  }
-
-  /* No lone word on the last line of a clause, a reason or a banner row. */
-  p,
-  li,
-  td {
-    text-wrap: pretty;
+    outline: var(--p-focus-width) solid var(--focus);
+    outline-offset: var(--p-focus-offset);
   }
 
   ::selection {
@@ -118,16 +207,3 @@
 @utility hatch {
   background-image: repeating-linear-gradient(135deg, var(--nogo) 0 3px, transparent 3px 9px);
 }
-
-/* biome-ignore-start lint/complexity/noImportantStyles: a reduced-motion request must beat every component style */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-/* biome-ignore-end lint/complexity/noImportantStyles: a reduced-motion request must beat every component style */

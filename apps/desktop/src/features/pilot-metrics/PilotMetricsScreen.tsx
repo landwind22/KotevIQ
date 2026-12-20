@@ -1,5 +1,4 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PilotMetrics, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
@@ -14,18 +13,16 @@ import {
 } from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
 import { Chip } from "../../shared/ui/chip";
-import { AlertIcon, GoIcon, LockIcon, NoGoIcon } from "../../shared/ui/icons";
+import { AlertIcon, BlockedIcon, GoIcon, LockIcon, NoGoIcon } from "../../shared/ui/icons";
+import { Panel } from "../../shared/ui/panel";
+import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 
 function UsefulForgottenSection({ metrics, lng }: { metrics: PilotMetrics; lng: Language }) {
   const { t } = useTranslation();
-  const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className="border border-rule-strong bg-sheet p-4">
-      <h2 id={headingId} className="font-semibold text-lg">
-        {t("pilot.usefulTitle")}
-      </h2>
-      <p className="mt-1 mb-2 max-w-prose text-ink-2 text-sm">{t("pilot.usefulSubtitle")}</p>
-      <p className="mb-3 flex flex-wrap items-center gap-4 text-ink-2 text-xs">
+    <Panel title={t("pilot.usefulTitle")}>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("pilot.usefulSubtitle")}</p>
+      <p className="flex flex-wrap items-center gap-4 text-ink-2 text-xs">
         <span className="inline-flex items-center gap-1.5">
           <span aria-hidden="true" className="inline-block h-2.5 w-4 border border-rule-strong bg-go" />
           {t("pilot.legendForgotten")}
@@ -35,126 +32,126 @@ function UsefulForgottenSection({ metrics, lng }: { metrics: PilotMetrics; lng: 
           {t("pilot.legendKnown")}
         </span>
       </p>
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead className="border-rule-strong border-b text-ink-2">
-            <tr>
-              <th scope="col" className="py-2 pr-3 font-medium">
-                {t("pilot.colDept")}
-              </th>
-              <th scope="col" className="py-2 pr-3 text-right font-medium">
-                {t("pilot.colForgotten")}
-              </th>
-              <th scope="col" className="py-2 pr-3 text-right font-medium">
-                {t("pilot.colKnown")}
-              </th>
-              <th scope="col" className="py-2 pr-3 text-right font-medium">
-                {t("pilot.colNotUseful")}
-              </th>
-              <th scope="col" className="w-48 py-2 font-medium">
-                {t("pilot.colShare")}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {metrics.useful_forgotten.map((row) => {
-              const total = Math.max(1, row.total_rated);
-              const forgottenPct = Math.round((row.useful_forgotten / total) * 100);
-              const knownPct = Math.min(Math.round((row.useful_known / total) * 100), Math.max(0, 100 - forgottenPct));
-              const usefulBp = Math.floor(((row.useful_forgotten + row.useful_known) * 10_000) / total);
-              return (
-                <tr key={row.department} className="border-rule border-b">
-                  <th scope="row" className="py-2 pr-3 font-semibold">
-                    {t(`department.${row.department}`)}
-                  </th>
-                  <td className="py-2 pr-3 text-right font-semibold text-go">
+      <DataTable>
+        <thead className="border-rule-strong border-b text-ink-2">
+          <tr>
+            <th scope="col" className={TH_CLASS}>
+              {t("pilot.colDept")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("pilot.colForgotten")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("pilot.colKnown")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("pilot.colNotUseful")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} w-48`}>
+              {t("pilot.colShare")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {metrics.useful_forgotten.map((row) => {
+            const total = Math.max(1, row.total_rated);
+            const forgottenPct = Math.round((row.useful_forgotten / total) * 100);
+            const knownPct = Math.min(Math.round((row.useful_known / total) * 100), Math.max(0, 100 - forgottenPct));
+            const usefulBp = Math.floor(((row.useful_forgotten + row.useful_known) * 10_000) / total);
+            return (
+              <tr key={row.department} className="border-rule border-b align-top">
+                <th scope="row" className={ROW_TH_CLASS}>
+                  {t(`department.${row.department}`)}
+                </th>
+                <td className={`${TD_CLASS} text-right font-semibold text-go`}>
+                  <span className="inline-flex items-center justify-end gap-1">
+                    <GoIcon />
                     {formatCount(row.useful_forgotten, lng)}
-                  </td>
-                  <td className="py-2 pr-3 text-right">{formatCount(row.useful_known, lng)}</td>
-                  <td className="py-2 pr-3 text-right text-ink-2">{formatCount(row.not_useful, lng)}</td>
-                  <td className="py-2">
-                    <div className="flex items-center gap-2">
-                      <div aria-hidden="true" className="flex h-2.5 flex-1 border border-rule-strong bg-paper">
-                        <div className="h-full bg-go" style={{ width: `${forgottenPct}%` }} />
-                        <div className="h-full bg-ink" style={{ width: `${knownPct}%` }} />
-                      </div>
-                      <span className="w-10 text-right font-semibold text-xs">{formatPercent(usefulBp, lng)}</span>
+                  </span>
+                </td>
+                <td className={`${TD_CLASS} text-right`}>{formatCount(row.useful_known, lng)}</td>
+                <td className={`${TD_CLASS} text-right text-ink-2`}>{formatCount(row.not_useful, lng)}</td>
+                <td className={TD_CLASS}>
+                  <div className="flex items-center gap-2">
+                    <div aria-hidden="true" className="flex h-2.5 flex-1 border border-rule-strong bg-paper">
+                      <div className="h-full bg-go" style={{ width: `${forgottenPct}%` }} />
+                      <div className="h-full bg-ink" style={{ width: `${knownPct}%` }} />
                     </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+                    <span className="min-w-14 text-right font-semibold text-xs">{formatPercent(usefulBp, lng)}</span>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </DataTable>
+    </Panel>
   );
 }
 
 function EvaluatorAgreementSection({ metrics, lng }: { metrics: PilotMetrics; lng: Language }) {
   const { t } = useTranslation();
-  const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className="border border-rule-strong bg-sheet p-4">
-      <h2 id={headingId} className="mb-3 font-semibold text-lg">
-        {t("pilot.agreementTitle")}
-      </h2>
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead className="border-rule-strong border-b text-ink-2">
-            <tr>
-              <th scope="col" className="py-2 pr-3 font-medium">
-                {t("pilot.colTender")}
+    <Panel title={t("pilot.agreementTitle")}>
+      <DataTable>
+        <thead className="border-rule-strong border-b text-ink-2">
+          <tr>
+            <th scope="col" className={TH_CLASS}>
+              {t("pilot.colTender")}
+            </th>
+            <th scope="col" className={TH_CLASS}>
+              {t("pilot.colRail")}
+            </th>
+            <th scope="col" className={TH_CLASS}>
+              {t("pilot.colBlind")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("pilot.colDelta")}
+            </th>
+            <th scope="col" className={TH_CLASS}>
+              {t("pilot.colGatesMatch")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {metrics.evaluator_agreement.map((row) => (
+            <tr key={row.tender_label} className="border-rule border-b align-top">
+              <th scope="row" className={ROW_TH_CLASS}>
+                {row.tender_label}
               </th>
-              <th scope="col" className="py-2 pr-3 font-medium">
-                {t("pilot.colRail")}
-              </th>
-              <th scope="col" className="py-2 pr-3 font-medium">
-                {t("pilot.colBlind")}
-              </th>
-              <th scope="col" className="py-2 pr-3 text-right font-medium">
-                {t("pilot.colDelta")}
-              </th>
-              <th scope="col" className="py-2 font-medium">
-                {t("pilot.colGatesMatch")}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {metrics.evaluator_agreement.map((row) => (
-              <tr key={row.tender_label} className="border-rule border-b align-middle">
-                <th scope="row" className="py-2 pr-3 font-medium">
-                  {row.tender_label}
-                </th>
-                <td className="py-2 pr-3">
-                  <span className="mr-2 font-semibold">{formatPercent(row.rail_basis_points, lng)}</span>
+              <td className={TD_CLASS}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">{formatPercent(row.rail_basis_points, lng)}</span>
                   <VerdictChip score={{ basis_points: row.rail_basis_points, band: row.rail_band }} blocked={false} />
-                </td>
-                <td className="py-2 pr-3">
-                  <span className="mr-2 font-semibold">{formatPercent(row.blind_evaluator_basis_points, lng)}</span>
+                </div>
+              </td>
+              <td className={TD_CLASS}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">{formatPercent(row.blind_evaluator_basis_points, lng)}</span>
                   <VerdictChip
                     score={{ basis_points: row.blind_evaluator_basis_points, band: row.blind_evaluator_band }}
                     blocked={false}
                   />
-                </td>
-                <td className="py-2 pr-3 text-right font-mono text-xs">{formatSignedDeltaBp(row.delta_bp, lng)}</td>
-                <td className="py-2">
-                  <Chip
-                    look={
-                      row.gates_matched
-                        ? { icon: GoIcon, className: "text-go bg-go-wash border-go" }
-                        : { icon: NoGoIcon, className: "text-nogo bg-nogo-wash border-nogo" }
-                    }
-                  >
-                    {row.gates_matched ? t("pilot.gatesAgreed") : t("pilot.gatesDisagreed")}
-                  </Chip>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+                </div>
+              </td>
+              <td className={`${TD_CLASS} text-right font-mono text-xs`}>{formatSignedDeltaBp(row.delta_bp, lng)}</td>
+              <td className={TD_CLASS}>
+                <Chip
+                  wrap
+                  look={
+                    row.gates_matched
+                      ? { icon: GoIcon, className: "text-go bg-go-wash border-go" }
+                      : { icon: NoGoIcon, className: "text-nogo bg-nogo-wash border-nogo" }
+                  }
+                >
+                  {row.gates_matched ? t("pilot.gatesAgreed") : t("pilot.gatesDisagreed")}
+                </Chip>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </DataTable>
+    </Panel>
   );
 }
 
@@ -163,8 +160,6 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
-  const benchId = useId();
-  const modelsId = useId();
 
   const { data: metrics } = useSuspenseQuery({
     queryKey: ["pilot-metrics", tenderId],
@@ -172,10 +167,11 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
   });
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-[var(--screen-gap)]">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-semibold text-2xl leading-tight">{t("pilot.title")}</h1>
         <Chip
+          wrap
           look={
             metrics.dataset_kind === "synthetic"
               ? { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" }
@@ -186,137 +182,133 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
         </Chip>
       </header>
 
-      <p className="border border-mid bg-mid-wash px-4 py-3 text-ink text-sm">{metrics.dataset_note}</p>
+      <div className="border border-mid bg-mid-wash px-4 py-3 text-ink text-sm">
+        <p className="max-w-[var(--prose-measure)]">{metrics.dataset_note}</p>
+      </div>
 
       {metrics.useful_forgotten.length > 0 && <UsefulForgottenSection metrics={metrics} lng={lng} />}
       {metrics.evaluator_agreement.length > 0 && <EvaluatorAgreementSection metrics={metrics} lng={lng} />}
 
-      <section aria-labelledby={benchId} className="border border-rule-strong bg-sheet p-4">
-        <h2 id={benchId} className="mb-3 font-semibold text-lg">
-          {t("pilot.benchTitle")}
-        </h2>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead className="border-rule-strong border-b text-ink-2">
-              <tr>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("pilot.colFixture")}
+      <Panel title={t("pilot.benchTitle")}>
+        <DataTable>
+          <thead className="border-rule-strong border-b text-ink-2">
+            <tr>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colFixture")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colMode")}
+              </th>
+              <th scope="col" className={`${TH_CLASS} text-right`}>
+                {t("pilot.colWrongMet")}
+              </th>
+              <th scope="col" className={`${TH_CLASS} text-right`}>
+                {t("pilot.colDecoys")}
+              </th>
+              <th scope="col" className={`${TH_CLASS} text-right`}>
+                {t("pilot.colSpeed")}
+              </th>
+              <th scope="col" className={`${TH_CLASS} text-right`}>
+                {t("pilot.colRss")}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {metrics.benchmark_runs.map((run) => (
+              <tr key={run.fixture_id} className="border-rule border-b align-top">
+                <th scope="row" className={ROW_TH_CLASS}>
+                  <span className="block">{run.fixture_id}</span>
+                  <span className="block font-normal text-ink-2 text-xs">{formatPlainDate(run.measured_on, lng)}</span>
                 </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("pilot.colMode")}
-                </th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">
-                  {t("pilot.colWrongMet")}
-                </th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">
-                  {t("pilot.colDecoys")}
-                </th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">
-                  {t("pilot.colSpeed")}
-                </th>
-                <th scope="col" className="py-2 text-right font-medium">
-                  {t("pilot.colRss")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {metrics.benchmark_runs.map((run) => (
-                <tr key={run.fixture_id} className="border-rule border-b">
-                  <th scope="row" className="py-2 pr-3 font-medium">
-                    <span className="block">{run.fixture_id}</span>
-                    <span className="block font-normal text-ink-2 text-xs">
-                      {formatPlainDate(run.measured_on, lng)}
-                    </span>
-                  </th>
-                  <td className="py-2 pr-3">{run.mode}</td>
-                  <td
-                    className={`py-2 pr-3 text-right font-semibold ${run.confident_wrong_met === 0 ? "text-go" : "text-nogo"}`}
-                  >
+                <td className={TD_CLASS}>{run.mode}</td>
+                <td
+                  className={`${TD_CLASS} text-right font-semibold ${
+                    run.confident_wrong_met === 0 ? "text-go" : "text-nogo"
+                  }`}
+                >
+                  <span className="inline-flex items-center justify-end gap-1">
+                    {run.confident_wrong_met === 0 ? <GoIcon /> : <BlockedIcon />}
                     {formatCount(run.confident_wrong_met, lng)}
-                  </td>
-                  <td className="py-2 pr-3 text-right">
-                    {run.decoy_total > 0
-                      ? `${formatCount(run.decoy_passed, lng)}/${formatCount(run.decoy_total, lng)}`
-                      : t("pilot.notApplicable")}
-                  </td>
-                  <td className="py-2 pr-3 text-right">
-                    {run.median_tok_s_hundredths !== null
-                      ? t("pilot.tokPerSec", { val: formatHundredths(run.median_tok_s_hundredths, lng) })
-                      : t("pilot.notApplicable")}
-                  </td>
-                  <td className="py-2 text-right">
-                    {run.peak_rss_mib !== null
-                      ? t("pilot.mib", { val: formatCount(run.peak_rss_mib, lng) })
-                      : t("pilot.notApplicable")}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section aria-labelledby={modelsId} className="border border-rule-strong bg-sheet p-4">
-        <h2 id={modelsId} className="mb-3 font-semibold text-lg">
-          {t("pilot.modelsTitle")}
-        </h2>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead className="border-rule-strong border-b text-ink-2">
-              <tr>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("pilot.colModel")}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("pilot.colRole")}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("pilot.colLicence")}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("pilot.colPin")}
-                </th>
-                <th scope="col" className="py-2 font-medium">
-                  {t("pilot.colNote")}
-                </th>
+                  </span>
+                </td>
+                <td className={`${TD_CLASS} text-right`}>
+                  {run.decoy_total > 0
+                    ? `${formatCount(run.decoy_passed, lng)}/${formatCount(run.decoy_total, lng)}`
+                    : t("pilot.notApplicable")}
+                </td>
+                <td className={`${TD_CLASS} text-right`}>
+                  {run.median_tok_s_hundredths !== null
+                    ? t("pilot.tokPerSec", { val: formatHundredths(run.median_tok_s_hundredths, lng) })
+                    : t("pilot.notApplicable")}
+                </td>
+                <td className={`${TD_CLASS} text-right`}>
+                  {run.peak_rss_mib !== null
+                    ? t("pilot.mib", { val: formatCount(run.peak_rss_mib, lng) })
+                    : t("pilot.notApplicable")}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {metrics.models.map((model) => (
-                <tr key={model.name} className="border-rule border-b align-top">
-                  <th scope="row" className="py-2 pr-3 font-mono font-semibold text-xs">
-                    <span className="block">{model.name}</span>
-                    {model.size_mb !== null && (
-                      <span className="block font-normal font-sans text-ink-2">
-                        {t("pilot.sizeMb", { val: formatCount(model.size_mb, lng) })}
-                      </span>
+            ))}
+          </tbody>
+        </DataTable>
+      </Panel>
+
+      <Panel title={t("pilot.modelsTitle")}>
+        <DataTable>
+          <thead className="border-rule-strong border-b text-ink-2">
+            <tr>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colModel")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colRole")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colLicence")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colPin")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("pilot.colNote")}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {metrics.models.map((model) => (
+              <tr key={model.name} className="border-rule border-b align-top">
+                <th scope="row" className={`${ROW_TH_CLASS} font-mono text-xs`}>
+                  <span className="block">{model.name}</span>
+                  {model.size_mb !== null && (
+                    <span className="block font-normal font-sans text-ink-2">
+                      {t("pilot.sizeMb", { val: formatCount(model.size_mb, lng) })}
+                    </span>
+                  )}
+                </th>
+                <td className={TD_CLASS}>{model.role}</td>
+                <td className={`${TD_CLASS} whitespace-nowrap`}>{model.licence}</td>
+                <td className={TD_CLASS}>
+                  <div className="flex flex-col items-start gap-1">
+                    <Chip
+                      wrap
+                      look={
+                        model.pin_state === "pinned"
+                          ? { icon: LockIcon, className: "text-go bg-go-wash border-go" }
+                          : { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid border-dashed" }
+                      }
+                    >
+                      {t(`pilot.pinState.${model.pin_state}`)}
+                    </Chip>
+                    {model.sha256_prefix && (
+                      <span className="font-mono text-ink-2 text-xs">sha256:{model.sha256_prefix}…</span>
                     )}
-                  </th>
-                  <td className="py-2 pr-3">{model.role}</td>
-                  <td className="py-2 pr-3 whitespace-nowrap">{model.licence}</td>
-                  <td className="py-2 pr-3">
-                    <div className="flex flex-col items-start gap-1">
-                      <Chip
-                        look={
-                          model.pin_state === "pinned"
-                            ? { icon: LockIcon, className: "text-go bg-go-wash border-go" }
-                            : { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid border-dashed" }
-                        }
-                      >
-                        {t(`pilot.pinState.${model.pin_state}`)}
-                      </Chip>
-                      {model.sha256_prefix && (
-                        <span className="font-mono text-ink-2 text-xs">sha256:{model.sha256_prefix}…</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="py-2 text-xs">{model.status_note}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                  </div>
+                </td>
+                <td className={`${TD_CLASS} max-w-[var(--prose-measure)] text-xs`}>{model.status_note}</td>
+              </tr>
+            ))}
+          </tbody>
+        </DataTable>
+      </Panel>
     </div>
   );
 }

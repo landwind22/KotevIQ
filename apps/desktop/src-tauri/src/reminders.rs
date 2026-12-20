@@ -23,9 +23,14 @@ use kotev_domain::ids::{KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::Role;
 use kotev_domain::tender::Channel;
-use kotev_domain::time::UtcMillis;
+use kotev_domain::time::{TzName, UtcMillis};
+use kotev_notify::email::{SmtpConfig, SmtpRoute, SmtpSecurity};
 use kotev_notify::ics::{CalendarRequest, MilestoneEntry, calendar as render_ics};
-use kotev_store::{InAppAlert, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
+use kotev_notify::ntfy::NtfyRoute;
+use kotev_notify::sms_gateway::SmsGatewayRoute;
+use kotev_store::{
+    InAppAlert, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StoredNotificationAddress,
+};
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::error::CommandError;
@@ -68,7 +73,9 @@ impl WindowTick {
             let routes: Vec<(Route, &dyn NotificationRoute)> =
                 routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
             loop {
-                app.pass(&routes, &addresses);
+                if app.check_unlocked().is_ok() {
+                    app.pass(&routes, &addresses);
+                }
                 if stopped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
                     break;
                 }
@@ -108,9 +115,11 @@ impl App {
         );
         let delivered = self.deliver_due(routes, addresses, self.clock.now());
         let found = PassView::of(at, &synced, &delivered);
-        *self.lock_last_clock_offset() = clock_offset;
-        *self.lock_last_sync_offline() = offline;
-        *self.lock_last_pass() = Some(found);
+        if !self.store_is_sealed() {
+            *self.lock_last_clock_offset() = clock_offset;
+            *self.lock_last_sync_offline() = offline;
+            *self.lock_last_pass() = Some(found);
+        }
         found
     }
 
@@ -161,11 +170,22 @@ impl App {
         let state = self.service.view(workpack_id)?.state;
         let (Some(tender), Some(authority)) = (state.tender.as_ref(), authority) else { return Ok(Vec::new()) };
         let Some(payload) = ExternalPayload::for_tender(tender, now) else { return Ok(Vec::new()) };
-        // shortcut: recipients' own zones and the Bid Manager's opt-in are not stored yet, so
-        // the Authority alone receives reminders in the deadline's zone; read both from the
-        // organisation's settings once they exist.
-        let audience =
-            Audience { authority: Recipient { key_id: authority, tz: payload.deadline.tz.clone() }, bid_manager: None };
+        let stored_addrs = self.store.notification_addresses().unwrap_or_default();
+        let mut effective_addresses = addresses_from_rows(&stored_addrs);
+        for (key, value) in addresses {
+            effective_addresses.insert(*key, value.clone());
+        }
+        let authority_tz = stored_addrs
+            .iter()
+            .find(|a| a.recipient_key == authority)
+            .and_then(|a| TzName::parse(&a.time_zone).ok())
+            .unwrap_or_else(|| payload.deadline.tz.clone());
+        let bid_manager =
+            stored_addrs.iter().find(|a| a.bid_manager && a.recipient_key != authority).map(|a| Recipient {
+                key_id: a.recipient_key,
+                tz: TzName::parse(&a.time_zone).unwrap_or_else(|_| payload.deadline.tz.clone()),
+            });
+        let audience = Audience { authority: Recipient { key_id: authority, tz: authority_tz }, bid_manager };
         let mut deliveries = Vec::new();
         let mut rows = self.reminders(workpack_id)?;
         let mut decided = tick(&rows, &state, &audience, sms_enabled, now);
@@ -187,7 +207,7 @@ impl App {
                 routes.iter().filter(|(_, sender)| sender.channel() == channel).map(|(route, _)| *route).collect();
             let target = next_route(channel, &order, &attempts)
                 .and_then(|next| routes.iter().find(|(route, _)| *route == next))
-                .zip(addresses.get(&(row.slot.recipient, channel)));
+                .zip(effective_addresses.get(&(row.slot.recipient, channel)));
             let (route, outcome) = match target {
                 Some(((route, sender), address)) => (Some(*route), sender.send(address, &payload)),
                 None => (None, Err(NO_ROUTE)),
@@ -416,22 +436,100 @@ fn xdg_data_dir(data_home: Option<OsString>, home: Option<OsString>) -> Option<P
     Some(data_home?.join("KotevIQ"))
 }
 
+impl App {
+    /// Persists a key holder's local external notification routes and timezone (never synced).
+    pub fn save_notification_address(&self, addr: &StoredNotificationAddress) -> PortResult<()> {
+        self.store.save_notification_address(addr)
+    }
+
+    pub fn notification_addresses(&self) -> PortResult<Addresses> {
+        Ok(addresses_from_rows(&self.store.notification_addresses()?))
+    }
+
+    /// Builds configured external delivery routes (`kotev-notify` SMTP, ntfy push, SMS Gateway)
+    /// from local runtime configuration. Unconfigured channels fall through cleanly to escalation.
+    pub fn configured_notification_routes(&self) -> Routes {
+        build_routes_from_env()
+    }
+}
+
+fn addresses_from_rows(rows: &[StoredNotificationAddress]) -> Addresses {
+    let mut out = Addresses::new();
+    for row in rows {
+        if let Some(email) = row.email.as_deref().filter(|v| !v.trim().is_empty()) {
+            out.insert((row.recipient_key, Channel::Email), email.to_owned());
+        }
+        if let Some(push) = row.push_endpoint.as_deref().filter(|v| !v.trim().is_empty()) {
+            out.insert((row.recipient_key, Channel::Push), push.to_owned());
+        }
+        if let Some(sms) = row.sms_number.as_deref().filter(|v| !v.trim().is_empty()) {
+            out.insert((row.recipient_key, Channel::Sms), sms.to_owned());
+        }
+    }
+    out
+}
+
+pub fn build_routes_from_env() -> Routes {
+    let mut routes: Routes = Vec::new();
+    let timeout = Duration::from_secs(15);
+
+    if let (Ok(host), Ok(username), Ok(password), Ok(from)) = (
+        std::env::var("KOTEV_SMTP_HOST"),
+        std::env::var("KOTEV_SMTP_USER"),
+        std::env::var("KOTEV_SMTP_PASS"),
+        std::env::var("KOTEV_SMTP_FROM"),
+    ) {
+        let security = match std::env::var("KOTEV_SMTP_SECURITY").as_deref() {
+            Ok("implicit_tls") => SmtpSecurity::ImplicitTls,
+            Ok("loopback_plaintext") => SmtpSecurity::LoopbackPlaintext,
+            _ => SmtpSecurity::StartTls,
+        };
+        let default_port = match security {
+            SmtpSecurity::ImplicitTls => 465,
+            SmtpSecurity::StartTls => 587,
+            SmtpSecurity::LoopbackPlaintext => 1025,
+        };
+        let port = std::env::var("KOTEV_SMTP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(default_port);
+        if let Ok(smtp) = SmtpRoute::new(SmtpConfig { host, port, security, username, password, from, timeout }) {
+            routes.push((Route::Email, Arc::new(smtp)));
+        }
+    }
+
+    if let Ok(ntfy_url) = std::env::var("KOTEV_NTFY_URL") {
+        let token = std::env::var("KOTEV_NTFY_TOKEN").ok().filter(|t| !t.trim().is_empty());
+        if let Ok(ntfy) = NtfyRoute::new(&ntfy_url, token, timeout) {
+            routes.push((Route::Push, Arc::new(ntfy)));
+        }
+    }
+
+    if let (Ok(sms_url), Ok(username), Ok(password)) = (
+        std::env::var("KOTEV_SMS_GATEWAY_URL"),
+        std::env::var("KOTEV_SMS_GATEWAY_USER"),
+        std::env::var("KOTEV_SMS_GATEWAY_PASS"),
+    ) && let Ok(sms) = SmsGatewayRoute::new(&sms_url, username, password, timeout)
+    {
+        routes.push((Route::SmsAndroid, Arc::new(sms)));
+    }
+
+    routes
+}
+
 /// The `--deliver-due` run. It exits with failure when the app cannot start, which is always
 /// in a build with no secret store.
 pub(crate) fn run_headless() -> ExitCode {
     let started = default_data_dir()
         .ok_or(StartError::Port(DATA_DIR_UNAVAILABLE))
         .and_then(|dir| Config::load(&dir).map_err(StartError::from))
-        .and_then(|config| App::start(&config));
+        .and_then(|config| App::start_headless(&config));
     let app = match started {
         Ok(app) => app,
         Err(StartError::DataFolderInUse) => return ExitCode::from(DATA_FOLDER_IN_USE),
         Err(_) => return ExitCode::FAILURE,
     };
-    // shortcut: the routes' settings and the key holders' addresses are not stored yet, so this
-    // run has no route, and each due external reminder is escalated to the Authority Desk. Build
-    // the routes from kotev-notify and read the addresses once the organisation's settings hold them.
-    match app.pass(&[], &Addresses::new()).failure {
+    let routes = app.configured_notification_routes();
+    let route_refs: Vec<(Route, &dyn NotificationRoute)> =
+        routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+    match app.pass(&route_refs, &Addresses::new()).failure {
         None => ExitCode::SUCCESS,
         Some(_) => ExitCode::FAILURE,
     }

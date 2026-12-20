@@ -3,80 +3,80 @@
 Use this guide when you are a client's IT team and you want to check that a KotevIQ installer is
 the one KotevIQ built, unchanged, before you deploy it.
 
-**What a signature proves.** KotevIQ signs releases with its own key at SLSA Build Level 1, and
-does not publish signatures to a public transparency log
-([ADR-0017](../adr/ADR-0017-accept-slsa-build-level-1-for-the-pilot.md)). A valid signature
-shows that the installer was signed with KotevIQ's release key. It does not prove how the
-installer was built, and you cannot look the signature up in a public log.
+**What the signatures prove.** Each release carries two complementary verification layers:
 
-**Status.** No release has been built yet, and three things this guide needs do not exist:
-KotevIQ's public key `cosign.pub`, a release with its signature bundles, and a confirmed cosign
-v3 command line ([ADR-0010](../adr/ADR-0010-supply-chain-and-release-signing.md)). Steps that
-depend on them are marked **not available yet**.
+1. **GitHub Actions SLSA v1.2 Build Level 2 provenance** generated directly inside the build
+   jobs via `actions/attest-build-provenance` (covering the Windows installers, CycloneDX 1.7
+   SBOMs, `kotev-aibom.cdx.json`, and `SHA256SUMS`).
+2. **Offline Cosign v3 Sigstore bundles** (`<artifact>.sigstore.json`) signed with KotevIQ's
+   release key using an offline signing config (`cosign signing-config create`) so air-gapped
+   IT teams can verify installers, `SHA256SUMS`, and BOMs without contacting a public
+   transparency log.
+
+**Provisioning status.** KotevIQ's release signing public key (`cosign.pub`) and
+Authenticode certificate are provisioned in the protected `release` environment prior to the
+first production tag. The Cosign v3 signing and verification command lines are continuously
+tested in CI (`static-analysis` / `supply-chain`) using an ephemeral keypair.
 
 ## Before you start
 
 You need:
 
 - the installer, for example `KotevIQ_<version>_x64-setup.exe` or `KotevIQ_<version>_x64_en-US.msi`;
-- `SHA256SUMS` from the same release;
-- the installer's signature bundle, `<installer>.sigstore.json`, from the same release;
-- KotevIQ's public key `cosign.pub`, from KotevIQ's website and from `docs/security/` in the
-  source (**not available yet**);
-- cosign v3 on the PC you check from, if you verify provenance.
+- `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the same release;
+- the installer's signature bundle, `<installer>.sigstore.json`;
+- the release signing public key (`cosign.pub`) from a channel separate from the download page;
+- GitHub CLI (`gh`) and/or `cosign` v3.1.6+.
 
-Get `cosign.pub` from a different channel than the installer, so one compromised download site
-cannot replace both.
+## 1. Check the checksums
 
-## Check the checksum
-
-1. On Windows, in PowerShell, run:
-
-   ```powershell
-   Get-FileHash -Algorithm SHA256 .\KotevIQ_<version>_x64-setup.exe
-   ```
-
-   On Linux or macOS, run `sha256sum --check --ignore-missing SHA256SUMS`.
-2. Compare the hash with the installer's line in `SHA256SUMS`. If they differ, stop and do not
-   install.
-
-## Check the Windows signature
-
-1. In PowerShell, run:
-
-   ```powershell
-   Get-AuthenticodeSignature .\KotevIQ_<version>_x64-setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
-   ```
-
-2. Check that `Status` is `Valid` and that the signer is the publisher name in your agreement
-   with KotevIQ. If the signature is missing or invalid, stop.
-
-The Authenticode certificate is **not available yet**. For pilots, the specification's route is
-an OV certificate, or a private CA that your IT trusts through Group Policy or Intune.
-
-## Check the build provenance
-
-**Not available yet.** The command below is the specification's form. It must be confirmed
-against cosign's v3 documentation before the first release, because the specification's
-transparency-log flags changed in cosign v3.
-
-1. Run:
+1. Verify `SHA256SUMS` first with `cosign`:
 
    ```sh
-   cosign verify-blob-attestation --key cosign.pub --type slsaprovenance1 \
-     --bundle KotevIQ_<version>_x64-setup.exe.sigstore.json KotevIQ_<version>_x64-setup.exe
+   cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog \
+     --bundle SHA256SUMS.sigstore.json SHA256SUMS
    ```
 
-2. Check that cosign reports the attestation as verified. If it does not, stop.
-3. Read the provenance. It names the repository, the tag and the commit the release was built
-   from, and the workflow run that built it. The tag must match the version you expect.
+2. Verify the installer digest against `SHA256SUMS`:
+   - Windows (PowerShell): `Get-FileHash -Algorithm SHA256 .\KotevIQ_<version>_x64-setup.exe`
+   - Linux / macOS: `sha256sum --check --ignore-missing SHA256SUMS`
 
-## Review the bill of materials
+If any digest differs, stop and do not install.
 
-Each release ships CycloneDX 1.7 SBOMs: one for each Rust package (`*.cdx.json`), one for the
-Python worker (`kotev-worker.cdx.json`) and one for the interface (`kotev-desktop-ui.cdx.json`).
-Load them into your SBOM or vulnerability tool. For a known vulnerability that KotevIQ has judged
-not to affect it, the release ships a VEX statement that says why.
+## 2. Check SLSA v1.2 build provenance (online)
+
+```sh
+gh attestation verify KotevIQ_<version>_x64-setup.exe --repo mpairwe7/kotevIQ
+```
+
+Confirm that the repository, commit SHA, workflow path (`.github/workflows/release-build.yml`),
+and release tag match the expected version.
+
+## 3. Check offline Cosign v3 signature bundle (air-gapped)
+
+```sh
+cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog \
+  --bundle KotevIQ_<version>_x64-setup.exe.sigstore.json \
+  KotevIQ_<version>_x64-setup.exe
+```
+
+## 4. Check the Windows Authenticode signature
+
+```powershell
+Get-AuthenticodeSignature .\KotevIQ_<version>_x64-setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
+```
+
+Confirm `Status` is `Valid` and the publisher name matches your agreement with KotevIQ.
+
+## 5. Review the CycloneDX 1.7 SBOMs and AIBOM
+
+Each release ships CycloneDX 1.7 JSON files covering:
+
+- every Rust package (`*.cdx.json`);
+- the Python parsing worker (`kotev-worker.cdx.json`, matching `--all-extras` shipped in the bundle);
+- the desktop interface (`kotev-desktop-ui.cdx.json`);
+- local AI models & inference runtime (`kotev-aibom.cdx.json`, including ECMA-424 `modelCard` metadata and excluding retired/unpinned candidates);
+- any applicable VEX statements (`docs/security/vex/*.cdx.json`).
 
 ## If a check fails
 

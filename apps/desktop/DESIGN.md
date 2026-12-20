@@ -34,10 +34,10 @@ colors:
   night-external-wash: "#261f45"
 typography:
   display:
-    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Noto Sans, Liberation Sans, sans-serif"
+    fontFamily: "Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Noto Sans, sans-serif"
     fontSize: "1.875rem"
     fontWeight: 600
-    lineHeight: 1.2
+    lineHeight: 1.15
     letterSpacing: "-0.025em"
     fontFeature: "tnum"
   headline:
@@ -49,19 +49,26 @@ typography:
     fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Noto Sans, Liberation Sans, sans-serif"
     fontSize: "1.125rem"
     fontWeight: 600
-    lineHeight: 1.55
+    lineHeight: 1.33
+    letterSpacing: "-0.012em"
   body:
     fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Noto Sans, Liberation Sans, sans-serif"
     fontSize: "0.875rem"
     fontWeight: 400
-    lineHeight: 1.43
+    lineHeight: 1.45
     fontFeature: "tnum"
   label:
     fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Noto Sans, Liberation Sans, sans-serif"
     fontSize: "0.75rem"
-    fontWeight: 600
+    fontWeight: 500
     lineHeight: 1.33
-    letterSpacing: "0.025em"
+    letterSpacing: "0.015em"
+  mono:
+    fontFamily: "Cascadia Mono, SFMono-Regular, ui-monospace, Menlo, Consolas, Liberation Mono, monospace"
+    fontSize: "0.8125rem"
+    fontWeight: 400
+    lineHeight: 1.4
+    fontFeature: "tnum, zero"
 rounded:
   sm: "4px"
 spacing:
@@ -77,7 +84,8 @@ components:
     textColor: "{colors.blueprint-ink}"
     rounded: "{rounded.sm}"
     padding: "0 12px"
-    height: "32px"
+    height: "36px"
+    coarseHeight: "44px"
   button-hover:
     backgroundColor: "{colors.drafting-film}"
   button-pressed:

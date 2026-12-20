@@ -73,6 +73,11 @@ jobs:
         run: |
           test -x /c/Strawberry/perl/bin/perl.exe
           echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      # Free preinstalled unused runner toolchains (~20 GB) so the full Rust workspace test build
+      # plus restored rust-cache never exhausts the 14 GB ubuntu-24.04 root filesystem.
+      - name: Free disk space on Linux runner
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
       # The no-network end-to-end run needs a network namespace. Ubuntu runners refuse an
       # unprivileged one unless this switch is off.
       - name: Allow an unprivileged network namespace
@@ -187,6 +192,22 @@ jobs:
           --lockfile Cargo.lock --lockfile worker/uv.lock --lockfile pnpm-lock.yaml
       - name: gitleaks over the whole history
         run: gitleaks git --redact --no-banner .
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Verify Cosign v3 offline sign-blob / verify-blob flow
+        env:
+          COSIGN_PASSWORD: ephemeral-ci-test-password
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          (cd "$tmp" && cosign generate-key-pair)
+          cosign signing-config create --out "$tmp/signing-config.json"
+          printf 'koteviq-cosign-smoke\n' > "$tmp/blob.bin"
+          cosign sign-blob --yes --signing-config "$tmp/signing-config.json" \
+            --key "$tmp/cosign.key" --bundle "$tmp/blob.sigstore.json" "$tmp/blob.bin"
+          cosign verify-blob --key "$tmp/cosign.pub" --offline --insecure-ignore-tlog=true \
+            --bundle "$tmp/blob.sigstore.json" "$tmp/blob.bin"
 
   static-analysis:
     runs-on: ubuntu-24.04

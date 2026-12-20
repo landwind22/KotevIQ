@@ -27,8 +27,8 @@ mod vec;
 mod work_pack;
 
 use std::fmt;
-use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use kotev_app::ports::{Digest, PortError, PortErrorKind, PortResult};
@@ -39,7 +39,8 @@ pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
 pub use pilot::{
-    FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, SuccessLogEntry, TenderOutcome,
+    FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, StoredNotificationAddress,
+    StoredReleaseFile, SuccessLogEntry, TenderOutcome,
 };
 pub use reminders::{Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
 pub use suggestions::{StoredSuggestion, SuggestionDecision};
@@ -47,7 +48,8 @@ pub use suggestions::{StoredSuggestion, SuggestionDecision};
 /// The local store. It implements `WorkPackStore`, `SectionFiles`, `AuditLog`, `ChunkIndex`,
 /// `LocalPolicy`, and from `kotev-crypto` the `KeyVault` and the `PinStore`.
 pub struct Store {
-    conn: Mutex<Connection>,
+    path: Option<PathBuf>,
+    conn: Mutex<Option<Connection>>,
     digest: Arc<dyn Digest>,
 }
 
@@ -62,26 +64,61 @@ impl Store {
     /// up to date. The key is used as key material directly, never stretched from a passphrase.
     /// A wrong key fails with `PortErrorKind::Denied`.
     pub fn open(path: &Path, key: &[u8; 32], digest: Arc<dyn Digest>) -> PortResult<Self> {
-        wait_for_sqlcipher();
-        let conn = Connection::open(path).map_err(db("open the store file"))?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(db("set the store busy timeout"))?;
-        conn.execute_batch(&key_pragma(key)).map_err(db("set the store key"))?;
-        Self::init(conn, digest)
+        let conn = Self::open_file_conn(path, key, true)?;
+        Ok(Self { path: Some(path.to_path_buf()), conn: Mutex::new(Some(conn)), digest })
     }
 
     /// A store in memory, for tests. Nothing reaches the disk, so nothing is encrypted.
     pub fn open_in_memory(digest: Arc<dyn Digest>) -> PortResult<Self> {
         let conn = Connection::open_in_memory().map_err(db("open the store in memory"))?;
-        Self::init(conn, digest)
+        let conn = Self::init_conn(conn, true)?;
+        Ok(Self { path: None, conn: Mutex::new(Some(conn)), digest })
     }
 
-    fn init(mut conn: Connection, digest: Arc<dyn Digest>) -> PortResult<Self> {
+    /// Closes the live SQLCipher connection for file-backed stores when the app is locked (FR-74),
+    /// releasing SQLCipher's in-memory page cache and key context until [`Self::reopen_connection`].
+    pub fn seal_connection(&self) -> PortResult<()> {
+        if self.path.is_none() {
+            return Ok(());
+        }
+        let mut guard =
+            self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
+        *guard = None;
+        Ok(())
+    }
+
+    pub fn reopen_connection(&self, key: &[u8; 32]) -> PortResult<()> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
+        };
+        let mut guard =
+            self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
+        if guard.is_some() {
+            return Ok(());
+        }
+        let conn = Self::open_file_conn(path, key, false)?;
+        *guard = Some(conn);
+        Ok(())
+    }
+
+    pub fn is_sealed(&self) -> bool {
+        self.conn.lock().map_or(true, |g| g.is_none())
+    }
+
+    fn open_file_conn(path: &Path, key: &[u8; 32], run_migrations: bool) -> PortResult<Connection> {
+        wait_for_sqlcipher();
+        let conn = Connection::open(path).map_err(db("open the store file"))?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(db("set the store busy timeout"))?;
+        conn.execute_batch(&key_pragma(key)).map_err(db("set the store key"))?;
+        Self::init_conn(conn, run_migrations)
+    }
+
+    fn init_conn(mut conn: Connection, run_migrations: bool) -> PortResult<Connection> {
         let cipher: Option<String> =
             conn.query_row("PRAGMA cipher_version", [], |row| row.get(0)).optional().map_err(db("read the cipher"))?;
         if cipher.is_none_or(|version| version.is_empty()) {
             return Err(PortError::new(PortErrorKind::Denied, "the store was built without SQLCipher"));
         }
-        // The first read of the file is where a wrong key shows up.
         conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get::<_, i64>(0)).map_err(|e| {
             if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) {
                 PortError::new(PortErrorKind::Denied, "the store key does not open the file")
@@ -90,8 +127,6 @@ impl Store {
             }
         })?;
         conn.pragma_update(None, "foreign_keys", true).map_err(db("enable foreign keys"))?;
-        // A deleted row is overwritten with zeros in its page. Without this a shredded content
-        // key would stay readable in the page's free space to anyone who holds the store key.
         let secure_delete: i64 = conn
             .pragma_update_and_check(None, "secure_delete", "ON", |row| row.get(0))
             .map_err(db("enable secure delete"))?;
@@ -100,16 +135,20 @@ impl Store {
         }
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .map_err(db("enable WAL"))?;
-        // The projection alone prepares about sixty distinct statements per commit.
         conn.set_prepared_statement_cache_capacity(128);
         vec::register(&conn)?;
-        migrate::to_latest(&mut conn)?;
-        jobs::requeue_interrupted(&conn)?;
-        Ok(Self { conn: Mutex::new(conn), digest })
+        if run_migrations {
+            migrate::to_latest(&mut conn)?;
+            jobs::requeue_interrupted(&conn)?;
+        }
+        Ok(conn)
     }
 
-    fn conn(&self) -> PortResult<MutexGuard<'_, Connection>> {
-        self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))
+    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> PortResult<T>) -> PortResult<T> {
+        let mut guard =
+            self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
+        let conn = guard.as_mut().ok_or_else(|| PortError::new(PortErrorKind::Denied, "the store is locked"))?;
+        f(conn)
     }
 }
 

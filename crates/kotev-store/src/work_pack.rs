@@ -15,81 +15,82 @@ use crate::{Store, audit, db, encoding_error, project, shred};
 
 impl WorkPackStore for Store {
     fn events(&self, workpack_id: WorkpackId) -> PortResult<Vec<RecordedEvent>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached("SELECT event FROM sync_event WHERE workpack_id = ?1 ORDER BY seq")
-            .map_err(db("read events"))?;
-        let rows =
-            stmt.query_map([workpack_id.to_string()], |row| row.get::<_, String>(0)).map_err(db("read events"))?;
-        rows.map(|json| parse_event(&json.map_err(db("read an event"))?)).collect()
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT event FROM sync_event WHERE workpack_id = ?1 ORDER BY seq")
+                .map_err(db("read events"))?;
+            let rows =
+                stmt.query_map([workpack_id.to_string()], |row| row.get::<_, String>(0)).map_err(db("read events"))?;
+            rows.map(|json| parse_event(&json.map_err(db("read an event"))?)).collect()
+        })
     }
 
     fn commit(&self, commit: Commit<'_>) -> PortResult<()> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a commit"))?;
-        // The projection writes parents and children in whatever order the triggers need; the
-        // foreign keys are checked once, at COMMIT.
-        tx.pragma_update(None, "defer_foreign_keys", true).map_err(db("defer foreign keys"))?;
-        if !commit.new_events.is_empty() && shred::tombstone(&tx, commit.workpack_id)?.is_some() {
-            return Err(SHREDDED);
-        }
-        for event in commit.new_events {
-            if event.meta.workpack_id != commit.workpack_id {
-                return Err(PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));
+        self.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a commit"))?;
+            tx.pragma_update(None, "defer_foreign_keys", true).map_err(db("defer foreign keys"))?;
+            if !commit.new_events.is_empty() && shred::tombstone(&tx, commit.workpack_id)?.is_some() {
+                return Err(SHREDDED);
             }
-            if append_event(&tx, event, commit.held_at)? && commit.upload {
-                tx.execute(
-                    "INSERT INTO outbox (workpack_id, event_id) VALUES (?1, ?2)",
-                    [event.meta.workpack_id.to_string(), event.meta.event_id.to_string()],
-                )
-                .map_err(db("add an outbox row"))?;
+            for event in commit.new_events {
+                if event.meta.workpack_id != commit.workpack_id {
+                    return Err(PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));
+                }
+                if append_event(&tx, event, commit.held_at)? && commit.upload {
+                    tx.execute(
+                        "INSERT INTO outbox (workpack_id, event_id) VALUES (?1, ?2)",
+                        [event.meta.workpack_id.to_string(), event.meta.event_id.to_string()],
+                    )
+                    .map_err(db("add an outbox row"))?;
+                }
             }
-        }
-        project::write(&tx, commit.workpack_id, &commit.fold.state, commit.readiness)?;
-        for entry in commit.audit {
-            audit::append(&tx, self.digest.as_ref(), entry.clone())?;
-        }
-        let purged = match &commit.fold.shredded {
-            Some(shredded) => shred::purge(&tx, commit.workpack_id, shredded)?,
-            None => false,
-        };
-        tx.commit().map_err(db("commit"))?;
-        // The log still holds the purged pages as they were before this commit.
-        if purged { keys::empty_the_log(&conn) } else { Ok(()) }
+            project::write(&tx, commit.workpack_id, &commit.fold.state, commit.readiness)?;
+            for entry in commit.audit {
+                audit::append(&tx, self.digest.as_ref(), entry.clone())?;
+            }
+            let purged = match &commit.fold.shredded {
+                Some(shredded) => shred::purge(&tx, commit.workpack_id, shredded)?,
+                None => false,
+            };
+            tx.commit().map_err(db("commit"))?;
+            if purged { keys::empty_the_log(conn) } else { Ok(()) }
+        })
     }
 
     fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT event_id, first_held_at FROM sync_event WHERE workpack_id = ?1 AND first_held_at IS NOT NULL",
-            )
-            .map_err(db("read when events were first held"))?;
-        let rows = stmt
-            .query_map([workpack_id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
-            .map_err(db("read when events were first held"))?;
-        rows.map(|row| {
-            let (event_id, at) = row.map_err(db("read when an event was first held"))?;
-            let corrupt = || PortError::new(PortErrorKind::Corrupt, "a stored first-held time does not parse");
-            Ok((event_id.parse().map_err(|_| corrupt())?, UtcMillis::new(at).map_err(|_| corrupt())?))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT event_id, first_held_at FROM sync_event WHERE workpack_id = ?1 AND first_held_at IS NOT NULL",
+                )
+                .map_err(db("read when events were first held"))?;
+            let rows = stmt
+                .query_map([workpack_id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+                .map_err(db("read when events were first held"))?;
+            rows.map(|row| {
+                let (event_id, at) = row.map_err(db("read when an event was first held"))?;
+                let corrupt = || PortError::new(PortErrorKind::Corrupt, "a stored first-held time does not parse");
+                Ok((event_id.parse().map_err(|_| corrupt())?, UtcMillis::new(at).map_err(|_| corrupt())?))
+            })
+            .collect()
         })
-        .collect()
     }
 
     fn event_ids(&self, workpack_id: WorkpackId) -> PortResult<BTreeSet<EventId>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached("SELECT event_id FROM sync_event WHERE workpack_id = ?1")
-            .map_err(db("read the names held"))?;
-        let rows = stmt
-            .query_map([workpack_id.to_string()], |row| row.get::<_, String>(0))
-            .map_err(db("read the names held"))?;
-        rows.map(|id| {
-            id.map_err(db("read a name held"))?
-                .parse()
-                .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored event name does not parse"))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT event_id FROM sync_event WHERE workpack_id = ?1")
+                .map_err(db("read the names held"))?;
+            let rows = stmt
+                .query_map([workpack_id.to_string()], |row| row.get::<_, String>(0))
+                .map_err(db("read the names held"))?;
+            rows.map(|id| {
+                id.map_err(db("read a name held"))?
+                    .parse()
+                    .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored event name does not parse"))
+            })
+            .collect()
         })
-        .collect()
     }
 
     fn events_of_type(&self, workpack_id: WorkpackId, type_name: &str) -> PortResult<Vec<RecordedEvent>> {
@@ -105,47 +106,50 @@ impl WorkPackStore for Store {
     }
 
     fn held_since(&self, workpack_id: WorkpackId, since: UtcMillis) -> PortResult<Vec<(RecordedEvent, UtcMillis)>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT event, first_held_at FROM sync_event WHERE workpack_id = ?1 AND first_held_at >= ?2 ORDER BY seq",
-            )
-            .map_err(db("read the events held since a time"))?;
-        let rows = stmt
-            .query_map(rusqlite::params![workpack_id.to_string(), since.get()], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT event, first_held_at FROM sync_event WHERE workpack_id = ?1 AND first_held_at >= ?2 ORDER BY seq",
+                )
+                .map_err(db("read the events held since a time"))?;
+            let rows = stmt
+                .query_map(rusqlite::params![workpack_id.to_string(), since.get()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(db("read the events held since a time"))?;
+            rows.map(|row| {
+                let (json, at) = row.map_err(db("read an event held since a time"))?;
+                let at = UtcMillis::new(at)
+                    .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored first-held time does not parse"))?;
+                Ok((parse_event(&json)?, at))
             })
-            .map_err(db("read the events held since a time"))?;
-        rows.map(|row| {
-            let (json, at) = row.map_err(db("read an event held since a time"))?;
-            let at = UtcMillis::new(at)
-                .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored first-held time does not parse"))?;
-            Ok((parse_event(&json)?, at))
+            .collect()
         })
-        .collect()
     }
 
     fn shredded(&self, workpack_id: WorkpackId) -> PortResult<Option<Tombstone>> {
-        shred::tombstone(&*self.conn()?, workpack_id)
+        self.with_conn(|conn| shred::tombstone(conn, workpack_id))
     }
 
     fn outbox(&self, limit: usize) -> PortResult<Vec<RecordedEvent>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT e.event FROM outbox o JOIN sync_event e USING (workpack_id, event_id) ORDER BY o.seq LIMIT ?1",
-            )
-            .map_err(db("read the outbox"))?;
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = stmt.query_map([limit], |row| row.get::<_, String>(0)).map_err(db("read the outbox"))?;
-        rows.map(|json| parse_event(&json.map_err(db("read an outbox event"))?)).collect()
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT e.event FROM outbox o JOIN sync_event e USING (workpack_id, event_id) ORDER BY o.seq LIMIT ?1",
+                )
+                .map_err(db("read the outbox"))?;
+            let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+            let rows = stmt.query_map([limit], |row| row.get::<_, String>(0)).map_err(db("read the outbox"))?;
+            rows.map(|json| parse_event(&json.map_err(db("read an outbox event"))?)).collect()
+        })
     }
 
     fn mark_uploaded(&self, event_id: EventId) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM outbox WHERE event_id = ?1", [event_id.to_string()])
-            .map_err(db("mark an event uploaded"))?;
-        Ok(())
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM outbox WHERE event_id = ?1", [event_id.to_string()])
+                .map_err(db("mark an event uploaded"))?;
+            Ok(())
+        })
     }
 }
 
@@ -170,14 +174,17 @@ impl Indexed {
 
 impl Store {
     fn events_where(&self, by: Indexed, workpack_id: WorkpackId, value: &str) -> PortResult<Vec<RecordedEvent>> {
-        let conn = self.conn()?;
-        let sql =
-            format!("SELECT event FROM sync_event WHERE workpack_id = ?1 AND {} = ?2 ORDER BY seq", by.expression());
-        let mut stmt = conn.prepare_cached(&sql).map_err(db("read some events"))?;
-        let rows = stmt
-            .query_map([workpack_id.to_string(), value.to_owned()], |row| row.get::<_, String>(0))
-            .map_err(db("read some events"))?;
-        rows.map(|json| parse_event(&json.map_err(db("read an event"))?)).collect()
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT event FROM sync_event WHERE workpack_id = ?1 AND {} = ?2 ORDER BY seq",
+                by.expression()
+            );
+            let mut stmt = conn.prepare_cached(&sql).map_err(db("read some events"))?;
+            let rows = stmt
+                .query_map([workpack_id.to_string(), value.to_owned()], |row| row.get::<_, String>(0))
+                .map_err(db("read some events"))?;
+            rows.map(|json| parse_event(&json.map_err(db("read an event"))?)).collect()
+        })
     }
 }
 

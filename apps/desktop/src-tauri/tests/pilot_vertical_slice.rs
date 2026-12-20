@@ -50,16 +50,22 @@ fn fr_35_release_bid_seals_approval_writes_changelog_and_purges_release_on_shred
     assert!(overview.in_app_alerts.iter().any(|a| a.code == "N-10"));
     let release_txt = authority.data_dir().join("releases").join(format!("{wp}-round-1.txt"));
     let release_docx = authority.data_dir().join("releases").join(format!("{wp}-round-1.docx"));
-    assert!(release_txt.is_file(), "without worker, release writes a ChangeLog .txt, never fake .docx");
+    assert!(!release_txt.exists(), "release bytes must stay encrypted inside SQLCipher, never plain on disk");
     assert!(!release_docx.exists());
+    let stored_release = authority.release_file(wp, 1).unwrap().unwrap();
+    assert_eq!(stored_release.format, "txt");
+    assert_ne!(stored_release.content.len(), 0);
 
     // Close as NoBid on an Approved tender: must NOT record submitted_at (MED-1).
     let entry = authority.record_outcome_and_archive(wp, TenderOutcome::NoBid, "No bid".into(), 100, 10).unwrap();
     assert!(entry.submitted_at.is_none());
 
-    // Early shred purges the local release artifact as well as encrypted SQLite rows (BLOCK-5).
+    std::fs::create_dir_all(authority.data_dir().join("releases")).unwrap();
+    std::fs::write(&release_txt, b"legacy").unwrap();
+
     authority.request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
-    assert!(!release_txt.exists(), "shred must delete local release files under data_dir/releases");
+    assert!(!release_txt.exists(), "shred must delete legacy release files under data_dir/releases");
+    assert!(authority.release_file(wp, 1).unwrap().is_none(), "shred must purge encrypted release_file rows");
 }
 
 #[test]
@@ -160,9 +166,34 @@ fn e_11_offline_licence_verification_reports_challenge_and_expiry_n_14() {
         expires_at: ts("2027-02-20T00:00:00Z"),
     };
     let signed = issue(&licence, &vendor).unwrap();
-    let (_, standing) = authority.verify_licence(&signed, &vendor.verifying_key()).unwrap();
+    let (_, standing) = authority.install_licence(&signed, &vendor.verifying_key()).unwrap().unwrap();
     assert_eq!(standing, LicenceStanding::ExpiresWithin30Days);
+    let stored_check = authority.check_stored_licence(&vendor.verifying_key()).unwrap().unwrap().unwrap();
+    assert_eq!(stored_check.1, LicenceStanding::ExpiresWithin30Days);
     assert!(authority.operations_overview(wp).unwrap().in_app_alerts.iter().any(|a| a.code == "N-14"));
+
+    let auth_key = authority.actor().unwrap().key_id;
+    authority
+        .save_notification_address(&kotev_store::StoredNotificationAddress {
+            recipient_key: auth_key,
+            email: Some("authority@example.test".to_owned()),
+            push_endpoint: Some("kotev-authority".to_owned()),
+            sms_number: Some("+2348005550101".to_owned()),
+            time_zone: "Africa/Lagos".to_owned(),
+            bid_manager: false,
+            updated_at: ts("2027-02-01T10:00:00Z"),
+        })
+        .unwrap();
+    let addrs = authority.notification_addresses().unwrap();
+    assert_eq!(
+        addrs.get(&(auth_key, kotev_domain::tender::Channel::Email)).map(String::as_str),
+        Some("authority@example.test")
+    );
+    assert_eq!(
+        addrs.get(&(auth_key, kotev_domain::tender::Channel::Push)).map(String::as_str),
+        Some("kotev-authority")
+    );
+    assert_eq!(addrs.get(&(auth_key, kotev_domain::tender::Channel::Sms)).map(String::as_str), Some("+2348005550101"));
 }
 
 #[test]
@@ -175,6 +206,8 @@ fn fr_74_app_lock_and_fr_101_disk_encryption_posture_work_end_to_end() {
     assert!(authority.ensure_unlocked().is_ok());
 
     assert!(authority.app_lock_action_view("lock", None, None).unwrap().locked);
+    assert!(authority.store_is_sealed(), "locking app must seal file-backed SQLCipher connection");
+    assert!(authority.release_file(wp, 1).is_err(), "sealed SQLCipher store must refuse reads while locked");
     assert_eq!(authority.ensure_unlocked().unwrap_err().code, ErrorCode::Denied);
     assert_eq!(
         authority.app_lock_action_view("configure", Some("attacker-passcode"), Some(60)).unwrap_err().code,
@@ -183,6 +216,8 @@ fn fr_74_app_lock_and_fr_101_disk_encryption_posture_work_end_to_end() {
     );
     assert!(authority.app_lock_action_view("unlock", Some("wrong-passcode"), None).is_err());
     assert!(!authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap().locked);
+    assert!(!authority.store_is_sealed(), "unlocking with valid Argon2id passcode must reopen SQLCipher");
+    assert!(authority.release_file(wp, 1).is_ok());
 
     // Activity resets idle timeout: +10m stays unlocked and touches, +20m (10m since touch) stays unlocked,
     // passive polling (`check_unlocked`) at +28m does NOT extend the timer, so +36m (16m since last active touch,
@@ -240,4 +275,122 @@ fn fr_98_outcome_success_log_overdue_n_09_critical_flag_and_signed_audit_export(
 
     let audit_json = authority.export_audit_log_json().unwrap();
     assert!(audit_json.contains("\"records\"") && audit_json.contains("\"signature\""));
+}
+
+#[test]
+fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headless_stays_unsealed() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use kotev_app::ports::{NotificationRoute, PortResult};
+    use kotev_deadline::delivery::Route;
+    use kotev_desktop::App;
+    use kotev_desktop::reminders::{Addresses, WindowTick};
+    use kotev_domain::notification::ExternalPayload;
+    use kotev_domain::tender::Channel;
+    use kotev_store::StoredNotificationAddress;
+
+    #[derive(Default)]
+    struct CaptureEmailRoute {
+        sent: Mutex<Vec<String>>,
+    }
+
+    impl NotificationRoute for CaptureEmailRoute {
+        fn channel(&self) -> Channel {
+            Channel::Email
+        }
+
+        fn send(&self, to: &str, _payload: &ExternalPayload) -> PortResult<String> {
+            self.sent.lock().unwrap().push(to.to_owned());
+            Ok("msg-live-1".to_owned())
+        }
+    }
+
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let auth_key = team.authority.app().actor().unwrap().key_id;
+    team.authority.app().app_lock_action_view("configure", Some("kotev-pilot-2026"), Some(15)).unwrap();
+    assert!(team.authority.app().app_lock_action_view("lock", None, None).unwrap().locked);
+    assert!(team.authority.app().store_is_sealed());
+
+    // Restarting via App::open keeps SQLCipher sealed when App Lock is configured;
+    // restarting via App::open_headless leaves it open for Layer 3 --deliver-due.
+    let cfg = team.authority.config();
+    let platform = team.authority.platform();
+    team.authority.app = None;
+    {
+        let headless = App::open_headless(&cfg, platform).unwrap();
+        assert!(!headless.store_is_sealed(), "headless --deliver-due must stay unsealed when App Lock is configured");
+    }
+    let authority = Arc::new(App::open(&cfg, team.authority.platform()).unwrap());
+    assert!(authority.store_is_sealed(), "UI App::open must seal SQLCipher on startup when App Lock is configured");
+
+    let route = Arc::new(CaptureEmailRoute::default());
+    let routes: Vec<(Route, Arc<dyn NotificationRoute>)> = vec![(Route::Email, route.clone())];
+    let sealed_tick =
+        WindowTick::start(Arc::clone(&authority), Duration::from_millis(15), routes.clone(), Addresses::new()).unwrap();
+    std::thread::sleep(Duration::from_millis(75));
+    sealed_tick.stop();
+
+    assert!(!authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap().locked);
+    assert!(
+        authority.sync_status().unwrap().last_pass.is_none(),
+        "WindowTick must skip passes while sealed instead of poisoning sync_status with Denied"
+    );
+
+    let live_tick =
+        WindowTick::start(Arc::clone(&authority), Duration::from_millis(20), routes, Addresses::new()).unwrap();
+    let mut planned = false;
+    for _ in 0..40 {
+        if !authority.reminders(wp).unwrap().is_empty() {
+            planned = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(planned, "WindowTick must plan reminders on its initial unlocked pass");
+
+    authority
+        .save_notification_address(&StoredNotificationAddress {
+            recipient_key: auth_key,
+            email: Some("live-authority@example.test".to_owned()),
+            push_endpoint: None,
+            sms_number: None,
+            time_zone: "Africa/Lagos".to_owned(),
+            bid_manager: false,
+            updated_at: ts("2027-02-01T10:05:00Z"),
+        })
+        .unwrap();
+    // Step 1: advance past the 15-minute idle timeout (still well before D-7) without user activity:
+    // WindowTick must seal SQLCipher on idle expiry even when no UI query polls check_unlocked().
+    team.set_clocks("2027-02-01T10:20:00Z");
+    let mut sealed_by_idle = false;
+    for _ in 0..40 {
+        if authority.store_is_sealed() {
+            sealed_by_idle = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(sealed_by_idle, "WindowTick must enforce FR-74 idle timeout and seal SQLCipher even when minimized");
+
+    // Step 2: once sealed, advance to D-7 + 1 minute and confirm multiple ticks send nothing while idle-sealed.
+    team.set_clocks("2027-03-03T15:01:00Z");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(route.sent.lock().unwrap().is_empty(), "sealed idle app must not read store or send reminders");
+
+    // Step 3: once the user unlocks, the already-running WindowTick resumes and delivers to the newly saved address.
+    assert!(!authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap().locked);
+    let mut delivered = false;
+    for _ in 0..40 {
+        if !route.sent.lock().unwrap().is_empty() {
+            delivered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    live_tick.stop();
+    assert!(delivered, "WindowTick must dynamically reload newly saved addresses after unlock");
+    assert_eq!(route.sent.lock().unwrap().as_slice(), ["live-authority@example.test"]);
+    assert!(authority.sync_status().unwrap().last_pass.is_some_and(|pass| pass.failure.is_none()));
 }

@@ -61,19 +61,22 @@ fn record(row: &Row<'_>) -> rusqlite::Result<AuditRecord> {
 
 impl AuditLog for Store {
     fn append(&self, entry: AuditEntry) -> PortResult<AuditRecord> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin an audit append"))?;
-        let record = append(&tx, self.digest.as_ref(), entry)?;
-        tx.commit().map_err(db("commit an audit append"))?;
-        Ok(record)
+        self.with_conn(|conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin an audit append"))?;
+            let record = append(&tx, self.digest.as_ref(), entry)?;
+            tx.commit().map_err(db("commit an audit append"))?;
+            Ok(record)
+        })
     }
 
     fn records(&self) -> PortResult<Vec<AuditRecord>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(&format!("SELECT {COLUMNS} FROM audit_event ORDER BY seq"))
-            .map_err(db("read the audit log"))?;
-        let records = stmt.query_map([], record).map_err(db("read the audit log"))?;
-        records.collect::<Result<_, _>>().map_err(db("read an audit record"))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(&format!("SELECT {COLUMNS} FROM audit_event ORDER BY seq"))
+                .map_err(db("read the audit log"))?;
+            let records = stmt.query_map([], record).map_err(db("read the audit log"))?;
+            records.collect::<Result<_, _>>().map_err(db("read an audit record"))
+        })
     }
 }

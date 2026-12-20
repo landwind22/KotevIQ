@@ -472,9 +472,9 @@ export function sampleWorld(): MemoryWorld {
       activation_challenge: "KOTEV-7H29-8P4M-9X1Q-4T8N-2B6R-5C3W-1D9J-6F4K-3L7P-8M2S-9V5Z",
       audit_chain_valid: true,
       external_send_count: 0,
-      heritage_folders: [
-        { folder_path: "PastBids/2024-2026-EPC", rule: "allow", updated_at: created },
-        { folder_path: "PastBids/Personal", rule: "exclude", updated_at: created },
+      heritage_scopes: [
+        { scope_id: "scope-epc", display_name: "2024-2026-EPC", rule: "allow", updated_at: created },
+        { scope_id: "scope-personal", display_name: "Personal", rule: "exclude", updated_at: created },
       ],
       locked_files: [],
       in_app_alerts: [
@@ -835,7 +835,7 @@ function handleInterrogateTender(world: MemoryWorld, args: Record<string, unknow
 
 function handleAppLockAction(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   const action = String(args?.action ?? "");
-  const code = typeof args?.passcode === "string" ? args.passcode.trim() : "";
+  const code = typeof args?.passcode === "string" ? args.passcode : "";
   const timeout = typeof args?.timeoutMinutes === "number" ? args.timeoutMinutes : 15;
   switch (action) {
     case "status":
@@ -845,7 +845,7 @@ function handleAppLockAction(world: MemoryWorld, args: Record<string, unknown> |
       return world.operations.app_lock;
     case "configure":
       if (world.operations.app_lock.locked) throw refusal("denied");
-      if (code.length < 6) throw refusal("invalid");
+      if (code.length < 8) throw refusal("invalid");
       world.appLockPasscode = code;
       world.operations.app_lock = {
         configured: true,
@@ -1089,21 +1089,23 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       const folderPath = String(args?.folderPath ?? "").trim();
       const allow = Boolean(args?.allow);
       if (!folderPath) throw refusal("invalid");
-      const existing = world.operations.heritage_folders.find((f) => f.folder_path === folderPath);
+      const displayName = folderPath.split(/[/\\]/).filter(Boolean).at(-1) ?? folderPath;
+      const existing = world.operations.heritage_scopes.find((f) => f.display_name === displayName);
       if (existing) {
         existing.rule = allow ? "allow" : "exclude";
         existing.updated_at = SAMPLE_NOW;
       } else {
-        world.operations.heritage_folders.push({
-          folder_path: folderPath,
+        world.operations.heritage_scopes.push({
+          scope_id: `scope-${nextSeq()}`,
+          display_name: displayName,
           rule: allow ? "allow" : "exclude",
           updated_at: SAMPLE_NOW,
         });
       }
-      return world.operations.heritage_folders;
+      return world.operations.heritage_scopes;
     },
     run_heritage_index: () => {
-      const allowedCount = world.operations.heritage_folders.filter((f) => f.rule === "allow").length;
+      const allowedCount = world.operations.heritage_scopes.filter((f) => f.rule === "allow").length;
       const summary = {
         files_scanned: allowedCount * 6,
         files_indexed: allowedCount * 2,

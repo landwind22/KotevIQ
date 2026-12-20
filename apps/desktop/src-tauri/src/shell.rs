@@ -15,7 +15,7 @@ use tauri_plugin_shell::process::CommandChild;
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
 use crate::navigation::is_app_url;
-use crate::reminders::{Addresses, Routes, WINDOW_TICK, WindowTick, default_data_dir};
+use crate::reminders::{Addresses, WINDOW_TICK, WindowTick, default_data_dir};
 use crate::views::AttachEvidenceInput;
 
 /// The core every command reaches.
@@ -358,11 +358,15 @@ async fn toggle_critical_flag(
 #[tauri::command]
 #[specta::specta]
 async fn app_lock_action(
+    window: tauri::WebviewWindow,
     core: State<'_, Core>,
     action: String,
     passcode: Option<String>,
     timeout_minutes: Option<u32>,
 ) -> Result<WireReply, CommandError> {
+    if action.eq_ignore_ascii_case("configure") && window.label() != "main" {
+        return Err(CommandError::new(ErrorCode::NotAllowed));
+    }
     on_core_allow_locked(core, move |app| app.app_lock_action_view(&action, passcode.as_deref(), timeout_minutes)).await
 }
 
@@ -533,13 +537,8 @@ pub fn run() -> ExitCode {
         Ok(app) => app,
         Err(error) => return refuse(&format!("KotevIQ could not open its window: {error}")),
     };
-    if std::env::var("KOTEV_SPAWN_WORKER").as_deref() == Ok("1") {
-        let _ = app.state::<Sidecars>().spawn(app.handle(), Sidecar::Worker, Vec::new());
-    }
-    // shortcut: no route or address is stored yet, so the window escalates each due external
-    // reminder to the Authority Desk, as the headless run does; pass them once the organisation's
-    // settings hold them.
-    let mut window_tick = match WindowTick::start(core, WINDOW_TICK, Routes::new(), Addresses::new()) {
+    let routes = core.configured_notification_routes();
+    let mut window_tick = match WindowTick::start(core, WINDOW_TICK, routes, Addresses::new()) {
         Ok(tick) => Some(tick),
         Err(error) => return refuse(&format!("KotevIQ could not start its sync and reminders: {error}")),
     };

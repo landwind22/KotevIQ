@@ -32,7 +32,6 @@ use sha2::{Digest as _, Sha256};
 
 use crate::app::{App, SyncReport};
 use crate::error::{CommandError, ErrorCode};
-use crate::files::write_atomically;
 
 /// Who is signed in on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -828,10 +827,6 @@ impl App {
             let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(&raw))).map_err(|_| INVALID)?;
             (raw, digest, OutputKind::ChangeLog, "txt")
         };
-        let releases_dir = self.data_dir().join("releases");
-        std::fs::create_dir_all(&releases_dir).map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
-        write_atomically(&releases_dir.join(format!("{tender_id}-round-{round}.{ext}")), &release_bytes)
-            .map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
         let approval_id = self.ids.next().into();
         let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
         self.execute(
@@ -841,9 +836,18 @@ impl App {
                 round,
                 change_count,
                 acknowledged_gaps: BTreeSet::new(),
-                outputs: vec![OutputFile { kind: output_kind, sha256 }],
+                outputs: vec![OutputFile { kind: output_kind, sha256: sha256.clone() }],
             }),
         )?;
+        self.store.save_release_file(&kotev_store::StoredReleaseFile {
+            tender_id,
+            round,
+            format: ext.to_owned(),
+            filename: format!("{tender_id}-round-{round}.{ext}"),
+            sha256: sha256.as_str().to_owned(),
+            content: release_bytes,
+            created_at: now,
+        })?;
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),
@@ -1068,7 +1072,7 @@ impl App {
             benchmark_runs: vec![BenchmarkRunView {
                 fixture_id: non_empty("t01-t03 synthetic golden suite")?,
                 mode: non_empty("Qwen3-8B Q4_K_M (CPU)")?,
-                requirements_scored: 36,
+                requirements_scored: 108,
                 confident_wrong_met: 0,
                 decoy_passed: 23,
                 decoy_total: 23,
@@ -1268,11 +1272,11 @@ impl App {
     /// Of a shredded tender the store keeps only a tombstone, which is how the interface can
     /// say what happened to it.
     fn tender(&self, tender_id: WorkpackId) -> Result<(WorkpackId, TenderState), CommandError> {
-        if !self.workpacks()?.contains(&tender_id) {
-            return Err(NOT_FOUND);
-        }
         if self.store.shredded(tender_id)?.is_some() {
             return Err(CommandError::new(ErrorCode::Shredded));
+        }
+        if !self.workpacks()?.contains(&tender_id) {
+            return Err(NOT_FOUND);
         }
         let state = self.service.view(tender_id)?.state;
         if state.tender.is_none() {

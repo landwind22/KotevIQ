@@ -81,23 +81,21 @@ impl Store {
     /// Every reminder row of the Work Pack's tender, cancelled ones included, as the tick needs
     /// them. Rows of other Work Packs are never in the list.
     pub fn reminders(&self, workpack_id: WorkpackId) -> PortResult<Vec<ReminderRow>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT n.notification_id, n.tender_id, n.milestone_id, n.channel, n.recipient_key, n.deadline_at,
-                        n.scheduled_at, n.generation, n.status, n.claimed_at, n.retry_at
-                 FROM notification n WHERE n.tender_id = ?1 ORDER BY n.scheduled_at, n.notification_id",
-            )
-            .map_err(db("read reminders"))?;
-        let rows = stmt.query_map([workpack_id.to_string()], |row| Ok(parse_row(row))).map_err(db("read reminders"))?;
-        rows.map(|row| row.map_err(db("read a reminder")).and_then(|row| row)).collect()
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT n.notification_id, n.tender_id, n.milestone_id, n.channel, n.recipient_key, n.deadline_at,
+                            n.scheduled_at, n.generation, n.status, n.claimed_at, n.retry_at
+                     FROM notification n WHERE n.tender_id = ?1 ORDER BY n.scheduled_at, n.notification_id",
+                )
+                .map_err(db("read reminders"))?;
+            let rows =
+                stmt.query_map([workpack_id.to_string()], |row| Ok(parse_row(row))).map_err(db("read reminders"))?;
+            rows.map(|row| row.map_err(db("read a reminder")).and_then(|row| row)).collect()
+        })
     }
 
-    /// Applies one tick's lists in one transaction. A cancel or an escalation moves its row
-    /// through the domain's state machine from the status as it stands at `now`, and only while
-    /// the row is open, so a row another sender took since the tick is left alone. A new row
-    /// whose dedupe key is already held is skipped. Applying the same tick twice therefore
-    /// leaves the same table.
+    /// Applies one tick's lists in one transaction.
     pub fn apply_reminder_tick(
         &self,
         cancel: &[NotificationId],
@@ -105,34 +103,32 @@ impl Store {
         create: &[NewReminder],
         now: UtcMillis,
     ) -> PortResult<()> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a reminder tick"))?;
-        for (ids, step) in [(cancel, DeliveryStep::Cancel), (escalate, DeliveryStep::Escalate)] {
-            for id in ids {
-                advance(&tx, *id, step, now)?;
+        self.with_conn(|conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a reminder tick"))?;
+            for (ids, step) in [(cancel, DeliveryStep::Cancel), (escalate, DeliveryStep::Escalate)] {
+                for id in ids {
+                    advance(&tx, *id, step, now)?;
+                }
             }
-        }
-        for new in create {
-            insert(&tx, new, now)?;
-        }
-        tx.commit().map_err(db("commit a reminder tick"))
+            for new in create {
+                insert(&tx, new, now)?;
+            }
+            tx.commit().map_err(db("commit a reminder tick"))
+        })
     }
 
-    /// Takes the row for sending at `now` if it is still open as the tick read it: scheduled,
-    /// or failed, which a lapsed claim reads as. Of two callers, on this process or another
-    /// that opened the same file, exactly one gets the claim.
+    /// Takes the row for sending at `now` if it is still open as the tick read it.
     pub fn claim_reminder(&self, notification_id: NotificationId, now: UtcMillis) -> PortResult<Option<Claim>> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a claim"))?;
-        let claimed = advance(&tx, notification_id, DeliveryStep::Claim { at: now }, now)?;
-        tx.commit().map_err(db("commit a claim"))?;
-        Ok(claimed.then_some(Claim { notification_id, claimed_at: now }))
+        self.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a claim"))?;
+            let claimed = advance(&tx, notification_id, DeliveryStep::Claim { at: now }, now)?;
+            tx.commit().map_err(db("commit a claim"))?;
+            Ok(claimed.then_some(Claim { notification_id, claimed_at: now }))
+        })
     }
 
-    /// Logs one attempt on a claimed row and moves the row to `status`: sent, failed with its
-    /// retry time, or escalated. Both land in one transaction, so a crash leaves either the
-    /// claim, which lapses and is sent again, or the outcome. The row moves only while it still
-    /// holds this claim, because a sender that took it over after the claim lapsed owns it now.
+    /// Logs one attempt on a claimed row and moves the row to `status`.
     pub fn record_reminder_attempt(
         &self,
         claim: Claim,
@@ -160,57 +156,60 @@ impl Store {
         };
         let id = claim.notification_id.to_string();
         let dev = device_id.map(|d| d.to_string());
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a send record"))?;
-        tx.execute(
-            "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, late, route, provider_ref, error, device_id)
-             SELECT ?1 || '/' || n, ?1, n, ?2, ?3, ?4, ?5, ?6, ?7
-             FROM (SELECT count(*) + 1 AS n FROM reminder_log WHERE notification_id = ?1)",
-            params![id, claim.claimed_at.get(), attempt.late, attempt.route, provider_ref, error, dev],
-        )
-        .map_err(db("log a send attempt"))?;
-        let (name, _, retry_at) = columns(status);
-        tx.execute(
-            "UPDATE notification SET status = ?2, claimed_at = NULL, retry_at = ?3
-             WHERE notification_id = ?1 AND status = 'sending' AND claimed_at = ?4",
-            params![id, name, retry_at, claim.claimed_at.get()],
-        )
-        .map_err(db("record a send"))?;
-        tx.commit().map_err(db("commit a send record"))
+        self.with_conn(|conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a send record"))?;
+            tx.execute(
+                "INSERT INTO reminder_log (attempt_id, notification_id, attempt_no, sent_at, late, route, provider_ref, error, device_id)
+                 SELECT ?1 || '/' || n, ?1, n, ?2, ?3, ?4, ?5, ?6, ?7
+                 FROM (SELECT count(*) + 1 AS n FROM reminder_log WHERE notification_id = ?1)",
+                params![id, claim.claimed_at.get(), attempt.late, attempt.route, provider_ref, error, dev],
+            )
+            .map_err(db("log a send attempt"))?;
+            let (name, _, retry_at) = columns(status);
+            tx.execute(
+                "UPDATE notification SET status = ?2, claimed_at = NULL, retry_at = ?3
+                 WHERE notification_id = ?1 AND status = 'sending' AND claimed_at = ?4",
+                params![id, name, retry_at, claim.claimed_at.get()],
+            )
+            .map_err(db("record a send"))?;
+            tx.commit().map_err(db("commit a send record"))
+        })
     }
 
     /// The attempts logged for a row, oldest first.
     pub fn reminder_log(&self, notification_id: NotificationId) -> PortResult<Vec<LoggedAttempt>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT sent_at, route, late, provider_ref, error, device_id FROM reminder_log
-                 WHERE notification_id = ?1 ORDER BY attempt_no",
-            )
-            .map_err(db("read the reminder log"))?;
-        let rows = stmt
-            .query_map([notification_id.to_string()], |row| {
-                Ok((
-                    row.get::<_, Option<i64>>(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                ))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT sent_at, route, late, provider_ref, error, device_id FROM reminder_log
+                     WHERE notification_id = ?1 ORDER BY attempt_no",
+                )
+                .map_err(db("read the reminder log"))?;
+            let rows = stmt
+                .query_map([notification_id.to_string()], |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                })
+                .map_err(db("read the reminder log"))?;
+            rows.map(|row| {
+                let (at, route, late, provider_ref, error, dev) = row.map_err(db("read a logged attempt"))?;
+                let outcome = match (provider_ref, error) {
+                    (Some(reference), None) => Ok(reference),
+                    (None, Some(error)) => Err(error),
+                    _ => return Err(corrupt()),
+                };
+                let device_id = dev.map(|s| s.parse().map_err(|_| corrupt())).transpose()?;
+                Ok(LoggedAttempt { at: instant(at.ok_or_else(corrupt)?)?, route, late, outcome, device_id })
             })
-            .map_err(db("read the reminder log"))?;
-        rows.map(|row| {
-            let (at, route, late, provider_ref, error, dev) = row.map_err(db("read a logged attempt"))?;
-            let outcome = match (provider_ref, error) {
-                (Some(reference), None) => Ok(reference),
-                (None, Some(error)) => Err(error),
-                _ => return Err(corrupt()),
-            };
-            let device_id = dev.map(|s| s.parse().map_err(|_| corrupt())).transpose()?;
-            Ok(LoggedAttempt { at: instant(at.ok_or_else(corrupt)?)?, route, late, outcome, device_id })
+            .collect()
         })
-        .collect()
     }
 }
 

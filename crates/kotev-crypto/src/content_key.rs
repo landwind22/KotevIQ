@@ -109,6 +109,10 @@ impl ContentKey {
         self.id == other.id && difference == 0
     }
 
+    pub(crate) fn cipher(&self) -> XChaCha20Poly1305 {
+        XChaCha20Poly1305::new((&self.secret).into())
+    }
+
     /// Encrypts under a fresh random nonce and returns the nonce with the ciphertext.
     pub(crate) fn encrypt(
         &self,
@@ -118,18 +122,8 @@ impl ContentKey {
     ) -> PortResult<([u8; NONCE_LEN], Vec<u8>)> {
         let mut nonce = [0u8; NONCE_LEN];
         entropy.fill(&mut nonce)?;
-        let ciphertext = self.encrypt_with_nonce(associated, &nonce, plaintext)?;
+        let ciphertext = aead_seal(&self.secret, &nonce, associated.as_bytes(), plaintext).ok_or(ENCRYPTION_FAILED)?;
         Ok((nonce, ciphertext))
-    }
-
-    /// Encrypts under a caller-derived unique nonce (used by chunked `KIQ2` section objects).
-    pub(crate) fn encrypt_with_nonce(
-        &self,
-        associated: &Framed,
-        nonce: &[u8; NONCE_LEN],
-        plaintext: &[u8],
-    ) -> PortResult<Vec<u8>> {
-        aead_seal(&self.secret, nonce, associated.as_bytes(), plaintext).ok_or(ENCRYPTION_FAILED)
     }
 
     /// `None` when the key, the nonce, the associated data or the ciphertext is not the one sealed.

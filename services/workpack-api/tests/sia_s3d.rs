@@ -96,9 +96,10 @@ async fn adr_0056_sia_s3d_store_roundtrips_restarts_detects_tampering_and_unpins
         bucket: "kotev-workpacks".to_owned(),
         region: "us-east-1".to_owned(),
         prefix: "pilot".to_owned(),
-        access_key: "sia-test-access".to_owned(),
+        access_key: Zeroizing::new("sia-test-access".to_owned()),
         secret_key: Zeroizing::new("sia-test-secret-key".to_owned()),
         timeout: Duration::from_secs(10),
+        allow_insecure_http: false,
         sia_config: SiaConfig::default(),
     };
     let index_path = index_dir.path().to_path_buf();
@@ -195,6 +196,34 @@ async fn registry_hot_reloads_on_disk_change_and_metrics_exposes_counters() {
     let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(text.contains("kotev_workpack_requests_total 2"));
     assert!(text.contains("kotev_workpack_puts_created_total 0"));
+    assert!(text.contains("kotev_workpack_registry_reload_errors_total 0"));
+
+    let guarded_app = App::with_options(
+        RegistrySource::from_static(
+            kotev_workpack_api::Registry::from_json(&serde_json::to_vec(&updated).unwrap()).unwrap(),
+        ),
+        Arc::new(kotev_workpack_api::MemoryStore::default()),
+        Arc::new(|| 1_700_000_000_000),
+        Some("scrape-secret-2026".to_owned()),
+    );
+    let guarded = router(guarded_app);
+    let unauth = guarded
+        .clone()
+        .oneshot(axum::http::Request::builder().uri("/metrics").body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let authed = guarded
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/metrics")
+                .header("authorization", "Bearer scrape-secret-2026")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(authed.status(), StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

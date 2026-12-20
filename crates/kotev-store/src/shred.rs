@@ -38,9 +38,18 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
     }
     for (step, sql) in [
         ("delete a shredded work pack's events", "DELETE FROM sync_event WHERE workpack_id = ?1"),
+        (
+            "delete a shredded work pack's section publish flags",
+            "DELETE FROM section_publish WHERE section_id IN (SELECT section_id FROM section WHERE tender_id = ?1)",
+        ),
+        (
+            "delete a shredded work pack's heritage matches",
+            "DELETE FROM match WHERE req_id IN (SELECT req_id FROM requirement WHERE tender_id = ?1)",
+        ),
         ("delete a shredded work pack's read models", "DELETE FROM tender WHERE tender_id = ?1"),
         ("delete a shredded work pack's keys", "DELETE FROM content_key WHERE workpack_id = ?1"),
         ("delete a shredded work pack's section files", "DELETE FROM section_file WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's release files", "DELETE FROM release_file WHERE tender_id = ?1"),
         ("delete a shredded work pack's envelopes", "DELETE FROM sync_envelope WHERE workpack_id = ?1"),
         ("delete a shredded work pack's in-app alerts", "DELETE FROM in_app_alert WHERE tender_id = ?1"),
         ("delete a shredded work pack's match ratings", "DELETE FROM match_rating WHERE tender_id = ?1"),
@@ -81,13 +90,14 @@ impl Store {
     /// Deletes this PC's copy of a version whose event was never written. Deleting a version
     /// that is not here succeeds.
     pub fn forget_section(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM section_file WHERE workpack_id = ?1 AND version_id = ?2",
-            [workpack_id.to_string(), version_id.to_string()],
-        )
-        .map_err(db("delete a section file"))?;
-        Ok(())
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM section_file WHERE workpack_id = ?1 AND version_id = ?2",
+                [workpack_id.to_string(), version_id.to_string()],
+            )
+            .map_err(db("delete a section file"))?;
+            Ok(())
+        })
     }
 
     fn section_column(
@@ -96,14 +106,15 @@ impl Store {
         workpack_id: WorkpackId,
         version_id: VersionId,
     ) -> PortResult<Option<Vec<u8>>> {
-        let conn = self.conn()?;
-        conn.query_row(
-            &format!("SELECT {column} FROM section_file WHERE workpack_id = ?1 AND version_id = ?2"),
-            [workpack_id.to_string(), version_id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(db("read a section file"))
+        self.with_conn(|conn| {
+            conn.query_row(
+                &format!("SELECT {column} FROM section_file WHERE workpack_id = ?1 AND version_id = ?2"),
+                [workpack_id.to_string(), version_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read a section file"))
+        })
     }
 }
 
@@ -113,51 +124,55 @@ impl SectionFiles for Store {
     }
 
     fn holds(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<bool> {
-        let conn = self.conn()?;
-        conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM section_file WHERE workpack_id = ?1 AND version_id = ?2)",
-            [workpack_id.to_string(), version_id.to_string()],
-            |row| row.get(0),
-        )
-        .map_err(db("look for a section file"))
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM section_file WHERE workpack_id = ?1 AND version_id = ?2)",
+                [workpack_id.to_string(), version_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(db("look for a section file"))
+        })
     }
 
     /// A Work Pack this PC has shredded keeps nothing: the write is skipped.
     fn keep(&self, workpack_id: WorkpackId, version_id: VersionId, sealed: &[u8], draft: &[u8]) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO section_file (version_id, workpack_id, sealed, draft)
-             SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
-             ON CONFLICT (workpack_id, version_id) DO NOTHING",
-            params![version_id.to_string(), workpack_id.to_string(), sealed, draft],
-        )
-        .map_err(db("keep a section file"))?;
-        Ok(())
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO section_file (version_id, workpack_id, sealed, draft)
+                 SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
+                 ON CONFLICT (workpack_id, version_id) DO NOTHING",
+                params![version_id.to_string(), workpack_id.to_string(), sealed, draft],
+            )
+            .map_err(db("keep a section file"))?;
+            Ok(())
+        })
     }
 }
 
 impl Envelopes for Store {
     fn envelope(&self, workpack_id: WorkpackId, event_id: EventId) -> PortResult<Option<Vec<u8>>> {
-        let conn = self.conn()?;
-        conn.query_row(
-            "SELECT envelope FROM sync_envelope WHERE workpack_id = ?1 AND event_id = ?2",
-            [workpack_id.to_string(), event_id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(db("read an envelope"))
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT envelope FROM sync_envelope WHERE workpack_id = ?1 AND event_id = ?2",
+                [workpack_id.to_string(), event_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read an envelope"))
+        })
     }
 
     /// A Work Pack this PC has shredded keeps nothing: the write is skipped.
     fn keep_envelope(&self, workpack_id: WorkpackId, event_id: EventId, bytes: &[u8]) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO sync_envelope (workpack_id, event_id, envelope)
-             SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?1)
-             ON CONFLICT (workpack_id, event_id) DO NOTHING",
-            params![workpack_id.to_string(), event_id.to_string(), bytes],
-        )
-        .map_err(db("keep an envelope"))?;
-        Ok(())
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO sync_envelope (workpack_id, event_id, envelope)
+                 SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?1)
+                 ON CONFLICT (workpack_id, event_id) DO NOTHING",
+                params![workpack_id.to_string(), event_id.to_string(), bytes],
+            )
+            .map_err(db("keep an envelope"))?;
+            Ok(())
+        })
     }
 }

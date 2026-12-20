@@ -1,14 +1,14 @@
 //! `ChunkIndex`: the keyword (FTS5) and vector (sqlite-vec) indexes over this PC's own files.
 //! Local only. Paths and chunk text never leave this file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kotev_app::ports::{ChunkIndex, IndexHit, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::Uuid7;
 use kotev_domain::tender::{PageNo, Sha256Hex};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use rusqlite::{OptionalExtension as _, TransactionBehavior};
+use rusqlite::{Transaction, TransactionBehavior};
 
 use crate::{Store, db, encoding_error};
 
@@ -61,109 +61,173 @@ impl Store {
     /// Indexes a file, replacing whatever was indexed for the same file ID or path before.
     /// Returns the chunk row IDs in the order given.
     pub fn index_file(&self, file: &SourceFile<'_>, chunks: &[NewChunk<'_>]) -> PortResult<Vec<i64>> {
-        let path = file.path.to_str().ok_or(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"))?;
-        for chunk in chunks {
-            if let Some(embedding) = chunk.embedding {
-                check_embedding(embedding)?;
+        let mut results = self.index_files_batch(&[(*file, chunks)])?;
+        Ok(results.pop().unwrap_or_default())
+    }
+
+    /// Indexes multiple files inside a single `BEGIN IMMEDIATE` transaction to amortize SQLCipher fsyncs.
+    pub fn index_files_batch(&self, files: &[(SourceFile<'_>, &[NewChunk<'_>])]) -> PortResult<Vec<Vec<i64>>> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (file, chunks) in files {
+            if file.path.to_str().is_none() {
+                return Err(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"));
+            }
+            for chunk in *chunks {
+                if let Some(embedding) = chunk.embedding {
+                    check_embedding(embedding)?;
+                }
             }
         }
-        let mut conn = self.conn()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin indexing"))?;
-        let file_id = file.file_id.to_string();
-        // The chunks go with the file, and T-05 removes their keyword and vector rows.
-        tx.execute("DELETE FROM source_file WHERE file_id = ?1 OR path = ?2", [&file_id, path])
-            .map_err(db("replace an indexed file"))?;
-        tx.execute(
-            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                file_id,
-                file.folder_id.to_string(),
-                path,
-                file.sha256.as_str(),
-                i64::try_from(file.size).map_err(|_| encoding_error())?,
-                file.modified_at.get(),
-            ],
-        )
-        .map_err(db("record an indexed file"))?;
-        let mut rowids = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            let headings = serde_json::to_string(chunk.heading_path).map_err(|_| encoding_error())?;
-            tx.execute(
-                "INSERT INTO chunk (file_id, page, heading_path, text) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![file_id, chunk.page.map(PageNo::get), headings, chunk.text],
-            )
-            .map_err(db("index a chunk"))?;
-            let rowid = tx.last_insert_rowid();
-            if let Some(embedding) = chunk.embedding {
-                tx.execute(
-                    "INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)",
-                    rusqlite::params![rowid, vector_blob(embedding)],
-                )
-                .map_err(db("index an embedding"))?;
+        self.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin indexing"))?;
+            let mut all_rowids = Vec::with_capacity(files.len());
+            for (file, chunks) in files {
+                all_rowids.push(insert_one_file(&tx, file, chunks)?);
             }
-            rowids.push(rowid);
-        }
-        tx.commit().map_err(db("commit indexing"))?;
-        Ok(rowids)
+            tx.commit().map_err(db("commit indexing"))?;
+            Ok(all_rowids)
+        })
     }
 
     /// Drops a file from the index, as when its folder leaves the whitelist.
     pub fn remove_file(&self, file_id: Uuid7) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM source_file WHERE file_id = ?1", [file_id.to_string()])
-            .map_err(db("remove an indexed file"))?;
-        Ok(())
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM source_file WHERE file_id = ?1", [file_id.to_string()])
+                .map_err(db("remove an indexed file"))?;
+            Ok(())
+        })
     }
 
-    /// Loads safe display metadata for indexed chunk rowids. Paths are stripped to their display
-    /// file name before leaving this module (C-19).
-    pub fn load_chunks(&self, rowids: &[i64]) -> PortResult<BTreeMap<i64, IndexedChunk>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date, f.ours
-                 FROM chunk c
-                 JOIN source_file f ON f.file_id = c.file_id
-                 WHERE c.chunk_rowid = ?1",
-            )
-            .map_err(db("load an indexed chunk"))?;
-        let mut out = BTreeMap::new();
-        for &rowid in rowids {
-            let parsed = stmt
-                .query_row([rowid], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<u32>>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, Option<String>>(6)?,
-                        r.get::<_, Option<bool>>(7)?,
-                    ))
-                })
-                .optional()
-                .map_err(db("load an indexed chunk"))?;
-            let Some((chunk_rowid, file_id, raw_path, sha256, page, text, doc_date, ours)) = parsed else {
-                continue;
-            };
-            let file_id = file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk file_id"))?;
-            let sha256 =
-                Sha256Hex::parse(&sha256).map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk sha256"))?;
-            let page = page.and_then(PageNo::new);
-            let doc_date = doc_date
-                .as_deref()
-                .map(str::parse::<PlainDate>)
-                .transpose()
-                .map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk doc_date"))?;
-            let file_name = raw_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned();
-            out.insert(
-                chunk_rowid,
-                IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date, ours },
-            );
-        }
-        Ok(out)
+    /// Removes indexed rows under `folder_id` absent from `seen_paths` and returns the deleted row count.
+    pub fn prune_missing_files_for_folder(&self, folder_id: &str, seen_paths: &BTreeSet<String>) -> PortResult<u64> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT file_id, path FROM source_file WHERE folder_id = ?1")
+                .map_err(db("list indexed files for pruning"))?;
+            let existing: Vec<(String, String)> = stmt
+                .query_map([folder_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db("list indexed files for pruning"))?
+                .collect::<Result<_, _>>()
+                .map_err(db("read indexed file for pruning"))?;
+            drop(stmt);
+            let stale: Vec<String> = existing
+                .into_iter()
+                .filter(|(_, path)| !seen_paths.contains(path))
+                .map(|(file_id, _)| file_id)
+                .collect();
+            if stale.is_empty() {
+                return Ok(0);
+            }
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin pruning files"))?;
+            let mut removed = 0u64;
+            for file_id in &stale {
+                let count = tx
+                    .execute("DELETE FROM source_file WHERE file_id = ?1", [file_id])
+                    .map_err(db("prune an indexed file"))?;
+                removed = removed.saturating_add(u64::try_from(count).unwrap_or(0));
+            }
+            tx.commit().map_err(db("commit pruning files"))?;
+            Ok(removed)
+        })
     }
+
+    /// Loads safe display metadata for indexed chunk rowids.
+    /// Paths are stripped to their display file name before leaving this module (C-19).
+    pub fn load_chunks(&self, rowids: &[i64]) -> PortResult<BTreeMap<i64, IndexedChunk>> {
+        const BATCH: usize = 500;
+        if rowids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.with_conn(|conn| {
+            let mut out = BTreeMap::new();
+            for slice in rowids.chunks(BATCH) {
+                let placeholders = vec!["?"; slice.len()].join(", ");
+                let sql = format!(
+                    "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date, f.ours
+                     FROM chunk c
+                     JOIN source_file f ON f.file_id = c.file_id
+                     WHERE c.chunk_rowid IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&sql).map_err(db("load indexed chunks"))?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(slice.iter().copied()), |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<u32>>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, Option<bool>>(7)?,
+                        ))
+                    })
+                    .map_err(db("load indexed chunks"))?;
+                for row in rows {
+                    let (chunk_rowid, file_id, raw_path, sha256, page, text, doc_date, ours) =
+                        row.map_err(db("read an indexed chunk"))?;
+                    let file_id =
+                        file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk file_id"))?;
+                    let sha256 = Sha256Hex::parse(&sha256)
+                        .map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk sha256"))?;
+                    let page = page.and_then(PageNo::new);
+                    let doc_date = doc_date
+                        .as_deref()
+                        .map(str::parse::<PlainDate>)
+                        .transpose()
+                        .map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk doc_date"))?;
+                    let file_name =
+                        raw_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned();
+                    out.insert(
+                        chunk_rowid,
+                        IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date, ours },
+                    );
+                }
+            }
+            Ok(out)
+        })
+    }
+}
+
+fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChunk<'_>]) -> PortResult<Vec<i64>> {
+    let path = file.path.to_str().ok_or(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"))?;
+    let file_id = file.file_id.to_string();
+    tx.execute("DELETE FROM source_file WHERE file_id = ?1 OR path = ?2", [&file_id, path])
+        .map_err(db("replace an indexed file"))?;
+    tx.execute(
+        "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            file_id,
+            file.folder_id.to_string(),
+            path,
+            file.sha256.as_str(),
+            i64::try_from(file.size).map_err(|_| encoding_error())?,
+            file.modified_at.get(),
+        ],
+    )
+    .map_err(db("record an indexed file"))?;
+    let mut rowids = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let headings = serde_json::to_string(chunk.heading_path).map_err(|_| encoding_error())?;
+        tx.execute(
+            "INSERT INTO chunk (file_id, page, heading_path, text) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![file_id, chunk.page.map(PageNo::get), headings, chunk.text],
+        )
+        .map_err(db("index a chunk"))?;
+        let rowid = tx.last_insert_rowid();
+        if let Some(embedding) = chunk.embedding {
+            tx.execute(
+                "INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)",
+                rusqlite::params![rowid, vector_blob(embedding)],
+            )
+            .map_err(db("index an embedding"))?;
+        }
+        rowids.push(rowid);
+    }
+    Ok(rowids)
 }
 
 impl ChunkIndex for Store {
@@ -171,13 +235,15 @@ impl ChunkIndex for Store {
     /// column filters and prefixes in user text are searched for as plain words.
     fn keyword_search(&self, query: &str, limit: u32) -> PortResult<Vec<IndexHit>> {
         let Some(expression) = fts_expression(query) else { return Ok(Vec::new()) };
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?1 ORDER BY rank LIMIT ?2")
-            .map_err(db("search keywords"))?;
-        let rows =
-            stmt.query_map(rusqlite::params![expression, limit], |row| row.get(0)).map_err(db("search keywords"))?;
-        Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search keywords"))?))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?1 ORDER BY rank LIMIT ?2")
+                .map_err(db("search keywords"))?;
+            let rows = stmt
+                .query_map(rusqlite::params![expression, limit], |row| row.get(0))
+                .map_err(db("search keywords"))?;
+            Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search keywords"))?))
+        })
     }
 
     fn vector_search(&self, embedding: &[f32], limit: u32) -> PortResult<Vec<IndexHit>> {
@@ -185,15 +251,16 @@ impl ChunkIndex for Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance")
-            .map_err(db("search vectors"))?;
-        let k = limit.min(MAX_VECTOR_HITS);
-        let rows = stmt
-            .query_map(rusqlite::params![vector_blob(embedding), k], |row| row.get(0))
-            .map_err(db("search vectors"))?;
-        Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search vectors"))?))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance")
+                .map_err(db("search vectors"))?;
+            let k = limit.min(MAX_VECTOR_HITS);
+            let rows = stmt
+                .query_map(rusqlite::params![vector_blob(embedding), k], |row| row.get(0))
+                .map_err(db("search vectors"))?;
+            Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search vectors"))?))
+        })
     }
 }
 

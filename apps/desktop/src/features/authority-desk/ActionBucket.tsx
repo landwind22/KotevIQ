@@ -14,7 +14,10 @@ function MissingDueText({ dueDate, today, lng }: { dueDate: PlainDate | null; to
     return (
       <>
         {", "}
-        <span className="font-semibold text-nogo">{t("bucket.overdue", { date: formatPlainDate(dueDate, lng) })}</span>
+        <span className="inline-flex items-center gap-1 font-semibold text-nogo">
+          <BlockedIcon />
+          {t("bucket.overdue", { date: formatPlainDate(dueDate, lng) })}
+        </span>
       </>
     );
   }
@@ -24,9 +27,11 @@ function MissingDueText({ dueDate, today, lng }: { dueDate: PlainDate | null; to
 function BucketEntryRow({ entry, today, lng }: { entry: BucketEntry; today: PlainDate; lng: Language }) {
   const { t } = useTranslation();
   return (
-    <li className={`border-rule border-b px-2 py-2 text-sm ${entry.blocker ? "bg-nogo-wash" : ""}`}>
+    <li
+      className={`flex flex-col gap-0.5 border-rule border-b px-2 py-2.5 text-sm ${entry.blocker ? "bg-nogo-wash" : ""}`}
+    >
       {entry.blocker && (
-        <span className="mb-0.5 flex items-center gap-1 font-semibold text-nogo text-xs">
+        <span className="inline-flex items-center gap-1 font-semibold text-nogo text-xs">
           <BlockedIcon />
           {t("bucket.blocker")}
         </span>
@@ -64,13 +69,13 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
         const who = group.owner?.person ?? t("bucket.unknownOwner");
         const dept = group.owner?.department ? t(`department.${group.owner.department}`) : null;
         return (
-          <li key={group.ownerKeyId}>
-            <h3 className="flex items-baseline justify-between gap-2 border-rule-strong border-b pb-1 text-sm">
+          <li key={group.ownerKeyId} className="flex flex-col gap-1">
+            <h3 className="flex items-baseline justify-between gap-2 border-rule-strong border-b pb-1 font-semibold text-sm">
               <span>
-                <span className="font-semibold">{who}</span>
-                {dept && <span className="text-ink-2">, {dept}</span>}
+                <span>{who}</span>
+                {dept && <span className="font-normal text-ink-2">, {dept}</span>}
               </span>
-              <span className="whitespace-nowrap text-ink-2 text-xs">
+              <span className="whitespace-nowrap font-normal text-ink-2 text-xs">
                 {t("bucket.count", { n: formatCount(group.items.length, lng) })}
               </span>
             </h3>

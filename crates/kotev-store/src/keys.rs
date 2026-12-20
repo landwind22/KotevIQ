@@ -45,45 +45,47 @@ pub const PIN_CORRUPT: PortError = PortError::new(PortErrorKind::Corrupt, "pinne
 impl KeyVault for Store {
     /// A Work Pack this PC has shredded holds no key again.
     fn store(&self, key: &ContentKey) -> PortResult<()> {
-        let conn = self.conn()?;
-        let (id, bytes) = (key.id(), key.to_keystore_bytes());
-        if shred::tombstone(&conn, id.workpack_id)?.is_some() {
-            return Err(SHREDDED);
-        }
-        match read_key(&conn, id)? {
-            Some(held) if *held == *bytes => Ok(()),
-            Some(_) => Err(KEY_CONFLICT),
-            None => conn
-                .execute(
-                    "INSERT INTO content_key (workpack_id, epoch, key) VALUES (?1, ?2, ?3)",
-                    params![id.workpack_id.to_string(), id.epoch, &bytes[..]],
-                )
-                .map(|_| ())
-                .map_err(db("store a content key")),
-        }
+        self.with_conn(|conn| {
+            let (id, bytes) = (key.id(), key.to_keystore_bytes());
+            if shred::tombstone(conn, id.workpack_id)?.is_some() {
+                return Err(SHREDDED);
+            }
+            match read_key(conn, id)? {
+                Some(held) if *held == *bytes => Ok(()),
+                Some(_) => Err(KEY_CONFLICT),
+                None => conn
+                    .execute(
+                        "INSERT INTO content_key (workpack_id, epoch, key) VALUES (?1, ?2, ?3)",
+                        params![id.workpack_id.to_string(), id.epoch, &bytes[..]],
+                    )
+                    .map(|_| ())
+                    .map_err(db("store a content key")),
+            }
+        })
     }
 
     fn load(&self, id: ContentKeyId) -> PortResult<Option<ContentKey>> {
-        let conn = self.conn()?;
-        Ok(read_key(&conn, id)?.map(|bytes| ContentKey::from_keystore_bytes(id, &bytes)))
+        self.with_conn(|conn| Ok(read_key(conn, id)?.map(|bytes| ContentKey::from_keystore_bytes(id, &bytes))))
     }
 
     fn delete(&self, id: ContentKeyId) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM content_key WHERE workpack_id = ?1 AND epoch = ?2",
-            params![id.workpack_id.to_string(), id.epoch],
-        )
-        .map_err(db("delete a content key"))?;
-        empty_the_log(&conn)
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM content_key WHERE workpack_id = ?1 AND epoch = ?2",
+                params![id.workpack_id.to_string(), id.epoch],
+            )
+            .map_err(db("delete a content key"))?;
+            empty_the_log(conn)
+        })
     }
 
     /// Deletes every key held for the Work Pack, whatever its epoch, in one statement.
     fn shred(&self, workpack_id: WorkpackId, _latest_epoch: u32) -> PortResult<()> {
-        let conn = self.conn()?;
-        conn.execute("DELETE FROM content_key WHERE workpack_id = ?1", [workpack_id.to_string()])
-            .map_err(db("shred a work pack's keys"))?;
-        empty_the_log(&conn)
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM content_key WHERE workpack_id = ?1", [workpack_id.to_string()])
+                .map_err(db("shred a work pack's keys"))?;
+            empty_the_log(conn)
+        })
     }
 }
 
@@ -110,66 +112,70 @@ pub(crate) fn empty_the_log(conn: &Connection) -> PortResult<()> {
 
 impl PinStore for Store {
     fn pinned(&self) -> PortResult<Option<Pinned>> {
-        let conn = self.conn()?;
-        let row: Option<(Vec<u8>, String, i64, Vec<u8>)> = conn
-            .query_row(
-                "SELECT authority_key, org_id, serial, directory FROM pinned_directory WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(db("read the pinned directory"))?;
-        row.map(|(key, org_id, serial, directory)| {
-            let key = <[u8; 32]>::try_from(key).map_err(|_| PIN_CORRUPT)?;
-            Ok(Pinned {
-                authority: VerifyingKey::from_bytes(&key).map_err(|_| PIN_CORRUPT)?,
-                org_id: org_id.parse().map_err(|_| PIN_CORRUPT)?,
-                serial: u64::try_from(serial).map_err(|_| PIN_CORRUPT)?,
-                directory,
+        self.with_conn(|conn| {
+            let row: Option<(Vec<u8>, String, i64, Vec<u8>)> = conn
+                .query_row(
+                    "SELECT authority_key, org_id, serial, directory FROM pinned_directory WHERE id = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .map_err(db("read the pinned directory"))?;
+            row.map(|(key, org_id, serial, directory)| {
+                let key = <[u8; 32]>::try_from(key).map_err(|_| PIN_CORRUPT)?;
+                Ok(Pinned {
+                    authority: VerifyingKey::from_bytes(&key).map_err(|_| PIN_CORRUPT)?,
+                    org_id: org_id.parse().map_err(|_| PIN_CORRUPT)?,
+                    serial: u64::try_from(serial).map_err(|_| PIN_CORRUPT)?,
+                    directory,
+                })
             })
+            .transpose()
         })
-        .transpose()
     }
 
     fn first_listed(&self) -> PortResult<BTreeMap<DeviceId, UtcMillis>> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare_cached("SELECT device_id, first_listed_at FROM device_listed")
-            .map_err(db("read when devices were first listed"))?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
-            .map_err(db("read when devices were first listed"))?;
-        rows.map(|row| {
-            let (device_id, at) = row.map_err(db("read when a device was first listed"))?;
-            Ok((device_id.parse().map_err(|_| PIN_CORRUPT)?, UtcMillis::new(at).map_err(|_| PIN_CORRUPT)?))
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT device_id, first_listed_at FROM device_listed")
+                .map_err(db("read when devices were first listed"))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+                .map_err(db("read when devices were first listed"))?;
+            rows.map(|row| {
+                let (device_id, at) = row.map_err(db("read when a device was first listed"))?;
+                Ok((device_id.parse().map_err(|_| PIN_CORRUPT)?, UtcMillis::new(at).map_err(|_| PIN_CORRUPT)?))
+            })
+            .collect()
         })
-        .collect()
     }
 
     fn record_listed(&self, devices: &[DeviceId], at: UtcMillis) -> PortResult<()> {
-        let mut conn = self.conn()?;
-        let tx = conn.transaction().map_err(db("begin recording listed devices"))?;
-        for device_id in devices {
-            tx.execute(
-                "INSERT INTO device_listed (device_id, first_listed_at) VALUES (?1, ?2) ON CONFLICT (device_id) DO NOTHING",
-                params![device_id.to_string(), at.get()],
-            )
-            .map_err(db("record a listed device"))?;
-        }
-        tx.commit().map_err(db("commit the listed devices"))
+        self.with_conn(|conn| {
+            let tx = conn.transaction().map_err(db("begin recording listed devices"))?;
+            for device_id in devices {
+                tx.execute(
+                    "INSERT INTO device_listed (device_id, first_listed_at) VALUES (?1, ?2) ON CONFLICT (device_id) DO NOTHING",
+                    params![device_id.to_string(), at.get()],
+                )
+                .map_err(db("record a listed device"))?;
+            }
+            tx.commit().map_err(db("commit the listed devices"))
+        })
     }
 
     fn pin(&self, pinned: &Pinned) -> PortResult<()> {
         let serial = i64::try_from(pinned.serial)
             .map_err(|_| PortError::new(PortErrorKind::Invalid, "directory serial too large for the store"))?;
-        let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO pinned_directory (id, authority_key, org_id, serial, directory) VALUES (1, ?1, ?2, ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET authority_key = excluded.authority_key, org_id = excluded.org_id,
-                 serial = excluded.serial, directory = excluded.directory",
-            params![&pinned.authority.to_bytes()[..], pinned.org_id.to_string(), serial, pinned.directory],
-        )
-        .map(|_| ())
-        .map_err(db("pin the directory"))
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO pinned_directory (id, authority_key, org_id, serial, directory) VALUES (1, ?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET authority_key = excluded.authority_key, org_id = excluded.org_id,
+                     serial = excluded.serial, directory = excluded.directory",
+                params![&pinned.authority.to_bytes()[..], pinned.org_id.to_string(), serial, pinned.directory],
+            )
+            .map(|_| ())
+            .map_err(db("pin the directory"))
+        })
     }
 }

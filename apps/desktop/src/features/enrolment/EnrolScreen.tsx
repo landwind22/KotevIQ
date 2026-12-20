@@ -6,12 +6,14 @@ import { CoreRefusal } from "../../bindings/api";
 import { CodeSymbols, type ErrorCode } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { Button } from "../../shared/ui/button";
+import { LABEL_TEXT_CLASS, TextArea, TextInput } from "../../shared/ui/field";
 import { BlockedIcon } from "../../shared/ui/icons";
+import { Panel } from "../../shared/ui/panel";
 
 const MAX_DIRECTORY_BYTES = 64 * 1024;
 
 const FIELD_IDS = { file: "enrol-directory", code: "enrol-code" } as const;
-type Field = keyof typeof FIELD_IDS;
+type FieldName = keyof typeof FIELD_IDS;
 
 const REFUSALS = {
   directory_refused: "file",
@@ -19,7 +21,7 @@ const REFUSALS = {
   code_mistyped: "code",
   code_mismatch: null,
   already_pinned: null,
-} as const satisfies Partial<Record<ErrorCode, Field | null>>;
+} as const satisfies Partial<Record<ErrorCode, FieldName | null>>;
 type Refusal = keyof typeof REFUSALS;
 
 const PROBLEMS = {
@@ -28,7 +30,7 @@ const PROBLEMS = {
   file_too_large: "file",
   code_missing: "code",
   failed: null,
-} as const satisfies Record<string, Field | null>;
+} as const satisfies Record<string, FieldName | null>;
 type Problem = keyof typeof PROBLEMS;
 
 const isRefusal = (code: ErrorCode): code is Refusal => Object.hasOwn(REFUSALS, code);
@@ -43,8 +45,6 @@ function problemsBeforeSending(file: File | null, code: string, codeParses: bool
   const codeProblem: Problem | null = code.trim() === "" ? "code_missing" : codeParses ? null : "code_mistyped";
   return [fileProblem, codeProblem].filter((problem) => problem !== null);
 }
-
-const PANEL = "flex flex-col gap-3 border border-rule-strong bg-sheet p-4";
 
 function ThisPcKeys() {
   const { t } = useTranslation();
@@ -61,29 +61,28 @@ function ThisPcKeys() {
   return (
     <>
       <div className="flex flex-col gap-1">
-        <label htmlFor="enrol-public-keys" className="font-semibold text-sm">
+        <label htmlFor="enrol-public-keys" className={LABEL_TEXT_CLASS}>
           {t("enrol.keys.label")}
         </label>
-        <textarea
+        <TextArea
           id="enrol-public-keys"
           readOnly
           rows={5}
           value={data.public_keys}
           spellCheck={false}
-          className="w-full resize-none rounded-sm border border-rule-strong bg-paper p-2 font-mono text-xs"
+          className="w-full resize-none font-mono text-xs"
         />
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button onClick={copy}>{t("enrol.keys.copy")}</Button>
-        {/* Always rendered, so a screen reader hears the result (WCAG 4.1.3). */}
         <p role="status" className="text-sm">
           {copied && t(`enrol.keys.${copied}`)}
         </p>
       </div>
       <dl className="flex flex-col gap-1">
-        <dt className="font-semibold text-sm">{t("enrol.keys.code")}</dt>
+        <dt className={LABEL_TEXT_CLASS}>{t("enrol.keys.code")}</dt>
         <dd className="font-mono text-lg tracking-wider">{data.fingerprint_code}</dd>
-        <dd className="max-w-prose text-ink-2 text-sm">{t("enrol.keys.codeHelp")}</dd>
+        <dd className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("enrol.keys.codeHelp")}</dd>
       </dl>
     </>
   );
@@ -99,11 +98,10 @@ function ProblemLine({ problem }: { problem: Problem }) {
     <a
       href={`#${id}`}
       onClick={(event) => {
-        // Focus the field without a hash navigation, which the router would load as a navigation.
         event.preventDefault();
         document.getElementById(id)?.focus();
       }}
-      className="underline underline-offset-2"
+      className="inline-flex min-h-8 items-center underline underline-offset-2"
     >
       {text}
     </a>
@@ -140,8 +138,8 @@ function PinForm() {
       pin.mutate({ directory: await file.arrayBuffer(), fingerprintCode: symbols.data });
   };
 
-  const fieldProblem = (field: Field) => problems.find((problem) => PROBLEMS[problem] === field);
-  const describe = (field: Field) => {
+  const fieldProblem = (field: FieldName) => problems.find((problem) => PROBLEMS[problem] === field);
+  const describe = (field: FieldName) => {
     const problem = fieldProblem(field);
     const id = FIELD_IDS[field];
     return {
@@ -150,12 +148,16 @@ function PinForm() {
       "aria-invalid": problem !== undefined,
     };
   };
-  const fieldError = (field: Field) => {
+  const fieldError = (field: FieldName) => {
     const problem = fieldProblem(field);
     return (
       problem && (
-        <p id={`${FIELD_IDS[field]}-error`} className="font-semibold text-nogo text-sm">
-          {t(`enrol.problem.${problem}`)}
+        <p
+          id={`${FIELD_IDS[field]}-error`}
+          className="inline-flex items-center gap-1.5 font-semibold text-nogo text-sm"
+        >
+          <BlockedIcon />
+          <span>{t(`enrol.problem.${problem}`)}</span>
         </p>
       )
     );
@@ -168,9 +170,9 @@ function PinForm() {
           ref={summary}
           tabIndex={-1}
           aria-labelledby="enrol-problem"
-          className="flex flex-col gap-2 border-2 border-nogo bg-sheet p-4"
+          className="flex flex-col gap-2 border-2 border-nogo bg-nogo-wash p-4"
         >
-          <h3 id="enrol-problem" className="flex items-center gap-2 font-semibold text-nogo">
+          <h3 id="enrol-problem" className="flex items-center gap-2 font-semibold text-nogo text-sm">
             <BlockedIcon />
             {t("enrol.problem.title")}
           </h3>
@@ -184,10 +186,10 @@ function PinForm() {
         </section>
       )}
       <div className="flex flex-col gap-1">
-        <label htmlFor={FIELD_IDS.file} className="font-semibold text-sm">
+        <label htmlFor={FIELD_IDS.file} className={LABEL_TEXT_CLASS}>
           {t("enrol.pin.file")}
         </label>
-        <p id={`${FIELD_IDS.file}-hint`} className="text-ink-2 text-sm">
+        <p id={`${FIELD_IDS.file}-hint`} className="max-w-[var(--prose-measure)] text-ink-2 text-sm">
           {t("enrol.pin.fileHint")}
         </p>
         {fieldError("file")}
@@ -195,18 +197,18 @@ function PinForm() {
           type="file"
           {...describe("file")}
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-          className="self-start rounded-sm text-sm file:mr-3 file:min-h-8 file:rounded-sm file:border file:border-rule-strong file:border-solid file:bg-sheet file:px-3 file:text-ink hover:file:bg-paper aria-invalid:ring-2 aria-invalid:ring-nogo"
+          className="self-start rounded-sm text-sm file:mr-3 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:border-solid file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet aria-invalid:ring-2 aria-invalid:ring-nogo"
         />
       </div>
       <div className="flex flex-col gap-1">
-        <label htmlFor={FIELD_IDS.code} className="font-semibold text-sm">
+        <label htmlFor={FIELD_IDS.code} className={LABEL_TEXT_CLASS}>
           {t("enrol.pin.code")}
         </label>
-        <p id={`${FIELD_IDS.code}-hint`} className="max-w-prose text-ink-2 text-sm">
+        <p id={`${FIELD_IDS.code}-hint`} className="max-w-[var(--prose-measure)] text-ink-2 text-sm">
           {t("enrol.pin.codeHint")}
         </p>
         {fieldError("code")}
-        <input
+        <TextInput
           type="text"
           {...describe("code")}
           value={code}
@@ -215,7 +217,7 @@ function PinForm() {
           autoCapitalize="characters"
           autoCorrect="off"
           spellCheck={false}
-          className="min-h-8 w-full max-w-md rounded-sm border border-rule-strong bg-sheet px-2 font-mono tracking-wider aria-invalid:border-2 aria-invalid:border-nogo"
+          className="w-full max-w-md font-mono tracking-wider"
         />
       </div>
       <div>
@@ -230,27 +232,21 @@ function PinForm() {
 export function EnrolScreen() {
   const { t } = useTranslation();
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-5">
+    <div className="mx-auto flex max-w-3xl flex-col gap-[var(--screen-gap)]">
       <header className="flex flex-col gap-2">
         <h1 className="font-semibold text-2xl leading-tight">{t("enrol.title")}</h1>
-        <p className="max-w-prose text-sm">{t("enrol.intro")}</p>
+        <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.intro")}</p>
       </header>
-      <section aria-labelledby="enrol-keys" className={PANEL}>
-        <h2 id="enrol-keys" className="font-semibold text-lg">
-          {t("enrol.keys.title")}
-        </h2>
-        <p className="max-w-prose text-sm">{t("enrol.keys.body")}</p>
+      <Panel title={t("enrol.keys.title")}>
+        <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.keys.body")}</p>
         <Suspense fallback={null}>
           <ThisPcKeys />
         </Suspense>
-      </section>
-      <section aria-labelledby="enrol-pin" className={PANEL}>
-        <h2 id="enrol-pin" className="font-semibold text-lg">
-          {t("enrol.pin.title")}
-        </h2>
-        <p className="max-w-prose text-sm">{t("enrol.pin.body")}</p>
+      </Panel>
+      <Panel title={t("enrol.pin.title")}>
+        <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.pin.body")}</p>
         <PinForm />
-      </section>
+      </Panel>
     </div>
   );
 }

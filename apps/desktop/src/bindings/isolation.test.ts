@@ -156,8 +156,10 @@ describe("the isolation hook", () => {
       { cmd: "save_heritage_folder", payload: { folderPath: "   ", allow: true } },
       { cmd: "interrogate_tender", payload: { tenderId, question: "bad\u0000query" } },
       { cmd: "export_audit_log", payload: { extra: 1 } },
+      { cmd: "unknown_unregistered_command", payload: {} },
     ]) {
       expect(hook(bad).cmd).toBe("refused_by_isolation");
     }
+    expect(hook({ cmd: "plugin:updater|check", payload: {} }).cmd).toBe("plugin:updater|check");
   });
 });

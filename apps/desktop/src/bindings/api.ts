@@ -15,7 +15,7 @@ import {
   type ErrorCode,
   type EvidenceForm,
   FinalPolish,
-  HeritageFolder,
+  HeritageScope,
   HeritageSearch,
   IndexSummary,
   IngestResult,
@@ -89,7 +89,7 @@ export interface Api {
   interrogateTender(args: { tenderId: TenderId; question: string }): Promise<InterrogationAnswer>;
   exportCalendarIcs(args: { tenderId: TenderId }): Promise<string>;
   exportAuditLog(): Promise<string>;
-  saveHeritageFolder(args: { folderPath: string; allow: boolean }): Promise<HeritageFolder[]>;
+  saveHeritageFolder(args: { folderPath: string; allow: boolean }): Promise<HeritageScope[]>;
   runHeritageIndex(): Promise<IndexSummary>;
   recordOutcome(args: {
     tenderId: TenderId;
@@ -179,7 +179,7 @@ export function createApi(raw: Transport): Api {
     interrogateTender: (args) => call(transport, InterrogationAnswer, "interrogate_tender", args),
     exportCalendarIcs: (args) => call(transport, CalendarIcs, "export_calendar_ics", args),
     exportAuditLog: () => call(transport, AuditLogJson, "export_audit_log"),
-    saveHeritageFolder: (args) => call(transport, z.array(HeritageFolder), "save_heritage_folder", args),
+    saveHeritageFolder: (args) => call(transport, z.array(HeritageScope), "save_heritage_folder", args),
     runHeritageIndex: () => call(transport, IndexSummary, "run_heritage_index"),
     recordOutcome: (args) => call(transport, OperationsOverview, "record_outcome", args),
     toggleCriticalFlag: (args) => call(transport, OperationsOverview, "toggle_critical_flag", args),

@@ -7,7 +7,7 @@
     {
       "fixture_id": "t01-t03 synthetic golden suite",
       "mode": "Qwen3-8B Q4_K_M (CPU)",
-      "requirements_scored": 36,
+      "requirements_scored": 108,
       "confident_wrong_met": 0,
       "decoy_passed": 23,
       "decoy_total": 23,

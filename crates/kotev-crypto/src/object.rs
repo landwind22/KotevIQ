@@ -23,10 +23,11 @@
 
 use std::fmt;
 
+use chacha20poly1305::aead::AeadInOut as _;
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{VersionId, WorkpackId};
 
-use crate::content_key::{ContentKey, ContentKeyId, NONCE_LEN, TAG_LEN};
+use crate::content_key::{ContentKey, ContentKeyId, ENCRYPTION_FAILED, NONCE_LEN, TAG_LEN};
 use crate::entropy::Entropy;
 use crate::framing::Framed;
 use crate::names;
@@ -123,11 +124,11 @@ pub fn seal_object(draft: &[u8], key: &ContentKey, entropy: &dyn Entropy) -> Por
 /// reordering, duplication, truncation, or cross-Work-Pack substitution.
 pub fn seal_object_chunked(draft: &[u8], key: &ContentKey, entropy: &dyn Entropy) -> PortResult<SealedObject> {
     let chunk_size = u32::try_from(CHUNK_SIZE).map_err(|_| OBJECT_TOO_LARGE)?;
-    let chunks: Vec<&[u8]> = if draft.is_empty() { vec![&[][..]] } else { draft.chunks(CHUNK_SIZE).collect() };
-    let chunk_count = u32::try_from(chunks.len()).map_err(|_| OBJECT_TOO_LARGE)?;
+    let chunk_total = if draft.is_empty() { 1 } else { draft.len().div_ceil(CHUNK_SIZE) };
+    let chunk_count = u32::try_from(chunk_total).map_err(|_| OBJECT_TOO_LARGE)?;
     let estimated = HEADER_V2_LEN
         .saturating_add(draft.len())
-        .saturating_add(chunks.len().saturating_mul(size_of::<u32>() + TAG_LEN));
+        .saturating_add(chunk_total.saturating_mul(size_of::<u32>() + TAG_LEN));
     if estimated > MAX_OBJECT_BYTES {
         return Err(OBJECT_TOO_LARGE);
     }
@@ -141,15 +142,23 @@ pub fn seal_object_chunked(draft: &[u8], key: &ContentKey, entropy: &dyn Entropy
     bytes.extend_from_slice(&chunk_size.to_be_bytes());
     bytes.extend_from_slice(&chunk_count.to_be_bytes());
 
-    for (idx, plain) in chunks.iter().enumerate() {
+    let cipher = key.cipher();
+    for idx in 0..chunk_total {
+        let start = idx * CHUNK_SIZE;
+        let end = (start + CHUNK_SIZE).min(draft.len());
+        let plain = if draft.is_empty() { &[][..] } else { &draft[start..end] };
         let chunk_index = u32::try_from(idx).map_err(|_| OBJECT_TOO_LARGE)?;
-        let is_final = idx + 1 == chunks.len();
+        let is_final = idx + 1 == chunk_total;
         let aad = chunk_associated_data(key.id(), chunk_size, chunk_count, chunk_index, is_final);
         let nonce = chunk_nonce(&base_nonce, chunk_index);
-        let ct = key.encrypt_with_nonce(&aad, &nonce, plain)?;
-        let ct_len = u32::try_from(ct.len()).map_err(|_| OBJECT_TOO_LARGE)?;
+        let ct_len = u32::try_from(plain.len() + TAG_LEN).map_err(|_| OBJECT_TOO_LARGE)?;
         bytes.extend_from_slice(&ct_len.to_be_bytes());
-        bytes.extend_from_slice(&ct);
+        let payload_start = bytes.len();
+        bytes.extend_from_slice(plain);
+        let tag = cipher
+            .encrypt_inout_detached((&nonce).into(), aad.as_bytes(), (&mut bytes[payload_start..]).into())
+            .map_err(|_| ENCRYPTION_FAILED)?;
+        bytes.extend_from_slice(&tag);
     }
     if bytes.len() > MAX_OBJECT_BYTES {
         return Err(OBJECT_TOO_LARGE);
@@ -202,29 +211,44 @@ where
     let epoch = u32::from_be_bytes(*epoch_bytes);
     let chunk_size = u32::from_be_bytes(*chunk_size_bytes);
     let chunk_count = u32::from_be_bytes(*chunk_count_bytes);
-    if chunk_size == 0 || usize::try_from(chunk_size).is_err() || chunk_count == 0 {
+    let chunk_count_usize = usize::try_from(chunk_count).map_err(|_| OBJECT_MALFORMED)?;
+    if usize::try_from(chunk_size).ok() != Some(CHUNK_SIZE) || chunk_count_usize == 0 {
+        return Err(OBJECT_MALFORMED);
+    }
+    let non_final_frame = size_of::<u32>() + CHUNK_SIZE + TAG_LEN;
+    let min_body = (chunk_count_usize - 1)
+        .checked_mul(non_final_frame)
+        .and_then(|n| n.checked_add(size_of::<u32>() + TAG_LEN))
+        .ok_or(OBJECT_MALFORMED)?;
+    if rest.len() < min_body {
         return Err(OBJECT_MALFORMED);
     }
 
     let id = ContentKeyId { workpack_id, epoch };
     let key = vault.load(id)?.ok_or(OBJECT_UNKNOWN_EPOCH)?;
-    let mut out = Vec::new();
+    let cipher = key.cipher();
+    let expected_plain = rest.len().saturating_sub(chunk_count_usize.saturating_mul(size_of::<u32>() + TAG_LEN));
+    let mut out = Vec::with_capacity(expected_plain);
     for chunk_index in 0..chunk_count {
         let (ct_len_bytes, after_len) = rest.split_first_chunk::<4>().ok_or(OBJECT_MALFORMED)?;
         let ct_len = usize::try_from(u32::from_be_bytes(*ct_len_bytes)).map_err(|_| OBJECT_MALFORMED)?;
-        if ct_len < TAG_LEN || ct_len > after_len.len() {
+        let is_final = chunk_index + 1 == chunk_count;
+        let valid_len =
+            if is_final { (TAG_LEN..=CHUNK_SIZE + TAG_LEN).contains(&ct_len) } else { ct_len == CHUNK_SIZE + TAG_LEN };
+        if !valid_len || ct_len > after_len.len() {
             return Err(OBJECT_MALFORMED);
         }
         let (ct, next) = after_len.split_at(ct_len);
         rest = next;
-        let is_final = chunk_index + 1 == chunk_count;
+        let (ciphertext, tag_slice) = ct.split_at(ct_len - TAG_LEN);
+        let tag_arr: &[u8; TAG_LEN] = tag_slice.try_into().map_err(|_| OBJECT_MALFORMED)?;
         let aad = chunk_associated_data(id, chunk_size, chunk_count, chunk_index, is_final);
         let nonce = chunk_nonce(base_nonce, chunk_index);
-        let plain = key.decrypt(&aad, &nonce, ct).ok_or(OBJECT_CIPHERTEXT)?;
-        if plain.len() > usize::try_from(chunk_size).unwrap_or(0) {
-            return Err(OBJECT_MALFORMED);
-        }
-        out.extend_from_slice(&plain);
+        let plain_start = out.len();
+        out.extend_from_slice(ciphertext);
+        cipher
+            .decrypt_inout_detached((&nonce).into(), aad.as_bytes(), (&mut out[plain_start..]).into(), tag_arr.into())
+            .map_err(|_| OBJECT_CIPHERTEXT)?;
     }
     if !rest.is_empty() {
         return Err(OBJECT_MALFORMED);
@@ -326,5 +350,21 @@ mod tests {
         truncated[HEADER_V2_LEN - 4..HEADER_V2_LEN].copy_from_slice(&1u32.to_be_bytes());
         let truncated_id = names::version_id(&truncated);
         assert_eq!(open_object(&truncated, here.workpack_id, truncated_id, &vault), Err(OBJECT_CIPHERTEXT));
+    }
+
+    #[test]
+    fn chunked_v2_refuses_crafted_non_standard_chunk_size_before_decryption() {
+        let here = ContentKeyId { workpack_id: WorkpackId::from_bytes([9; 32]), epoch: 1 };
+        let vault = vault_with_one_secret_under([
+            here,
+            ContentKeyId { epoch: 2, ..here },
+            ContentKeyId { workpack_id: WorkpackId::from_bytes([8; 32]), epoch: 1 },
+        ]);
+        let key = ContentKey::from_secret(here, &[7; 32]);
+        let sealed = seal_object_chunked(&vec![0x11u8; CHUNK_SIZE + 1], &key, &SeededEntropy::new(85)).unwrap();
+        let mut tiny_chunk = sealed.bytes.clone();
+        tiny_chunk[HEADER_V2_LEN - 8..HEADER_V2_LEN - 4].copy_from_slice(&1u32.to_be_bytes());
+        let tiny_id = names::version_id(&tiny_chunk);
+        assert_eq!(open_object(&tiny_chunk, here.workpack_id, tiny_id, &vault), Err(OBJECT_MALFORMED));
     }
 }

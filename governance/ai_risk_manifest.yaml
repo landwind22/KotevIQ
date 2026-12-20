@@ -199,10 +199,11 @@ risks:
     owasp_llm_2026: "LLM06:2026"
     severity: medium
     control: >-
-      Hardware tiers pick the model. Indexing stays under 20% CPU and pauses on battery. The
+      Hardware tiers pick the model; llama-server launches with --no-webui and --reasoning off on
+      generation roles. Indexing enforces bounded depth/file caps and yields cooperatively. The
       three-laptop benchmark decides the default model.
     verified_by:
-      - none-yet
+      - air_11_hardware_tiers_select_bounded_models_and_disable_webui_and_hidden_reasoning
     status: >-
       first 16 GB CPU laptop benchmark completed 2026-12-19 (i7-1355U, Qwen3-8B-Q4_K_M.gguf,
       llama-server b13501): single full 3-tender run (n = 1) measured 5.43 tok/s median (range

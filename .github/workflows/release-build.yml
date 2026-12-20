@@ -10,6 +10,7 @@ permissions: {}
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  PYTHONHASHSEED: "0"
 
 jobs:
   installers:
@@ -19,6 +20,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     timeout-minutes: 120
     defaults:
       run:
@@ -28,6 +31,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Check that every part of a release exists
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
         run: |
           missing=0
           need() { [ -e "$1" ] || { echo "::error::Missing $1: $2"; missing=1; }; }
@@ -35,7 +41,13 @@ jobs:
           need package.json "a workspace root package.json, which pnpm sbom needs"
           grep -q '"@tauri-apps/cli"' apps/desktop/package.json \
             || { echo "::error::Missing @tauri-apps/cli in apps/desktop/package.json"; missing=1; }
+          [ -n "$TAURI_UPDATER_PUBKEY" ] \
+            || { echo "::error::Missing TAURI_UPDATER_PUBKEY secret in release environment"; missing=1; }
+          [[ "$TAURI_UPDATER_ENDPOINT" == https://* ]] \
+            || { echo "::error::Missing or non-HTTPS TAURI_UPDATER_ENDPOINT secret"; missing=1; }
           exit "$missing"
+      - name: Set deterministic SOURCE_DATE_EPOCH
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
       # The same Perl as the merge gate uses, for the vendored OpenSSL build (see ci.yml).
@@ -56,25 +68,43 @@ jobs:
           enable-cache: false
       - name: Install interface dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build the worker sidecar
+      - name: Build and smoke-test the worker sidecar bundle
         run: |
-          uv run --directory worker --frozen --with pyinstaller==6.13.0 \
+          uv run --directory worker --frozen --no-dev --all-extras --group packaging \
             pyinstaller --clean --noconfirm kotev-worker.spec
-          mkdir -p apps/desktop/src-tauri/binaries
-          cp worker/dist/kotev-worker.exe \
-            apps/desktop/src-tauri/binaries/kotev-worker-x86_64-pc-windows-msvc.exe
+          rm -rf apps/desktop/src-tauri/resources/kotev-worker
+          mkdir -p apps/desktop/src-tauri/resources
+          cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker
           printf '{"jsonrpc":"2.0","id":1,"method":"redact_pii","params":{"text":"Contact ada@example.com"}}\n' \
-            | apps/desktop/src-tauri/binaries/kotev-worker-x86_64-pc-windows-msvc.exe \
+            | apps/desktop/src-tauri/resources/kotev-worker/kotev-worker.exe \
             | grep -q '\[EMAIL\]'
-      # Authenticode signing runs inside the Tauri build through bundle.windows.signCommand in
-      # tauri.conf.json, with the key in the certificate authority's cloud HSM.
+          printf '{"jsonrpc":"2.0","id":2,"method":"build_docx","params":{"paragraphs":[{"runs":[{"text":"Smoke"}]}]}}\n' \
+            | apps/desktop/src-tauri/resources/kotev-worker/kotev-worker.exe \
+            | grep -q '"sha256"'
       - name: Build the NSIS and MSI installers
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: >-
-          pnpm --dir apps/desktop exec tauri build --bundles nsis,msi
-          --config '{"bundle":{"externalBin":["binaries/kotev-worker"]}}'
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
+          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+        run: |
+          node -e '
+            const cfg = {
+              bundle: { resources: { "resources/kotev-worker": "kotev-worker" } },
+              plugins: {
+                updater: {
+                  pubkey: process.env.TAURI_UPDATER_PUBKEY,
+                  endpoints: [process.env.TAURI_UPDATER_ENDPOINT],
+                },
+              },
+            };
+            if (process.env.WINDOWS_SIGN_COMMAND) {
+              cfg.bundle.windows = { signCommand: process.env.WINDOWS_SIGN_COMMAND };
+            }
+            process.stdout.write(JSON.stringify(cfg));
+          ' > "$RUNNER_TEMP/release-tauri.json"
+          pnpm --dir apps/desktop exec tauri build --bundles nsis,msi --config "$RUNNER_TEMP/release-tauri.json"
       # Every installer needs its updater signature (.sig). A missing one fails the release.
       - name: Collect the installers and their updater signatures
         run: |
@@ -87,6 +117,12 @@ jobs:
           for installer in "${installers[@]}"; do
             [ -f "$installer.sig" ] || { echo "::error::No updater signature for $installer"; exit 1; }
           done
+      - name: Attest SLSA v1.2 build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.exe
+            dist/*.msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers
@@ -98,6 +134,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,6 +181,10 @@ jobs:
           shopt -s nullglob
           vex=(docs/security/vex/*.cdx.json)
           [ "${#vex[@]}" -eq 0 ] || cp "${vex[@]}" dist/sbom/
+      - name: Attest CycloneDX SBOM and AIBOM artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/sbom/*.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sboms

@@ -35,12 +35,12 @@
 use kotev_app::ports::{ObjectKind, ObjectName, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{ContentHash, DeviceId, WorkpackId};
 use serde::{Deserialize, Serialize};
+use sha3::{Digest as _, Sha3_256};
 use zeroize::Zeroizing;
 
 use crate::b64;
 use crate::content_key::{ContentKey, ContentKeyId};
 use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic};
-use crate::digest::sha256;
 use crate::directory::VerifiedDirectory;
 use crate::entropy::Entropy;
 use crate::framing::Framed;
@@ -49,13 +49,15 @@ use crate::recovery::{RecoveryKey, RecoveryPublic};
 use crate::signature::Signature;
 use crate::wrap::{SEALED_LEN, WrappedKey, unwrap_key, unwrap_with_recovery, wrap_for_recovery, wrap_key};
 
-/// The largest grant this build writes or reads. A real one is under 500 bytes.
-pub const MAX_GRANT_BYTES: usize = 2048;
+/// The largest grant this build writes or reads (sized for both X25519 v1 and X-Wing v2 hybrid grants).
+pub const MAX_GRANT_BYTES: usize = 8192;
 
 const FORMAT_VERSION: u16 = 1;
 const SIGNATURE_DOMAIN: &str = "KotevIQ/key-grant/signature/v1";
 /// Domain separator for the FIPS 203 / ML-KEM-768 + X25519 hybrid KDF combiner (ADR-0055).
 pub const HYBRID_KDF_DOMAIN: &str = "KotevIQ/key-grant/hybrid-xwing-kdf/v2";
+/// Official IETF CFRG X-Wing combiner label (`draft-connolly-cfrg-xwing-kem` §5.1: `5c 2e 2f 2f 5e 5c`).
+pub const XWING_LABEL: &[u8; 6] = b"\\.//^\\";
 
 /// Versioned key-encapsulation scheme carried by key grants for post-quantum agility (ADR-0055).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,7 +66,7 @@ pub enum GrantScheme {
     /// Current v1 wire format: X25519 ephemeral-static ECDH + HKDF-SHA256 + XChaCha20-Poly1305.
     X25519HpkeV1 = 1,
     /// Reserved v2 hybrid post-quantum format: ML-KEM-768 + X25519 (X-Wing) combined via
-    /// [`combine_hybrid_shared_secret`] once `RustCrypto` `ml-kem` reaches stable 1.0.
+    /// [`xwing_combiner`] and [`combine_hybrid_shared_secret`] once `RustCrypto` `ml-kem` reaches stable 1.0.
     HybridXWingV2 = 2,
 }
 
@@ -84,15 +86,32 @@ impl GrantScheme {
     }
 }
 
-/// Combines a classical X25519 shared secret with a post-quantum ML-KEM shared secret and
-/// transcript context into a 32-byte key-wrapping secret (ADR-0055, RFC 9794 hybrid combiner).
+/// Official IETF CFRG X-Wing KEM combiner (`draft-connolly-cfrg-xwing-kem` §5.1):
+/// `SHA3-256(ss_M || ss_X || ct_X || pk_X || Label)`.
+pub fn xwing_combiner(ss_m: &[u8; 32], ss_x: &[u8; 32], ct_x: &[u8; 32], pk_x: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let mut hasher = Sha3_256::new();
+    hasher.update(ss_m);
+    hasher.update(ss_x);
+    hasher.update(ct_x);
+    hasher.update(pk_x);
+    hasher.update(XWING_LABEL);
+    Zeroizing::new(hasher.finalize().into())
+}
+
+/// Derives a context-bound 32-byte key-wrapping secret from an X-Wing hybrid shared secret
+/// (`ss_M`, `ss_X`, `ct_X`, `pk_X`) and framed grant transcript context (ADR-0055, RFC 9794).
 pub fn combine_hybrid_shared_secret(
-    classical_ss: &[u8; 32],
-    pq_ss: &[u8; 32],
+    ss_m: &[u8; 32],
+    ss_x: &[u8; 32],
+    ct_x: &[u8; 32],
+    pk_x: &[u8; 32],
     context: &Framed,
 ) -> Zeroizing<[u8; 32]> {
-    let input = Framed::new(HYBRID_KDF_DOMAIN, &[classical_ss, pq_ss, context.as_bytes()]);
-    Zeroizing::new(sha256(input.as_bytes()))
+    let xwing_ss = xwing_combiner(ss_m, ss_x, ct_x, pk_x);
+    let input = Framed::new(HYBRID_KDF_DOMAIN, &[xwing_ss.as_slice(), context.as_bytes()]);
+    let mut hasher = Sha3_256::new();
+    hasher.update(input.as_bytes());
+    Zeroizing::new(hasher.finalize().into())
 }
 
 /// The grant is larger than [`MAX_GRANT_BYTES`]. Nothing was parsed.
@@ -831,14 +850,25 @@ mod tests {
         assert_eq!(GrantScheme::from_version(2), Some(GrantScheme::HybridXWingV2));
         assert_eq!(GrantScheme::from_version(99), None);
         assert_eq!(GrantScheme::HybridXWingV2.version(), 2);
+        assert_eq!(XWING_LABEL, &[0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c]);
+        const { assert!(MAX_GRANT_BYTES >= 4096) };
+
+        let (ss_m, ss_x, ct_x, pk_x) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+        let direct = xwing_combiner(&ss_m, &ss_x, &ct_x, &pk_x);
+        let mut expected = Sha3_256::new();
+        expected.update([ss_m, ss_x, ct_x, pk_x].concat());
+        expected.update(b"\\.//^\\");
+        assert_eq!(direct.as_slice(), expected.finalize().as_slice());
 
         let ctx_a = Framed::new("KotevIQ/test/ctx", &[b"wp-a"]);
         let ctx_b = Framed::new("KotevIQ/test/ctx", &[b"wp-b"]);
-        let base = combine_hybrid_shared_secret(&[1; 32], &[2; 32], &ctx_a);
-        assert_eq!(base.as_slice(), combine_hybrid_shared_secret(&[1; 32], &[2; 32], &ctx_a).as_slice());
-        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[9; 32], &[2; 32], &ctx_a).as_slice());
-        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[1; 32], &[9; 32], &ctx_a).as_slice());
-        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[1; 32], &[2; 32], &ctx_b).as_slice());
+        let base = combine_hybrid_shared_secret(&ss_m, &ss_x, &ct_x, &pk_x, &ctx_a);
+        assert_eq!(base.as_slice(), combine_hybrid_shared_secret(&ss_m, &ss_x, &ct_x, &pk_x, &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&[9; 32], &ss_x, &ct_x, &pk_x, &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&ss_m, &[9; 32], &ct_x, &pk_x, &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&ss_m, &ss_x, &[9; 32], &pk_x, &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&ss_m, &ss_x, &ct_x, &[9; 32], &ctx_a).as_slice());
+        assert_ne!(base.as_slice(), combine_hybrid_shared_secret(&ss_m, &ss_x, &ct_x, &pk_x, &ctx_b).as_slice());
     }
 
     proptest! {

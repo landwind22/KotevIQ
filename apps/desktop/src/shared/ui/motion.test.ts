@@ -15,7 +15,9 @@ describe("motion respects prefers-reduced-motion", () => {
     expect(ungated).toEqual([]);
   });
 
-  it("the theme stops any remaining motion when the user asks", () => {
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[^}]*animation-duration: 0\.01ms !important/);
+  it("zeroes motion duration tokens cleanly under prefers-reduced-motion without !important", () => {
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*--motion-fast:\s*0ms/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*--motion-normal:\s*0ms/);
+    expect(css).not.toContain("!important");
   });
 });

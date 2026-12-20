@@ -17,11 +17,45 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kotev_workpack_api::{
-    App, FsStore, InMemorySiaClient, SiaConfig, SiaS3dClient, SiaS3dConfig, SiaStore, Store, StoreError, router,
+    App, FsStore, InMemorySiaClient, RegistrySource, SiaConfig, SiaS3dClient, SiaS3dConfig, SiaStore, Store,
+    StoreError, router,
 };
+
+const PENDING_UNPIN_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+
+struct SiaUnpinSweeper {
+    stop_when_dropped: Sender<()>,
+    thread: JoinHandle<()>,
+}
+
+impl SiaUnpinSweeper {
+    fn start(store: Arc<SiaStore<SiaS3dClient>>, every: Duration) -> Result<Self, StartError> {
+        let (stop_when_dropped, stopped) = mpsc::channel::<()>();
+        let thread = thread::Builder::new()
+            .name("kotev-sia-unpin-gc".into())
+            .spawn(move || {
+                while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+                    match store.drain_pending_unpins() {
+                        Ok(0) => {}
+                        Ok(cleared) => tracing::info!(cleared, "drained pending Sia unpins"),
+                        Err(error) => tracing::warn!(%error, "periodic Sia pending-unpin drain failed"),
+                    }
+                }
+            })
+            .map_err(|error| StartError::Serve(error.kind()))?;
+        Ok(Self { stop_when_dropped, thread })
+    }
+
+    fn stop(self) {
+        drop(self.stop_when_dropped);
+        let _ = self.thread.join();
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 enum StartError {
@@ -59,26 +93,49 @@ fn run() -> Result<(), StartError> {
     let backend = std::env::var("KOTEV_STORE").unwrap_or_else(|_| "sia-sim".to_owned());
     // Construct blocking HTTP clients outside Tokio so reqwest::blocking neither initializes
     // nor drops an inner runtime on a Tokio worker thread.
-    let store: Arc<dyn Store> = match backend.as_str() {
+    let (store, sia_gc): (Arc<dyn Store>, Option<Arc<SiaStore<SiaS3dClient>>>) = match backend.as_str() {
         "sia" | "sia-s3d" => {
             let cfg = SiaS3dConfig::from_env().map_err(StartError::Missing)?;
             let client = Arc::new(SiaS3dClient::new(cfg)?);
-            Arc::new(SiaStore::open(&data_dir, client)?)
+            let sia_store = Arc::new(SiaStore::open(&data_dir, client)?);
+            let sia_gc = Arc::clone(&sia_store);
+            (sia_store, Some(sia_gc))
         }
-        "sia-sim" => Arc::new(SiaStore::in_memory(Arc::new(InMemorySiaClient::new(SiaConfig::default())))),
-        "fs" => Arc::new(FsStore::open(&data_dir)?),
+        "sia-sim" => (Arc::new(SiaStore::in_memory(Arc::new(InMemorySiaClient::new(SiaConfig::default())))?), None),
+        "fs" => (Arc::new(FsStore::open(&data_dir)?), None),
         _ => return Err(StartError::UnknownStore),
     };
-    let app = App::with_registry_file(registry_file, Arc::clone(&store), Arc::new(system_clock))
-        .map_err(|error| StartError::RegistryUnreadable(error.kind()))?;
+    let registry_source =
+        RegistrySource::from_file(registry_file).map_err(|error| StartError::RegistryUnreadable(error.kind()))?;
+    if let Some(sia_store) = &sia_gc {
+        match sia_store.drain_pending_unpins() {
+            Ok(0) => {}
+            Ok(cleared) => tracing::info!(cleared, "drained pending Sia unpins on startup"),
+            Err(error) => tracing::warn!(%error, "startup Sia pending-unpin drain failed"),
+        }
+    }
+    let app = App::with_options(
+        registry_source,
+        Arc::clone(&store),
+        Arc::new(system_clock),
+        std::env::var("KOTEV_METRICS_TOKEN").ok(),
+    );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| StartError::Serve(error.kind()))?;
+    let unpin_sweeper = sia_gc
+        .as_ref()
+        .map(|sia_store| SiaUnpinSweeper::start(Arc::clone(sia_store), PENDING_UNPIN_SWEEP_INTERVAL))
+        .transpose()?;
     let result = rt.block_on(serve(app.clone(), listen, backend));
     drop(rt);
+    if let Some(sweeper) = unpin_sweeper {
+        sweeper.stop();
+    }
     drop(app);
+    drop(sia_gc);
     drop(store);
     result
 }

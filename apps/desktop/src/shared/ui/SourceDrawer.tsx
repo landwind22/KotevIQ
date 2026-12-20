@@ -7,9 +7,21 @@ import type { DocId, PageNo, SourcePage } from "../../bindings/schema";
 import { useApi } from "../core";
 import { asLanguage, formatCount } from "../i18n/format";
 import { Button } from "./button";
+import { DrawerPortal } from "./drawer";
 import { BlockedIcon, PageIcon } from "./icons";
+import { InlineAlert } from "./notice";
 
-export function SourceClauseButton({ docId, page, label }: { docId: DocId; page: PageNo; label: string }) {
+export function SourceClauseButton({
+  docId,
+  page,
+  label,
+  nested = false,
+}: {
+  docId: DocId;
+  page: PageNo;
+  label: string;
+  nested?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
@@ -48,102 +60,95 @@ export function SourceClauseButton({ docId, page, label }: { docId: DocId; page:
         {label}
       </Button>
       <Dialog.Root open={open} onOpenChange={setOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-scrim" />
-          <Dialog.Content
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              triggerRef.current?.focus();
-            }}
-            className="fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col gap-4 overflow-y-auto border-rule-strong border-l bg-sheet p-6 shadow-xl"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <Dialog.Title className="font-semibold text-xl">
-                  {pageView ? pageView.file_name : t("sourceViewer.title")}
-                </Dialog.Title>
-                <Dialog.Description className="mt-1 text-ink-2 text-sm">
-                  {pageView
-                    ? pageView.total_pages !== null
-                      ? t("sourceViewer.pageOf", {
-                          page: formatCount(pageView.page, lng),
-                          total: formatCount(pageView.total_pages, lng),
-                        })
-                      : t("sourceViewer.pageOnly", { page: formatCount(pageView.page, lng) })
-                    : t("sourceViewer.description")}
-                </Dialog.Description>
-              </div>
-              <Dialog.Close asChild>
-                <Button>{t("explain.close")}</Button>
-              </Dialog.Close>
+        <DrawerPortal
+          nested={nested}
+          maxWidth="max-w-2xl"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            triggerRef.current?.focus();
+          }}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <Dialog.Title className="font-semibold text-xl leading-tight">
+                {pageView ? pageView.file_name : t("sourceViewer.title")}
+              </Dialog.Title>
+              <Dialog.Description className="text-ink-2 text-sm">
+                {pageView
+                  ? pageView.total_pages !== null
+                    ? t("sourceViewer.pageOf", {
+                        page: formatCount(pageView.page, lng),
+                        total: formatCount(pageView.total_pages, lng),
+                      })
+                    : t("sourceViewer.pageOnly", { page: formatCount(pageView.page, lng) })
+                  : t("sourceViewer.description")}
+              </Dialog.Description>
             </div>
-            {failed && (
-              <div role="alert" className="flex items-center gap-2 border-2 border-nogo bg-nogo-wash p-3 text-sm">
-                <BlockedIcon />
-                <span className="font-semibold text-nogo">{t("sourceViewer.failed")}</span>
-              </div>
-            )}
-            {pageView && (
-              <>
-                <dl className="grid grid-cols-1 gap-2 border border-rule-strong bg-paper p-3 text-xs sm:grid-cols-2">
-                  <div>
-                    <dt className="text-ink-2">{t("sourceViewer.fingerprint")}</dt>
-                    <dd className="break-all font-mono">{pageView.sha256}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-ink-2">{t("sourceViewer.readability")}</dt>
-                    <dd>
-                      {t("sourceViewer.readabilitySummary", {
-                        count: pageView.readability.pages_scanned,
-                        scanned: formatCount(pageView.readability.pages_scanned, lng),
-                        unreadable: formatCount(pageView.readability.pages_unreadable, lng),
-                      })}
-                      {pageView.readability.ocr_confidence !== null &&
-                        ` · ${t("sourceViewer.ocrConfidence", { pct: formatCount(pageView.readability.ocr_confidence, lng) })}`}
-                    </dd>
-                  </div>
-                </dl>
-                <section aria-labelledby={excerptId} className="flex flex-col gap-2">
-                  <h2 id={excerptId} className="font-semibold text-sm">
-                    {t("sourceViewer.excerptHeading")}
-                  </h2>
-                  <pre className="whitespace-pre-wrap border border-rule-strong bg-paper p-4 font-sans text-sm leading-relaxed">
-                    {pageView.page_excerpt}
-                  </pre>
-                </section>
-                {pageView.clauses.length > 0 && (
-                  <section aria-labelledby={clausesId} className="flex flex-col gap-2">
-                    <h2 id={clausesId} className="font-semibold text-sm">
-                      {t("sourceViewer.clausesHeading")}
-                    </h2>
-                    <ul className="flex flex-col gap-2">
-                      {pageView.clauses.map((clause) => (
-                        <li key={clause.req_id} className="border border-rule bg-paper p-3 text-sm">
-                          <p className="flex flex-wrap items-center gap-2 text-ink-2 text-xs">
-                            <span className="font-semibold text-ink">
-                              {t("explain.clause", {
-                                clause: clause.clause_ref ?? "?",
-                                page: formatCount(pageView.page, lng),
-                              })}
+            <Dialog.Close asChild>
+              <Button>{t("explain.close")}</Button>
+            </Dialog.Close>
+          </div>
+          <InlineAlert message={failed ? t("sourceViewer.failed") : null} />
+          {pageView && (
+            <>
+              <dl className="grid grid-cols-1 gap-2 border border-rule-strong bg-paper p-3 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="font-medium text-ink-2">{t("sourceViewer.fingerprint")}</dt>
+                  <dd className="break-all font-mono">{pageView.sha256}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-ink-2">{t("sourceViewer.readability")}</dt>
+                  <dd>
+                    {t("sourceViewer.readabilitySummary", {
+                      count: pageView.readability.pages_scanned,
+                      scanned: formatCount(pageView.readability.pages_scanned, lng),
+                      unreadable: formatCount(pageView.readability.pages_unreadable, lng),
+                    })}
+                    {pageView.readability.ocr_confidence !== null &&
+                      ` · ${t("sourceViewer.ocrConfidence", { pct: formatCount(pageView.readability.ocr_confidence, lng) })}`}
+                  </dd>
+                </div>
+              </dl>
+              <section aria-labelledby={excerptId} className="flex flex-col gap-2">
+                <h3 id={excerptId} className="font-semibold text-sm">
+                  {t("sourceViewer.excerptHeading")}
+                </h3>
+                <pre className="whitespace-pre-wrap border border-rule-strong bg-paper p-4 font-sans text-sm leading-relaxed">
+                  {pageView.page_excerpt}
+                </pre>
+              </section>
+              {pageView.clauses.length > 0 && (
+                <section aria-labelledby={clausesId} className="flex flex-col gap-2">
+                  <h3 id={clausesId} className="font-semibold text-sm">
+                    {t("sourceViewer.clausesHeading")}
+                  </h3>
+                  <ul className="flex flex-col gap-2">
+                    {pageView.clauses.map((clause) => (
+                      <li key={clause.req_id} className="flex flex-col gap-1 border border-rule bg-paper p-3 text-sm">
+                        <p className="flex flex-wrap items-center gap-2 text-ink-2 text-xs">
+                          <span className="font-semibold text-ink">
+                            {t("explain.clause", {
+                              clause: clause.clause_ref ?? "?",
+                              page: formatCount(pageView.page, lng),
+                            })}
+                          </span>
+                          {clause.pass_fail && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-nogo">
+                              <BlockedIcon />
+                              {t("workspace.passFail")}
                             </span>
-                            {clause.pass_fail && (
-                              <span className="inline-flex items-center gap-1 font-semibold text-nogo">
-                                <BlockedIcon />
-                                {t("workspace.passFail")}
-                              </span>
-                            )}
-                            <span>{t(`requirementStatus.${clause.status}`)}</span>
-                          </p>
-                          <p className="mt-1">{clause.quote}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-              </>
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
+                          )}
+                          <span>{t(`requirementStatus.${clause.status}`)}</span>
+                        </p>
+                        <p className="max-w-[var(--prose-measure)]">{clause.quote}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+        </DrawerPortal>
       </Dialog.Root>
     </>
   );

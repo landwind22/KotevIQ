@@ -13,11 +13,12 @@ import re
 import struct
 import zipfile
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Final, NoReturn
 from xml.parsers import expat
 
-from kotev_worker.parse import MAX_PAGES, Document, Page, PageBuilder, Refusal
+from kotev_worker.parse import MAX_PAGES, Backend, Document, Page, PageBuilder, Refusal
 
 TEXT_SUFFIXES: Final = frozenset({".txt", ".text"})
 MARKDOWN_SUFFIXES: Final = frozenset({".md", ".markdown"})
@@ -35,13 +36,35 @@ _CHUNK: Final = 1 << 16
 _CFB_MAGIC: Final = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ENCRYPTED_PACKAGE: Final = "EncryptedPackage".encode("utf-16-le")
 _END_OF_CENTRAL_DIRECTORY: Final = b"PK\x05\x06"
+_ZIP64_EOCD_LOCATOR: Final = b"PK\x06\x07"
+_ZIP64_EOCD: Final = b"PK\x06\x06"
+_ZIP64_ENTRIES_SENTINEL: Final = 0xFFFF
+_ZIP64_SIZE_SENTINEL: Final = 0xFFFFFFFF
 _END_RECORD_SEARCH: Final = 22 + 0xFFFF
 
 _ATX_HEADING: Final = re.compile(r" {0,3}(#{1,6})[ \t]+")
 _CODE_FENCE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
 
 
+@dataclass
+class _ByteBudget:
+    limit: int
+    used: int = 0
+
+    def consume(self, count: int) -> None:
+        self.used += count
+        if self.used > self.limit:
+            raise Refusal("too_large")
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self.used)
+
+
 class BuiltinBackend:
+    def __init__(self, extra_backends: Sequence[Backend] = ()) -> None:
+        self._extra_backends = tuple(extra_backends)
+
     @property
     def suffixes(self) -> frozenset[str]:
         return TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX, ZIP_SUFFIX}
@@ -50,7 +73,7 @@ class BuiltinBackend:
         if suffix == DOCX_SUFFIX:
             return read_docx(data)
         if suffix == ZIP_SUFFIX:
-            return read_zip(data)
+            return read_zip(data, extra_backends=self._extra_backends)
         return read_text(data, markdown=suffix in MARKDOWN_SUFFIXES)
 
 
@@ -102,13 +125,13 @@ def _atx_title(rest: str) -> str:
     return title
 
 
-def read_zip(data: bytes) -> Document:
-    """Reads a tender ZIP pack containing plain text, Markdown, or .docx files (FR-01)."""
+def read_zip(data: bytes, *, extra_backends: Sequence[Backend] = ()) -> Document:
+    """Reads a tender ZIP pack containing text, Markdown, .docx, or extra-backend files (FR-01)."""
     if not _central_directory_fits(data):
         return Document.unreadable()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            return _read_pack_archive(archive)
+            return _read_pack_archive(archive, extra_backends)
     except Refusal:
         raise
     except (
@@ -134,13 +157,14 @@ def _safe_pack_member(name: str) -> str | None:
     return "/".join(parts)
 
 
-def _read_pack_archive(archive: zipfile.ZipFile) -> Document:
+def _read_pack_archive(archive: zipfile.ZipFile, extra_backends: Sequence[Backend]) -> Document:
     entries = archive.infolist()
     if len(entries) > MAX_ZIP_ENTRIES:
         return Document.unreadable()
     if any(entry.flag_bits & 0x1 for entry in entries):
         return Document.locked()
-    supported = TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX}
+    extra_suffixes = frozenset().union(*(backend.suffixes for backend in extra_backends))
+    supported = TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX} | extra_suffixes
     selected: list[tuple[str, str, zipfile.ZipInfo]] = []
     for entry in entries:
         clean = _safe_pack_member(entry.filename)
@@ -153,25 +177,25 @@ def _read_pack_archive(archive: zipfile.ZipFile) -> Document:
     if not selected:
         return Document.unreadable()
     selected.sort(key=lambda item: item[0])
-    return _collect_pack_pages(archive, selected)
+    return _collect_pack_pages(archive, selected, extra_backends)
 
 
 def _collect_pack_pages(
-    archive: zipfile.ZipFile, selected: list[tuple[str, str, zipfile.ZipInfo]]
+    archive: zipfile.ZipFile,
+    selected: list[tuple[str, str, zipfile.ZipInfo]],
+    extra_backends: Sequence[Backend],
 ) -> Document:
     pages: list[Page] = []
-    total_bytes = 0
+    budget = _ByteBudget(limit=MAX_ZIP_PACK_BYTES)
     for clean, suffix, entry in selected:
-        total_bytes += entry.file_size
-        if total_bytes > MAX_ZIP_PACK_BYTES:
+        if entry.file_size > budget.remaining:
             raise Refusal("too_large")
         with archive.open(entry) as stream:
-            raw = stream.read(MAX_ZIP_PACK_BYTES - (total_bytes - entry.file_size) + 1)
-        if len(raw) > entry.file_size or (total_bytes - entry.file_size + len(raw)) > MAX_ZIP_PACK_BYTES:
+            raw = stream.read(budget.remaining + 1)
+        if len(raw) > entry.file_size or len(raw) > budget.remaining:
             raise Refusal("too_large")
-        doc = (
-            read_docx(raw) if suffix == DOCX_SUFFIX else read_text(raw, markdown=suffix in MARKDOWN_SUFFIXES)
-        )
+        budget.consume(len(raw))
+        doc = _read_pack_member(raw, suffix, budget, extra_backends)
         if doc.password_protected:
             return Document.locked()
         for page in doc.pages:
@@ -189,7 +213,23 @@ def _collect_pack_pages(
     return Document(tuple(pages)) if pages else Document.unreadable()
 
 
-def read_docx(data: bytes) -> Document:
+def _read_pack_member(
+    raw: bytes,
+    suffix: str,
+    budget: _ByteBudget,
+    extra_backends: Sequence[Backend],
+) -> Document:
+    if suffix == DOCX_SUFFIX:
+        return read_docx(raw, budget=budget)
+    if suffix in TEXT_SUFFIXES | MARKDOWN_SUFFIXES:
+        return read_text(raw, markdown=suffix in MARKDOWN_SUFFIXES)
+    for backend in extra_backends:
+        if suffix in backend.suffixes:
+            return backend.read(raw, suffix)
+    return Document.unreadable()
+
+
+def read_docx(data: bytes, *, budget: _ByteBudget | None = None) -> Document:
     if data.startswith(_CFB_MAGIC):
         # Word saves a password-protected file as an encrypted package inside an OLE container.
         return Document.locked() if _ENCRYPTED_PACKAGE in data else Document.unreadable()
@@ -197,7 +237,9 @@ def read_docx(data: bytes) -> Document:
         return Document.unreadable()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            return _read_archive(archive)
+            return _read_archive(archive, budget=budget)
+    except Refusal:
+        raise
     except (
         zipfile.BadZipFile,
         zipfile.LargeZipFile,
@@ -215,15 +257,31 @@ def read_docx(data: bytes) -> Document:
 
 
 def _central_directory_fits(data: bytes) -> bool:
-    """Checks the archive's end record before zipfile builds one object per directory entry."""
-    end = data.rfind(_END_OF_CENTRAL_DIRECTORY, max(0, len(data) - _END_RECORD_SEARCH))
+    """Checks both standard and ZIP64 end records before zipfile allocates directory entries."""
+    if len(data) >= 22 and data[-22:-18] == _END_OF_CENTRAL_DIRECTORY and data[-2:] == b"\x00\x00":  # noqa: PLR2004
+        end = len(data) - 22
+    else:
+        end = data.rfind(_END_OF_CENTRAL_DIRECTORY, max(0, len(data) - _END_RECORD_SEARCH))
     if end < 0 or len(data) - end < 22:  # noqa: PLR2004 - the fixed size of the end record
-        return True  # no end record: zipfile refuses the file by itself
+        return False
     entries, directory_bytes = struct.unpack_from("<HI", data, end + 10)
+    locator = end - 20
+    if locator >= 0 and data[locator : locator + 4] == _ZIP64_EOCD_LOCATOR:
+        eocd64_offset = struct.unpack_from("<Q", data, locator + 8)[0]
+        if eocd64_offset + 56 > locator or data[eocd64_offset : eocd64_offset + 4] != _ZIP64_EOCD:
+            return False
+        entries64, directory_bytes64 = struct.unpack_from("<QQ", data, eocd64_offset + 32)
+        if entries64 > MAX_ZIP_ENTRIES or directory_bytes64 > MAX_CENTRAL_DIRECTORY_BYTES:
+            return False
+        entries_ok = entries == _ZIP64_ENTRIES_SENTINEL or entries <= MAX_ZIP_ENTRIES
+        size_ok = directory_bytes == _ZIP64_SIZE_SENTINEL or directory_bytes <= MAX_CENTRAL_DIRECTORY_BYTES
+        return bool(entries_ok and size_ok)
+    if entries == _ZIP64_ENTRIES_SENTINEL or directory_bytes == _ZIP64_SIZE_SENTINEL:
+        return False
     return bool(entries <= MAX_ZIP_ENTRIES and directory_bytes <= MAX_CENTRAL_DIRECTORY_BYTES)
 
 
-def _read_archive(archive: zipfile.ZipFile) -> Document:
+def _read_archive(archive: zipfile.ZipFile, *, budget: _ByteBudget | None = None) -> Document:
     entries = archive.infolist()
     if len(entries) > MAX_ZIP_ENTRIES:
         return Document.unreadable()
@@ -234,11 +292,15 @@ def _read_archive(archive: zipfile.ZipFile) -> Document:
     main = next((entry for entry in entries if entry.filename == "word/document.xml"), None)
     if main is None or main.file_size > MAX_XML_BYTES:
         return Document.unreadable()
+    if budget is not None and main.file_size > budget.remaining:
+        raise Refusal("too_large")
     reader = _WordText()
     # zipfile inflates no more than the declared size and then checks the CRC, so a part that
     # declares a small size and inflates to more is refused as corrupt. A test pins this down.
     with archive.open(main) as stream:
         while chunk := stream.read(_CHUNK):
+            if budget is not None:
+                budget.consume(len(chunk))
             reader.feed(chunk)
     return Document(reader.finish())
 

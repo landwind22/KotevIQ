@@ -23,8 +23,9 @@ const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HeritageFolderView {
-    pub folder_path: String,
+pub struct HeritageScopeView {
+    pub scope_id: String,
+    pub display_name: String,
     pub rule: &'static str,
     pub updated_at: UtcMillis,
 }
@@ -60,7 +61,7 @@ pub struct OperationsOverviewView {
     pub activation_challenge: String,
     pub audit_chain_valid: bool,
     pub external_send_count: u64,
-    pub heritage_folders: Vec<HeritageFolderView>,
+    pub heritage_scopes: Vec<HeritageScopeView>,
     pub locked_files: Vec<String>,
     pub in_app_alerts: Vec<InAppAlertView>,
     pub success_log: Vec<SuccessLogView>,
@@ -116,12 +117,7 @@ impl App {
         let state = self.service.view(tender_id)?.state;
         let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
         let _ = self.evaluate_in_app_alerts(tender_id, self.clock.now());
-        let heritage_folders = self
-            .store
-            .heritage_folders()?
-            .into_iter()
-            .map(|f| HeritageFolderView { folder_path: f.folder_path, rule: f.rule.as_str(), updated_at: f.updated_at })
-            .collect();
+        let heritage_scopes = self.store.heritage_folders()?.into_iter().map(heritage_scope_view).collect();
         let in_app_alerts = self
             .store
             .in_app_alerts(Some(tender_id))?
@@ -154,7 +150,7 @@ impl App {
             activation_challenge: self.activation_challenge()?,
             audit_chain_valid: self.verify_audit_log().is_ok(),
             external_send_count: self.store.external_send_count()?,
-            heritage_folders,
+            heritage_scopes,
             locked_files: self.store.locked_file_names()?,
             in_app_alerts,
             success_log,
@@ -244,24 +240,24 @@ impl App {
         String::from_utf8(bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
     }
 
-    /// Adds or updates a local Heritage folder rule and returns the refreshed list (FR-10, UC-03).
+    /// Adds or updates a local Heritage folder rule and returns safe display scopes (FR-10, C-19, UC-03).
     pub fn save_heritage_folder_view(
         &self,
         folder_path: &str,
         allow: bool,
-    ) -> Result<Vec<HeritageFolderView>, CommandError> {
+    ) -> Result<Vec<HeritageScopeView>, CommandError> {
         let trimmed = folder_path.trim();
         if trimmed.is_empty() {
             return Err(INVALID);
         }
+        let canonical = std::fs::canonicalize(trimmed)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .unwrap_or_else(|| trimmed.to_owned());
+        let scope_id = self.ids.next().to_string();
         let rule = if allow { FolderRuleKind::Allow } else { FolderRuleKind::Exclude };
-        self.store.save_heritage_folder(trimmed, rule, self.clock.now())?;
-        Ok(self
-            .store
-            .heritage_folders()?
-            .into_iter()
-            .map(|f| HeritageFolderView { folder_path: f.folder_path, rule: f.rule.as_str(), updated_at: f.updated_at })
-            .collect())
+        self.store.save_heritage_folder_with_id(Some(&scope_id), &canonical, rule, self.clock.now())?;
+        Ok(self.store.heritage_folders()?.into_iter().map(heritage_scope_view).collect())
     }
 
     /// Runs incremental read-only Heritage indexing over configured folders (FR-11, UC-03, N-15).
@@ -355,7 +351,14 @@ impl App {
         } else {
             DocKind::Main
         };
-        let (doc_id, added, superseded) = self.ingest_tender_document(tender_id, name, kind, &parsed, None)?;
+        let generator = self.generator_client();
+        let (doc_id, added, superseded) = self.ingest_tender_document(
+            tender_id,
+            name,
+            kind,
+            &parsed,
+            generator.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
+        )?;
         Ok(IngestResultView {
             doc_id,
             requirements_added: u32::try_from(added).unwrap_or(u32::MAX),
@@ -387,4 +390,14 @@ impl App {
             _ => Err(INVALID),
         }
     }
+}
+
+fn heritage_scope_view(rule: kotev_store::HeritageFolderRule) -> HeritageScopeView {
+    let display_name =
+        rule.folder_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Folder").to_owned();
+    let scope_id = rule.folder_id.unwrap_or_else(|| {
+        let digest = hex::encode(Sha256::digest(rule.folder_path.as_bytes()));
+        format!("scope-{}", &digest[..16])
+    });
+    HeritageScopeView { scope_id, display_name, rule: rule.rule.as_str(), updated_at: rule.updated_at }
 }

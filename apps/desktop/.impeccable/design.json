@@ -596,11 +596,11 @@
     "northStar": "The Drawing Set",
     "overview": "KotevIQ's people read engineering drawings for a living, so the interface is drawn like one. The light theme is drafting film and ink; the dark theme is the same drawing at night. Panels are sheets laid on the film, separated by ruled lines rather than shadows. A blocked bid is hatched the way a section drawing marks cut material, so the state reads in greyscale and on a projector. Nothing is decorative: every mark is a line, a word, a number or a state.\n\nDensity is a working density. The Authority's home answers the three questions in the first viewport of a 1366×768 laptop: how long is left (in two time zones), what the verdict is, and what is missing. Type is the operating system's own face with tabular figures, so numbers line up in columns and the app ships no font. Colour is held back for state: green, amber, red and violet each mean one thing, and each always travels with a word and a shape.\n\nThe system rejects dashboard theatre: no gauges, no pie charts, no gradients, no glass, no hero numbers without a source. A number that cannot open its inputs does not belong on screen.",
     "keyCharacteristics": [
-      "Ruled, flat sheets on a tinted film; depth only for the explanation drawer.",
-      "e small radius (4px) everywhere; square panels.",
-      "ate colour paired with a word and an icon shape, every time.",
-      "bular figures in every number.",
-      "o complete themes from one token set, each held to WCAG 2.2 AA by a test."
+      "Ruled, flat sheets on a tinted film; depth only for drawers.",
+      "One small radius (4px) everywhere; square panels.",
+      "State colour paired with a word and an icon shape, every time.",
+      "Tabular figures in every number and slashed-zero monospace for cryptographic codes.",
+      "Two complete themes from one light-dark() token set, each held to WCAG 2.2 AA by a test."
     ],
     "rules": [
       {

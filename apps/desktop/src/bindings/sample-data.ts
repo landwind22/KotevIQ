@@ -998,7 +998,7 @@ export function samplePilotMetrics(): WirePilotMetrics {
       {
         fixture_id: "t01 + t02 + t03 (keyword baseline)",
         mode: "Deterministic keyword rail",
-        requirements_scored: 36,
+        requirements_scored: 108,
         confident_wrong_met: 0,
         decoy_passed: 23,
         decoy_total: 23,
@@ -1009,7 +1009,7 @@ export function samplePilotMetrics(): WirePilotMetrics {
       {
         fixture_id: "t01 + t02 + t03 (full CPU run, n = 1)",
         mode: "Qwen3-8B Q4_K_M + bge-m3 Q8_0 (CPU)",
-        requirements_scored: 36,
+        requirements_scored: 108,
         confident_wrong_met: 0,
         decoy_passed: 23,
         decoy_total: 23,

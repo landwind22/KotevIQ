@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { Material } from "../../bindings/schema";
 import { asLanguage, formatPlainDate } from "../i18n/format";
-import { ExternalIcon } from "./icons";
+import { AlertIcon, ExternalIcon } from "./icons";
 
 /**
  * One piece of suggested material. External material always carries the "External" label with
@@ -12,7 +12,12 @@ export function MaterialItem({ item }: { item: Material }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const page = item.page === null ? null : t("material.page", { page: item.page });
-  const stale = item.stale ? <span className="font-semibold text-mid">{t("material.stale")}</span> : null;
+  const stale = item.stale ? (
+    <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
+      <AlertIcon />
+      {t("material.stale")}
+    </span>
+  ) : null;
   switch (item.origin) {
     case "own_record":
       return (

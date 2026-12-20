@@ -19,7 +19,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kotev_domain::ids::WorkpackId;
@@ -39,7 +39,7 @@ struct WorkpackCommitState {
 #[derive(Debug)]
 pub struct FsStore {
     root: PathBuf,
-    commit_locks: Mutex<HashMap<WorkpackId, Arc<Mutex<WorkpackCommitState>>>>,
+    commit_locks: Mutex<HashMap<WorkpackId, Weak<Mutex<WorkpackCommitState>>>>,
     next_temp: AtomicU64,
 }
 
@@ -58,7 +58,15 @@ impl FsStore {
 
     fn workpack_lock(&self, workpack_id: WorkpackId) -> Arc<Mutex<WorkpackCommitState>> {
         let mut map = self.commit_locks.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(map.entry(workpack_id).or_insert_with(|| Arc::new(Mutex::new(WorkpackCommitState::default()))))
+        if let Some(existing) = map.get(&workpack_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if map.len() >= 1024 {
+            map.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(Mutex::new(WorkpackCommitState::default()));
+        map.insert(workpack_id, Arc::downgrade(&lock));
+        lock
     }
 
     fn workpack_dir(&self, workpack_id: WorkpackId) -> PathBuf {
@@ -81,13 +89,31 @@ impl FsStore {
             folders => folders?,
         };
         for folder in folders {
-            let folder = folder?;
+            let folder = match folder {
+                Ok(entry) => entry,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
             let Some(folder_name) = folder.file_name().to_str().map(str::to_owned) else { continue };
-            if !folder.file_type()?.is_dir() {
+            let is_dir = match folder.file_type() {
+                Ok(ft) => ft.is_dir(),
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if !is_dir {
                 continue;
             }
-            for file in fs::read_dir(folder.path())? {
-                let file = file?;
+            let files = match fs::read_dir(folder.path()) {
+                Ok(files) => files,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for file in files {
+                let file = match file {
+                    Ok(entry) => entry,
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
                 let name =
                     file.file_name().to_str().and_then(|file| ObjectName::parse(&format!("{folder_name}/{file}")));
                 let Some(name) = name else { continue };
@@ -112,7 +138,6 @@ impl FsStore {
     ) -> io::Result<Put> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
 
         let wp_lock = self.workpack_lock(workpack_id);
         let mut state = wp_lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -164,14 +189,19 @@ impl Store for FsStore {
         }
     }
 
-    // shortcut: every page lists and sorts the whole Work Pack folder, which is fine for
-    // thousands of objects; the PostgreSQL index replaces it.
     fn index(&self, workpack_id: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError> {
         if self.is_deleted(workpack_id)? {
             return Ok(Vec::new());
         }
-        let entries = self.scan(workpack_id)?.into_iter();
-        Ok(entries.filter(|entry| after.is_none_or(|after| entry.stored_at > after)).take(limit).collect())
+        let scanned = match self.scan(workpack_id) {
+            Ok(entries) => entries,
+            Err(_) if self.is_deleted(workpack_id)? => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        if self.is_deleted(workpack_id)? {
+            return Ok(Vec::new());
+        }
+        Ok(scanned.into_iter().filter(|entry| after.is_none_or(|after| entry.stored_at > after)).take(limit).collect())
     }
 
     fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError> {
@@ -204,6 +234,8 @@ impl Store for FsStore {
             _ => {}
         }
         sync_dir(&self.root.join(WORKPACKS))?;
+        let mut map = self.commit_locks.lock().unwrap_or_else(PoisonError::into_inner);
+        map.remove(&workpack_id);
         Ok(())
     }
 }

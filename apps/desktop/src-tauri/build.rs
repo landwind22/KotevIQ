@@ -1,6 +1,6 @@
-//! With the `shell` feature: builds the Tauri context and the permissions of the app's own
-//! commands, and refuses a release build whose updater key is still the placeholder. Without
-//! it, nothing.
+//! Validates `tauri.conf.json` (and any `TAURI_CONFIG` override) structurally on every build,
+//! and with the `shell` feature builds the Tauri context, command permissions, and release
+//! updater signing gate.
 
 /// Each command gets an `allow-` permission, and a window may call only those its capability
 /// names.
@@ -44,20 +44,80 @@ const PLACEHOLDER_UPDATER_KEY: &str = "REPLACE-WITH-THE-RELEASE-UPDATER-PUBLIC-K
 const PLACEHOLDER_UPDATER_ENDPOINT: &str = "updates.kotev.invalid";
 
 #[cfg(feature = "shell")]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = std::fs::read_to_string("tauri.conf.json")?;
-    if std::env::var("PROFILE").as_deref() == Ok("release") {
-        if config.contains(PLACEHOLDER_UPDATER_KEY) {
-            return Err("tauri.conf.json still holds the placeholder updater key: set the release key".into());
-        }
-        if config.contains(PLACEHOLDER_UPDATER_ENDPOINT) {
-            return Err("tauri.conf.json still holds the placeholder updater endpoint: set the release URL".into());
-        }
+fn updater_section(json: &serde_json::Value) -> Option<&serde_json::Value> {
+    json.get("plugins")?.get("updater")
+}
+
+#[cfg(feature = "shell")]
+fn effective_pubkey(base: &serde_json::Value, override_val: Option<&serde_json::Value>) -> Option<String> {
+    override_val
+        .and_then(updater_section)
+        .and_then(|u| u.get("pubkey"))
+        .or_else(|| updater_section(base).and_then(|u| u.get("pubkey")))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(feature = "shell")]
+fn effective_endpoints(base: &serde_json::Value, override_val: Option<&serde_json::Value>) -> Vec<String> {
+    override_val
+        .and_then(updater_section)
+        .and_then(|u| u.get("endpoints"))
+        .or_else(|| updater_section(base).and_then(|u| u.get("endpoints")))
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "shell")]
+fn validate_release_updater(
+    base: &serde_json::Value,
+    override_val: Option<&serde_json::Value>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pubkey = effective_pubkey(base, override_val);
+    if pubkey.as_deref().is_none_or(|k| k.contains(PLACEHOLDER_UPDATER_KEY)) {
+        return Err("release build requires a non-placeholder plugins.updater.pubkey".into());
     }
-    let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
+    let endpoints = effective_endpoints(base, override_val);
+    let endpoints_valid = !endpoints.is_empty()
+        && endpoints.iter().all(|url| url.starts_with("https://") && !url.contains(PLACEHOLDER_UPDATER_ENDPOINT));
+    if !endpoints_valid {
+        return Err("release build requires non-placeholder https:// plugins.updater.endpoints".into());
+    }
     Ok(())
 }
 
-#[cfg(not(feature = "shell"))]
-fn main() {}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    let config_raw = std::fs::read_to_string("tauri.conf.json")?;
+    let base: serde_json::Value = serde_json::from_str(&config_raw)?;
+    if !base.is_object() {
+        return Err("tauri.conf.json must be a JSON object".into());
+    }
+    let override_val = match std::env::var("TAURI_CONFIG") {
+        Ok(raw) if !raw.trim().is_empty() => Some(serde_json::from_str::<serde_json::Value>(&raw)?),
+        _ => None,
+    };
+    if override_val.as_ref().is_some_and(|v| !v.is_object()) {
+        return Err("TAURI_CONFIG must be a JSON object".into());
+    }
+    #[cfg(feature = "shell")]
+    {
+        if std::env::var("PROFILE").as_deref() == Ok("release") {
+            validate_release_updater(&base, override_val.as_ref())?;
+        }
+        let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
+        tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
+    }
+    Ok(())
+}

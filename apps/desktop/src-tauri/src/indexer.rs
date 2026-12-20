@@ -1,10 +1,11 @@
 //! Read-only incremental local folder indexer for Heritage Search (FR-10, FR-11, FR-12, UC-03, E-08).
 //!
 //! Walks only folders permitted by `kotev_heritage::folders::decide`, never follows symlinks,
-//! never modifies/moves/deletes any source file, records password-protected files as locked
-//! without crashing, chunks via `kotev_heritage::chunking::chunk_document`, embeds via optional
-//! loopback `bge-m3`, and yields cooperatively to stay lightweight on laptops.
+//! enforces bounded depth and file count per pass, persists stable folder IDs, prunes deleted
+//! files on clean walks, sub-batches embeddings for `bge-m3` token budgets, and writes chunks in
+//! batched SQLCipher transactions.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -12,13 +13,18 @@ use std::time::UNIX_EPOCH;
 
 use kotev_app::ports::{DocumentParser, Embedder, IdGenerator, ParsedDocument, ParsedPage, PortErrorKind, PortResult};
 use kotev_domain::ids::Uuid7;
-use kotev_domain::tender::Sha256Hex;
+use kotev_domain::tender::{PageNo, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_heritage::{FolderChoices, FolderDecision, chunk_document, decide};
 use kotev_store::{FolderRuleKind, HeritageFolderRule, NewChunk, SourceFile, Store};
 use sha2::{Digest as _, Sha256};
 
 const MAX_LOCAL_INDEX_BYTES: u64 = 32 << 20;
+const MAX_DEPTH: usize = 32;
+const MAX_FILES_PER_PASS: u32 = 10_000;
+const SQLITE_BATCH_FILES: usize = 25;
+const EMBED_MAX_CHUNKS: usize = 8;
+const EMBED_MAX_CHARS: usize = 6_000;
 const SUPPORTED_EXTENSIONS: &[&str] = &["txt", "text", "md", "markdown", "docx", "pdf", "xlsx", "pptx", "zip"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,19 +34,38 @@ pub struct IndexSummary {
     pub files_skipped_unchanged: u32,
     pub files_skipped_private: u32,
     pub files_locked: u32,
+    pub files_failed: u32,
     pub chunks_written: u32,
 }
 
-/// Converts persisted local folder rules into `kotev_heritage::FolderChoices`.
+/// Converts persisted local folder rules into canonicalized `kotev_heritage::FolderChoices`.
 pub fn folder_choices(rules: &[HeritageFolderRule]) -> FolderChoices {
     let mut choices = FolderChoices::default();
     for rule in rules {
+        let canonical = fs::canonicalize(&rule.folder_path).unwrap_or_else(|_| PathBuf::from(&rule.folder_path));
         match rule.rule {
-            FolderRuleKind::Allow => choices.select(&rule.folder_path),
-            FolderRuleKind::Exclude => choices.exclude(&rule.folder_path),
+            FolderRuleKind::Allow => choices.select(&canonical),
+            FolderRuleKind::Exclude => choices.exclude(&canonical),
         }
     }
     choices
+}
+
+struct OwnedChunk {
+    page: Option<PageNo>,
+    heading_path: Vec<String>,
+    text: String,
+    embedding: Option<Vec<f32>>,
+}
+
+struct PendingFile {
+    file_id: Uuid7,
+    folder_id: Uuid7,
+    path: PathBuf,
+    sha256: Sha256Hex,
+    size: u64,
+    modified_at: UtcMillis,
+    chunks: Vec<OwnedChunk>,
 }
 
 struct FolderIndexer<'a> {
@@ -50,49 +75,141 @@ struct FolderIndexer<'a> {
     embedder: Option<&'a dyn Embedder>,
     ids: &'a dyn IdGenerator,
     now: UtcMillis,
+    pending: Vec<PendingFile>,
     summary: IndexSummary,
 }
 
 impl FolderIndexer<'_> {
-    fn walk(&mut self, rules: &[HeritageFolderRule]) -> PortResult<()> {
-        let mut stack: Vec<(Uuid7, PathBuf)> = rules
-            .iter()
-            .filter(|rule| rule.rule == FolderRuleKind::Allow)
-            .map(|rule| (self.ids.next(), PathBuf::from(&rule.folder_path)))
-            .collect();
-
-        while let Some((folder_id, dir)) = stack.pop() {
-            let Ok(dir_meta) = fs::symlink_metadata(&dir) else { continue };
-            if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+    fn walk(&mut self, rules: &[HeritageFolderRule]) {
+        for rule in rules.iter().filter(|r| r.rule == FolderRuleKind::Allow) {
+            if self.summary.files_scanned >= MAX_FILES_PER_PASS {
+                break;
+            }
+            let folder_id = resolve_folder_id(rule);
+            let root_path = PathBuf::from(&rule.folder_path);
+            let Ok(root_meta) = fs::symlink_metadata(&root_path) else { continue };
+            if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
                 continue;
             }
-            let Ok(canon) = fs::canonicalize(&dir) else { continue };
-            if decide(&canon, &self.choices) != FolderDecision::Scan {
+            let Ok(root_canon) = fs::canonicalize(&root_path) else { continue };
+            if decide(&root_canon, &self.choices) != FolderDecision::Scan {
                 self.summary.files_skipped_private = self.summary.files_skipped_private.saturating_add(1);
                 continue;
             }
-            let Ok(entries) = fs::read_dir(&canon) else { continue };
-            for entry in entries.flatten() {
-                let Ok(ft) = entry.file_type() else { continue };
-                if ft.is_symlink() {
-                    continue;
+
+            let mut seen_paths = BTreeSet::new();
+            let mut completed_cleanly = true;
+            let mut stack: Vec<(PathBuf, usize)> = vec![(root_canon, 0)];
+
+            while let Some((dir, depth)) = stack.pop() {
+                if self.summary.files_scanned >= MAX_FILES_PER_PASS {
+                    completed_cleanly = false;
+                    break;
                 }
-                let path = entry.path();
-                if ft.is_dir() {
-                    if decide(&path, &self.choices) == FolderDecision::Scan {
-                        stack.push((folder_id, path));
-                    } else {
-                        self.summary.files_skipped_private = self.summary.files_skipped_private.saturating_add(1);
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    completed_cleanly = false;
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if self.summary.files_scanned >= MAX_FILES_PER_PASS {
+                        completed_cleanly = false;
+                        break;
                     }
-                } else if ft.is_file() {
-                    self.index_one_file(folder_id, &path)?;
-                    if self.summary.files_scanned.is_multiple_of(8) {
-                        std::thread::yield_now();
+                    let Ok(ft) = entry.file_type() else { continue };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if ft.is_dir() {
+                        if depth >= MAX_DEPTH {
+                            completed_cleanly = false;
+                            continue;
+                        }
+                        if decide(&path, &self.choices) == FolderDecision::Scan {
+                            stack.push((path, depth + 1));
+                        } else {
+                            self.summary.files_skipped_private = self.summary.files_skipped_private.saturating_add(1);
+                        }
+                    } else if ft.is_file() {
+                        seen_paths.insert(path.to_string_lossy().into_owned());
+                        if self.index_one_file(folder_id, &path).is_err() {
+                            self.summary.files_failed = self.summary.files_failed.saturating_add(1);
+                        }
+                        if self.summary.files_scanned.is_multiple_of(8) {
+                            std::thread::yield_now();
+                        }
+                    }
+                }
+            }
+            self.flush_pending();
+            if completed_cleanly {
+                let _ = self.store.prune_missing_files_for_folder(&folder_id.to_string(), &seen_paths);
+            }
+        }
+        self.flush_pending();
+    }
+
+    fn flush_pending(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.pending);
+        let chunk_vecs: Vec<Vec<NewChunk<'_>>> = batch
+            .iter()
+            .map(|pf| {
+                pf.chunks
+                    .iter()
+                    .map(|c| NewChunk {
+                        page: c.page,
+                        heading_path: &c.heading_path,
+                        text: &c.text,
+                        embedding: c.embedding.as_deref(),
+                    })
+                    .collect()
+            })
+            .collect();
+        let pairs: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = batch
+            .iter()
+            .zip(chunk_vecs.iter())
+            .map(|(pf, chunks)| {
+                (
+                    SourceFile {
+                        file_id: pf.file_id,
+                        folder_id: pf.folder_id,
+                        path: &pf.path,
+                        sha256: &pf.sha256,
+                        size: pf.size,
+                        modified_at: pf.modified_at,
+                    },
+                    chunks.as_slice(),
+                )
+            })
+            .collect();
+        match self.store.index_files_batch(&pairs) {
+            Ok(written) => {
+                self.summary.files_indexed =
+                    self.summary.files_indexed.saturating_add(u32::try_from(written.len()).unwrap_or(u32::MAX));
+                let chunks_count: usize = written.iter().map(Vec::len).sum();
+                self.summary.chunks_written =
+                    self.summary.chunks_written.saturating_add(u32::try_from(chunks_count).unwrap_or(u32::MAX));
+            }
+            Err(_) => {
+                for (source, chunks) in &pairs {
+                    match self.store.index_file(source, chunks) {
+                        Ok(rowids) => {
+                            self.summary.files_indexed = self.summary.files_indexed.saturating_add(1);
+                            self.summary.chunks_written = self
+                                .summary
+                                .chunks_written
+                                .saturating_add(u32::try_from(rowids.len()).unwrap_or(u32::MAX));
+                        }
+                        Err(_) => {
+                            self.summary.files_failed = self.summary.files_failed.saturating_add(1);
+                        }
                     }
                 }
             }
         }
-        Ok(())
     }
 
     fn index_one_file(&mut self, folder_id: Uuid7, path: &Path) -> PortResult<()> {
@@ -146,34 +263,73 @@ impl FolderIndexer<'_> {
         if chunks.is_empty() {
             return Ok(());
         }
-        let embeddings: Vec<Option<Vec<f32>>> = if let Some(client) = self.embedder {
-            let refs: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
-            match client.embed(&refs) {
-                Ok(vecs) if vecs.len() == chunks.len() => vecs.into_iter().map(Some).collect(),
-                _ => vec![None; chunks.len()],
-            }
-        } else {
-            vec![None; chunks.len()]
-        };
-
-        let new_chunks: Vec<NewChunk<'_>> = chunks
-            .iter()
-            .zip(embeddings.iter())
-            .map(|(chunk, emb)| NewChunk {
+        let embeddings = embed_sub_batched(self.embedder, &chunks);
+        let owned_chunks: Vec<OwnedChunk> = chunks
+            .into_iter()
+            .zip(embeddings)
+            .map(|(chunk, embedding)| OwnedChunk {
                 page: Some(chunk.page),
-                heading_path: &chunk.heading_path,
-                text: &chunk.text,
-                embedding: emb.as_deref(),
+                heading_path: chunk.heading_path,
+                text: chunk.text,
+                embedding,
             })
             .collect();
-        let file_id = self.ids.next();
-        let source = SourceFile { file_id, folder_id, path, sha256: &parsed.sha256, size: meta.len(), modified_at };
-        let written = self.store.index_file(&source, &new_chunks)?;
-        self.summary.files_indexed = self.summary.files_indexed.saturating_add(1);
-        self.summary.chunks_written =
-            self.summary.chunks_written.saturating_add(u32::try_from(written.len()).unwrap_or(u32::MAX));
+
+        self.pending.push(PendingFile {
+            file_id: self.ids.next(),
+            folder_id,
+            path: path.to_path_buf(),
+            sha256: parsed.sha256,
+            size: meta.len(),
+            modified_at,
+            chunks: owned_chunks,
+        });
+        if self.pending.len() >= SQLITE_BATCH_FILES {
+            self.flush_pending();
+        }
         Ok(())
     }
+}
+
+fn resolve_folder_id(rule: &HeritageFolderRule) -> Uuid7 {
+    if let Some(id) = rule.folder_id.as_deref().and_then(|raw| raw.parse::<Uuid7>().ok()) {
+        return id;
+    }
+    let digest = Sha256::digest(rule.folder_path.as_bytes());
+    let mut rand = [0u8; 10];
+    rand.copy_from_slice(&digest[6..16]);
+    let ts_ms = u64::from_be_bytes([0, 0, digest[0], digest[1], digest[2], digest[3], digest[4], digest[5]]);
+    Uuid7::from_parts(ts_ms, &rand)
+}
+
+fn embed_sub_batched(embedder: Option<&dyn Embedder>, chunks: &[kotev_heritage::Chunk]) -> Vec<Option<Vec<f32>>> {
+    let Some(client) = embedder else {
+        return vec![None; chunks.len()];
+    };
+    let mut out = vec![None; chunks.len()];
+    let mut start = 0;
+    while start < chunks.len() {
+        let mut end = start;
+        let mut chars = 0usize;
+        while end < chunks.len() && end - start < EMBED_MAX_CHUNKS {
+            let len = chunks[end].text.len();
+            if end > start && chars.saturating_add(len) > EMBED_MAX_CHARS {
+                break;
+            }
+            chars = chars.saturating_add(len);
+            end += 1;
+        }
+        let refs: Vec<&str> = chunks[start..end].iter().map(|c| c.text.as_str()).collect();
+        if let Ok(vecs) = client.embed(&refs)
+            && vecs.len() == refs.len()
+        {
+            for (offset, vec) in vecs.into_iter().enumerate() {
+                out[start + offset] = Some(vec);
+            }
+        }
+        start = end;
+    }
+    out
 }
 
 /// Walks every allowed folder incrementally and read-only, indexing into `store`.
@@ -192,9 +348,10 @@ pub fn index_selected_folders(
         embedder,
         ids,
         now,
+        pending: Vec::with_capacity(SQLITE_BATCH_FILES),
         summary: IndexSummary::default(),
     };
-    indexer.walk(rules)?;
+    indexer.walk(rules);
     Ok(indexer.summary)
 }
 
@@ -248,30 +405,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr_11_and_uc_03_walker_indexes_allowed_folders_skips_private_and_is_incremental() {
+    fn fr_11_and_uc_03_walker_indexes_allowed_folders_skips_private_prunes_deleted_and_is_incremental() {
         let root = tempfile::tempdir().unwrap();
         let allowed = root.path().join("Projects");
         let personal = allowed.join("Personal Banking");
         fs::create_dir_all(&personal).unwrap();
-        fs::write(allowed.join("iso_9001.md"), "Valid ISO 9001 quality management certificate.").unwrap();
+        let cert_path = allowed.join("iso_9001.md");
+        fs::write(&cert_path, "Valid ISO 9001 quality management certificate.").unwrap();
         fs::write(personal.join("statement.txt"), "Private bank account statement.").unwrap();
 
         let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
         let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let ids = SeqIds::from(1);
+        let folder_id = ids.next().to_string();
         let rules = vec![HeritageFolderRule {
+            folder_id: Some(folder_id),
             folder_path: fs::canonicalize(&allowed).unwrap().to_string_lossy().into_owned(),
             rule: FolderRuleKind::Allow,
             updated_at: now,
         }];
-        let ids = SeqIds::from(1);
         let first = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
         assert_eq!(first.files_indexed, 1);
         assert_eq!(first.files_skipped_private, 1);
         assert_eq!(first.chunks_written, 1);
+        assert_eq!(first.files_failed, 0);
 
         let second = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
         assert_eq!(second.files_indexed, 0);
         assert_eq!(second.files_skipped_unchanged, 1);
+
+        fs::remove_file(&cert_path).unwrap();
+        let third = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
+        assert_eq!(third.files_indexed, 0);
+        let canon_cert = fs::canonicalize(&allowed).unwrap().join("iso_9001.md");
+        assert!(store.indexed_file_stamp(&canon_cert.to_string_lossy()).unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -289,6 +456,7 @@ mod tests {
         let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
         let now = UtcMillis::new(1_800_000_000_000).unwrap();
         let rules = vec![HeritageFolderRule {
+            folder_id: None,
             folder_path: linked_root.to_string_lossy().into_owned(),
             rule: FolderRuleKind::Allow,
             updated_at: now,

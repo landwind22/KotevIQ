@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "One request line from the Rust core to the parsing worker",
   "description": "JSON-RPC 2.0, one JSON object per line on the worker's stdin. The worker answers on stdout with reply.json.",
-  "x-kotev-max-line-bytes": 1048576,
+  "x-kotev-max-line-bytes": 4194304,
   "type": "object",
   "additionalProperties": false,
   "required": ["jsonrpc", "id", "method", "params"],
@@ -29,6 +29,10 @@
           "description": "An excerpt to redact before a Mode B send (C-13).",
           "type": "string",
           "maxLength": 512000
+        },
+        "language": {
+          "description": "Optional ISO 639-1 language code for Presidio PII detection (en or fr).",
+          "enum": ["en", "fr"]
         },
         "paragraphs": {
           "description": "Paragraphs and tracked insertions to assemble into a .docx release file (FR-36).",

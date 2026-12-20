@@ -5,6 +5,7 @@
 
 use kotev_app::ports::Digest as _;
 use kotev_domain::ids::DeviceId;
+use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::UtcMillis;
 
 use crate::digest::Sha256Digest;
@@ -31,8 +32,20 @@ pub fn request_message(
     timestamp: UtcMillis,
     device_id: DeviceId,
 ) -> Framed {
+    request_message_with_sha256(method, path_and_query, body, timestamp, device_id).0
+}
+
+/// Same as [`request_message`], also returning the computed body SHA-256 so callers can reuse
+/// it for content checks and storage without hashing large bodies a second time.
+pub fn request_message_with_sha256(
+    method: &str,
+    path_and_query: &str,
+    body: &[u8],
+    timestamp: UtcMillis,
+    device_id: DeviceId,
+) -> (Framed, Sha256Hex) {
     let body_sha256 = Sha256Digest.sha256(body);
-    Framed::new(
+    let framed = Framed::new(
         REQUEST_TAG,
         &[
             method.as_bytes(),
@@ -41,7 +54,8 @@ pub fn request_message(
             timestamp.get().to_string().as_bytes(),
             device_id.to_string().as_bytes(),
         ],
-    )
+    );
+    (framed, body_sha256)
 }
 
 #[cfg(test)]

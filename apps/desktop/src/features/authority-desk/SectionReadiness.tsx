@@ -12,9 +12,11 @@ import {
 } from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
+import { DrawerPortal } from "../../shared/ui/drawer";
 import { Expiry } from "../../shared/ui/expiry";
-import { BlockedIcon } from "../../shared/ui/icons";
+import { AlertIcon, BlockedIcon } from "../../shared/ui/icons";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
+import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 
 type Row = SectionReadiness & { section: AuthorityDesk["sections"][number] | undefined; lead: string | undefined };
 
@@ -84,51 +86,55 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
   const name = row.section ? t(`department.${row.section.department}`) : "";
   const today = tenderToday(useNow(), desk.tender.confirmed?.deadline.tz);
   return (
-    <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 bg-scrim" />
-      <Dialog.Content className="fixed inset-y-0 right-0 flex w-full max-w-3xl flex-col overflow-y-auto border-rule-strong border-l bg-sheet p-6 shadow-xl">
-        <div className="flex items-start justify-between gap-4">
-          <Dialog.Title className="font-semibold text-xl">
+    <DrawerPortal maxWidth="max-w-3xl">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <Dialog.Title className="font-semibold text-xl leading-tight">
             {row.score === null
               ? t("explain.titleUnscored", { section: name })
               : t("explain.title", { section: name, score: formatPercent(row.score.basis_points, lng) })}
           </Dialog.Title>
-          <Dialog.Close asChild>
-            <Button>{t("explain.close")}</Button>
-          </Dialog.Close>
+          <Dialog.Description className="text-ink-2 text-sm">
+            {row.lines.length === 0 ? t("explain.nothingToScore") : t("explain.basis")}
+          </Dialog.Description>
         </div>
-        <Dialog.Description className="mt-1 text-ink-2 text-sm">
-          {row.lines.length === 0 ? t("explain.nothingToScore") : t("explain.basis")}
-        </Dialog.Description>
-        {row.lines.length > 0 && (
-          <table className="mt-4 w-full border-collapse text-left text-sm">
-            <thead className="border-rule-strong border-b text-ink-2">
-              <tr>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("explain.requirement")}
-                </th>
-                <th scope="col" className="py-2 pr-3 text-right font-medium">
-                  {t("explain.weight")}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("explain.score")}
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  {t("explain.why")}
-                </th>
-                <th scope="col" className="py-2 font-medium">
-                  {t("sourceViewer.title")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...row.lines].sort(byConcern).map((line) => {
-                const requirement = requirements.get(line.req_id);
-                return (
-                  <tr key={line.req_id} className="border-rule border-b align-top">
-                    <td className="py-2 pr-3">
+        <Dialog.Close asChild>
+          <Button>{t("explain.close")}</Button>
+        </Dialog.Close>
+      </div>
+      {row.lines.length > 0 && (
+        <DataTable>
+          <thead className="border-rule-strong border-b text-ink-2">
+            <tr>
+              <th scope="col" className={TH_CLASS}>
+                {t("explain.requirement")}
+              </th>
+              <th scope="col" className={`${TH_CLASS} text-right`}>
+                {t("explain.weight")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("explain.score")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("explain.why")}
+              </th>
+              <th scope="col" className={TH_CLASS}>
+                {t("sourceViewer.title")}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {[...row.lines].sort(byConcern).map((line) => {
+              const requirement = requirements.get(line.req_id);
+              return (
+                <tr
+                  key={line.req_id}
+                  className={`border-rule border-b align-top ${line.blocks_gate ? "bg-nogo-wash" : ""}`}
+                >
+                  <td className={TD_CLASS}>
+                    <div className="flex flex-col gap-1">
                       {line.blocks_gate && (
-                        <span className="mb-1 inline-flex items-center gap-1 font-semibold text-nogo text-xs">
+                        <span className="inline-flex items-center gap-1 font-semibold text-nogo text-xs">
                           <BlockedIcon />
                           {t("explain.gate")}
                         </span>
@@ -139,34 +145,35 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
                           page: requirement?.page ?? "?",
                         })}
                       </p>
-                      <p>{requirement?.quote}</p>
-                    </td>
-                    <td className="py-2 pr-3 text-right">{formatWeight(line.weight, lng)}</td>
-                    <td className="py-2 pr-3 whitespace-nowrap">{t(`score.${line.score}`)}</td>
-                    <td className="py-2 pr-3">
-                      <p className="font-medium">{t(`reason.${line.reason}`)}</p>
-                      <Evidence requirement={requirement} lng={lng} today={today} />
-                    </td>
-                    <td className="py-2 whitespace-nowrap">
-                      {requirement && (
-                        <SourceClauseButton
-                          docId={requirement.doc_id}
-                          page={requirement.page}
-                          label={t("sourceViewer.openShort", {
-                            clause: requirement.clause_ref ?? "?",
-                            page: requirement.page,
-                          })}
-                        />
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Dialog.Content>
-    </Dialog.Portal>
+                      <p className="max-w-[var(--prose-measure)]">{requirement?.quote}</p>
+                    </div>
+                  </td>
+                  <td className={`${TD_CLASS} text-right`}>{formatWeight(line.weight, lng)}</td>
+                  <td className={`${TD_CLASS} whitespace-nowrap`}>{t(`score.${line.score}`)}</td>
+                  <td className={TD_CLASS}>
+                    <p className="font-medium">{t(`reason.${line.reason}`)}</p>
+                    <Evidence requirement={requirement} lng={lng} today={today} />
+                  </td>
+                  <td className={`${TD_CLASS} whitespace-nowrap`}>
+                    {requirement && (
+                      <SourceClauseButton
+                        nested
+                        docId={requirement.doc_id}
+                        page={requirement.page}
+                        label={t("sourceViewer.openShort", {
+                          clause: requirement.clause_ref ?? "?",
+                          page: requirement.page,
+                        })}
+                      />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </DataTable>
+      )}
+    </DrawerPortal>
   );
 }
 
@@ -174,71 +181,75 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
 export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  // A data table may scroll sideways in its own frame (WCAG 1.4.10) rather than spill out of the panel.
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-left text-sm">
-        <caption className="sr-only">{t("desk.sections.caption")}</caption>
-        <thead className="border-rule-strong border-b text-ink-2">
-          <tr>
-            <th scope="col" className="py-2 pr-3 font-medium">
-              {t("desk.sections.section")}
-            </th>
-            <th scope="col" className="w-full py-2 pr-3 font-medium">
-              {t("desk.sections.readiness")}
-            </th>
-            <th scope="col" className="py-2 pr-3 text-right font-medium">
-              {t("desk.sections.score")}
-            </th>
-            <th scope="col" className="py-2 font-medium">
-              {t("desk.sections.verdict")}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows(desk).map((row) => {
-            const name = row.section ? t(`department.${row.section.department}`) : t("desk.sections.unknown");
-            const shown = row.score === null ? null : formatPercent(row.score.basis_points, lng);
-            return (
-              <tr key={row.section_id} className={`border-rule border-b ${row.gate_open > 0 ? "bg-nogo-wash" : ""}`}>
-                <th scope="row" className="min-w-44 py-2.5 pr-3 text-left align-top font-normal">
-                  <span className="block font-semibold">{name}</span>
-                  <span className="block text-ink-2 text-xs">
-                    {row.lead}
-                    {row.section && `, ${t(`sectionStatus.${row.section.status}`)}`}
-                  </span>
-                </th>
-                <td className="py-2.5 pr-3 align-middle">
-                  <Bar row={row} desk={desk} />
-                </td>
-                <td className="py-2.5 pr-3 text-right align-middle">
-                  <Dialog.Root>
-                    {/* The name carries the visible percentage, so "click 37 percent" works by voice (WCAG 2.5.3). */}
-                    <Dialog.Trigger
-                      aria-label={t("desk.sections.explain", { section: name, score: shown ?? t("band.unscored") })}
-                      className="min-h-8 min-w-12 rounded-sm px-1 font-semibold text-base underline decoration-dotted underline-offset-4 hover:bg-paper"
-                    >
-                      {shown ?? "–"}
-                    </Dialog.Trigger>
-                    <Explanation row={row} desk={desk} />
-                  </Dialog.Root>
-                </td>
-                <td className="py-2.5 align-middle">
-                  <span className="flex flex-col items-start gap-1">
-                    <VerdictChip score={row.score} blocked={row.gate_open > 0} />
-                    {row.gate_open > 0 && (
-                      <span className="text-nogo text-xs">{t("desk.sections.gates", { n: row.gate_open })}</span>
-                    )}
-                    {row.lines.length === 0 && (
-                      <span className="font-semibold text-mid text-xs">{t("desk.sections.noRequirements")}</span>
-                    )}
-                  </span>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <DataTable caption={t("desk.sections.caption")}>
+      <thead className="border-rule-strong border-b text-ink-2">
+        <tr>
+          <th scope="col" className={TH_CLASS}>
+            {t("desk.sections.section")}
+          </th>
+          <th scope="col" className={`${TH_CLASS} w-full`}>
+            {t("desk.sections.readiness")}
+          </th>
+          <th scope="col" className={`${TH_CLASS} text-right`}>
+            {t("desk.sections.score")}
+          </th>
+          <th scope="col" className={TH_CLASS}>
+            {t("desk.sections.verdict")}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows(desk).map((row) => {
+          const name = row.section ? t(`department.${row.section.department}`) : t("desk.sections.unknown");
+          const shown = row.score === null ? null : formatPercent(row.score.basis_points, lng);
+          return (
+            <tr
+              key={row.section_id}
+              className={`border-rule border-b align-top ${row.gate_open > 0 ? "bg-nogo-wash" : ""}`}
+            >
+              <th scope="row" className={`${ROW_TH_CLASS} min-w-40`}>
+                <span className="block font-semibold">{name}</span>
+                <span className="block font-normal text-ink-2 text-xs">
+                  {row.lead}
+                  {row.section && `, ${t(`sectionStatus.${row.section.status}`)}`}
+                </span>
+              </th>
+              <td className={`${TD_CLASS} align-middle`}>
+                <Bar row={row} desk={desk} />
+              </td>
+              <td className={`${TD_CLASS} text-right align-middle`}>
+                <Dialog.Root>
+                  <Dialog.Trigger
+                    aria-label={t("desk.sections.explain", { section: name, score: shown ?? t("band.unscored") })}
+                    className="min-h-[var(--control-min-h)] min-w-12 rounded-sm px-1.5 font-semibold text-base underline decoration-dotted underline-offset-4 hover:bg-paper"
+                  >
+                    {shown ?? "–"}
+                  </Dialog.Trigger>
+                  <Explanation row={row} desk={desk} />
+                </Dialog.Root>
+              </td>
+              <td className={`${TD_CLASS} align-middle`}>
+                <span className="flex flex-col items-start gap-1">
+                  <VerdictChip score={row.score} blocked={row.gate_open > 0} />
+                  {row.gate_open > 0 && (
+                    <span className="inline-flex items-center gap-1 font-medium text-nogo text-xs">
+                      <BlockedIcon />
+                      {t("desk.sections.gates", { n: row.gate_open })}
+                    </span>
+                  )}
+                  {row.lines.length === 0 && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
+                      <AlertIcon />
+                      {t("desk.sections.noRequirements")}
+                    </span>
+                  )}
+                </span>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </DataTable>
   );
 }
