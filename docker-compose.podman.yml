@@ -1,0 +1,9 @@
+# podman-compose wraps every healthcheck in /bin/sh, which the shell-less distroless workpack-api image lacks.
+services:
+  workpack-api:
+    healthcheck:
+      disable: true
+  web:
+    depends_on:
+      workpack-api:
+        condition: service_started

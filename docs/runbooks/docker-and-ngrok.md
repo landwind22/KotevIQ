@@ -53,6 +53,22 @@ docker compose ps
 docker compose logs -f web workpack-api ngrok
 ```
 
+### Podman with `podman-compose`
+
+`podman-compose` runs every healthcheck through `/bin/sh -c`, and the distroless `workpack-api`
+image has no shell, so its `--healthcheck` always fails and `web` (which waits for a healthy API)
+never starts. `scripts/install-stack.sh` detects `podman-compose` and layers
+[docker-compose.podman.yml](../../docker-compose.podman.yml), which disables the API healthcheck and
+makes `web` wait for `service_started`; the `web` healthcheck still proves the API answers through
+the proxy. When running Compose by hand, pass both files:
+
+```bash
+podman compose -f docker-compose.yml -f docker-compose.podman.yml up -d --build
+```
+
+Docker Compose and Podman with the Docker Compose provider keep the full healthcheck chain and do
+not need the override.
+
 ### Connecting Desktop Clients Over ngrok
 
 1. Register your devices and Work Pack IDs in `docker/config/registry.json` (or point

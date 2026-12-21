@@ -39,6 +39,10 @@ detect_compose() {
     COMPOSE_CMD=(docker compose)
   elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
     COMPOSE_CMD=(podman compose)
+    PODMAN_COMPOSE_VERSION="$(podman compose version 2>&1 || true)"
+    case "$PODMAN_COMPOSE_VERSION" in
+      *podman-compose*) COMPOSE_CMD+=(-f docker-compose.yml -f docker-compose.podman.yml) ;;
+    esac
   elif command -v docker-compose >/dev/null 2>&1; then
     COMPOSE_CMD=(docker-compose)
   else
