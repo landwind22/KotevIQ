@@ -27,11 +27,13 @@ import type {
   PilotMetrics,
   ReadinessDetail,
   RequirementStatus,
+  SectionDraft,
   SectionWorkspace,
   Session,
   SyncStatus,
   TenderOutcome,
   ThisPc,
+  WorkpackSummary,
 } from "./schema";
 
 type WireSession = z.input<typeof Session>;
@@ -44,6 +46,8 @@ type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireOperations = z.input<typeof OperationsOverview>;
 type WireModeBStatus = z.input<typeof ModeBStatus>;
+type WireWorkpackSummary = z.input<typeof WorkpackSummary>;
+type WireSectionDraft = z.input<typeof SectionDraft>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
 type WireRequirement = WireDesk["requirements"][number];
 type WireSectionReadiness = WireDesk["readiness"]["sections"][number];
@@ -73,6 +77,10 @@ export interface MemoryWorld {
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
   today: string;
   enrolment?: { refusal: ErrorCode | null };
+  /** Published section draft payloads held in the encrypted store, keyed by version_id. */
+  drafts?: Record<string, { content_base64: string; sha256: string; size_bytes: number }>;
+  /** Additional Work Packs created or joined during this session. */
+  extraWorkpacks?: WireWorkpackSummary[];
 }
 
 /** A UUIDv7 with a fixed timestamp part, so fixtures stay readable and deterministic. */
@@ -385,9 +393,24 @@ function section(
   department: Section["department"],
   owner: string,
   status: Section["status"],
+  versions: Section["versions"] = [],
 ): Section {
-  return { section_id: sectionId, department, owner_key_id: owner, status, versions: [] };
+  return { section_id: sectionId, department, owner_key_id: owner, status, versions };
 }
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+const SAMPLE_QAQC_V1_ID = hash("71");
+const SAMPLE_CORE_V1_ID = hash("72");
+const SAMPLE_QAQC_V1_TEXT =
+  "QA/QC Section Draft v1 — ISO 9001:2015 Quality Plan & API 1104 Mainline Welding WPS/PQR Schedule.";
+const SAMPLE_CORE_V1_TEXT =
+  "Core Technical Draft v1 — 24-inch Coastal Pipeline Route Survey, Geotechnical Method, and Hydrotest Procedure.";
 
 export function sampleWorld(): MemoryWorld {
   const reqs = requirements();
@@ -395,10 +418,26 @@ export function sampleWorld(): MemoryWorld {
   const docs = sampleDocuments(ids, created);
   const materialByDept = sampleMaterialByDept(ids);
   const allSections: Section[] = [
-    section(s.qaqc, "qa_qc", k.qaqc, "published"),
+    section(s.qaqc, "qa_qc", k.qaqc, "published", [
+      {
+        version_id: SAMPLE_QAQC_V1_ID,
+        seq: 1,
+        author_key_id: k.qaqc,
+        parent_version_id: null,
+        created_at: ms("2027-02-20T10:15:00Z"),
+      },
+    ]),
     section(s.hse, "hse", k.hse, "drafting"),
     section(s.finance, "finance", k.finance, "not_started"),
-    section(s.core, "core_technical", k.core, "published"),
+    section(s.core, "core_technical", k.core, "published", [
+      {
+        version_id: SAMPLE_CORE_V1_ID,
+        seq: 1,
+        author_key_id: k.core,
+        parent_version_id: null,
+        created_at: ms("2027-02-21T14:30:00Z"),
+      },
+    ]),
     section(s.legal, "legal_hr_national_content", k.legal, "drafting"),
   ];
   const thresholds = { go_bp: 9900, intermediate_bp: 6000 };
@@ -544,6 +583,19 @@ export function sampleWorld(): MemoryWorld {
     },
     heritageCorpus: sampleHeritageCorpus(),
     today: "2027-02-26",
+    drafts: {
+      [SAMPLE_QAQC_V1_ID]: {
+        content_base64: utf8ToBase64(SAMPLE_QAQC_V1_TEXT),
+        sha256: hash("81"),
+        size_bytes: new TextEncoder().encode(SAMPLE_QAQC_V1_TEXT).length,
+      },
+      [SAMPLE_CORE_V1_ID]: {
+        content_base64: utf8ToBase64(SAMPLE_CORE_V1_TEXT),
+        sha256: hash("82"),
+        size_bytes: new TextEncoder().encode(SAMPLE_CORE_V1_TEXT).length,
+      },
+    },
+    extraWorkpacks: [],
   };
   recomputeWorldReadiness(world);
   return world;
@@ -615,6 +667,12 @@ const NEEDS_ENROLMENT = new Set([
   "configure_mode_b",
   "preview_online_draft",
   "generate_online_draft",
+  "list_workpacks",
+  "sync_workpack",
+  "publish_section_version",
+  "download_section_version",
+  "create_workpack",
+  "join_workpack",
 ]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
@@ -1486,6 +1544,188 @@ function handleExportAnalyticsBundle(world: MemoryWorld, args: Record<string, un
   };
 }
 
+function primaryWorkpackSummary(world: MemoryWorld): WireWorkpackSummary {
+  const t = world.desk.tender;
+  const publishedSections = world.desk.sections.filter(
+    (sec) => sec.status === "published" || sec.status === "with_authority" || sec.status === "reviewed",
+  ).length;
+  const publishedVersions = world.desk.sections.reduce((acc, sec) => acc + sec.versions.length, 0);
+  return {
+    tender_id: t.tender_id,
+    title: t.title,
+    buyer: t.buyer,
+    reference_no: t.reference_no,
+    jurisdiction: t.jurisdiction,
+    status: t.status,
+    critical: t.critical,
+    key_epoch: t.key_epoch,
+    published_sections: publishedSections,
+    total_sections: world.desk.sections.length,
+    published_versions: publishedVersions,
+    created_at: t.created_at,
+  };
+}
+
+function handleListWorkpacks(world: MemoryWorld) {
+  const list: WireWorkpackSummary[] = [];
+  if (world.session.current_tender_id !== null) {
+    list.push(primaryWorkpackSummary(world));
+  }
+  for (const extra of world.extraWorkpacks ?? []) {
+    if (!list.some((item) => item.tender_id === extra.tender_id)) {
+      list.push(extra);
+    }
+  }
+  list.sort((a, b) => b.created_at - a.created_at || a.tender_id.localeCompare(b.tender_id));
+  return {
+    transport_mode: "hosted_api" as const,
+    current_tender_id: world.session.current_tender_id,
+    workpacks: list,
+  };
+}
+
+function handleSyncWorkpack(world: MemoryWorld) {
+  const offline = !world.sync.online;
+  if (!offline) {
+    world.sync.last_synced_at = SAMPLE_NOW;
+  }
+  const publishedVersions = world.desk.sections.reduce((acc, sec) => acc + sec.versions.length, 0);
+  return {
+    sync: world.sync,
+    pushed_objects: offline ? 0 : Math.max(1, publishedVersions),
+    pulled_events: offline ? 0 : world.desk.requirements.length,
+    pulled_sections: offline ? 0 : publishedVersions,
+    failed_workpacks: 0,
+    offline,
+  };
+}
+
+function decodeBase64Length(contentBase64: string): number {
+  const trimmed = contentBase64.trim();
+  if (!trimmed || trimmed.length > 5_600_000 || trimmed.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+    throw refusal("invalid");
+  }
+  try {
+    const raw = atob(trimmed);
+    if (raw.length === 0 || raw.length > 4 * 1024 * 1024) throw refusal("invalid");
+    return raw.length;
+  } catch {
+    throw refusal("invalid");
+  }
+}
+
+function handlePublishSectionVersion(
+  world: MemoryWorld,
+  args: Record<string, unknown> | undefined,
+  nextSeq: () => number,
+) {
+  const ws = ownWorkspace(world);
+  const isPublished =
+    ws.section.status === "published" || ws.section.status === "with_authority" || ws.section.status === "reviewed";
+  if (!isPublished) throw refusal("not_allowed");
+  const contentBase64 = String(args?.contentBase64 ?? "");
+  const sizeBytes = decodeBase64Length(contentBase64);
+  const prev = ws.section.versions.at(-1);
+  const nextVersionSeq = (prev?.seq ?? 0) + 1;
+  const tag = (0x90 + nextSeq()).toString(16).padStart(2, "0").slice(-2);
+  const versionId = hash(tag);
+  const nextVersion = {
+    version_id: versionId,
+    seq: nextVersionSeq,
+    author_key_id: world.session.key_id,
+    parent_version_id: prev?.version_id ?? null,
+    created_at: SAMPLE_NOW,
+  };
+  ws.section.versions = [...ws.section.versions, nextVersion];
+  const deskSec = world.desk.sections.find((sec) => sec.section_id === ws.section.section_id);
+  if (deskSec) deskSec.versions = [...ws.section.versions];
+  world.drafts ??= {};
+  world.drafts[versionId] = {
+    content_base64: contentBase64.trim(),
+    sha256: deterministicHashHex(contentBase64.trim()),
+    size_bytes: sizeBytes,
+  };
+  return ws;
+}
+
+function handleDownloadSectionVersion(world: MemoryWorld, args: Record<string, unknown> | undefined): WireSectionDraft {
+  const versionId = String(args?.versionId ?? "");
+  let matchedSection: Section | undefined;
+  let matchedVersion: Section["versions"][number] | undefined;
+  for (const sec of world.desk.sections) {
+    const found = sec.versions.find((v) => v.version_id === versionId);
+    if (found) {
+      matchedSection = sec;
+      matchedVersion = found;
+      break;
+    }
+  }
+  if (!matchedSection || !matchedVersion) throw refusal("not_found");
+  if (world.session.role === "department_lead" && matchedSection.owner_key_id !== world.session.key_id) {
+    throw refusal("not_allowed");
+  }
+  const stored = world.drafts?.[versionId];
+  if (!stored) throw refusal("not_found");
+  return {
+    tender_id: world.desk.tender.tender_id,
+    section_id: matchedSection.section_id,
+    department: matchedSection.department,
+    version_id: matchedVersion.version_id,
+    seq: matchedVersion.seq,
+    created_at: matchedVersion.created_at,
+    sha256: stored.sha256,
+    size_bytes: stored.size_bytes,
+    content_base64: stored.content_base64,
+  };
+}
+
+function handleCreateWorkpack(
+  world: MemoryWorld,
+  args: Record<string, unknown> | undefined,
+  nextSeq: () => number,
+): WireWorkpackSummary {
+  if (world.session.role === "department_lead") throw refusal("not_allowed");
+  const title = String(args?.title ?? "").trim();
+  if (!title) throw refusal("invalid");
+  const buyer = typeof args?.buyer === "string" && args.buyer.trim() ? args.buyer.trim() : null;
+  const referenceNo = typeof args?.referenceNo === "string" && args.referenceNo.trim() ? args.referenceNo.trim() : null;
+  const jurisdiction =
+    typeof args?.jurisdiction === "string" && args.jurisdiction.trim() ? args.jurisdiction.trim() : null;
+  const tag = (0x50 + nextSeq()).toString(16).padStart(2, "0").slice(-2);
+  const summary: WireWorkpackSummary = {
+    tender_id: hash(tag),
+    title,
+    buyer,
+    reference_no: referenceNo,
+    jurisdiction,
+    status: "draft",
+    critical: false,
+    key_epoch: 1,
+    published_sections: 0,
+    total_sections: 5,
+    published_versions: 0,
+    created_at: SAMPLE_NOW + nextSeq(),
+  };
+  world.extraWorkpacks ??= [];
+  world.extraWorkpacks.unshift(summary);
+  return summary;
+}
+
+function handleJoinWorkpack(world: MemoryWorld, args: Record<string, unknown> | undefined): WireWorkpackSummary {
+  const tenderId = String(args?.tenderId ?? "");
+  if (!/^[0-9a-f]{64}$/.test(tenderId)) throw refusal("invalid");
+  if (tenderId === world.desk.tender.tender_id) {
+    world.session.current_tender_id = tenderId;
+    return primaryWorkpackSummary(world);
+  }
+  const existing = (world.extraWorkpacks ?? []).find((w) => w.tender_id === tenderId);
+  if (existing) {
+    world.session.current_tender_id = existing.tender_id;
+    return existing;
+  }
+  throw refusal("not_found");
+}
+
 export function memoryCore(world: MemoryWorld): MemoryCore {
   const calls: MemoryCore["calls"] = [];
   let seq = 1;
@@ -1706,6 +1946,18 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       checkTenderId(world, args);
       return handleGenerateOnlineDraft(world, args, nextSeq);
     },
+    list_workpacks: () => handleListWorkpacks(world),
+    sync_workpack: () => handleSyncWorkpack(world),
+    publish_section_version: (args) => {
+      checkTenderId(world, args);
+      return handlePublishSectionVersion(world, args, nextSeq);
+    },
+    download_section_version: (args) => {
+      checkTenderId(world, args);
+      return handleDownloadSectionVersion(world, args);
+    },
+    create_workpack: (args) => handleCreateWorkpack(world, args, nextSeq),
+    join_workpack: (args) => handleJoinWorkpack(world, args),
   };
   const transport: Transport = async (command, args) => {
     calls.push({ command, args });

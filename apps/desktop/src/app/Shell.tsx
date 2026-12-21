@@ -4,13 +4,14 @@ import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useState } 
 import { useTranslation } from "react-i18next";
 import { ContractError, CoreRefusal } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
+import { TenderId } from "../bindings/schema";
 import { useApi, useNow, useSampleController, useSession } from "../shared/core";
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { Button } from "../shared/ui/button";
 import { Field, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
-import { InlineAlert } from "../shared/ui/notice";
+import { InlineAlert, StatusRegion } from "../shared/ui/notice";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 
 const STALE_AFTER = 24 * 3_600_000;
@@ -20,37 +21,71 @@ function SyncIndicator() {
   const api = useApi();
   const session = useSession();
   const now = useNow();
+  const queryClient = useQueryClient();
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const { data } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus(), refetchInterval: 30_000 });
+  const syncMutation = useMutation({
+    mutationFn: () => api.syncWorkpack(),
+    onSuccess: (result) => {
+      setSyncError(null);
+      queryClient.setQueryData(["sync"], result.sync);
+      void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
+      void queryClient.invalidateQueries({ queryKey: ["desk"] });
+      void queryClient.invalidateQueries({ queryKey: ["my-section"] });
+      void queryClient.invalidateQueries({ queryKey: ["operations"] });
+      setSyncNotice(
+        result.offline
+          ? t("header.syncOffline")
+          : t("header.syncDone", {
+              pushed: formatCount(result.pushed_objects, asLanguage(i18n.language)),
+              events: formatCount(result.pulled_events, asLanguage(i18n.language)),
+              sections: formatCount(result.pulled_sections, asLanguage(i18n.language)),
+            }),
+      );
+    },
+    onError: () => {
+      setSyncNotice(null);
+      setSyncError(t("header.syncFailed"));
+    },
+  });
   const lng = asLanguage(i18n.language);
   const zone = session.time_zone;
   const at = data?.last_synced_at ?? null;
   const stale = data !== undefined && (at === null || now - at > STALE_AFTER);
   return (
-    <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
-      {data && !data.online && (
-        <span className="inline-flex items-center gap-1 font-semibold text-mid">
-          <AlertIcon />
-          {t("header.offline")}
-        </span>
-      )}
-      {stale && (
-        <span className="inline-flex items-center gap-1 font-semibold text-mid">
-          <AlertIcon />
-          {t("header.stale")}
-        </span>
-      )}
-      {data && (
-        <span>
-          {at === null
-            ? t("header.neverSynced")
-            : t(stale ? "header.lastSyncedAgo" : "header.lastSynced", {
-                time: formatRecent(at, now, zone, lng),
-                city: zoneCity(zone, lng),
-                age: formatDaysAgo(at, now, lng),
-              })}
-        </span>
-      )}
-    </p>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
+      <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {data && !data.online && (
+          <span className="inline-flex items-center gap-1 font-semibold text-mid">
+            <AlertIcon />
+            {t("header.offline")}
+          </span>
+        )}
+        {stale && (
+          <span className="inline-flex items-center gap-1 font-semibold text-mid">
+            <AlertIcon />
+            {t("header.stale")}
+          </span>
+        )}
+        {data && (
+          <span>
+            {at === null
+              ? t("header.neverSynced")
+              : t(stale ? "header.lastSyncedAgo" : "header.lastSynced", {
+                  time: formatRecent(at, now, zone, lng),
+                  city: zoneCity(zone, lng),
+                  age: formatDaysAgo(at, now, lng),
+                })}
+          </span>
+        )}
+        {syncNotice && <span className="font-medium text-ink text-xs">{syncNotice}</span>}
+        {syncError && <span className="font-medium text-nogo text-xs">{syncError}</span>}
+      </p>
+      <Button type="button" disabled={syncMutation.isPending} onClick={() => syncMutation.mutate()}>
+        {syncMutation.isPending ? t("header.syncing") : t("header.syncNow")}
+      </Button>
+    </div>
   );
 }
 
@@ -253,14 +288,42 @@ function ThemeToggle() {
 
 function Nav() {
   const { t } = useTranslation();
+  const api = useApi();
   const session = useSession();
+  const navigate = useNavigate();
+  const wpSelectId = useId();
+  const { data: overview } = useQuery({ queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() });
   const tenderId = session.current_tender_id;
+  const workpacks = overview?.workpacks ?? [];
+  const defaultScreen = SCREENS_BY_ROLE[session.role][0];
   return (
     <nav
       aria-label={t("app.screens")}
       className="flex flex-wrap items-center gap-x-6 gap-y-2 border-rule-strong border-b bg-sheet px-3 py-2 md:flex-col md:flex-nowrap md:items-stretch md:gap-6 md:border-r md:border-b-0 md:py-4"
     >
       <p className="px-2 font-semibold text-lg tracking-tight">{t("app.name")}</p>
+      {workpacks.length > 1 && tenderId !== null && (
+        <div className="flex flex-col gap-1 px-2 text-xs">
+          <label htmlFor={wpSelectId} className="font-medium text-ink-2">
+            {t("header.workpackLabel")}
+          </label>
+          <SelectInput
+            id={wpSelectId}
+            surface="sheet"
+            value={tenderId}
+            onChange={(e) => {
+              const nextId = e.target.value as TenderId;
+              void navigate({ to: `/tenders/$tenderId/${defaultScreen}`, params: { tenderId: nextId } });
+            }}
+          >
+            {workpacks.map((wp) => (
+              <option key={wp.tender_id} value={wp.tender_id}>
+                {wp.title}
+              </option>
+            ))}
+          </SelectInput>
+        </div>
+      )}
       {tenderId !== null && (
         <ul className="flex flex-wrap gap-1 md:flex-col">
           {SCREENS_BY_ROLE[session.role].map((screen) => (
@@ -321,12 +384,69 @@ export function Shell() {
 
 export function NoTender() {
   const { t } = useTranslation();
+  const api = useApi();
+  const session = useSession();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [joinId, setJoinId] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinNotice, setJoinNotice] = useState<string | null>(null);
+
+  const joinMutation = useMutation({
+    mutationFn: (rawId: string) => api.joinWorkpack({ tenderId: TenderId.parse(rawId.trim().toLowerCase()) }),
+    onSuccess: async (summary) => {
+      setJoinError(null);
+      setJoinId("");
+      setJoinNotice(t("workpack.joinedNotice", { title: summary.title, id: summary.tender_id.slice(0, 12) }));
+      await queryClient.invalidateQueries({ queryKey: ["session"] });
+      await queryClient.invalidateQueries({ queryKey: ["workpacks"] });
+      const defaultScreen = SCREENS_BY_ROLE[session.role][0];
+      await navigate({ to: `/tenders/$tenderId/${defaultScreen}`, params: { tenderId: summary.tender_id } });
+    },
+    onError: () => {
+      setJoinNotice(null);
+      setJoinError(t("noTender.joinFailed"));
+    },
+  });
+
+  const handleJoin = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = joinId.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(cleaned)) {
+      setJoinError(t("noTender.joinFailed"));
+      return;
+    }
+    joinMutation.mutate(cleaned);
+  };
+
   return (
-    <section aria-labelledby="no-tender" className="flex flex-col gap-2">
-      <h1 id="no-tender" className="font-semibold text-2xl leading-tight">
-        {t("noTender.title")}
-      </h1>
-      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("noTender.body")}</p>
+    <section aria-labelledby="no-tender" className="flex max-w-xl flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <h1 id="no-tender" className="font-semibold text-2xl leading-tight">
+          {t("noTender.title")}
+        </h1>
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("noTender.body")}</p>
+      </div>
+      <form onSubmit={handleJoin} className="flex flex-col gap-3 border border-rule-strong bg-sheet p-4">
+        <h2 className="font-semibold text-sm">{t("noTender.joinTitle")}</h2>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label={t("noTender.joinIdLabel")} className="min-w-0 flex-1">
+            <TextInput
+              type="text"
+              value={joinId}
+              onChange={(e) => setJoinId(e.target.value)}
+              maxLength={64}
+              placeholder="01010101…"
+              className="w-full font-mono text-xs"
+            />
+          </Field>
+          <Button type="submit" disabled={joinMutation.isPending}>
+            {t("noTender.joinButton")}
+          </Button>
+        </div>
+        <StatusRegion tone="go" message={joinNotice} />
+        <InlineAlert message={joinError} />
+      </form>
     </section>
   );
 }

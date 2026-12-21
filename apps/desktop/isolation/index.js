@@ -6,7 +6,9 @@ const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const REQ_STATUS = new Set(["extracted", "assigned", "in_progress", "met", "partly_met", "not_met", "not_found"]);
 const EVIDENCE_FORM = new Set(["extract", "whole_file"]);
 const MAX_DIRECTORY_BYTES = 64 * 1024;
+const MAX_DRAFT_BASE64_LENGTH = 5_600_000;
 const MAX_TEXT_LENGTH = 200;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_MEDIUM_TEXT_LENGTH = 512;
 const isId = (value) => typeof value === "string" && UUID.test(value);
 const isSha256Hex = (value) => typeof value === "string" && HASH.test(value);
@@ -47,6 +49,12 @@ const isReqStatus = (value) => typeof value === "string" && REQ_STATUS.has(value
 const isEvidenceForm = (value) => typeof value === "string" && EVIDENCE_FORM.has(value);
 const isDate = (value) => typeof value === "string" && PLAIN_DATE.test(value);
 const isOptDate = (value) => value === null || isDate(value);
+const isBase64Draft = (value) =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= MAX_DRAFT_BASE64_LENGTH &&
+  value.length % 4 === 0 &&
+  BASE64_PATTERN.test(value);
 
 const ARGUMENTS = {
   session: {},
@@ -137,6 +145,25 @@ const ARGUMENTS = {
     redactions: isUint,
     previewConfirmed: isBool,
     saveAsSuggestion: isBool,
+  },
+  list_workpacks: {},
+  sync_workpack: {},
+  publish_section_version: {
+    tenderId: isSha256Hex,
+    contentBase64: isBase64Draft,
+  },
+  download_section_version: {
+    tenderId: isSha256Hex,
+    versionId: isSha256Hex,
+  },
+  create_workpack: {
+    title: isNonEmptyShortText,
+    buyer: isOptShortText,
+    referenceNo: isOptShortText,
+    jurisdiction: isOptShortText,
+  },
+  join_workpack: {
+    tenderId: isSha256Hex,
   },
 };
 

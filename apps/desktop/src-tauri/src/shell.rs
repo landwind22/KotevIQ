@@ -2,7 +2,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kotev_domain::ids::{DocId, ReqId, SuggestionId, WorkpackId};
+use kotev_domain::ids::{DocId, ReqId, SuggestionId, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
 use serde::{Deserialize, Serialize};
@@ -563,6 +563,63 @@ async fn generate_online_draft(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+async fn list_workpacks(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::list_workpacks_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn sync_workpack(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::sync_workpack_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn publish_section_version(
+    core: State<'_, Core>,
+    tender_id: String,
+    content_base64: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.publish_section_version_view(tender_id, &content_base64)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn download_section_version(
+    core: State<'_, Core>,
+    tender_id: String,
+    version_id: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let version_id: VersionId = parse(&version_id)?;
+    on_core(core, move |app| app.download_section_version_view(tender_id, version_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_workpack(
+    core: State<'_, Core>,
+    title: String,
+    buyer: Option<String>,
+    reference_no: Option<String>,
+    jurisdiction: Option<String>,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| {
+        app.create_workpack_view(&title, buyer.as_deref(), reference_no.as_deref(), jurisdiction.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn join_workpack(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.join_workpack_view(tender_id)).await
+}
+
 /// The only two programs the app may start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sidecar {
@@ -676,7 +733,13 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         mode_b_status,
         configure_mode_b,
         preview_online_draft,
-        generate_online_draft
+        generate_online_draft,
+        list_workpacks,
+        sync_workpack,
+        publish_section_version,
+        download_section_version,
+        create_workpack,
+        join_workpack
     ])
 }
 
@@ -770,5 +833,11 @@ mod tests {
         assert!(ts.contains("configure_mode_b"));
         assert!(ts.contains("preview_online_draft"));
         assert!(ts.contains("generate_online_draft"));
+        assert!(ts.contains("list_workpacks"));
+        assert!(ts.contains("sync_workpack"));
+        assert!(ts.contains("publish_section_version"));
+        assert!(ts.contains("download_section_version"));
+        assert!(ts.contains("create_workpack"));
+        assert!(ts.contains("join_workpack"));
     }
 }

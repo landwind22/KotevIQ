@@ -36,6 +36,7 @@ import {
   ReadinessDetail,
   type ReqId,
   type RequirementStatus,
+  SectionDraft,
   SectionWorkspace,
   Session,
   type Sha256Hex,
@@ -46,6 +47,10 @@ import {
   type TenderId,
   type TenderOutcome,
   ThisPc,
+  type VersionId,
+  WorkpackSummary,
+  WorkpackSyncResult,
+  WorkpacksOverview,
 } from "./schema";
 
 /** Sends one named command to the core and resolves with its raw JSON reply. */
@@ -171,6 +176,17 @@ export interface Api {
     previewConfirmed: boolean;
     saveAsSuggestion: boolean;
   }): Promise<OnlineDraftResult>;
+  listWorkpacks(): Promise<WorkpacksOverview>;
+  syncWorkpack(): Promise<WorkpackSyncResult>;
+  publishSectionVersion(args: { tenderId: TenderId; contentBase64: string }): Promise<SectionWorkspace>;
+  downloadSectionVersion(args: { tenderId: TenderId; versionId: VersionId }): Promise<SectionDraft>;
+  createWorkpack(args: {
+    title: string;
+    buyer: string | null;
+    referenceNo: string | null;
+    jurisdiction: string | null;
+  }): Promise<WorkpackSummary>;
+  joinWorkpack(args: { tenderId: TenderId }): Promise<WorkpackSummary>;
 }
 
 export class ContractError extends Error {
@@ -259,5 +275,11 @@ export function createApi(raw: Transport): Api {
     configureModeB: (args) => call(transport, ModeBStatus, "configure_mode_b", args),
     previewOnlineDraft: (args) => call(transport, OnlineDraftPreview, "preview_online_draft", args),
     generateOnlineDraft: (args) => call(transport, OnlineDraftResult, "generate_online_draft", args),
+    listWorkpacks: () => call(transport, WorkpacksOverview, "list_workpacks"),
+    syncWorkpack: () => call(transport, WorkpackSyncResult, "sync_workpack"),
+    publishSectionVersion: (args) => call(transport, SectionWorkspace, "publish_section_version", args),
+    downloadSectionVersion: (args) => call(transport, SectionDraft, "download_section_version", args),
+    createWorkpack: (args) => call(transport, WorkpackSummary, "create_workpack", args),
+    joinWorkpack: (args) => call(transport, WorkpackSummary, "join_workpack", args),
   };
 }

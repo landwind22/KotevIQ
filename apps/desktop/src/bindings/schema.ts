@@ -14,7 +14,7 @@ export const ReqId = uuid7.brand<"ReqId">();
 const KeyId = uuid7.brand<"KeyId">();
 export const DocId = uuid7.brand<"DocId">();
 const OrgId = uuid7.brand<"OrgId">();
-const VersionId = hashName.brand<"VersionId">();
+export const VersionId = hashName.brand<"VersionId">();
 const MissingItemId = uuid7.brand<"MissingItemId">();
 const EvidenceId = uuid7.brand<"EvidenceId">();
 const DeviceId = uuid7.brand<"DeviceId">();
@@ -1025,6 +1025,50 @@ export const OnlineDraftResult = z.strictObject({
   suggestion_id: SuggestionId.nullable(),
 });
 
+const WorkpackTransportMode = z.enum(["hosted_api", "shared_folder"]);
+
+export const WorkpackSummary = z.strictObject({
+  tender_id: TenderId,
+  title: NonEmptyText,
+  buyer: z.string().nullable(),
+  reference_no: z.string().nullable(),
+  jurisdiction: z.string().nullable(),
+  status: TenderStatus,
+  critical: z.boolean(),
+  key_epoch: z.int().min(1),
+  published_sections: z.int().min(0),
+  total_sections: z.int().min(0),
+  published_versions: z.int().min(0),
+  created_at: UtcMillis,
+});
+
+export const WorkpacksOverview = z.strictObject({
+  transport_mode: WorkpackTransportMode,
+  current_tender_id: TenderId.nullable(),
+  workpacks: z.array(WorkpackSummary),
+});
+
+export const WorkpackSyncResult = z.strictObject({
+  sync: SyncStatus,
+  pushed_objects: z.int().min(0),
+  pulled_events: z.int().min(0),
+  pulled_sections: z.int().min(0),
+  failed_workpacks: z.int().min(0),
+  offline: z.boolean(),
+});
+
+export const SectionDraft = z.strictObject({
+  tender_id: TenderId,
+  section_id: SectionId,
+  department: Department,
+  version_id: VersionId,
+  seq: z.int().min(1),
+  created_at: UtcMillis,
+  sha256: Sha256Hex,
+  size_bytes: z.int().min(1),
+  content_base64: z.string().min(1),
+});
+
 export const CalendarIcs = NonEmptyText;
 export const AuditLogJson = NonEmptyText;
 export type ExportFormat = "csv" | "json";
@@ -1063,3 +1107,8 @@ export type ModeBStatus = z.infer<typeof ModeBStatus>;
 export type OnlineDraftReason = z.infer<typeof OnlineDraftReason>;
 export type OnlineDraftPreview = z.infer<typeof OnlineDraftPreview>;
 export type OnlineDraftResult = z.infer<typeof OnlineDraftResult>;
+export type VersionId = z.infer<typeof VersionId>;
+export type WorkpackSummary = z.infer<typeof WorkpackSummary>;
+export type WorkpacksOverview = z.infer<typeof WorkpacksOverview>;
+export type WorkpackSyncResult = z.infer<typeof WorkpackSyncResult>;
+export type SectionDraft = z.infer<typeof SectionDraft>;

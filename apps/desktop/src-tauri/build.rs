@@ -44,6 +44,12 @@ const COMMANDS: &[&str] = &[
     "configure_mode_b",
     "preview_online_draft",
     "generate_online_draft",
+    "list_workpacks",
+    "sync_workpack",
+    "publish_section_version",
+    "download_section_version",
+    "create_workpack",
+    "join_workpack",
 ];
 
 #[cfg(feature = "shell")]

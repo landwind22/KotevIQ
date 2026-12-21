@@ -598,6 +598,36 @@ impl App {
         Ok(workpack_id)
     }
 
+    /// Joins an existing Work Pack by its 64-hex ID (essential for hosted Work Pack API mode
+    /// where Work Pack IDs cannot be directory-listed, and also works with shared folders).
+    /// Pulls the directory, key grants, events, and section files, then remembers the Work Pack
+    /// only once a live decrypted tender is present in the store.
+    pub fn join_work_pack(&self, workpack_id: WorkpackId) -> Result<PullReport, AppError> {
+        let _ = self.actor()?;
+        if self.store.shredded(workpack_id)?.is_some() {
+            return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
+        }
+        let pulled = self.sync.pull(workpack_id)?;
+        if self.store.shredded(workpack_id)?.is_some() {
+            purge_release_files(&self.data_dir, workpack_id)?;
+            self.forget_workpack(workpack_id)?;
+            return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
+        }
+        let state = self.service.view(workpack_id)?.state;
+        if state.tender.is_none() {
+            if pulled.waiting.iter().any(|(_, e)| e.kind == PortErrorKind::Unavailable) {
+                return Err(PortError::new(PortErrorKind::Unavailable, "work pack transport unavailable").into());
+            }
+            return Err(PortError::new(PortErrorKind::NotFound, "work pack not found or no key grant yet").into());
+        }
+        self.remember(workpack_id)?;
+        let mut local = self.lock_local()?;
+        local.last_synced_at = Some(self.clock.now());
+        save_local(&self.data_dir, &local)?;
+        *self.lock_last_sync_offline() = false;
+        Ok(pulled)
+    }
+
     /// Runs one command as this PC's key holder. A new tender and a section version have
     /// commands of their own, because each needs a key or a file before its event.
     pub fn execute(&self, workpack_id: WorkpackId, body: EventBody) -> Result<EventId, AppError> {
@@ -1533,6 +1563,9 @@ impl App {
     }
 
     /// Opens a fresh tender for the pinned organisation with the supplied section assignments.
+    /// Names the organisation's active Authority PC as the tender's sequencer so Authority acts
+    /// (`DeadlineConfirmed`, `ApprovalReleased`, key rotations) are valid even when a Bid Manager
+    /// opens the Work Pack.
     pub fn create_tender_for_org(
         &self,
         title: NonEmptyText,
@@ -1542,15 +1575,16 @@ impl App {
         sections: Vec<SectionSeed>,
     ) -> Result<WorkpackId, AppError> {
         let dir = self.org.current()?;
-        let created = TenderCreated {
-            org_id: dir.org_id(),
-            sequencer: self.device_id(),
-            title,
-            buyer,
-            reference_no,
-            jurisdiction,
-            sections,
-        };
+        let sequencer = dir
+            .entries()
+            .iter()
+            .find(|e| {
+                e.status == kotev_crypto::directory::DeviceStatus::Active
+                    && e.role == kotev_domain::org::Role::Authority
+            })
+            .map_or_else(|| self.device_id(), |e| e.device.device_id);
+        let created =
+            TenderCreated { org_id: dir.org_id(), sequencer, title, buyer, reference_no, jurisdiction, sections };
         self.open_work_pack(created)
     }
 

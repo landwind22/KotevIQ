@@ -29,6 +29,7 @@ pub mod secrets;
 #[cfg(feature = "shell")]
 pub mod shell;
 pub mod views;
+pub mod workpacks;
 
 use std::process::ExitCode;
 

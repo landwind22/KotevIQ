@@ -4,6 +4,7 @@ import type { AuthorityDesk, PlainDate, Requirement, ScoreLine, SectionReadiness
 import { useNow } from "../../shared/core";
 import {
   asLanguage,
+  formatCount,
   formatPercent,
   formatPlainDate,
   formatWeight,
@@ -17,6 +18,7 @@ import { Expiry } from "../../shared/ui/expiry";
 import { AlertIcon, BlockedIcon } from "../../shared/ui/icons";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { SectionVersionsTable } from "../../shared/ui/workpack-drafts";
 
 type Row = SectionReadiness & { section: AuthorityDesk["sections"][number] | undefined; lead: string | undefined };
 
@@ -173,6 +175,12 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
           </tbody>
         </DataTable>
       )}
+      {row.section && (
+        <section className="flex flex-col gap-2 border-rule border-t pt-3">
+          <h3 className="font-semibold text-sm">{t("workpack.versionsHeading")}</h3>
+          <SectionVersionsTable tenderId={desk.tender.tender_id} versions={row.section.versions} />
+        </section>
+      )}
     </DrawerPortal>
   );
 }
@@ -213,6 +221,15 @@ export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
                 <span className="block font-normal text-ink-2 text-xs">
                   {row.lead}
                   {row.section && `, ${t(`sectionStatus.${row.section.status}`)}`}
+                  {row.section && row.section.versions.length > 0 && (
+                    <>
+                      {" · "}
+                      {t("workpack.versionCount", {
+                        count: row.section.versions.length,
+                        n: formatCount(row.section.versions.length, lng),
+                      })}
+                    </>
+                  )}
                 </span>
               </th>
               <td className={`${TD_CLASS} align-middle`}>

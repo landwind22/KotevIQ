@@ -278,4 +278,17 @@ describe("Authority Desk home", () => {
     expect(screen.getByText(/^Échéance mer\. 10 mars 2027.* 16:00 .* à Lagos$/)).toBeTruthy();
     expect(screen.getByText(/chez vous \(Londres\)$/)).toBeTruthy();
   });
+
+  it("lets authority inspect and download published department drafts from the section drawer", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: DESK });
+    expect(within(sectionRow("QA/QC")).getByText(/1 draft/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "QA/QC 87%: show the requirements behind this score" }));
+    const dialog = screen.getByRole("dialog", { name: "Why QA/QC scored 87%" });
+    expect(within(dialog).getByText("Published Work Pack versions")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Download draft" }));
+    expect(await within(dialog).findByText(/Decrypted draft v1 verified/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "download_section_version")).toBe(true);
+    await expectNoAxeViolations();
+  });
 });

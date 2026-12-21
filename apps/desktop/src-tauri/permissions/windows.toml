@@ -43,6 +43,12 @@ permissions = [
   "allow-configure-mode-b",
   "allow-preview-online-draft",
   "allow-generate-online-draft",
+  "allow-list-workpacks",
+  "allow-sync-workpack",
+  "allow-publish-section-version",
+  "allow-download-section-version",
+  "allow-create-workpack",
+  "allow-join-workpack",
 ]
 
 [[set]]
@@ -60,4 +66,7 @@ permissions = [
   "allow-mode-b-status",
   "allow-preview-online-draft",
   "allow-generate-online-draft",
+  "allow-list-workpacks",
+  "allow-sync-workpack",
+  "allow-download-section-version",
 ]

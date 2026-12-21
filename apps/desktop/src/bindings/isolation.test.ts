@@ -211,6 +211,15 @@ describe("the isolation hook", () => {
           saveAsSuggestion: false,
         },
       },
+      { cmd: "list_workpacks", payload: {} },
+      { cmd: "sync_workpack", payload: {} },
+      { cmd: "publish_section_version", payload: { tenderId, contentBase64: "SGVsbG8gd29ybGQ=" } },
+      { cmd: "download_section_version", payload: { tenderId, versionId: "d".repeat(64) } },
+      {
+        cmd: "create_workpack",
+        payload: { title: "Pipeline Expansion", buyer: "Operator", referenceNo: "ITT-2027", jurisdiction: "Nigeria" },
+      },
+      { cmd: "join_workpack", payload: { tenderId } },
     ]) {
       expect(hook(message)).toEqual(message);
     }
@@ -278,6 +287,13 @@ describe("the isolation hook", () => {
           saveAsSuggestion: false,
         },
       },
+      { cmd: "list_workpacks", payload: { extra: true } },
+      { cmd: "sync_workpack", payload: { tenderId } },
+      { cmd: "publish_section_version", payload: { tenderId, contentBase64: "" } },
+      { cmd: "publish_section_version", payload: { tenderId, contentBase64: "not-base64!" } },
+      { cmd: "download_section_version", payload: { tenderId, versionId: "/etc/passwd" } },
+      { cmd: "create_workpack", payload: { title: "   ", buyer: null, referenceNo: null, jurisdiction: null } },
+      { cmd: "join_workpack", payload: { tenderId: "short" } },
       { cmd: "unknown_unregistered_command", payload: {} },
     ]) {
       expect(hook(bad).cmd).toBe("refused_by_isolation");

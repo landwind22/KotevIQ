@@ -29,6 +29,7 @@ import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
+import { fileToBase64, SectionVersionsTable } from "../../shared/ui/workpack-drafts";
 
 const EDITABLE_STATUSES: readonly RequirementStatus[] = ["in_progress", "met", "partly_met", "not_met", "not_found"];
 
@@ -682,6 +683,94 @@ function HeritageSearchPanel({
   );
 }
 
+function WorkpackDraftsPanel({
+  tenderId,
+  sectionKey,
+  workspace,
+  isPublished,
+}: {
+  tenderId: TenderId;
+  sectionKey: readonly unknown[];
+  workspace: SectionWorkspace;
+  isPublished: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
+
+  const publishDraftMutation = useMutation({
+    mutationFn: async (chosen: File) => {
+      const contentBase64 = await fileToBase64(chosen);
+      return api.publishSectionVersion({ tenderId, contentBase64 });
+    },
+    onSuccess: (updated) => {
+      setErrorMsg(null);
+      setFile(null);
+      if (inputRef.current) inputRef.current.value = "";
+      queryClient.setQueryData(sectionKey, updated);
+      void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
+      const latest = updated.section.versions.at(-1);
+      if (latest) {
+        setNotice(
+          t("workpack.draftPublished", {
+            seq: formatCount(latest.seq, lng),
+            hash: latest.version_id.slice(0, 12),
+          }),
+        );
+      }
+    },
+    onError: (error) => {
+      setNotice(null);
+      if (error instanceof CoreRefusal && error.code === "not_allowed") {
+        setErrorMsg(t("workpack.draftPrivateBlocked"));
+      } else if (error instanceof Error && error.message === "draft_size_out_of_range") {
+        setErrorMsg(t("workpack.draftTooLarge"));
+      } else {
+        setErrorMsg(t("workpack.draftPublishFailed"));
+      }
+    },
+  });
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (file !== null) publishDraftMutation.mutate(file);
+  };
+
+  return (
+    <Panel title={t("workpack.draftsTitle")} subtitle={t("workpack.draftsSubtitle")}>
+      <form onSubmit={handleSubmit} className="flex flex-wrap items-end gap-3 text-xs">
+        <Field label={t("workpack.uploadFileLabel")} htmlFor={inputId}>
+          <input
+            id={inputId}
+            ref={inputRef}
+            type="file"
+            disabled={!isPublished || publishDraftMutation.isPending}
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            className="text-sm file:mr-2 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet disabled:opacity-60"
+          />
+        </Field>
+        <Button type="submit" disabled={!isPublished || file === null || publishDraftMutation.isPending}>
+          {publishDraftMutation.isPending ? t("workpack.publishing") : t("workpack.publishDraftButton")}
+        </Button>
+      </form>
+      {!isPublished && <p className="text-ink-2 text-xs">{t("workpack.draftPrivateBlocked")}</p>}
+      <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={errorMsg} />
+      <div className="flex flex-col gap-2 border-rule border-t pt-3">
+        <h3 className="font-semibold text-sm">{t("workpack.versionsHeading")}</h3>
+        <SectionVersionsTable tenderId={tenderId} versions={workspace.section.versions} />
+      </div>
+    </Panel>
+  );
+}
+
 /** A department lead's own section: requirements, C-04 updates, hybrid heritage search, and FR-86 publishing. */
 export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
@@ -778,6 +867,12 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
           </ul>
         )}
       </Panel>
+      <WorkpackDraftsPanel
+        tenderId={tenderId}
+        sectionKey={sectionKey}
+        workspace={workspace}
+        isPublished={isPublished}
+      />
       <HeritageSearchPanel tenderId={tenderId} sectionKey={sectionKey} ownedRequirements={ownedLive} />
       <OnlineDraftPanel tenderId={tenderId} requirements={ownedLive} saveAsSuggestion={false} />
     </div>

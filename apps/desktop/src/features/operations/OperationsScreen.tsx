@@ -3,15 +3,16 @@ import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
-import type {
-  DocId,
-  IndexSummary,
-  IngestResult,
-  InterrogationAnswer,
-  ModeBStatus,
-  OperationsOverview,
+import {
+  type DocId,
+  type IndexSummary,
+  type IngestResult,
+  type InterrogationAnswer,
+  type ModeBStatus,
+  type OperationsOverview,
   TenderId,
-  TenderOutcome,
+  type TenderOutcome,
+  type WorkpacksOverview,
 } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant, formatPercent, type Language } from "../../shared/i18n/format";
@@ -713,6 +714,226 @@ function HeritageFoldersSection({
   );
 }
 
+function WorkpacksTopologySection({
+  activeTenderId,
+  workpacks,
+  lng,
+  onUpdated,
+}: {
+  activeTenderId: TenderId;
+  workpacks: WorkpacksOverview;
+  lng: Language;
+  onUpdated: () => void;
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const navigate = useNavigate();
+  const [title, setTitle] = useState("");
+  const [buyer, setBuyer] = useState("");
+  const [referenceNo, setReferenceNo] = useState("");
+  const [jurisdiction, setJurisdiction] = useState("");
+  const [joinId, setJoinId] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const createMutation = useMutation({
+    mutationFn: () =>
+      api.createWorkpack({
+        title: title.trim(),
+        buyer: buyer.trim() || null,
+        referenceNo: referenceNo.trim() || null,
+        jurisdiction: jurisdiction.trim() || null,
+      }),
+    onSuccess: (summary) => {
+      setErrorMsg(null);
+      setTitle("");
+      setBuyer("");
+      setReferenceNo("");
+      setJurisdiction("");
+      setNotice(t("workpack.createdNotice", { id: summary.tender_id.slice(0, 12) }));
+      onUpdated();
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("workpack.createFailed"));
+    },
+  });
+
+  const joinMutation = useMutation({
+    mutationFn: (rawId: string) => api.joinWorkpack({ tenderId: TenderId.parse(rawId.trim().toLowerCase()) }),
+    onSuccess: (summary) => {
+      setErrorMsg(null);
+      setJoinId("");
+      setNotice(t("workpack.joinedNotice", { title: summary.title, id: summary.tender_id.slice(0, 12) }));
+      onUpdated();
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("workpack.joinFailed"));
+    },
+  });
+
+  const handleCreate = (e: FormEvent) => {
+    e.preventDefault();
+    if (title.trim()) createMutation.mutate();
+  };
+
+  const handleJoin = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = joinId.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(cleaned)) {
+      setErrorMsg(t("workpack.joinFailed"));
+      return;
+    }
+    joinMutation.mutate(cleaned);
+  };
+
+  const copyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setNotice(t("workpack.idCopied"));
+    } catch {
+      setNotice(null);
+    }
+  };
+
+  return (
+    <Panel
+      title={t("workpack.panelTitle")}
+      subtitle={t("workpack.panelSubtitle")}
+      headerAction={
+        <Chip wrap look={{ icon: GoIcon, className: "text-go bg-go-wash border-go" }}>
+          {t(`workpack.transport.${workpacks.transport_mode}`)}
+        </Chip>
+      }
+    >
+      <DataTable>
+        <thead className="border-rule-strong border-b text-ink-2">
+          <tr>
+            <th scope="col" className={TH_CLASS}>
+              {t("workpack.colTender")}
+            </th>
+            <th scope="col" className={TH_CLASS}>
+              {t("workpack.colWorkpackId")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("workpack.colEpoch")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("workpack.colSections")}
+            </th>
+            <th scope="col" className={`${TH_CLASS} text-right`}>
+              {t("workpack.colVersions")}
+            </th>
+            <th scope="col" className={TH_CLASS}>
+              {t("workpack.colActions")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {workpacks.workpacks.map((wp) => (
+            <tr key={wp.tender_id} className="border-rule border-b align-middle last:border-b-0">
+              <th scope="row" className={ROW_TH_CLASS}>
+                <span className="block font-semibold">{wp.title}</span>
+                <span className="block font-normal text-ink-2 text-xs">
+                  {t(`polish.tenderStatus.${wp.status}`)}
+                  {wp.tender_id === activeTenderId && ` · ${t("workpack.activeBadge")}`}
+                </span>
+              </th>
+              <td className={`${TD_CLASS} font-mono text-ink-2 text-xs`}>{wp.tender_id.slice(0, 16)}…</td>
+              <td className={`${TD_CLASS} text-right`}>{formatCount(wp.key_epoch, lng)}</td>
+              <td className={`${TD_CLASS} text-right`}>
+                {formatCount(wp.published_sections, lng)} / {formatCount(wp.total_sections, lng)}
+              </td>
+              <td className={`${TD_CLASS} text-right`}>{formatCount(wp.published_versions, lng)}</td>
+              <td className={`${TD_CLASS} whitespace-nowrap`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" onClick={() => void copyId(wp.tender_id)}>
+                    {t("workpack.copyIdButton")}
+                  </Button>
+                  {wp.tender_id !== activeTenderId && (
+                    <Button
+                      type="button"
+                      onClick={() =>
+                        void navigate({ to: "/tenders/$tenderId/desk", params: { tenderId: wp.tender_id } })
+                      }
+                    >
+                      {t("workpack.openButton")}
+                    </Button>
+                  )}
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </DataTable>
+
+      <div className="grid gap-4 border-rule border-t pt-3 lg:grid-cols-2">
+        <form onSubmit={handleCreate} className="flex flex-col gap-3">
+          <h3 className="font-semibold text-sm">{t("workpack.createTitle")}</h3>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t("workpack.titleLabel")}>
+              <TextInput
+                type="text"
+                required
+                maxLength={160}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </Field>
+            <Field label={t("workpack.buyerLabel")}>
+              <TextInput type="text" maxLength={160} value={buyer} onChange={(e) => setBuyer(e.target.value)} />
+            </Field>
+            <Field label={t("workpack.refLabel")}>
+              <TextInput
+                type="text"
+                maxLength={120}
+                value={referenceNo}
+                onChange={(e) => setReferenceNo(e.target.value)}
+              />
+            </Field>
+            <Field label={t("workpack.jurisdictionLabel")}>
+              <TextInput
+                type="text"
+                maxLength={120}
+                value={jurisdiction}
+                onChange={(e) => setJurisdiction(e.target.value)}
+              />
+            </Field>
+          </div>
+          <div>
+            <Button type="submit" disabled={createMutation.isPending || title.trim().length === 0}>
+              {t("workpack.createButton")}
+            </Button>
+          </div>
+        </form>
+
+        <form onSubmit={handleJoin} className="flex flex-col gap-3">
+          <h3 className="font-semibold text-sm">{t("workpack.joinTitle")}</h3>
+          <Field label={t("workpack.joinIdLabel")}>
+            <TextInput
+              type="text"
+              maxLength={64}
+              value={joinId}
+              onChange={(e) => setJoinId(e.target.value)}
+              placeholder="01010101…"
+              className="w-full font-mono text-xs"
+            />
+          </Field>
+          <div>
+            <Button type="submit" disabled={joinMutation.isPending || joinId.trim().length === 0}>
+              {t("workpack.joinButton")}
+            </Button>
+          </div>
+        </form>
+      </div>
+
+      <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={errorMsg} />
+    </Panel>
+  );
+}
+
 /** Field operations, governance, intake, Q&A interrogation, security posture, and Success Log screen. */
 export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
@@ -740,11 +961,12 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     return Number.isSafeInteger(n) && n >= 0 && n <= 100_000 ? n : null;
   };
 
-  const [{ data: overview }, { data: readiness }, { data: modeB }] = useSuspenseQueries({
+  const [{ data: overview }, { data: readiness }, { data: modeB }, { data: workpacks }] = useSuspenseQueries({
     queries: [
       { queryKey: ["operations", tenderId], queryFn: () => api.operationsOverview({ tenderId }) },
       { queryKey: ["readiness-detail", tenderId], queryFn: () => api.readinessDetail({ tenderId }) },
       { queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() },
+      { queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() },
     ],
   });
 
@@ -755,6 +977,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
     void queryClient.invalidateQueries({ queryKey: ["readiness-detail", tenderId] });
     void queryClient.invalidateQueries({ queryKey: ["mode-b-status"] });
+    void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
   };
 
   const criticalMutation = useMutation({
@@ -838,6 +1061,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       </header>
 
       <StatusRegion message={headerNotice} />
+
+      <WorkpacksTopologySection activeTenderId={tenderId} workpacks={workpacks} lng={lng} onUpdated={invalidateAll} />
 
       <InterrogationSection tenderId={tenderId} lng={lng} />
 

@@ -348,6 +348,26 @@ describe("Operations and governance screen", () => {
     await expectNoAxeViolations();
   });
 
+  it("manages Work Packs topology: lists, creates, and joins Work Packs by ID", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: OPS });
+    const panel = await screen.findByRole("region", { name: /Work Packs and sync topology/ });
+    expect(within(panel).getByText("Hosted encrypted Work Pack API")).toBeTruthy();
+
+    await user.type(within(panel).getByLabelText("Tender title"), "Deepwater Subsea Tieback");
+    await user.type(within(panel).getByLabelText(/Buyer/), "Atlantic Energy");
+    await user.click(within(panel).getByRole("button", { name: "Create Work Pack" }));
+    expect(await within(panel).findByText(/Opened Work Pack/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "create_workpack")).toBe(true);
+
+    const joinInput = within(panel).getByLabelText(/Work Pack ID/);
+    await user.type(joinInput, ids.tender);
+    await user.click(within(panel).getByRole("button", { name: "Join & pull" }));
+    expect(await within(panel).findByText(/Joined Work Pack/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "join_workpack")).toBe(true);
+    await expectNoAxeViolations();
+  });
+
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
       const { missingKeys, unmount } = await renderApp({ path: OPS, language });

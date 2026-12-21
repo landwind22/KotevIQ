@@ -20,6 +20,7 @@ import {
   OperationsOverview,
   PilotMetrics,
   ReadinessDetail,
+  SectionDraft,
   SectionWorkspace,
   Session,
   SourcePage,
@@ -27,6 +28,10 @@ import {
   SyncStatus,
   TenderId,
   ThisPc,
+  VersionId,
+  WorkpackSummary,
+  WorkpackSyncResult,
+  WorkpacksOverview,
 } from "./schema";
 
 const tenderId = TenderId.parse(ids.tender);
@@ -163,6 +168,10 @@ describe("the bindings contract", () => {
       ModeBStatus,
       OnlineDraftPreview,
       OnlineDraftResult,
+      WorkpackSummary,
+      WorkpacksOverview,
+      WorkpackSyncResult,
+      SectionDraft,
     ].forEach(walk);
     expect(keys.has("file_name")).toBe(true);
     // `base_url` on ModeBStatus is the verified external HTTPS provider endpoint (FR-102), never a local file path.
@@ -206,6 +215,49 @@ describe("the bindings contract", () => {
     await expect(
       api.decideSuggestion({ tenderId, suggestionId: alreadyAccepted, accepted: false }),
     ).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("enforces_fr_86_and_c_11_on_workpack_draft_publish_download_and_creation", async () => {
+    const leadApi = apiFor(leadWorld());
+    const sampleB64 = btoa("HSE section draft content");
+    // HSE starts private (drafting): publishing a draft is refused until FR-86 switch is on.
+    await expect(leadApi.publishSectionVersion({ tenderId, contentBase64: sampleB64 })).rejects.toMatchObject({
+      code: "not_allowed",
+    });
+    await leadApi.setSectionPublishable({ tenderId, publishable: true });
+    const published = await leadApi.publishSectionVersion({ tenderId, contentBase64: sampleB64 });
+    const latest = published.section.versions.at(-1);
+    if (!latest) throw new Error("expected published section version");
+    expect(latest.seq).toBe(1);
+    const ownDraft = await leadApi.downloadSectionVersion({ tenderId, versionId: latest.version_id });
+    expect(ownDraft.content_base64).toBe(sampleB64);
+
+    // Lead cannot download another department's version (QA/QC v1) or create a Work Pack.
+    const qaqcVersionId = VersionId.parse("71".repeat(32));
+    await expect(leadApi.downloadSectionVersion({ tenderId, versionId: qaqcVersionId })).rejects.toMatchObject({
+      code: "not_allowed",
+    });
+    await expect(
+      leadApi.createWorkpack({ title: "Blocked", buyer: null, referenceNo: null, jurisdiction: null }),
+    ).rejects.toMatchObject({ code: "not_allowed" });
+
+    // Authority can list, sync, create, join, and download any published department draft.
+    const authApi = apiFor(sampleWorld());
+    const overview = await authApi.listWorkpacks();
+    expect(overview.workpacks).toHaveLength(1);
+    const synced = await authApi.syncWorkpack();
+    expect(synced.offline).toBe(false);
+    const qaqcDraft = await authApi.downloadSectionVersion({ tenderId, versionId: qaqcVersionId });
+    expect(qaqcDraft.department).toBe("qa_qc");
+    const created = await authApi.createWorkpack({
+      title: "New LNG Terminal",
+      buyer: "Delta Gas",
+      referenceNo: "ITT-99",
+      jurisdiction: "Nigeria",
+    });
+    expect(created.key_epoch).toBe(1);
+    const joined = await authApi.joinWorkpack({ tenderId: created.tender_id });
+    expect(joined.tender_id).toBe(created.tender_id);
   });
 });
 

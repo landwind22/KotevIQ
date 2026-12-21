@@ -260,4 +260,47 @@ describe("Section workspace", () => {
     expect(core.calls.some((c) => c.command === "generate_online_draft")).toBe(true);
     await expectNoAxeViolations();
   });
+
+  it("fr_86_c_11_publishes_downloads_and_syncs_encrypted_section_drafts_in_workpack", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: leadWorld() });
+    const panel = await screen.findByRole("region", { name: /Work Pack section drafts/ });
+
+    expect(within(panel).getByRole("button", { name: "Seal & publish draft" })).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
+    await screen.findByText("Published to Work Pack");
+
+    const fileInput = within(panel).getByLabelText(/Section draft file/);
+    const draftFile = new File(["HSE Plan Draft v1 for coastal pipeline"], "HSE-Plan-v1.txt", { type: "text/plain" });
+    await user.upload(fileInput, draftFile);
+    await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
+
+    expect(await within(panel).findByText(/Encrypted section draft published as v1/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "publish_section_version")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    expect(await screen.findByText(/Work Pack synced/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "sync_workpack")).toBe(true);
+
+    await user.click(within(panel).getByRole("button", { name: "Download draft" }));
+    expect(await within(panel).findByText(/Decrypted draft v1 verified/)).toBeTruthy();
+    expect(core.calls.some((c) => c.command === "download_section_version")).toBe(true);
+
+    const pdfDraft = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37])], "HSE-v2.pdf", {
+      type: "application/pdf",
+    });
+    await user.upload(fileInput, pdfDraft);
+    await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
+    expect(await within(panel).findByText(/Encrypted section draft published as v2/)).toBeTruthy();
+    const firstDlButton = within(panel).getAllByRole("button", { name: "Download draft" })[0];
+    if (!firstDlButton) throw new Error("expected download button");
+    await user.click(firstDlButton);
+    expect(await within(panel).findByText(/Decrypted draft v2 verified/)).toBeTruthy();
+
+    const emptyDraft = new File([], "empty.txt", { type: "text/plain" });
+    await user.upload(fileInput, emptyDraft);
+    await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
+    expect(await within(panel).findByText(/Draft file is empty or exceeds the 4 MB limit/)).toBeTruthy();
+    await expectNoAxeViolations();
+  });
 });

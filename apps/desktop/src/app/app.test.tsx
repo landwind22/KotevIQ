@@ -106,4 +106,28 @@ describe("App shell", () => {
     expect(await screen.findByRole("heading", { name: "This screen could not load" })).toBeTruthy();
     expect(screen.queryByText("GO")).toBeNull();
   });
+
+  it("reports offline status on manual Sync Work Pack and lets an enrolled PC join from NoTender", async () => {
+    const user = userEvent.setup();
+    const offlineWorld = sampleWorld();
+    offlineWorld.sync.online = false;
+    const { unmount } = await renderApp({ world: offlineWorld, path: at("desk") });
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    expect(await screen.findByText(/Work Pack unreachable/)).toBeTruthy();
+    unmount();
+
+    const emptyWorld = sampleWorld();
+    emptyWorld.session.current_tender_id = null;
+    await renderApp({ world: emptyWorld, path: "/" });
+    expect(await screen.findByRole("heading", { name: "No open tender" })).toBeTruthy();
+    const input = screen.getByLabelText(/Work Pack ID/);
+    await user.type(input, "bad-id");
+    await user.click(screen.getByRole("button", { name: "Join Work Pack" }));
+    expect(await screen.findByText(/Could not join Work Pack/)).toBeTruthy();
+
+    await user.clear(input);
+    await user.type(input, ids.tender);
+    await user.click(screen.getByRole("button", { name: "Join Work Pack" }));
+    expect(await screen.findByRole("heading", { name: /Coastal gas pipeline/ })).toBeTruthy();
+  });
 });
