@@ -1,0 +1,133 @@
+name: koteviq
+
+services:
+  workpack-api:
+    build:
+      context: .
+      dockerfile: docker/workpack-api.Dockerfile
+    image: koteviq/workpack-api:${KOTEV_TAG:-local}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,mode=1777,noexec,nosuid,nodev
+    environment:
+      KOTEV_LISTEN: "0.0.0.0:8080"
+      KOTEV_DATA_DIR: "/data"
+      KOTEV_REGISTRY: "/config/registry.json"
+      KOTEV_STORE: "${KOTEV_STORE:-fs}"
+      KOTEV_METRICS_TOKEN: "${KOTEV_METRICS_TOKEN:-}"
+      KOTEV_SIA_ENDPOINT: "${KOTEV_SIA_ENDPOINT:-}"
+      KOTEV_SIA_BUCKET: "${KOTEV_SIA_BUCKET:-}"
+      KOTEV_SIA_ACCESS_KEY: "${KOTEV_SIA_ACCESS_KEY:-}"
+      KOTEV_SIA_SECRET_KEY: "${KOTEV_SIA_SECRET_KEY:-}"
+      KOTEV_SIA_REGION: "${KOTEV_SIA_REGION:-us-east-1}"
+      KOTEV_SIA_PREFIX: "${KOTEV_SIA_PREFIX:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - workpack_data:/data
+      - ${KOTEV_CONFIG_DIR:-./docker/config}:/config:ro
+    networks:
+      - kotev_internal
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/kotev-workpack-api", "--healthcheck"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    image: koteviq/web:${KOTEV_TAG:-local}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+      - /var/cache/nginx:size=64m,mode=1777,noexec,nosuid,nodev
+      - /var/run:size=4m,mode=1777,noexec,nosuid,nodev
+    ports:
+      - "${KOTEV_BIND_HOST:-127.0.0.1}:${KOTEV_HTTP_PORT:-8080}:8080"
+    depends_on:
+      workpack-api:
+        condition: service_healthy
+    networks:
+      - kotev_internal
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  ngrok:
+    profiles: ["ngrok"]
+    image: docker.io/ngrok/ngrok:3-alpine
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    environment:
+      HOME: "/tmp"
+      XDG_CONFIG_HOME: "/tmp"
+      XDG_CACHE_HOME: "/tmp"
+      NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
+      NGROK_DOMAIN: "${NGROK_DOMAIN:-}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$$NGROK_AUTHTOKEN" ]; then
+          printf 'ERROR: Set NGROK_AUTHTOKEN in .env before starting the ngrok profile.\n' >&2
+          exit 1
+        fi
+        if [ -n "$$NGROK_DOMAIN" ]; then
+          domain="$${NGROK_DOMAIN#https://}"
+          domain="$${domain#http://}"
+          domain="$${domain%/}"
+          exec ngrok http http://web:8080 --url="https://$${domain}" --config=/etc/ngrok/ngrok.yml
+        else
+          exec ngrok http http://web:8080 --config=/etc/ngrok/ngrok.yml
+        fi
+    volumes:
+      - ./docker/ngrok/ngrok.yml:/etc/ngrok/ngrok.yml:ro
+    ports:
+      - "127.0.0.1:${NGROK_INSPECT_PORT:-4040}:4040"
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      - kotev_internal
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+
+networks:
+  kotev_internal:
+    driver: bridge
+
+volumes:
+  workpack_data:

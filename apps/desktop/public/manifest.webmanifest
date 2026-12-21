@@ -1,0 +1,29 @@
+{
+  "name": "KotevIQ — Bid Preparation & Compliance",
+  "short_name": "KotevIQ",
+  "description": "Local-first bid preparation, compliance readiness, and encrypted Work Pack collaboration for EPC, oil and gas, and infrastructure teams.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f5f0",
+  "theme_color": "#141414",
+  "icons": [
+    {
+      "src": "/icons/icon-128.png",
+      "sizes": "128x128",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

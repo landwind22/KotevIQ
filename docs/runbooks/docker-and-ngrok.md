@@ -1,0 +1,122 @@
+# Docker, ngrok Tunneling, and Installable Packaging Runbook
+
+This runbook covers running KotevIQ in hardened multi-stage OCI containers, exposing the stack
+behind a single **ngrok** HTTPS tunnel, installing the Progressive Web App (PWA), and building
+reproducible Linux and Windows desktop installers.
+
+## Architecture
+
+One unprivileged Nginx gateway (`web`, UID `101`) sits in front of the distroless hosted Work Pack
+API (`workpack-api`, UID `65532`, zero shell) on an isolated internal container network:
+
+- `GET /` — KotevIQ web/demo UI and installable PWA (`manifest.webmanifest` + static-shell `sw.js`).
+- `PUT/GET/DELETE /v1/workpacks/...` — forwarded byte-for-byte (raw URI and query string intact)
+  to `workpack-api:8080` so device Ed25519 request signatures verify cleanly, with request
+  buffering disabled and `125s` proxy timeouts for sealed section uploads up to `128 MiB`.
+- `GET /healthz` — liveness probe forwarded to `workpack-api`.
+- `GET /metrics` — blocked (`403`) at the public gateway; Prometheus metrics remain internal and
+  optionally bearer-token-gated via `KOTEV_METRICS_TOKEN`.
+
+Host ports bind strictly to `127.0.0.1` (`8080` for the gateway, `4040` for the ngrok inspector),
+so external traffic traverses ngrok TLS only.
+
+## Prerequisites
+
+- Docker Engine with Compose v2 (`docker compose`) **or** Podman 5+ with `podman compose`.
+- `curl` on `PATH` when using `scripts/install-stack.sh`.
+- For remote tunneling: an ngrok authtoken from
+  [dashboard.ngrok.com](https://dashboard.ngrok.com/get-started/your-authtoken).
+
+## 1. Quick Start (Local Stack or Live ngrok Tunnel)
+
+```bash
+install -m 0600 .env.example .env
+# Edit .env and set NGROK_AUTHTOKEN (and optionally NGROK_DOMAIN)
+
+# Local-only stack on http://127.0.0.1:8080/
+bash scripts/install-stack.sh
+
+# Full stack + live ngrok HTTPS tunnel
+bash scripts/install-stack.sh --ngrok
+```
+
+Alternatively, run Compose directly:
+
+```bash
+docker compose --profile ngrok up -d --build
+```
+
+Check container health and logs:
+
+```bash
+docker compose ps
+docker compose logs -f web workpack-api ngrok
+```
+
+### Connecting Desktop Clients Over ngrok
+
+1. Register your devices and Work Pack IDs in `docker/config/registry.json` (or point
+   `KOTEV_CONFIG_DIR` in `.env` at a directory holding `registry.json`). Because the whole config
+   directory is mounted read-only at `/config`, atomic file replacements on the host trigger
+   `workpack-api` hot-reload cleanly. On SELinux-enforcing Podman hosts, append `:ro,Z` to the
+   `/config` bind mount.
+2. Set `workpack_url` in each PC's local `settings.json` to the ngrok HTTPS root URL (for example
+   `https://your-domain.ngrok-free.app`). All Work Pack payloads are encrypted and signed on the PC
+   before upload; neither the gateway nor ngrok sees tender plaintext.
+
+### Switching to Sia S3d Production Storage (ADR-0056)
+
+Set these variables in `.env` and restart `workpack-api`:
+
+```env
+KOTEV_STORE=sia-s3d
+KOTEV_SIA_ENDPOINT=https://s3d.example.org
+KOTEV_SIA_BUCKET=kotev-workpacks
+KOTEV_SIA_ACCESS_KEY=...
+KOTEV_SIA_SECRET_KEY=...
+```
+
+## 2. Installing KotevIQ
+
+### Option A: Browser / Mobile PWA Install (Instant over ngrok HTTPS)
+
+Open the ngrok HTTPS URL in Chromium, Edge, or Safari and click **Install KotevIQ** in the address
+bar (or **Add to Home Screen** on mobile). The service worker caches only static UI shell assets,
+restricts offline navigation fallbacks to `request.mode === "navigate"`, and bypasses `/v1/*`,
+`/healthz`, and `/metrics`.
+
+### Option B: Linux Native Desktop Installer (`.deb` / `.AppImage`)
+
+Build reproducible Linux installers inside Ubuntu 24.04 without installing WebKitGTK or PyInstaller
+on the host. Release builds compile with `--features shell` and enforce non-placeholder Tauri
+updater configuration:
+
+```bash
+TAURI_UPDATER_PUBKEY="<minisign-pubkey>" \
+TAURI_UPDATER_ENDPOINT="https://updates.example.org/desktop/{{target}}/{{arch}}/{{current_version}}" \
+  bash scripts/package-desktop-linux.sh --bundles deb,appimage
+# Outputs .deb, .AppImage, and SHA256SUMS.txt into dist/installers/
+sudo apt install ./dist/installers/KotevIQ_*.deb
+```
+
+Pass `--all-extras` to bundle optional Docling/OCR/Presidio worker dependencies.
+
+### Option C: Windows Native Desktop Installer (NSIS / MSI)
+
+Signed Windows NSIS and MSI installers with SLSA v1.2 provenance and CycloneDX 1.7 SBOMs/AIBOM are
+built automatically on version tags by [release-build.yml](../../.github/workflows/release-build.yml).
+
+## 3. Container Security Baseline
+
+- **Distroless runtime:** `workpack-api` runs on `gcr.io/distroless/cc-debian12:nonroot` (UID
+  `65532`, no shell) using its built-in `--healthcheck` probe in
+  [main.rs](../../services/workpack-api/src/main.rs).
+- **Unprivileged gateway:** `web` runs on `docker.io/nginxinc/nginx-unprivileged:1.27-alpine`
+  (UID `101`), applying browser CSP/security headers only to static UI routes so proxied
+  `/v1/workpacks/` responses keep `workpack-api`'s stricter `default-src 'none'` policy without
+  duplicates.
+- **Least privilege:** Every service uses fully-qualified OCI image references, `read_only: true`,
+  `cap_drop: [ALL]`, `no-new-privileges:true`, `mode=1777` bounded `tmpfs` mounts, writable `/tmp`
+  home/XDG paths for `ngrok`, and CPU/memory resource limits.
+- **No baked secrets:** `.dockerignore` excludes `.env*`, `*.key`, `*.pem`, `.git`, and local
+  worker resources; secrets enter only at runtime via `.env` (mode `0600`) or read-only mounts.

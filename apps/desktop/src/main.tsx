@@ -8,6 +8,14 @@ import "./shared/ui/theme.css";
 const runtime = createCoreRuntime();
 const api = createApi(runtime.transport);
 
+if (import.meta.env.MODE !== "shell" && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/sw.js").catch((err: unknown) => {
+      console.warn("Service worker registration skipped:", err);
+    });
+  });
+}
+
 const root = document.getElementById("root");
 if (root === null) throw new Error("index.html has no #root element");
 createRoot(root).render(

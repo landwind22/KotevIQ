@@ -14,6 +14,8 @@
 //! The server speaks plain HTTP. Run it behind a reverse proxy that terminates TLS, and pass
 //! the request path and query through unchanged, because the signature covers them.
 
+use std::io::{Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -27,6 +29,54 @@ use kotev_workpack_api::{
 };
 
 const PENDING_UNPIN_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn healthcheck_target(listen: &str) -> Option<SocketAddr> {
+    let addr = listen.parse::<SocketAddr>().ok().or_else(|| listen.to_socket_addrs().ok()?.next())?;
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        other => other,
+    };
+    Some(SocketAddr::new(ip, addr.port()))
+}
+
+fn check_health(listen: &str) -> bool {
+    let Some(target) = healthcheck_target(listen) else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&target, HEALTHCHECK_TIMEOUT) else {
+        return false;
+    };
+    if stream.set_read_timeout(Some(HEALTHCHECK_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(HEALTHCHECK_TIMEOUT)).is_err()
+    {
+        return false;
+    }
+    if stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                filled += n;
+                if buf[..filled].contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(_) => {
+                if buf[..filled].contains(&b'\n') {
+                    break;
+                }
+                return false;
+            }
+        }
+    }
+    buf[..filled].starts_with(b"HTTP/1.1 200") || buf[..filled].starts_with(b"HTTP/1.0 200")
+}
 
 struct SiaUnpinSweeper {
     stop_when_dropped: Sender<()>,
@@ -141,6 +191,10 @@ fn run() -> Result<(), StartError> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let listen = std::env::var("KOTEV_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
+        return if check_health(&listen) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     tracing_subscriber::fmt().with_target(false).init();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -148,5 +202,54 @@ fn main() -> ExitCode {
             tracing::error!(%error, "work pack api stopped");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener};
+    use std::thread;
+
+    use super::{check_health, healthcheck_target};
+
+    #[test]
+    fn healthcheck_target_maps_wildcard_binds_to_loopback() {
+        assert_eq!(healthcheck_target("0.0.0.0:8080").map(|a| a.to_string()).as_deref(), Some("127.0.0.1:8080"));
+        assert_eq!(healthcheck_target("[::]:8080").map(|a| a.to_string()).as_deref(), Some("[::1]:8080"));
+        assert_eq!(healthcheck_target("127.0.0.1:9090").map(|a| a.to_string()).as_deref(), Some("127.0.0.1:9090"));
+        assert_eq!(healthcheck_target("not-an-addr"), None);
+    }
+
+    #[test]
+    fn check_health_verifies_http_200_and_rejects_503() -> std::io::Result<()> {
+        let ok_listener = TcpListener::bind("127.0.0.1:0")?;
+        let ok_addr = ok_listener.local_addr()?;
+        let ok_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = ok_listener.accept() {
+                let mut req = [0u8; 256];
+                let _ = s.read(&mut req);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                let _ = s.flush();
+                let _ = s.shutdown(Shutdown::Write);
+            }
+        });
+        assert!(check_health(&ok_addr.to_string()));
+        let _ = ok_thread.join();
+
+        let err_listener = TcpListener::bind("127.0.0.1:0")?;
+        let err_addr = err_listener.local_addr()?;
+        let err_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = err_listener.accept() {
+                let mut req = [0u8; 256];
+                let _ = s.read(&mut req);
+                let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+                let _ = s.flush();
+                let _ = s.shutdown(Shutdown::Write);
+            }
+        });
+        assert!(!check_health(&err_addr.to_string()));
+        let _ = err_thread.join();
+        Ok(())
     }
 }
