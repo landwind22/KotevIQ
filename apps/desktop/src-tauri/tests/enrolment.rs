@@ -21,7 +21,13 @@ fn register(team: &Team, public_keys: &str) -> Vec<u8> {
     let device: DevicePublic = serde_json::from_str(public_keys).unwrap();
     let mut devices = held.entries().to_vec();
     devices.push(DirectoryEntry { device, key_id: id(9), role: Role::DepartmentLead, status: DeviceStatus::Active });
-    let listed = Directory { org_id: held.org_id(), serial: 2, recovery_public: held.recovery_public(), devices };
+    let listed = Directory {
+        org_id: held.org_id(),
+        serial: 2,
+        recovery_public: held.recovery_public(),
+        recovery_change: held.recovery_change(),
+        devices,
+    };
     authority.sign_directory(&listed, Package::Core).unwrap()
 }
 
@@ -94,6 +100,7 @@ fn adr_0015_a_pc_that_trusts_one_authority_refuses_another_authoritys_key() {
         org_id: id(6),
         serial: 1,
         recovery_public: recovery.public().unwrap(),
+        recovery_change: None,
         devices: [
             (rival.app().device_public().unwrap(), id(8), Role::Authority),
             (lead.device_public().unwrap(), id(3), Role::DepartmentLead),

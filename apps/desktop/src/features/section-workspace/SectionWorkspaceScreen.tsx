@@ -5,6 +5,7 @@ import { CoreRefusal } from "../../bindings/api";
 import type {
   EvidenceForm,
   HeritageHit,
+  InAppAlert,
   PlainDate,
   ReqId,
   Requirement,
@@ -771,6 +772,22 @@ function WorkpackDraftsPanel({
   );
 }
 
+function SectionAlerts({ alerts }: { alerts: InAppAlert[] }) {
+  const { t } = useTranslation();
+  if (alerts.length === 0) return null;
+  return (
+    <Panel title={t("workspace.alertsTitle")}>
+      <ul>
+        {alerts.map((alert) => (
+          <li key={`${alert.code}-${alert.created_at}-${alert.summary}`} className="text-sm">
+            {alert.code}: {alert.summary}
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
 /** A department lead's own section: requirements, C-04 updates, hybrid heritage search, and FR-86 publishing. */
 export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
@@ -785,6 +802,10 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const { data: workspace } = useSuspenseQuery({
     queryKey: sectionKey,
     queryFn: () => api.mySection({ tenderId }),
+  });
+  const { data: alerts } = useSuspenseQuery({
+    queryKey: ["my-in-app-alerts", session.key_id, tenderId],
+    queryFn: () => api.myInAppAlerts({ tenderId }),
   });
 
   const publishMutation = useMutation({
@@ -840,6 +861,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
         </div>
       </header>
       <Countdown deadline={deadline} userZone={session.time_zone} />
+      <SectionAlerts alerts={alerts} />
       {!isPublished && (
         <div className="border border-mid bg-mid-wash px-3 py-2 text-ink text-xs">
           <p className="flex max-w-[var(--prose-measure)] items-center gap-2">

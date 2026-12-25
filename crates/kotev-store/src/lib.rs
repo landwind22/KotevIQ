@@ -4,7 +4,8 @@
 //! events, the hash-chained audit log, the keyword and vector index over this PC's own files,
 //! the resumable job queue, the local policy, the tender content keys this PC holds and the
 //! Authority key it has pinned, this PC's copies of section files, and the reminder rows with
-//! the log of every attempt to send one (`reminders.rs`). Shredding a tender
+//! the log of every attempt to send one and the copies placed outside the app (`reminders.rs`).
+//! Shredding a tender
 //! deletes all of it for that Work Pack and leaves a tombstone (`shred.rs`).
 //! `docs/architecture/data-model.md` lists the
 //! tables, which of them are rebuilt from events, and the triggers that guard them.
@@ -13,6 +14,7 @@
 //! `BEGIN IMMEDIATE` transaction, so it lands whole or not at all.
 
 mod analytics;
+mod archive;
 mod audit;
 mod index;
 mod jobs;
@@ -41,6 +43,7 @@ pub use analytics::{
     JobQueueSummary, MIN_ROI_COHORT_TENDERS, OperationalAnalytics, PolishRoiSummary, RAPID_ACCEPT_THRESHOLD_MS,
     ReminderSlaSummary, StoredEvalRun, StoredEvaluatorScorecard, TenderAnalyticsStamp, TenderReadinessPoint,
 };
+pub use archive::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem};
 pub use audit::AuditVerification;
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
@@ -49,7 +52,9 @@ pub use pilot::{
     FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, StoredNotificationAddress,
     StoredReleaseFile, SuccessLogEntry, TenderOutcome,
 };
-pub use reminders::{Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot};
+pub use reminders::{
+    Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StagedKind, StagedTrigger,
+};
 pub use suggestions::{StoredSuggestion, SuggestionDecision};
 
 /// The local store. It implements `WorkPackStore`, `SectionFiles`, `AuditLog`, `ChunkIndex`,
@@ -151,8 +156,10 @@ impl Store {
         conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get::<_, i64>(0))
             .map_err(db("verify the store reader schema"))?;
         conn.pragma_update(None, "query_only", true).map_err(db("enable query_only on store reader"))?;
+        set_page_cache(&conn)?;
         conn.set_prepared_statement_cache_capacity(128);
         vec::register(&conn)?;
+        index::warm_vector_cache(&conn)?;
         Ok(conn)
     }
 
@@ -178,6 +185,7 @@ impl Store {
         }
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
             .map_err(db("enable WAL"))?;
+        set_page_cache(&conn)?;
         conn.set_prepared_statement_cache_capacity(128);
         vec::register(&conn)?;
         if run_migrations {
@@ -215,6 +223,14 @@ impl Store {
             .map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store read lock is poisoned"))?;
         keys::empty_the_log(writer)
     }
+}
+
+/// SQLCipher's default page cache is 2 MiB. A 200,000-chunk vector scan then decrypts the
+/// same pages on every query. One gibibyte holds that scan's working set after the first read.
+const PAGE_CACHE_KIB: i64 = -1_048_576;
+
+fn set_page_cache(conn: &Connection) -> PortResult<()> {
+    conn.pragma_update(None, "cache_size", PAGE_CACHE_KIB).map_err(db("set the store page cache"))
 }
 
 /// `PRAGMA key` with the key as a raw hex blob, held in memory that is wiped on drop.

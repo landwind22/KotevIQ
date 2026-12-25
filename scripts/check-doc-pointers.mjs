@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 // working file whose pointers lead outside the repository, and the changelog is generated.
 const RECORDS = [/^docs\/adr\/ADR-\d{4}-/, /^docs\/architecture\/fold-contract\.md$/, /^CHANGELOG\.md$/];
 const SOURCE = /\.(rs|py|ts|tsx|mjs|sh|yml|yaml|toml|json|sql)$/;
-const REPO_PATH = /^(apps|crates|services|scripts|docs|eval|worker|governance|\.github)\//;
+const REPO_PATH = /^(apps|crates|fuzz|services|scripts|docs|eval|worker|governance|\.github)\//;
 // A pattern or a placeholder is not one path.
 const NOT_ONE_PATH = /[*{}<>\s]|\.\.\./;
 // A test or function name: lower-case words joined by at least three underscores. A shorter

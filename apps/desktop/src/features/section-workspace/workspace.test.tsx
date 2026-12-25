@@ -5,6 +5,38 @@ import { ids, leadWorld } from "../../bindings/memory";
 import { expectNoAxeViolations, renderApp } from "../../test/render";
 
 describe("Section workspace", () => {
+  it("n_11_a_department_lead_sees_the_review_alert_on_their_section", async () => {
+    await renderApp({ world: leadWorld() });
+    expect(await screen.findByText("N-11: Review the approved release for this tender")).toBeTruthy();
+  });
+
+  it("wipes_this_pcs_heritage_index_from_the_window_header", async () => {
+    const user = userEvent.setup();
+    await renderApp({ world: leadWorld() });
+    await screen.findByRole("heading", { level: 1, name: "HSE section" });
+    await user.click(screen.getByText("Wipe this PC's heritage index"));
+    await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
+    expect(await screen.findByText("This PC's heritage index is empty.")).toBeTruthy();
+  });
+
+  it("hides the section alert panel when this key has no alerts", async () => {
+    const world = leadWorld();
+    world.sectionAlerts = [];
+    await renderApp({ world });
+    expect(await screen.findByRole("heading", { level: 1, name: "HSE section" })).toBeTruthy();
+    expect(screen.queryByText("Alerts for this section")).toBeNull();
+  });
+
+  it("fr_82_a_department_lead_sees_only_their_own_requirements", async () => {
+    await renderApp({ world: leadWorld() });
+    expect(await screen.findByRole("heading", { level: 1, name: "HSE section" })).toBeTruthy();
+    const list = screen.getByRole("region", { name: "Your requirements" });
+    expect(list.textContent).toContain("valid ISO 45001 certificate");
+    expect(list.textContent).not.toContain("ISO 9001");
+    expect(list.textContent).not.toContain("Nigerian naira");
+  });
+
   it("a_department_lead_lands_on_their_own_section_and_sees_only_its_requirements", async () => {
     await renderApp({ world: leadWorld() });
     expect(await screen.findByRole("heading", { level: 1, name: "HSE section" })).toBeTruthy();

@@ -8,6 +8,17 @@ import { expectNoAxeViolations, renderApp } from "../../test/render";
 const READINESS = `/tenders/${ids.tender}/readiness`;
 
 describe("Readiness detail screen", () => {
+  it("fr_81_the_authority_sees_the_compliance_matrix_split_by_department", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: READINESS });
+    const matrix = await screen.findByRole("region", { name: "Cross-department compliance matrix" });
+    expect(matrix.textContent).toContain("valid ISO 45001 certificate");
+    expect(matrix.textContent).toContain("Nigerian Content Plan");
+    await user.selectOptions(screen.getByLabelText("Department"), "hse");
+    expect(matrix.textContent).toContain("valid ISO 45001 certificate");
+    expect(matrix.textContent).not.toContain("Nigerian Content Plan");
+  });
+
   it("renders the readiness trajectory, cross-department matrix, documents, and milestones", async () => {
     await renderApp({ path: READINESS });
     expect(await screen.findByRole("heading", { level: 1, name: "Readiness detail" })).toBeTruthy();

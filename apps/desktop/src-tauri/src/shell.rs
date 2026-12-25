@@ -2,9 +2,10 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kotev_domain::ids::{DocId, ReqId, SuggestionId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, ReqId, SuggestionId, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
+use kotev_domain::time::UtcMillis;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::plugin::TauriPlugin;
@@ -16,7 +17,7 @@ use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
 use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftReason};
 use crate::navigation::is_app_url;
-use crate::reminders::{Addresses, WINDOW_TICK, WindowTick, default_data_dir};
+use crate::reminders::{Addresses, NotificationRoutesInput, Routes, WINDOW_TICK, WindowTick, default_data_dir};
 use crate::views::AttachEvidenceInput;
 
 /// The core every command reaches.
@@ -33,6 +34,26 @@ struct WireReply(#[specta(type = specta_typescript::Unknown)] Value);
 #[derive(Deserialize, specta::Type)]
 #[serde(transparent)]
 struct WireMillis(#[specta(type = specta_typescript::Number)] i64);
+
+/// The Alerts form's route fields. Specta accepts at most ten command arguments, so the
+/// route fields travel as one object named `routes`.
+#[derive(Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+struct SaveNotificationRoutes {
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+    smtp_user: Option<String>,
+    smtp_pass: Option<String>,
+    smtp_from: Option<String>,
+    ntfy_url: Option<String>,
+    ntfy_token: Option<String>,
+    sms_url: Option<String>,
+    sms_user: Option<String>,
+    sms_pass: Option<String>,
+    modem_port: Option<String>,
+    #[serde(default)]
+    sms_order: Option<Vec<String>>,
+}
 
 /// Runs a core function on a blocking thread, because it holds the store for a whole SQLite
 /// transaction, and hands back its reply as JSON. Enforces the local passcode lock and refreshes
@@ -110,6 +131,13 @@ async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<WireRepl
 
 #[tauri::command]
 #[specta::specta]
+async fn my_in_app_alerts(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.my_in_app_alerts(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result<WireReply, CommandError> {
     let doc_id: DocId = parse(&doc_id)?;
     let page = PageNo::new(page).ok_or(INVALID)?;
@@ -171,6 +199,34 @@ async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<WireRep
 async fn alerts_delivery(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.alerts_delivery(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn notification_settings(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::notification_settings_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn save_notification_settings(
+    core: State<'_, Core>,
+    email: Option<String>,
+    push_endpoint: Option<String>,
+    sms_number: Option<String>,
+    time_zone: String,
+    bid_manager: bool,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| {
+        app.save_notification_settings_view(
+            email.as_deref(),
+            push_endpoint.as_deref(),
+            sms_number.as_deref(),
+            &time_zone,
+            bid_manager,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -318,11 +374,27 @@ async fn export_audit_log(core: State<'_, Core>) -> Result<WireReply, CommandErr
 #[tauri::command]
 #[specta::specta]
 async fn save_heritage_folder(
+    window: tauri::WebviewWindow,
     core: State<'_, Core>,
-    folder_path: String,
     allow: bool,
 ) -> Result<WireReply, CommandError> {
-    on_core(core, move |app| app.save_heritage_folder_view(&folder_path, allow)).await
+    let picked = pick_heritage_folder(&window)?;
+    let Some(path) = picked else {
+        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
+    };
+    on_core(core, move |app| app.save_heritage_folder_view(&path.to_string_lossy(), allow)).await
+}
+
+/// Opens the native folder dialog on the window thread. The path stays in Rust (C-19).
+fn pick_heritage_folder(window: &tauri::WebviewWindow) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let picked = rfd::FileDialog::new().set_title("Choose a Heritage folder").pick_folder();
+            let _ = tx.send(picked);
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    rx.recv().map_err(|_| UNAVAILABLE)
 }
 
 #[tauri::command]
@@ -389,16 +461,147 @@ async fn app_lock_action(
 
 #[tauri::command]
 #[specta::specta]
-async fn ingest_document_text(
+async fn ingest_tender_file(
+    window: tauri::WebviewWindow,
     core: State<'_, Core>,
     tender_id: String,
-    file_name: String,
     amends: Option<String>,
-    text: String,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let amends = amends.as_deref().map(parse::<DocId>).transpose()?;
-    on_core(core, move |app| app.ingest_document_text_view(tender_id, &file_name, amends, &text)).await
+    let picked = pick_tender_file(&window)?;
+    let Some(path) = picked else {
+        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
+    };
+    on_core(core, move |app| app.ingest_tender_file_view(tender_id, &path, amends)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn with_authority_visible(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::with_authority_visible_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn set_with_authority_visible(core: State<'_, Core>, visible: bool) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.set_with_authority_visible_view(visible)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn draft_win_themes(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.draft_win_themes_view(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn layout_check(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.layout_check_view(tender_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn installed_library(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::installed_library_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn install_library_file(window: tauri::WebviewWindow, core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    let picked = pick_named_file(&window, "Choose a signed library bundle", "Library bundle", &["json"])?;
+    let Some(path) = picked else {
+        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
+    };
+    on_core(core, move |app| app.install_library_picked_view(&path)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn search_mail_archive(
+    window: tauri::WebviewWindow,
+    core: State<'_, Core>,
+    query: String,
+) -> Result<WireReply, CommandError> {
+    let picked = pick_named_file(&window, "Choose a mailbox archive", "Mailbox", &["mbox", "mbx", "pst"])?;
+    let Some(path) = picked else {
+        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
+    };
+    on_core(core, move |app| app.search_mail_archive_view(&path, &query)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn learning(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::learning_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn proven_set(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::proven_set_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn save_proven_set_item(
+    core: State<'_, Core>,
+    file_name: String,
+    note: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.save_proven_set_item_view(&file_name, &note)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn hand_over_proven_set(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::hand_over_proven_set_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn proven_set_archive(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::proven_set_archive_view).await
+}
+
+fn pick_named_file(
+    window: &tauri::WebviewWindow,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let title = title.to_owned();
+    let filter_name = filter_name.to_owned();
+    let extensions: Vec<String> = extensions.iter().map(|ext| (*ext).to_owned()).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            let picked = rfd::FileDialog::new().set_title(&title).add_filter(&filter_name, &ext_refs).pick_file();
+            let _ = tx.send(picked);
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    rx.recv().map_err(|_| UNAVAILABLE)
+}
+
+/// Opens the native file dialog on the window thread. The path stays in Rust (C-19).
+fn pick_tender_file(window: &tauri::WebviewWindow) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose a tender file")
+                .add_filter(
+                    "Tender files",
+                    &["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "zip", "txt", "text", "md", "markdown"],
+                )
+                .pick_file();
+            let _ = tx.send(picked);
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    rx.recv().map_err(|_| UNAVAILABLE)
 }
 
 #[tauri::command]
@@ -620,6 +823,290 @@ async fn join_workpack(core: State<'_, Core>, tender_id: String) -> Result<WireR
     on_core(core, move |app| app.join_workpack_view(tender_id)).await
 }
 
+#[tauri::command]
+#[specta::specta]
+async fn recover_keys(
+    core: State<'_, Core>,
+    tender_id: String,
+    old_directory: Vec<u8>,
+    old_code: String,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.recover_keys_view(tender_id, &old_directory, &old_code, &first_share, &second_share))
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn change_recovery_kit(
+    core: State<'_, Core>,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.change_recovery_kit_view(&first_share, &second_share)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn rewrite_recovery_grants(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::rewrite_recovery_grants_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn take_over_proposal(
+    core: State<'_, Core>,
+    tender_id: String,
+    lost: String,
+    lost_at: WireMillis,
+    successor: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let lost: DeviceId = parse(&lost)?;
+    let successor: DeviceId = parse(&successor)?;
+    let lost_at = UtcMillis::new(lost_at.0).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.take_over_proposal_view(tender_id, lost, lost_at, successor)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn take_over(
+    core: State<'_, Core>,
+    tender_id: String,
+    keep_code: String,
+    removed: Vec<String>,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.take_over_view(tender_id, &keep_code, &removed, &first_share, &second_share)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn rotate_key(core: State<'_, Core>, tender_id: String, removed: Vec<String>) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.rotate_key_view(tender_id, &removed)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn hand_over(core: State<'_, Core>, tender_id: String, to: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let to: DeviceId = parse(&to)?;
+    on_core(core, move |app| app.hand_over_view(tender_id, to)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn request_early_shred(
+    core: State<'_, Core>,
+    tender_id: String,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.request_early_shred_view(tender_id, &first_share, &second_share)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn reanchor(
+    core: State<'_, Core>,
+    tender_id: String,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.reanchor_view(tender_id, &first_share, &second_share)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn directory_view(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::directory_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn add_directory_device(
+    core: State<'_, Core>,
+    public_keys: String,
+    key_id: String,
+    role: String,
+    fingerprint_code: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.add_directory_device_view(&public_keys, &key_id, &role, &fingerprint_code)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn mark_directory_inactive(core: State<'_, Core>, device_id: String) -> Result<WireReply, CommandError> {
+    let device_id: DeviceId = parse(&device_id)?;
+    on_core(core, move |app| app.mark_directory_inactive_view(device_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn sign_directory(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::sign_directory_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn deliver_keys(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.deliver_keys(tender_id).map(|()| true).map_err(CommandError::from)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn confirm_repin(
+    core: State<'_, Core>,
+    directory: Vec<u8>,
+    fingerprint_code: String,
+) -> Result<(), CommandError> {
+    on_core(core, move |app| app.confirm_repin(&directory, &fingerprint_code)).await.map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn wipe_heritage_index(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, |app| app.wipe_heritage_index().map(|()| true).map_err(CommandError::from)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn pinned_authority_code(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::pinned_authority_code_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn key_ring_view(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::key_ring_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn revoke_key(core: State<'_, Core>, key_id: String) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.revoke_key_view(&key_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn reassign_key(core: State<'_, Core>, key_id: String, successor: String) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.reassign_key_view(&key_id, &successor)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn rename_key(core: State<'_, Core>, key_id: String, person: String) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.rename_key_view(&key_id, &person)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn destroy_local_data(core: State<'_, Core>, confirm: String) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.destroy_local_data_view(&confirm)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn install_licence_file(window: tauri::WebviewWindow, core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    let picked = pick_named_file(&window, "Choose a signed licence file", "Licence", &["json"])?;
+    let Some(path) = picked else {
+        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
+    };
+    on_core(core, move |app| app.install_licence_picked_view(&path)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn replace_authority_pc(
+    core: State<'_, Core>,
+    old_directory: Vec<u8>,
+    old_code: String,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.replace_authority_pc_view(&old_directory, &old_code, &first_share, &second_share))
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn sms_enabled(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::sms_enabled_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn set_sms_enabled(core: State<'_, Core>, enabled: bool) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.set_sms_enabled_view(enabled)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn standby_pc(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::standby_pc_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn set_standby_pc(core: State<'_, Core>, device_id: Option<String>) -> Result<WireReply, CommandError> {
+    let named = match device_id {
+        Some(text) => Some(DeviceId::from_str(&text).map_err(|_| INVALID)?),
+        None => None,
+    };
+    on_core(core, move |app| app.set_standby_pc_view(named)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn notification_routes(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::notification_routes_view).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn save_notification_routes(
+    core: State<'_, Core>,
+    routes: SaveNotificationRoutes,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| {
+        app.save_notification_routes_view(&NotificationRoutesInput {
+            smtp_host: routes.smtp_host,
+            smtp_port: routes.smtp_port,
+            smtp_user: routes.smtp_user,
+            smtp_pass: routes.smtp_pass,
+            smtp_from: routes.smtp_from,
+            ntfy_url: routes.ntfy_url,
+            ntfy_token: routes.ntfy_token,
+            sms_url: routes.sms_url,
+            sms_user: routes.sms_user,
+            sms_pass: routes.sms_pass,
+            modem_port: routes.modem_port,
+            sms_order: routes.sms_order,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn test_notification_route(core: State<'_, Core>, channel: String) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.test_notification_route_view(&channel)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn check_sms_health(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::check_sms_health_view).await
+}
+
 /// The only two programs the app may start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sidecar {
@@ -700,6 +1187,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         sync_status,
         authority_desk,
         my_section,
+        my_in_app_alerts,
         open_source,
         this_pc,
         pin_authority,
@@ -708,6 +1196,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         decide_suggestion,
         release_bid,
         alerts_delivery,
+        notification_settings,
+        save_notification_settings,
         pilot_metrics,
         heritage_search,
         update_requirement_status,
@@ -724,7 +1214,19 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         record_outcome,
         toggle_critical_flag,
         app_lock_action,
-        ingest_document_text,
+        ingest_tender_file,
+        with_authority_visible,
+        set_with_authority_visible,
+        draft_win_themes,
+        layout_check,
+        installed_library,
+        install_library_file,
+        search_mail_archive,
+        learning,
+        proven_set,
+        save_proven_set_item,
+        hand_over_proven_set,
+        proven_set_archive,
         override_requirement,
         rate_heritage_match,
         import_evaluator_scorecards,
@@ -739,8 +1241,68 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         publish_section_version,
         download_section_version,
         create_workpack,
-        join_workpack
+        join_workpack,
+        recover_keys,
+        change_recovery_kit,
+        rewrite_recovery_grants,
+        take_over_proposal,
+        take_over,
+        rotate_key,
+        hand_over,
+        request_early_shred,
+        reanchor,
+        directory_view,
+        add_directory_device,
+        mark_directory_inactive,
+        sign_directory,
+        deliver_keys,
+        confirm_repin,
+        wipe_heritage_index,
+        pinned_authority_code,
+        key_ring_view,
+        revoke_key,
+        reassign_key,
+        rename_key,
+        destroy_local_data,
+        install_licence_file,
+        replace_authority_pc,
+        sms_enabled,
+        set_sms_enabled,
+        standby_pc,
+        set_standby_pc,
+        notification_routes,
+        save_notification_routes,
+        test_notification_route,
+        check_sms_health
     ])
+}
+
+struct ShellBackground {
+    window_tick: Option<WindowTick>,
+    heritage_watch: Option<crate::watch::HeritageWatch>,
+}
+
+fn start_background(core: &Arc<App>, every: std::time::Duration) -> std::io::Result<ShellBackground> {
+    let window_tick = WindowTick::start(core.clone(), every, Routes::new(), Addresses::new())?;
+    let heritage_watch = crate::watch::HeritageWatch::start(core.clone()).ok();
+    Ok(ShellBackground { window_tick: Some(window_tick), heritage_watch })
+}
+
+fn handle_run_event<R: Runtime>(handle: &AppHandle<R>, event: &RunEvent, background: &mut ShellBackground) {
+    if let RunEvent::Exit = event {
+        handle.state::<Sidecars>().stop_all();
+        let mode_a = handle.state::<Mutex<Option<crate::mode_a::ModeAStart>>>();
+        let mut slot = mode_a.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(mut started) = slot.take() {
+            started.stop();
+        }
+        if let Some(tick) = background.window_tick.take() {
+            tick.stop();
+        }
+        if let Some(watch) = background.heritage_watch.take() {
+            watch.stop();
+        }
+    }
 }
 
 /// Opens the window. Exits with failure, and says why on stderr and in a message box, when the
@@ -758,6 +1320,10 @@ pub fn run() -> ExitCode {
         Ok(core) => core,
         Err(error) => return refuse(&start_failure(&error)),
     };
+    let mode_a = crate::mode_a::start_if_ready(core.data_dir());
+    if let Some(started) = mode_a.as_ref() {
+        core.attach_mode_a(started.generator_url.clone(), started.embedder_url.clone(), started.session_key.clone());
+    }
     let core = Arc::new(core);
     let built = tauri::Builder::default()
         .plugin(navigation_lock())
@@ -771,19 +1337,12 @@ pub fn run() -> ExitCode {
         Ok(app) => app,
         Err(error) => return refuse(&format!("KotevIQ could not open its window: {error}")),
     };
-    let routes = core.configured_notification_routes();
-    let mut window_tick = match WindowTick::start(core, WINDOW_TICK, routes, Addresses::new()) {
-        Ok(tick) => Some(tick),
+    let mut background = match start_background(&core, WINDOW_TICK) {
+        Ok(background) => background,
         Err(error) => return refuse(&format!("KotevIQ could not start its sync and reminders: {error}")),
     };
-    app.run(move |handle, event| {
-        if let RunEvent::Exit = event {
-            handle.state::<Sidecars>().stop_all();
-            if let Some(tick) = window_tick.take() {
-                tick.stop();
-            }
-        }
-    });
+    app.manage(Mutex::new(mode_a));
+    app.run(move |handle, event| handle_run_event(handle, &event, &mut background));
     ExitCode::SUCCESS
 }
 
@@ -839,5 +1398,205 @@ mod tests {
         assert!(ts.contains("download_section_version"));
         assert!(ts.contains("create_workpack"));
         assert!(ts.contains("join_workpack"));
+        assert!(ts.contains("ingest_tender_file"));
+        assert!(ts.contains("install_library_file"));
+        assert!(ts.contains("search_mail_archive"));
+        assert!(ts.contains("open_source"));
+        assert!(ts.contains("check_sms_health"));
+        assert!(!ts.contains("ingest_document_text"));
+    }
+
+    fn invoke(
+        webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        cmd: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        tauri::test::get_ipc_response(
+            webview,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: tauri::http::HeaderMap::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|reply| reply.deserialize().unwrap())
+    }
+
+    /// One Authority PC with a tender page the shell can open.
+    fn enrolled_authority_with_a_tender_page() -> (tempfile::TempDir, Arc<App>, String) {
+        use kotev_app::ports::{ParsedDocument, ParsedPage};
+        use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
+        use kotev_crypto::entropy::SeededEntropy;
+        use kotev_crypto::recovery::RecoveryKey;
+        use kotev_domain::event::{DocumentAdded, EventBody, SectionSeed, TenderCreated};
+        use kotev_domain::org::{Department, Package, Role};
+        use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport};
+        use kotev_testkit::fakes::{ManualClock, SeqIds};
+        use kotev_testkit::fixtures::{id, sha, text, ts, tz};
+
+        use crate::secrets::MemorySecretStore;
+
+        let root = tempfile::tempdir().unwrap();
+        let workpack_dir = root.path().join("workpack");
+        std::fs::create_dir(&workpack_dir).unwrap();
+        let app = Arc::new(
+            App::open(
+                &Config { data_dir: root.path().join("authority"), workpack_dir },
+                Platform {
+                    secrets: Arc::new(MemorySecretStore::default()),
+                    clock: Arc::new(ManualClock::at(ts("2027-02-01T08:00:00Z"))),
+                    ids: Arc::new(SeqIds::from(1_000_000)),
+                    entropy: Arc::new(SeededEntropy::new(1)),
+                    time_zone: tz("Africa/Lagos"),
+                },
+            )
+            .unwrap(),
+        );
+        let recovery = RecoveryKey::generate(&SeededEntropy::new(99)).unwrap();
+        let listed = Directory {
+            org_id: id(5),
+            serial: 1,
+            recovery_public: recovery.public().unwrap(),
+            recovery_change: None,
+            devices: vec![DirectoryEntry {
+                device: app.device_public().unwrap(),
+                key_id: id(1),
+                role: Role::Authority,
+                status: DeviceStatus::Active,
+            }],
+        };
+        app.sign_directory(&listed, Package::Core).unwrap();
+        let workpack_id = app
+            .open_work_pack(TenderCreated {
+                org_id: id(5),
+                title: text("Gas Pipeline EPC, Lot 2"),
+                buyer: Some("National Energy Authority".into()),
+                reference_no: Some("NEA/2027/014".into()),
+                jurisdiction: Some("NG".into()),
+                sequencer: app.device_id(),
+                sections: vec![SectionSeed { section_id: id(30), department: Department::Hse, owner_key_id: id(1) }],
+            })
+            .unwrap();
+        let pages = ParsedDocument {
+            sha256: sha(11),
+            pages: vec![ParsedPage {
+                number: PageNo::new(1).unwrap(),
+                text: "6.1 The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified."
+                    .to_owned(),
+                heading_path: vec!["6 Health, Safety and Environment".to_owned()],
+                ocr_used: false,
+            }],
+        };
+        let doc_id = id(11);
+        app.execute(
+            workpack_id,
+            EventBody::DocumentAdded(DocumentAdded {
+                doc_id,
+                file_name: text("ITT Volume 1.pdf"),
+                sha256: pages.sha256.clone(),
+                pages: Some(1),
+                kind: DocKind::Main,
+                readability: ReadabilityReport::default(),
+            }),
+        )
+        .unwrap();
+        app.extract_requirements(workpack_id, doc_id, &pages).unwrap();
+        (root, app, doc_id.to_string())
+    }
+
+    #[test]
+    fn asi09_the_shell_opens_a_cited_source_page_in_one_click() {
+        let (_root, app, doc_id) = enrolled_authority_with_a_tender_page();
+        let expected = app.source_page(doc_id.parse().unwrap(), kotev_domain::tender::PageNo::new(1).unwrap()).unwrap();
+        let tauri_app = tauri::test::mock_builder()
+            .manage(Core(app))
+            .invoke_handler(tauri::generate_handler![open_source])
+            .build(tauri::generate_context!())
+            .unwrap();
+        let webview =
+            tauri::WebviewWindowBuilder::new(&tauri_app, "main", tauri::WebviewUrl::default()).build().unwrap();
+
+        let page = invoke(&webview, "open_source", serde_json::json!({ "docId": doc_id, "page": 1 })).unwrap();
+        assert_eq!(page, serde_json::to_value(&expected).unwrap());
+        assert_eq!(page["file_name"], "ITT Volume 1.pdf");
+        assert_eq!(page["page"], 1);
+        assert!(page["page_excerpt"].as_str().unwrap().contains("ISO 45001"), "{page}");
+        assert!(page.get("path").is_none(), "{page}");
+
+        let refused = invoke(&webview, "open_source", serde_json::json!({ "docId": doc_id, "page": 0 })).unwrap_err();
+        assert_eq!(refused["code"], "invalid");
+        let missing = invoke(
+            &webview,
+            "open_source",
+            serde_json::json!({ "docId": "01a0c450-6c0b-700b-8000-000000000099", "page": 1 }),
+        )
+        .unwrap_err();
+        assert_eq!(missing["code"], "not_found");
+    }
+
+    #[test]
+    fn b8_the_shell_updater_refuses_a_tampered_or_unsigned_update() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use tauri_plugin_updater::UpdaterExt as _;
+
+        // Throwaway minisign vectors from tauri-plugin-updater 2.14.1: the payload `test`,
+        // signed for announced version 2.0.0.
+        const PUBLIC_KEY: &str = "untrusted comment: minisign public key: A49EF4746FA6E6D7\nRWTX5qZvdPSepDGWg2bz8n6ArQnBMwgQK1geVosorcbLzcunD+KJ+cYe";
+        const SIGNATURE: &str = "untrusted comment: signature from tauri secret key\nRUTX5qZvdPSepPF2zsjvP/L/TQtBLRnWRvaq+4omK1UEugtQp/USrGiI1v762sDy3id3aor7bRC9ETyeot6lMHHrWoZ5hjUM1Qc=\ntrusted comment: timestamp:1791649051\tfile:payload\tversion:2.0.0\nDDq2CLOEl5cQmC2eJRHlnZPVViOZsu1CjpPKQoei4A/XBfkDqGO0B+QMrcrHgEQ5qV3mne75tdFWhJpqUXh9AA==";
+
+        let encode = |value: &str| BASE64.encode(value);
+        let tauri_app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().pubkey(encode(PUBLIC_KEY)).target("test-target").build())
+            .build(tauri::generate_context!())
+            .unwrap();
+        let updater = tauri_app.updater_builder().target("test-target").build().unwrap();
+        let signed = serde_json::json!({
+            "version": "2.0.0",
+            "url": "https://example.invalid/package",
+            "signature": encode(SIGNATURE)
+        });
+        let update = updater.restore_update(signed.clone()).unwrap().unwrap();
+        update.verify(b"test").unwrap();
+        assert!(update.verify(b"tampered").is_err());
+
+        let mut unsigned = signed;
+        unsigned["signature"] = serde_json::json!(encode("not a minisign signature"));
+        let refused = match updater.restore_update(unsigned) {
+            Err(_) => true,
+            Ok(None) => false,
+            Ok(Some(update)) => update.verify(b"test").is_err(),
+        };
+        assert!(refused, "an unsigned update must be refused");
+    }
+
+    #[test]
+    fn adr_0047_the_shell_starts_window_tick_and_stops_it_on_exit() {
+        let (_root, app, _doc_id) = enrolled_authority_with_a_tender_page();
+        let tauri_app = tauri::test::mock_builder()
+            .manage(Core(app.clone()))
+            .manage(Sidecars::default())
+            .manage(Mutex::new(None::<crate::mode_a::ModeAStart>))
+            .build(tauri::generate_context!())
+            .unwrap();
+        let mut background = start_background(&app, std::time::Duration::from_millis(20)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if app.sync_status().unwrap().last_pass.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.sync_status().unwrap().last_pass.is_some(), "WindowTick must run a pass on the shell core");
+        handle_run_event(tauri_app.handle(), &RunEvent::Exit, &mut background);
+        assert!(background.window_tick.is_none());
+        assert!(background.heritage_watch.is_none());
+        handle_run_event(tauri_app.handle(), &RunEvent::Exit, &mut background);
+        assert!(background.window_tick.is_none());
+        assert!(background.heritage_watch.is_none());
     }
 }

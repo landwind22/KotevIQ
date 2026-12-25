@@ -159,7 +159,10 @@ pub(crate) fn write(
     sync(conn, &SHARE, &tid, shares.collect())?;
     sync(conn, &MISSING_ITEM, &tid, missing_item_rows(&tid, state)?)?;
     sync(conn, &READINESS_LINE, &tid, readiness_line_rows(&tid, readiness)?)?;
-    append_snapshots(conn, &tid, state, readiness)
+    append_snapshots(conn, &tid, state, readiness)?;
+    conn.execute("DELETE FROM readiness_recompute WHERE tender_id = ?1", [&tid])
+        .map_err(db("clear a finished readiness recompute"))?;
+    Ok(())
 }
 
 /// Deletes the rows of `table` in scope that `rows` lacks, updates the ones that differ and

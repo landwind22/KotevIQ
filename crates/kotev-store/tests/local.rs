@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::{KEY, raw, scripted_tender, service, temp_store};
@@ -309,6 +309,166 @@ fn fr_86_a_section_is_private_until_its_owner_marks_it_publishable() {
     t.store.set_section_publishable(section, false).unwrap();
     assert!(!t.store.section_publishable(section).unwrap());
     assert!(!t.store.section_publishable(id(61)).unwrap());
+}
+
+#[test]
+fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
+    let t = temp_store();
+    let headings = vec!["Section 4".to_owned()];
+    let folder_id = uuid7(900);
+    let modified_at = ts("2026-11-01T09:00:00Z");
+    let digest = sha(1);
+    for batch in 0..200 {
+        let mut owned: Vec<(Uuid7, String, String)> = Vec::with_capacity(1_000);
+        for n in 0..1_000 {
+            let i = batch * 1_000 + n;
+            owned.push((
+                uuid7(10_000 + i),
+                format!("/records/note-{i}.md"),
+                format!("Heritage chunk {i} about ISO 9001 yard plan."),
+            ));
+        }
+        let chunks: Vec<Vec<NewChunk<'_>>> = owned
+            .iter()
+            .map(|(_, _, text)| {
+                vec![NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: None }]
+            })
+            .collect();
+        let files: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = owned
+            .iter()
+            .zip(&chunks)
+            .map(|((file_id, path, _), chunk)| {
+                (
+                    SourceFile {
+                        file_id: *file_id,
+                        folder_id,
+                        path: Path::new(path),
+                        sha256: &digest,
+                        size: 64,
+                        modified_at,
+                    },
+                    chunk.as_slice(),
+                )
+            })
+            .collect();
+        t.store.index_files_batch(&files).unwrap();
+    }
+    let mut samples = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let started = std::time::Instant::now();
+        let hits = t.store.keyword_search("ISO 9001 yard", 20).unwrap();
+        samples.push(started.elapsed());
+        assert_ne!(hits.len(), 0);
+    }
+    samples.sort();
+    let p95 = samples[18];
+    eprintln!("keyword search p95 over 200000 chunks: {p95:?}");
+    assert!(p95 < std::time::Duration::from_secs(1), "p95 {p95:?}");
+}
+
+fn index_200_000_vector_chunks(store: &Store) {
+    let headings = vec!["Section 4".to_owned()];
+    let folder_id = uuid7(901);
+    let modified_at = ts("2026-11-01T09:00:00Z");
+    let digest = sha(1);
+    for batch in 0..200 {
+        let mut owned: Vec<(Uuid7, String, String, Vec<f32>)> = Vec::with_capacity(1_000);
+        for n in 0..1_000 {
+            let i = batch * 1_000 + n;
+            owned.push((
+                uuid7(300_000 + i),
+                format!("/records/vec-{i}.md"),
+                format!("Heritage vector chunk {i}."),
+                axis(usize::try_from(i % u64::try_from(EMBEDDING_DIM).unwrap()).unwrap()),
+            ));
+        }
+        let chunks: Vec<Vec<NewChunk<'_>>> = owned
+            .iter()
+            .map(|(_, _, text, embedding)| {
+                vec![NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: Some(embedding) }]
+            })
+            .collect();
+        let files: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = owned
+            .iter()
+            .zip(&chunks)
+            .map(|((file_id, path, _, _), chunk)| {
+                (
+                    SourceFile {
+                        file_id: *file_id,
+                        folder_id,
+                        path: Path::new(path),
+                        sha256: &digest,
+                        size: 64,
+                        modified_at,
+                    },
+                    chunk.as_slice(),
+                )
+            })
+            .collect();
+        store.index_files_batch(&files).unwrap();
+    }
+}
+
+#[test]
+fn search_p95_over_200_000_vector_chunks_stays_under_one_second() {
+    let t = temp_store();
+    index_200_000_vector_chunks(&t.store);
+    let query = axis(0);
+    let mut samples = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let started = std::time::Instant::now();
+        let hits = t.store.vector_search(&query, 20).unwrap();
+        samples.push(started.elapsed());
+        assert_ne!(hits.len(), 0);
+    }
+    samples.sort();
+    let p95 = samples[18];
+    eprintln!("vector search p95 over 200000 chunks: {p95:?}");
+    assert!(p95 < std::time::Duration::from_secs(1), "p95 {p95:?}");
+}
+
+#[test]
+fn search_reopened_vector_index_answers_the_first_query_under_one_second() {
+    let t = temp_store();
+    index_200_000_vector_chunks(&t.store);
+    let path = t.path.clone();
+    let dir = t.dir;
+    drop(t.store);
+    let opened = std::time::Instant::now();
+    let store = Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap();
+    let open_elapsed = opened.elapsed();
+    let started = std::time::Instant::now();
+    let hits = store.vector_search(&axis(0), 20).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!("reopen with vector warm: {open_elapsed:?}; first vector query after reopen: {elapsed:?}");
+    assert_ne!(hits.len(), 0);
+    assert!(elapsed < std::time::Duration::from_secs(1), "first query {elapsed:?}");
+    drop(dir);
+}
+
+#[test]
+#[ignore = "builds a durable 200k-vector fixture and prints each query"]
+fn diagnose_vector_search_latency_over_200_000_chunks() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/p95-fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("kotev.db");
+    let store = Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap();
+    let indexed: i64 = raw(&path).query_row("SELECT count(*) FROM chunk", [], |row| row.get(0)).unwrap();
+    if indexed < 200_000 {
+        index_200_000_vector_chunks(&store);
+    }
+    let query = axis(0);
+    for n in 0..20 {
+        let started = std::time::Instant::now();
+        let hits = store.vector_search(&query, 20).unwrap();
+        eprintln!("vector query {n}: {:?} hits {}", started.elapsed(), hits.len());
+        assert_ne!(hits.len(), 0);
+    }
+    let conn = raw(&path);
+    let cache_size: i64 = conn.query_row("PRAGMA cache_size", [], |row| row.get(0)).unwrap();
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+    let mmap_size: i64 = conn.query_row("PRAGMA mmap_size", [], |row| row.get(0)).unwrap();
+    eprintln!("raw connection pages: cache_size={cache_size} page_count={page_count} mmap_size={mmap_size}");
 }
 
 #[test]

@@ -155,7 +155,8 @@ impl Org {
                 status: DeviceStatus::Active,
             })
             .collect();
-        let listed = Directory { org_id: id(71), serial, recovery_public: self.recovery_slot, devices };
+        let listed =
+            Directory { org_id: id(71), serial, recovery_public: self.recovery_slot, recovery_change: None, devices };
         directory::sign(&listed, &authority.identity, kotev_domain::org::Package::Core).unwrap()
     }
 

@@ -40,8 +40,9 @@ pub const NOT_ENROLLED: PortError = PortError::new(PortErrorKind::Denied, "no au
 /// licence key or another office. Entries never change once listed, so every PC reads an
 /// event's author the same; a role change is a new entry.
 pub const ENTRY_CHANGED: PortError = PortError::new(PortErrorKind::Invalid, "directory changes an entry it listed");
-/// A newer directory lists another recovery key than the pinned one. The recovery key attests
-/// take-overs and early deletions, so a stolen Authority PC must not be able to swap it.
+/// A newer directory lists another recovery key than the pinned one, and the current kit did
+/// not attest that change. The recovery key attests take-overs and early deletions, so a
+/// stolen Authority PC must not be able to swap it.
 pub const RECOVERY_KEY_CHANGED: PortError =
     PortError::new(PortErrorKind::Invalid, "directory changes the organisation's recovery key");
 pub const PIN_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "pinned directory");
@@ -175,12 +176,23 @@ pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, Ver
 }
 
 /// Entries never change once listed, so every PC reads an event's author the same: `verified`
-/// lists every device of the pinned directory with the same keys, licence key and office. Nor
-/// does the recovery key, so every PC reads an attestation the same.
+/// lists every device of the pinned directory with the same keys, licence key and office.
+/// The recovery key stays the same unless the current kit attested the change, so a stolen
+/// Authority PC cannot list a kit of its own.
 fn keeps_every_entry(pinned: &Pinned, verified: &VerifiedDirectory) -> PortResult<()> {
     let held = directory::verify(&pinned.directory, &pinned.authority, 0)?;
     if held.recovery_public() != verified.recovery_public() {
-        return Err(RECOVERY_KEY_CHANGED);
+        let attested = verified.recovery_change().is_some_and(|change| {
+            change.previous == held.recovery_public()
+                && held.recovery_public().attests_key_change(
+                    verified.org_id(),
+                    &verified.recovery_public(),
+                    &change.signature,
+                )
+        });
+        if !attested {
+            return Err(RECOVERY_KEY_CHANGED);
+        }
     }
     let unchanged = |old: &DirectoryEntry| {
         verified.entries().iter().any(|new| (new.device, new.key_id, new.role) == (old.device, old.key_id, old.role))
@@ -205,7 +217,7 @@ mod tests {
 
     use super::*;
     use crate::device::DeviceIdentity;
-    use crate::directory::{DeviceStatus, Directory, DirectoryEntry};
+    use crate::directory::{DeviceStatus, Directory, DirectoryEntry, RecoveryChange};
     use crate::entropy::SeededEntropy;
     use crate::readable;
     use crate::recovery::RecoveryKey;
@@ -230,6 +242,7 @@ mod tests {
             org_id: id(71),
             serial: 1,
             recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
+            recovery_change: None,
             devices: vec![entry(&authority, 1, Role::Authority), entry(&lead, 3, Role::DepartmentLead)],
         };
         Org { authority, directory }
@@ -401,6 +414,46 @@ mod tests {
         let re_pin = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
         assert_eq!(re_pin.map(|_| ()), Err(RECOVERY_KEY_CHANGED), "and a confirmed re-pin");
         assert!(adopt(&pinned, &org.signed(2)).is_ok(), "the same kit is taken");
+    }
+
+    /// A stolen Authority PC can sign any directory. Only the current kit can attest a change
+    /// of the recovery key, so two share holders can replace an exposed kit and a thief cannot.
+    #[test]
+    fn uc_13_a_directory_changes_the_recovery_key_only_when_the_current_kit_attests_the_change() {
+        let entropy = SeededEntropy::new(140);
+        let mut org = org(140);
+        let recovery = RecoveryKey::generate(&entropy).unwrap();
+        org.directory.recovery_public = recovery.public().unwrap();
+        let pinned = org.pinned(1);
+        let previous = org.directory.recovery_public;
+        let next = RecoveryKey::generate(&SeededEntropy::new(141)).unwrap().public().unwrap();
+        org.directory.recovery_public = next;
+        assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "no attestation");
+
+        org.directory.recovery_change = Some(RecoveryChange {
+            previous,
+            signature: recovery.attest_key_change(org.directory.org_id, &previous, &next),
+        });
+        let (changed, verified) = adopt(&pinned, &org.signed(2)).expect("the current kit attested the change");
+        assert_eq!(verified.recovery_public(), next);
+
+        org.directory.recovery_change = Some(RecoveryChange {
+            previous,
+            signature: RecoveryKey::generate(&SeededEntropy::new(142)).unwrap().attest_key_change(
+                org.directory.org_id,
+                &previous,
+                &next,
+            ),
+        });
+        assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "another kit's word");
+
+        org.directory.recovery_public = next;
+        org.directory.recovery_change = Some(RecoveryChange {
+            previous,
+            signature: recovery.attest_key_change(org.directory.org_id, &previous, &next),
+        });
+        let (kept, verified) = adopt(&changed, &org.signed(3)).expect("a later directory may keep the change");
+        assert_eq!((kept.serial, verified.recovery_public()), (3, next));
     }
 
     #[test]

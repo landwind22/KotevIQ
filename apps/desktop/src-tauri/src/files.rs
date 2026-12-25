@@ -1,9 +1,9 @@
 //! Small local files, written whole or not at all. Tender content is never kept in a plain
 //! file: section versions and release artifacts live in the encrypted store (ADR-0024).
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -21,35 +21,61 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let mut temp_name = path.as_os_str().to_owned();
-    temp_name.push(format!(".tmp.{pid}.{seq}"));
-    let temp = PathBuf::from(temp_name);
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
+    let parent = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no name"))?;
+    let temp_name = format!("{}.tmp.{pid}.{seq}", name.to_string_lossy());
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
+        write_atomically_unix(parent, name, &temp_name, bytes)
     }
-    let mut file = opts.open(&temp)?;
+    #[cfg(not(unix))]
+    {
+        let temp = parent.join(&temp_name);
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let write_res = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })();
+        drop(file);
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn write_atomically_unix(parent: &Path, name: &std::ffi::OsStr, temp_name: &str, bytes: &[u8]) -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open, openat, renameat, unlinkat};
+    use std::fs::File;
+    let folder = open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map(File::from)
+        .map_err(io::Error::from)?;
+    let fd = openat(
+        &folder,
+        temp_name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(io::Error::from)?;
+    let mut file = File::from(fd);
     let write_res = (|| {
         file.write_all(bytes)?;
         file.sync_all()
     })();
     drop(file);
     if let Err(err) = write_res {
-        let _ = fs::remove_file(&temp);
+        let _ = unlinkat(&folder, temp_name, rustix::fs::AtFlags::empty());
         return Err(err);
     }
-    if let Err(err) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
+    if let Err(err) = renameat(&folder, temp_name, &folder, name) {
+        let _ = unlinkat(&folder, temp_name, rustix::fs::AtFlags::empty());
+        return Err(io::Error::from(err));
     }
-    #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = fs::File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    folder.sync_all()
 }

@@ -10,8 +10,8 @@ compare a short code. [ADR-0015](../adr/ADR-0015-enrol-a-pc-by-fingerprint.md) e
 
 **Status.** The new PC's steps have a screen, **Enrol this PC**, which KotevIQ opens by itself
 on a PC that is not enrolled ([ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). The
-Authority's steps have no screen yet. A step that needs one says **not available in the app
-yet** and names the function that does the work.
+Authority's steps are on the Operations screen under **Device directory**. Each step below
+names the screen control that does the work.
 
 ## Before you start
 
@@ -28,23 +28,19 @@ You need:
    **Copy the keys** and paste them into a message to the Authority. They are not secret. When
    the Authority adds the PC, read **This PC's code** aloud to them. Do not send the code with
    the keys.
-2. On the Authority's PC, add the PC to the device list under its key. The keys are the
-   `DevicePublic` of a directory entry, as JSON. Check that the code of the PC's signing key is
-   the code the key holder reads aloud. If the PC replaces another, mark the old PC inactive in
-   the same change. **Not available in the app yet:** the list is a
-   `kotev_crypto::directory::Directory`, and the code is `VerifyingKey::fingerprint_code` of
-   the entry's `ed25519_public`.
-3. On the Authority's PC, sign the list with the next serial and take it up. **Not available
-   in the app yet:** the operations exist as `kotev_crypto::directory::sign` and
-   `OrgDirectory::adopt`.
+2. On the Authority's PC, open Operations and paste the keys into **Public keys the new PC
+   copied**. Type the key ID, the role, and the code the key holder reads aloud, then select
+   **Add this PC**. If the code does not match, the app refuses the add. If the key was
+   revoked, the app refuses the add. If the PC replaces another, the add marks the old PC
+   inactive in the same change.
+3. On the Authority's PC, select **Sign and download the directory**.
 4. Send the signed directory file to the key holder. Any channel will do. The file is not
    secret, and it also reaches every Work Pack on the Authority's next sync.
 
 ## Pin the Authority's key on the new PC
 
-1. On the Authority's PC, read the code of the Authority's key aloud. The code is 32 letters
-   and digits in groups of five. **Not available in the app yet:** the operation exists as
-   `VerifyingKey::fingerprint_code`.
+1. On the Authority's PC, read aloud the **Authority code** shown under **Device directory**.
+   The code is 32 letters and digits in groups of five.
 2. On the new PC, under **2. Pin the Authority's key**, choose the file in **Signed directory
    file** and type the code as you hear it in **The Authority's code**. Then select **Pin the
    Authority's key**. Do not copy the code from a message that came with the file. When the key
@@ -66,13 +62,11 @@ You need:
    on it at once and name the old PC as removed. The rotation keeps exactly the old PC's events
    the Authority's PC holds, so what was not pulled before the rotation counts for nothing
    ([ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md)). The rotation
-   grants the new PC every epoch. **Not available in the app yet:** the operation
-   exists as `App::rotate_key(workpack_id, removed)`.
-2. If the PC is an addition and no PC leaves, grant it the keys in use on the Authority's PC.
-   **Not available in the app yet:** the operation exists as
-   `WorkPackSync::deliver_keys(workpack_id, latest_epoch)`.
-3. Sync the Authority's PC, then the new PC. **Not available in the app yet:** the operations
-   exist as `WorkPackSync::push` and `WorkPackSync::pull`.
+   grants the new PC every epoch. On the Operations screen, type the old PC and select
+   **Rotate tender key**.
+2. If the PC is an addition and no PC leaves, on the Operations screen select **Grant the keys
+   in use to every active PC**.
+3. Select **Sync Work Pack** on the Authority's PC, then on the new PC.
 
 ## Check that it worked
 

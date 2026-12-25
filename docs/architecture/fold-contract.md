@@ -484,11 +484,14 @@ red runs on main, the variants they ran and the mutation check: `../../unit-2b/`
     it at push. One event has one attestation, so merging copies keeps the one that has it.
     Migration 0010 rewrites T-01 for `$.attestation`; events stored with the old flag read as
     unattested.
-38. **The recovery key never changes once pinned** (adds to 29). `adopt`, enrolling again and a
-    confirmed re-pin refuse a directory whose recovery key differs from the pinned one
-    (`RECOVERY_KEY_CHANGED`). Without it a stolen Authority PC could sign a directory listing a
-    kit of its own and attest its own take-over. Replacing the organisation's kit is not
-    supported: every PC would have to enrol again. Lead's call.
+38. **The recovery key changes only when the current kit attests the change** (adds to 29).
+    `adopt`, enrolling again and a confirmed re-pin refuse a directory whose recovery key
+    differs from the pinned one unless `recovery_change` carries the current kit's signature
+    over the organisation, the previous key and the new key (`RECOVERY_KEY_CHANGED`). Without
+    that rule a stolen Authority PC could sign a directory listing a kit of its own and attest
+    its own take-over. Two holders of the current kit change the kit on the Authority PC. The
+    Authority then rewrites every held epoch's recovery grant to the new slot. Later
+    directories keep the change, so a PC that missed the change serial can still adopt.
 39. **The ceremony.** `WorkPackService::execute_attested`; `WorkPackSync::take_over_removing` and
     `request_early_shred`; desktop `App::take_over`, `request_early_shred`, `hand_over`,
     `proposed_keep` and `continue_without_own_event`. `App::shred(reason)` is replaced by

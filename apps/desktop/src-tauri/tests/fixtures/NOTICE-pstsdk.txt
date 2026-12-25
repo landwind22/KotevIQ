@@ -1,0 +1,6 @@
+pstsdk-test_unicode.pst is the Microsoft PST SDK Unicode test store from
+enrondata/pstsdk, sourceCode/fairport/trunk/test/test_unicode.pst.
+The file is licensed under the Apache License, Version 2.0.
+The licence text is in LICENSE-Apache-2.0.txt.
+The store holds test messages only. It holds no real correspondence.
+SHA-256: 3f2b8ebf011ca754b9c2017d264423e173ef1407f460bd4cefde4a6ccc041f8b

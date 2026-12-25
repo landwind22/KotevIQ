@@ -16,19 +16,25 @@
 pub mod analytics;
 pub mod app;
 pub mod app_lock;
+pub mod ceremonies;
 pub mod disk_encryption;
 pub mod enrolment;
 pub mod error;
 pub mod files;
+pub mod gaps;
 pub mod indexer;
+pub mod library;
+pub mod mode_a;
 pub mod mode_b;
 pub mod navigation;
 pub mod operations;
+mod pst;
 pub mod reminders;
 pub mod secrets;
 #[cfg(feature = "shell")]
 pub mod shell;
 pub mod views;
+pub mod watch;
 pub mod workpacks;
 
 use std::process::ExitCode;

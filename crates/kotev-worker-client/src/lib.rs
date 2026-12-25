@@ -14,3 +14,13 @@ mod wire;
 pub use client::{
     BuiltDocx, DocxInsertion, DocxParagraph, DocxRun, RedactedExcerpt, RedactionEngine, WorkerClient, WorkerCommand,
 };
+
+/// Parses one worker reply line. Untrusted bytes must not panic.
+pub fn check_reply_line(line: &[u8]) -> bool {
+    wire::read_reply(line, 1, wire::Method::Parse).is_ok()
+}
+
+/// Encodes Word-writer paragraphs. Untrusted text must not panic.
+pub fn check_docx_paragraphs(paragraphs: &[DocxParagraph]) -> bool {
+    wire::build_docx_params(paragraphs).is_ok()
+}

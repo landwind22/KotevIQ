@@ -27,6 +27,23 @@ const EMBED_MAX_CHUNKS: usize = 8;
 const EMBED_MAX_CHARS: usize = 6_000;
 const SUPPORTED_EXTENSIONS: &[&str] = &["txt", "text", "md", "markdown", "docx", "pdf", "xlsx", "pptx", "zip"];
 
+/// True when a Linux battery reports Discharging, so background indexing can pause (UC-03).
+pub fn indexing_paused_on_battery() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else { return false };
+    for entry in entries.flatten() {
+        let status = entry.path().join("status");
+        let Ok(text) = fs::read_to_string(status) else { continue };
+        if battery_status_pauses(text.trim()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn battery_status_pauses(status: &str) -> bool {
+    status.eq_ignore_ascii_case("Discharging")
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IndexSummary {
     pub files_scanned: u32,
@@ -136,7 +153,7 @@ impl FolderIndexer<'_> {
                             self.summary.files_failed = self.summary.files_failed.saturating_add(1);
                         }
                         if self.summary.files_scanned.is_multiple_of(8) {
-                            std::thread::yield_now();
+                            std::thread::sleep(std::time::Duration::from_millis(25));
                         }
                     }
                 }
@@ -355,6 +372,38 @@ pub fn index_selected_folders(
     Ok(indexer.summary)
 }
 
+/// Re-indexes one changed file when it sits in an allowed folder (E-08).
+pub fn index_changed_file(
+    store: &Store,
+    rules: &[HeritageFolderRule],
+    parser: Option<&dyn DocumentParser>,
+    embedder: Option<&dyn Embedder>,
+    ids: &dyn IdGenerator,
+    now: UtcMillis,
+    path: &Path,
+) -> PortResult<IndexSummary> {
+    let mut indexer = FolderIndexer {
+        store,
+        choices: folder_choices(rules),
+        parser,
+        embedder,
+        ids,
+        now,
+        pending: Vec::with_capacity(1),
+        summary: IndexSummary::default(),
+    };
+    let Ok(canon) = fs::canonicalize(path) else { return Ok(indexer.summary) };
+    for rule in rules.iter().filter(|r| r.rule == FolderRuleKind::Allow) {
+        let Ok(root) = fs::canonicalize(&rule.folder_path) else { continue };
+        if canon.starts_with(&root) {
+            indexer.index_one_file(resolve_folder_id(rule), &canon)?;
+            indexer.flush_pending();
+            break;
+        }
+    }
+    Ok(indexer.summary)
+}
+
 enum ParseOutcome {
     Parsed(ParsedDocument),
     Locked,
@@ -403,6 +452,13 @@ mod tests {
     use kotev_testkit::fakes::{FakeDigest, SeqIds};
 
     use super::*;
+
+    #[test]
+    fn uc_03_indexing_pauses_when_the_battery_status_is_discharging() {
+        assert!(battery_status_pauses("Discharging"));
+        assert!(!battery_status_pauses("Charging"));
+        assert!(!battery_status_pauses("Full"));
+    }
 
     #[test]
     fn fr_11_and_uc_03_walker_indexes_allowed_folders_skips_private_prunes_deleted_and_is_incremental() {

@@ -23,9 +23,9 @@
 //! the recovery key attests them: an Ed25519 signature over the event's name and a fixed tag,
 //! by a signing key derived from the recovery key under its own tag ([`RecoveryKey::attest`]).
 //! Its public half is the other half of [`RecoveryPublic`], so every PC checks an attestation
-//! against the directory it already trusts. A directory never changes the recovery key once
-//! a PC pinned one ([`crate::enrolment`]), so a stolen Authority PC cannot list a key of its
-//! own and attest its own take-over.
+//! against the directory it already trusts. A directory changes the recovery key only when
+//! the current kit attests that change ([`RecoveryKey::attest_key_change`]), so a stolen
+//! Authority PC cannot list a key of its own and attest its own take-over.
 //!
 //! `vsss-rs` says in its README that its audits were funded by LIT Protocol and Turnkey.
 //! Which release they covered was not checked here.
@@ -33,7 +33,7 @@
 use std::fmt;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{Attestation, EventId};
+use kotev_domain::ids::{Attestation, EventId, OrgId};
 use kotev_domain::tender::Sha256Hex;
 use vsss_rs::Gf256;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -54,6 +54,7 @@ const SHARE_CODE_PURPOSE: &str = "KotevIQ/recovery-share/v1";
 const AGREEMENT_DOMAIN: &str = "KotevIQ/recovery-key/agreement/v1";
 const ATTESTING_DOMAIN: &str = "KotevIQ/recovery-key/attesting/v1";
 const ATTESTATION_DOMAIN: &str = "KotevIQ/recovery-attestation/v1";
+const KEY_CHANGE_DOMAIN: &str = "KotevIQ/recovery-key-change/v1";
 
 /// The key could not be split into shares that recombine.
 pub const SPLIT_FAILED: PortError = PortError::new(PortErrorKind::Unavailable, "recovery split");
@@ -96,6 +97,13 @@ impl RecoveryKey {
     /// only with it. Ed25519 signatures are deterministic, so one event has one attestation.
     pub fn attest(&self, event_id: EventId) -> Attestation {
         Attestation::from_bytes(self.attesting().sign(&attestation_message(event_id)).to_bytes())
+    }
+
+    /// The current kit's word that the organisation's recovery key is changing from `previous`
+    /// to `next`. The signature binds the organisation, so a change signed for one organisation
+    /// cannot be replayed in another.
+    pub fn attest_key_change(&self, org_id: OrgId, previous: &RecoveryPublic, next: &RecoveryPublic) -> Signature {
+        self.attesting().sign(&key_change_message(org_id, previous, next))
     }
 
     /// The signing key of attestations, derived under its own tag, so it is neither the
@@ -182,10 +190,29 @@ impl RecoveryPublic {
         let signature = Signature::from_bytes(attestation.to_bytes());
         self.attesting.verify(&attestation_message(event_id), &signature).is_ok()
     }
+
+    /// Whether `signature` is this recovery key's word that `org_id` is changing from this key
+    /// to `next`.
+    pub fn attests_key_change(&self, org_id: OrgId, next: &RecoveryPublic, signature: &Signature) -> bool {
+        self.attesting.verify(&key_change_message(org_id, self, next), signature).is_ok()
+    }
 }
 
 fn attestation_message(event_id: EventId) -> Framed {
     Framed::new(ATTESTATION_DOMAIN, &[&event_id.to_bytes()])
+}
+
+fn key_change_message(org_id: OrgId, previous: &RecoveryPublic, next: &RecoveryPublic) -> Framed {
+    Framed::new(
+        KEY_CHANGE_DOMAIN,
+        &[
+            &org_id.get().get().into_bytes(),
+            &previous.agreement.to_bytes(),
+            &previous.attesting.to_bytes(),
+            &next.agreement.to_bytes(),
+            &next.attesting.to_bytes(),
+        ],
+    )
 }
 
 impl fmt::Debug for RecoveryKey {

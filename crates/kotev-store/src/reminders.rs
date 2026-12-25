@@ -1,4 +1,5 @@
-//! Reminder rows (`notification`) and the log of every attempt to send one (`reminder_log`).
+//! Reminder rows (`notification`), the log of every attempt to send one (`reminder_log`), and
+//! the copies of a reminder placed outside the app (`staged_trigger`).
 //!
 //! `kotev_deadline::schedule::tick` decides what to cancel, escalate, create and send. This
 //! module stores those decisions and lets one sender at a time hold a row. The store may not
@@ -63,6 +64,48 @@ pub struct ReminderAttempt<'a> {
     pub late: bool,
     /// The provider's reference, or why the send failed.
     pub outcome: Result<&'a str, PortError>,
+}
+
+/// Where a reminder copy was placed outside the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedKind {
+    OsToast,
+    OsTask,
+    Ntfy,
+    Ics,
+}
+
+impl StagedKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OsToast => "os_toast",
+            Self::OsTask => "os_task",
+            Self::Ntfy => "ntfy",
+            Self::Ics => "ics",
+        }
+    }
+
+    fn parse(name: &str) -> PortResult<Self> {
+        Ok(match name {
+            "os_toast" => Self::OsToast,
+            "os_task" => Self::OsTask,
+            "ntfy" => Self::Ntfy,
+            "ics" => Self::Ics,
+            _ => return Err(corrupt()),
+        })
+    }
+}
+
+/// One copy placed outside the app, as `staged_trigger` holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedTrigger {
+    pub trigger_id: Uuid7,
+    pub notification_id: NotificationId,
+    pub kind: StagedKind,
+    /// Toast tag, task name, ntfy sequence ID or iCalendar UID.
+    pub external_ref: String,
+    pub staged_at: UtcMillis,
+    pub withdrawn_at: Option<UtcMillis>,
 }
 
 /// An attempt as the log holds it.
@@ -177,6 +220,114 @@ impl Store {
         })
     }
 
+    /// Records a copy placed outside the app. Staging the same kind and external reference
+    /// again reopens a withdrawn row, or keeps the live one, so a retry converges.
+    pub fn stage_trigger(
+        &self,
+        notification_id: NotificationId,
+        kind: StagedKind,
+        external_ref: &str,
+        now: UtcMillis,
+    ) -> PortResult<StagedTrigger> {
+        if external_ref.is_empty() {
+            return Err(PortError::new(PortErrorKind::Invalid, "a staged copy needs an external reference"));
+        }
+        self.with_conn(|conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a staged copy"))?;
+            let exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM notification WHERE notification_id = ?1",
+                    [notification_id.to_string()],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(db("read a reminder for a staged copy"))?
+                .unwrap_or(false);
+            if !exists {
+                return Err(PortError::new(PortErrorKind::NotFound, "no reminder for this staged copy"));
+            }
+            let existing: Option<(String, String, Option<i64>)> = tx
+                .query_row(
+                    "SELECT trigger_id, notification_id, withdrawn_at FROM staged_trigger
+                     WHERE kind = ?1 AND external_ref = ?2",
+                    params![kind.as_str(), external_ref],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(db("read a staged copy"))?;
+            let trigger_id = if let Some((trigger_id, stored_notification, withdrawn_at)) = existing {
+                if withdrawn_at.is_some() || stored_notification != notification_id.to_string() {
+                    tx.execute(
+                        "UPDATE staged_trigger SET notification_id = ?2, staged_at = ?3, withdrawn_at = NULL
+                         WHERE trigger_id = ?1",
+                        params![trigger_id, notification_id.to_string(), now.get()],
+                    )
+                    .map_err(db("reopen a staged copy"))?;
+                }
+                parse(&trigger_id)?
+            } else {
+                let random: [u8; 10] =
+                    tx.query_row("SELECT randomblob(10)", [], |row| row.get(0)).map_err(db("draw a staged copy ID"))?;
+                let trigger_id = Uuid7::from_parts(u64::try_from(now.get()).unwrap_or(0), &random);
+                tx.execute(
+                    "INSERT INTO staged_trigger (trigger_id, notification_id, kind, external_ref, staged_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        trigger_id.to_string(),
+                        notification_id.to_string(),
+                        kind.as_str(),
+                        external_ref,
+                        now.get()
+                    ],
+                )
+                .map_err(db("record a staged copy"))?;
+                trigger_id
+            };
+            tx.commit().map_err(db("commit a staged copy"))?;
+            Ok(StagedTrigger {
+                trigger_id,
+                notification_id,
+                kind,
+                external_ref: external_ref.to_owned(),
+                staged_at: now,
+                withdrawn_at: None,
+            })
+        })
+    }
+
+    /// Marks a live copy withdrawn. Withdrawing one that is already gone succeeds with `false`.
+    pub fn withdraw_trigger(&self, kind: StagedKind, external_ref: &str, now: UtcMillis) -> PortResult<bool> {
+        self.with_conn(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE staged_trigger SET withdrawn_at = ?3
+                     WHERE kind = ?1 AND external_ref = ?2 AND withdrawn_at IS NULL",
+                    params![kind.as_str(), external_ref, now.get()],
+                )
+                .map_err(db("withdraw a staged copy"))?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Live copies of this Work Pack's reminders, oldest first.
+    pub fn live_staged_triggers(&self, workpack_id: WorkpackId) -> PortResult<Vec<StagedTrigger>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT s.trigger_id, s.notification_id, s.kind, s.external_ref, s.staged_at, s.withdrawn_at
+                     FROM staged_trigger s JOIN notification n ON n.notification_id = s.notification_id
+                     WHERE n.tender_id = ?1 AND s.withdrawn_at IS NULL
+                     ORDER BY s.staged_at, s.trigger_id",
+                )
+                .map_err(db("read staged copies"))?;
+            let rows = stmt
+                .query_map([workpack_id.to_string()], |row| Ok(parse_staged(row)))
+                .map_err(db("read staged copies"))?;
+            rows.map(|row| row.map_err(db("read a staged copy")).and_then(|row| row)).collect()
+        })
+    }
+
     /// The attempts logged for a row, oldest first.
     pub fn reminder_log(&self, notification_id: NotificationId) -> PortResult<Vec<LoggedAttempt>> {
         self.with_conn(|conn| {
@@ -265,6 +416,19 @@ fn insert(conn: &Connection, new: &NewReminder, now: UtcMillis) -> PortResult<()
     })
     .map_err(db("create a reminder"))?;
     Ok(())
+}
+
+fn parse_staged(row: &rusqlite::Row<'_>) -> PortResult<StagedTrigger> {
+    let read = db("read a staged copy");
+    let withdrawn = row.get::<_, Option<i64>>(5).map_err(&read)?;
+    Ok(StagedTrigger {
+        trigger_id: parse(&row.get::<_, String>(0).map_err(&read)?)?,
+        notification_id: parse(&row.get::<_, String>(1).map_err(&read)?)?,
+        kind: StagedKind::parse(&row.get::<_, String>(2).map_err(&read)?)?,
+        external_ref: row.get(3).map_err(&read)?,
+        staged_at: instant(row.get(4).map_err(&read)?)?,
+        withdrawn_at: withdrawn.map(instant).transpose()?,
+    })
 }
 
 fn parse_row(row: &rusqlite::Row<'_>) -> PortResult<ReminderRow> {

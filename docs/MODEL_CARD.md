@@ -136,10 +136,10 @@ First single-laptop CPU measurement recorded on **2026-12-19** on an Intel Core 
 physical cores: 2 P-cores + 8 E-cores, 12 logical CPUs, 15W U-series, 15 GiB RAM, Debian 13, no
 discrete GPU, CPU backend `libggml-cpu-alderlake.so`) running `llama-server` `b13501` (`1.2.0-dev`,
 commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3-8B-GGUF` rev
-`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Production
-`llama_server_args` in `crates/kotev-ai/src/llama.rs` does not yet pass the tuned `-np 1 -c 2048
--fa on -t 8 -tb 10 --reasoning off` flags; those flags were supplied directly to `llama-server` for
-these runs.
+`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Current `llama_server_args` in `crates/kotev-ai/src/llama.rs` passes `-np 1 -c 2048 -fa on -t 8
+-tb 10` and, for generation, `--reasoning off`
+(`the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_model`). The
+2026-12-19 runs supplied those flags directly to `llama-server`.
 
 - **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 5 -fa 1`, 5 repeats per thread count, host
   `nproc = 12`, load average `0.74` before to `8.50` after):**
@@ -190,8 +190,8 @@ these runs.
   (`5.43 tok/s` median in the single full run, `4.72 tok/s` median thermally soaked across 5
   identical-clause repeats, ~10 min per 40-clause tender, `8.2–8.9 GiB` RSS). The remaining two
   reference laptops (8 GB and 32 GB tiers) remain unmeasured, so the default model choice stays
-  open pending prompt refinement (explicit department and `pass_fail` definitions), wiring tuned
-  CPU flags into `llama_server_args`, and multi-laptop testing.
+  open pending prompt refinement (explicit department and `pass_fail` definitions) and
+  multi-laptop testing. Current `llama_server_args` already passes the tuned CPU flags.
 
 ### Semantic search embeddings (`bge-m3-q8_0.gguf`, CPU-only, 2026-12-19)
 
@@ -200,8 +200,9 @@ against SHA-256-verified `bge-m3-q8_0.gguf` (`ggml-org/bge-m3-Q8_0-GGUF` rev
 `9eba04c5d75ba5a1595e45de734d36bef4e5cb98`, `634,553,760` bytes = `605.16 MiB`, MIT licence,
 native `CLS` pooling encoded in GGUF metadata, 1,024-dimensional unit-L2-normalized output).
 Alternating 5-repeat benchmark (`A1, B1, ..., A5, B5`, load average `1.09` before to `1.87` after,
-`0` errors on both sides, unauthenticated HTTP `401` on both sides). Side B's `-t 8 -tb 10 -c
-2048` flags are not yet wired into `llama_server_args` in `crates/kotev-ai/src/llama.rs`:
+`0` errors on both sides, unauthenticated HTTP `401` on both sides). Current
+`llama_server_args` passes side B's `-t 8 -tb 10 -c 2048` flags. The 2026-12-19 comparison used
+the older shipped args on side A:
 
 - **Side A — shipped `llama_server_args` (`--embeddings --ubatch-size 2048 --batch-size 2048` +
   `--no-webui`, 5 alternating repeats):**
@@ -224,9 +225,14 @@ Alternating 5-repeat benchmark (`A1, B1, ..., A5, B5`, load average `1.09` befor
   temperature `85.0°C` median (range `79.0–93.0°C`). Batch embedding is CPU-compute-bound rather
   than DRAM-bandwidth-bound.
 - **End-to-end search latency caveat:** Query embedding uses `~64 ms` of the 1-second p95 search
-  latency budget (200,000 chunks). Full 200,000-chunk `sqlite-vec` (`781.25 MiB` of `float[1024]`
-  vectors) + SQLCipher scan latency has **not yet been measured** and must be benchmarked before
-  closing the 1-second target.
+  latency budget (200,000 chunks). On this PC, `search_p95_over_200_000_vector_chunks_stays_under_one_second`
+  measured vector-scan p95 `397 ms` in release (one run) and a debug median of `400 ms` (range
+  `383 to 423 ms`, five runs) after the store page cache rose to 1 GiB. Before the reader warmed
+  the vector table at open, the first query after reopen was `2.04 s` in debug (one run). After
+  that warm, `search_reopened_vector_index_answers_the_first_query_under_one_second` measured
+  reopen at `2.03 s` and the first query at `251 ms` in debug (one run). Keyword p95 over
+  200,000 chunks was `243 ms` in debug (one run). These numbers are the store scan only. They
+  do not include query embedding.
 - **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
   default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
   shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,

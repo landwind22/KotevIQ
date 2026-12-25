@@ -30,6 +30,8 @@ import type {
   SectionDraft,
   SectionWorkspace,
   Session,
+  SmsHealth,
+  SmsRouteKind,
   SyncStatus,
   TenderOutcome,
   ThisPc,
@@ -48,6 +50,7 @@ type WireOperations = z.input<typeof OperationsOverview>;
 type WireModeBStatus = z.input<typeof ModeBStatus>;
 type WireWorkpackSummary = z.input<typeof WorkpackSummary>;
 type WireSectionDraft = z.input<typeof SectionDraft>;
+type WireSmsHealth = z.input<typeof SmsHealth>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
 type WireRequirement = WireDesk["requirements"][number];
 type WireSectionReadiness = WireDesk["readiness"]["sections"][number];
@@ -62,8 +65,16 @@ export interface MemoryWorld {
   readinessDetail: WireReadinessDetail;
   finalPolish: WireFinalPolish;
   alertsDelivery: WireAlertsDelivery;
+  notificationSettings: {
+    email: string | null;
+    push_endpoint: string | null;
+    sms_number: string | null;
+    time_zone: string;
+    bid_manager: boolean;
+  };
   pilotMetrics: WirePilotMetrics;
   operations: WireOperations;
+  sectionAlerts?: { code: string; summary: string; created_at: number }[];
   modeB: WireModeBStatus;
   pendingModeBPreview?: {
     reqId: string;
@@ -77,10 +88,56 @@ export interface MemoryWorld {
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
   today: string;
   enrolment?: { refusal: ErrorCode | null };
+  gaps?: {
+    withAuthorityVisible: boolean;
+    library: { version: number; sources: { name: string; licence: string; redistribution: string }[] };
+    proven: { file_name: string; note: string }[];
+    archive: { items: { file_name: string; note: string }[] }[];
+    closedCount: number;
+  };
   /** Published section draft payloads held in the encrypted store, keyed by version_id. */
   drafts?: Record<string, { content_base64: string; sha256: string; size_bytes: number }>;
   /** Additional Work Packs created or joined during this session. */
   extraWorkpacks?: WireWorkpackSummary[];
+  directory?: {
+    serial: number;
+    authority_code: string;
+    devices: {
+      device_id: string;
+      key_id: string;
+      role: "authority" | "bid_manager" | "department_lead";
+      status: "active" | "inactive";
+      fingerprint_code: string;
+    }[];
+  };
+  heritageWiped?: boolean;
+  destroyed?: boolean;
+  keyRing?: {
+    holders: {
+      key_id: string;
+      person: string;
+      role: "authority" | "bid_manager" | "department_lead";
+      status: "issued" | "active" | "suspended" | "revoked";
+      device_id: string | null;
+    }[];
+  };
+  smsEnabled?: boolean;
+  standbyDeviceId?: string | null;
+  notificationRoutes?: {
+    smtp_host: string | null;
+    smtp_port: number | null;
+    smtp_user: string | null;
+    smtp_from: string | null;
+    smtp_password_set: boolean;
+    ntfy_url: string | null;
+    ntfy_token_set: boolean;
+    sms_url: string | null;
+    sms_user: string | null;
+    sms_password_set: boolean;
+    modem_port: string | null;
+    sms_order: SmsRouteKind[];
+    sms_health: WireSmsHealth;
+  };
 }
 
 /** A UUIDv7 with a fixed timestamp part, so fixtures stay readable and deterministic. */
@@ -511,6 +568,13 @@ export function sampleWorld(): MemoryWorld {
     readinessDetail: sampleReadinessDetail(ids, created),
     finalPolish: sampleFinalPolish(ids, theTender.title),
     alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
+    notificationSettings: {
+      email: null,
+      push_endpoint: null,
+      sms_number: null,
+      time_zone: "Europe/London",
+      bid_manager: false,
+    },
     pilotMetrics: samplePilotMetrics(),
     operations: {
       tender_id: ids.tender,
@@ -642,6 +706,8 @@ const NEEDS_ENROLMENT = new Set([
   "decide_suggestion",
   "release_bid",
   "alerts_delivery",
+  "notification_settings",
+  "save_notification_settings",
   "pilot_metrics",
   "heritage_search",
   "update_requirement_status",
@@ -657,7 +723,19 @@ const NEEDS_ENROLMENT = new Set([
   "run_heritage_index",
   "record_outcome",
   "toggle_critical_flag",
-  "ingest_document_text",
+  "ingest_tender_file",
+  "with_authority_visible",
+  "set_with_authority_visible",
+  "draft_win_themes",
+  "layout_check",
+  "installed_library",
+  "install_library_file",
+  "search_mail_archive",
+  "learning",
+  "proven_set",
+  "save_proven_set_item",
+  "hand_over_proven_set",
+  "proven_set_archive",
   "override_requirement",
   "rate_heritage_match",
   "import_evaluator_scorecards",
@@ -673,8 +751,125 @@ const NEEDS_ENROLMENT = new Set([
   "download_section_version",
   "create_workpack",
   "join_workpack",
+  "recover_keys",
+  "change_recovery_kit",
+  "rewrite_recovery_grants",
+  "take_over_proposal",
+  "take_over",
+  "rotate_key",
+  "hand_over",
+  "my_in_app_alerts",
+  "request_early_shred",
+  "reanchor",
+  "directory_view",
+  "add_directory_device",
+  "mark_directory_inactive",
+  "sign_directory",
+  "deliver_keys",
+  "confirm_repin",
+  "wipe_heritage_index",
+  "pinned_authority_code",
+  "key_ring_view",
+  "revoke_key",
+  "reassign_key",
+  "rename_key",
+  "destroy_local_data",
+  "sms_enabled",
+  "set_sms_enabled",
+  "standby_pc",
+  "set_standby_pc",
+  "notification_routes",
+  "save_notification_routes",
+  "test_notification_route",
+  "check_sms_health",
 ]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
+
+function directoryOf(world: MemoryWorld) {
+  if (world.directory) return world.directory;
+  world.directory = {
+    serial: 1,
+    authority_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+    devices: [
+      {
+        device_id: id(90),
+        key_id: ids.key.authority,
+        role: "authority",
+        status: "active",
+        fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+      },
+      {
+        device_id: id(92),
+        key_id: ids.key.hse,
+        role: "department_lead",
+        status: "active",
+        fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+      },
+    ],
+  };
+  return world.directory;
+}
+
+function keyRingOf(world: MemoryWorld) {
+  if (world.keyRing) return world.keyRing;
+  const listed = directoryOf(world);
+  world.keyRing = {
+    holders: listed.devices.map((row) => ({
+      key_id: row.key_id,
+      person: row.key_id,
+      role: row.role,
+      status: row.status === "active" ? ("active" as const) : ("issued" as const),
+      device_id: row.device_id,
+    })),
+  };
+  return world.keyRing;
+}
+
+const DEFAULT_SMS_ORDER: SmsRouteKind[] = ["sms_android", "sms_modem", "sms_aggregator"];
+
+function parseSmsOrder(value: unknown, fallback: readonly SmsRouteKind[]): SmsRouteKind[] {
+  if (value === null || value === undefined) return [...fallback];
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    new Set(value).size !== 3 ||
+    !value.every(
+      (item): item is SmsRouteKind => item === "sms_android" || item === "sms_modem" || item === "sms_aggregator",
+    )
+  ) {
+    throw refusal("invalid");
+  }
+  return [...value];
+}
+
+function routesOf(world: MemoryWorld) {
+  if (world.notificationRoutes) return world.notificationRoutes;
+  world.notificationRoutes = {
+    smtp_host: null,
+    smtp_port: null,
+    smtp_user: null,
+    smtp_from: null,
+    smtp_password_set: false,
+    ntfy_url: null,
+    ntfy_token_set: false,
+    sms_url: null,
+    sms_user: null,
+    sms_password_set: false,
+    modem_port: null,
+    sms_order: [...DEFAULT_SMS_ORDER],
+    sms_health: {
+      checked_at: null,
+      android_gateway: "unconfigured",
+      modem: "unconfigured",
+      modem_signal: null,
+    },
+  };
+  return world.notificationRoutes;
+}
+
+function optionalText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
 
 export interface MemoryCore {
   transport: Transport;
@@ -744,7 +939,7 @@ function handleReleaseBid(world: MemoryWorld) {
 function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   const ws = ownWorkspace(world);
   const rawQuery = String(args?.query ?? "").trim();
-  const corpus = world.heritageCorpus[ws.section.department] ?? [];
+  const corpus = world.heritageWiped ? [] : (world.heritageCorpus[ws.section.department] ?? []);
   const terms = rawQuery
     .toLowerCase()
     .split(/\s+/)
@@ -949,7 +1144,7 @@ function handleAppLockAction(world: MemoryWorld, args: Record<string, unknown> |
       return world.operations.app_lock;
     case "configure":
       if (world.operations.app_lock.locked) throw refusal("denied");
-      if (code.length < 8) throw refusal("invalid");
+      if ([...code].length < 15) throw refusal("invalid");
       world.appLockPasscode = code;
       world.operations.app_lock = {
         configured: true,
@@ -1025,7 +1220,7 @@ function handleIngestDocument(world: MemoryWorld, args: Record<string, unknown> 
     });
   }
   recomputeWorldReadiness(world);
-  return { doc_id: docId, requirements_added: added, superseded_count: 0 };
+  return { doc_id: docId, file_name: fileName, requirements_added: added, superseded_count: 0 };
 }
 
 function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> | undefined) {
@@ -1745,6 +1940,13 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       checkTenderId(world, args);
       return ownWorkspace(world);
     },
+    my_in_app_alerts: (args) => {
+      checkTenderId(world, args);
+      if (world.sectionAlerts) return world.sectionAlerts;
+      return world.session.role === "department_lead"
+        ? [{ code: "N-11", summary: "Review the approved release for this tender", created_at: 1_801_476_000_000 }]
+        : [];
+    },
     open_source: (args) => handleOpenSource(world, args),
     this_pc: () => thisPc,
     pin_authority: () => {
@@ -1774,6 +1976,22 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
       return world.alertsDelivery;
+    },
+    notification_settings: () => world.notificationSettings,
+    save_notification_settings: (args) => {
+      const timeZone = String(args?.timeZone ?? "").trim();
+      if (!timeZone) throw refusal("invalid");
+      const email = typeof args?.email === "string" && args.email.trim() ? args.email.trim() : null;
+      if (email && !email.includes("@")) throw refusal("invalid");
+      world.notificationSettings = {
+        email,
+        push_endpoint:
+          typeof args?.pushEndpoint === "string" && args.pushEndpoint.trim() ? args.pushEndpoint.trim() : null,
+        sms_number: typeof args?.smsNumber === "string" && args.smsNumber.trim() ? args.smsNumber.trim() : null,
+        time_zone: timeZone,
+        bid_manager: Boolean(args?.bidManager),
+      };
+      return world.notificationSettings;
     },
     pilot_metrics: (args) => {
       checkTenderId(world, args);
@@ -1855,10 +2073,8 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
         2,
       ),
     save_heritage_folder: (args) => {
-      const folderPath = String(args?.folderPath ?? "").trim();
       const allow = Boolean(args?.allow);
-      if (!folderPath) throw refusal("invalid");
-      const displayName = folderPath.split(/[/\\]/).filter(Boolean).at(-1) ?? folderPath;
+      const displayName = "Chosen folder";
       const existing = world.operations.heritage_scopes.find((f) => f.display_name === displayName);
       if (existing) {
         existing.rule = allow ? "allow" : "exclude";
@@ -1903,9 +2119,23 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       return syncOperationsSnapshot(world);
     },
     app_lock_action: (args) => handleAppLockAction(world, args),
-    ingest_document_text: (args) => {
+    ingest_tender_file: (args) => {
       checkTenderId(world, args);
-      return handleIngestDocument(world, args, nextSeq);
+      const amends = args?.amends == null ? null : String(args.amends);
+      if (amends !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(amends)) {
+        throw refusal("invalid");
+      }
+      return handleIngestDocument(
+        world,
+        {
+          fileName: amends ? "Addendum_1.md" : "ITT.md",
+          amends,
+          text: amends
+            ? "Clause 10.1 Bidder shall provide an environmental monitoring schedule."
+            : "11.1 Contractor shall provide noise monitoring records.",
+        },
+        nextSeq,
+      );
     },
     override_requirement: (args) => {
       checkTenderId(world, args);
@@ -1958,6 +2188,383 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     },
     create_workpack: (args) => handleCreateWorkpack(world, args, nextSeq),
     join_workpack: (args) => handleJoinWorkpack(world, args),
+    recover_keys: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const first = String(args?.firstShare ?? "");
+      const second = String(args?.secondShare ?? "");
+      if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
+      return { epochs: [1], refused_count: 0 };
+    },
+    change_recovery_kit: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const first = String(args?.firstShare ?? "");
+      const second = String(args?.secondShare ?? "");
+      if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
+      return {
+        shares: ["AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK", "LLLLL-MMMMM-NNNNN-PPPPP-QQQQQ"],
+        grants_rewritten: true,
+      };
+    },
+    rewrite_recovery_grants: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return true;
+    },
+    take_over_proposal: (args) => {
+      checkTenderId(world, args);
+      return {
+        keep_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+        removed: typeof args?.lost === "string" ? [args.lost] : [],
+        review: [],
+      };
+    },
+    take_over: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const first = String(args?.firstShare ?? "");
+      const second = String(args?.secondShare ?? "");
+      if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
+      return { event_id: hash("ce") };
+    },
+    rotate_key: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (!Array.isArray(args?.removed) || args.removed.some((id) => typeof id !== "string" || id.length === 0)) {
+        throw refusal("invalid");
+      }
+      return { event_id: hash("ce") };
+    },
+    hand_over: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (typeof args?.to !== "string" || args.to.length === 0) throw refusal("invalid");
+      return { event_id: hash("ce") };
+    },
+    request_early_shred: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const first = String(args?.firstShare ?? "");
+      const second = String(args?.secondShare ?? "");
+      if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
+      return { event_id: hash("ce") };
+    },
+    reanchor: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const first = String(args?.firstShare ?? "");
+      const second = String(args?.secondShare ?? "");
+      if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
+      return { event_id: hash("ce") };
+    },
+    directory_view: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return directoryOf(world);
+    },
+    add_directory_device: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const publicKeys = String(args?.publicKeys ?? "");
+      const keyId = String(args?.keyId ?? "");
+      const role = String(args?.role ?? "");
+      const fingerprintCode = String(args?.fingerprintCode ?? "");
+      if (publicKeys.length === 0 || keyId.length === 0 || fingerprintCode.length !== 32) throw refusal("invalid");
+      if (role !== "authority" && role !== "bid_manager" && role !== "department_lead") throw refusal("invalid");
+      const listed = directoryOf(world);
+      const deviceId = id(91);
+      listed.devices = listed.devices.map((row) =>
+        row.key_id === keyId && row.status === "active" ? { ...row, status: "inactive" as const } : row,
+      );
+      listed.devices.push({
+        device_id: deviceId,
+        key_id: keyId,
+        role: role,
+        status: "active",
+        fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+      });
+      listed.serial += 1;
+      world.directory = listed;
+      return listed;
+    },
+    mark_directory_inactive: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const deviceId = String(args?.deviceId ?? "");
+      const listed = directoryOf(world);
+      const row = listed.devices.find((entry) => entry.device_id === deviceId);
+      if (!row) throw refusal("invalid");
+      if (row.role === "authority") throw refusal("not_allowed");
+      row.status = "inactive";
+      listed.serial += 1;
+      world.directory = listed;
+      return listed;
+    },
+    sign_directory: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const listed = directoryOf(world);
+      listed.serial += 1;
+      world.directory = listed;
+      return { serial: listed.serial, signed: [123, 34, 118, 34, 58, 49, 125] };
+    },
+    deliver_keys: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return true;
+    },
+    confirm_repin: () => {
+      if (world.enrolment?.refusal) throw refusal(world.enrolment.refusal);
+      return null;
+    },
+    wipe_heritage_index: () => {
+      world.heritageWiped = true;
+      return true;
+    },
+    pinned_authority_code: () => directoryOf(world).authority_code,
+    key_ring_view: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return keyRingOf(world);
+    },
+    revoke_key: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const keyId = String(args?.keyId ?? "");
+      const ring = keyRingOf(world);
+      const holder = ring.holders.find((row) => row.key_id === keyId);
+      if (!holder) throw refusal("invalid");
+      if (holder.role === "authority") throw refusal("not_allowed");
+      const removed = holder.device_id;
+      holder.status = "revoked";
+      holder.device_id = null;
+      if (removed) {
+        const listed = directoryOf(world);
+        const device = listed.devices.find((row) => row.device_id === removed);
+        if (device) device.status = "inactive";
+      }
+      return { key_id: keyId, removed_device: removed };
+    },
+    reassign_key: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const keyId = String(args?.keyId ?? "");
+      const successor = String(args?.successor ?? "").trim();
+      if (!successor) throw refusal("invalid");
+      const ring = keyRingOf(world);
+      const holder = ring.holders.find((row) => row.key_id === keyId);
+      if (!holder) throw refusal("invalid");
+      if (holder.role === "authority") throw refusal("not_allowed");
+      const removed = holder.device_id;
+      holder.person = successor;
+      holder.status = "issued";
+      holder.device_id = null;
+      if (removed) {
+        const listed = directoryOf(world);
+        const device = listed.devices.find((row) => row.device_id === removed);
+        if (device) device.status = "inactive";
+      }
+      return { key_id: keyId, removed_device: removed };
+    },
+    rename_key: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const keyId = String(args?.keyId ?? "");
+      const person = String(args?.person ?? "").trim();
+      if (!person) throw refusal("invalid");
+      const ring = keyRingOf(world);
+      const holder = ring.holders.find((row) => row.key_id === keyId);
+      if (!holder) throw refusal("invalid");
+      if (holder.status === "revoked") throw refusal("refused");
+      if (ring.holders.some((row) => row.key_id !== keyId && row.status !== "revoked" && row.person === person)) {
+        throw refusal("refused");
+      }
+      holder.person = person;
+      if (world.session.key_id === keyId) world.session = { ...world.session, person };
+      return ring;
+    },
+    install_licence_file: () => {
+      if (!world.enrolment && world.session.role !== "authority") throw refusal("not_allowed");
+      return "Licence installed.";
+    },
+    replace_authority_pc: (args) => {
+      const first = String(args?.firstShare ?? "");
+      const second = String(args?.secondShare ?? "");
+      if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
+      delete world.enrolment;
+      world.session = { ...world.session, role: "authority", person: "Ngozi Eze" };
+      return { serial: 2, signed: [123, 34, 118, 34, 58, 49, 125] };
+    },
+    destroy_local_data: (args) => {
+      if (String(args?.confirm ?? "") !== "DESTROY") throw refusal("invalid");
+      world.heritageWiped = true;
+      world.destroyed = true;
+      return true;
+    },
+    sms_enabled: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return { enabled: world.smsEnabled ?? false };
+    },
+    set_sms_enabled: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (typeof args?.enabled !== "boolean") throw refusal("invalid");
+      world.smsEnabled = args.enabled;
+      return { enabled: world.smsEnabled };
+    },
+    standby_pc: () => ({ device_id: world.standbyDeviceId ?? null }),
+    set_standby_pc: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const deviceId = args?.deviceId ?? null;
+      if (deviceId !== null && typeof deviceId !== "string") throw refusal("invalid");
+      if (typeof deviceId === "string") {
+        const listed = directoryOf(world).devices.find((row) => row.device_id === deviceId);
+        if (listed?.status !== "active" || listed.role === "authority") throw refusal("refused");
+      }
+      world.standbyDeviceId = deviceId;
+      return { device_id: world.standbyDeviceId };
+    },
+    notification_routes: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return routesOf(world);
+    },
+    save_notification_routes: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const current = routesOf(world);
+      const routes =
+        args?.routes !== null && typeof args?.routes === "object" ? (args.routes as Record<string, unknown>) : {};
+      const port = routes.smtpPort;
+      const nextSmsUrl = optionalText(routes.smsUrl);
+      const nextSmsUser = optionalText(routes.smsUser);
+      const nextSmsPass = optionalText(routes.smsPass);
+      const nextModemPort = optionalText(routes.modemPort);
+      const smsChanged =
+        nextSmsUrl !== current.sms_url ||
+        nextSmsUser !== current.sms_user ||
+        nextModemPort !== current.modem_port ||
+        Boolean(nextSmsPass);
+      world.notificationRoutes = {
+        smtp_host: optionalText(routes.smtpHost),
+        smtp_port: typeof port === "number" ? port : null,
+        smtp_user: optionalText(routes.smtpUser),
+        smtp_from: optionalText(routes.smtpFrom),
+        smtp_password_set: current.smtp_password_set || Boolean(optionalText(routes.smtpPass)),
+        ntfy_url: optionalText(routes.ntfyUrl),
+        ntfy_token_set: current.ntfy_token_set || Boolean(optionalText(routes.ntfyToken)),
+        sms_url: nextSmsUrl,
+        sms_user: nextSmsUser,
+        sms_password_set: current.sms_password_set || Boolean(nextSmsPass),
+        modem_port: nextModemPort,
+        sms_order: parseSmsOrder(routes.smsOrder, current.sms_order),
+        sms_health: smsChanged
+          ? {
+              checked_at: null,
+              android_gateway: "unconfigured",
+              modem: "unconfigured",
+              modem_signal: null,
+            }
+          : current.sms_health,
+      };
+      return world.notificationRoutes;
+    },
+    test_notification_route: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const channel = String(args?.channel ?? "");
+      if (channel !== "email" && channel !== "push" && channel !== "sms") throw refusal("invalid");
+      const routes = routesOf(world);
+      if (channel === "email" && !routes.smtp_host) throw refusal("refused");
+      if (channel === "push" && !routes.ntfy_url) throw refusal("refused");
+      if (channel === "sms" && !routes.sms_url && !routes.modem_port) throw refusal("refused");
+      return true;
+    },
+    check_sms_health: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const routes = routesOf(world);
+      const smsHealth: WireSmsHealth = {
+        checked_at: SAMPLE_NOW,
+        android_gateway: routes.sms_url && routes.sms_user && routes.sms_password_set ? "ok" : "unconfigured",
+        modem: routes.modem_port ? "ok" : "unconfigured",
+        modem_signal: routes.modem_port ? 18 : null,
+      };
+      routes.sms_health = smsHealth;
+      return smsHealth;
+    },
+    with_authority_visible: () => ({ visible: world.gaps?.withAuthorityVisible ?? true }),
+    set_with_authority_visible: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      world.gaps = {
+        withAuthorityVisible: Boolean(args?.visible),
+        library: world.gaps?.library ?? { version: 0, sources: [] },
+        proven: world.gaps?.proven ?? [],
+        archive: world.gaps?.archive ?? [],
+        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
+      };
+      return { visible: world.gaps.withAuthorityVisible };
+    },
+    draft_win_themes: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const source = "ISO 14001 certificate is on file for this yard.";
+      return { summary: source, themes: [source], sources: [source] };
+    },
+    layout_check: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      return { findings: [{ rule: "page_limit", detail: "the release is about 2 pages and the tender allows 1" }] };
+    },
+    installed_library: () => world.gaps?.library ?? { version: 0, sources: [] },
+    install_library_file: () => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      const library = {
+        version: 3,
+        sources: [
+          {
+            name: "Local Content Act",
+            licence: "CC-BY-4.0",
+            redistribution: "allowed with attribution",
+          },
+        ],
+      };
+      world.gaps = {
+        withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
+        library,
+        proven: world.gaps?.proven ?? [],
+        archive: world.gaps?.archive ?? [],
+        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
+      };
+      return library;
+    },
+    search_mail_archive: (args) => {
+      const query = String(args?.query ?? "").trim();
+      if (query.length === 0) throw refusal("invalid");
+      return [{ subject: "Pipeline IT clarifications", excerpt: `Please confirm the ${query} annex.` }];
+    },
+    learning: () => {
+      const closed = world.gaps?.closedCount ?? world.operations.success_log.length;
+      if (closed < 10) return { ready: false, win_phrases: [], loss_phrases: [] };
+      return { ready: true, win_phrases: ["kickoff"], loss_phrases: ["pricing"] };
+    },
+    proven_set: () => ({ items: world.gaps?.proven ?? [] }),
+    save_proven_set_item: (args) => {
+      const fileName = String(args?.fileName ?? "").trim();
+      const note = String(args?.note ?? "");
+      if (fileName.length === 0 || fileName.includes("/") || fileName.includes("\\")) throw refusal("invalid");
+      const proven = [
+        ...(world.gaps?.proven ?? []).filter((item) => item.file_name !== fileName),
+        { file_name: fileName, note },
+      ];
+      world.gaps = {
+        withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
+        library: world.gaps?.library ?? { version: 0, sources: [] },
+        proven,
+        archive: world.gaps?.archive ?? [],
+        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
+      };
+      return { items: proven };
+    },
+    hand_over_proven_set: () => {
+      const items = world.gaps?.proven ?? [];
+      if (items.length === 0) throw refusal("not_found");
+      world.gaps = {
+        withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
+        library: world.gaps?.library ?? { version: 0, sources: [] },
+        proven: items,
+        archive: [...(world.gaps?.archive ?? []), { items }],
+        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
+      };
+      return { items };
+    },
+    proven_set_archive: () => world.gaps?.archive ?? [],
   };
   const transport: Transport = async (command, args) => {
     calls.push({ command, args });

@@ -12,9 +12,10 @@ decision 3).
 
 The Authority performs every step.
 
-**Status.** Each step uses operations that are built and tested. The screens are not. A step that
-needs a screen says **not available in the app yet** and names the function or runbook that does
-the work.
+**Status.** Each step uses operations that are built and tested. The Operations screen has
+**Revoke key**, **Reassign key**, **Rename key**, **Mark inactive**, and **Sign and download the directory**.
+Each step below names the screen control or the runbook that does the work.
+**Rename key** saves the organisation's own name for a live holder. A seeded name stays hidden, and the window keeps showing the role label until the Authority saves a different name.
 
 ## Before you start
 

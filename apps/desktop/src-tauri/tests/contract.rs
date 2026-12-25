@@ -55,7 +55,7 @@ fn pretty(view: &impl Serialize) -> String {
 }
 
 fn after_one_window_pass(pc: &mut Pc) -> SyncStatusView {
-    let app = Arc::new(pc.app.take().unwrap());
+    let app = pc.app.take().unwrap();
     let window = WindowTick::start(app.clone(), Duration::from_hours(1), Routes::new(), Addresses::new()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while app.sync_status().unwrap().last_pass.is_none() {

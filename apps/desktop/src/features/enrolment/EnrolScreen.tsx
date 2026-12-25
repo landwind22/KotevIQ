@@ -247,6 +247,107 @@ export function EnrolScreen() {
         <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.pin.body")}</p>
         <PinForm />
       </Panel>
+      <Panel title={t("enrol.replace.title")}>
+        <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.replace.body")}</p>
+        <LicenceInstall />
+        <ReplaceForm />
+      </Panel>
+    </div>
+  );
+}
+
+function LicenceInstall() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [notice, setNotice] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-2">
+      <Button
+        type="button"
+        onClick={() => {
+          void api
+            .installLicenceFile()
+            .then((next) => {
+              setProblem(null);
+              if (next) setNotice(next);
+            })
+            .catch(() => setProblem(t("enrol.replace.failed")));
+        }}
+      >
+        {t("operations.gaps.licenceButton")}
+      </Button>
+      {notice !== null && <p className="text-sm">{notice}</p>}
+      {problem !== null && <p role="alert">{problem}</p>}
+    </div>
+  );
+}
+
+function ReplaceForm() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [file, setFile] = useState<File | null>(null);
+  const [code, setCode] = useState("");
+  const [first, setFirst] = useState("");
+  const [second, setSecond] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const replace = useMutation({
+    mutationFn: api.replaceAuthorityPc,
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ["session"] });
+      return navigate({ to: "/" });
+    },
+    onError: () => setProblem(t("enrol.replace.failed")),
+  });
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (file === null || code.trim() === "" || first.trim() === "" || second.trim() === "") {
+          setProblem(t("enrol.replace.failed"));
+          return;
+        }
+        void file.arrayBuffer().then((oldDirectory) =>
+          replace.mutate({
+            oldDirectory,
+            oldCode: code.trim(),
+            firstShare: first.trim(),
+            secondShare: second.trim(),
+          }),
+        );
+      }}
+    >
+      <label htmlFor="replace-directory" className={LABEL_TEXT_CLASS}>
+        {t("enrol.replace.file")}
+      </label>
+      <input
+        id="replace-directory"
+        type="file"
+        onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+        className="self-start rounded-sm text-sm file:mr-3 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:border-solid file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet"
+      />
+      <Fieldless label={t("enrol.replace.code")} value={code} onChange={setCode} />
+      <Fieldless label={t("enrol.replace.first")} value={first} onChange={setFirst} />
+      <Fieldless label={t("enrol.replace.second")} value={second} onChange={setSecond} />
+      <Button type="submit" disabled={replace.isPending}>
+        {t("enrol.replace.submit")}
+      </Button>
+      {problem !== null && <p role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+function Fieldless({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  const id = label;
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className={LABEL_TEXT_CLASS}>
+        {label}
+      </label>
+      <TextInput id={id} value={value} onChange={(event) => onChange(event.target.value)} autoComplete="off" />
     </div>
   );
 }

@@ -258,8 +258,13 @@ impl Team {
         let entropy = Arc::new(SeededEntropy::new(11));
         // The recovery key exists only long enough to print the kit.
         let recovery = RecoveryKey::generate(entropy.as_ref()).unwrap();
-        let listed =
-            Directory { org_id: id(71), serial: 0, recovery_public: recovery.public().unwrap(), devices: vec![] };
+        let listed = Directory {
+            org_id: id(71),
+            serial: 0,
+            recovery_public: recovery.public().unwrap(),
+            recovery_change: None,
+            devices: vec![],
+        };
         let world_workpack = world.workpack_id;
         let mut team = Self {
             kit: recovery.split(entropy.as_ref()).unwrap(),

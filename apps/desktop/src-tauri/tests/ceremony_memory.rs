@@ -76,7 +76,7 @@ fn left_behind(needles: &[Vec<u8>], ceremony: impl FnOnce() + Send) -> Vec<Found
             let top = std::ptr::from_ref(&probe).addr();
             let marker = [0x5a; 32];
             leave_on_the_stack(&marker, FRAMES_PAST_THE_SCANS_OWN);
-            assert!(!found_below(top, &[marker.to_vec()]).is_empty(), "the scan sees what a frame below leaves");
+            assert_ne!(found_below(top, &[marker.to_vec()]).len(), 0, "the scan sees what a frame below leaves");
             assert_eq!(found_below(top, needles), Vec::new(), "no secret before the ceremony");
             ceremony();
             found_below(top, needles)

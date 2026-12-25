@@ -122,11 +122,12 @@ key or recovery key. That is what makes "encrypted so that KotevIQ cannot read i
   stolen PC, and deleting a tender before its retention period ends, each need two shares of the
   recovery kit, so no single PC can do either. The recovery key attests the take-over or the
   deletion, and every PC checks that attestation against the recovery key the directory lists.
-  The listed recovery key never changes, so a thief cannot list a kit of its own; the
-  organisation cannot change its kit either
+  A directory changes the listed recovery key only when the current kit attests that change,
+  so a thief with only the Authority PC cannot list a kit of its own. Two holders of the
+  current kit can replace an exposed kit on the Operations screen
   ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
   [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
-  [runbook](../runbooks/delete-a-tender-early.md)).
+  [runbook](../runbooks/replace-the-authority-pc.md)).
 - A PC keeps a granted key only when the event that starts the key's epoch commits to it, and
   it keeps a key that it holds. The thief with the lost PC can write a second rotation for a key
   epoch on a fork. Until a take-over cuts the fork, a PC with no key of that epoch keeps none.
@@ -189,11 +190,11 @@ event alike.
 
 | Processor | Data it receives | Chosen by | Status |
 |---|---|---|---|
-| The organisation's email account (SMTP, Microsoft Graph or the Gmail API) | Tender title, deadline, days remaining, and the recipient's address | The client | Designed |
-| An ntfy push server | The same three fields | The client, self-hosted | Designed |
-| SMS through an Android phone with a local SIM, and the mobile operator | The same three fields and the recipient's number | The client | Off until switched on |
+| The organisation's email account (SMTP) | Tender title, deadline, days remaining, and the recipient's address | The client | Built. Microsoft Graph and the Gmail API have no client in the tree |
+| An ntfy push server | The same three fields | The client, self-hosted | Built. A tick stages future copies with a sequence ID, and a moved deadline withdraws them |
+| SMS through an Android phone with a local SIM, a USB modem on the Authority PC, and the mobile operator | The same three fields and the recipient's number | The client | Off until switched on. A saved Android gateway opens route A. A saved modem port opens route B |
 | A paid SMS aggregator | The same three fields and the number | The client | Not offered unless volume needs it |
-| The Work Pack host: a shared folder service (Phase 2) or a hosted Work Pack (Phase 3) | Ciphertext and the metadata listed above | The client | Phase 2 designed; Phase 3 not built |
+| The Work Pack host: a shared folder service (Phase 2) or a hosted Work Pack (Phase 3) | Ciphertext and the metadata listed above | The client | Phase 2 shared folder built. Phase 3 hosted API built. The desktop uses the hosted API when `settings.json` names `workpack_url` |
 | A Mode B cloud model provider | Previewed, redacted excerpts | The client, after counsel's opinion | No provider approved |
 | KotevIQ (licensing) | Key ID and device hash | n/a | Built |
 
@@ -275,5 +276,9 @@ These are not decided. Each needs the named owner before this document goes into
    within one working day ([runbook](../runbooks/recover-with-the-recovery-kit.md)). The guidance
    matters more now: two holders are needed to replace a lost Authority PC and to delete a tender
    early (ADR-0031). Owner: each client.
-6. **Disk-encryption check, app lock and the outgoing-traffic test.** Designed, not built.
+6. **Disk-encryption check, app lock and the outgoing-traffic test.** Built. The app lock and
+   the disk-encryption posture are covered by
+   `fr_74_app_lock_and_fr_101_disk_encryption_posture_work_end_to_end`. The outgoing-traffic
+   test is `privacy_nfr_the_watch_sees_a_socket_that_leaves_this_pc` and
+   `privacy_nfr_a_local_tender_walk_opens_no_non_loopback_socket`.
 7. **Support period for security fixes.** See the [disclosure policy](disclosure-policy.md).

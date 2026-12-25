@@ -71,6 +71,7 @@ impl Org {
             org_id: id(71),
             serial: 1,
             recovery_public: recovery.public().unwrap(),
+            recovery_change: None,
             devices: roles
                 .iter()
                 .map(|(key, role)| DirectoryEntry {

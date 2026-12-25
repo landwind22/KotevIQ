@@ -27,7 +27,7 @@ use tempfile::TempDir;
 /// One key holder's PC. Dropping the `App` and opening it again is a restart: the folder,
 /// the secret store, the clock and the ID counter carry over, as they do on a real PC.
 pub struct Pc {
-    pub app: Option<App>,
+    pub app: Option<std::sync::Arc<App>>,
     pub key_id: KeyId,
     pub role: Role,
     pub data_dir: PathBuf,
@@ -72,7 +72,7 @@ impl Pc {
     /// Closes the app, as quitting it does, and starts it again on the same folder.
     pub fn restart(&mut self) {
         self.app = None;
-        self.app = Some(App::open(&self.config(), self.platform()).unwrap());
+        self.app = Some(std::sync::Arc::new(App::open(&self.config(), self.platform()).unwrap()));
     }
 
     /// Restarts the app pointed at another Work Pack folder, as an unmounted share would be.
@@ -83,6 +83,10 @@ impl Pc {
 
     pub fn app(&self) -> &App {
         self.app.as_ref().unwrap()
+    }
+
+    pub fn app_arc(&self) -> std::sync::Arc<App> {
+        self.app.as_ref().unwrap().clone()
     }
 
     pub fn set_clock(&self, now: UtcMillis) {
@@ -172,6 +176,7 @@ impl Team {
             org_id: id(5),
             serial: 1,
             recovery_public: recovery.public().unwrap(),
+            recovery_change: None,
             devices: [&authority, &bid_manager, &hse_lead, &finance_lead]
                 .iter()
                 .map(|pc| DirectoryEntry {

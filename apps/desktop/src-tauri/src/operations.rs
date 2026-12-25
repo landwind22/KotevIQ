@@ -1,9 +1,11 @@
 //! Field operations, governance, intake, Q&A interrogation, security ceremonies,
 //! audit export, local heritage folder indexing, app lock, and Success Log views.
 
+use std::fs;
 use std::num::NonZeroU32;
+use std::path::Path;
 
-use kotev_app::ports::{ParsedDocument, ParsedPage};
+use kotev_app::ports::{DocumentParser, ParsedDocument, ParsedPage, PortErrorKind};
 use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, RequirementOverridden};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
 use kotev_domain::tender::{DocKind, NonEmptyText, RequirementStatus, Sha256Hex};
@@ -98,6 +100,7 @@ pub struct InterrogationAnswerView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IngestResultView {
     pub doc_id: DocId,
+    pub file_name: String,
     pub requirements_added: u32,
     pub superseded_count: u32,
 }
@@ -403,6 +406,91 @@ impl App {
             })
             .collect();
         let parsed = ParsedDocument { sha256, pages };
+        self.finish_ingest(tender_id, &name, amends, &parsed)
+    }
+
+    /// Reads a tender file in Rust, hashes the original bytes, and extracts requirements (FR-01, FR-02, C-19).
+    /// The reply carries the display name only. The path never leaves this function.
+    pub fn ingest_tender_file_view(
+        &self,
+        tender_id: WorkpackId,
+        path: &Path,
+        amends: Option<DocId>,
+    ) -> Result<IngestResultView, CommandError> {
+        if !self.actor()?.runs_the_bid() {
+            return Err(NOT_ALLOWED);
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or(INVALID)?;
+        let name = NonEmptyText::new(file_name).map_err(|_| INVALID)?;
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CommandError::new(ErrorCode::NotFound));
+            }
+            Err(_) => return Err(CommandError::new(ErrorCode::Denied)),
+        };
+        if bytes.is_empty() {
+            return Err(INVALID);
+        }
+        let sha256 = Sha256Hex::parse(&hex::encode(Sha256::digest(&bytes))).map_err(|_| INVALID)?;
+        let parsed = self.parse_tender_file(path, &bytes, sha256.clone())?;
+        let again = fs::read(path).map_err(|_| CommandError::new(ErrorCode::Denied))?;
+        let again_hash = Sha256Hex::parse(&hex::encode(Sha256::digest(&again))).map_err(|_| INVALID)?;
+        if again_hash != sha256 {
+            return Err(CommandError::new(ErrorCode::Conflict));
+        }
+        self.finish_ingest(tender_id, &name, amends, &parsed)
+    }
+
+    fn parse_tender_file(&self, path: &Path, bytes: &[u8], sha256: Sha256Hex) -> Result<ParsedDocument, CommandError> {
+        if let Some(worker) = self.worker_client() {
+            if let Ok(report) = worker.preflight(path)
+                && report.password_protected
+            {
+                return Err(CommandError::new(ErrorCode::Denied));
+            }
+            let mut parsed = worker.parse(path).map_err(|error| {
+                if error.kind == PortErrorKind::Denied {
+                    CommandError::new(ErrorCode::Denied)
+                } else {
+                    CommandError::from(error)
+                }
+            })?;
+            parsed.sha256 = sha256;
+            return Ok(parsed);
+        }
+        let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !matches!(ext.as_str(), "txt" | "text" | "md" | "markdown") {
+            return Err(CommandError::new(ErrorCode::Unavailable));
+        }
+        let text = String::from_utf8(bytes.to_vec()).map_err(|_| INVALID)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        if text.trim().is_empty() {
+            return Err(INVALID);
+        }
+        let pages: Vec<ParsedPage> = text
+            .split('\u{c}')
+            .enumerate()
+            .filter_map(|(i, page)| {
+                let num = NonZeroU32::new(u32::try_from(i + 1).ok()?)?;
+                Some(ParsedPage { number: num, text: page.to_owned(), heading_path: Vec::new(), ocr_used: false })
+            })
+            .collect();
+        Ok(ParsedDocument { sha256, pages })
+    }
+
+    fn finish_ingest(
+        &self,
+        tender_id: WorkpackId,
+        name: &NonEmptyText,
+        amends: Option<DocId>,
+        parsed: &ParsedDocument,
+    ) -> Result<IngestResultView, CommandError> {
         let kind = if amends.is_some() {
             let next_no = self
                 .service
@@ -427,13 +515,14 @@ impl App {
             .map(|g| TelemetryGenerator::new(g, self.store.as_ref(), "Qwen3-8B-Q4_K_M.gguf", self.clock.now()));
         let (doc_id, added, superseded) = self.ingest_tender_document(
             tender_id,
-            name,
+            name.clone(),
             kind,
-            &parsed,
+            parsed,
             telemetry.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
         )?;
         Ok(IngestResultView {
             doc_id,
+            file_name: name.as_str().to_owned(),
             requirements_added: u32::try_from(added).unwrap_or(u32::MAX),
             superseded_count: u32::try_from(superseded).unwrap_or(u32::MAX),
         })

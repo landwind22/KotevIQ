@@ -205,6 +205,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
       n_19: true,
       succession_unchecked: 1,
       failure: { code: "unavailable", message: "Work Pack store unreachable while offline" },
+      n_17_objects: [],
     },
   };
   const iso45001 = world.desk.requirements.find((q) => q.req_id === ids.req.iso45001);
@@ -228,6 +229,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     succession_unchecked: 1,
     workpack_store_mode: "Offline local cache (queued for Sia-sim sync)",
     last_pass_failure: "unavailable",
+    n_17_objects: [],
   };
   markPastRemindersDelivered(world, now);
   world.finalPolish.suggestions = world.finalPolish.suggestions.map((sg) =>

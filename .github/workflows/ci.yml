@@ -98,6 +98,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Free disk space on Linux runner
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -108,7 +110,8 @@ jobs:
         run: >-
           sudo apt-get update &&
           sudo apt-get install --yes --no-install-recommends
-          libwebkit2gtk-4.1-dev libdbus-1-dev gnome-keyring dbus-daemon
+          libwebkit2gtk-4.1-dev libdbus-1-dev gnome-keyring dbus-daemon &&
+          sudo apt-get clean
       - name: Clippy on the shell (warnings are errors)
         run: cargo clippy -p kotev-desktop --all-targets --features shell --locked -- -D warnings
       - name: Shell tests
@@ -186,10 +189,10 @@ jobs:
       - name: cargo-machete (unused dependencies)
         run: cargo machete
       # An accepted vulnerability needs a VEX statement in docs/security/vex/ (ADR-0010).
-      - name: OSV-Scanner over the three lockfiles
+      - name: OSV-Scanner over the four lockfiles
         run: >-
           osv-scanner scan source
-          --lockfile Cargo.lock --lockfile worker/uv.lock --lockfile pnpm-lock.yaml
+          --lockfile Cargo.lock --lockfile fuzz/Cargo.lock --lockfile worker/uv.lock --lockfile pnpm-lock.yaml
       - name: gitleaks over the whole history
         run: gitleaks git --redact --no-banner .
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

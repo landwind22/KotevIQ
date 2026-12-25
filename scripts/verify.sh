@@ -14,6 +14,9 @@ node scripts/check-boundaries.mjs
 step "documentation pointers"
 node scripts/check-doc-pointers.mjs
 
+step "capabilities"
+node scripts/check-capabilities.mjs
+
 step "spelling"
 # CI runs typos too; locally it is skipped only when the tool is not installed.
 if command -v typos >/dev/null 2>&1; then
@@ -42,7 +45,8 @@ cargo test -p kotev-sync --features hosted --locked
 step "end to end with no network"
 if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
   cargo test -p kotev-desktop --locked --no-run
-  unshare -rn cargo test -p kotev-desktop --locked --offline -- --include-ignored
+  # unshare -rn leaves loopback down, so a sidecar cannot bind 127.0.0.1.
+  unshare -rn bash -c 'ip link set lo up && cargo test -p kotev-desktop --locked --offline -- --include-ignored'
 elif [ "${KOTEV_REQUIRE_NETNS:-0}" = "1" ]; then
   printf 'FAILED: the no-network run is required here and no network namespace is available\n'
   exit 1

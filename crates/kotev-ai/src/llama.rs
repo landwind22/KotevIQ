@@ -38,6 +38,16 @@ pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
         "--model".into(),
         model.path().as_os_str().to_owned(),
         "--no-webui".into(),
+        "-np".into(),
+        "1".into(),
+        "-c".into(),
+        "2048".into(),
+        "-fa".into(),
+        "on".into(),
+        "-t".into(),
+        "8".into(),
+        "-tb".into(),
+        "10".into(),
     ];
     match model.entry().role {
         ModelRole::Embedding => {

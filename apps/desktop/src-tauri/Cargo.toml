@@ -14,6 +14,7 @@ workspace = true
 # WebKit on macOS or WebKitGTK headers on Linux (ADR-0023).
 shell = [
   "dep:tauri",
+  "tauri/test",
   "dep:tauri-build",
   "dep:tauri-plugin-shell",
   "dep:tauri-plugin-updater",
@@ -40,6 +41,11 @@ kotev-polish.workspace = true
 kotev-worker-client.workspace = true
 kotev-notify.workspace = true
 kotev-licensing.workspace = true
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+# Microsoft PST reader. FR-17 searches a local .pst already on the PC.
+outlook-pst = "1.2.0"
+# MS-OXRTFCP decompressor for PST bodies stored only as compressed RTF.
+compressed-rtf = "1.0.1"
 base64.workspace = true
 hex.workspace = true
 sha2.workspace = true

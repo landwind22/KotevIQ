@@ -1,0 +1,7 @@
+# OSV-Scanner configuration for the lockfile in this folder (uv.lock).
+# Each entry needs a VEX statement in docs/security/vex/ (ADR-0010). Remove an entry when its
+# package is upgraded past the advisory or leaves uv.lock.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+reason = "pillow 13.0.0: docs/security/vex/GHSA-rr9w-vmjp-9cg9.cdx.json"

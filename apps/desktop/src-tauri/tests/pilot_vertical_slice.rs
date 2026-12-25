@@ -53,8 +53,9 @@ fn fr_35_release_bid_seals_approval_writes_changelog_and_purges_release_on_shred
     assert!(!release_txt.exists(), "release bytes must stay encrypted inside SQLCipher, never plain on disk");
     assert!(!release_docx.exists());
     let stored_release = authority.release_file(wp, 1).unwrap().unwrap();
-    assert_eq!(stored_release.format, "txt");
+    assert_eq!(stored_release.format, "docx");
     assert_ne!(stored_release.content.len(), 0);
+    assert_eq!(&stored_release.content[..2], b"PK");
 
     // Close as NoBid on an Approved tender: must NOT record submitted_at (MED-1).
     let entry = authority.record_outcome_and_archive(wp, TenderOutcome::NoBid, "No bid".into(), 100, 10).unwrap();
@@ -383,7 +384,7 @@ fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headl
     assert!(!authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap().locked);
     let mut delivered = false;
     for _ in 0..40 {
-        if !route.sent.lock().unwrap().is_empty() {
+        if route.sent.lock().unwrap().len() >= 2 {
             delivered = true;
             break;
         }
@@ -391,6 +392,10 @@ fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headl
     }
     live_tick.stop();
     assert!(delivered, "WindowTick must dynamically reload newly saved addresses after unlock");
-    assert_eq!(route.sent.lock().unwrap().as_slice(), ["live-authority@example.test"]);
+    assert_eq!(
+        route.sent.lock().unwrap().as_slice(),
+        ["live-authority@example.test", "live-authority@example.test"],
+        "the due email, then the Authority email"
+    );
     assert!(authority.sync_status().unwrap().last_pass.is_some_and(|pass| pass.failure.is_none()));
 }

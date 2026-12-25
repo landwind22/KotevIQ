@@ -188,3 +188,40 @@ fn set_aside_takes_a_damaged_file_out_of_the_listing_only_while_it_holds_the_byt
     let kept = fs::read_dir(dir.path().join(pack.to_string()).join("events")).unwrap().count();
     assert_eq!(kept, 2, "the damaged file is kept beside the whole one");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_parent_folder_swapped_for_a_symlink_does_not_yield_the_outside_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let pack = workpack(50);
+    let name = ObjectName::event(event(1));
+    folder.put(pack, &name, b"inside").unwrap();
+    let events = dir.path().join(pack.to_string()).join("events");
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let file_name = events.join(name.as_str().rsplit('/').next().unwrap());
+    let stored_name = file_name.file_name().unwrap();
+    fs::write(outside.join(stored_name), b"outside-bytes").unwrap();
+    fs::remove_dir_all(&events).unwrap();
+    std::os::unix::fs::symlink(&outside, &events).unwrap();
+    assert_ne!(folder.get(pack, &name).ok().as_deref(), Some(b"outside-bytes".as_slice()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_folder_swapped_for_a_symlink_does_not_receive_a_put() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let pack = workpack(50);
+    folder.put(pack, &ObjectName::event(event(1)), b"inside").unwrap();
+    let events = dir.path().join(pack.to_string()).join("events");
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::remove_dir_all(&events).unwrap();
+    std::os::unix::fs::symlink(&outside, &events).unwrap();
+    let second = ObjectName::event(event(2));
+    let _ = folder.put(pack, &second, b"planted");
+    let planted = second.as_str().rsplit('/').next().unwrap();
+    assert!(!outside.join(planted).exists(), "a put must not write through a swapped parent");
+}

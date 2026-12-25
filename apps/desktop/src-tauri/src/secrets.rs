@@ -33,6 +33,8 @@ pub enum SecretName {
     AppLock,
     /// Bearer API key for the verified Mode B online drafting provider (FR-72, FR-102).
     ModeBApiKey,
+    /// SMTP, ntfy and SMS gateway passwords for reminder routes. Never returned to the window.
+    NotificationSecrets,
 }
 
 impl SecretName {
@@ -44,6 +46,7 @@ impl SecretName {
             Self::OwnHistory => "own-history",
             Self::AppLock => "app-lock",
             Self::ModeBApiKey => "mode-b-api-key",
+            Self::NotificationSecrets => "notification-secrets",
         }
     }
 }

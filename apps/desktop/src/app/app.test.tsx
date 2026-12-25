@@ -34,11 +34,13 @@ describe("App shell", () => {
       n_19: true,
       succession_unchecked: 2,
       failure: { code: "unavailable", message: "offline" },
+      n_17_objects: ["directory/4.json"],
     };
     await renderApp({ world, path: at("desk") });
     const alert = await screen.findByRole("alert", { name: "Sync and clock integrity alerts" });
     expect(alert.textContent).toContain("Clock skew detected (N-19)");
     expect(alert.textContent).toContain("Sync integrity warning (N-17)");
+    expect(alert.textContent).toContain("directory/4.json");
     expect(alert.textContent).toContain("Unchecked succession events: 2");
     expect(alert.textContent).toContain("unavailable");
   });
@@ -105,6 +107,63 @@ describe("App shell", () => {
     await renderApp({ world, path: at("desk") });
     expect(await screen.findByRole("heading", { name: "This screen could not load" })).toBeTruthy();
     expect(screen.queryByText("GO")).toBeNull();
+  });
+
+  it("uc_13_a_team_pc_confirms_a_new_authority_key_from_the_shell", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: at("desk") });
+    await user.click(screen.getByText("Replace the Authority key"));
+    const directory = new File([new Uint8Array([123, 34, 118, 34, 58, 49, 125])], "directory.json");
+    await user.upload(screen.getByLabelText("New signed directory file"), directory);
+    await user.type(screen.getByLabelText("New Authority fingerprint code"), "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
+    await user.click(screen.getByRole("button", { name: "Confirm the new Authority key" }));
+    expect(await screen.findByText("This PC now trusts the new Authority key.")).toBeTruthy();
+  });
+
+  it("a_team_pc_shows_the_pinned_authority_code", async () => {
+    await renderApp({ path: at("desk") });
+    expect(await screen.findByText("Pinned Authority code 4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S")).toBeTruthy();
+  });
+
+  it("wipes_this_pcs_heritage_index_from_the_shell_for_the_authority", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: at("desk") });
+    await user.click(screen.getByText("Wipe this PC's heritage index"));
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
+    expect(await screen.findByText("The heritage index was not wiped.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
+    expect(await screen.findByText("This PC's heritage index is empty.")).toBeTruthy();
+  });
+
+  it("wipes_this_pcs_heritage_index_from_the_shell_for_the_bid_manager", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.session = { ...world.session, role: "bid_manager", person: "Ibrahim Sule" };
+    await renderApp({ world, path: at("desk") });
+    await user.click(screen.getByText("Wipe this PC's heritage index"));
+    await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
+    expect(await screen.findByText("This PC's heritage index is empty.")).toBeTruthy();
+  });
+
+  it("destroys_local_data_only_after_the_typed_confirm", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: at("desk") });
+    await user.click(screen.getByText("Destroy local data on this PC"));
+    await user.click(screen.getByRole("button", { name: "Destroy local data" }));
+    expect(await screen.findByText("Local data was not destroyed.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Type DESTROY to confirm"), "DESTROY");
+    await user.click(screen.getByRole("button", { name: "Destroy local data" }));
+    expect(await screen.findByText("Local data on this PC was destroyed. Close KotevIQ.")).toBeTruthy();
+  });
+
+  it("refuses a re-pin when the directory file is missing", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: at("desk") });
+    await user.click(screen.getByText("Replace the Authority key"));
+    await user.click(screen.getByRole("button", { name: "Confirm the new Authority key" }));
+    expect(await screen.findByText("The new Authority key was refused.")).toBeTruthy();
   });
 
   it("reports offline status on manual Sync Work Pack and lets an enrolled PC join from NoTender", async () => {

@@ -125,8 +125,20 @@ impl KeyRing {
         self.package
     }
 
+    /// Raises the ring to a larger licence package. A smaller package is left unchanged.
+    pub fn raise_package(&mut self, package: Package) {
+        if package.key_limit() > self.package.key_limit() {
+            self.package = package;
+        }
+    }
+
     pub fn holders(&self) -> impl Iterator<Item = &KeyHolder> {
         self.holders.values()
+    }
+
+    /// True when this PC was bound to a key and later retired by a revoke or a hand-over.
+    pub fn device_retired(&self, device_id: DeviceId) -> bool {
+        self.retired.contains_key(&device_id)
     }
 
     fn live(&self) -> impl Iterator<Item = &KeyHolder> {
@@ -211,6 +223,44 @@ impl KeyRing {
         Ok(())
     }
 
+    /// Records a key that was already revoked. The key uses no live package slot.
+    pub fn record_revoked(
+        &mut self,
+        key_id: KeyId,
+        person: &str,
+        role: Role,
+        retired_devices: &[DeviceId],
+        at: UtcMillis,
+    ) -> Result<(), DomainError> {
+        let person = person.trim();
+        if person.is_empty() {
+            return Err(DomainError::EmptyText);
+        }
+        if self.holders.contains_key(&key_id) {
+            return Err(DomainError::DuplicateId);
+        }
+        if role == Role::Authority {
+            return Err(DomainError::AuthorityKeyRule);
+        }
+        self.holders.insert(
+            key_id,
+            KeyHolder {
+                key_id,
+                person: person.to_owned(),
+                role,
+                department: None,
+                status: KeyStatus::Revoked,
+                device_id: None,
+                activated_at: None,
+                revoked_at: Some(at),
+            },
+        );
+        for device_id in retired_devices {
+            self.retired.insert(*device_id, key_id);
+        }
+        Ok(())
+    }
+
     /// Ends a key for good. The Authority key cannot be revoked: the organisation
     /// recovers it with the recovery kit instead (UC-13).
     pub fn revoke(&mut self, key_id: KeyId, at: UtcMillis) -> Result<RotationRequired, DomainError> {
@@ -226,6 +276,52 @@ impl KeyRing {
         holder.revoked_at = Some(at);
         self.retired.extend(removed_device.map(|device_id| (device_id, key_id)));
         Ok(RotationRequired { key_id, removed_device })
+    }
+
+    /// Binds an active key to a replacement PC. The old PC is retired and never used again.
+    pub fn rebind(&mut self, key_id: KeyId, device_id: DeviceId, at: UtcMillis) -> Result<(), DomainError> {
+        if self.retired.contains_key(&device_id)
+            || self.holders.values().any(|holder| holder.device_id == Some(device_id) && holder.key_id != key_id)
+        {
+            return Err(DomainError::DeviceAlreadyBound);
+        }
+        let (status, current) = {
+            let holder = self.holders.get(&key_id).ok_or(DomainError::UnknownReference)?;
+            (holder.status, holder.device_id)
+        };
+        if status != KeyStatus::Active {
+            return Err(DomainError::WrongKeyState);
+        }
+        if current == Some(device_id) {
+            return Ok(());
+        }
+        if let Some(old) = current {
+            self.retired.insert(old, key_id);
+        }
+        let holder = self.holder_mut(key_id)?;
+        holder.device_id = Some(device_id);
+        holder.activated_at = Some(at);
+        Ok(())
+    }
+
+    /// Unbinds an active key from its PC and leaves the key issued. The package slot stays filled.
+    pub fn release(&mut self, key_id: KeyId) -> Result<RotationRequired, DomainError> {
+        let holder = self.holder_mut(key_id)?;
+        if holder.status != KeyStatus::Active {
+            return Err(DomainError::WrongKeyState);
+        }
+        if holder.role == Role::Authority {
+            return Err(DomainError::AuthorityKeyRule);
+        }
+        let removed_device = holder.device_id.take();
+        holder.status = KeyStatus::Issued;
+        holder.activated_at = None;
+        Ok(RotationRequired { key_id, removed_device })
+    }
+
+    /// Records that this PC was bound to a key, so it cannot be bound again.
+    pub fn retire_device(&mut self, device_id: DeviceId, key_id: KeyId) {
+        self.retired.insert(device_id, key_id);
     }
 
     /// Hands a key to a successor (UC-16). The old PC loses access and the key waits
@@ -248,6 +344,23 @@ impl KeyRing {
         holder.activated_at = None;
         self.retired.extend(removed_device.map(|device_id| (device_id, key_id)));
         Ok(RotationRequired { key_id, removed_device })
+    }
+
+    /// Sets the organisation's own reference for a live key holder.
+    pub fn rename(&mut self, key_id: KeyId, person: &str) -> Result<(), DomainError> {
+        let person = person.trim();
+        if person.is_empty() {
+            return Err(DomainError::EmptyText);
+        }
+        if self.live().any(|holder| holder.person == person && holder.key_id != key_id) {
+            return Err(DomainError::PersonAlreadyHoldsKey);
+        }
+        let holder = self.holder_mut(key_id)?;
+        if holder.status == KeyStatus::Revoked {
+            return Err(DomainError::WrongKeyState);
+        }
+        person.clone_into(&mut holder.person);
+        Ok(())
     }
 }
 
@@ -298,10 +411,40 @@ mod tests {
     }
 
     #[test]
+    fn c_01_a_recorded_revoked_key_uses_no_live_slot() {
+        let mut ring = ring_with(Package::Core, 3);
+        ring.record_revoked(key(9), "departed", Role::DepartmentLead, &[device(9)], at(4)).unwrap();
+        assert_eq!(
+            ring.holders().find(|holder| holder.key_id == key(9)).map(|holder| holder.status),
+            Some(KeyStatus::Revoked)
+        );
+        assert!(ring.device_retired(device(9)));
+        assert_eq!(
+            ring.issue(key(10), "replacement", Role::DepartmentLead, Some(Department::Hse)),
+            Err(DomainError::KeyLimitReached)
+        );
+        assert_eq!(ring.activate(key(2), device(9), at(5)), Err(DomainError::DeviceAlreadyBound));
+    }
+
+    #[test]
     fn c_02_one_key_per_person() {
         let mut ring = ring_with(Package::Core, 0);
         let second = ring.issue(key(9), " bid manager ", Role::DepartmentLead, Some(Department::Hse));
         assert_eq!(second, Err(DomainError::PersonAlreadyHoldsKey));
+    }
+
+    #[test]
+    fn c_02_renaming_a_holder_keeps_one_key_per_person() {
+        let mut ring = ring_with(Package::Core, 1);
+        ring.rename(key(3), "  HSE lead  ").unwrap();
+        assert_eq!(
+            ring.holders().find(|holder| holder.key_id == key(3)).map(|holder| holder.person.as_str()),
+            Some("HSE lead")
+        );
+        assert_eq!(ring.rename(key(3), "bid manager"), Err(DomainError::PersonAlreadyHoldsKey));
+        assert_eq!(ring.rename(key(3), "   "), Err(DomainError::EmptyText));
+        let _ = ring.revoke(key(3), at(1)).unwrap();
+        assert_eq!(ring.rename(key(3), "Someone"), Err(DomainError::WrongKeyState));
     }
 
     #[test]
@@ -340,6 +483,37 @@ mod tests {
         );
         ring.activate(key(3), device(4), at(5)).unwrap();
         assert_eq!(ring.holders().find(|h| h.key_id == key(3)).and_then(|h| h.device_id), Some(device(4)));
+    }
+
+    #[test]
+    fn uc_13_releasing_an_inactive_pc_leaves_the_key_issued() {
+        let mut ring = ring_with(Package::Core, 3);
+        ring.activate(key(3), device(3), at(1)).unwrap();
+        let released = ring.release(key(3)).unwrap();
+        assert_eq!(released.removed_device, Some(device(3)));
+        assert_eq!(
+            ring.holders().find(|holder| holder.key_id == key(3)).map(|holder| (holder.status, holder.device_id)),
+            Some((KeyStatus::Issued, None))
+        );
+        assert_eq!(
+            ring.issue(key(9), "replacement", Role::DepartmentLead, Some(Department::Hse)),
+            Err(DomainError::KeyLimitReached)
+        );
+        ring.activate(key(3), device(4), at(2)).unwrap();
+        assert_eq!(
+            ring.holders().find(|holder| holder.key_id == key(3)).and_then(|holder| holder.device_id),
+            Some(device(4))
+        );
+    }
+
+    #[test]
+    fn uc_16_rebinding_an_active_key_retires_the_old_pc() {
+        let mut ring = ring_with(Package::Core, 1);
+        ring.activate(key(3), device(3), at(1)).unwrap();
+        ring.rebind(key(3), device(4), at(2)).unwrap();
+        assert_eq!(ring.holders().find(|h| h.key_id == key(3)).and_then(|h| h.device_id), Some(device(4)));
+        assert_eq!(ring.activate(key(2), device(3), at(3)), Err(DomainError::DeviceAlreadyBound));
+        assert_eq!(ring.rebind(key(2), device(5), at(4)), Err(DomainError::WrongKeyState));
     }
 
     #[test]

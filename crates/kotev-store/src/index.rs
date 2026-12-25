@@ -268,6 +268,49 @@ fn ranked(rowids: Vec<i64>) -> Vec<IndexHit> {
     rowids.into_iter().zip(1u32..).map(|(chunk_rowid, rank)| IndexHit { chunk_rowid, rank }).collect()
 }
 
+impl Store {
+    /// Deletes this PC's heritage index. Tender events stay. A departing key holder uses this
+    /// so a later search on this PC finds nothing (threat model, index wipe).
+    pub fn wipe_heritage_index(&self) -> PortResult<()> {
+        self.with_conn(|conn| {
+            conn.execute_batch(
+                "DELETE FROM match;
+                 DELETE FROM match_rating;
+                 DELETE FROM source_file;",
+            )
+            .map_err(db("wipe the heritage index"))
+        })
+    }
+
+    /// Replaces the stored matches of one requirement after a file change (E-08).
+    pub fn replace_requirement_matches(&self, req_id: &str, hits: &[(i64, f64)]) -> PortResult<()> {
+        self.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db("replace requirement matches"))?;
+            tx.execute("DELETE FROM match WHERE req_id = ?1", [req_id]).map_err(db("clear requirement matches"))?;
+            for (chunk_rowid, score) in hits {
+                tx.execute(
+                    "INSERT INTO match (match_id, req_id, chunk_rowid, fused_score) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![format!("{req_id}-{chunk_rowid}"), req_id, chunk_rowid, score],
+                )
+                .map_err(db("store a requirement match"))?;
+            }
+            tx.commit().map_err(db("replace requirement matches"))
+        })
+    }
+
+    /// How many match rows one requirement holds.
+    pub fn requirement_match_count(&self, req_id: &str) -> PortResult<u32> {
+        self.with_read_conn(|conn| {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM match WHERE req_id = ?1", [req_id], |row| row.get(0))
+                .map_err(db("count requirement matches"))?;
+            u32::try_from(count).map_err(|_| encoding_error())
+        })
+    }
+}
+
 /// `"word1" OR "word2"`, built from the alphanumeric runs of `query` only.
 fn fts_expression(query: &str) -> Option<String> {
     let terms: Vec<String> = query
@@ -295,6 +338,18 @@ fn check_embedding(embedding: &[f32]) -> PortResult<()> {
 /// The little-endian `float32` blob sqlite-vec reads.
 fn vector_blob(embedding: &[f32]) -> Vec<u8> {
     embedding.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// Runs one nearest-neighbour scan so the reader cache holds the vector pages before the first search.
+pub(crate) fn warm_vector_cache(conn: &rusqlite::Connection) -> PortResult<()> {
+    let mut probe = vec![0.0_f32; EMBEDDING_DIM];
+    probe[0] = 1.0;
+    let mut stmt = conn
+        .prepare("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = 1")
+        .map_err(db("warm the vector cache"))?;
+    let mut rows = stmt.query(rusqlite::params![vector_blob(&probe)]).map_err(db("warm the vector cache"))?;
+    let _ = rows.next().map_err(db("warm the vector cache"))?;
+    Ok(())
 }
 
 #[cfg(test)]

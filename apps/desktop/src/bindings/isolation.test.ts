@@ -34,6 +34,37 @@ describe("the isolation hook", () => {
     }
     expect(hook({ cmd: "open_source", payload: { docId, page: 0 } }).cmd).toBe("refused_by_isolation");
     expect(hook({ cmd: "open_source", payload: { docId: tenderId, page: 3 } }).cmd).toBe("refused_by_isolation");
+    expect(
+      hook({
+        cmd: "save_notification_routes",
+        payload: {
+          smtpHost: "smtp.example.org",
+          smtpPort: 587,
+          smtpUser: "alerts",
+          smtpPass: "secret-pass",
+          smtpFrom: "alerts@example.org",
+          ntfyUrl: "https://ntfy.example.org",
+          ntfyToken: "token",
+          smsUrl: "http://192.168.1.20:8080",
+          smsUser: "sms",
+          smsPass: "sms-pass",
+          modemPort: "/dev/ttyUSB0",
+        },
+      }).cmd,
+    ).toBe("refused_by_isolation");
+    expect(
+      hook({ cmd: "ingest_tender_file", payload: { tenderId, amends: null, path: "/home/lead/itt.pdf" } }).cmd,
+    ).toBe("refused_by_isolation");
+    expect(hook({ cmd: "ingest_document_text", payload: { tenderId, amends: null } }).cmd).toBe("refused_by_isolation");
+    expect(hook({ cmd: "save_heritage_folder", payload: { folderPath: "/home/lead/PastBids", allow: true } }).cmd).toBe(
+      "refused_by_isolation",
+    );
+    expect(hook({ cmd: "install_library_file", payload: { path: "/home/lead/library.json" } }).cmd).toBe(
+      "refused_by_isolation",
+    );
+    expect(
+      hook({ cmd: "search_mail_archive", payload: { query: "ISO 14001", path: "/home/lead/bids.mbox" } }).cmd,
+    ).toBe("refused_by_isolation");
   });
 
   const fingerprintCode = "6T65MQW1FSRHSX74EX1GVZ1K90DXSS00";
@@ -78,6 +109,21 @@ describe("the isolation hook", () => {
       { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
       { cmd: "release_bid", payload: { tenderId } },
       { cmd: "alerts_delivery", payload: { tenderId } },
+      { cmd: "notification_settings", payload: {} },
+      { cmd: "sms_enabled", payload: {} },
+      { cmd: "set_sms_enabled", payload: { enabled: true } },
+      { cmd: "standby_pc", payload: {} },
+      { cmd: "set_standby_pc", payload: { deviceId: null } },
+      {
+        cmd: "save_notification_settings",
+        payload: {
+          email: "authority@example.test",
+          pushEndpoint: "kotev-authority",
+          smsNumber: "+2348005550101",
+          timeZone: "Africa/Lagos",
+          bidManager: false,
+        },
+      },
       { cmd: "pilot_metrics", payload: { tenderId } },
       { cmd: "heritage_search", payload: { tenderId, query: "ISO 45001" } },
       { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "partly_met" } },
@@ -130,7 +176,7 @@ describe("the isolation hook", () => {
       { cmd: "interrogate_tender", payload: { tenderId, question: "ISO 45001" } },
       { cmd: "export_calendar_ics", payload: { tenderId } },
       { cmd: "export_audit_log", payload: {} },
-      { cmd: "save_heritage_folder", payload: { folderPath: "PastBids/2026", allow: true } },
+      { cmd: "save_heritage_folder", payload: { allow: true } },
       { cmd: "run_heritage_index", payload: {} },
       {
         cmd: "record_outcome",
@@ -146,10 +192,10 @@ describe("the isolation hook", () => {
         },
       },
       { cmd: "toggle_critical_flag", payload: { tenderId, critical: true } },
-      { cmd: "app_lock_action", payload: { action: "configure", passcode: "secret123", timeoutMinutes: 15 } },
+      { cmd: "app_lock_action", payload: { action: "configure", passcode: "kotev-pilot-2026", timeoutMinutes: 15 } },
       {
-        cmd: "ingest_document_text",
-        payload: { tenderId, fileName: "Addendum_1.md", amends: docId, text: "4.1 Amended text." },
+        cmd: "ingest_tender_file",
+        payload: { tenderId, amends: docId },
       },
       {
         cmd: "override_requirement",
@@ -220,6 +266,115 @@ describe("the isolation hook", () => {
         payload: { title: "Pipeline Expansion", buyer: "Operator", referenceNo: "ITT-2027", jurisdiction: "Nigeria" },
       },
       { cmd: "join_workpack", payload: { tenderId } },
+      {
+        cmd: "recover_keys",
+        payload: {
+          tenderId,
+          oldDirectory: directory,
+          oldCode: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+          firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
+          secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
+        },
+      },
+      {
+        cmd: "change_recovery_kit",
+        payload: { firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" },
+      },
+      { cmd: "rewrite_recovery_grants", payload: {} },
+      {
+        cmd: "take_over_proposal",
+        payload: { tenderId, lost: docId, lostAt: 1_804_700_000_000, successor: docId },
+      },
+      {
+        cmd: "take_over",
+        payload: {
+          tenderId,
+          keepCode: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+          removed: [docId],
+          firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
+          secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
+        },
+      },
+      { cmd: "rotate_key", payload: { tenderId, removed: [docId] } },
+      { cmd: "hand_over", payload: { tenderId, to: docId } },
+      { cmd: "my_in_app_alerts", payload: { tenderId } },
+      {
+        cmd: "request_early_shred",
+        payload: { tenderId, firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" },
+      },
+      { cmd: "with_authority_visible", payload: {} },
+      { cmd: "set_with_authority_visible", payload: { visible: false } },
+      { cmd: "draft_win_themes", payload: { tenderId } },
+      { cmd: "layout_check", payload: { tenderId } },
+      { cmd: "installed_library", payload: {} },
+      { cmd: "install_library_file", payload: {} },
+      { cmd: "search_mail_archive", payload: { query: "ISO 14001" } },
+      { cmd: "learning", payload: {} },
+      { cmd: "proven_set", payload: {} },
+      { cmd: "save_proven_set_item", payload: { fileName: "yard-hse-plan.pdf", note: "Use the 2025 yard plan" } },
+      { cmd: "hand_over_proven_set", payload: {} },
+      { cmd: "proven_set_archive", payload: {} },
+      {
+        cmd: "reanchor",
+        payload: { tenderId, firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" },
+      },
+      { cmd: "directory_view", payload: {} },
+      {
+        cmd: "add_directory_device",
+        payload: {
+          publicKeys: '{"device_id":"01900000-0000-7000-8000-00000000005a"}',
+          keyId: docId,
+          role: "department_lead",
+          fingerprintCode,
+        },
+      },
+      { cmd: "mark_directory_inactive", payload: { deviceId: docId } },
+      { cmd: "sign_directory", payload: {} },
+      { cmd: "deliver_keys", payload: { tenderId } },
+      { cmd: "confirm_repin", payload: { directory, fingerprintCode } },
+      { cmd: "wipe_heritage_index", payload: {} },
+      { cmd: "pinned_authority_code", payload: {} },
+      { cmd: "key_ring_view", payload: {} },
+      { cmd: "revoke_key", payload: { keyId: docId } },
+      { cmd: "reassign_key", payload: { keyId: docId, successor: "Successor" } },
+      { cmd: "rename_key", payload: { keyId: docId, person: "Amina HSE" } },
+      { cmd: "destroy_local_data", payload: { confirm: "DESTROY" } },
+      { cmd: "install_licence_file", payload: {} },
+      {
+        cmd: "replace_authority_pc",
+        payload: {
+          oldDirectory: directory,
+          oldCode: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+          firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
+          secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
+        },
+      },
+      { cmd: "sms_enabled", payload: {} },
+      { cmd: "set_sms_enabled", payload: { enabled: true } },
+      { cmd: "standby_pc", payload: {} },
+      { cmd: "set_standby_pc", payload: { deviceId: docId } },
+      { cmd: "notification_routes", payload: {} },
+      {
+        cmd: "save_notification_routes",
+        payload: {
+          routes: {
+            smtpHost: "smtp.example.org",
+            smtpPort: 587,
+            smtpUser: "alerts",
+            smtpPass: "secret-pass",
+            smtpFrom: "alerts@example.org",
+            ntfyUrl: "https://ntfy.example.org",
+            ntfyToken: "token",
+            smsUrl: "http://192.168.1.20:8080",
+            smsUser: "sms",
+            smsPass: "sms-pass",
+            modemPort: "/dev/ttyUSB0",
+            smsOrder: ["sms_android", "sms_modem", "sms_aggregator"],
+          },
+        },
+      },
+      { cmd: "test_notification_route", payload: { channel: "email" } },
+      { cmd: "check_sms_health", payload: {} },
     ]) {
       expect(hook(message)).toEqual(message);
     }
@@ -239,7 +394,7 @@ describe("the isolation hook", () => {
         },
       },
       { cmd: "app_lock_action", payload: { action: "bypass", passcode: null, timeoutMinutes: null } },
-      { cmd: "save_heritage_folder", payload: { folderPath: "   ", allow: true } },
+      { cmd: "save_heritage_folder", payload: { folderPath: "PastBids/2026", allow: true } },
       { cmd: "interrogate_tender", payload: { tenderId, question: "bad\u0000query" } },
       { cmd: "export_audit_log", payload: { extra: 1 } },
       { cmd: "export_analytics_bundle", payload: { tenderId, format: "xml" } },
@@ -294,6 +449,86 @@ describe("the isolation hook", () => {
       { cmd: "download_section_version", payload: { tenderId, versionId: "/etc/passwd" } },
       { cmd: "create_workpack", payload: { title: "   ", buyer: null, referenceNo: null, jurisdiction: null } },
       { cmd: "join_workpack", payload: { tenderId: "short" } },
+      {
+        cmd: "recover_keys",
+        payload: {
+          tenderId,
+          oldDirectory: directory,
+          oldCode: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+          firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
+          secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
+          path: "/home/lead/directory.json",
+        },
+      },
+      {
+        cmd: "change_recovery_kit",
+        payload: {
+          firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
+          secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
+          path: "/tmp",
+        },
+      },
+      { cmd: "rewrite_recovery_grants", payload: { path: "/tmp" } },
+      { cmd: "rotate_key", payload: { tenderId, removed: ["/etc/passwd"] } },
+      {
+        cmd: "request_early_shred",
+        payload: { tenderId, firstShare: "short", secondShare: "also-short", path: "/tmp" },
+      },
+      {
+        cmd: "add_directory_device",
+        payload: {
+          publicKeys: '{"device_id":"x"}',
+          keyId: docId,
+          role: "department_lead",
+          fingerprintCode,
+          path: "/home/lead/keys.json",
+        },
+      },
+      { cmd: "confirm_repin", payload: { directory, fingerprintCode, path: "/home/lead/directory.json" } },
+      { cmd: "wipe_heritage_index", payload: { path: "/home/lead/index" } },
+      { cmd: "revoke_key", payload: { keyId: docId, path: "/home/lead/key" } },
+      { cmd: "destroy_local_data", payload: { confirm: "DESTROY", path: "/home/lead/kotev.db" } },
+      { cmd: "install_licence_file", payload: { path: "/home/lead/licence.json" } },
+      { cmd: "check_sms_health", payload: { path: "/tmp/x" } },
+      {
+        cmd: "save_notification_routes",
+        payload: {
+          routes: {
+            smtpHost: "smtp.example.org",
+            smtpPort: 587,
+            smtpUser: "alerts",
+            smtpPass: "secret-pass",
+            smtpFrom: "alerts@example.org",
+            ntfyUrl: "https://ntfy.example.org",
+            ntfyToken: "token",
+            smsUrl: "http://192.168.1.20:8080",
+            smsUser: "sms",
+            smsPass: "sms-pass",
+            modemPort: "/dev/ttyUSB0",
+            smsOrder: ["sms_modem", "sms_modem", "sms_aggregator"],
+          },
+        },
+      },
+      {
+        cmd: "save_notification_routes",
+        payload: {
+          routes: {
+            smtpHost: "smtp.example.org",
+            smtpPort: 587,
+            smtpUser: "alerts",
+            smtpPass: "secret-pass",
+            smtpFrom: "alerts@example.org",
+            ntfyUrl: "https://ntfy.example.org",
+            ntfyToken: "token",
+            smsUrl: "http://192.168.1.20:8080",
+            smsUser: "sms",
+            smsPass: "sms-pass",
+            modemPort: "/dev/ttyUSB0",
+            smsOrder: ["sms_android", "sms_modem", "sms_aggregator"],
+          },
+          path: "/home/lead/routes.json",
+        },
+      },
       { cmd: "unknown_unregistered_command", payload: {} },
     ]) {
       expect(hook(bad).cmd).toBe("refused_by_isolation");

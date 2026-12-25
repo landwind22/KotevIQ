@@ -1,0 +1,944 @@
+//! Recovery, take-over, rotation and hand-over views (UC-13, UC-16).
+//!
+//! Share codes and the keep code travel as typed text. The rebuilt recovery key lives only
+//! for the call. Directory bytes stay inside the 64 KiB bound the enrolment path already uses.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use kotev_crypto::DevicePublic;
+use kotev_crypto::Framed;
+use kotev_crypto::directory::{self, DeviceStatus, Directory, DirectoryEntry, MAX_DIRECTORY_BYTES, RecoveryChange};
+use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
+use kotev_crypto::signature::Signature;
+use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
+use kotev_domain::org::{KeyRing, KeyStatus, Package, Role};
+use kotev_domain::time::UtcMillis;
+use kotev_store::InAppAlert;
+use serde::{Deserialize, Serialize};
+
+const KEY_RING_FILE: &str = "key-ring.json";
+const KEY_RING_PURPOSE: &str = "KotevIQ/key-ring/v1";
+const KEY_RING_ACCEPTED: &str = "key-ring.accepted";
+const REVOKED_KEYS_FILE: &str = "revoked-keys.json";
+const REVOKED_KEYS_PURPOSE: &str = "KotevIQ/revoked-keys/v1";
+const LICENCE_PACKAGE_FILE: &str = "licence-package";
+
+use crate::app::{App, keep_code, keep_from_code};
+use crate::error::{CommandError, ErrorCode};
+
+const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
+const CODE_MISTYPED: CommandError = CommandError::new(ErrorCode::CodeMistyped);
+
+/// What a recovery with two printed shares took back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecoveredView {
+    pub epochs: Vec<u32>,
+    pub refused_count: u32,
+}
+
+/// What a team PC proposes for a take-over, as codes a person can read aloud.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TakeOverProposalView {
+    pub keep_code: String,
+    pub removed: Vec<String>,
+    pub review: Vec<String>,
+}
+
+/// The event a ceremony wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CeremonyAck {
+    pub event_id: String,
+}
+
+/// The three printed shares of a new recovery kit, and whether every recovery grant was rewritten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewRecoveryKitView {
+    pub shares: Vec<String>,
+    pub grants_rewritten: bool,
+}
+
+fn parse_share(text: &str) -> Result<RecoveryShare, CommandError> {
+    RecoveryShare::parse(text).map_err(|_| CODE_MISTYPED)
+}
+
+fn parse_devices(ids: &[String]) -> Result<BTreeSet<DeviceId>, CommandError> {
+    ids.iter().map(|id| id.parse().map_err(|_| INVALID)).collect()
+}
+
+impl App {
+    /// UC-13: a replacement Authority PC lists itself after the old PC is lost.
+    pub fn replace_authority_pc_view(
+        &self,
+        old_directory: &[u8],
+        old_code: &str,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<SignedDirectoryView, CommandError> {
+        if old_directory.len() > MAX_DIRECTORY_BYTES {
+            return Err(INVALID);
+        }
+        let old_authority = directory::claimed_authority(old_directory).map_err(|_| INVALID)?;
+        if !old_authority.has_fingerprint_code(old_code).map_err(|_| CODE_MISTYPED)? {
+            return Err(CommandError::new(ErrorCode::CodeMismatch));
+        }
+        let verified = directory::verify(old_directory, &old_authority, 0).map_err(|_| INVALID)?;
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        RecoveryKey::recover_listed(&first, &second, &verified.recovery_public()).map_err(|_| CODE_MISTYPED)?;
+        let Some(authority) = verified
+            .entries()
+            .iter()
+            .find(|entry| entry.role == Role::Authority && entry.status == DeviceStatus::Active)
+        else {
+            return Err(INVALID);
+        };
+        if authority.device.device_id == self.device_id() {
+            return Err(NOT_ALLOWED);
+        }
+        let mut devices = verified.entries().to_vec();
+        for entry in &mut devices {
+            if entry.role == Role::Authority && entry.status == DeviceStatus::Active {
+                entry.status = DeviceStatus::Inactive;
+            }
+        }
+        devices.push(DirectoryEntry {
+            device: self.device_public().map_err(CommandError::from)?,
+            key_id: authority.key_id,
+            role: Role::Authority,
+            status: DeviceStatus::Active,
+        });
+        let next = Directory {
+            org_id: verified.org_id(),
+            serial: verified.serial().saturating_add(1),
+            recovery_public: verified.recovery_public(),
+            recovery_change: verified.recovery_change(),
+            devices,
+        };
+        let signed = self.sign_directory(&next, self.package_for_signing()?).map_err(CommandError::from)?;
+        Ok(SignedDirectoryView { serial: next.serial, signed })
+    }
+
+    /// UC-13: replace the recovery kit when two shares of the current kit attest the change.
+    pub fn change_recovery_kit_view(
+        &self,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<NewRecoveryKitView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        let current = self.org.current()?;
+        RecoveryKey::recover_listed(&first, &second, &current.recovery_public()).map_err(|_| CODE_MISTYPED)?;
+        let package = self.package_for_signing()?;
+        let (shares, grants_rewritten) = self.with_recovery_key(&first, &second, |old| {
+            let previous = old.public()?;
+            let next_key = RecoveryKey::generate(self.entropy.as_ref())?;
+            let next = next_key.public()?;
+            let shares = next_key.split(self.entropy.as_ref())?;
+            let listed = Directory {
+                org_id: current.org_id(),
+                serial: current.serial().saturating_add(1),
+                recovery_public: next,
+                recovery_change: Some(RecoveryChange {
+                    previous,
+                    signature: old.attest_key_change(current.org_id(), &previous, &next),
+                }),
+                devices: current.entries().to_vec(),
+            };
+            self.sign_directory(&listed, package)?;
+            let rewritten = self.sync().is_ok() && self.rewrite_held_recovery_grants().is_ok();
+            Ok((shares, rewritten))
+        })?;
+        Ok(NewRecoveryKitView {
+            shares: shares.iter().map(|share| share.to_printable().to_string()).collect(),
+            grants_rewritten,
+        })
+    }
+
+    /// Rewrites recovery grants to the recovery key now listed, without issuing another kit.
+    pub fn rewrite_recovery_grants_view(&self) -> Result<bool, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let _ = self.sync();
+        self.rewrite_held_recovery_grants()?;
+        Ok(true)
+    }
+
+    /// UC-13: take the tender keys back with two printed shares and the last directory the
+    /// lost Authority PC signed.
+    pub fn recover_keys_view(
+        &self,
+        tender_id: WorkpackId,
+        old_directory: &[u8],
+        old_code: &str,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<RecoveredView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        if old_directory.len() > MAX_DIRECTORY_BYTES {
+            return Err(INVALID);
+        }
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        let recovered = self.recover_keys(tender_id, old_directory, old_code, &first, &second)?;
+        Ok(RecoveredView {
+            epochs: recovered.epochs,
+            refused_count: u32::try_from(recovered.refused.len()).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// UC-13: a team PC that synced before the loss proposes what a take-over should keep.
+    pub fn take_over_proposal_view(
+        &self,
+        tender_id: WorkpackId,
+        lost: DeviceId,
+        lost_at: UtcMillis,
+        successor: DeviceId,
+    ) -> Result<TakeOverProposalView, CommandError> {
+        let proposal = self.take_over_proposal(tender_id, lost, lost_at, successor)?;
+        let keep = proposal.keep.known().ok_or(CommandError::new(ErrorCode::NotSyncedBeforeTheLoss))?;
+        Ok(TakeOverProposalView {
+            keep_code: keep_code(keep),
+            removed: proposal.removed.iter().map(ToString::to_string).collect(),
+            review: proposal.review.iter().map(ToString::to_string).collect(),
+        })
+    }
+
+    /// UC-13: the new Authority PC takes over with the keep code and two printed shares.
+    pub fn take_over_view(
+        &self,
+        tender_id: WorkpackId,
+        keep_code_text: &str,
+        removed: &[String],
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<CeremonyAck, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let keep = keep_from_code(keep_code_text).map_err(|_| CODE_MISTYPED)?;
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        let event = self.take_over(tender_id, keep, parse_devices(removed)?, &first, &second)?;
+        Ok(CeremonyAck { event_id: event.to_string() })
+    }
+
+    /// UC-13, UC-16: the sequencer rotates the tender key and removes the named PCs.
+    pub fn rotate_key_view(&self, tender_id: WorkpackId, removed: &[String]) -> Result<CeremonyAck, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let event = self.rotate_key(tender_id, parse_devices(removed)?)?;
+        Ok(CeremonyAck { event_id: event.to_string() })
+    }
+
+    /// A trusted move of the sequencer to another Authority PC.
+    pub fn hand_over_view(&self, tender_id: WorkpackId, to: DeviceId) -> Result<CeremonyAck, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let event = self.hand_over(tender_id, to)?;
+        Ok(CeremonyAck { event_id: event.to_string() })
+    }
+
+    /// FR-88: the Authority requests an early shred with two printed shares.
+    pub fn request_early_shred_view(
+        &self,
+        tender_id: WorkpackId,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<CeremonyAck, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        self.request_early_shred(tender_id, &first, &second)?;
+        Ok(CeremonyAck { event_id: tender_id.to_string() })
+    }
+
+    /// F9: the sequencer re-anchors with two printed shares after a restore that lost its last event.
+    pub fn reanchor_view(
+        &self,
+        tender_id: WorkpackId,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<CeremonyAck, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        let event = self.reanchor(tender_id, &first, &second)?;
+        Ok(CeremonyAck { event_id: event.to_string() })
+    }
+
+    /// The directory this Authority PC currently holds, as display rows.
+    pub fn directory_view(&self) -> Result<DirectoryView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let current = self.org.current()?;
+        Ok(DirectoryView {
+            serial: current.serial(),
+            authority_code: self.fingerprint_code()?,
+            devices: current
+                .entries()
+                .iter()
+                .map(|entry| DirectoryDeviceView {
+                    device_id: entry.device.device_id.to_string(),
+                    key_id: entry.key_id.to_string(),
+                    role: role_name(entry.role).to_owned(),
+                    status: status_name(entry.status).to_owned(),
+                    fingerprint_code: entry.device.ed25519_public.fingerprint_code(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Adds a PC to the directory after the Authority checks the code the key holder read aloud.
+    pub fn add_directory_device_view(
+        &self,
+        public_keys: &str,
+        key_id: &str,
+        role: &str,
+        fingerprint_code: &str,
+    ) -> Result<DirectoryView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let device: DevicePublic = serde_json::from_str(public_keys).map_err(|_| INVALID)?;
+        if !device.ed25519_public.has_fingerprint_code(fingerprint_code).map_err(|_| CODE_MISTYPED)? {
+            return Err(CommandError::new(ErrorCode::CodeMismatch));
+        }
+        let key_id: KeyId = key_id.parse().map_err(|_| INVALID)?;
+        let role = parse_role(role)?;
+        if self.key_is_revoked(key_id)? {
+            return Err(NOT_ALLOWED);
+        }
+        self.refuse_a_new_key_past_the_package(key_id)?;
+        let mut listed = self.listed_directory()?;
+        for entry in &mut listed.devices {
+            if entry.key_id == key_id && entry.status == DeviceStatus::Active {
+                entry.status = DeviceStatus::Inactive;
+            }
+        }
+        listed.devices.push(DirectoryEntry { device, key_id, role, status: DeviceStatus::Active });
+        self.sign_listed(&listed)?;
+        self.directory_view()
+    }
+
+    /// Marks one listed PC inactive. The Authority entry stays active.
+    pub fn mark_directory_inactive_view(&self, device_id: DeviceId) -> Result<DirectoryView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let mut listed = self.listed_directory()?;
+        let entry = listed.devices.iter_mut().find(|entry| entry.device.device_id == device_id).ok_or(INVALID)?;
+        if entry.role == Role::Authority {
+            return Err(NOT_ALLOWED);
+        }
+        entry.status = DeviceStatus::Inactive;
+        self.sign_listed(&listed)?;
+        self.directory_view()
+    }
+
+    /// Signs the next serial of the directory this PC holds and returns the signed bytes.
+    pub fn sign_directory_view(&self) -> Result<SignedDirectoryView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let listed = self.listed_directory()?;
+        let signed = self.sign_listed(&listed)?;
+        Ok(SignedDirectoryView { serial: listed.serial.saturating_add(1), signed })
+    }
+
+    fn listed_directory(&self) -> Result<Directory, CommandError> {
+        let current = self.org.current()?;
+        Ok(Directory {
+            org_id: current.org_id(),
+            serial: current.serial(),
+            recovery_public: current.recovery_public(),
+            recovery_change: current.recovery_change(),
+            devices: current.entries().to_vec(),
+        })
+    }
+
+    fn sign_listed(&self, listed: &Directory) -> Result<Vec<u8>, CommandError> {
+        let mut next = listed.clone();
+        next.serial = next.serial.saturating_add(1);
+        self.sign_directory(&next, self.package_for_signing()?).map_err(CommandError::from)
+    }
+
+    pub(crate) fn package_for_signing(&self) -> Result<Package, CommandError> {
+        let path = self.data_dir().join(LICENCE_PACKAGE_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) if text.trim() == "extended" => Ok(Package::Extended),
+            Ok(text) if text.trim() == "core" => Ok(Package::Core),
+            Ok(_) => Err(INVALID),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Package::Core),
+            Err(_) => Err(CommandError::from(crate::app::DATA_DIR_UNAVAILABLE)),
+        }
+    }
+
+    fn require_shared_folder(&self) -> Result<(), CommandError> {
+        if self.workpack_dir().is_dir() { Ok(()) } else { Err(CommandError::from(crate::app::DATA_DIR_UNAVAILABLE)) }
+    }
+
+    /// The Authority key this PC has pinned, as the code a key holder reads aloud.
+    pub fn pinned_authority_code_view(&self) -> Result<String, CommandError> {
+        Ok(self.org.pinned().map_err(CommandError::from)?.authority.fingerprint_code())
+    }
+
+    /// The organisation key ring this Authority PC holds (UC-13, UC-16).
+    pub fn key_ring_view(&self) -> Result<KeyRingView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let ring = self.load_or_seed_key_ring()?;
+        Ok(KeyRingView {
+            holders: ring
+                .holders()
+                .map(|holder| KeyHolderView {
+                    key_id: holder.key_id.to_string(),
+                    person: holder.person.clone(),
+                    role: role_name(holder.role).to_owned(),
+                    status: key_status_name(holder.status).to_owned(),
+                    device_id: holder.device_id.map(|id| id.to_string()),
+                })
+                .collect(),
+        })
+    }
+
+    /// UC-13: revoke a key and mark its PC inactive. The Authority then rotates every open tender.
+    pub fn revoke_key_view(&self, key_id: &str) -> Result<KeyChangeView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let key_id: KeyId = key_id.parse().map_err(|_| INVALID)?;
+        self.require_shared_folder()?;
+        let mut ring = self.load_or_seed_key_ring()?;
+        let change = ring.revoke(key_id, self.clock.now()).map_err(CommandError::from)?;
+        let removed = change.removed_device.or(self.listed_device_for_key(key_id)?);
+        self.retire_listed_devices(&mut ring, key_id)?;
+        self.save_revoked_keys(&ring)?;
+        self.save_key_ring(&ring)?;
+        if let Some(device_id) = removed {
+            self.mark_directory_inactive_if_active(device_id)?;
+        }
+        self.raise_key_change_alert("A key was revoked");
+        Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
+    }
+
+    /// UC-16: hand a key to a named successor. The old PC is marked inactive.
+    pub fn reassign_key_view(&self, key_id: &str, successor: &str) -> Result<KeyChangeView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let key_id: KeyId = key_id.parse().map_err(|_| INVALID)?;
+        self.require_shared_folder()?;
+        let mut ring = self.load_or_seed_key_ring()?;
+        if ring.holders().any(|holder| holder.key_id == key_id && holder.role == Role::Authority) {
+            return Err(NOT_ALLOWED);
+        }
+        let change = ring.reassign(key_id, successor).map_err(CommandError::from)?;
+        let removed = change.removed_device.or(self.listed_device_for_key(key_id)?);
+        self.retire_listed_devices(&mut ring, key_id)?;
+        self.save_key_ring(&ring)?;
+        if let Some(device_id) = removed {
+            self.mark_directory_inactive_if_active(device_id)?;
+        }
+        self.raise_key_change_alert("A key was reassigned");
+        Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
+    }
+
+    /// UC-16: save the organisation's own reference for a live key holder.
+    pub fn rename_key_view(&self, key_id: &str, person: &str) -> Result<KeyRingView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let key_id: KeyId = key_id.parse().map_err(|_| INVALID)?;
+        if person.trim().is_empty() {
+            return Err(INVALID);
+        }
+        self.require_shared_folder()?;
+        let mut ring = self.load_or_seed_key_ring()?;
+        ring.rename(key_id, person).map_err(CommandError::from)?;
+        self.save_key_ring(&ring)?;
+        self.key_ring_view()
+    }
+
+    /// The saved ring name, when it differs from the seeded role and key id.
+    pub(crate) fn named_person(&self, key_id: KeyId, role: Role) -> Option<String> {
+        let ring = self.read_key_ring_for_display()?;
+        let holder = ring.holders().find(|holder| holder.key_id == key_id)?;
+        if holder.person == seed_person(role, key_id) {
+            return None;
+        }
+        let name = holder.person.trim();
+        if name.is_empty() { None } else { Some(name.to_owned()) }
+    }
+
+    fn read_key_ring_for_display(&self) -> Option<KeyRing> {
+        let local_path = self.data_dir().join(KEY_RING_FILE);
+        match crate::app::read_local_json::<KeyRing>(&local_path) {
+            Ok(Some(ring)) => return Some(ring),
+            Ok(None) => {}
+            Err(error) if error.kind == kotev_app::ports::PortErrorKind::Corrupt => {}
+            Err(_) => return None,
+        }
+        self.read_shared_key_ring(self.bootstrap_allowed()).ok().flatten()
+    }
+
+    /// Installs a signed licence chosen on this PC. The window never sees the path.
+    pub fn install_licence_picked_view(&self, path: &Path) -> Result<String, CommandError> {
+        let bytes = std::fs::read(path).map_err(|_| INVALID)?;
+        let raw =
+            std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
+        let key_bytes = hex::decode(raw.trim()).map_err(|_| INVALID)?;
+        let arr = <[u8; 32]>::try_from(key_bytes.as_slice()).map_err(|_| INVALID)?;
+        let vendor = kotev_crypto::VerifyingKey::from_bytes(&arr).map_err(|_| INVALID)?;
+        match self.install_licence(&bytes, &vendor).map_err(CommandError::from)? {
+            Ok(_) => Ok("Licence installed.".to_owned()),
+            Err(_) => Err(INVALID),
+        }
+    }
+
+    /// Destroys this PC's local data by deleting the store key and the store file.
+    pub fn destroy_local_data_view(&self, confirm: &str) -> Result<bool, CommandError> {
+        if confirm != "DESTROY" {
+            return Err(INVALID);
+        }
+        let _ = self.wipe_heritage_index();
+        self.store.seal_connection().map_err(CommandError::from)?;
+        for name in [
+            crate::secrets::SecretName::StoreKey,
+            crate::secrets::SecretName::DeviceIdentity,
+            crate::secrets::SecretName::OwnHistory,
+            crate::secrets::SecretName::AppLock,
+            crate::secrets::SecretName::ModeBApiKey,
+            crate::secrets::SecretName::NotificationSecrets,
+        ] {
+            self.secrets.delete(name).map_err(CommandError::from)?;
+        }
+        for file in [
+            "kotev.db",
+            "kotev.db-wal",
+            "kotev.db-shm",
+            "local.json",
+            KEY_RING_FILE,
+            KEY_RING_ACCEPTED,
+            REVOKED_KEYS_FILE,
+            "notification-routes.json",
+            LICENCE_PACKAGE_FILE,
+        ] {
+            let path = self.data_dir().join(file);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(CommandError::from(crate::app::DATA_DIR_UNAVAILABLE)),
+            }
+        }
+        Ok(true)
+    }
+
+    fn load_or_seed_key_ring(&self) -> Result<KeyRing, CommandError> {
+        let local_path = self.data_dir().join(KEY_RING_FILE);
+        let local = match crate::app::read_local_json::<KeyRing>(&local_path) {
+            Ok(local) => local,
+            Err(error) if error.kind == kotev_app::ports::PortErrorKind::Corrupt => None,
+            Err(error) => return Err(CommandError::from(error)),
+        };
+        let bootstrap = local.is_none() && !self.data_dir().join(KEY_RING_ACCEPTED).is_file();
+        let mut ring = match local.clone() {
+            Some(ring) => ring,
+            None => match self.read_shared_key_ring(bootstrap)? {
+                Some(ring) => ring,
+                None => KeyRing::new(self.package_for_directory()?),
+            },
+        };
+        ring.raise_package(self.package_for_signing()?);
+        let before = ring.clone();
+        self.reconcile_key_ring(&mut ring, bootstrap)?;
+        if local.as_ref() != Some(&ring) || before != ring || !self.shared_ring_matches(&ring)? {
+            self.save_key_ring(&ring)?;
+        }
+        Ok(ring)
+    }
+
+    fn package_for_directory(&self) -> Result<Package, CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        let mut keys = BTreeSet::new();
+        for entry in current.entries() {
+            if entry.status == DeviceStatus::Active {
+                keys.insert(entry.key_id);
+            }
+        }
+        if keys.len() > Package::Core.key_limit() { Ok(Package::Extended) } else { Ok(Package::Core) }
+    }
+
+    fn key_is_revoked(&self, key_id: KeyId) -> Result<bool, CommandError> {
+        let ring = self.load_or_seed_key_ring()?;
+        if ring.holders().any(|holder| holder.key_id == key_id && holder.status == KeyStatus::Revoked) {
+            return Ok(true);
+        }
+        Ok(self.read_revoked_keys(self.bootstrap_allowed())?.contains(&key_id))
+    }
+
+    fn bootstrap_allowed(&self) -> bool {
+        !self.data_dir().join(KEY_RING_FILE).is_file() && !self.data_dir().join(KEY_RING_ACCEPTED).is_file()
+    }
+
+    fn refuse_a_new_key_past_the_package(&self, key_id: KeyId) -> Result<(), CommandError> {
+        let ring = self.load_or_seed_key_ring()?;
+        if ring.holders().any(|holder| holder.key_id == key_id && holder.status != KeyStatus::Revoked) {
+            return Ok(());
+        }
+        let live = ring.holders().filter(|holder| holder.status != KeyStatus::Revoked).count();
+        if live >= ring.package().key_limit() {
+            return Err(CommandError::from(kotev_domain::DomainError::KeyLimitReached));
+        }
+        Ok(())
+    }
+
+    fn read_shared_key_ring(&self, bootstrap: bool) -> Result<Option<KeyRing>, CommandError> {
+        let path = self.workpack_dir().join(KEY_RING_FILE);
+        let Ok(Some(file)) = crate::app::read_local_json::<KeyRingFile>(&path) else {
+            return Ok(None);
+        };
+        let bytes = serde_json::to_vec(&file.ring).map_err(|_| INVALID)?;
+        if !self.authority_signed(
+            file.device_id,
+            &key_ring_message(file.device_id, &bytes),
+            &file.signature,
+            bootstrap,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(file.ring))
+    }
+
+    fn shared_ring_matches(&self, ring: &KeyRing) -> Result<bool, CommandError> {
+        if !self.workpack_dir().is_dir() {
+            return Ok(true);
+        }
+        Ok(self.read_shared_key_ring(false)?.as_ref() == Some(ring))
+    }
+
+    fn listed_device_for_key(&self, key_id: KeyId) -> Result<Option<DeviceId>, CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        Ok(current.entries().iter().rev().find(|entry| entry.key_id == key_id).map(|entry| entry.device.device_id))
+    }
+
+    fn retire_listed_devices(&self, ring: &mut KeyRing, key_id: KeyId) -> Result<(), CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        for entry in current.entries() {
+            if entry.key_id == key_id {
+                ring.retire_device(entry.device.device_id, key_id);
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_directory_inactive_if_active(&self, device_id: DeviceId) -> Result<(), CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        if current
+            .entries()
+            .iter()
+            .any(|entry| entry.device.device_id == device_id && entry.status == DeviceStatus::Active)
+        {
+            self.mark_directory_inactive_view(device_id)?;
+        }
+        Ok(())
+    }
+
+    fn authority_signed(
+        &self,
+        device_id: DeviceId,
+        message: &Framed,
+        signature: &Signature,
+        bootstrap: bool,
+    ) -> Result<bool, CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        let Some(signer) =
+            current.entries().iter().find(|entry| entry.device.device_id == device_id && entry.role == Role::Authority)
+        else {
+            return Ok(false);
+        };
+        if signer.status != DeviceStatus::Active && !bootstrap {
+            return Ok(false);
+        }
+        Ok(signer.device.ed25519_public.verify(message, signature).is_ok())
+    }
+
+    fn reconcile_key_ring(&self, ring: &mut KeyRing, bootstrap: bool) -> Result<(), CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        let now = self.clock.now();
+        for key_id in self.read_revoked_keys(bootstrap)? {
+            let existing =
+                ring.holders().find(|holder| holder.key_id == key_id).map(|holder| (holder.status, holder.role));
+            if let Some((status, role)) = existing {
+                if status != KeyStatus::Revoked && role != Role::Authority {
+                    let _ = ring.revoke(key_id, now).map_err(CommandError::from)?;
+                }
+                continue;
+            }
+            let Some(entry) = current.entries().iter().find(|entry| entry.key_id == key_id) else {
+                continue;
+            };
+            let retired: Vec<DeviceId> = current
+                .entries()
+                .iter()
+                .filter(|listed| listed.key_id == key_id)
+                .map(|listed| listed.device.device_id)
+                .collect();
+            ring.record_revoked(key_id, &seed_person(entry.role, key_id), entry.role, &retired, now)
+                .map_err(CommandError::from)?;
+        }
+        for entry in current.entries() {
+            if ring.holders().any(|holder| holder.key_id == entry.key_id) {
+                continue;
+            }
+            let key_has_active = current
+                .entries()
+                .iter()
+                .any(|listed| listed.key_id == entry.key_id && listed.status == DeviceStatus::Active);
+            if entry.status != DeviceStatus::Active && key_has_active {
+                continue;
+            }
+            ring.issue(entry.key_id, &seed_person(entry.role, entry.key_id), entry.role, None)
+                .map_err(CommandError::from)?;
+        }
+        for entry in current.entries() {
+            if entry.status != DeviceStatus::Active {
+                continue;
+            }
+            let Some(holder) = ring.holders().find(|holder| holder.key_id == entry.key_id) else {
+                continue;
+            };
+            match holder.status {
+                KeyStatus::Issued if ring.device_retired(entry.device.device_id) => {}
+                KeyStatus::Issued => {
+                    ring.activate(entry.key_id, entry.device.device_id, now).map_err(CommandError::from)?;
+                }
+                KeyStatus::Active if holder.device_id != Some(entry.device.device_id) => {
+                    ring.rebind(entry.key_id, entry.device.device_id, now).map_err(CommandError::from)?;
+                }
+                KeyStatus::Active | KeyStatus::Suspended | KeyStatus::Revoked => {}
+            }
+        }
+        let stale: Vec<KeyId> =
+            ring.holders()
+                .filter(|holder| {
+                    holder.role != Role::Authority
+                        && holder.status == KeyStatus::Active
+                        && holder.device_id.is_some_and(|device_id| {
+                            !current.entries().iter().any(|entry| {
+                                entry.device.device_id == device_id && entry.status == DeviceStatus::Active
+                            })
+                        })
+                })
+                .map(|holder| holder.key_id)
+                .collect();
+        for key_id in stale {
+            let _ = ring.release(key_id).map_err(CommandError::from)?;
+        }
+        Ok(())
+    }
+
+    fn read_revoked_keys(&self, bootstrap: bool) -> Result<Vec<KeyId>, CommandError> {
+        let mut keys = BTreeSet::new();
+        if let Some(local) = self.read_revoked_file(&self.data_dir().join(REVOKED_KEYS_FILE), bootstrap)? {
+            keys.extend(local);
+        }
+        if let Some(shared) = self.read_revoked_file(&self.workpack_dir().join(REVOKED_KEYS_FILE), bootstrap)? {
+            keys.extend(shared);
+        }
+        Ok(keys.into_iter().collect())
+    }
+
+    fn read_revoked_file(&self, path: &Path, bootstrap: bool) -> Result<Option<Vec<KeyId>>, CommandError> {
+        let Ok(Some(file)) = crate::app::read_local_json::<RevokedKeysFile>(path) else {
+            return Ok(None);
+        };
+        let bytes = serde_json::to_vec(&file.keys).map_err(|_| INVALID)?;
+        if !self.authority_signed(
+            file.device_id,
+            &revoked_keys_message(file.device_id, &bytes),
+            &file.signature,
+            bootstrap,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(file.keys))
+    }
+
+    fn save_revoked_keys(&self, ring: &KeyRing) -> Result<(), CommandError> {
+        let keys: Vec<KeyId> =
+            ring.holders().filter(|holder| holder.status == KeyStatus::Revoked).map(|holder| holder.key_id).collect();
+        let bytes = serde_json::to_vec(&keys).map_err(|_| INVALID)?;
+        let device_id = self.identity.device_id();
+        let file = RevokedKeysFile {
+            device_id,
+            keys,
+            signature: self.identity.sign(&revoked_keys_message(device_id, &bytes)),
+        };
+        let json = serde_json::to_vec_pretty(&file).map_err(|_| INVALID)?;
+        crate::files::write_atomically(&self.data_dir().join(REVOKED_KEYS_FILE), &json)
+            .map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        if self.workpack_dir().is_dir() {
+            crate::files::write_atomically(&self.workpack_dir().join(REVOKED_KEYS_FILE), &json)
+                .map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        }
+        Ok(())
+    }
+
+    fn save_key_ring(&self, ring: &KeyRing) -> Result<(), CommandError> {
+        let json = serde_json::to_vec_pretty(ring).map_err(|_| INVALID)?;
+        crate::files::write_atomically(&self.data_dir().join(KEY_RING_FILE), &json)
+            .map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        crate::files::write_atomically(&self.data_dir().join(KEY_RING_ACCEPTED), b"accepted\n")
+            .map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        let bytes = serde_json::to_vec(ring).map_err(|_| INVALID)?;
+        let device_id = self.identity.device_id();
+        let file = KeyRingFile {
+            device_id,
+            ring: ring.clone(),
+            signature: self.identity.sign(&key_ring_message(device_id, &bytes)),
+        };
+        let shared = serde_json::to_vec_pretty(&file).map_err(|_| INVALID)?;
+        if self.workpack_dir().is_dir() {
+            crate::files::write_atomically(&self.workpack_dir().join(KEY_RING_FILE), &shared)
+                .map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        }
+        self.save_revoked_keys(ring)
+    }
+
+    fn raise_key_change_alert(&self, summary: &str) {
+        let alert = InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: None,
+            code: "N-13".to_owned(),
+            recipient_key: None,
+            summary: summary.to_owned(),
+            created_at: self.clock.now(),
+            acknowledged_at: None,
+            dedupe_key: format!("N-13/key-change/{}", self.clock.now().get()),
+        };
+        let _ = self.store.record_in_app_alert(&alert);
+    }
+}
+
+/// One listed PC, as the Authority screen shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryDeviceView {
+    pub device_id: String,
+    pub key_id: String,
+    pub role: String,
+    pub status: String,
+    pub fingerprint_code: String,
+}
+
+/// The directory in force on the Authority PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryView {
+    pub serial: u64,
+    pub authority_code: String,
+    pub devices: Vec<DirectoryDeviceView>,
+}
+
+/// The signed directory file the Authority sends to a new PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SignedDirectoryView {
+    pub serial: u64,
+    pub signed: Vec<u8>,
+}
+
+/// One issued key, as the Authority screen shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyHolderView {
+    pub key_id: String,
+    pub person: String,
+    pub role: String,
+    pub status: String,
+    pub device_id: Option<String>,
+}
+
+/// The organisation key ring on the Authority PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyRingView {
+    pub holders: Vec<KeyHolderView>,
+}
+
+/// The PC a revoke or a reassign removed, if the key was bound to one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyChangeView {
+    pub key_id: String,
+    pub removed_device: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeyRingFile {
+    device_id: DeviceId,
+    ring: KeyRing,
+    signature: Signature,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RevokedKeysFile {
+    device_id: DeviceId,
+    keys: Vec<KeyId>,
+    signature: Signature,
+}
+
+fn key_ring_message(device_id: DeviceId, ring: &[u8]) -> Framed {
+    Framed::new(KEY_RING_PURPOSE, &[&device_id.get().get().into_bytes(), ring])
+}
+
+fn revoked_keys_message(device_id: DeviceId, keys: &[u8]) -> Framed {
+    Framed::new(REVOKED_KEYS_PURPOSE, &[&device_id.get().get().into_bytes(), keys])
+}
+
+fn seed_person(role: Role, key_id: KeyId) -> String {
+    format!("{} {key_id}", role_name(role))
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Authority => "authority",
+        Role::BidManager => "bid_manager",
+        Role::DepartmentLead => "department_lead",
+    }
+}
+
+fn status_name(status: DeviceStatus) -> &'static str {
+    match status {
+        DeviceStatus::Active => "active",
+        DeviceStatus::Inactive => "inactive",
+    }
+}
+
+fn key_status_name(status: KeyStatus) -> &'static str {
+    match status {
+        KeyStatus::Issued => "issued",
+        KeyStatus::Active => "active",
+        KeyStatus::Suspended => "suspended",
+        KeyStatus::Revoked => "revoked",
+    }
+}
+
+fn parse_role(role: &str) -> Result<Role, CommandError> {
+    match role {
+        "authority" => Ok(Role::Authority),
+        "bid_manager" => Ok(Role::BidManager),
+        "department_lead" => Ok(Role::DepartmentLead),
+        _ => Err(INVALID),
+    }
+}

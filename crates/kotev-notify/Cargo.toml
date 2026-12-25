@@ -27,6 +27,19 @@ lettre = { version = "0.11.26", default-features = false, features = [
     "ring",
     "rustls-platform-verifier",
 ] }
+sha2.workspace = true
+hex.workspace = true
+# USB modem serial port (specification route B). Default features need libudev headers, which
+# this tree does not require: opening a named port does not enumerate devices.
+serialport = { version = "4.10.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Foundation",
+  "UI_Notifications",
+  "Data_Xml_Dom",
+] }
+windows-collections = "0.3.2"
 
 [dev-dependencies]
 kotev-testkit.workspace = true

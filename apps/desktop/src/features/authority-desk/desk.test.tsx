@@ -43,6 +43,12 @@ function goButForOneGate(): MemoryWorld {
 }
 
 describe("Authority Desk home", () => {
+  it("n_04_the_authority_desk_shows_the_countdown", async () => {
+    await renderApp({ path: DESK });
+    expect(screen.getByText("12 days 6 hrs left")).toBeTruthy();
+    expect(screen.getByText(/^Due Wed, 10 Mar 2027, 16:00 GMT\+1 in Lagos$/)).toBeTruthy();
+  });
+
   it("fr_89_shows_a_one_line_countdown_in_the_tender_zone_and_the_users_zone", async () => {
     await renderApp({ path: DESK });
     expect(screen.getByText("12 days 6 hrs left")).toBeTruthy();

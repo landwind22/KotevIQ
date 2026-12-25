@@ -9,20 +9,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient};
 use kotev_app::ports::{
-    Clock, Digest as _, IdGenerator, LocalPolicy as _, ObjectKind, ObjectName, OwnHistory, ParsedDocument, PortError,
-    PortErrorKind, PortResult, SectionFiles as _, TextGenerator, Transport, WorkPackStore as _,
+    AuditLog as _, Clock, Digest as _, IdGenerator, LocalPolicy as _, ObjectKind, ObjectName, OwnHistory,
+    ParsedDocument, PortError, PortErrorKind, PortResult, SectionFiles as _, TextGenerator, Transport,
+    WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_audit::AuditError;
 use kotev_crypto::content_key::ContentKeyId;
-use kotev_crypto::directory::{self, Directory};
+use kotev_crypto::directory::{self, Directory, VerifiedDirectory};
 use kotev_crypto::enrolment::{self, Pinned, RePin};
+use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::object::seal_object_chunked;
+use kotev_crypto::recovery::RecoveryPublic;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::{
     DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, VerifyingKey, envelope,
@@ -373,8 +377,9 @@ pub struct App {
     data_dir: PathBuf,
     workpack_dir: PathBuf,
     pub(crate) hosted_workpack: bool,
-    embedder_url: Option<String>,
-    generator_url: Option<String>,
+    embedder_url: Mutex<Option<String>>,
+    generator_url: Mutex<Option<String>>,
+    mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
     worker_command: Option<WorkerCommand>,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
@@ -387,7 +392,7 @@ pub struct App {
     earlier_pulls: Mutex<Vec<(WorkpackId, PullReport)>>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn IdGenerator>,
-    entropy: Arc<dyn Entropy>,
+    pub(crate) entropy: Arc<dyn Entropy>,
     pub(crate) time_zone: TzName,
     local: Mutex<LocalState>,
     without_a_tender: Mutex<WithoutATender>,
@@ -408,7 +413,12 @@ impl App {
 
     /// Starts the app for a single headless Layer 3 `--deliver-due` pass using the OS secret store,
     /// without engaging the UI passcode seal.
+    ///
+    /// A folder another process already holds is refused with [`StartError::DataFolderInUse`]
+    /// before the secret store is asked, so that run can exit 75 and try later (ADR-0045).
     pub fn start_headless(config: &Config) -> Result<Self, StartError> {
+        crate::files::create_private_dir(&config.data_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+        drop(lock_data_dir(&config.data_dir)?);
         Self::open_headless(config, Platform::os(&config.data_dir)?)
     }
 
@@ -503,8 +513,9 @@ impl App {
             data_dir: config.data_dir.clone(),
             workpack_dir: config.workpack_dir.clone(),
             hosted_workpack,
-            embedder_url,
-            generator_url,
+            embedder_url: Mutex::new(embedder_url),
+            generator_url: Mutex::new(generator_url),
+            mode_a_key: Mutex::new(None),
             worker_command,
             require_disk_encryption,
             store,
@@ -650,7 +661,14 @@ impl App {
         let extraction = extract(doc_id, document, &scan(document), &sections, None, self.ids.as_ref())
             .map_err(|_| AppError::from(NO_SECTIONS))?;
         self.execute(workpack_id, EventBody::RequirementsExtracted(extraction.event.clone()))?;
+        self.keep_tender_pages(workpack_id, doc_id, document)?;
         Ok(extraction)
+    }
+
+    fn keep_tender_pages(&self, workpack_id: WorkpackId, doc_id: DocId, document: &ParsedDocument) -> PortResult<()> {
+        let pages: Vec<(u32, String)> =
+            document.pages.iter().map(|page| (page.number.get(), page.text.clone())).collect();
+        self.store.save_tender_pages(workpack_id, doc_id, &pages)
     }
 
     /// The owner marks a section publishable or private. Private work never leaves the PC (FR-86).
@@ -950,6 +968,17 @@ impl App {
         self.pull(workpack_id)?;
         let rotation = self.sync.rotate_key(workpack_id, &self.actor()?, removed)?;
         self.push()?;
+        let alert = InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: Some(workpack_id),
+            code: "N-13".to_owned(),
+            recipient_key: None,
+            summary: "A tender key was rotated and a PC was removed".to_owned(),
+            created_at: self.clock.now(),
+            acknowledged_at: None,
+            dedupe_key: format!("N-13/{workpack_id}/{rotation}"),
+        };
+        let _ = self.store.record_in_app_alert(&alert);
         Ok(rotation)
     }
 
@@ -992,7 +1021,7 @@ impl App {
 
     /// The key is wiped when the ceremony ends, and so is the stack the ceremony ran on, where
     /// the rebuild leaves copies of the key that nothing else wipes.
-    fn with_recovery_key<T>(
+    pub(crate) fn with_recovery_key<T>(
         &self,
         first: &RecoveryShare,
         second: &RecoveryShare,
@@ -1013,6 +1042,60 @@ impl App {
     ) -> Result<T, AppError> {
         let recovery = RecoveryKey::recover_listed(first, second, &self.org.current()?.recovery_public())?;
         ceremony(&recovery)
+    }
+
+    /// Rewrites every held epoch's recovery grant to the recovery key the directory now lists.
+    /// A grant already in the slot is set aside first, because a taken name refuses different bytes.
+    pub(crate) fn rewrite_held_recovery_grants(&self) -> Result<(), AppError> {
+        let directory = self.org.current()?;
+        let recovery = directory.recovery_public();
+        for workpack_id in self.workpacks()? {
+            if self.store.shredded(workpack_id)?.is_some() {
+                continue;
+            }
+            self.sync.pull(workpack_id)?;
+            let listed = self.sync.transport.list(workpack_id)?;
+            let mut epochs = BTreeSet::from([ContentKeyId::FIRST_EPOCH]);
+            for event in self.store.events_of_type(workpack_id, "KeyEpochRotated")? {
+                if let EventBody::KeyEpochRotated(rotated) = &event.payload.body {
+                    epochs.insert(rotated.new_epoch);
+                }
+            }
+            for epoch in epochs {
+                self.rewrite_one_recovery_grant(workpack_id, epoch, &listed, &directory, &recovery)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn rewrite_one_recovery_grant(
+        &self,
+        workpack_id: WorkpackId,
+        epoch: u32,
+        listed: &[ObjectName],
+        directory: &VerifiedDirectory,
+        recovery: &RecoveryPublic,
+    ) -> Result<(), AppError> {
+        let name = ObjectName::recovery_grant(epoch);
+        let existing = listed.contains(&name).then(|| self.sync.transport.get(workpack_id, &name)).transpose()?;
+        let Some(key) = self.sync.vault.load(ContentKeyId { workpack_id, epoch })? else {
+            if existing.is_some() {
+                return Err(AppError::Port(PortError::new(
+                    PortErrorKind::Unavailable,
+                    "this PC does not hold the tender key needed to rewrite a recovery grant",
+                )));
+            }
+            return Ok(());
+        };
+        let creation = existing
+            .as_ref()
+            .and_then(|bytes| grant::verify(bytes, &name, workpack_id, directory).ok().and_then(|meta| meta.creation));
+        if let Some(bytes) = existing {
+            self.sync.transport.set_aside(workpack_id, &name, &bytes)?;
+        }
+        let issued = grant::issue(&key, GrantTo::Recovery(recovery), &self.identity, creation, self.entropy.as_ref())?;
+        self.sync.transport.put(workpack_id, &issued.name, &issued.bytes)?;
+        Ok(())
     }
 
     fn actor_after_first_pull(&self, workpack_id: WorkpackId) -> Result<Actor, AppError> {
@@ -1155,6 +1238,11 @@ impl App {
         &self.data_dir
     }
 
+    /// The shared Work Pack folder. Paths stay in Rust (C-19).
+    pub(crate) fn workpack_dir(&self) -> &Path {
+        &self.workpack_dir
+    }
+
     /// Reads an encrypted Final Polish release artifact stored inside SQLCipher (FR-35).
     pub fn release_file(
         &self,
@@ -1215,6 +1303,12 @@ impl App {
         match self.verify_licence(bytes, vendor_key) {
             Ok(verified) => {
                 self.store.save_local_licence(bytes, self.clock.now())?;
+                let package = match verified.0.licence().package {
+                    Package::Extended => "extended\n",
+                    Package::Core => "core\n",
+                };
+                crate::files::write_atomically(&self.data_dir.join("licence-package"), package.as_bytes())
+                    .map_err(|_| DATA_DIR_UNAVAILABLE)?;
                 Ok(Ok(verified))
             }
             Err(err) => Ok(Err(err)),
@@ -1236,6 +1330,9 @@ impl App {
     pub fn index_heritage_folders(&self) -> PortResult<IndexSummary> {
         let now = self.clock.now();
         let rules = self.store.heritage_folders()?;
+        if !rules.iter().any(|rule| rule.rule == kotev_store::FolderRuleKind::Allow) {
+            return Ok(IndexSummary::default());
+        }
         let worker = self.worker_client();
         let embedder = self.embedder_client();
         let summary = index_selected_folders(
@@ -1257,15 +1354,83 @@ impl App {
             ),
             created_at: now,
             acknowledged_at: None,
-            dedupe_key: format!("N-15/{}/{}", now.get(), summary.files_indexed),
+            dedupe_key: "N-15/first-run".to_owned(),
         };
         let _ = self.store.record_in_app_alert(&alert);
         Ok(summary)
     }
 
+    /// Re-indexes one changed heritage file and re-runs matches for open requirements (E-08).
+    pub fn index_changed_heritage_file(&self, path: &std::path::Path) -> PortResult<IndexSummary> {
+        let now = self.clock.now();
+        let rules = self.store.heritage_folders()?;
+        let worker = self.worker_client();
+        let embedder = self.embedder_client();
+        let summary = crate::indexer::index_changed_file(
+            self.store.as_ref(),
+            &rules,
+            worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
+            embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
+            self.ids.as_ref(),
+            now,
+            path,
+        )?;
+        self.rerun_open_matches()?;
+        Ok(summary)
+    }
+
+    /// Re-runs heritage matches for open requirements in this key holder's own section (E-08).
+    pub fn rerun_open_matches(&self) -> PortResult<()> {
+        let Ok(actor) = self.actor() else { return Ok(()) };
+        for workpack_id in self.workpacks()? {
+            let Ok(view) = self.service.view(workpack_id) else { continue };
+            let Some(section) = view.state.sections.values().find(|section| section.owner_key_id == actor.key_id)
+            else {
+                continue;
+            };
+            for req in view.state.requirements.values() {
+                if req.section_id != section.section_id || req.status == kotev_domain::tender::RequirementStatus::Met {
+                    continue;
+                }
+                let hits = kotev_heritage::hybrid_search(self.store.as_ref(), None, req.quote.as_str(), 5)?;
+                let stored: Vec<(i64, f64)> = hits.iter().map(|hit| (hit.chunk_rowid, hit.score)).collect();
+                self.store.replace_requirement_matches(&req.req_id.to_string(), &stored)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The heritage folder rules this PC holds.
+    pub fn heritage_folder_rules(&self) -> PortResult<Vec<kotev_store::HeritageFolderRule>> {
+        self.store.heritage_folders()
+    }
+
+    /// Wipes this PC's heritage index so a later search finds nothing.
+    pub fn wipe_heritage_index(&self) -> PortResult<()> {
+        self.store.wipe_heritage_index()
+    }
+
+    /// Grants the tender keys in use to every active PC (enrol a PC, step 2 of key delivery).
+    pub fn deliver_keys(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
+        if !self.actor()?.is_authority() {
+            return Err(DomainError::NotAllowed.into());
+        }
+        let epoch =
+            self.service.view(workpack_id)?.state.tender.as_ref().map(|t| t.key_epoch).ok_or(DomainError::NoTender)?;
+        self.sync.deliver_keys(workpack_id, epoch)?;
+        Ok(())
+    }
+
     /// OS disk encryption posture for `data_dir` (FR-101).
     pub fn disk_encryption_status(&self) -> DiskEncryptionStatus {
         check_disk_encryption(&self.data_dir, self.require_disk_encryption)
+    }
+
+    /// True when a user command touched this PC in the last 30 seconds, so indexing can pause.
+    pub fn user_recently_active(&self) -> bool {
+        const ACTIVE_MS: i64 = 30_000;
+        let lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.clock.now().get().saturating_sub(lock.last_activity().get()) < ACTIVE_MS
     }
 
     /// Current passcode lock status with idle timeout check (FR-74).
@@ -1367,7 +1532,21 @@ impl App {
             state.missing_items.retain(|_, m| state.requirements.contains_key(&m.req_id));
         }
         let today = self.clock.now().date_in(&self.time_zone);
-        Ok(answer_question(&state, Question::Text(question), today))
+        let answer = answer_question(&state, Question::Text(question), today);
+        if let Ok(actor) = self.actor()
+            && let Ok(digest) =
+                Sha256Hex::parse(&hex::encode(<sha2::Sha256 as sha2::Digest>::digest(question.as_bytes())))
+            && let Ok(event_type) = NonEmptyText::new("TenderSearch")
+        {
+            let _ = self.store.append(kotev_domain::audit::AuditEntry {
+                ts: self.clock.now(),
+                actor_key_id: actor.key_id,
+                event_type,
+                object_id: Some(workpack_id.to_string()),
+                payload_hash: digest,
+            });
+        }
+        Ok(answer)
     }
 
     /// Ingests a parsed tender document or addendum, extracts requirements, runs addendum diff (E-03/N-08),
@@ -1391,6 +1570,7 @@ impl App {
             readability: ReadabilityReport::default(),
         };
         self.execute(workpack_id, EventBody::DocumentAdded(added_doc))?;
+        self.keep_tender_pages(workpack_id, doc_id, parsed)?;
         let state = self.service.view(workpack_id)?.state;
         let sections: BTreeMap<_, _> = state.sections.iter().map(|(&id, s)| (s.department, id)).collect();
         let (event, added_count, superseded_count) = match kind {
@@ -1601,18 +1781,30 @@ impl App {
         self.last_sync_offline.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Points Mode A at the sidecars this run started. The session key stays in this process.
+    pub fn attach_mode_a(&self, generator_url: Option<String>, embedder_url: Option<String>, session_key: String) {
+        *self.generator_url.lock().unwrap_or_else(PoisonError::into_inner) = generator_url;
+        *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = embedder_url;
+        *self.mode_a_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(zeroize::Zeroizing::new(session_key));
+    }
+
+    fn mode_a_secret(&self) -> Option<String> {
+        if let Some(key) = self.mode_a_key.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return Some(key.to_string());
+        }
+        std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())
+    }
+
     pub(crate) fn embedder_client(&self) -> Option<LlamaClient> {
-        let url = self.embedder_url.as_deref()?;
-        let raw_key = std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())?;
-        let key = ApiKey::new(raw_key).ok()?;
-        LlamaClient::new(url, key, Duration::from_secs(60)).ok()
+        let url = self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        let key = ApiKey::new(self.mode_a_secret()?).ok()?;
+        LlamaClient::new(&url, key, Duration::from_secs(60)).ok()
     }
 
     pub(crate) fn generator_client(&self) -> Option<LlamaClient> {
-        let url = self.generator_url.as_deref()?;
-        let raw_key = std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())?;
-        let key = ApiKey::new(raw_key).ok()?;
-        LlamaClient::new(url, key, Duration::from_secs(60)).ok()
+        let url = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        let key = ApiKey::new(self.mode_a_secret()?).ok()?;
+        LlamaClient::new(&url, key, Duration::from_secs(60)).ok()
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {
@@ -1763,15 +1955,65 @@ fn device_identity(
     Ok(identity)
 }
 
-fn read_local_json<T: for<'de> Deserialize<'de>>(path: &Path) -> PortResult<Option<T>> {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(DATA_DIR_UNAVAILABLE),
-        Ok(meta) if !meta.is_file() || meta.len() > MAX_LOCAL_FILE_BYTES => return Err(LOCAL_FILE_CORRUPT),
-        Ok(_) => {}
-    }
-    let bytes = fs::read(path).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+pub(crate) fn read_local_json<T: for<'de> Deserialize<'de>>(path: &Path) -> PortResult<Option<T>> {
+    let Some(bytes) = read_local_bytes(path)? else {
+        return Ok(None);
+    };
     serde_json::from_slice(&bytes).map(Some).map_err(|_| LOCAL_FILE_CORRUPT)
+}
+
+fn read_local_bytes(path: &Path) -> PortResult<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    {
+        read_local_bytes_unix(path)
+    }
+    #[cfg(not(unix))]
+    {
+        match fs::metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(DATA_DIR_UNAVAILABLE),
+            Ok(meta) if !meta.is_file() || meta.len() > MAX_LOCAL_FILE_BYTES => return Err(LOCAL_FILE_CORRUPT),
+            Ok(_) => {}
+        }
+        fs::read(path).map(Some).map_err(|_| DATA_DIR_UNAVAILABLE)
+    }
+}
+
+#[cfg(unix)]
+fn read_local_bytes_unix(path: &Path) -> PortResult<Option<Vec<u8>>> {
+    use std::io::Read as _;
+    let parent = path.parent().ok_or(DATA_DIR_UNAVAILABLE)?;
+    let name = path.file_name().ok_or(DATA_DIR_UNAVAILABLE)?;
+    let folder = match rustix::fs::open(
+        parent,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(DATA_DIR_UNAVAILABLE),
+    };
+    let fd = match rustix::fs::openat(
+        &folder,
+        name,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(DATA_DIR_UNAVAILABLE),
+    };
+    let mut file = File::from(fd);
+    let meta = file.metadata().map_err(|_| DATA_DIR_UNAVAILABLE)?;
+    if !meta.is_file() || meta.len() > MAX_LOCAL_FILE_BYTES {
+        return Err(LOCAL_FILE_CORRUPT);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+    Ok(Some(bytes))
 }
 
 fn purge_release_files(data_dir: &Path, workpack_id: WorkpackId) -> PortResult<()> {
@@ -1798,6 +2040,12 @@ fn purge_release_files(data_dir: &Path, workpack_id: WorkpackId) -> PortResult<(
 }
 
 fn discover_bundled_worker() -> Option<WorkerCommand> {
+    if let Some(explicit) = std::env::var_os("KOTEV_WORKER") {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Some(WorkerCommand { program: path, args: Vec::new() });
+        }
+    }
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let bin = if cfg!(windows) { "kotev-worker.exe" } else { "kotev-worker" };
     let candidates = [
@@ -1805,7 +2053,119 @@ fn discover_bundled_worker() -> Option<WorkerCommand> {
         exe_dir.join("kotev-worker").join(bin),
         exe_dir.join("resources").join("kotev-worker").join(bin),
     ];
-    candidates.into_iter().find(|path| path.is_file()).map(|program| WorkerCommand { program, args: Vec::new() })
+    if let Some(program) = candidates.into_iter().find(|path| path.is_file()) {
+        return Some(WorkerCommand { program, args: Vec::new() });
+    }
+    if let Some(path) = std::env::var_os("PATH")
+        && let Some(program) =
+            std::env::split_paths(&path).map(|dir| dir.join(bin)).find(|candidate| candidate.is_file())
+    {
+        return Some(WorkerCommand { program, args: Vec::new() });
+    }
+    discover_python_worker()
+}
+
+/// Starts the development worker from `worker/main.py` when no packaged binary is on this PC.
+fn discover_python_worker() -> Option<WorkerCommand> {
+    let main = find_worker_main()?;
+    let python = worker_python(&main)?;
+    Some(WorkerCommand { program: python, args: vec![main.into_os_string()] })
+}
+
+fn find_worker_main() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("KOTEV_WORKER_MAIN") {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    for _ in 0..12 {
+        let candidate = dir.join("worker").join("main.py");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let from_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../worker/main.py");
+        if from_manifest.is_file() {
+            return Some(from_manifest);
+        }
+    }
+    None
+}
+
+fn find_uv() -> Option<PathBuf> {
+    let bin = if cfg!(windows) { "uv.exe" } else { "uv" };
+    if let Some(path) = std::env::var_os("PATH")
+        && let Some(found) = std::env::split_paths(&path).map(|dir| dir.join(bin)).find(|candidate| candidate.is_file())
+    {
+        return Some(found);
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let candidate = PathBuf::from(home).join(".local").join("bin").join(bin);
+    candidate.is_file().then_some(candidate)
+}
+
+fn probe_python(program: &std::ffi::OsStr) -> Option<PathBuf> {
+    let output = Command::new(program)
+        .args(["-c", "import sys; sys.exit(1) if sys.version_info < (3, 12) else print(sys.executable)"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    path.is_file().then_some(path)
+}
+
+fn worker_python(main: &Path) -> Option<PathBuf> {
+    static PYTHON: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            let worker_dir = main.parent()?;
+            let venv_python = if cfg!(windows) {
+                worker_dir.join(".venv").join("Scripts").join("python.exe")
+            } else {
+                worker_dir.join(".venv").join("bin").join("python")
+            };
+            if venv_python.is_file() {
+                return Some(venv_python);
+            }
+            if let Some(uv) = find_uv() {
+                for prefix in
+                    [&["run", "--offline", "--directory"][..], &["run", "--offline", "--no-project", "--directory"][..]]
+                {
+                    let Ok(output) = Command::new(&uv)
+                        .args(prefix)
+                        .arg(worker_dir)
+                        .args(["python", "-c", "import sys; print(sys.executable)"])
+                        .output()
+                    else {
+                        continue;
+                    };
+                    if output.status.success()
+                        && let Ok(stdout) = String::from_utf8(output.stdout)
+                    {
+                        let path = PathBuf::from(stdout.trim());
+                        if path.is_file() {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+            for candidate in ["python3", "python"] {
+                if let Some(path) = probe_python(std::ffi::OsStr::new(candidate)) {
+                    return Some(path);
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 fn save_local(data_dir: &Path, local: &LocalState) -> PortResult<()> {

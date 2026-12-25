@@ -1,24 +1,33 @@
-import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import {
+  CodeSymbols,
+  type DirectoryView,
   type DocId,
   type IndexSummary,
   type IngestResult,
   type InterrogationAnswer,
+  type KeyRing,
+  type LayoutCheck,
+  type Learning,
+  type LibraryInstall,
+  type MailHit,
   type ModeBStatus,
   type OperationsOverview,
+  type ProvenSet,
   TenderId,
   type TenderOutcome,
+  type WinDraft,
   type WorkpacksOverview,
 } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant, formatPercent, type Language } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
-import { CheckboxField, Field, SelectInput, TextArea, TextInput } from "../../shared/ui/field";
+import { CheckboxField, Field, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, GoIcon, NoGoIcon, SearchIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { MODE_B_LOOK } from "../../shared/ui/OnlineDraftPanel";
@@ -428,8 +437,6 @@ function IntakeAndDeadlineSection({
 }) {
   const { t } = useTranslation();
   const api = useApi();
-  const [fileName, setFileName] = useState("Addendum_2.md");
-  const [docText, setDocText] = useState("");
   const [isAddendum, setIsAddendum] = useState(false);
   const [lastIngest, setLastIngest] = useState<IngestResult | null>(null);
   const [ingestError, setIngestError] = useState<string | null>(null);
@@ -442,17 +449,14 @@ function IntakeAndDeadlineSection({
 
   const ingestMutation = useMutation({
     mutationFn: () =>
-      api.ingestDocumentText({
+      api.ingestTenderFile({
         tenderId,
-        fileName: fileName.trim(),
         amends: isAddendum ? mainDocId : null,
-        text: docText,
       }),
     onSuccess: (res) => {
       setIngestError(null);
       setLastIngest(res);
-      setDocText("");
-      onUpdated();
+      if (res) onUpdated();
     },
     onError: () => {
       setLastIngest(null);
@@ -488,35 +492,11 @@ function IntakeAndDeadlineSection({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (fileName.trim() && docText.trim()) ingestMutation.mutate();
+            ingestMutation.mutate();
           }}
           className="flex flex-col gap-3"
         >
-          <div className="flex flex-wrap items-end gap-3">
-            <Field label={t("operations.intake.fileNameLabel")} className="min-w-0 flex-1">
-              <TextInput
-                type="text"
-                value={fileName}
-                onChange={(e) => setFileName(e.target.value)}
-                required
-                className="w-full"
-              />
-            </Field>
-            <CheckboxField
-              label={t("operations.intake.addendumToggle")}
-              checked={isAddendum}
-              onChange={setIsAddendum}
-            />
-          </div>
-          <Field label={t("operations.intake.textLabel")}>
-            <TextArea
-              rows={3}
-              value={docText}
-              onChange={(e) => setDocText(e.target.value)}
-              placeholder={t("operations.intake.textPlaceholder")}
-              required
-            />
-          </Field>
+          <CheckboxField label={t("operations.intake.addendumToggle")} checked={isAddendum} onChange={setIsAddendum} />
           <div>
             <Button type="submit" disabled={ingestMutation.isPending}>
               {t("operations.intake.submitButton")}
@@ -528,6 +508,7 @@ function IntakeAndDeadlineSection({
               lastIngest
                 ? t("operations.intake.ingestedNotice", {
                     added: formatCount(lastIngest.requirements_added, lng),
+                    fileName: lastIngest.file_name,
                     superseded: formatCount(lastIngest.superseded_count, lng),
                   })
                 : null
@@ -598,15 +579,14 @@ function HeritageFoldersSection({
 }) {
   const { t } = useTranslation();
   const api = useApi();
-  const [folderPath, setFolderPath] = useState("");
   const [allow, setAllow] = useState(true);
   const [lastIndex, setLastIndex] = useState<IndexSummary | null>(null);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
 
   const saveFolder = useMutation({
-    mutationFn: () => api.saveHeritageFolder({ folderPath: folderPath.trim(), allow }),
-    onSuccess: () => {
-      setFolderPath("");
+    mutationFn: () => api.saveHeritageFolder({ allow }),
+    onSuccess: (scopes) => {
+      if (scopes === null) return;
       onUpdated();
       setFolderNotice(t("operations.heritage.savedNotice"));
     },
@@ -644,20 +624,10 @@ function HeritageFoldersSection({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (folderPath.trim()) saveFolder.mutate();
+          saveFolder.mutate();
         }}
         className="flex flex-wrap items-end gap-3"
       >
-        <Field label={t("operations.heritage.folderLabel")} className="min-w-0 flex-1 sm:min-w-52">
-          <TextInput
-            type="text"
-            value={folderPath}
-            onChange={(e) => setFolderPath(e.target.value)}
-            placeholder={t("operations.heritage.folderPlaceholder")}
-            required
-            className="w-full"
-          />
-        </Field>
         <Field label={t("operations.heritage.ruleLabel")}>
           <SelectInput value={allow ? "allow" : "exclude"} onChange={(e) => setAllow(e.target.value === "allow")}>
             <option value="allow">{t("operations.heritage.ruleAllow")}</option>
@@ -710,6 +680,793 @@ function HeritageFoldersSection({
           <span>{t("operations.heritage.lockedFiles", { count: formatCount(overview.locked_files.length, lng) })}</span>
         </p>
       )}
+    </Panel>
+  );
+}
+
+function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAuthority: boolean; lng: Language }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [visible, setVisible] = useState(true);
+  const [draft, setDraft] = useState<WinDraft | null>(null);
+  const [layout, setLayout] = useState<LayoutCheck | null>(null);
+  const [library, setLibrary] = useState<LibraryInstall | null>(null);
+  const [licenceNotice, setLicenceNotice] = useState<string | null>(null);
+  const [mailQuery, setMailQuery] = useState("ISO 14001");
+  const [mailHits, setMailHits] = useState<MailHit[] | null>(null);
+  const [learned, setLearned] = useState<Learning | null>(null);
+  const [provenFile, setProvenFile] = useState("yard-hse-plan.pdf");
+  const [provenNote, setProvenNote] = useState("");
+  const [proven, setProven] = useState<ProvenSet | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const fail = () => setErrorMsg(t("operations.gaps.failed"));
+
+  return (
+    <Panel title={t("operations.gaps.title")}>
+      <div className="flex flex-col gap-3">
+        {isAuthority && (
+          <Button
+            type="button"
+            onClick={() => {
+              void api
+                .setWithAuthorityVisible({ visible: !visible })
+                .then((status) => {
+                  setErrorMsg(null);
+                  setVisible(status.visible);
+                })
+                .catch(fail);
+            }}
+          >
+            {visible ? t("operations.gaps.statusHide") : t("operations.gaps.statusShow")}
+          </Button>
+        )}
+        <p className="text-ink-2 text-sm">{visible ? t("operations.gaps.statusOn") : t("operations.gaps.statusOff")}</p>
+        {isAuthority && (
+          <Button
+            type="button"
+            onClick={() => {
+              void api
+                .draftWinThemes({ tenderId })
+                .then((next) => {
+                  setErrorMsg(null);
+                  setDraft(next);
+                })
+                .catch(fail);
+            }}
+          >
+            {t("operations.gaps.draftButton")}
+          </Button>
+        )}
+        {draft && <p className="text-sm">{draft.summary}</p>}
+        {isAuthority && (
+          <Button
+            type="button"
+            onClick={() => {
+              void api
+                .layoutCheck({ tenderId })
+                .then((next) => {
+                  setErrorMsg(null);
+                  setLayout(next);
+                })
+                .catch(fail);
+            }}
+          >
+            {t("operations.gaps.layoutButton")}
+          </Button>
+        )}
+        {layout?.findings.map((finding) => (
+          <p key={`${finding.rule}-${finding.detail}`} className="text-sm">
+            {finding.rule}: {finding.detail}
+          </p>
+        ))}
+        {isAuthority && (
+          <Button
+            type="button"
+            onClick={() => {
+              void api
+                .installLibraryFile()
+                .then((next) => {
+                  setErrorMsg(null);
+                  if (next) setLibrary(next);
+                })
+                .catch(fail);
+            }}
+          >
+            {t("operations.gaps.libraryButton")}
+          </Button>
+        )}
+        {isAuthority && (
+          <Button
+            type="button"
+            onClick={() => {
+              void api
+                .installLicenceFile()
+                .then((next) => {
+                  setErrorMsg(null);
+                  if (next) setLicenceNotice(next);
+                })
+                .catch(fail);
+            }}
+          >
+            {t("operations.gaps.licenceButton")}
+          </Button>
+        )}
+        {licenceNotice !== null && <p className="text-sm">{licenceNotice}</p>}
+        {library && (
+          <p className="text-sm">
+            {t("operations.gaps.libraryInstalled", { version: formatCount(library.version, lng) })}{" "}
+            {library.sources.map((source) => `${source.name} (${source.licence})`).join(", ")}
+          </p>
+        )}
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            void api
+              .searchMailArchive({ query: mailQuery.trim() })
+              .then((hits) => {
+                setErrorMsg(null);
+                setMailHits(hits);
+              })
+              .catch(fail);
+          }}
+        >
+          <Field label={t("operations.gaps.mailLabel")}>
+            <TextInput value={mailQuery} onChange={(event) => setMailQuery(event.target.value)} />
+          </Field>
+          <Button type="submit">{t("operations.gaps.mailButton")}</Button>
+        </form>
+        {mailHits?.map((hit) => (
+          <p key={`${hit.subject}-${hit.excerpt}`} className="text-sm">
+            {hit.subject}: {hit.excerpt}
+          </p>
+        ))}
+        <Button
+          type="button"
+          onClick={() => {
+            void api
+              .learning()
+              .then((next) => {
+                setErrorMsg(null);
+                setLearned(next);
+              })
+              .catch(fail);
+          }}
+        >
+          {t("operations.gaps.learningReady")}
+        </Button>
+        {learned && (
+          <p className="text-sm">
+            {learned.ready
+              ? `${t("operations.gaps.learningReady")}: ${learned.win_phrases.join(", ")}`
+              : t("operations.gaps.learningWait")}
+          </p>
+        )}
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            void api
+              .saveProvenSetItem({ fileName: provenFile.trim(), note: provenNote.trim() })
+              .then((next) => {
+                setErrorMsg(null);
+                setProven(next);
+              })
+              .catch(fail);
+          }}
+        >
+          <Field label={t("operations.gaps.provenFileLabel")}>
+            <TextInput value={provenFile} onChange={(event) => setProvenFile(event.target.value)} />
+          </Field>
+          <Field label={t("operations.gaps.provenNoteLabel")}>
+            <TextInput value={provenNote} onChange={(event) => setProvenNote(event.target.value)} />
+          </Field>
+          <Button type="submit">{t("operations.gaps.provenSave")}</Button>
+        </form>
+        <Button
+          type="button"
+          onClick={() => {
+            void api
+              .handOverProvenSet()
+              .then((next) => {
+                setErrorMsg(null);
+                setProven(next);
+              })
+              .catch(fail);
+          }}
+        >
+          {t("operations.gaps.provenHandOver")}
+        </Button>
+        {proven?.items.map((item) => (
+          <p key={item.file_name} className="text-sm">
+            {item.file_name}: {item.note}
+          </p>
+        ))}
+        <InlineAlert message={errorMsg} />
+      </div>
+    </Panel>
+  );
+}
+
+function CeremonySection({
+  tenderId,
+  isAuthority,
+  onUpdated,
+}: {
+  tenderId: TenderId;
+  isAuthority: boolean;
+  onUpdated: () => void;
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [directory, setDirectory] = useState<File | null>(null);
+  const [oldCode, setOldCode] = useState("");
+  const [firstShare, setFirstShare] = useState("");
+  const [secondShare, setSecondShare] = useState("");
+  const [lost, setLost] = useState("");
+  const [lostAt, setLostAt] = useState("");
+  const [successor, setSuccessor] = useState("");
+  const [keepCode, setKeepCode] = useState("");
+  const [removed, setRemoved] = useState("");
+  const [rotateRemoved, setRotateRemoved] = useState("");
+  const [handOverTo, setHandOverTo] = useState("");
+  const [shredFirst, setShredFirst] = useState("");
+  const [shredSecond, setShredSecond] = useState("");
+  const [reanchorFirst, setReanchorFirst] = useState("");
+  const [reanchorSecond, setReanchorSecond] = useState("");
+  const [kitFirst, setKitFirst] = useState("");
+  const [kitSecond, setKitSecond] = useState("");
+  const [newShares, setNewShares] = useState<string[] | null>(null);
+  const [grantsRewritten, setGrantsRewritten] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const fail = () => {
+    setNotice(null);
+    setErrorMsg(t("operations.ceremony.failed"));
+  };
+  const wrote = (eventId: string) => {
+    setErrorMsg(null);
+    setNotice(t("operations.ceremony.wroteNotice", { id: eventId.slice(0, 12) }));
+    onUpdated();
+  };
+  const splitIds = (value: string) =>
+    value
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0);
+
+  const changeKitMutation = useMutation({
+    mutationFn: () =>
+      api.changeRecoveryKit({
+        firstShare: kitFirst.trim(),
+        secondShare: kitSecond.trim(),
+      }),
+    onSuccess: (kit) => {
+      setErrorMsg(null);
+      setKitFirst("");
+      setKitSecond("");
+      setNewShares(kit.shares);
+      setGrantsRewritten(kit.grants_rewritten);
+      setNotice(
+        kit.grants_rewritten
+          ? t("operations.ceremony.kitChangedNotice")
+          : t("operations.ceremony.kitChangedRewriteNotice"),
+      );
+      onUpdated();
+    },
+    onError: fail,
+  });
+
+  const rewriteGrantsMutation = useMutation({
+    mutationFn: () => api.rewriteRecoveryGrants(),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setGrantsRewritten(true);
+      setNotice(t("operations.ceremony.grantsRewrittenNotice"));
+      onUpdated();
+    },
+    onError: fail,
+  });
+
+  const recoverMutation = useMutation({
+    mutationFn: async () => {
+      if (directory === null) throw new Error("directory");
+      return api.recoverKeys({
+        tenderId,
+        oldDirectory: await directory.arrayBuffer(),
+        oldCode: oldCode.trim(),
+        firstShare: firstShare.trim(),
+        secondShare: secondShare.trim(),
+      });
+    },
+    onSuccess: (recovered) => {
+      setErrorMsg(null);
+      setFirstShare("");
+      setSecondShare("");
+      setNotice(t("operations.ceremony.recoveredNotice", { count: recovered.epochs.length }));
+      onUpdated();
+    },
+    onError: fail,
+  });
+
+  const proposalMutation = useMutation({
+    mutationFn: () =>
+      api.takeOverProposal({
+        tenderId,
+        lost: lost.trim(),
+        lostAt: Number.parseInt(lostAt.trim(), 10),
+        successor: successor.trim(),
+      }),
+    onSuccess: (proposal) => {
+      setErrorMsg(null);
+      setKeepCode(proposal.keep_code);
+      setRemoved(proposal.removed.join(", "));
+      setNotice(t("operations.ceremony.proposalNotice", { code: proposal.keep_code }));
+    },
+    onError: fail,
+  });
+
+  const takeOverMutation = useMutation({
+    mutationFn: () =>
+      api.takeOver({
+        tenderId,
+        keepCode: keepCode.trim(),
+        removed: splitIds(removed),
+        firstShare: firstShare.trim(),
+        secondShare: secondShare.trim(),
+      }),
+    onSuccess: (ack) => {
+      setFirstShare("");
+      setSecondShare("");
+      wrote(ack.event_id);
+    },
+    onError: fail,
+  });
+
+  const rotateMutation = useMutation({
+    mutationFn: () => api.rotateKey({ tenderId, removed: splitIds(rotateRemoved) }),
+    onSuccess: (ack) => wrote(ack.event_id),
+    onError: fail,
+  });
+
+  const shredMutation = useMutation({
+    mutationFn: () =>
+      api.requestEarlyShred({ tenderId, firstShare: shredFirst.trim(), secondShare: shredSecond.trim() }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("operations.ceremony.shredNotice"));
+      onUpdated();
+    },
+    onError: fail,
+  });
+  const handOverMutation = useMutation({
+    mutationFn: () => api.handOver({ tenderId, to: handOverTo.trim() }),
+    onSuccess: (ack) => wrote(ack.event_id),
+    onError: fail,
+  });
+  const reanchorMutation = useMutation({
+    mutationFn: () => api.reanchor({ tenderId, firstShare: reanchorFirst.trim(), secondShare: reanchorSecond.trim() }),
+    onSuccess: (ack) => {
+      setReanchorFirst("");
+      setReanchorSecond("");
+      wrote(ack.event_id);
+    },
+    onError: fail,
+  });
+  const deliverMutation = useMutation({
+    mutationFn: () => api.deliverKeys({ tenderId }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("operations.ceremony.deliverNotice"));
+      onUpdated();
+    },
+    onError: fail,
+  });
+
+  return (
+    <Panel title={t("operations.ceremony.title")}>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          proposalMutation.mutate();
+        }}
+      >
+        <h3 className="font-semibold text-sm">{t("operations.ceremony.proposalTitle")}</h3>
+        <Field label={t("operations.ceremony.lostLabel")}>
+          <TextInput value={lost} onChange={(event) => setLost(event.target.value)} />
+        </Field>
+        <Field label={t("operations.ceremony.lostAtLabel")}>
+          <TextInput value={lostAt} onChange={(event) => setLostAt(event.target.value)} />
+        </Field>
+        <Field label={t("operations.ceremony.successorLabel")}>
+          <TextInput value={successor} onChange={(event) => setSuccessor(event.target.value)} />
+        </Field>
+        <Button type="submit" disabled={proposalMutation.isPending}>
+          {t("operations.ceremony.proposalButton")}
+        </Button>
+      </form>
+
+      {isAuthority && (
+        <>
+          <form
+            className="flex flex-col gap-3 border-rule border-t pt-3"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault();
+              changeKitMutation.mutate();
+            }}
+          >
+            <h3 className="font-semibold text-sm">{t("operations.ceremony.kitTitle")}</h3>
+            <Field label={t("operations.ceremony.kitFirstShareLabel")}>
+              <TextInput value={kitFirst} onChange={(event) => setKitFirst(event.target.value)} />
+            </Field>
+            <Field label={t("operations.ceremony.kitSecondShareLabel")}>
+              <TextInput value={kitSecond} onChange={(event) => setKitSecond(event.target.value)} />
+            </Field>
+            <Button type="submit" disabled={changeKitMutation.isPending}>
+              {t("operations.ceremony.kitButton")}
+            </Button>
+            {newShares !== null && (
+              <ol className="flex flex-col gap-1 text-sm">
+                {newShares.map((share, index) => (
+                  <li key={share}>{t("operations.ceremony.kitShare", { n: index + 1, share })}</li>
+                ))}
+              </ol>
+            )}
+            {(!grantsRewritten || newShares !== null) && (
+              <Button
+                type="button"
+                onClick={() => rewriteGrantsMutation.mutate()}
+                disabled={rewriteGrantsMutation.isPending}
+              >
+                {t("operations.ceremony.rewriteButton")}
+              </Button>
+            )}
+          </form>
+
+          <form
+            className="flex flex-col gap-3 border-rule border-t pt-3"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault();
+              recoverMutation.mutate();
+            }}
+          >
+            <h3 className="font-semibold text-sm">{t("operations.ceremony.recoverTitle")}</h3>
+            <Field label={t("operations.ceremony.directoryLabel")}>
+              <TextInput type="file" onChange={(event) => setDirectory(event.target.files?.[0] ?? null)} />
+            </Field>
+            <Field label={t("operations.ceremony.oldCodeLabel")}>
+              <TextInput value={oldCode} onChange={(event) => setOldCode(event.target.value)} />
+            </Field>
+            <Field label={t("operations.ceremony.firstShareLabel")}>
+              <TextInput value={firstShare} onChange={(event) => setFirstShare(event.target.value)} />
+            </Field>
+            <Field label={t("operations.ceremony.secondShareLabel")}>
+              <TextInput value={secondShare} onChange={(event) => setSecondShare(event.target.value)} />
+            </Field>
+            <Button type="submit" disabled={recoverMutation.isPending || directory === null}>
+              {t("operations.ceremony.recoverButton")}
+            </Button>
+          </form>
+
+          <form
+            className="flex flex-col gap-3 border-rule border-t pt-3"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault();
+              takeOverMutation.mutate();
+            }}
+          >
+            <h3 className="font-semibold text-sm">{t("operations.ceremony.takeOverTitle")}</h3>
+            <Field label={t("operations.ceremony.keepCodeLabel")}>
+              <TextInput value={keepCode} onChange={(event) => setKeepCode(event.target.value)} />
+            </Field>
+            <Field label={t("operations.ceremony.removedLabel")}>
+              <TextInput value={removed} onChange={(event) => setRemoved(event.target.value)} />
+            </Field>
+            <Field label={t("operations.ceremony.takeOverFirstShareLabel")}>
+              <TextInput value={firstShare} onChange={(event) => setFirstShare(event.target.value)} />
+            </Field>
+            <Field label={t("operations.ceremony.takeOverSecondShareLabel")}>
+              <TextInput value={secondShare} onChange={(event) => setSecondShare(event.target.value)} />
+            </Field>
+            <Button type="submit" disabled={takeOverMutation.isPending}>
+              {t("operations.ceremony.takeOverButton")}
+            </Button>
+          </form>
+
+          <div className="flex flex-col gap-3 border-rule border-t pt-3">
+            <Field label={t("operations.ceremony.rotateRemovedLabel")}>
+              <TextInput value={rotateRemoved} onChange={(event) => setRotateRemoved(event.target.value)} />
+            </Field>
+            <Button type="button" onClick={() => rotateMutation.mutate()} disabled={rotateMutation.isPending}>
+              {t("operations.ceremony.rotateButton")}
+            </Button>
+            <form
+              className="flex flex-col gap-3"
+              onSubmit={(event: FormEvent) => {
+                event.preventDefault();
+                handOverMutation.mutate();
+              }}
+            >
+              <h3 className="font-semibold text-sm">{t("operations.ceremony.handOverTitle")}</h3>
+              <Field label={t("operations.ceremony.handOverToLabel")}>
+                <TextInput value={handOverTo} onChange={(event) => setHandOverTo(event.target.value)} />
+              </Field>
+              <Button type="submit" disabled={handOverMutation.isPending}>
+                {t("operations.ceremony.handOverButton")}
+              </Button>
+            </form>
+            <form
+              className="flex flex-col gap-3"
+              onSubmit={(event: FormEvent) => {
+                event.preventDefault();
+                shredMutation.mutate();
+              }}
+            >
+              <h3 className="font-semibold text-sm">{t("operations.ceremony.shredTitle")}</h3>
+              <Field label={t("operations.ceremony.shredFirstShareLabel")}>
+                <TextInput value={shredFirst} onChange={(event) => setShredFirst(event.target.value)} />
+              </Field>
+              <Field label={t("operations.ceremony.shredSecondShareLabel")}>
+                <TextInput value={shredSecond} onChange={(event) => setShredSecond(event.target.value)} />
+              </Field>
+              <Button type="submit" disabled={shredMutation.isPending}>
+                {t("operations.ceremony.shredButton")}
+              </Button>
+            </form>
+            <form
+              className="flex flex-col gap-3"
+              onSubmit={(event: FormEvent) => {
+                event.preventDefault();
+                reanchorMutation.mutate();
+              }}
+            >
+              <h3 className="font-semibold text-sm">{t("operations.ceremony.reanchorTitle")}</h3>
+              <Field label={t("operations.ceremony.reanchorFirstShareLabel")}>
+                <TextInput value={reanchorFirst} onChange={(event) => setReanchorFirst(event.target.value)} />
+              </Field>
+              <Field label={t("operations.ceremony.reanchorSecondShareLabel")}>
+                <TextInput value={reanchorSecond} onChange={(event) => setReanchorSecond(event.target.value)} />
+              </Field>
+              <Button type="submit" disabled={reanchorMutation.isPending}>
+                {t("operations.ceremony.reanchorButton")}
+              </Button>
+            </form>
+            <Button type="button" onClick={() => deliverMutation.mutate()} disabled={deliverMutation.isPending}>
+              {t("operations.ceremony.deliverButton")}
+            </Button>
+          </div>
+        </>
+      )}
+
+      <StatusRegion message={notice} />
+      <InlineAlert message={errorMsg} />
+    </Panel>
+  );
+}
+
+function downloadBytes(filename: string, bytes: number[]) {
+  const blob = new Blob([new Uint8Array(bytes)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function DirectorySection() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [publicKeys, setPublicKeys] = useState("");
+  const [keyId, setKeyId] = useState("");
+  const [role, setRole] = useState("department_lead");
+  const [code, setCode] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const { data } = useQuery({ queryKey: ["directory"], queryFn: () => api.directoryView() });
+  const fail = () => {
+    setNotice(null);
+    setErrorMsg(t("operations.ceremony.failed"));
+  };
+  const refresh = (listed: DirectoryView) => {
+    setErrorMsg(null);
+    queryClient.setQueryData(["directory"], listed);
+  };
+  const addMutation = useMutation({
+    mutationFn: () => {
+      const symbols = CodeSymbols.parse(code);
+      return api.addDirectoryDevice({
+        publicKeys: publicKeys.trim(),
+        keyId: keyId.trim(),
+        role,
+        fingerprintCode: symbols,
+      });
+    },
+    onSuccess: (listed) => {
+      refresh(listed);
+      setNotice(t("operations.ceremony.signedNotice", { serial: listed.serial }));
+    },
+    onError: fail,
+  });
+  const inactiveMutation = useMutation({
+    mutationFn: (deviceId: string) => api.markDirectoryInactive({ deviceId }),
+    onSuccess: refresh,
+    onError: fail,
+  });
+  const signMutation = useMutation({
+    mutationFn: () => api.signDirectory(),
+    onSuccess: (signed) => {
+      setErrorMsg(null);
+      downloadBytes(`directory-${signed.serial}.json`, signed.signed);
+      setNotice(t("operations.ceremony.signedNotice", { serial: signed.serial }));
+      void queryClient.invalidateQueries({ queryKey: ["directory"] });
+    },
+    onError: fail,
+  });
+  return (
+    <Panel title={t("operations.ceremony.directoryTitle")}>
+      {data && (
+        <>
+          <p className="text-ink-2 text-sm">{t("operations.ceremony.directorySerial", { serial: data.serial })}</p>
+          <p className="font-mono text-sm">{t("operations.ceremony.directoryCode", { code: data.authority_code })}</p>
+          <ul className="flex flex-col gap-2">
+            {data.devices.map((row) => (
+              <li key={row.device_id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span>
+                  {t("operations.ceremony.directoryDevice", {
+                    role: row.role,
+                    status: row.status,
+                    device: row.device_id,
+                  })}
+                </span>
+                {row.role !== "authority" && row.status === "active" && (
+                  <Button
+                    type="button"
+                    onClick={() => inactiveMutation.mutate(row.device_id)}
+                    disabled={inactiveMutation.isPending}
+                  >
+                    {t("operations.ceremony.markInactive")}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <form
+        className="flex flex-col gap-3 border-rule border-t pt-3"
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          addMutation.mutate();
+        }}
+      >
+        <h3 className="font-semibold text-sm">{t("operations.ceremony.addTitle")}</h3>
+        <Field label={t("operations.ceremony.publicKeysLabel")}>
+          <TextInput value={publicKeys} onChange={(event) => setPublicKeys(event.target.value)} />
+        </Field>
+        <Field label={t("operations.ceremony.keyIdLabel")}>
+          <TextInput value={keyId} onChange={(event) => setKeyId(event.target.value)} />
+        </Field>
+        <Field label={t("operations.ceremony.roleLabel")}>
+          <SelectInput value={role} onChange={(event) => setRole(event.target.value)}>
+            <option value="department_lead">department_lead</option>
+            <option value="bid_manager">bid_manager</option>
+            <option value="authority">authority</option>
+          </SelectInput>
+        </Field>
+        <Field label={t("operations.ceremony.addCodeLabel")}>
+          <TextInput value={code} onChange={(event) => setCode(event.target.value)} />
+        </Field>
+        <Button type="submit" disabled={addMutation.isPending}>
+          {t("operations.ceremony.addButton")}
+        </Button>
+      </form>
+      <Button type="button" onClick={() => signMutation.mutate()} disabled={signMutation.isPending}>
+        {t("operations.ceremony.signButton")}
+      </Button>
+      <StatusRegion message={notice} />
+      <InlineAlert message={errorMsg} />
+    </Panel>
+  );
+}
+
+function KeyRingSection() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [successor, setSuccessor] = useState("");
+  const [holderName, setHolderName] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const { data } = useQuery({ queryKey: ["key-ring"], queryFn: () => api.keyRingView() });
+  const fail = () => {
+    setNotice(null);
+    setErrorMsg(t("operations.ceremony.failed"));
+  };
+  const refresh = () => {
+    setErrorMsg(null);
+    void queryClient.invalidateQueries({ queryKey: ["key-ring"] });
+    void queryClient.invalidateQueries({ queryKey: ["directory"] });
+  };
+  const revokeMutation = useMutation({
+    mutationFn: (keyId: string) => api.revokeKey({ keyId }),
+    onSuccess: (change) => {
+      refresh();
+      setNotice(t("operations.ceremony.revokeNotice", { key: change.key_id }));
+    },
+    onError: fail,
+  });
+  const reassignMutation = useMutation({
+    mutationFn: (keyId: string) => api.reassignKey({ keyId, successor: successor.trim() }),
+    onSuccess: (change) => {
+      refresh();
+      setNotice(t("operations.ceremony.reassignNotice", { key: change.key_id, person: successor.trim() }));
+    },
+    onError: fail,
+  });
+  const renameMutation = useMutation({
+    mutationFn: (keyId: string) => api.renameKey({ keyId, person: holderName.trim() }),
+    onSuccess: (ring, keyId) => {
+      refresh();
+      const named = ring.holders.find((holder) => holder.key_id === keyId);
+      setNotice(t("operations.ceremony.renameNotice", { key: keyId, person: named?.person ?? holderName.trim() }));
+    },
+    onError: fail,
+  });
+  return (
+    <Panel title={t("operations.ceremony.keyRingTitle")}>
+      {data && (
+        <ul className="flex flex-col gap-2">
+          {data.holders.map((holder: KeyRing["holders"][number]) => (
+            <li key={holder.key_id} className="flex flex-wrap items-center gap-2 text-sm">
+              <span>
+                {t("operations.ceremony.keyHolder", {
+                  person: holder.person,
+                  role: holder.role,
+                  status: holder.status,
+                })}
+              </span>
+              {holder.role !== "authority" && holder.status !== "revoked" && (
+                <>
+                  <Button
+                    type="button"
+                    onClick={() => revokeMutation.mutate(holder.key_id)}
+                    disabled={revokeMutation.isPending}
+                  >
+                    {t("operations.ceremony.revokeButton")}
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => reassignMutation.mutate(holder.key_id)}
+                    disabled={reassignMutation.isPending || successor.trim().length === 0}
+                  >
+                    {t("operations.ceremony.reassignButton")}
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => renameMutation.mutate(holder.key_id)}
+                    disabled={renameMutation.isPending || holderName.trim().length === 0}
+                  >
+                    {t("operations.ceremony.renameButton")}
+                  </Button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <Field label={t("operations.ceremony.successorNameLabel")}>
+        <TextInput value={successor} onChange={(event) => setSuccessor(event.target.value)} />
+      </Field>
+      <Field label={t("operations.ceremony.holderNameLabel")}>
+        <TextInput value={holderName} onChange={(event) => setHolderName(event.target.value)} />
+      </Field>
+      <StatusRegion message={notice} />
+      <InlineAlert message={errorMsg} />
     </Panel>
   );
 }
@@ -1064,6 +1821,12 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
 
       <WorkpacksTopologySection activeTenderId={tenderId} workpacks={workpacks} lng={lng} onUpdated={invalidateAll} />
 
+      <CeremonySection tenderId={tenderId} isAuthority={isAuthority} onUpdated={invalidateAll} />
+
+      {isAuthority && <DirectorySection />}
+
+      {isAuthority && <KeyRingSection />}
+
       <InterrogationSection tenderId={tenderId} lng={lng} />
 
       <IntakeAndDeadlineSection
@@ -1079,6 +1842,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       <ModeBPolicySection modeB={modeB} isAuthority={isAuthority} onUpdated={invalidateAll} />
 
       <HeritageFoldersSection overview={overview} lng={lng} onUpdated={invalidateAll} />
+
+      <GapsSection tenderId={tenderId} isAuthority={isAuthority} lng={lng} />
 
       <Panel title={t("operations.alertsTitle")}>
         {overview.in_app_alerts.length === 0 ? (

@@ -2,7 +2,7 @@
 
 This page shows how to get from a question about KotevIQ to the evidence that answers it: from a
 requirement, a decision, a threat or an operation to the code and the test. It also lists the
-limits that are admitted and still open. It describes the tree on 2026-12-20.
+limits that are admitted and still open. It describes the tree on 2026-12-24.
 
 ## Follow one of five chains
 
@@ -26,6 +26,7 @@ Each row gives the records to read in order, where the code is and where its tes
 | Subject | Decisions | Code | Tests |
 |---|---|---|---|
 | Layers and the network rule | ADR-0003, ADR-0005 | `scripts/check-boundaries.mjs` | `scripts/check-boundaries.test.mjs` |
+| Window capabilities | ADR-0036, ADR-0039 | `scripts/check-capabilities.mjs`, `apps/desktop/src-tauri/permissions/windows.toml` | `scripts/check-capabilities.test.mjs` |
 | Tender rules | ADR-0004, ADR-0006, ADR-0007, ADR-0009, ADR-0025 | `crates/kotev-domain/src/state.rs`, `crates/kotev-readiness` | `crates/kotev-domain/tests/tender_rules.rs` |
 | The event fold | ADR-0004, ADR-0024, ADR-0032, ADR-0033, ADR-0041, ADR-0044, ADR-0048 | `crates/kotev-domain/src/fold.rs` | `crates/kotev-domain/tests/fold_scenarios.rs`, `crates/kotev-domain/tests/fold_invariants.rs`, `crates/kotev-domain/tests/fold_properties.rs` |
 | Names | ADR-0030 | `crates/kotev-crypto/src/names.rs` | `crates/kotev-app/tests/service.rs` |
@@ -38,6 +39,7 @@ Each row gives the records to read in order, where the code is and where its tes
 | The local store | ADR-0029, ADR-0042, ADR-0058 | `crates/kotev-store`, `crates/kotev-store/src/pilot.rs`, [data model](data-model.md) | `crates/kotev-store/tests`, `crates/kotev-store/tests/pilot.rs` |
 | Local secrets, disk encryption & app lock | ADR-0020, ADR-0036, ADR-0045, ADR-0047, ADR-0058 | `apps/desktop/src-tauri/src/secrets.rs`, `apps/desktop/src-tauri/src/disk_encryption.rs`, `apps/desktop/src-tauri/src/app_lock.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/startup.rs`, `apps/desktop/src-tauri/tests/one_process.rs`, `apps/desktop/src-tauri/tests/secret_service.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs` |
 | The window, operations & Heritage indexer | ADR-0023, ADR-0037, ADR-0038, ADR-0040, ADR-0058 | `apps/desktop/src-tauri/src/shell.rs`, `apps/desktop/src-tauri/src/views.rs`, `apps/desktop/src-tauri/src/operations.rs`, `apps/desktop/src-tauri/src/indexer.rs`, `apps/desktop/src` | `apps/desktop/src-tauri/tests/contract.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs`, `apps/desktop/src/features/operations/operations.test.tsx` |
+| Mailbox search | FR-17 | `apps/desktop/src-tauri/src/gaps.rs`, `apps/desktop/src-tauri/src/pst.rs` | `apps/desktop/src-tauri/tests/remaining_ids.rs` |
 | Reminders | ADR-0028, ADR-0029, ADR-0047, ADR-0058 | `apps/desktop/src-tauri/src/reminders.rs`, `crates/kotev-deadline`, `crates/kotev-notify` | `apps/desktop/src-tauri/tests/reminders.rs` |
 | Clocks and alerts | ADR-0042, ADR-0048, ADR-0049 | `crates/kotev-app/src/service.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/clock.rs` |
 | Models, AIBOM and Mode B | ADR-0011, ADR-0019, ADR-0025, ADR-0028, ADR-0057, ADR-0058 | `crates/kotev-ai`, `scripts/export-aibom.mjs`, [model card](../MODEL_CARD.md) | `crates/kotev-ai/tests`, `scripts/export-aibom.test.mjs` |
@@ -96,7 +98,7 @@ These limits are admitted in a record and no code closes them yet.
 | Until every team PC re-pins, a re-pinned PC and one not yet re-pinned exchange the directory file on each sync | ADR-0048 |
 | A clock hours ahead goes unnoticed on a tender whose writers write further apart than that | ADR-0048 |
 | A tender whose creating PC is gone, or ever held the sequencer role in it, is deleted after retention only with two shares. A tender that the Authority's own PC created is one | ADR-0044 |
-| The recovery kit cannot be changed, so an exposed share cannot be revoked | ADR-0034 |
+| A stolen Authority PC cannot change the recovery kit, because a directory changes the recovery key only when the current kit attests the change | ADR-0034 |
 | On the hosted Work Pack, a creating PC that uploads its creation sealed under a key of its own making leaves the tender unreadable on every other PC | ADR-0050 |
 | On the hosted Work Pack a team PC cannot grant a later key to a new Authority PC, which gets it from the recovery slot alone | ADR-0053 |
 | After the thief hands the role to a PC it listed, the take-over must keep the event before the fork | ADR-0053 |
@@ -105,12 +107,7 @@ These limits are admitted in a record and no code closes them yet.
 | A folder that holds a file this PC cannot read is pulled on every sync | ADR-0047 |
 | An entry of the wrong kind that the operating system does not let a PC rename stays until someone removes it. At an event or a section file it stops that PC's push. At a key grant the PC that the grant is for goes without that key | ADR-0054 |
 | A kind folder that the operating system refuses to a PC stops that PC's pull of the Work Pack until someone opens or removes it. The PC reports it on every pass | ADR-0054 |
-| A link swapped in for a folder of the Work Pack between a PC's check and its read or write is followed, so the PC can read or write a file outside the Work Pack | ADR-0054 |
 | An event that a PC cannot upload holds back that PC's later events, those of other tenders included | ADR-0054 |
-| No ceremony has a screen. The runbooks name the function for each step | ADR-0043 |
-| No screen shows the refusals of a take-over or of a key | ADR-0049 |
-| No screen shows what the window's last pass found | The [threat model](threat-model.md), B7 |
-| No route or address is stored, so each due external reminder is escalated to the Authority Desk | ADR-0047 |
 | A PC that holds no tender and whose directory file is deleted from the folder does not see a new tender until the folder changes again or the app starts again | ADR-0047 |
 | The macOS Keychain secret store is type-checked and has not yet run on macOS CI; Windows DPAPI roundtrip now runs on `verify (windows-2025)` | ADR-0023, ADR-0047, ADR-0058 |
 

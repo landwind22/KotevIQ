@@ -13,11 +13,10 @@
 //! - Layer 4, the off-PC backstops: [`ics`] writes the calendar file, and
 //!   [`ntfy::NtfyRoute::schedule`] stages a push on the ntfy server with a sequence ID that
 //!   [`ntfy::NtfyRoute::cancel`] withdraws.
-//! - Layers 2 and 3, Windows scheduled toasts and Task Scheduler entries, are not built yet.
-//!   They need the `windows` crate and a Windows machine to test. They belong in a `windows`
-//!   module here behind `cfg(windows)`, with the same stage and withdraw pair as ntfy: the
-//!   toast tag and the task name come from the row's `dedupe_key`, and each staged copy is
-//!   recorded in `staged_trigger` so a moved deadline withdraws it.
+//! - Layers 2 and 3, Windows scheduled toasts and the Task Scheduler entry, live in [`windows`]
+//!   behind `cfg(windows)`. The toast tag is a hash of the row's `dedupe_key`, and the task
+//!   name is [`windows::TASK_NAME`]. Each staged copy is recorded in `staged_trigger` so a
+//!   moved deadline withdraws it.
 
 pub mod email;
 pub mod ics;
@@ -25,6 +24,8 @@ pub mod modem;
 pub mod ntfy;
 pub mod sms;
 pub mod sms_gateway;
+#[cfg(windows)]
+pub mod windows;
 
 mod http;
 
@@ -51,6 +52,19 @@ pub(crate) fn sentence(title: &str, payload: &ExternalPayload) -> String {
     format!("{title} closes {}, {}. {ACTION_NEEDED}.", when(&payload.deadline), days_left(payload.days_remaining))
 }
 
+/// The C-12 sentence every outside copy carries.
+#[must_use]
+pub fn external_message(payload: &ExternalPayload) -> String {
+    sentence(&one_line(&payload.tender_title), payload)
+}
+
+/// A toast tag Windows will accept: the SHA-256 of `dedupe_key`, as 64 hex characters.
+#[must_use]
+pub fn toast_tag(dedupe_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(dedupe_key.as_bytes()))
+}
+
 /// The payload as it reads at another instant: same title and deadline, days counted from `at`.
 pub(crate) fn at_instant(payload: &ExternalPayload, at: UtcMillis) -> ExternalPayload {
     ExternalPayload { days_remaining: payload.deadline.days_remaining(at), ..payload.clone() }
@@ -59,4 +73,14 @@ pub(crate) fn at_instant(payload: &ExternalPayload, at: UtcMillis) -> ExternalPa
 /// The title on one line: control characters, line breaks included, become single spaces.
 pub(crate) fn one_line(title: &str) -> String {
     title.split(char::is_control).filter(|part| !part.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_toast_tag_fits_the_windows_limit() {
+        let tag = super::toast_tag("tender/N-01/deadline/1/os/recipient/2/0");
+        assert_eq!(tag.len(), 64);
+        assert!(tag.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
 }

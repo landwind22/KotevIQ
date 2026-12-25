@@ -1,0 +1,4 @@
+rtf-only.pst is a Unicode PST generated for the FR-17 test.
+The only message stores its body as compressed RTF. It has no plain body and no HTML body.
+The store holds test text only. It holds no real correspondence.
+SHA-256: 046d2841c273cb41afd5ccd5ba9720431731d10ecf4c1164ed2482c4fc977a2b

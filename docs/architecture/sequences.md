@@ -2,10 +2,28 @@
 
 This page shows who calls whom, in order, for the operations that decide whether KotevIQ is safe
 and whether every PC agrees. Under each diagram is its trace: the code, the decision records, the
-tests that hold it and the runbook a person follows. It describes the tree on 2026-12-04.
+tests that hold it and the runbook a person follows. It describes the tree on 2026-12-24.
 
-Many of these operations have no screen yet. They exist as functions of `App`, and the tests call
-them across four or five PCs. A runbook step that needs a screen says so.
+The Operations screen calls the ceremony functions. The Alerts screen saves reminder routes and
+each holder's alert addresses. The Authority switches SMS on from Alerts
+(`fr_32_the_authority_switches_sms_on_for_the_last_72_hours`). A saved Android
+gateway carries a due SMS
+(`route_a_a_due_sms_leaves_through_the_saved_android_gateway`). A saved USB modem
+port carries a due SMS
+(`route_b_a_due_sms_leaves_through_the_saved_modem_port`). A Bid Manager PC does
+not send a due email at its scheduled time
+(`standby_a_bid_manager_pc_does_not_send_a_due_email_at_its_scheduled_time`). The
+Authority names a second PC as the standby sender
+(`standby_the_authority_names_a_second_pc`). The named PC sends a due external
+reminder 15 minutes after its time when the Authority PC made no attempt
+(`standby_the_named_pc_sends_a_due_email_after_15_minutes_with_no_authority_attempt`).
+The named PC stays silent when the Authority already tried
+(`standby_the_named_pc_does_not_send_after_15_minutes_when_the_authority_already_tried`,
+`standby_a_failed_authority_attempt_stops_the_named_pc`).
+On the production pass the named PC sends with the routes and addresses the
+Authority sealed to it
+(`standby_the_named_pc_sends_a_due_push_on_the_production_pass_after_15_minutes`).
+The tests still call the same functions across four or five PCs.
 
 [Flows](flows.md) shows what happens to one event, one key and one tender.
 [System context](context.md) names the parties.
@@ -55,8 +73,9 @@ sequenceDiagram
 
 ## Read through the window
 
-The window registers seven commands. Five read, and two belong to the enrolment screen. None of
-them writes a tender event.
+The window registers the commands in `apps/desktop/src-tauri/build.rs`. Read commands return a
+view. Write commands, including the ceremonies on Operations, go through `App` and can write a
+tender event.
 
 ```mermaid
 sequenceDiagram
@@ -170,8 +189,22 @@ The headless run, `--deliver-due`, makes the same pass once and exits.
   [ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md).
 - **Held by:** `adr_0049_what_the_windows_pass_found_is_readable_from_the_sync_status_afterwards`,
   `adr_0049_a_pass_that_failed_says_why_in_the_sync_status`,
-  `e_10_every_owed_reminder_is_sent_once_and_recorded_from_confirmation_to_the_deadline`. No test
-  holds the headless run's exit code 75.
+  `e_10_every_owed_reminder_is_sent_once_and_recorded_from_confirmation_to_the_deadline`,
+  `adr_0045_a_headless_deliver_due_run_exits_75_when_the_data_folder_is_in_use`,
+  `adr_0047_a_pass_whose_sync_cannot_reach_the_share_still_sends_the_due_reminder`,
+  `adr_0047_a_pass_whose_sync_fails_still_sends_the_due_reminder`,
+  `adr_0029_a_failed_push_escalation_emails_the_authority`,
+  `adr_0029_a_failed_email_escalation_does_not_email_the_authority_again`,
+  `adr_0029_a_push_reminder_with_no_route_emails_the_authority`,
+  `adr_0029_an_email_reminder_with_no_route_does_not_email_the_authority`,
+  `n_03_a_due_in_app_milestone_reminder_raises_an_alert`,
+  `n_03_a_due_os_milestone_reminder_is_claimed_and_shown_in_the_app`,
+  `standby_a_bid_manager_pc_does_not_send_a_due_email_at_its_scheduled_time`,
+  `standby_the_authority_names_a_second_pc`,
+  `standby_the_named_pc_sends_a_due_email_after_15_minutes_with_no_authority_attempt`,
+  `standby_the_named_pc_does_not_send_after_15_minutes_when_the_authority_already_tried`,
+  `standby_a_failed_authority_attempt_stops_the_named_pc`,
+  `standby_the_named_pc_sends_a_due_push_on_the_production_pass_after_15_minutes`.
 - **Runbooks:** [how to respond to a sync alert or a clock alert](../runbooks/respond-to-a-sync-or-clock-alert.md),
   [how to respond to an escalated reminder](../runbooks/respond-to-an-escalated-reminder.md).
 

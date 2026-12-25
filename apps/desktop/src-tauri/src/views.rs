@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
-use kotev_app::ports::{Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
+use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_deadline::plan::{Reminder, deadline_reminder_times};
 use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish, MissingItemOpened, MissingItemResolved};
@@ -40,6 +40,7 @@ use crate::analytics::{
 };
 use crate::app::{App, SyncReport};
 use crate::error::{CommandError, ErrorCode};
+use crate::operations::InAppAlertView;
 
 /// Who is signed in on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,7 +53,7 @@ pub struct SessionView {
     pub current_tender_id: Option<WorkpackId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SyncStatusView {
     pub last_synced_at: Option<UtcMillis>,
     /// Whether the Work Pack folder can be reached now.
@@ -63,7 +64,7 @@ pub struct SyncStatusView {
 }
 
 /// What one pass of the window found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PassView {
     pub at: UtcMillis,
     /// [`SyncReport::raises_n_17`].
@@ -73,6 +74,8 @@ pub struct PassView {
     /// How many [`SyncReport::succession_unchecked`] names.
     pub succession_unchecked: usize,
     pub failure: Option<CommandError>,
+    /// Object names this pass refused for good. Empty when N-17 rose for another reason.
+    pub n_17_objects: Vec<String>,
 }
 
 impl PassView {
@@ -91,8 +94,19 @@ impl PassView {
             n_19: found.is_some_and(SyncReport::raises_n_19),
             succession_unchecked: found.map_or(0, |report| report.succession_unchecked().len()),
             failure: synced.as_ref().err().copied().or(pull_failed).or(delivered.as_ref().err().copied()),
+            n_17_objects: found.map_or_else(Vec::new, n_17_objects),
         }
     }
+}
+
+fn n_17_objects(report: &SyncReport) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for pull in report.pulled.values().chain(report.earlier_pulls.iter().map(|(_, pull)| pull)) {
+        for (name, _) in &pull.refused {
+            names.insert(name.as_str().to_owned());
+        }
+    }
+    names.into_iter().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -342,6 +356,7 @@ pub struct SyncIntegrityView {
     pub succession_unchecked: u32,
     pub workpack_store_mode: NonEmptyText,
     pub last_pass_failure: Option<ErrorCode>,
+    pub n_17_objects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -472,7 +487,7 @@ impl App {
         let department = current.as_ref().and_then(|state| owned_department(state, actor.key_id));
         Ok(SessionView {
             key_id: actor.key_id,
-            person: person(actor.role, department)?,
+            person: self.display_person(actor.key_id, actor.role, department)?,
             role: actor.role,
             department,
             time_zone: self.time_zone.clone(),
@@ -484,7 +499,7 @@ impl App {
         Ok(SyncStatusView {
             last_synced_at: self.last_synced_at()?,
             online: self.workpack_folder_reachable(),
-            last_pass: *self.lock_last_pass(),
+            last_pass: self.lock_last_pass().clone(),
         })
     }
 
@@ -520,6 +535,12 @@ impl App {
         ) && !self.store.section_publishable(section.section_id)?
         {
             section.status = kotev_domain::tender::SectionStatus::Drafting;
+        }
+        if section.status == kotev_domain::tender::SectionStatus::WithAuthority
+            && !self.actor()?.is_authority()
+            && !crate::gaps::status_visible(self)?
+        {
+            section.status = kotev_domain::tender::SectionStatus::Published;
         }
         let ReadinessView { sections, thresholds, .. } = self.readiness(&state)?;
         let readiness = sections.into_iter().find(|s| s.section_id == section.section_id).ok_or(NOT_FOUND)?;
@@ -729,7 +750,7 @@ impl App {
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
         let readiness = self.readiness(&state)?;
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
-        let authority_person = person(Role::Authority, None)?;
+        let authority_person = self.authority_display()?;
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
         let stored = self.store.suggestions_for_tender(tender_id)?;
         let mut suggestions = Vec::with_capacity(stored.len());
@@ -775,6 +796,16 @@ impl App {
         if !self.store.decide_suggestion(suggestion_id, accepted, self.clock.now())? {
             return Err(REFUSED);
         }
+        let decision = if accepted { "SuggestionAccepted" } else { "SuggestionRejected" };
+        let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(suggestion_id.to_string().as_bytes())))
+            .map_err(|_| INVALID)?;
+        let _ = self.store.append(kotev_domain::audit::AuditEntry {
+            ts: self.clock.now(),
+            actor_key_id: self.actor()?.key_id,
+            event_type: non_empty(decision)?,
+            object_id: Some(suggestion_id.to_string()),
+            payload_hash: digest,
+        });
         self.final_polish(tender_id)
     }
 
@@ -801,37 +832,8 @@ impl App {
             .filter(|s| s.decision == SuggestionDecision::Accepted)
             .collect();
         let now = self.clock.now();
-        let iso_now = jiff::Timestamp::from_millisecond(now.get())
-            .map_or_else(|_| "2027-01-01T00:00:00Z".to_owned(), |t| t.to_string());
-        let mut paragraphs = vec![DocxParagraph {
-            runs: vec![DocxRun {
-                text: format!("{} — Final Polish Release (Round {round})", tender.title),
-                inserted: None,
-            }],
-        }];
-        for item in &accepted {
-            paragraphs.push(DocxParagraph {
-                runs: vec![
-                    DocxRun { text: format!("[{}] ", item.anchor), inserted: None },
-                    DocxRun {
-                        text: item.text.to_string(),
-                        inserted: Some(DocxInsertion { author: "Authority".to_owned(), at: iso_now.clone() }),
-                    },
-                ],
-            });
-        }
-        let (release_bytes, sha256, output_kind, ext) = if let Some(worker) = self.worker_client() {
-            let built = worker.build_docx(&paragraphs)?;
-            (built.bytes, built.sha256, OutputKind::TrackedDocx, "docx")
-        } else {
-            let mut summary = format!("KotevIQ Final Polish Release\nTender: {}\nRound: {round}\n", tender.title);
-            for item in &accepted {
-                let _ = writeln!(summary, "- [{}] {}", item.anchor, item.text);
-            }
-            let raw = summary.into_bytes();
-            let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(&raw))).map_err(|_| INVALID)?;
-            (raw, digest, OutputKind::ChangeLog, "txt")
-        };
+        let (release_bytes, sha256, output_kind, ext) =
+            self.assemble_release(tender_id, &state, tender.title.as_str(), round, &accepted, now)?;
         let approval_id = self.ids.next().into();
         let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
         self.execute(
@@ -864,7 +866,72 @@ impl App {
             dedupe_key: format!("N-10/{tender_id}/{round}"),
         };
         let _ = self.store.record_in_app_alert(&alert);
+        for section in state.sections.values() {
+            let review = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(tender_id),
+                code: "N-11".to_owned(),
+                recipient_key: Some(section.owner_key_id),
+                summary: format!("Review the approved release for {}", tender.title),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-11/{tender_id}/{round}/{}", section.section_id),
+            };
+            let _ = self.store.record_in_app_alert(&review);
+        }
         self.final_polish(tender_id)
+    }
+
+    fn assemble_release(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+        title: &str,
+        round: u32,
+        accepted: &[kotev_store::StoredSuggestion],
+        now: UtcMillis,
+    ) -> Result<(Vec<u8>, Sha256Hex, OutputKind, &'static str), CommandError> {
+        let iso_now = jiff::Timestamp::from_millisecond(now.get())
+            .map_or_else(|_| "2027-01-01T00:00:00Z".to_owned(), |t| t.to_string());
+        let mut paragraphs = vec![DocxParagraph {
+            runs: vec![DocxRun { text: format!("{title} — Final Polish Release (Round {round})"), inserted: None }],
+        }];
+        for item in accepted {
+            paragraphs.push(DocxParagraph {
+                runs: vec![
+                    DocxRun { text: format!("[{}] ", item.anchor), inserted: None },
+                    DocxRun {
+                        text: item.text.to_string(),
+                        inserted: Some(DocxInsertion { author: "Authority".to_owned(), at: iso_now.clone() }),
+                    },
+                ],
+            });
+        }
+        let mut section_drafts = Vec::new();
+        for section in state.sections.values() {
+            let Some(version) = section.versions.last() else { continue };
+            let Some(bytes) = self.section_draft(tender_id, version.version_id)? else { continue };
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if text.trim().is_empty() {
+                continue;
+            }
+            section_drafts.push(text.clone());
+            paragraphs.push(DocxParagraph { runs: vec![DocxRun { text, inserted: None }] });
+        }
+        if let Some(worker) = self.worker_client() {
+            let built = worker.build_docx(&paragraphs)?;
+            return Ok((built.bytes, built.sha256, OutputKind::TrackedDocx, "docx"));
+        }
+        let mut summary = format!("KotevIQ Final Polish Release\nTender: {title}\nRound: {round}\n");
+        for item in accepted {
+            let _ = writeln!(summary, "- [{}] {}", item.anchor, item.text);
+        }
+        for draft in &section_drafts {
+            let _ = writeln!(summary, "{draft}");
+        }
+        let raw = summary.into_bytes();
+        let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(&raw))).map_err(|_| INVALID)?;
+        Ok((raw, digest, OutputKind::ChangeLog, "txt"))
     }
 
     fn persisted_alerts_and_deliveries(
@@ -954,7 +1021,7 @@ impl App {
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
         let holders: BTreeMap<KeyId, KeyHolder> =
             self.key_holders(&state)?.into_iter().map(|h| (h.key_id, h)).collect();
-        let authority_person = person(Role::Authority, None)?;
+        let authority_person = self.authority_display()?;
         let persisted = self.reminders(tender_id)?;
         let (schedule, deliveries) = if persisted.is_empty() {
             let mut schedule = Vec::new();
@@ -983,18 +1050,22 @@ impl App {
         } else {
             self.persisted_alerts_and_deliveries(&state, persisted, &holders, &authority_person)?
         };
-        let last_pass = *self.lock_last_pass();
+        let last_pass = self.lock_last_pass().clone();
         let clock_offset_minutes = (*self.lock_last_clock_offset())
             .map(|ms| i32::try_from(ms / 60_000).unwrap_or(if ms >= 0 { i32::MAX } else { i32::MIN }));
         let store_mode =
             if self.hosted_workpack { "Hosted encrypted Work Pack API" } else { "Local encrypted Work Pack folder" };
         let sync_integrity = SyncIntegrityView {
-            n_17: last_pass.is_some_and(|p| p.n_17),
-            n_19: last_pass.is_some_and(|p| p.n_19),
+            n_17: last_pass.as_ref().is_some_and(|p| p.n_17),
+            n_19: last_pass.as_ref().is_some_and(|p| p.n_19),
             clock_offset_minutes,
-            succession_unchecked: last_pass.and_then(|p| u32::try_from(p.succession_unchecked).ok()).unwrap_or(0),
+            succession_unchecked: last_pass
+                .as_ref()
+                .and_then(|p| u32::try_from(p.succession_unchecked).ok())
+                .unwrap_or(0),
             workpack_store_mode: non_empty(store_mode)?,
-            last_pass_failure: last_pass.and_then(|p| p.failure.map(|f| f.code)),
+            last_pass_failure: last_pass.as_ref().and_then(|p| p.failure.map(|f| f.code)),
+            n_17_objects: last_pass.map(|p| p.n_17_objects).unwrap_or_default(),
         };
         Ok(AlertsDeliveryView {
             tender_id: tender.tender_id,
@@ -1077,19 +1148,27 @@ impl App {
         })
     }
 
+    /// In-app alerts this key may see for one tender. A department lead has no Operations screen.
+    pub fn my_in_app_alerts(&self, tender_id: WorkpackId) -> Result<Vec<InAppAlertView>, CommandError> {
+        let key_id = self.actor()?.key_id;
+        let _ = self.tender(tender_id)?;
+        let _ = self.evaluate_in_app_alerts(tender_id, self.clock.now());
+        Ok(self
+            .store
+            .in_app_alerts(Some(tender_id))?
+            .into_iter()
+            .filter(|alert| alert.recipient_key.is_none() || alert.recipient_key == Some(key_id))
+            .map(|alert| InAppAlertView { code: alert.code, summary: alert.summary, created_at: alert.created_at })
+            .collect())
+    }
+
     /// Hybrid heritage search over this PC's local FTS5 + sqlite-vec index (C-11, C-19, FR-60).
     pub fn heritage_search(&self, tender_id: WorkpackId, query: &str) -> Result<HeritageSearchView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let ws = workspace(&state, key_id)?;
-        let dept_str = match ws.section.department {
-            Department::QaQc => "qa_qc",
-            Department::Hse => "hse",
-            Department::Finance => "finance",
-            Department::CoreTechnical => "core_technical",
-            Department::LegalHrNationalContent => "legal_hr_national_content",
-        };
-        let saved_ratings = self.store.match_ratings_for_department(tender_id, dept_str)?;
+        // A key holder searches this PC's own index. The Authority and the Bid Manager own no
+        // section, and they still search the files on their own PC (FR-84).
+        let saved_ratings = self.ratings_for_search(&state, key_id, tender_id)?;
         let trimmed = query.trim();
         let embedder = self.embedder_client();
         let (fused, used_vector) = if trimmed.is_empty() {
@@ -1167,7 +1246,47 @@ impl App {
         } else {
             "SQLite FTS5 RRF (local keyword index; bge-m3 loopback optional)"
         };
+        self.record_search_audit(key_id, tender_id, trimmed, "HeritageSearch")?;
         Ok(HeritageSearchView { engine: non_empty(engine)?, query: trimmed.to_owned(), hits })
+    }
+
+    fn ratings_for_search(
+        &self,
+        state: &TenderState,
+        key_id: KeyId,
+        tender_id: WorkpackId,
+    ) -> Result<BTreeMap<String, (bool, bool)>, CommandError> {
+        match state.sections.values().find(|section| section.owner_key_id == key_id) {
+            Some(section) => {
+                let dept_str = match section.department {
+                    Department::QaQc => "qa_qc",
+                    Department::Hse => "hse",
+                    Department::Finance => "finance",
+                    Department::CoreTechnical => "core_technical",
+                    Department::LegalHrNationalContent => "legal_hr_national_content",
+                };
+                Ok(self.store.match_ratings_for_department(tender_id, dept_str)?)
+            }
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    fn record_search_audit(
+        &self,
+        key_id: KeyId,
+        tender_id: WorkpackId,
+        query: &str,
+        event_type: &str,
+    ) -> Result<(), CommandError> {
+        let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(query.as_bytes()))).map_err(|_| INVALID)?;
+        let _ = self.store.append(kotev_domain::audit::AuditEntry {
+            ts: self.clock.now(),
+            actor_key_id: key_id,
+            event_type: non_empty(event_type)?,
+            object_id: Some(tender_id.to_string()),
+            payload_hash: digest,
+        });
+        Ok(())
     }
 
     /// Updates a requirement's status inside the lead's own section, enforcing C-04, C-11 and FR-86.
@@ -1346,7 +1465,7 @@ impl App {
                 let department = owned_department(state, entry.key_id);
                 Ok(KeyHolder {
                     key_id: entry.key_id,
-                    person: person(entry.role, department)?.as_str().to_owned(),
+                    person: self.display_person(entry.key_id, entry.role, department)?.as_str().to_owned(),
                     role: entry.role,
                     department,
                     // The directory says only whether a PC takes part now, and an inactive one
@@ -1561,8 +1680,36 @@ fn owned_department(state: &TenderState, key_id: KeyId) -> Option<Department> {
     state.sections.values().find(|s| s.owner_key_id == key_id).map(|s| s.department)
 }
 
-/// shortcut: the signed device directory carries no names, so a key holder is shown by role and
-/// department; show the organisation's own reference once the key ring is synced.
+impl App {
+    fn display_person(
+        &self,
+        key_id: KeyId,
+        role: Role,
+        department: Option<Department>,
+    ) -> Result<NonEmptyText, CommandError> {
+        if let Some(name) = self.named_person(key_id, role)
+            && let Ok(text) = NonEmptyText::new(&name)
+        {
+            return Ok(text);
+        }
+        person(role, department)
+    }
+
+    fn authority_display(&self) -> Result<NonEmptyText, CommandError> {
+        let current = self.org.current().map_err(CommandError::from)?;
+        let Some(entry) = current
+            .entries()
+            .iter()
+            .find(|entry| entry.role == Role::Authority && entry.status == DeviceStatus::Active)
+        else {
+            return person(Role::Authority, None);
+        };
+        self.display_person(entry.key_id, Role::Authority, None)
+    }
+}
+
+/// The signed device directory carries no names. A saved key-ring name is used when it differs
+/// from the seeded role and key id. Otherwise the holder is shown by role and department.
 fn person(role: Role, department: Option<Department>) -> Result<NonEmptyText, CommandError> {
     let label = match (role, department) {
         (Role::Authority, _) => "Authority",
@@ -1631,6 +1778,24 @@ mod tests {
         let pass = PassView::of(at, &Ok(report), &Ok(()));
         assert_eq!((pass.at, pass.n_17, pass.n_19, pass.succession_unchecked, pass.failure), (at, true, true, 2, None));
         assert!(!PassView::of(at, &Ok(SyncReport::default()), &Ok(())).n_17);
+
+        let refused_name = kotev_app::ports::ObjectName::directory(4);
+        let refused = PullReport {
+            refused: vec![(
+                refused_name.clone(),
+                kotev_app::ports::PortError::new(kotev_app::ports::PortErrorKind::Denied, "directory refused"),
+            )],
+            ..PullReport::default()
+        };
+        let named = PassView::of(
+            at,
+            &Ok(SyncReport {
+                pulled: BTreeMap::from([(WorkpackId::from_bytes([2; 32]), refused)]),
+                ..SyncReport::default()
+            }),
+            &Ok(()),
+        );
+        assert_eq!(named.n_17_objects, vec![refused_name.as_str().to_owned()]);
 
         let (sync_failed, due_check_failed) =
             (CommandError::new(ErrorCode::NotEnrolled), CommandError::new(ErrorCode::Unavailable));

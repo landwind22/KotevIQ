@@ -11,7 +11,8 @@ alerts after each sync. While the window is open, it keeps what its last pass of
 reminders found: both alerts, how many changes of sequencer the fold left unchecked, and why the
 pass failed, if it did. The interface can read them from the sync status
 ([ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
-It does not yet show which object an N-17 is about. The screens are not built.
+The window banner and the Alerts screen show N-17, N-19, succession, and a failed pass. When
+the pass refused an object for good, they name that object.
 
 ## N-17: what a PC repairs by itself
 

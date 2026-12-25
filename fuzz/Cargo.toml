@@ -1,0 +1,48 @@
+[package]
+name = "kotev-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+kotev-crypto = { path = "../crates/kotev-crypto" }
+kotev-domain = { path = "../crates/kotev-domain" }
+kotev-licensing = { path = "../crates/kotev-licensing" }
+kotev-testkit = { path = "../crates/kotev-testkit" }
+kotev-worker-client = { path = "../crates/kotev-worker-client" }
+
+# Keep this crate out of the product workspace so `cargo test --workspace` never builds libFuzzer.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "sync_envelope"
+path = "fuzz_targets/sync_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "licence_file"
+path = "fuzz_targets/licence_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worker_reply"
+path = "fuzz_targets/worker_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "word_writer"
+path = "fuzz_targets/word_writer.rs"
+test = false
+doc = false
+bench = false

@@ -15,6 +15,9 @@ const isSha256Hex = (value) => typeof value === "string" && HASH.test(value);
 const isPage = (value) => Number.isInteger(value) && value >= 1;
 const isBool = (value) => typeof value === "boolean";
 const isCode = (value) => typeof value === "string" && CODE_SYMBOLS.test(value);
+const isShare = (value) =>
+  typeof value === "string" && value.length >= 8 && value.length <= 256 && !/[\p{Cc}]/u.test(value);
+const isDeviceList = (value) => Array.isArray(value) && value.length <= 64 && value.every(isId);
 const isByte = (value) => Number.isInteger(value) && value >= 0 && value <= 255;
 const isDirectory = (value) => Array.isArray(value) && value.length <= MAX_DIRECTORY_BYTES && value.every(isByte);
 const OUTCOME = new Set(["won", "lost", "withdrawn", "no_bid"]);
@@ -33,8 +36,6 @@ const isNonEmptyShortText = (value) => isShortText(value) && value.trim().length
 const isLongText = (value) => typeof value === "string" && value.length <= 250_000;
 const isOptLongText = (value) => value === null || isLongText(value);
 const isOnlineDraftReason = (value) => typeof value === "string" && ONLINE_DRAFT_REASON.has(value);
-const isPathText = (value) =>
-  typeof value === "string" && value.trim().length > 0 && value.length <= 4096 && !/[\p{Cc}]/u.test(value);
 const isOptPasscode = (value) =>
   value === null || (typeof value === "string" && value.length <= 128 && !/[\p{Cc}]/u.test(value));
 const isOptUint = (value) => value === null || (Number.isInteger(value) && value >= 0 && value <= 100_000);
@@ -61,6 +62,7 @@ const ARGUMENTS = {
   sync_status: {},
   authority_desk: { tenderId: isSha256Hex },
   my_section: { tenderId: isSha256Hex },
+  my_in_app_alerts: { tenderId: isSha256Hex },
   open_source: { docId: isId, page: isPage },
   this_pc: {},
   pin_authority: { directory: isDirectory, fingerprintCode: isCode },
@@ -69,6 +71,14 @@ const ARGUMENTS = {
   decide_suggestion: { tenderId: isSha256Hex, suggestionId: isId, accepted: isBool },
   release_bid: { tenderId: isSha256Hex },
   alerts_delivery: { tenderId: isSha256Hex },
+  notification_settings: {},
+  save_notification_settings: {
+    email: isOptShortText,
+    pushEndpoint: isOptMediumText,
+    smsNumber: isOptShortText,
+    timeZone: isNonEmptyShortText,
+    bidManager: isBool,
+  },
   pilot_metrics: { tenderId: isSha256Hex },
   heritage_search: { tenderId: isSha256Hex, query: isShortText },
   update_requirement_status: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus },
@@ -92,7 +102,7 @@ const ARGUMENTS = {
   interrogate_tender: { tenderId: isSha256Hex, question: isNonEmptyShortText },
   export_calendar_ics: { tenderId: isSha256Hex },
   export_audit_log: {},
-  save_heritage_folder: { folderPath: isPathText, allow: isBool },
+  save_heritage_folder: { allow: isBool },
   run_heritage_index: {},
   record_outcome: {
     tenderId: isSha256Hex,
@@ -106,7 +116,19 @@ const ARGUMENTS = {
   },
   toggle_critical_flag: { tenderId: isSha256Hex, critical: isBool },
   app_lock_action: { action: isLockAction, passcode: isOptPasscode, timeoutMinutes: isOptUint },
-  ingest_document_text: { tenderId: isSha256Hex, fileName: isNonEmptyShortText, amends: isOptId, text: isLongText },
+  ingest_tender_file: { tenderId: isSha256Hex, amends: isOptId },
+  with_authority_visible: {},
+  set_with_authority_visible: { visible: isBool },
+  draft_win_themes: { tenderId: isSha256Hex },
+  layout_check: { tenderId: isSha256Hex },
+  installed_library: {},
+  install_library_file: {},
+  search_mail_archive: { query: isNonEmptyShortText },
+  learning: {},
+  proven_set: {},
+  save_proven_set_item: { fileName: isNonEmptyShortText, note: isShortText },
+  hand_over_proven_set: {},
+  proven_set_archive: {},
   override_requirement: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
   rate_heritage_match: { tenderId: isSha256Hex, contentHash: isSha256Hex, useful: isBool, forgotten: isBool },
   import_evaluator_scorecards: { format: isExportFormat, payload: isLongText },
@@ -165,6 +187,110 @@ const ARGUMENTS = {
   join_workpack: {
     tenderId: isSha256Hex,
   },
+  recover_keys: {
+    tenderId: isSha256Hex,
+    oldDirectory: isDirectory,
+    oldCode: isShare,
+    firstShare: isShare,
+    secondShare: isShare,
+  },
+  change_recovery_kit: {
+    firstShare: isShare,
+    secondShare: isShare,
+  },
+  rewrite_recovery_grants: {},
+  take_over_proposal: {
+    tenderId: isSha256Hex,
+    lost: isId,
+    lostAt: isMillis,
+    successor: isId,
+  },
+  take_over: {
+    tenderId: isSha256Hex,
+    keepCode: isShare,
+    removed: isDeviceList,
+    firstShare: isShare,
+    secondShare: isShare,
+  },
+  rotate_key: {
+    tenderId: isSha256Hex,
+    removed: isDeviceList,
+  },
+  hand_over: {
+    tenderId: isSha256Hex,
+    to: isId,
+  },
+  request_early_shred: {
+    tenderId: isSha256Hex,
+    firstShare: isShare,
+    secondShare: isShare,
+  },
+  reanchor: {
+    tenderId: isSha256Hex,
+    firstShare: isShare,
+    secondShare: isShare,
+  },
+  directory_view: {},
+  add_directory_device: {
+    publicKeys: isLongText,
+    keyId: isId,
+    role: isShortText,
+    fingerprintCode: isCode,
+  },
+  mark_directory_inactive: { deviceId: isId },
+  sign_directory: {},
+  deliver_keys: { tenderId: isSha256Hex },
+  confirm_repin: { directory: isDirectory, fingerprintCode: isCode },
+  wipe_heritage_index: {},
+  pinned_authority_code: {},
+  key_ring_view: {},
+  revoke_key: { keyId: isId },
+  reassign_key: { keyId: isId, successor: isNonEmptyShortText },
+  rename_key: { keyId: isId, person: isNonEmptyShortText },
+  destroy_local_data: { confirm: isShortText },
+  install_licence_file: {},
+  replace_authority_pc: {
+    oldDirectory: isDirectory,
+    oldCode: isShare,
+    firstShare: isShare,
+    secondShare: isShare,
+  },
+  sms_enabled: {},
+  set_sms_enabled: { enabled: isBool },
+  standby_pc: {},
+  set_standby_pc: { deviceId: (value) => value === null || isId(value) },
+  notification_routes: {},
+  save_notification_routes: {
+    routes: (value) => {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+      const expected = {
+        smtpHost: isOptShortText,
+        smtpPort: (port) => port === null || (Number.isInteger(port) && port >= 1 && port <= 65535),
+        smtpUser: isOptShortText,
+        smtpPass: isOptMediumText,
+        smtpFrom: isOptShortText,
+        ntfyUrl: isOptMediumText,
+        ntfyToken: isOptMediumText,
+        smsUrl: isOptMediumText,
+        smsUser: isOptShortText,
+        smsPass: isOptMediumText,
+        modemPort: isOptMediumText,
+        smsOrder: (order) =>
+          order === null ||
+          (Array.isArray(order) &&
+            order.length === 3 &&
+            new Set(order).size === 3 &&
+            order.every((item) => item === "sms_android" || item === "sms_modem" || item === "sms_aggregator")),
+      };
+      const names = Object.keys(value);
+      return (
+        names.length === Object.keys(expected).length &&
+        names.every((name) => Object.hasOwn(expected, name) && expected[name](value[name]))
+      );
+    },
+  },
+  test_notification_route: { channel: isShortText },
+  check_sms_health: {},
 };
 
 function allowed(message) {

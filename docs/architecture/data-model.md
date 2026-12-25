@@ -20,6 +20,7 @@ built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feat
 | `foreign_keys` | `ON` | |
 | `journal_mode` | `WAL` | |
 | `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key, or a row the purge deletes, would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. |
+| `cache_size` | `-1048576` (1 GiB) on the writer and the reader | SQLCipher's default 2 MiB cache made every 200,000-chunk vector query decrypt the same pages again. Proved by `search_p95_over_200_000_vector_chunks_stays_under_one_second`. |
 | Extensions | sqlite-vec, registered on the store's own connection only | `vec.rs` holds the crate's only `unsafe` call. |
 
 `Store::open_in_memory` gives the same schema in memory for tests. Nothing reaches a disk, so
@@ -120,8 +121,8 @@ Nothing in these tables is synced.
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
 | `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09) |
 | `notification` | `notification_id`; unique `dedupe_key` | One reminder row per slot and generation: the deadline it was planned for, its status, and `claimed_at` exactly when it is being sent or `retry_at` exactly when it failed. No message text: the message is built from the tender at send time (C-12, ADR-0029) |
-| `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address |
-| `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app |
+| `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address. The Authority PC and the named standby PC also publish those external attempts, signed, into the shared Work Pack folder |
+| `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app. A tick records each ntfy sequence ID and calendar UID, and a moved deadline withdraws them (`e_02_a_staged_copy_is_recorded_and_withdrawn_when_the_row_is_cancelled`) |
 | `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). `Store` implements `kotev_app::ports::ExternalSendLog` over this table (`crates/kotev-store/src/pilot.rs`) |
 | `success_log` | `tender_id` | Closed tender outcomes, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `UC-15`) |
 | `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event |
@@ -134,7 +135,7 @@ Nothing in these tables is synced.
 | `ai_telemetry_ring` | `telemetry_id` | Bounded (2,000 rows) OTel GenAI `gen_ai.*` local inference/embedding ring buffer (zero prompts/prose) |
 | `audit_checkpoint` | `id` = 1 | Incremental `O(Δ)` audit chain verification checkpoint (`last_seq`, `last_hash`, `verified_at`) |
 | `dept_roi_rollup` | (`quarter`, `department`) | Shred-surviving numeric quarterly ROI counters (`useful_forgotten`, `useful_known`, `not_useful`, `tender_count`); surfaced only when `tender_count >= 5` (NIST SP 800-226) |
-| `org_policy` | `id` = 1 | The organisation policy as JSON |
+| `org_policy` | `id` = 1 | The organisation policy as JSON, including the standby PC the Authority named |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
 | `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |
 | `pinned_directory` | `id` = 1 | The one Authority key this PC trusts, the organisation ID, the highest directory serial accepted and that signed directory (ADR-0015, ADR-0016). `Store` implements `kotev_crypto::enrolment::PinStore` over it. |
@@ -195,13 +196,14 @@ A row never moves from one tender to another.
 | T-03 | `t03_met_needs_evidence` | `UPDATE OF status` on `requirement` | Aborts if the new status is `met`, `override_reason` is null and the requirement has no `evidence_link` row. |
 | T-04 | `t04_open_needs_deadline` | `UPDATE OF status` on `tender` | Aborts if the new status is `open` and `deadline_at`, `tz_name`, `submission_method` or `confirmed_at` is null. |
 | T-05 | `t05_chunk_ai`, `t05_chunk_au`, `t05_chunk_ad` | `INSERT`, `UPDATE` or `DELETE` on `chunk` | Keeps `chunk_fts` in step. The delete trigger also deletes the `chunk_vec` row. |
+| T-06 | `t06_requirement_status`, `t06_missing_item_status` | `UPDATE OF status` on `requirement` or `missing_item` | Inserts or replaces a `readiness_recompute` row for that tender. The fold deletes the row after it writes the new snapshots. |
 | T-07 | `t07_superseded_readonly` | `UPDATE` on `requirement` | Aborts if the old row is superseded, whether `replaced` or `withdrawn`. |
 | T-08 | `t08_accept_needs_source` | `UPDATE OF decision` on `suggestion` | Aborts if the new decision is `accepted` and the checks failed or no source row exists. |
 | ADR-0016 | `adr16_directory_serial_only_grows` | `UPDATE` on `pinned_directory` | Aborts if the Authority key is unchanged and the new serial is below the stored one. |
 
-The store does not build T-06, the pending row for a readiness recompute. The service computes
-readiness from the fold before every commit and passes it in, so a recompute queue would never
-have work to do.
+T-06 queues a pending row when a requirement or missing-item status changes. The fold still
+computes readiness before every commit. After it writes the snapshots, it deletes the pending
+row for that tender, so the queue holds only work the fold has not yet consumed.
 
 The triggers guard against writes that bypass the fold, such as a bug or a hand edit. They
 accept every state the fold can reach, so a synced event the domain accepts can always be
@@ -238,7 +240,7 @@ the database uses the same words as the events.
 | T-01 allows `DELETE` on `sync_event` once the tender is shredded | The specification keeps versions and events "until shred". The purge deletes them (ADR-0024). |
 | Added `section_file` and `shredded_work_pack` | Section files live under the store key, so the purge deletes them with the events. The tombstone keeps a shredded Work Pack from taking anything again (ADR-0024). |
 | Added T-05 `t05_chunk_au` for `UPDATE` | The specification lists T-05 for insert, update and delete but shows two triggers. |
-| T-06 not built | See [Triggers](#triggers). |
+| T-06 queues `readiness_recompute` and the fold clears it | The specification asks for a pending row. The fold already recomputes on every commit, so the row is a record of unfinished work, not a second scorer. |
 | Added `c07_audit_no_update` and `c07_audit_no_delete` | C-07 makes audit events immutable. T-02 alone guards only inserts. |
 | `weight` is `weight_thousandths INTEGER` | `Weight` is whole thousandths. A `REAL` column would round. |
 | `readiness_snapshot`: `score_bp INTEGER` instead of `score REAL`, integer `snapshot_id` | `Tally::basis_points` is exact. The store has no ID generator, and the snapshot never leaves the PC. |

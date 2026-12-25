@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
-use crate::ids::{KeyId, WorkpackId};
+use crate::ids::{DeviceId, KeyId, WorkpackId};
 use crate::readiness::BandThresholds;
 use crate::tender::{NonEmptyText, Sha256Hex};
 use crate::time::{PlainDate, UtcMillis};
@@ -118,6 +118,10 @@ pub struct OrgPolicy {
     pub retention_days_after_close: u32,
     pub sms_enabled: bool,
     pub ownership_rule: OwnershipRule,
+    /// The second PC the Authority named as the standby sender. Missing on a policy saved
+    /// before this field existed, and `None` until the Authority names one.
+    #[serde(default)]
+    pub standby_device: Option<DeviceId>,
 }
 
 impl Default for OrgPolicy {
@@ -132,6 +136,7 @@ impl Default for OrgPolicy {
             retention_days_after_close: 90,
             sms_enabled: false,
             ownership_rule: OwnershipRule::default(),
+            standby_device: None,
         }
     }
 }
@@ -415,5 +420,14 @@ mod tests {
             json,
             serde_json::json!({"prices": 90, "headcount": 365, "certificates": 365, "project_values": 1825})
         );
+    }
+
+    #[test]
+    fn a_policy_saved_before_the_standby_pc_existed_loads_with_no_standby() {
+        let mut saved = serde_json::to_value(OrgPolicy::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("standby_device");
+        let policy: OrgPolicy = serde_json::from_value(saved).unwrap();
+        assert_eq!(policy.standby_device, None);
+        assert_eq!(OrgPolicy::default().standby_device, None);
     }
 }

@@ -14,7 +14,7 @@ use kotev_domain::ids::{MilestoneId, NotificationId, WorkpackId};
 use kotev_domain::notification::{CLAIM_LEASE_MS, NotificationStatus};
 use kotev_domain::tender::Channel;
 use kotev_domain::time::UtcMillis;
-use kotev_store::{LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, Store};
+use kotev_store::{LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StagedKind, Store};
 use kotev_testkit::World;
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{id, text, ts, workpack};
@@ -310,4 +310,37 @@ fn c_12_the_reminder_tables_have_no_column_for_a_message_or_an_address() {
             "device_id"
         ]
     );
+    assert_eq!(
+        columns("staged_trigger"),
+        ["trigger_id", "notification_id", "kind", "external_ref", "staged_at", "withdrawn_at"]
+    );
+}
+
+#[test]
+fn e_02_a_staged_copy_is_recorded_and_withdrawn_when_the_row_is_cancelled() {
+    let (t, world, _) = two_tenders();
+    let (store, workpack) = (&t.store, world.workpack_id);
+    let push = slot(TENDER, D7, Channel::Push, None);
+    store.apply_reminder_tick(&[], &[], &[new(push, 0)], ts(PLANNED_AT)).unwrap();
+    let id = row(store, workpack, push, 0).notification_id;
+    let sequence = id.to_string();
+
+    let staged = store.stage_trigger(id, StagedKind::Ntfy, &sequence, ts(PLANNED_AT)).unwrap();
+    assert_eq!(staged.notification_id, id);
+    assert_eq!(staged.kind, StagedKind::Ntfy);
+    assert_eq!(staged.external_ref, sequence);
+    assert_eq!(staged.withdrawn_at, None);
+    let again = store.stage_trigger(id, StagedKind::Ntfy, &sequence, plus(ts(PLANNED_AT), 1)).unwrap();
+    assert_eq!(again.trigger_id, staged.trigger_id, "staging the same copy twice keeps one row");
+    assert_eq!(store.live_staged_triggers(workpack).unwrap(), std::slice::from_ref(&staged));
+
+    store.apply_reminder_tick(&[id], &[], &[], ts(D7)).unwrap();
+    assert!(store.withdraw_trigger(StagedKind::Ntfy, &sequence, ts(D7)).unwrap());
+    assert!(!store.withdraw_trigger(StagedKind::Ntfy, &sequence, plus(ts(D7), 1)).unwrap(), "already withdrawn");
+    assert_eq!(store.live_staged_triggers(workpack).unwrap(), [] as [kotev_store::StagedTrigger; 0]);
+
+    let restaged = store.stage_trigger(id, StagedKind::Ntfy, &sequence, plus(ts(D7), 2)).unwrap();
+    assert_eq!(restaged.trigger_id, staged.trigger_id, "the unique copy is reopened rather than duplicated");
+    assert_eq!(restaged.withdrawn_at, None);
+    assert_eq!(store.live_staged_triggers(workpack).unwrap().len(), 1);
 }

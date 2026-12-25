@@ -195,6 +195,23 @@ fn open(sealed: &str, id: ContentKeyId, secret: &AgreementSecret, info: &Framed)
     secret_array(&secret).map(|secret| ContentKey::from_secret(id, &secret)).ok_or(WRAPPED_REJECTED)
 }
 
+/// Seals arbitrary bytes to one device. `purpose` binds the ciphertext to one use, so a
+/// sealed alert address cannot be opened as another kind of message.
+pub fn seal_bytes(
+    recipient: &DevicePublic,
+    purpose: &Framed,
+    plaintext: &[u8],
+    entropy: &dyn Entropy,
+) -> PortResult<String> {
+    hpke_seal(&recipient.x25519_public, purpose.as_bytes(), &[], plaintext, entropy).map(|sealed| b64::encode(&sealed))
+}
+
+/// Opens bytes sealed to this device for the same `purpose`.
+pub fn open_bytes(device: &DeviceIdentity, purpose: &Framed, sealed: &str) -> PortResult<Vec<u8>> {
+    let sealed = b64::decode(sealed).ok_or(WRAPPED_MALFORMED)?;
+    hpke_open(device.agreement(), purpose.as_bytes(), &[], &sealed).map(|plain| plain.to_vec()).ok_or(WRAPPED_REJECTED)
+}
+
 /// RFC 9180 single-shot `SealBase`. Returns the encapsulated key followed by the ciphertext.
 fn hpke_seal(
     recipient: &AgreementPublic,
@@ -408,6 +425,19 @@ mod tests {
         let pc = device(101, &entropy);
         let key = ContentKey::first(workpack(50), &entropy).unwrap();
         assert_eq!(wrap_key(&key, &pc.public().unwrap(), &NoEntropy), Err(ENTROPY_UNAVAILABLE));
+    }
+
+    #[test]
+    fn sealed_bytes_open_only_on_the_recipient_device_and_only_for_the_same_purpose() {
+        let entropy = SeededEntropy::new(21);
+        let recipient = device(101, &entropy);
+        let other = device(102, &entropy);
+        let purpose = Framed::new("KotevIQ/alert-address/v1", &[b"bid-manager"]);
+        let other_purpose = Framed::new("KotevIQ/alert-address/v1", &[b"authority"]);
+        let sealed = seal_bytes(&recipient.public().unwrap(), &purpose, b"bid@example.org", &entropy).unwrap();
+        assert_eq!(open_bytes(&recipient, &purpose, &sealed).unwrap(), b"bid@example.org");
+        assert_eq!(open_bytes(&other, &purpose, &sealed), Err(WRAPPED_REJECTED));
+        assert_eq!(open_bytes(&recipient, &other_purpose, &sealed), Err(WRAPPED_REJECTED));
     }
 
     #[test]

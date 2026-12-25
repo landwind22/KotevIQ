@@ -388,6 +388,7 @@ const Pass = z.strictObject({
   n_19: z.boolean(),
   succession_unchecked: z.int().nonnegative(),
   failure: CommandError.nullable(),
+  n_17_objects: z.array(z.string()),
 });
 
 export const SyncStatus = z.strictObject({
@@ -412,7 +413,7 @@ function isDevicePublicJson(text: string): boolean {
 }
 
 const CROCKFORD_BASE32 = "[0-9A-HJKMNP-TV-Z]";
-const FingerprintCode = z
+export const FingerprintCode = z
   .string()
   .regex(new RegExp(`^${CROCKFORD_BASE32}{5}(-${CROCKFORD_BASE32}{5}){5}-${CROCKFORD_BASE32}{2}$`));
 
@@ -677,6 +678,7 @@ const SyncIntegrity = z.strictObject({
   succession_unchecked: z.int().min(0),
   workpack_store_mode: NonEmptyText,
   last_pass_failure: ErrorCode.nullable(),
+  n_17_objects: z.array(z.string()),
 });
 
 export const AlertsDelivery = z.strictObject({
@@ -899,6 +901,103 @@ export const AppLockStatus = z.strictObject({
   timeout_minutes: z.int().min(1),
 });
 
+export const NotificationSettings = z.strictObject({
+  email: z.string().nullable(),
+  push_endpoint: z.string().nullable(),
+  sms_number: z.string().nullable(),
+  time_zone: NonEmptyText,
+  bid_manager: z.boolean(),
+});
+
+export const Recovered = z.strictObject({
+  epochs: z.array(z.int().min(1)),
+  refused_count: z.int().min(0),
+});
+
+export const NewRecoveryKit = z.strictObject({
+  shares: z.array(NonEmptyText).length(3),
+  grants_rewritten: z.boolean(),
+});
+
+export const TakeOverProposal = z.strictObject({
+  keep_code: NonEmptyText,
+  removed: z.array(NonEmptyText),
+  review: z.array(NonEmptyText),
+});
+
+export const CeremonyAck = z.strictObject({
+  event_id: hashName,
+});
+
+const DirectoryDevice = z.strictObject({
+  device_id: DeviceId,
+  key_id: KeyId,
+  role: z.enum(["authority", "bid_manager", "department_lead"]),
+  status: z.enum(["active", "inactive"]),
+  fingerprint_code: FingerprintCode,
+});
+export const DirectoryView = z.strictObject({
+  serial: z.int().min(0),
+  authority_code: FingerprintCode,
+  devices: z.array(DirectoryDevice),
+});
+export const SignedDirectory = z.strictObject({
+  serial: z.int().min(1),
+  signed: z.array(z.int().min(0).max(255)),
+});
+const KeyRingHolder = z.strictObject({
+  key_id: KeyId,
+  person: NonEmptyText,
+  role: z.enum(["authority", "bid_manager", "department_lead"]),
+  status: z.enum(["issued", "active", "suspended", "revoked"]),
+  device_id: DeviceId.nullable(),
+});
+export const KeyRing = z.strictObject({
+  holders: z.array(KeyRingHolder),
+});
+export const KeyChange = z.strictObject({
+  key_id: KeyId,
+  removed_device: DeviceId.nullable(),
+});
+export const SmsEnabled = z.strictObject({
+  enabled: z.boolean(),
+});
+export const StandbyPc = z.strictObject({
+  device_id: DeviceId.nullable(),
+});
+
+export const SmsRouteKind = z.enum(["sms_android", "sms_modem", "sms_aggregator"]);
+export type SmsRouteKind = z.infer<typeof SmsRouteKind>;
+
+const RouteHealthStatus = z.enum(["unconfigured", "ok", "failed"]);
+
+export const SmsHealth = z.strictObject({
+  checked_at: UtcMillis.nullable(),
+  android_gateway: RouteHealthStatus,
+  modem: RouteHealthStatus,
+  modem_signal: z.int().min(0).max(31).nullable(),
+});
+export type SmsHealth = z.infer<typeof SmsHealth>;
+
+export const NotificationRoutes = z.strictObject({
+  smtp_host: NonEmptyText.nullable(),
+  smtp_port: z.int().min(1).max(65535).nullable(),
+  smtp_user: NonEmptyText.nullable(),
+  smtp_from: NonEmptyText.nullable(),
+  smtp_password_set: z.boolean(),
+  ntfy_url: NonEmptyText.nullable(),
+  ntfy_token_set: z.boolean(),
+  sms_url: NonEmptyText.nullable(),
+  sms_user: NonEmptyText.nullable(),
+  sms_password_set: z.boolean(),
+  modem_port: NonEmptyText.nullable(),
+  sms_order: z
+    .array(SmsRouteKind)
+    .length(3)
+    .refine((items) => new Set(items).size === 3, "SMS routes must be unique"),
+  sms_health: SmsHealth,
+});
+
 export const HeritageScope = z.strictObject({
   scope_id: NonEmptyText,
   display_name: DisplayName,
@@ -906,11 +1005,13 @@ export const HeritageScope = z.strictObject({
   updated_at: UtcMillis,
 });
 
-const InAppAlert = z.strictObject({
+export const InAppAlert = z.strictObject({
   code: NonEmptyText,
   summary: NonEmptyText,
   created_at: UtcMillis,
 });
+
+export const InAppAlertList = z.array(InAppAlert);
 
 const SuccessLog = z.strictObject({
   tender_id: TenderId,
@@ -968,6 +1069,7 @@ export const InterrogationAnswer = z.strictObject({
 
 export const IngestResult = z.strictObject({
   doc_id: DocId,
+  file_name: z.string().min(1),
   requirements_added: z.int().min(0),
   superseded_count: z.int().min(0),
 });
@@ -1071,6 +1173,39 @@ export const SectionDraft = z.strictObject({
 
 export const CalendarIcs = NonEmptyText;
 export const AuditLogJson = NonEmptyText;
+
+export const AuthorityStatus = z.strictObject({ visible: z.boolean() });
+export const WinDraft = z.strictObject({
+  summary: z.string(),
+  themes: z.array(z.string()),
+  sources: z.array(z.string()),
+});
+const LayoutFinding = z.strictObject({ rule: NonEmptyText, detail: z.string() });
+export const LayoutCheck = z.strictObject({ findings: z.array(LayoutFinding) });
+const LibrarySource = z.strictObject({
+  name: NonEmptyText,
+  licence: NonEmptyText,
+  redistribution: NonEmptyText,
+});
+export const LibraryInstall = z.strictObject({
+  version: z.int().min(0),
+  sources: z.array(LibrarySource),
+});
+export const MailHit = z.strictObject({ subject: z.string(), excerpt: z.string() });
+export const Learning = z.strictObject({
+  ready: z.boolean(),
+  win_phrases: z.array(z.string()),
+  loss_phrases: z.array(z.string()),
+});
+const ProvenSetItem = z.strictObject({ file_name: NonEmptyText, note: z.string() });
+export const ProvenSet = z.strictObject({ items: z.array(ProvenSetItem) });
+export type AuthorityStatus = z.infer<typeof AuthorityStatus>;
+export type WinDraft = z.infer<typeof WinDraft>;
+export type LayoutCheck = z.infer<typeof LayoutCheck>;
+export type LibraryInstall = z.infer<typeof LibraryInstall>;
+export type MailHit = z.infer<typeof MailHit>;
+export type Learning = z.infer<typeof Learning>;
+export type ProvenSet = z.infer<typeof ProvenSet>;
 export type ExportFormat = "csv" | "json";
 export type DatasetKind = "synthetic" | "pilot";
 export type MatchRatingAck = z.infer<typeof MatchRatingAck>;
@@ -1091,6 +1226,7 @@ export type ReadinessDetail = z.infer<typeof ReadinessDetail>;
 export type FinalPolish = z.infer<typeof FinalPolish>;
 export type Suggestion = FinalPolish["suggestions"][number];
 export type AlertsDelivery = z.infer<typeof AlertsDelivery>;
+export type NotificationSettings = z.infer<typeof NotificationSettings>;
 export type ScheduledAlert = AlertsDelivery["schedule"][number];
 export type PilotMetrics = z.infer<typeof PilotMetrics>;
 export type HeritageSearch = z.infer<typeof HeritageSearch>;
@@ -1099,6 +1235,18 @@ export type TenderOutcome = z.infer<typeof TenderOutcome>;
 export type LockAction = z.infer<typeof LockAction>;
 export type AppLockStatus = z.infer<typeof AppLockStatus>;
 export type HeritageScope = z.infer<typeof HeritageScope>;
+export type Recovered = z.infer<typeof Recovered>;
+export type NewRecoveryKit = z.infer<typeof NewRecoveryKit>;
+export type TakeOverProposal = z.infer<typeof TakeOverProposal>;
+export type CeremonyAck = z.infer<typeof CeremonyAck>;
+export type DirectoryView = z.infer<typeof DirectoryView>;
+export type SignedDirectory = z.infer<typeof SignedDirectory>;
+export type KeyRing = z.infer<typeof KeyRing>;
+export type KeyChange = z.infer<typeof KeyChange>;
+export type SmsEnabled = z.infer<typeof SmsEnabled>;
+export type StandbyPc = z.infer<typeof StandbyPc>;
+export type NotificationRoutes = z.infer<typeof NotificationRoutes>;
+export type InAppAlert = z.infer<typeof InAppAlert>;
 export type OperationsOverview = z.infer<typeof OperationsOverview>;
 export type InterrogationAnswer = z.infer<typeof InterrogationAnswer>;
 export type IngestResult = z.infer<typeof IngestResult>;

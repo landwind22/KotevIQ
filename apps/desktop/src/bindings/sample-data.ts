@@ -1032,6 +1032,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       succession_unchecked: 0,
       workpack_store_mode: "Sia-sim encrypted Work Pack store (127.0.0.1:8080)",
       last_pass_failure: null,
+      n_17_objects: [],
     },
   };
 }

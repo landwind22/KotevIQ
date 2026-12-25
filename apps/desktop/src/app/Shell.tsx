@@ -4,7 +4,7 @@ import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useState } 
 import { useTranslation } from "react-i18next";
 import { ContractError, CoreRefusal } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
-import { TenderId } from "../bindings/schema";
+import { CodeSymbols, TenderId } from "../bindings/schema";
 import { useApi, useNow, useSampleController, useSession } from "../shared/core";
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
@@ -99,7 +99,13 @@ function SyncIntegrityBanner() {
   if (!pass) return null;
   const alerts: string[] = [];
   if (pass.n_19) alerts.push(t("header.syncAlert.n19"));
-  if (pass.n_17) alerts.push(t("header.syncAlert.n17"));
+  if (pass.n_17) {
+    alerts.push(
+      pass.n_17_objects.length > 0
+        ? t("header.syncAlert.n17Named", { objects: pass.n_17_objects.join(", ") })
+        : t("header.syncAlert.n17"),
+    );
+  }
   if (pass.succession_unchecked > 0) {
     alerts.push(t("header.syncAlert.succession", { n: formatCount(pass.succession_unchecked, lng) }));
   }
@@ -360,11 +366,15 @@ export function Shell() {
       <div className="flex min-w-0 flex-col">
         <SampleBar />
         <header className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
+          <PinnedAuthorityCode />
           <SyncIndicator />
           <LanguageSelect />
           <ThemeToggle />
         </header>
         <SyncIntegrityBanner />
+        <RepinForm />
+        <WipeHeritageIndex />
+        <DestroyLocalData />
         <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
           <div className="mx-auto w-full max-w-[var(--shell-max-w)]">
             <Suspense fallback={null}>
@@ -379,6 +389,171 @@ export function Shell() {
         </footer>
       </div>
     </div>
+  );
+}
+
+function PinnedAuthorityCode() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const { data } = useQuery({ queryKey: ["pinned-authority-code"], queryFn: () => api.pinnedAuthorityCode() });
+  if (!data) return null;
+  return <p className="mr-auto font-mono text-sm">{t("header.pinnedCode", { code: data })}</p>;
+}
+
+function WipeHeritageIndex() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [confirm, setConfirm] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const wipe = useMutation({
+    mutationFn: () => api.wipeHeritageIndex(),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("workspace.wipeNotice"));
+      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("workspace.wipeFailed"));
+    },
+  });
+  return (
+    <details
+      className="border-rule border-b bg-sheet px-6 py-2"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer font-semibold text-sm">{t("workspace.wipeIndex")}</summary>
+      {open && (
+        <form
+          className="mt-2 flex flex-wrap items-end gap-3"
+          aria-label={t("workspace.wipeIndex")}
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            if (confirm.trim() !== "WIPE") {
+              setNotice(null);
+              setErrorMsg(t("workspace.wipeRefused"));
+              return;
+            }
+            wipe.mutate();
+          }}
+        >
+          <Field label={t("workspace.wipeConfirmLabel")}>
+            <TextInput value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+          </Field>
+          <Button type="submit" disabled={wipe.isPending}>
+            {t("workspace.wipeIndex")}
+          </Button>
+          {notice !== null && <StatusRegion message={notice} />}
+          <InlineAlert message={errorMsg} />
+        </form>
+      )}
+    </details>
+  );
+}
+
+function DestroyLocalData() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [confirm, setConfirm] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const destroy = useMutation({
+    mutationFn: () => api.destroyLocalData({ confirm: confirm.trim() }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("header.destroyNotice"));
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("header.destroyFailed"));
+    },
+  });
+  return (
+    <details
+      className="border-rule border-b bg-sheet px-6 py-2"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer font-semibold text-sm">{t("header.destroyTitle")}</summary>
+      {open && (
+        <form
+          className="mt-2 flex flex-wrap items-end gap-3"
+          aria-label={t("header.destroyTitle")}
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            destroy.mutate();
+          }}
+        >
+          <Field label={t("header.destroyConfirmLabel")}>
+            <TextInput value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+          </Field>
+          <Button type="submit" disabled={destroy.isPending}>
+            {t("header.destroyButton")}
+          </Button>
+          <StatusRegion message={notice} />
+          <InlineAlert message={errorMsg} />
+        </form>
+      )}
+    </details>
+  );
+}
+
+function RepinForm() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [code, setCode] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const pin = useMutation({
+    mutationFn: api.confirmRepin,
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("header.repinNotice"));
+      void queryClient.invalidateQueries({ queryKey: ["session"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("header.repinFailed"));
+    },
+  });
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const symbols = CodeSymbols.safeParse(code);
+    if (file === null || !symbols.success) {
+      setNotice(null);
+      setErrorMsg(t("header.repinFailed"));
+      return;
+    }
+    pin.mutate({ directory: await file.arrayBuffer(), fingerprintCode: symbols.data });
+  };
+  return (
+    <details
+      className="border-rule border-b bg-sheet px-6 py-2"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer font-semibold text-sm">{t("header.repinTitle")}</summary>
+      {open && (
+        <form onSubmit={submit} className="mt-2 flex flex-wrap items-end gap-3" aria-label={t("header.repinTitle")}>
+          <Field label={t("header.repinDirectoryLabel")}>
+            <TextInput type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+          </Field>
+          <Field label={t("header.repinCodeLabel")}>
+            <TextInput value={code} onChange={(event) => setCode(event.target.value)} />
+          </Field>
+          <Button type="submit" disabled={pin.isPending}>
+            {t("header.repinButton")}
+          </Button>
+          <StatusRegion message={notice} />
+          <InlineAlert message={errorMsg} />
+        </form>
+      )}
+    </details>
   );
 }
 

@@ -55,7 +55,7 @@ pub struct WorkpacksOverviewView {
     pub workpacks: Vec<WorkpackSummaryView>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkpackSyncResultView {
     pub sync: SyncStatusView,
     pub pushed_objects: u32,
@@ -155,13 +155,13 @@ impl App {
             Err(err) => {
                 let is_offline = err.code == ErrorCode::Unavailable;
                 *self.lock_last_sync_offline() = is_offline;
-                *self.lock_last_pass() = Some(pass);
+                *self.lock_last_pass() = Some(pass.clone());
                 return Err(*err);
             }
         };
         *self.lock_last_clock_offset() = clock_offset;
         *self.lock_last_sync_offline() = offline;
-        *self.lock_last_pass() = Some(pass);
+        *self.lock_last_pass() = Some(pass.clone());
         Ok(WorkpackSyncResultView {
             sync: self.sync_status()?,
             pushed_objects,

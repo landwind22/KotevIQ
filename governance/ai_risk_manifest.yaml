@@ -272,7 +272,7 @@ aibom_inventory:
       note: >-
         634,553,760 bytes (605.16 MiB); verified and benchmarked on CPU 2026-12-19 (shipped args
         64.37 ms/query median, 10.56 chunks/s batch, 0.75-0.76 GiB RSS; 13.13 chunks/s batch with
-        -t 8 -tb 10 -c 2048 not yet wired in llama_server_args). Replaces blocked EmbeddingGemma-300m.
+        -t 8 -tb 10 -c 2048; current llama_server_args passes those flags). Replaces blocked EmbeddingGemma-300m.
     - bom_ref: model-embeddinggemma-300m
       type: machine-learning-model
       name: embeddinggemma-300m-Q8_0.gguf

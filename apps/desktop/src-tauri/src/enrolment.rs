@@ -45,11 +45,21 @@ impl App {
         if directory.len() > MAX_DIRECTORY_BYTES {
             return Err(CommandError::new(ErrorCode::Invalid));
         }
-        self.enrol(directory, code, enrolment::RePin::Refuse).map_err(|error| {
-            REFUSALS
-                .iter()
-                .find(|(refusal, _)| *refusal == error)
-                .map_or_else(|| error.into(), |(_, code)| CommandError::new(*code))
-        })
+        self.enrol(directory, code, enrolment::RePin::Refuse).map_err(enrol_refusal)
     }
+
+    /// UC-13: a team PC replaces the pinned Authority key after the key holder confirms the new code.
+    pub fn confirm_repin(&self, directory: &[u8], code: &str) -> Result<(), CommandError> {
+        if directory.len() > MAX_DIRECTORY_BYTES {
+            return Err(CommandError::new(ErrorCode::Invalid));
+        }
+        self.enrol(directory, code, enrolment::RePin::Confirmed).map_err(enrol_refusal)
+    }
+}
+
+fn enrol_refusal(error: PortError) -> CommandError {
+    REFUSALS
+        .iter()
+        .find(|(refusal, _)| *refusal == error)
+        .map_or_else(|| error.into(), |(_, code)| CommandError::new(*code))
 }

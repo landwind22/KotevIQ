@@ -16,7 +16,8 @@ use zeroize::Zeroizing;
 
 use crate::secrets::{SecretName, SecretStore};
 
-const MIN_PASSCODE_LEN: usize = 8;
+const MIN_PASSCODE_LEN: usize = 15;
+const BLOCKED_PASSCODES: &[&str] = &["passwordpassword", "123456789012345", "qwertyuiopasdfg", "koteviqkoteviq1"];
 const MAX_PASSCODE_LEN: usize = 128;
 const CURRENT_VERSION: u8 = 2;
 const ARGON2_MEMORY_KIB: u32 = 65_536;
@@ -102,6 +103,10 @@ impl AppLockState {
         self.last_activity = now;
     }
 
+    pub fn last_activity(&self) -> UtcMillis {
+        self.last_activity
+    }
+
     pub fn status_snapshot(&self) -> AppLockStatus {
         AppLockStatus {
             configured: self.configured,
@@ -131,7 +136,11 @@ pub fn configure_passcode(
 ) -> PortResult<u32> {
     let char_count = passcode.chars().count();
     if !(MIN_PASSCODE_LEN..=MAX_PASSCODE_LEN).contains(&char_count) {
-        return Err(PortError::new(PortErrorKind::Invalid, "passcode must be 8 to 128 characters"));
+        return Err(PortError::new(PortErrorKind::Invalid, "passcode must be 15 to 128 characters"));
+    }
+    let folded = passcode.to_lowercase();
+    if BLOCKED_PASSCODES.iter().any(|blocked| folded == *blocked) {
+        return Err(PortError::new(PortErrorKind::Invalid, "passcode is too common"));
     }
     let timeout = timeout_minutes.clamp(1, 240);
     let stored = build_v2_record(passcode, timeout, entropy)?;
@@ -164,6 +173,9 @@ pub fn verify_passcode(
             let mem = stored.memory_kib.unwrap_or(ARGON2_MEMORY_KIB);
             let time = stored.time_cost.unwrap_or(ARGON2_TIME_COST);
             let par = stored.parallelism.unwrap_or(ARGON2_PARALLELISM);
+            if mem < ARGON2_MEMORY_KIB || time < ARGON2_TIME_COST || par < ARGON2_PARALLELISM {
+                return Err(PortError::new(PortErrorKind::Corrupt, "app lock parameters below the floor"));
+            }
             stretch_argon2id(&salt, passcode.as_bytes(), mem, time, par)?
         }
         1 => stretch_legacy_sha256(&salt, passcode.trim().as_bytes()),
@@ -271,8 +283,8 @@ mod tests {
         let secrets = MemorySecretStore::default();
         let start = UtcMillis::new(1_800_000_000_000).unwrap();
         let entropy = SeededEntropy::new(7);
-        configure_passcode(&secrets, "kotev-2026!", 10, &entropy).unwrap();
-        assert!(verify_passcode(&secrets, "kotev-2026!", start, &entropy).unwrap());
+        configure_passcode(&secrets, "kotev-pilot-2026", 10, &entropy).unwrap();
+        assert!(verify_passcode(&secrets, "kotev-pilot-2026", start, &entropy).unwrap());
         assert!(!verify_passcode(&secrets, "wrong-code", start, &entropy).unwrap());
 
         let mut state = AppLockState::load(&secrets, start).unwrap();
@@ -292,20 +304,21 @@ mod tests {
         let secrets = MemorySecretStore::default();
         let now = UtcMillis::new(1_800_000_000_000).unwrap();
         let entropy = SeededEntropy::new(11);
-        assert!(configure_passcode(&secrets, "1234567", 15, &entropy).is_err());
+        assert!(configure_passcode(&secrets, "12345678901234", 15, &entropy).is_err());
+        assert!(configure_passcode(&secrets, "passwordpassword", 15, &entropy).is_err());
 
-        configure_passcode(&secrets, "  alpha beta  ", 15, &entropy).unwrap();
-        assert!(verify_passcode(&secrets, "  alpha beta  ", now, &entropy).unwrap());
-        assert!(!verify_passcode(&secrets, "alpha beta", now, &entropy).unwrap());
+        configure_passcode(&secrets, "  alpha beta xx  ", 15, &entropy).unwrap();
+        assert!(verify_passcode(&secrets, "  alpha beta xx  ", now, &entropy).unwrap());
+        assert!(!verify_passcode(&secrets, "alpha beta xx", now, &entropy).unwrap());
 
         for _ in 0..4 {
             assert!(!verify_passcode(&secrets, "wrong-guess", now, &entropy).unwrap());
         }
-        let err = verify_passcode(&secrets, "  alpha beta  ", now, &entropy).unwrap_err();
+        let err = verify_passcode(&secrets, "  alpha beta xx  ", now, &entropy).unwrap_err();
         assert_eq!(err.kind, PortErrorKind::Denied);
 
         let after_backoff = UtcMillis::new(now.get() + 31_000).unwrap();
-        assert!(verify_passcode(&secrets, "  alpha beta  ", after_backoff, &entropy).unwrap());
+        assert!(verify_passcode(&secrets, "  alpha beta xx  ", after_backoff, &entropy).unwrap());
         assert_eq!(load_config(&secrets).unwrap().unwrap().failed_attempts, 0);
     }
 
@@ -328,5 +341,18 @@ mod tests {
         assert_eq!(upgraded.memory_kib, Some(ARGON2_MEMORY_KIB));
         assert!(verify_passcode(&secrets, "legacy-2026!", now, &entropy).unwrap());
         assert!(!verify_passcode(&secrets, "  legacy-2026!  ", now, &entropy).unwrap());
+    }
+
+    #[test]
+    fn fr_74_a_stored_record_below_the_argon2_floor_is_refused() {
+        let secrets = MemorySecretStore::default();
+        let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let entropy = SeededEntropy::new(23);
+        configure_passcode(&secrets, "kotev-pilot-2026", 10, &entropy).unwrap();
+        let mut stored = load_config(&secrets).unwrap().unwrap();
+        stored.memory_kib = Some(8_192);
+        save_config(&secrets, &stored).unwrap();
+        let err = verify_passcode(&secrets, "kotev-pilot-2026", now, &entropy).unwrap_err();
+        assert_eq!(err.kind, PortErrorKind::Corrupt);
     }
 }

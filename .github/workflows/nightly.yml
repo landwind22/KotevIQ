@@ -59,13 +59,34 @@ jobs:
 
   fuzz:
     runs-on: ubuntu-24.04
-    permissions: {}
-    timeout-minutes: 5
+    permissions:
+      contents: read
+    timeout-minutes: 90
     steps:
-      # The specification fuzzes four untrusted inputs with cargo-fuzz: sync envelopes, licence
-      # files, worker replies, and tender text sent to the Word writer. None of the fuzz targets
-      # exists yet. Replace this step with `cargo +nightly fuzz run <target> -- -max_total_time=600`
-      # for each target once fuzz/ is added.
-      - name: Report that no fuzz targets exist
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      # The specification fuzzes four untrusted inputs: sync envelopes, licence files, worker
+      # replies, and tender text sent to the Word writer. The smoke tests feed malformed bytes
+      # to those parsers on the pinned stable toolchain.
+      - name: Feed malformed bytes to the four untrusted parsers
         run: |
-          echo "::warning title=Fuzzing not built::No fuzz targets exist. Needed: sync envelope, licence file, worker reply, Word writer input."
+          cargo test -p kotev-crypto --test fuzz_smoke --locked
+          cargo test -p kotev-licensing --test fuzz_smoke --locked
+          cargo test -p kotev-worker-client --test fuzz_smoke --locked
+      - name: Install the nightly compiler cargo-fuzz needs
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: cargo-fuzz the four untrusted parsers
+        run: |
+          cargo +nightly fuzz run sync_envelope -- -max_total_time=600
+          cargo +nightly fuzz run licence_file -- -max_total_time=600
+          cargo +nightly fuzz run worker_reply -- -max_total_time=600
+          cargo +nightly fuzz run word_writer -- -max_total_time=600

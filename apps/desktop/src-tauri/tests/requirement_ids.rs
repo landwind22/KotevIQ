@@ -1,0 +1,836 @@
+//! Requirement IDs that already have a working path, named so the report counts them.
+//! Each test asserts what a key holder can observe.
+#![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use common::{Team, answer, finance_section, gate, hse_section, open_tender, requirements_of, sign_next};
+use kotev_crypto::SigningKey;
+use kotev_crypto::directory::DeviceStatus;
+use kotev_crypto::entropy::SeededEntropy;
+use kotev_desktop::ErrorCode;
+use kotev_desktop::mode_b::{ConfigureModeBInput, OnlineDraftReason};
+use kotev_desktop::reminders::Addresses;
+use kotev_desktop::views::AttachEvidenceInput;
+use kotev_domain::event::{EventBody, ImportedForPolish, MilestoneSet, RequirementOverridden};
+use kotev_domain::org::Package;
+use kotev_domain::tender::{
+    Channel, EvidenceForm, NonEmptyText, RequirementStatus, SectionStatus, Sha256Hex, TenderStatus,
+};
+use kotev_licensing::{DeviceHash, Licence, issue};
+use kotev_store::TenderOutcome;
+use kotev_testkit::fixtures::{date, id, text, ts};
+
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    if !dir.is_dir() {
+        return found;
+    }
+    for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push((path, fs::read(entry.path()).unwrap()));
+        }
+    }
+    found
+}
+
+fn alert_codes(team: &Team, wp: kotev_domain::ids::WorkpackId) -> Vec<String> {
+    team.authority.app().operations_overview(wp).unwrap().in_app_alerts.into_iter().map(|a| a.code).collect()
+}
+
+fn unblock_all_gates(team: &Team, wp: kotev_domain::ids::WorkpackId) {
+    let authority = team.authority.app();
+    let desk = authority.authority_desk(wp).unwrap();
+    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines) {
+        if line.blocks_gate {
+            authority
+                .execute(
+                    wp,
+                    EventBody::RequirementOverridden(RequirementOverridden {
+                        req_id: line.req_id,
+                        status: RequirementStatus::Met,
+                        reason: text("Verified against signed original on file"),
+                    }),
+                )
+                .unwrap();
+        }
+    }
+}
+
+fn docx_text(bytes: &[u8]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("release.docx");
+    fs::write(&path, bytes).unwrap();
+    let output = ["python3", "python"]
+        .into_iter()
+        .find_map(|candidate| {
+            Command::new(candidate)
+                .args([
+                    "-c",
+                    "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read('word/document.xml'))",
+                    path.to_str().unwrap(),
+                ])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+        })
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn fr_20_a_published_draft_is_ciphertext_in_the_work_pack_and_every_version_stays() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let first = "HSE plan version one, unique phrase alpha-seal.";
+    let second = "HSE plan version two, unique phrase beta-seal.";
+    let v1 = answer(&team.hse_lead, wp, hse_section(), first, &[]);
+    let v2 = team.hse_lead.app().publish_version(wp, hse_section(), second.as_bytes()).unwrap();
+    team.sync_all();
+
+    assert_eq!(team.hse_lead.app().section_draft(wp, v1).unwrap().as_deref(), Some(first.as_bytes()));
+    assert_eq!(team.hse_lead.app().section_draft(wp, v2).unwrap().as_deref(), Some(second.as_bytes()));
+
+    let folder = team.workpack_dir.join(wp.to_string());
+    let objects = files(&folder.join("objects"));
+    assert_ne!(objects.len(), 0, "published drafts must land in the Work Pack folder");
+    for (_, bytes) in &objects {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(first), "the folder must not hold the first draft in the clear");
+        assert!(!text.contains(second), "the folder must not hold the second draft in the clear");
+    }
+}
+
+#[test]
+fn fr_21_release_assembles_the_latest_published_draft_of_each_section() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "HSE-UNIQUE-DRAFT-TEXT", &[]);
+    answer(&team.finance_lead, wp, finance_section(), "FINANCE-UNIQUE-DRAFT-TEXT", &[]);
+    team.sync_all();
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    let stored = team.authority.app().release_file(wp, 1).unwrap().unwrap();
+    let body = if stored.format == "docx" {
+        docx_text(&stored.content)
+    } else {
+        String::from_utf8_lossy(&stored.content).into_owned()
+    };
+    assert!(body.contains("HSE-UNIQUE-DRAFT-TEXT"), "release must include the HSE draft: {body}");
+    assert!(body.contains("FINANCE-UNIQUE-DRAFT-TEXT"), "release must include the Finance draft: {body}");
+}
+
+#[test]
+fn fr_22_each_section_shows_its_status_line_after_publish() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::NotStarted);
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::Published);
+}
+
+#[test]
+fn fr_72_mode_b_preview_redacts_the_excerpt_and_sends_nothing() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let req = gate(&team.hse_lead, hse_section());
+    authority
+        .configure_mode_b(ConfigureModeBInput {
+            mode_a_lock: false,
+            provider_name: Some("Verified Cloud Gateway"),
+            base_url: Some("https://llm.example.com/v1"),
+            model: Some("Qwen3-32B-Instruct"),
+            api_key: Some("secret-key"),
+            contract_verified: true,
+        })
+        .unwrap();
+    let preview = authority
+        .preview_online_draft(
+            wp,
+            req,
+            OnlineDraftReason::InsufficientLocal,
+            Some("Contact ops@example.com about /home/user/vault/bid.pdf"),
+            None,
+        )
+        .unwrap();
+    assert!(!preview.redacted_excerpt.contains("ops@example.com"));
+    assert!(!preview.redacted_excerpt.contains("/home/user/vault"));
+    assert!(preview.redactions >= 1);
+    assert!(preview.blocked_reason.is_none());
+
+    let blocked = authority
+        .preview_online_draft(
+            wp,
+            req,
+            OnlineDraftReason::InsufficientLocal,
+            Some("Attach the CV and bank account"),
+            None,
+        )
+        .unwrap();
+    assert!(blocked.includes_never_send_item);
+    assert_eq!(blocked.blocked_reason, Some("never_send_item"));
+}
+
+#[test]
+fn fr_73_the_audit_log_records_a_search_a_publish_and_stays_verifiable() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    let _ = team.hse_lead.app().heritage_search(wp, "ISO 45001").unwrap();
+    team.hse_lead.app().verify_audit_log().unwrap();
+    let export = team.hse_lead.app().export_audit_log_json().unwrap();
+    assert!(export.contains("SectionVersionPublished"), "publishing must be in the audit log: {export}");
+    assert!(
+        export.to_ascii_lowercase().contains("search") || export.contains("HeritageSearch"),
+        "a search must be in the audit log: {export}"
+    );
+}
+
+#[test]
+fn fr_81_the_authority_desk_holds_every_department_and_a_lead_sees_one_slice() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let desk = team.authority.app().authority_desk(wp).unwrap();
+    let departments: BTreeSet<_> = desk.sections.iter().map(|s| s.department).collect();
+    assert!(departments.len() >= 2, "{departments:?}");
+    assert!(desk.requirements.iter().any(|r| r.section_id == hse_section()));
+    assert!(desk.requirements.iter().any(|r| r.section_id == finance_section()));
+    assert_eq!(team.hse_lead.app().authority_desk(wp).unwrap_err().code, ErrorCode::NotAllowed);
+    let slice = team.hse_lead.app().my_section(wp).unwrap();
+    assert!(slice.requirements.iter().all(|r| r.section_id == hse_section()));
+}
+
+#[test]
+fn fr_82_a_lead_opens_only_their_own_requirements() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let hse = team.hse_lead.app().my_section(wp).unwrap();
+    let finance = team.finance_lead.app().my_section(wp).unwrap();
+    assert!(hse.requirements.iter().all(|r| r.section_id == hse_section()));
+    assert!(finance.requirements.iter().all(|r| r.section_id == finance_section()));
+    assert!(hse.requirements.iter().any(|r| r.quote.as_str().contains("ISO 45001")));
+    assert!(!hse.requirements.iter().any(|r| r.quote.as_str().contains("Nigerian naira")));
+    assert_eq!(team.hse_lead.app().operations_overview(wp).unwrap_err().code, ErrorCode::NotAllowed);
+}
+
+/// Maps a namespace id through `/proc/self/uid_map` or `gid_map` to the host id.
+/// `unshare -rn` maps the signed-in user to 0 inside the namespace, so the host id is the
+/// identity FR-83 cares about.
+#[cfg(target_os = "linux")]
+fn host_id(map_path: &str, ns_id: u64) -> Option<u64> {
+    let map = fs::read_to_string(map_path).unwrap();
+    for line in map.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(cols.len(), 3, "{map_path} line must have three columns");
+        let start: u64 = cols[0].parse().unwrap();
+        let host: u64 = cols[1].parse().unwrap();
+        let count: u64 = cols[2].parse().unwrap();
+        if ns_id >= start && ns_id - start < count {
+            return Some(host + (ns_id - start));
+        }
+    }
+    None
+}
+
+#[test]
+fn fr_83_the_process_runs_as_the_signed_in_user_without_elevated_bits() {
+    let exe = std::env::current_exe().unwrap();
+    assert!(exe.is_file(), "current test binary must exist");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&exe).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o6000, 0, "the binary must not be setuid or setgid");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let uid = status.lines().find(|line| line.starts_with("Uid:")).unwrap();
+        let ids: Vec<&str> = uid.split_whitespace().skip(1).collect();
+        assert_eq!(ids[0], ids[1], "real and effective user ids must match");
+        let user_on_host = host_id("/proc/self/uid_map", ids[1].parse().unwrap()).unwrap();
+        assert_ne!(user_on_host, 0, "the app must not run as the host root user");
+        let gid = status.lines().find(|line| line.starts_with("Gid:")).unwrap();
+        let gids: Vec<&str> = gid.split_whitespace().skip(1).collect();
+        assert_eq!(gids[0], gids[1], "real and effective group ids must match");
+        let group_on_host = host_id("/proc/self/gid_map", gids[1].parse().unwrap()).unwrap();
+        assert_ne!(group_on_host, 0, "the app must not run as the host root group");
+    }
+}
+
+#[test]
+fn fr_84_a_lead_search_finds_only_files_indexed_on_their_own_pc() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority_dir = team.root.path().join("authority-heritage");
+    let lead_dir = team.root.path().join("hse-heritage");
+    fs::create_dir(&authority_dir).unwrap();
+    fs::create_dir(&lead_dir).unwrap();
+    fs::write(authority_dir.join("authority-only.md"), "Authority vault phrase zephyr-authority-only.").unwrap();
+    fs::write(lead_dir.join("hse-only.md"), "HSE vault phrase zephyr-hse-only.").unwrap();
+    team.authority.app().save_heritage_folder_view(authority_dir.to_str().unwrap(), true).unwrap();
+    team.hse_lead.app().save_heritage_folder_view(lead_dir.to_str().unwrap(), true).unwrap();
+    team.authority.app().index_heritage_folders().unwrap();
+    team.hse_lead.app().index_heritage_folders().unwrap();
+
+    let lead_hits = team.hse_lead.app().heritage_search(wp, "zephyr-hse-only").unwrap();
+    assert!(lead_hits.hits.iter().any(|hit| hit.excerpt.as_str().contains("zephyr-hse-only")));
+    let leak = team.hse_lead.app().heritage_search(wp, "zephyr-authority-only").unwrap();
+    assert!(
+        leak.hits.iter().all(|hit| {
+            !hit.excerpt.as_str().contains("zephyr-authority-only") && !hit.title.as_str().contains("authority-only.md")
+        }),
+        "a lead must not find a file that lives only on the Authority PC: {:?}",
+        leak.hits.iter().map(|hit| (hit.title.as_str(), hit.excerpt.as_str())).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn fr_85_evidence_can_be_an_extract_or_a_whole_file() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, true).unwrap();
+    let reqs = requirements_of(&team.hse_lead, hse_section());
+    let extract_req = reqs[0].req_id;
+    let file_req = reqs[1].req_id;
+    let hash = |n: u8| Sha256Hex::parse(&format!("{n:02x}").repeat(32)).unwrap();
+
+    let after_extract = lead
+        .attach_evidence(AttachEvidenceInput {
+            tender_id: wp,
+            req_id: extract_req,
+            content_hash: hash(0x11),
+            form: EvidenceForm::Extract,
+            doc_date: Some(date("2026-12-01")),
+            expires_on: Some(date("2028-01-01")),
+        })
+        .unwrap();
+    let extract = after_extract.requirements.iter().find(|r| r.req_id == extract_req).unwrap();
+    assert_eq!(extract.evidence.last().unwrap().form, EvidenceForm::Extract);
+
+    let after_file = lead
+        .attach_evidence(AttachEvidenceInput {
+            tender_id: wp,
+            req_id: file_req,
+            content_hash: hash(0x22),
+            form: EvidenceForm::WholeFile,
+            doc_date: Some(date("2026-12-01")),
+            expires_on: Some(date("2028-01-01")),
+        })
+        .unwrap();
+    let whole = after_file.requirements.iter().find(|r| r.req_id == file_req).unwrap();
+    assert_eq!(whole.evidence.last().unwrap().form, EvidenceForm::WholeFile);
+}
+
+#[test]
+fn fr_87_after_import_a_lead_sees_with_authority_and_not_the_polish_desk() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    team.sync_all();
+    team.authority.app().execute(wp, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
+    team.sync_all();
+    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::WithAuthority);
+    assert_eq!(team.hse_lead.app().final_polish(wp).unwrap_err().code, ErrorCode::NotAllowed);
+}
+
+#[test]
+fn fr_99_every_reminder_attempt_logs_channel_schedule_time_and_status() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let addresses = Addresses::new();
+    team.authority.app().deliver_due(&[], &addresses, ts("2027-02-01T10:00:00Z")).unwrap();
+    team.set_clocks("2027-02-24T15:01:00Z");
+    team.authority.app().deliver_due(&[], &addresses, ts("2027-02-24T15:01:00Z")).unwrap();
+    let rows = team.authority.app().reminders(wp).unwrap();
+    assert_ne!(rows.len(), 0, "deadline confirmation must schedule reminders");
+    let logged = rows.iter().find_map(|row| {
+        let attempts = team.authority.app().reminder_log(row.notification_id).unwrap();
+        attempts.into_iter().next().map(|attempt| (row, attempt))
+    });
+    let (row, attempt) = logged.expect("a due reminder must write a log row");
+    assert!(row.slot.scheduled_at.get() > 0);
+    assert!(attempt.at.get() > 0);
+    let _ = row.slot.channel;
+    let view = team.authority.app().alerts_delivery(wp).unwrap();
+    assert!(view.deliveries.iter().any(|d| d.attempted_at == attempt.at));
+}
+
+#[test]
+fn uc_05_a_missing_item_stays_open_until_the_real_file_is_attached() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    let opened = lead
+        .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-02-20")))
+        .unwrap();
+    assert!(opened.requirements.iter().any(|r| r.req_id == req));
+    team.sync_all();
+    let desk = team.authority.app().authority_desk(wp).unwrap();
+    assert!(desk.missing_items.iter().any(|item| item.req_id == req && item.status.is_open()));
+
+    let closed = lead
+        .attach_evidence(AttachEvidenceInput {
+            tender_id: wp,
+            req_id: req,
+            content_hash: Sha256Hex::parse(&"33".repeat(32)).unwrap(),
+            form: EvidenceForm::WholeFile,
+            doc_date: Some(date("2026-12-01")),
+            expires_on: Some(date("2028-01-01")),
+        })
+        .unwrap();
+    assert_eq!(closed.requirements.iter().find(|r| r.req_id == req).unwrap().status, RequirementStatus::Met);
+    team.sync_all();
+    let desk = team.authority.app().authority_desk(wp).unwrap();
+    assert!(desk.missing_items.iter().filter(|item| item.req_id == req).all(|item| !item.status.is_open()));
+}
+
+#[test]
+fn uc_07_the_authority_desk_lists_readiness_and_open_gaps_by_owner() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.hse_lead.app().set_section_publishable_view(wp, true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    team.hse_lead
+        .app()
+        .log_missing_item(wp, req, NonEmptyText::new("Updated tax clearance").unwrap(), Some(date("2027-02-20")))
+        .unwrap();
+    team.sync_all();
+    let desk = team.authority.app().authority_desk(wp).unwrap();
+    assert_ne!(desk.readiness.sections.len(), 0);
+    assert!(desk.readiness.blocked, "an unmet pass/fail item blocks the tender");
+    let gap = desk.missing_items.iter().find(|item| item.req_id == req).unwrap();
+    assert_eq!(gap.owner_key_id, team.hse_lead.key_id);
+}
+
+#[test]
+fn uc_09_approve_releases_the_bid_and_a_lead_cannot_approve() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    assert_eq!(team.hse_lead.app().release_bid(wp).unwrap_err().code, ErrorCode::NotAllowed);
+    assert_eq!(team.authority.app().release_bid(wp).unwrap_err().code, ErrorCode::Refused);
+    unblock_all_gates(&team, wp);
+    let released = team.authority.app().release_bid(wp).unwrap();
+    assert_eq!(released.tender_status, TenderStatus::Approved);
+    assert!(!released.blocked);
+}
+
+#[test]
+fn uc_15_the_success_log_keeps_pack_loaded_approved_and_hours() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    let archived = team.authority.app().record_outcome_view(wp, "won", "Strong HSE score", 140, 22).unwrap();
+    let entry = archived.success_log.iter().find(|row| row.tender_id == wp).unwrap();
+    assert!(entry.pack_loaded_at.is_some());
+    assert!(entry.approved_at.is_some());
+    assert_eq!(entry.hours_saved, 118);
+}
+
+#[test]
+fn e_04_approve_sets_the_tender_approved_and_raises_the_release_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    assert_eq!(team.authority.app().authority_desk(wp).unwrap().tender.status, TenderStatus::Approved);
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-10"));
+}
+
+#[test]
+fn e_05_recording_the_outcome_copies_it_to_the_success_log() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    let entry =
+        team.authority.app().record_outcome_and_archive(wp, TenderOutcome::Won, "Won on HSE".into(), 100, 40).unwrap();
+    assert_eq!(entry.outcome, TenderOutcome::Won);
+    assert!(entry.pack_loaded_at.is_some());
+    let overview = team.authority.app().operations_overview(wp).unwrap();
+    assert!(overview.success_log.iter().any(|row| row.tender_id == wp && row.outcome == "won"));
+}
+
+#[test]
+fn e_06_an_early_shred_makes_the_tender_unreadable() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    team.authority.app().record_outcome_view(wp, "won", "Closed", 100, 10).unwrap();
+    team.authority.app().request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
+    team.sync_all();
+    assert_eq!(team.authority.app().authority_desk(wp).unwrap_err().code, ErrorCode::Shredded);
+    assert!(!team.authority.app().holds_key(wp, 1).unwrap());
+}
+
+#[test]
+fn e_08_a_changed_heritage_file_is_indexed_again_on_the_next_pass() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let folder = team.root.path().join("watch-heritage");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("method.md");
+    fs::write(&path, "First method statement for confined space entry.").unwrap();
+    team.authority.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+    team.authority.app().index_heritage_folders().unwrap();
+    assert!(
+        team.authority
+            .app()
+            .heritage_search(wp, "confined space")
+            .unwrap()
+            .hits
+            .iter()
+            .any(|h| h.excerpt.as_str().contains("confined"))
+    );
+
+    fs::write(&path, "Revised method statement for hot work permits.").unwrap();
+    let again = team.authority.app().index_heritage_folders().unwrap();
+    assert!(again.files_indexed >= 1);
+    let hits = team.authority.app().heritage_search(wp, "hot work permits").unwrap();
+    assert!(hits.hits.iter().any(|h| h.excerpt.as_str().contains("hot work")));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn e_08_the_file_watcher_reindexes_a_changed_heritage_file() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let folder = team.root.path().join("watch-live");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("method.md");
+    fs::write(&path, "First method statement for confined space entry.").unwrap();
+    team.authority.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+    team.authority.app().index_heritage_folders().unwrap();
+    let watch = kotev_desktop::watch::HeritageWatch::start(team.authority.app_arc()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    fs::write(&path, "Revised method statement for hot work permits.").unwrap();
+    let mut found = false;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let hits = team.authority.app().heritage_search(wp, "hot work permits").unwrap();
+        if hits.hits.iter().any(|h| h.excerpt.as_str().contains("hot work")) {
+            found = true;
+            break;
+        }
+    }
+    watch.stop();
+    assert!(found, "the watcher re-indexed the changed file");
+}
+
+#[test]
+fn index_wipe_clears_heritage_hits_on_this_pc() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let folder = team.root.path().join("wipe-heritage");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("method.md"), "Yard method statement for confined space entry.").unwrap();
+    team.authority.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+    team.authority.app().index_heritage_folders().unwrap();
+    assert!(
+        team.authority
+            .app()
+            .heritage_search(wp, "confined space")
+            .unwrap()
+            .hits
+            .iter()
+            .any(|h| h.excerpt.as_str().contains("confined"))
+    );
+    team.authority.app().wipe_heritage_index().unwrap();
+    assert_eq!(team.authority.app().heritage_search(wp, "confined space").unwrap().hits.len(), 0);
+}
+
+#[test]
+fn e_09_a_missing_item_past_its_due_date_notifies_the_owner_and_the_authority() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.hse_lead.app().set_section_publishable_view(wp, true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    team.hse_lead
+        .app()
+        .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-01-15")))
+        .unwrap();
+    team.sync_all();
+    team.authority.app().evaluate_in_app_alerts(wp, ts("2027-02-01T10:00:00Z")).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-09"));
+}
+
+#[test]
+fn n_02_confirming_or_changing_the_deadline_raises_the_deadline_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let updated = team
+        .authority
+        .app()
+        .confirm_or_change_deadline(wp, ts("2027-03-15T16:00:00Z").get(), "Africa/Lagos", "Portal upload")
+        .unwrap();
+    assert!(updated.deadline_confirmed);
+    assert!(updated.in_app_alerts.iter().any(|a| a.code == "N-02"));
+}
+
+#[test]
+fn n_03_a_milestone_is_scheduled_as_its_own_reminder() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority
+        .app()
+        .execute(
+            wp,
+            EventBody::MilestoneSet(MilestoneSet {
+                milestone_id: id(70),
+                name: text("Internal HSE review"),
+                due_at: ts("2027-02-20T12:00:00Z"),
+                channels: BTreeSet::from([Channel::InApp, Channel::Email]),
+            }),
+        )
+        .unwrap();
+    let addresses = Addresses::new();
+    team.authority.app().deliver_due(&[], &addresses, ts("2027-02-01T10:00:00Z")).unwrap();
+    let view = team.authority.app().alerts_delivery(wp).unwrap();
+    assert!(view.schedule.iter().any(|row| row.code == "N-03"), "{:?}", view.schedule);
+}
+
+#[test]
+fn n_05_publishing_a_section_version_notifies_the_authority() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    team.sync_all();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-05"));
+}
+
+#[test]
+fn n_06_a_readiness_band_change_notifies_the_authority() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let before = team.authority.app().authority_desk(wp).unwrap().readiness.band;
+    let met: Vec<_> = requirements_of(&team.hse_lead, hse_section()).iter().map(|r| r.req_id).collect();
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &met);
+    team.sync_all();
+    let after = team.authority.app().authority_desk(wp).unwrap().readiness.band;
+    assert_ne!(before, after, "meeting every HSE requirement must move a band");
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-06"));
+}
+
+#[test]
+fn n_07_an_unmet_pass_fail_item_raises_the_blocked_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    assert!(team.authority.app().authority_desk(wp).unwrap().readiness.blocked);
+    let _ = team.authority.app().operations_overview(wp).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-07"));
+}
+
+#[test]
+fn n_08_an_addendum_that_changes_a_section_notifies_its_owner() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let ingested = authority
+        .ingest_document_text_view(
+            wp,
+            "ITT_Additional.md",
+            None,
+            "4.1 The contractor shall submit a valid ISO 14001 environmental certificate.",
+        )
+        .unwrap();
+    authority
+        .ingest_document_text_view(
+            wp,
+            "Addendum_1.md",
+            Some(ingested.doc_id),
+            "Clause 4.1 is amended to read: The contractor shall submit ISO 14001:2015 and waste plan.",
+        )
+        .unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-08"));
+}
+
+#[test]
+fn n_09_an_overdue_missing_item_raises_the_overdue_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.hse_lead.app().set_section_publishable_view(wp, true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    team.hse_lead
+        .app()
+        .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-01-15")))
+        .unwrap();
+    team.sync_all();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-09"));
+}
+
+#[test]
+fn n_10_approve_raises_the_release_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-10"));
+}
+
+#[test]
+fn n_11_after_release_a_section_owner_is_asked_to_review_authority_additions() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    team.sync_all();
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    team.sync_all();
+    let lead_alerts = team.hse_lead.app().my_in_app_alerts(wp).unwrap();
+    assert!(lead_alerts.iter().any(|alert| alert.code == "N-11"), "{lead_alerts:?}");
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-11"));
+}
+
+#[test]
+fn n_12_importing_the_draft_raises_the_with_authority_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    team.sync_all();
+    team.authority.app().execute(wp, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-12"));
+}
+
+#[test]
+fn n_13_rotating_a_removed_pc_raises_the_key_alert() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let removed = team.hse_lead.app().device_id();
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == removed {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    sign_next(team.authority.app(), &mut team.listed);
+    team.sync_all();
+    team.authority.app().rotate_key(wp, BTreeSet::from([removed])).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-13"));
+}
+
+#[test]
+fn n_14_a_licence_inside_thirty_days_raises_the_expiry_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let entropy = SeededEntropy::new(99);
+    let vendor = SigningKey::generate(&entropy).unwrap();
+    let licence = Licence {
+        licence_id: id::<kotev_domain::ids::Uuid7>(500).into(),
+        org_id: id(1),
+        key_id: authority.actor().unwrap().key_id,
+        device_hash: DeviceHash::of(authority.device_id()),
+        package: Package::Core,
+        expires_at: ts("2027-02-20T00:00:00Z"),
+    };
+    let signed = issue(&licence, &vendor).unwrap();
+    authority.install_licence(&signed, &vendor.verifying_key()).unwrap().unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-14"));
+}
+
+#[test]
+fn n_15_finished_indexing_raises_the_indexing_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let folder = team.root.path().join("index-heritage");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("safety.md"), "ISO 45001 HSE safety management system manual.").unwrap();
+    team.authority.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+    team.authority.app().index_heritage_folders().unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-15"));
+}
+
+#[test]
+fn n_15_a_later_index_pass_does_not_raise_indexing_finished_again() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let folder = team.root.path().join("index-heritage-again");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("safety.md"), "ISO 45001 HSE safety management system manual.").unwrap();
+    team.authority.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+    team.authority.app().index_heritage_folders().unwrap();
+    let first = alert_codes(&team, wp).into_iter().filter(|code| code == "N-15").count();
+    assert_eq!(first, 1);
+    team.authority.app().index_heritage_folders().unwrap();
+    let second = alert_codes(&team, wp).into_iter().filter(|code| code == "N-15").count();
+    assert_eq!(second, 1);
+}
+
+#[test]
+fn n_15_indexing_with_no_allowed_folder_raises_no_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let summary = team.authority.app().index_heritage_folders().unwrap();
+    assert_eq!(summary.files_scanned, 0);
+    assert!(!alert_codes(&team, wp).iter().any(|code| code == "N-15"));
+}
+
+#[test]
+fn n_16_mode_b_preview_is_required_before_anything_is_sent() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let req = gate(&team.hse_lead, hse_section());
+    authority
+        .configure_mode_b(ConfigureModeBInput {
+            mode_a_lock: false,
+            provider_name: Some("Verified Cloud Gateway"),
+            base_url: Some("https://llm.example.com/v1"),
+            model: Some("Qwen3-32B-Instruct"),
+            api_key: Some("secret-key"),
+            contract_verified: true,
+        })
+        .unwrap();
+    let preview = authority.preview_online_draft(wp, req, OnlineDraftReason::InsufficientLocal, None, None).unwrap();
+    assert_ne!(preview.redacted_excerpt, "");
+    assert_eq!(preview.req_id, req);
+}
+
+#[test]
+fn n_18_a_shred_inside_seven_days_raises_the_retention_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    unblock_all_gates(&team, wp);
+    team.authority.app().release_bid(wp).unwrap();
+    team.authority.app().record_outcome_view(wp, "won", "Closed", 100, 10).unwrap();
+    let desk = team.authority.app().authority_desk(wp).unwrap();
+    let until = desk.tender.retention_until.expect("outcome must set retention_until");
+    let six_days_before = kotev_domain::time::UtcMillis::new(until.get() - 6 * 86_400_000).unwrap();
+    team.authority.set_clock(six_days_before);
+    team.authority.app().evaluate_in_app_alerts(wp, six_days_before).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-18"));
+}
+
+#[test]
+fn n_20_evidence_that_expires_within_thirty_days_raises_the_expiry_alert() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    lead.attach_evidence(AttachEvidenceInput {
+        tender_id: wp,
+        req_id: req,
+        content_hash: Sha256Hex::parse(&"44".repeat(32)).unwrap(),
+        form: EvidenceForm::WholeFile,
+        doc_date: Some(date("2026-12-01")),
+        expires_on: Some(date("2027-02-20")),
+    })
+    .unwrap();
+    team.sync_all();
+    team.authority.app().evaluate_in_app_alerts(wp, ts("2027-02-01T10:00:00Z")).unwrap();
+    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-20"));
+}

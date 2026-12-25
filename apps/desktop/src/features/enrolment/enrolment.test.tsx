@@ -63,6 +63,28 @@ const summary = (language: Language = "en") => screen.findByRole("region", { nam
 const pinCalls = (calls: { command: string }[]) => calls.filter((c) => c.command === "pin_authority");
 
 describe("enrolling a new PC", () => {
+  it("uc_13_a_replacement_authority_pc_lists_itself_from_the_enrolment_screen", async () => {
+    const user = userEvent.setup();
+    const { core, history } = await renderApp({ world: unenrolledWorld() });
+    await screen.findByRole("heading", { level: 1, name: "Enrol this PC" });
+    await user.upload(screen.getByLabelText("Last signed directory file"), directoryFile());
+    await user.type(screen.getByLabelText("Old Authority fingerprint code"), "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
+    await user.type(screen.getByLabelText("First printed share for replacement"), "AAAAA-BBBBB-CCCCC-DDDDD");
+    await user.type(screen.getByLabelText("Second printed share for replacement"), "EEEEE-FFFFF-GGGGG-HHHHH");
+    await user.click(screen.getByRole("button", { name: "List this PC as the Authority" }));
+    await waitFor(() => expect(history.location.pathname).toBe(DESK));
+    expect(core.calls.some((call) => call.command === "replace_authority_pc")).toBe(true);
+  });
+
+  it("uc_13_an_unenrolled_replacement_pc_can_install_its_licence_from_the_enrolment_screen", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: unenrolledWorld() });
+    await screen.findByRole("heading", { level: 1, name: "Enrol this PC" });
+    await user.click(screen.getByRole("button", { name: "Choose and install a signed licence" }));
+    expect(await screen.findByText("Licence installed.")).toBeTruthy();
+    expect(core.calls.some((call) => call.command === "install_licence_file")).toBe(true);
+  });
+
   it("adr_0015_an_unenrolled_pc_opens_on_the_enrolment_screen_not_the_error_screen", async () => {
     const { history } = await renderApp({ world: unenrolledWorld() });
     expect(await screen.findByRole("heading", { level: 1, name: "Enrol this PC" })).toBeTruthy();

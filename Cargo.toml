@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "services/workpack-api", "eval", "apps/desktop/src-tauri"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -77,6 +78,14 @@ debug = "line-tables-only"
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# The 200,000-chunk vector scan runs in these C libraries. Debug -O0 left warm
+# queries at 0.94-0.97s, inside the noise of the 1s gate.
+[profile.dev.package.sqlite-vec]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
 [profile.release]

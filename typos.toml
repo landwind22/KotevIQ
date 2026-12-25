@@ -41,3 +41,5 @@ IST = "IST"
 NIN = "NIN"
 # PyInstaller Analysis/COLLECT parameter name in worker/kotev-worker.spec.
 datas = "datas"
+# POSIX open flag used by the folder transport.
+WRONLY = "WRONLY"

@@ -24,8 +24,8 @@ before the loss proposed ([ADR-0048](../adr/ADR-0048-a-granted-key-is-kept-only-
 request, and the PC that created the tender then confirms it once the organisation's retention
 has passed. Do not keep a later event than the one proposed.
 
-**Status.** Built and tested end to end across four PCs. The screens are not. A step that needs a
-screen says **not available in the app yet** and names the function that does the work.
+**Status.** Built and tested end to end across four PCs. The Operations screen has
+**Delete this tender**. The tender must already be closed.
 
 ## Before you start
 
@@ -36,10 +36,9 @@ screen says **not available in the app yet** and names the function that does th
 ## Delete the tender
 
 1. On the Authority's PC, sync the tender.
-2. Request the early deletion with two share holders typing their shares. The rebuilt recovery
-   key attests the request and exists only for that call. Shares of another organisation's kit
-   are refused before anything is written. **Not available in the app yet:**
-   `App::request_early_shred(workpack_id, shares)`.
+2. On the Operations screen, type two share holders' shares and select **Delete this tender**.
+   The rebuilt recovery key attests the request and exists only for that call. Shares of another
+   organisation's kit are refused before anything is written.
 3. Sync the Authority's PC, then each team PC.
 
 ## Check that it worked

@@ -5,24 +5,33 @@
 
 mod common;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Pc, Team, deadline, open_tender, tender};
 use kotev_app::ports::{NotificationRoute, ObjectName, PortError, PortErrorKind, PortResult};
 use kotev_deadline::delivery::Route;
-use kotev_desktop::reminders::{Addresses, Delivery, NO_ROUTE, Routes, WindowTick};
+#[cfg(unix)]
+use kotev_desktop::reminders::SMS_HEALTH_CHECK_INTERVAL_MS;
+use kotev_desktop::reminders::{
+    Addresses, Delivery, NO_ROUTE, NotificationRoutesInput, RouteHealthStatus, Routes, WindowTick,
+};
 use kotev_desktop::views::PassView;
 use kotev_desktop::{App, CommandError, ErrorCode};
-use kotev_domain::event::{DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, SectionSeed, TenderCreated};
+use kotev_domain::event::{
+    DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, MilestoneSet, SectionSeed, TenderCreated,
+};
 use kotev_domain::ids::{EventId, WorkpackId};
 use kotev_domain::notification::{CLAIM_LEASE_MS, ExternalPayload, NotificationStatus};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::tender::{Channel, DocKind, PageNo, ReadabilityReport};
 use kotev_domain::time::{Deadline, UtcMillis};
-use kotev_store::LoggedAttempt;
+use kotev_store::{LoggedAttempt, StagedKind};
 use kotev_testkit::fixtures::{id, sha, text, ts, tz};
 
 const EMAIL: &str = "authority@example.org";
@@ -145,7 +154,7 @@ fn layer_3_sends_each_due_external_reminder_through_its_route_with_only_the_c_12
     assert_eq!(outcomes, [(Channel::Email, false, Ok("Email-ref-1".into())), (Channel::Push, false, Err(NO_ROUTE))]);
     let payload =
         ExternalPayload { tender_title: "Gas Pipeline EPC, Lot 2".into(), deadline: deadline(), days_remaining: 7 };
-    assert_eq!(email.sent(), [(EMAIL.to_owned(), payload)]);
+    assert_eq!(email.sent(), [(EMAIL.to_owned(), payload.clone()), (EMAIL.to_owned(), payload)]);
     let status = |n: usize| {
         let rows = team.authority.app().reminders(workpack_id).unwrap();
         rows.iter().find(|r| r.notification_id == sent[n].notification_id).unwrap().status
@@ -165,7 +174,8 @@ fn layer_3_sends_nothing_once_the_deadline_has_passed() {
     let (email, push) = email_and_push();
     deliver(&team.authority, &[&email, &push], ts(CONFIRMED_AT));
     assert!(deliver(&team.authority, &[&email, &push], deadline().at).is_empty(), "nothing goes out at the deadline");
-    assert!(email.sent().is_empty() && push.sent().is_empty());
+    assert_eq!(email.sent().len(), 0);
+    assert_eq!(push.sent().len(), 0);
     let rows = team.authority.app().reminders(workpack_id).unwrap();
     assert_eq!(rows.len(), 10, "{rows:#?}");
     assert!(rows.iter().all(|r| r.status == NotificationStatus::Cancelled), "never tried, so withdrawn: {rows:#?}");
@@ -253,6 +263,166 @@ fn e_10_a_failed_send_is_tried_again_at_its_retry_time_and_both_attempts_are_log
             },
         ]
     );
+}
+
+#[test]
+fn adr_0029_a_failed_push_escalation_emails_the_authority() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let refused = PortError::new(PortErrorKind::Denied, "ntfy refused");
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let push = FakeRoute::scripted(Route::Push, Channel::Push, [Answer::Fail(refused)]);
+    deliver(&team.authority, &[&email, &push], ts(CONFIRMED_AT));
+
+    let sent = deliver(&team.authority, &[&email, &push], ts(D7));
+    let failed = sent.iter().find(|d| d.channel == Channel::Push).unwrap();
+    assert_eq!(failed.outcome, Err(refused));
+    let row = team
+        .authority
+        .app()
+        .reminders(workpack_id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.notification_id == failed.notification_id)
+        .unwrap();
+    assert_eq!(row.status, NotificationStatus::Escalated);
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
+}
+
+#[test]
+fn adr_0029_a_failed_email_escalation_does_not_email_the_authority_again() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let refused = PortError::new(PortErrorKind::Denied, "mailbox refused");
+    let email = FakeRoute::scripted(
+        Route::Email,
+        Channel::Email,
+        [Answer::Fail(refused), Answer::Fail(refused), Answer::Fail(refused)],
+    );
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    deliver(&team.authority, &[&email, &push], ts(CONFIRMED_AT));
+
+    deliver(&team.authority, &[&email, &push], ts(D7));
+    deliver(&team.authority, &[&email, &push], plus(D7, 15 * MINUTE));
+    let last = deliver(&team.authority, &[&email, &push], plus(D7, 30 * MINUTE));
+    let failed = last.iter().find(|d| d.channel == Channel::Email).unwrap();
+    assert_eq!(failed.outcome, Err(refused));
+    let row = team
+        .authority
+        .app()
+        .reminders(workpack_id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.notification_id == failed.notification_id)
+        .unwrap();
+    assert_eq!(row.status, NotificationStatus::Escalated);
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7(), email_at_d7()], "three tries and no fourth email");
+}
+
+#[test]
+fn adr_0029_a_push_reminder_with_no_route_emails_the_authority() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    deliver(&team.authority, &[&email], ts(CONFIRMED_AT));
+
+    let sent = deliver(&team.authority, &[&email], ts(D7));
+    let missing = sent.iter().find(|d| d.channel == Channel::Push).unwrap();
+    assert_eq!(missing.outcome, Err(NO_ROUTE));
+    let row = team
+        .authority
+        .app()
+        .reminders(workpack_id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.notification_id == missing.notification_id)
+        .unwrap();
+    assert_eq!(row.status, NotificationStatus::Escalated);
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
+}
+
+#[test]
+fn adr_0029_an_email_reminder_with_no_route_does_not_email_the_authority() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    deliver(&team.authority, &[&push], ts(CONFIRMED_AT));
+
+    let sent = deliver(&team.authority, &[&push], ts(D7));
+    let missing = sent.iter().find(|d| d.channel == Channel::Email).unwrap();
+    assert_eq!(missing.outcome, Err(NO_ROUTE));
+    let row = team
+        .authority
+        .app()
+        .reminders(workpack_id)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.notification_id == missing.notification_id)
+        .unwrap();
+    assert_eq!(row.status, NotificationStatus::Escalated);
+    assert_eq!(push.sent().len(), 1, "the due push, and no Authority email");
+}
+
+#[test]
+fn n_03_a_due_in_app_milestone_reminder_raises_an_alert() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority
+        .app()
+        .execute(
+            workpack_id,
+            EventBody::MilestoneSet(MilestoneSet {
+                milestone_id: id(70),
+                name: text("Internal HSE review"),
+                due_at: ts("2027-02-20T12:00:00Z"),
+                channels: BTreeSet::from([Channel::InApp]),
+            }),
+        )
+        .unwrap();
+    deliver(&team.authority, &[], ts(CONFIRMED_AT));
+    assert!(
+        team.authority.app().my_in_app_alerts(workpack_id).unwrap().iter().all(|alert| alert.code != "N-03"),
+        "the milestone is not due yet"
+    );
+
+    deliver(&team.authority, &[], ts("2027-02-20T12:00:00Z"));
+    let alerts = team.authority.app().my_in_app_alerts(workpack_id).unwrap();
+    assert!(alerts.iter().any(|alert| alert.code == "N-03"), "{alerts:?}");
+    let rows = team.authority.app().reminders(workpack_id).unwrap();
+    let due = rows
+        .iter()
+        .find(|row| row.slot.channel == Channel::InApp && row.slot.scheduled_at == ts("2027-02-20T12:00:00Z"))
+        .unwrap();
+    assert_eq!(due.status, NotificationStatus::Sent, "{due:?}");
+}
+
+#[test]
+fn n_03_a_due_os_milestone_reminder_is_claimed_and_shown_in_the_app() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority
+        .app()
+        .execute(
+            workpack_id,
+            EventBody::MilestoneSet(MilestoneSet {
+                milestone_id: id(71),
+                name: text("Internal commercial review"),
+                due_at: ts("2027-02-20T12:00:00Z"),
+                channels: BTreeSet::from([Channel::Os]),
+            }),
+        )
+        .unwrap();
+    deliver(&team.authority, &[], ts(CONFIRMED_AT));
+
+    deliver(&team.authority, &[], ts("2027-02-20T12:00:00Z"));
+    let alerts = team.authority.app().my_in_app_alerts(workpack_id).unwrap();
+    assert!(alerts.iter().any(|alert| alert.code == "N-03"), "{alerts:?}");
+    let rows = team.authority.app().reminders(workpack_id).unwrap();
+    let due = rows
+        .iter()
+        .find(|row| row.slot.channel == Channel::Os && row.slot.scheduled_at == ts("2027-02-20T12:00:00Z"))
+        .unwrap();
+    assert_eq!(due.status, NotificationStatus::Sent, "{due:?}");
 }
 
 #[test]
@@ -357,7 +527,7 @@ fn e_02_a_tick_for_one_tender_never_touches_another_tenders_reminders() {
 }
 
 fn open_window(pc: &mut Pc, every: Duration, email: &Arc<FakeRoute>) -> (Arc<App>, WindowTick) {
-    let app = Arc::new(pc.app.take().unwrap());
+    let app = pc.app.take().unwrap();
     let routes: Routes = vec![(Route::Email, email.clone())];
     let window = WindowTick::start(app.clone(), every, routes, addresses(pc)).unwrap();
     (app, window)
@@ -397,7 +567,57 @@ fn adr_0047_the_window_sends_a_reminder_due_when_it_opens_and_stops_at_once_when
     let closing = Instant::now();
     close_window(&mut team.authority, app, window);
     assert!(closing.elapsed() < Duration::from_secs(10), "closing waited {:?} for the next pass", closing.elapsed());
-    assert_eq!(email.sent(), [email_at_d7()]);
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
+}
+
+/// ADR-0047: a pass whose sync cannot reach the share still runs the due check.
+#[test]
+fn adr_0047_a_pass_whose_sync_cannot_reach_the_share_still_sends_the_due_reminder() {
+    let mut team = Team::enrolled();
+    open_tender(&team);
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+    deliver(&team.authority, &[&email], ts(CONFIRMED_AT));
+    team.authority.set_clock(plus(D7, MINUTE));
+    let unmounted = team.root.path().join("share-not-mounted");
+    team.authority.restart_with_workpack_dir(&unmounted);
+
+    let (app, window) = open_window(&mut team.authority, Duration::from_hours(1), &email);
+    wait_for("send the reminder while the share is gone", || !email.sent().is_empty());
+    let status = app.sync_status().unwrap();
+    close_window(&mut team.authority, app, window);
+    assert!(!status.online, "the unmounted share is offline: {status:?}");
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
+}
+
+/// ADR-0047: a pass whose sync fails still runs the due check.
+#[test]
+fn adr_0047_a_pass_whose_sync_fails_still_sends_the_due_reminder() {
+    let mut team = Team::enrolled();
+    open_tender(&team);
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+    deliver(&team.authority, &[&email], ts(CONFIRMED_AT));
+    team.authority.set_clock(plus(D7, MINUTE));
+    // unshare -rn maps this process to uid 0, and root can still write a read-only directory.
+    // A directory in place of local.json makes the sync's save fail for every uid.
+    let path = team.authority.data_dir.join("local.json");
+    let backup = team.authority.data_dir.join("local.json.bak");
+    if path.exists() {
+        std::fs::rename(&path, &backup).unwrap();
+    }
+    std::fs::create_dir(&path).unwrap();
+
+    let (app, window) = open_window(&mut team.authority, Duration::from_hours(1), &email);
+    wait_for("send the reminder after the sync failed", || !email.sent().is_empty());
+    let pass = after_the_first_pass(&app);
+    window.stop();
+    assert!(Arc::try_unwrap(app).is_ok(), "the tick still holds the app");
+    std::fs::remove_dir(&path).unwrap();
+    if backup.exists() {
+        std::fs::rename(&backup, &path).unwrap();
+    }
+    team.authority.restart();
+    assert_eq!(pass.failure, Some(CommandError::new(ErrorCode::Unavailable)), "{pass:?}");
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
 }
 
 fn after_the_first_pass(app: &App) -> PassView {
@@ -462,9 +682,1094 @@ fn adr_0047_while_the_window_is_open_it_syncs_and_sends_a_reminder_that_comes_du
     let ten_more_passes_at_the_due_time = Duration::from_millis(200);
     std::thread::sleep(ten_more_passes_at_the_due_time);
     close_window(&mut team.authority, app, window);
-    assert_eq!(email.sent(), [email_at_d7()], "sent once");
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email and the Authority email, each once");
     let rows = team.authority.app().reminders(workpack_id).unwrap();
     let sent = rows.iter().find(|r| r.status == NotificationStatus::Sent).unwrap();
     let logged = team.authority.app().reminder_log(sent.notification_id).unwrap();
     assert!(!logged[0].late, "sent on time");
+}
+
+#[test]
+fn n_01_the_authority_pc_sends_the_bid_manager_reminder_after_both_pcs_save_addresses() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority
+        .app()
+        .save_notification_settings_view(Some("authority@example.org"), None, None, "Africa/Lagos", false)
+        .unwrap();
+    team.bid_manager
+        .app()
+        .save_notification_settings_view(Some("bid@example.org"), None, None, "Africa/Lagos", true)
+        .unwrap();
+    let shared =
+        std::fs::read_to_string(team.workpack_dir.join(format!("alert-address-{}.json", team.bid_manager.key_id)))
+            .unwrap();
+    assert!(
+        !shared.contains("bid@example.org"),
+        "the shared folder must not hold the Bid Manager address in the clear"
+    );
+    team.sync_all();
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    team.authority.app().deliver_due(&routes, &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let sent = team.authority.app().deliver_due(&routes, &Addresses::new(), plus(SLOTS[0], MINUTE)).unwrap();
+
+    let recipients: Vec<_> = email.sent().into_iter().map(|(address, _)| address).collect();
+    assert!(
+        recipients.iter().any(|address| address == "authority@example.org"),
+        "the Authority reminder must use the address saved on the Authority PC: {recipients:?}"
+    );
+    assert!(
+        recipients.iter().any(|address| address == "bid@example.org"),
+        "the opted-in Bid Manager reminder must leave the Authority PC: {recipients:?}"
+    );
+    assert!(
+        sent.iter().any(|delivery| delivery.channel == Channel::Email && delivery.outcome.is_ok()),
+        "at least one email reminder must be recorded as sent on {workpack_id}"
+    );
+}
+
+#[test]
+fn n_01_a_tampered_bid_manager_address_file_is_not_used() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    team.authority
+        .app()
+        .save_notification_settings_view(Some("authority@example.org"), None, None, "Africa/Lagos", false)
+        .unwrap();
+    team.bid_manager
+        .app()
+        .save_notification_settings_view(Some("bid@example.org"), None, None, "Africa/Lagos", true)
+        .unwrap();
+    let path = team.workpack_dir.join(format!("alert-address-{}.json", team.bid_manager.key_id));
+    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["signature"] = serde_json::Value::String("A".repeat(88));
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    team.authority.app().deliver_due(&routes, &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    team.authority.app().deliver_due(&routes, &Addresses::new(), plus(SLOTS[0], MINUTE)).unwrap();
+    let recipients: Vec<_> = email.sent().into_iter().map(|(address, _)| address).collect();
+    assert!(
+        recipients.iter().any(|address| address == "authority@example.org"),
+        "the Authority reminder still leaves: {recipients:?}"
+    );
+    assert!(
+        recipients.iter().all(|address| address != "bid@example.org"),
+        "a tampered Bid Manager address must not be used: {recipients:?}"
+    );
+}
+
+#[test]
+fn n_01_the_authority_saves_reminder_routes_without_returning_the_password() {
+    let team = Team::enrolled();
+    let saved = team
+        .authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            smtp_host: Some("smtp.example.org".to_owned()),
+            smtp_port: Some(587),
+            smtp_user: Some("alerts".to_owned()),
+            smtp_pass: Some("secret-pass".to_owned()),
+            smtp_from: Some("alerts@example.org".to_owned()),
+            ntfy_url: Some("https://ntfy.example.org".to_owned()),
+            ntfy_token: Some("token".to_owned()),
+            sms_url: Some("http://192.168.1.20:8080".to_owned()),
+            sms_user: Some("sms".to_owned()),
+            sms_pass: Some("sms-pass".to_owned()),
+            modem_port: None,
+            sms_order: None,
+        })
+        .unwrap();
+    assert_eq!(saved.smtp_host.as_deref(), Some("smtp.example.org"));
+    assert!(saved.smtp_password_set);
+    assert!(saved.ntfy_token_set);
+    assert!(saved.sms_password_set);
+    let routes = team.authority.app().configured_notification_routes();
+    assert!(routes.iter().any(|(route, _)| *route == Route::Email));
+    assert!(routes.iter().any(|(route, _)| *route == Route::Push));
+    assert!(routes.iter().any(|(route, _)| *route == Route::SmsAndroid));
+    let error = team.hse_lead.app().notification_routes_view().unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotAllowed);
+    let missing = team.authority.app().test_notification_route_view("fax").unwrap_err();
+    assert_eq!(missing.code, ErrorCode::Invalid);
+}
+
+#[test]
+fn n_01_the_authority_test_send_reaches_the_saved_push_route() {
+    let team = Team::enrolled();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut headers = Vec::new();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            headers.push(header.to_owned());
+        }
+        let length = headers
+            .iter()
+            .find(|header| header.to_ascii_lowercase().starts_with("content-length:"))
+            .and_then(|header| header.split_once(':'))
+            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let reply = r#"{"id":"testSend1"}"#;
+        let mut stream = stream;
+        write!(
+            stream,
+            "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        (line, headers, String::from_utf8(body).unwrap())
+    });
+    team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            ntfy_url: Some(base),
+            ntfy_token: Some("token".to_owned()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    assert!(team.authority.app().test_notification_route_view("push").unwrap());
+    let (request_line, headers, body) = server.join().unwrap();
+    assert!(request_line.starts_with("POST /authority-phone-token "), "{request_line}");
+    assert!(
+        headers.iter().any(|header| header.eq_ignore_ascii_case("authorization: Bearer token")),
+        "the saved ntfy token must leave with the test send: {headers:?}"
+    );
+    assert!(body.contains("KotevIQ route check"), "{body}");
+}
+
+#[derive(Debug)]
+struct NtfyCall {
+    method: String,
+    path: String,
+    headers: Vec<String>,
+}
+
+fn ntfy_standin() -> (String, Arc<Mutex<Vec<NtfyCall>>>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).ok();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let mut headers = Vec::new();
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        if header == "\r\n" || header.is_empty() {
+                            break;
+                        }
+                        headers.push(header);
+                    }
+                    let length = headers
+                        .iter()
+                        .find(|header| header.to_ascii_lowercase().starts_with("content-length:"))
+                        .and_then(|header| header.split_once(':'))
+                        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = vec![0; length];
+                    if length > 0 {
+                        reader.read_exact(&mut body).unwrap();
+                    }
+                    let mut parts = line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_owned();
+                    let path = parts.next().unwrap_or("").to_owned();
+                    recorded.lock().unwrap().push(NtfyCall { method, path, headers });
+                    let reply = r#"{"id":"staged1"}"#;
+                    let mut stream = stream;
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .unwrap();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (base, calls, server)
+}
+
+fn header_value<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
+    headers.iter().find_map(|header| {
+        let (key, value) = header.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then_some(value.trim())
+    })
+}
+
+#[test]
+fn n_01_a_tick_stages_push_copies_on_ntfy_and_writes_the_calendar() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (base, calls, _server) = ntfy_standin();
+    team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            ntfy_url: Some(base),
+            ntfy_token: Some("token".to_owned()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+
+    let recorded = calls.lock().unwrap();
+    let posts: Vec<_> = recorded.iter().filter(|call| call.method == "POST").collect();
+    assert_eq!(posts.len(), 5, "one staged push copy per N-01 slot: {posts:?}");
+    assert!(posts.iter().all(|call| call.path == format!("/{PUSH}")), "{posts:?}");
+    assert!(posts.iter().all(|call| header_value(&call.headers, "x-delay").is_some()), "{posts:?}");
+    assert!(posts.iter().all(|call| header_value(&call.headers, "x-sequence-id").is_some()), "{posts:?}");
+    drop(recorded);
+
+    let calendar = team.authority.data_dir.join("calendars").join(format!("{workpack_id}.ics"));
+    let ics = std::fs::read_to_string(&calendar).unwrap();
+    assert!(ics.contains("BEGIN:VCALENDAR"), "{ics}");
+    assert!(ics.contains("SEQUENCE:0"), "{ics}");
+
+    let live = team.authority.app().staged_triggers(workpack_id).unwrap();
+    assert_eq!(live.iter().filter(|row| row.kind == StagedKind::Ntfy).count(), 5, "{live:?}");
+    assert_eq!(live.iter().filter(|row| row.kind == StagedKind::Ics).count(), 1, "{live:?}");
+}
+
+#[test]
+fn e_02_a_moved_deadline_withdraws_every_staged_ntfy_copy() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (base, calls, _server) = ntfy_standin();
+    team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            ntfy_url: Some(base),
+            ntfy_token: Some("token".to_owned()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let before: Vec<String> = team
+        .authority
+        .app()
+        .staged_triggers(workpack_id)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == StagedKind::Ntfy)
+        .map(|row| row.external_ref)
+        .collect();
+    assert_eq!(before.len(), 5, "{before:?}");
+
+    let moved = Deadline { at: ts("2027-03-24T15:00:00Z"), tz: tz("Africa/Lagos") };
+    team.authority
+        .app()
+        .execute(
+            workpack_id,
+            EventBody::DeadlineChanged(DeadlineChanged { change_id: id(42), deadline: moved, source_doc_id: None }),
+        )
+        .unwrap();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-02T09:00:00Z")).unwrap();
+
+    let recorded = calls.lock().unwrap();
+    for sequence in &before {
+        assert!(
+            recorded.iter().any(|call| call.method == "DELETE" && call.path == format!("/{PUSH}/{sequence}")),
+            "moved deadline must withdraw {sequence}: {recorded:?}"
+        );
+    }
+    drop(recorded);
+
+    let live = team.authority.app().staged_triggers(workpack_id).unwrap();
+    let live_ntfy: Vec<_> =
+        live.iter().filter(|row| row.kind == StagedKind::Ntfy).map(|row| row.external_ref.clone()).collect();
+    assert_eq!(live_ntfy.len(), 5, "{live_ntfy:?}");
+    assert!(live_ntfy.iter().all(|sequence| !before.contains(sequence)), "old copies stay withdrawn: {live_ntfy:?}");
+
+    let ics =
+        std::fs::read_to_string(team.authority.data_dir.join("calendars").join(format!("{workpack_id}.ics"))).unwrap();
+    assert!(ics.contains("SEQUENCE:1"), "{ics}");
+}
+
+#[test]
+fn fr_32_the_authority_switches_sms_on_for_the_last_72_hours() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    assert!(
+        !team.authority.app().sms_enabled_view().unwrap().enabled,
+        "SMS stays off until the Authority switches it on"
+    );
+    let refused = team.hse_lead.app().set_sms_enabled_view(true).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotAllowed);
+
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let before = team.authority.app().reminders(workpack_id).unwrap();
+    assert!(
+        before.iter().all(|row| row.slot.channel != Channel::Sms),
+        "SMS stays unplanned while the switch is off: {before:#?}"
+    );
+
+    let saved = team.authority.app().set_sms_enabled_view(true).unwrap();
+    assert!(saved.enabled);
+    assert!(team.authority.app().sms_enabled_view().unwrap().enabled);
+
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let planned = team.authority.app().reminders(workpack_id).unwrap();
+    assert!(
+        planned.iter().any(|row| row.slot.channel == Channel::Sms),
+        "SMS is planned once the Authority switches it on: {planned:#?}"
+    );
+
+    let sent = team.authority.app().deliver_due(&[], &Addresses::new(), plus(SLOTS[2], MINUTE)).unwrap();
+    assert!(
+        sent.iter().any(|delivery| delivery.channel == Channel::Sms),
+        "SMS joins from D-3 once the Authority switches it on: {sent:#?}"
+    );
+}
+
+#[cfg(unix)]
+struct ChildGuard(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+fn pty_modem(received: &std::path::Path) -> (String, ChildGuard) {
+    pty_modem_with_csq(received, "18,99")
+}
+
+#[cfg(unix)]
+#[test]
+fn route_b_a_due_sms_leaves_through_the_saved_modem_port() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let received = team.authority.data_dir.join("modem-received.txt");
+    let (port, _modem) = pty_modem(&received);
+    team.authority
+        .app()
+        .save_notification_settings_view(None, None, Some("+2348012345678"), "Africa/Lagos", false)
+        .unwrap();
+    team.authority.app().set_sms_enabled_view(true).unwrap();
+    let saved = team
+        .authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            modem_port: Some(port.clone()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    assert_eq!(saved.modem_port.as_deref(), Some(port.as_str()));
+    assert!(
+        team.authority.app().configured_notification_routes().iter().any(|(route, _)| *route == Route::SmsModem),
+        "saving a modem port must build SMS route B"
+    );
+
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let routes = team.authority.app().configured_notification_routes();
+    let route_refs: Vec<(Route, &dyn NotificationRoute)> =
+        routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+    let sent = team.authority.app().deliver_due(&route_refs, &Addresses::new(), plus(SLOTS[2], MINUTE)).unwrap();
+    let sms = sent.iter().find(|delivery| delivery.channel == Channel::Sms).expect("D-3 SMS");
+    assert!(sms.outcome.is_ok(), "the due SMS must leave through the modem: {sms:#?}");
+    let logged = team.authority.app().reminder_log(sms.notification_id).unwrap();
+    assert_eq!(logged[0].route.as_deref(), Some("sms_modem"));
+    let body = std::fs::read_to_string(&received).unwrap();
+    assert!(body.contains("Action needed in KotevIQ"), "{body}");
+    assert!(body.contains("Gas Pipeline EPC"), "{body}");
+    let _ = workpack_id;
+}
+
+fn android_gateway_standin() -> (String, thread::JoinHandle<(String, Vec<String>, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        loop {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut headers = Vec::new();
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                let header = header.trim_end();
+                if header.is_empty() {
+                    break;
+                }
+                headers.push(header.to_owned());
+            }
+            let length = headers
+                .iter()
+                .find(|header| header.to_ascii_lowercase().starts_with("content-length:"))
+                .and_then(|header| header.split_once(':'))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0; length];
+            if length > 0 {
+                reader.read_exact(&mut body).unwrap();
+            }
+            let mut stream = stream;
+            if line.starts_with("GET /health ") {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                continue;
+            }
+            let reply = r#"{"id":"smsA1"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            return (line, headers, String::from_utf8(body).unwrap());
+        }
+    });
+    (base, server)
+}
+
+#[test]
+fn route_a_a_due_sms_leaves_through_the_saved_android_gateway() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (base, server) = android_gateway_standin();
+    team.authority
+        .app()
+        .save_notification_settings_view(None, None, Some("+2348012345678"), "Africa/Lagos", false)
+        .unwrap();
+    team.authority.app().set_sms_enabled_view(true).unwrap();
+    let saved = team
+        .authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            sms_url: Some(base.clone()),
+            sms_user: Some("sms".to_owned()),
+            sms_pass: Some("sms-pass".to_owned()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    assert_eq!(saved.sms_url.as_deref(), Some(base.as_str()));
+    assert!(
+        team.authority.app().configured_notification_routes().iter().any(|(route, _)| *route == Route::SmsAndroid),
+        "saving an Android gateway must build SMS route A"
+    );
+
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let routes = team.authority.app().configured_notification_routes();
+    let route_refs: Vec<(Route, &dyn NotificationRoute)> =
+        routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+    let sent = team.authority.app().deliver_due(&route_refs, &Addresses::new(), plus(SLOTS[2], MINUTE)).unwrap();
+    let sms = sent.iter().find(|delivery| delivery.channel == Channel::Sms).expect("D-3 SMS");
+    assert!(sms.outcome.is_ok(), "the due SMS must leave through the Android gateway: {sms:#?}");
+    let logged = team.authority.app().reminder_log(sms.notification_id).unwrap();
+    assert_eq!(logged[0].route.as_deref(), Some("sms_android"));
+    let (request_line, headers, body) = server.join().unwrap();
+    assert!(request_line.starts_with("POST /message "), "{request_line}");
+    assert!(
+        headers.iter().any(|header| header.to_ascii_lowercase().starts_with("authorization: basic ")),
+        "the saved gateway password must leave as Basic authentication: {headers:?}"
+    );
+    assert!(body.contains("+2348012345678"), "{body}");
+    assert!(body.contains("Action needed in KotevIQ"), "{body}");
+    assert!(body.contains("Gas Pipeline EPC"), "{body}");
+    let _ = workpack_id;
+}
+
+#[test]
+fn standby_a_bid_manager_pc_does_not_send_a_due_email_at_its_scheduled_time() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.sync_all();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    let sent =
+        team.bid_manager.app().deliver_due(&routes, &addresses(&team.authority), plus(SLOTS[0], MINUTE)).unwrap();
+    assert!(
+        email.sent().is_empty(),
+        "only the Authority PC sends a due email at its scheduled time: {:?}",
+        email.sent()
+    );
+    assert!(
+        sent.iter().all(|delivery| delivery.channel != Channel::Email),
+        "the Bid Manager PC must not record a due email send at the scheduled time: {sent:#?}"
+    );
+
+    let authority_email = FakeRoute::new(Route::Email, Channel::Email);
+    let authority_routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &authority_email)];
+    team.authority.app().deliver_due(&authority_routes, &addresses(&team.authority), plus(SLOTS[0], MINUTE)).unwrap();
+    assert!(
+        !authority_email.sent().is_empty(),
+        "the Authority PC still sends the due email at its scheduled time: {:?}",
+        authority_email.sent()
+    );
+    let _ = workpack_id;
+}
+
+#[test]
+fn standby_the_authority_names_a_second_pc() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.sync_all();
+    assert_eq!(
+        team.authority.app().standby_pc_view().unwrap().device_id,
+        None,
+        "no second PC is named until the Authority names one"
+    );
+    let named = team.bid_manager.app().device_id();
+    let refused = team.hse_lead.app().set_standby_pc_view(Some(named)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotAllowed);
+
+    let saved = team.authority.app().set_standby_pc_view(Some(named)).unwrap();
+    assert_eq!(saved.device_id, Some(named));
+    assert_eq!(team.authority.app().standby_pc_view().unwrap().device_id, Some(named));
+
+    team.sync_all();
+    assert_eq!(
+        team.bid_manager.app().standby_pc_view().unwrap().device_id,
+        Some(named),
+        "the named PC must see that the Authority named it"
+    );
+    let _ = workpack_id;
+}
+
+fn name_bid_manager_standby(team: &Team) {
+    let named = team.bid_manager.app().device_id();
+    team.authority.app().set_standby_pc_view(Some(named)).unwrap();
+    team.sync_all();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+}
+
+#[test]
+fn standby_the_named_pc_sends_a_due_email_after_15_minutes_with_no_authority_attempt() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.sync_all();
+    name_bid_manager_standby(&team);
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email), (Route::Push, &push)];
+    team.bid_manager.app().deliver_due(&routes, &addresses(&team.authority), plus(SLOTS[0], MINUTE)).unwrap();
+    assert!(
+        email.sent().is_empty() && push.sent().is_empty(),
+        "the named PC still waits at the scheduled time: {:?} {:?}",
+        email.sent(),
+        push.sent()
+    );
+
+    team.hse_lead.app().deliver_due(&routes, &addresses(&team.authority), plus(SLOTS[0], 15 * MINUTE)).unwrap();
+    assert!(
+        email.sent().is_empty() && push.sent().is_empty(),
+        "a PC the Authority did not name must not send: {:?} {:?}",
+        email.sent(),
+        push.sent()
+    );
+
+    team.bid_manager.app().deliver_due(&routes, &addresses(&team.authority), plus(SLOTS[0], 15 * MINUTE)).unwrap();
+    let payload =
+        ExternalPayload { tender_title: "Gas Pipeline EPC, Lot 2".into(), deadline: deadline(), days_remaining: 14 };
+    assert_eq!(email.sent(), [(EMAIL.to_owned(), payload.clone())]);
+    assert_eq!(push.sent(), [(PUSH.to_owned(), payload)]);
+    let _ = workpack_id;
+}
+
+#[test]
+fn standby_the_named_pc_does_not_send_after_15_minutes_when_the_authority_already_tried() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.sync_all();
+    name_bid_manager_standby(&team);
+
+    let authority_email = FakeRoute::new(Route::Email, Channel::Email);
+    let authority_push = FakeRoute::new(Route::Push, Channel::Push);
+    let authority_routes: Vec<(Route, &dyn NotificationRoute)> =
+        vec![(Route::Email, &authority_email), (Route::Push, &authority_push)];
+    team.authority.app().deliver_due(&authority_routes, &addresses(&team.authority), plus(SLOTS[0], MINUTE)).unwrap();
+    assert!(!authority_email.sent().is_empty(), "the Authority PC sends the due email on time");
+
+    let published = std::fs::read_to_string(
+        team.workpack_dir.join(format!("reminder-attempts-{}.json", team.authority.app().device_id())),
+    )
+    .unwrap();
+    for secret in [EMAIL, PUSH, "Gas Pipeline EPC", "Action needed in KotevIQ"] {
+        assert!(!published.contains(secret), "the published attempt record holds {secret}: {published}");
+    }
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email), (Route::Push, &push)];
+    team.bid_manager.app().deliver_due(&routes, &addresses(&team.authority), plus(SLOTS[0], 15 * MINUTE)).unwrap();
+    assert!(
+        email.sent().is_empty() && push.sent().is_empty(),
+        "the named PC must not send after the Authority already tried: {:?} {:?}",
+        email.sent(),
+        push.sent()
+    );
+    let _ = workpack_id;
+}
+
+#[test]
+fn standby_a_failed_authority_attempt_stops_the_named_pc() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.sync_all();
+    name_bid_manager_standby(&team);
+
+    let refused = PortError::new(PortErrorKind::Denied, "mailbox refused");
+    let authority_email = FakeRoute::scripted(Route::Email, Channel::Email, [Answer::Fail(refused)]);
+    let authority_push = FakeRoute::new(Route::Push, Channel::Push);
+    let authority_routes: Vec<(Route, &dyn NotificationRoute)> =
+        vec![(Route::Email, &authority_email), (Route::Push, &authority_push)];
+    team.authority.app().deliver_due(&authority_routes, &addresses(&team.authority), plus(SLOTS[0], MINUTE)).unwrap();
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email), (Route::Push, &push)];
+    team.bid_manager.app().deliver_due(&routes, &addresses(&team.authority), plus(SLOTS[0], 15 * MINUTE)).unwrap();
+    assert!(
+        email.sent().is_empty() && push.sent().is_empty(),
+        "a failed Authority attempt still stops the named PC: {:?} {:?}",
+        email.sent(),
+        push.sent()
+    );
+    let _ = workpack_id;
+}
+
+fn production_pass(pc: &Pc, now: UtcMillis) -> Vec<Delivery> {
+    let routes = pc.app().configured_notification_routes();
+    let route_refs: Vec<(Route, &dyn NotificationRoute)> =
+        routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+    pc.app().deliver_due(&route_refs, &Addresses::new(), now).unwrap()
+}
+
+#[test]
+fn sms_order_defaults_round_trips_and_rejects_invalid_order() {
+    let team = Team::enrolled();
+    let initial = team.authority.app().notification_routes_view().unwrap();
+    assert_eq!(initial.sms_order, ["sms_android", "sms_modem", "sms_aggregator"]);
+
+    let wanted = vec!["sms_modem".to_owned(), "sms_android".to_owned(), "sms_aggregator".to_owned()];
+    let saved = team
+        .authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            sms_order: Some(wanted.clone()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    assert_eq!(saved.sms_order, wanted);
+    assert_eq!(team.authority.app().notification_routes_view().unwrap().sms_order, wanted);
+
+    let kept = team.authority.app().save_notification_routes_view(&NotificationRoutesInput::default()).unwrap();
+    assert_eq!(kept.sms_order, wanted, "sms_order: None must preserve the saved order");
+
+    let zero_port = team
+        .authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            smtp_port: Some(0),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap_err();
+    assert_eq!(zero_port.code, ErrorCode::Invalid);
+
+    for bad in [
+        vec!["sms_modem".to_owned(), "sms_modem".to_owned(), "sms_aggregator".to_owned()],
+        vec!["sms_android".to_owned(), "sms_modem".to_owned()],
+        vec!["email".to_owned(), "sms_modem".to_owned(), "sms_aggregator".to_owned()],
+    ] {
+        let refused = team
+            .authority
+            .app()
+            .save_notification_routes_view(&NotificationRoutesInput {
+                sms_order: Some(bad),
+                ..NotificationRoutesInput::default()
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sms_order_the_authority_sets_modem_before_android_gateway() {
+    let team = Team::enrolled();
+    let _workpack_id = open_tender(&team);
+    let received = team.authority.data_dir.join("modem-priority.txt");
+    let (port, _modem) = pty_modem(&received);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let android_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_copy = android_hits.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_copy = stop.clone();
+    let server = thread::spawn(move || {
+        while !stop_copy.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    if line.starts_with("POST ") {
+                        hits_copy.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let mut stream = stream;
+                    let reply = r#"{"id":"smsA1"}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    team.authority
+        .app()
+        .save_notification_settings_view(None, None, Some("+2348012345678"), "Africa/Lagos", false)
+        .unwrap();
+    team.authority.app().set_sms_enabled_view(true).unwrap();
+    let saved = team
+        .authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            sms_url: Some(base),
+            sms_user: Some("sms".to_owned()),
+            sms_pass: Some("sms-pass".to_owned()),
+            modem_port: Some(port),
+            sms_order: Some(vec!["sms_modem".to_owned(), "sms_android".to_owned(), "sms_aggregator".to_owned()]),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    assert_eq!(saved.sms_order, ["sms_modem", "sms_android", "sms_aggregator"]);
+
+    let sms_routes: Vec<Route> = team
+        .authority
+        .app()
+        .configured_notification_routes()
+        .into_iter()
+        .map(|(route, _)| route)
+        .filter(|route| matches!(route, Route::SmsAndroid | Route::SmsModem | Route::SmsAggregator))
+        .collect();
+    assert_eq!(sms_routes, [Route::SmsModem, Route::SmsAndroid]);
+
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let routes = team.authority.app().configured_notification_routes();
+    let route_refs: Vec<(Route, &dyn NotificationRoute)> =
+        routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+    let sent = team.authority.app().deliver_due(&route_refs, &Addresses::new(), plus(SLOTS[2], MINUTE)).unwrap();
+    let sms = sent.iter().find(|delivery| delivery.channel == Channel::Sms).expect("D-3 SMS");
+    assert!(sms.outcome.is_ok(), "the due SMS must leave through the first route: {sms:#?}");
+    let logged = team.authority.app().reminder_log(sms.notification_id).unwrap();
+    assert_eq!(logged[0].route.as_deref(), Some("sms_modem"));
+    let body = std::fs::read_to_string(&received).unwrap();
+    assert!(body.contains("Action needed in KotevIQ"), "{body}");
+    assert_eq!(android_hits.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server.join();
+}
+
+#[cfg(unix)]
+fn pty_modem_with_csq(received: &std::path::Path, csq_line: &str) -> (String, ChildGuard) {
+    let script = r#"
+import os, pty, select, sys, termios
+out_path = sys.argv[1]
+csq = sys.argv[2]
+master, slave = pty.openpty()
+attrs = termios.tcgetattr(slave)
+attrs[3] = attrs[3] & ~termios.ECHO
+termios.tcsetattr(slave, termios.TCSANOW, attrs)
+print(os.ttyname(slave), flush=True)
+buf = b""
+text = b""
+awaiting = False
+while True:
+    ready, _, _ = select.select([master], [], [], 20)
+    if not ready:
+        break
+    chunk = os.read(master, 256)
+    if not chunk:
+        break
+    if awaiting:
+        text += chunk
+        if b"\x1a" in text:
+            open(out_path, "wb").write(text.split(b"\x1a", 1)[0])
+            os.write(master, b"\r\n+CMGS: 42\r\n\r\nOK\r\n")
+            awaiting = False
+            text = b""
+        continue
+    buf += chunk
+    while b"\r" in buf:
+        raw, buf = buf.split(b"\r", 1)
+        cmd = raw.decode()
+        if cmd in ("ATE0", "AT+CMGF=1", 'AT+CSCS="IRA"'):
+            os.write(master, b"\r\nOK\r\n")
+        elif cmd.startswith('AT+CMGS="+') and cmd.endswith('"'):
+            os.write(master, b"\r\n> ")
+            awaiting = True
+        elif cmd == "AT+CSQ":
+            os.write(master, f"\r\n+CSQ: {csq}\r\n\r\nOK\r\n".encode())
+        elif cmd:
+            os.write(master, b"\r\nERROR\r\n")
+"#;
+    let mut child = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(received)
+        .arg(csq_line)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+    (line.trim().to_owned(), ChildGuard(child))
+}
+
+type RecordedRequests = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+fn health_standin(
+    status_line: &'static str,
+) -> (String, RecordedRequests, Arc<std::sync::atomic::AtomicBool>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_copy = stop.clone();
+    let server = thread::spawn(move || {
+        while !stop_copy.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut headers = Vec::new();
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let header = header.trim_end();
+                        if header.is_empty() {
+                            break;
+                        }
+                        headers.push(header.to_owned());
+                    }
+                    recorded.lock().unwrap().push((line, headers));
+                    let mut stream = stream;
+                    let _ = write!(stream, "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (base, calls, stop, server)
+}
+
+#[cfg(unix)]
+#[test]
+fn sms_health_daily_check_runs_once_per_day_for_gateway_and_modem() {
+    let team = Team::enrolled();
+    let (base, calls, stop, server) = health_standin("200 OK");
+    let received = team.authority.data_dir.join("modem-health.txt");
+    let (port, _modem) = pty_modem_with_csq(&received, "18,99");
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            sms_url: Some(base.clone()),
+            sms_user: Some("sms".to_owned()),
+            sms_pass: Some("sms-secret".to_owned()),
+            modem_port: Some(port.clone()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+
+    let t0 = ts(CONFIRMED_AT);
+    let routes = team.authority.app().configured_notification_routes();
+    let route_refs: Vec<(Route, &dyn NotificationRoute)> =
+        routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+    team.authority.app().deliver_due(&route_refs, &Addresses::new(), t0).unwrap();
+    let health = team.authority.app().notification_routes_view().unwrap().sms_health;
+    assert_eq!(health.checked_at, Some(t0));
+    assert_eq!(health.android_gateway, RouteHealthStatus::Ok);
+    assert_eq!(health.modem, RouteHealthStatus::Ok);
+    assert_eq!(health.modem_signal, Some(18));
+    {
+        let seen = calls.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].0.starts_with("GET /health "), "{seen:?}");
+        assert!(seen[0].1.iter().any(|h| h.to_ascii_lowercase().starts_with("authorization: basic ")), "{seen:?}");
+    }
+
+    team.authority.app().deliver_due(&route_refs, &Addresses::new(), plus(CONFIRMED_AT, 60 * MINUTE)).unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 1, "daily check must wait 24 hours before running again");
+
+    let t1 = UtcMillis::new(t0.get() + SMS_HEALTH_CHECK_INTERVAL_MS).unwrap();
+    team.authority.app().deliver_due(&route_refs, &Addresses::new(), t1).unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 2, "daily check must run again after 24 hours");
+    assert_eq!(team.authority.app().notification_routes_view().unwrap().sms_health.checked_at, Some(t1));
+
+    let rolled_back = UtcMillis::new(t1.get() - SMS_HEALTH_CHECK_INTERVAL_MS - MINUTE).unwrap();
+    team.authority.app().deliver_due(&route_refs, &Addresses::new(), rolled_back).unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 3, "a backward clock step past 24 hours must re-run the check");
+    assert_eq!(team.authority.app().notification_routes_view().unwrap().sms_health.checked_at, Some(rolled_back));
+
+    let saved = std::fs::read_to_string(team.authority.data_dir.join("sms-health.json")).unwrap();
+    for secret in ["sms-secret", base.as_str(), port.as_str(), "+234"] {
+        assert!(!saved.contains(secret), "sms-health.json leaked {secret}: {saved}");
+    }
+
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            sms_url: Some(base),
+            sms_user: Some("sms".to_owned()),
+            modem_port: None,
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    let cleared = team.authority.app().notification_routes_view().unwrap().sms_health;
+    assert_eq!(cleared.checked_at, None, "changing modem_port must clear stale health state");
+    assert_eq!(cleared.modem, RouteHealthStatus::Unconfigured);
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server.join();
+}
+
+#[test]
+fn sms_health_check_reports_failures_and_refuses_non_authority() {
+    let team = Team::enrolled();
+    let refused = team.hse_lead.app().check_sms_health_view().unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotAllowed);
+
+    let (base, _calls, stop, server) = health_standin("503 Service Unavailable");
+    #[cfg(unix)]
+    let (port, _modem) = {
+        let received = team.authority.data_dir.join("modem-nosig.txt");
+        pty_modem_with_csq(&received, "99,99")
+    };
+    #[cfg(not(unix))]
+    let port = String::new();
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            sms_url: Some(base),
+            sms_user: Some("sms".to_owned()),
+            sms_pass: Some("sms-secret".to_owned()),
+            modem_port: (!port.is_empty()).then_some(port),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+
+    let health = team.authority.app().check_sms_health_view().unwrap();
+    assert!(health.checked_at.is_some());
+    assert_eq!(health.android_gateway, RouteHealthStatus::Failed);
+    #[cfg(unix)]
+    {
+        assert_eq!(health.modem, RouteHealthStatus::Failed);
+        assert_eq!(health.modem_signal, None);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = server.join();
+}
+
+#[test]
+fn standby_the_named_pc_sends_a_due_push_on_the_production_pass_after_15_minutes() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
+    let (base, calls, _server) = ntfy_standin();
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            ntfy_url: Some(base),
+            ntfy_token: Some("token".to_owned()),
+            ..NotificationRoutesInput::default()
+        })
+        .unwrap();
+    team.sync_all();
+    name_bid_manager_standby(&team);
+
+    let early = production_pass(&team.bid_manager, plus(SLOTS[0], MINUTE));
+    assert!(
+        early.iter().all(|delivery| delivery.channel != Channel::Push || delivery.outcome.is_err()),
+        "the named PC still waits at the scheduled time: {early:?}"
+    );
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| call.method != "POST" || header_value(&call.headers, "x-delay").is_some()),
+        "the named PC must not publish a due push at the scheduled time: {:?}",
+        calls.lock().unwrap()
+    );
+
+    let sent = production_pass(&team.bid_manager, plus(SLOTS[0], 15 * MINUTE));
+    let push = sent.iter().find(|delivery| delivery.channel == Channel::Push);
+    assert!(
+        push.is_some_and(|delivery| delivery.outcome.is_ok()),
+        "the named PC must send the due push on the production pass: {sent:?}"
+    );
+    let recorded = calls.lock().unwrap();
+    let due: Vec<_> = recorded
+        .iter()
+        .filter(|call| {
+            call.method == "POST" && call.path == format!("/{PUSH}") && header_value(&call.headers, "x-delay").is_none()
+        })
+        .collect();
+    assert_eq!(due.len(), 1, "the named PC must publish the due push once: {recorded:?}");
+    assert_eq!(header_value(&due[0].headers, "authorization"), Some("Bearer token"));
+    let shared = std::fs::read_to_string(team.workpack_dir.join("standby-delivery.json")).unwrap_or_default();
+    for secret in [PUSH, "token", "Gas Pipeline EPC"] {
+        assert!(!shared.contains(secret), "the shared standby delivery file holds {secret}: {shared}");
+    }
+    let _ = workpack_id;
 }

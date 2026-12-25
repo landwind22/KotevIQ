@@ -1,12 +1,22 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { type FormEvent, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AlertsDelivery, ScheduledAlert, TenderId } from "../../bindings/schema";
+import type {
+  AlertsDelivery,
+  NotificationRoutes,
+  NotificationSettings,
+  ScheduledAlert,
+  SmsEnabled,
+  SmsRouteKind,
+  StandbyPc,
+  TenderId,
+} from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant, type Language, zoneCity } from "../../shared/i18n/format";
+import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
 import { Chip, type ChipLook } from "../../shared/ui/chip";
-import { Field, SelectInput } from "../../shared/ui/field";
+import { CheckboxField, Field, SelectInput, TextInput } from "../../shared/ui/field";
 import {
   AlertIcon,
   BlockedIcon,
@@ -16,6 +26,7 @@ import {
   NoGoIcon,
   UnscoredIcon,
 } from "../../shared/ui/icons";
+import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 
@@ -74,7 +85,9 @@ function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language
           <dd className={`flex items-center gap-1.5 font-semibold ${si.n_17 ? "text-nogo" : "text-go"}`}>
             {si.n_17 ? <AlertIcon /> : <GoIcon />}
             {si.n_17
-              ? t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? t("alerts.contestedFallback") })
+              ? si.n_17_objects.length > 0
+                ? t("alerts.integrityN17Named", { objects: si.n_17_objects.join(", ") })
+                : t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? t("alerts.contestedFallback") })
               : t("alerts.integrityN17Ok")}
           </dd>
         </div>
@@ -136,6 +149,12 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
       </header>
 
       <Countdown deadline={alerts.deadline} userZone={session.time_zone} />
+
+      <NotificationSettingsPanel />
+
+      {session.role === "authority" && <SmsSwitchPanel />}
+      {session.role === "authority" && <StandbyPcPanel />}
+      {session.role === "authority" && <RouteSettingsPanel />}
 
       <div className="border border-rule-strong bg-sheet px-4 py-2.5 text-ink-2 text-sm">
         <p className="max-w-[var(--prose-measure)]">
@@ -315,5 +334,373 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
         )}
       </Panel>
     </div>
+  );
+}
+
+function NotificationSettingsPanel() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const { data: settings } = useSuspenseQuery({
+    queryKey: ["notification-settings"],
+    queryFn: () => api.notificationSettings(),
+  });
+  const [email, setEmail] = useState(settings.email ?? "");
+  const [push, setPush] = useState(settings.push_endpoint ?? "");
+  const [sms, setSms] = useState(settings.sms_number ?? "");
+  const [zone, setZone] = useState(settings.time_zone);
+  const [bidManager, setBidManager] = useState(settings.bid_manager);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.saveNotificationSettings({
+        email: email.trim() || null,
+        pushEndpoint: push.trim() || null,
+        smsNumber: sms.trim() || null,
+        timeZone: zone.trim(),
+        bidManager,
+      }),
+    onSuccess: (saved: NotificationSettings) => {
+      setEmail(saved.email ?? "");
+      setPush(saved.push_endpoint ?? "");
+      setSms(saved.sms_number ?? "");
+      setZone(saved.time_zone);
+      setBidManager(saved.bid_manager);
+      setNotice(t("alerts.settingsSaved"));
+      void queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
+    },
+  });
+
+  return (
+    <Panel title={t("alerts.settingsTitle")}>
+      <form
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          save.mutate();
+        }}
+        className="flex flex-col gap-3"
+      >
+        <Field label={t("alerts.emailLabel")}>
+          <TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.pushLabel")}>
+          <TextInput type="text" value={push} onChange={(e) => setPush(e.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smsLabel")}>
+          <TextInput type="text" value={sms} onChange={(e) => setSms(e.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.zoneLabel")}>
+          <TextInput type="text" value={zone} onChange={(e) => setZone(e.target.value)} className="w-full" />
+        </Field>
+        <CheckboxField label={t("alerts.bidManagerLabel")} checked={bidManager} onChange={setBidManager} />
+        <Button type="submit" disabled={save.isPending}>
+          {t("alerts.saveSettings")}
+        </Button>
+      </form>
+      <StatusRegion tone="go" message={notice} />
+    </Panel>
+  );
+}
+
+function SmsSwitchPanel() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const { data } = useSuspenseQuery({
+    queryKey: ["sms-enabled"],
+    queryFn: () => api.smsEnabled(),
+  });
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api.setSmsEnabled({ enabled }),
+    onSuccess: (saved: SmsEnabled) => {
+      setErrorMsg(null);
+      setNotice(saved.enabled ? t("alerts.smsOn") : t("alerts.smsOff"));
+      void queryClient.invalidateQueries({ queryKey: ["sms-enabled"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("alerts.smsSwitchFailed"));
+    },
+  });
+  return (
+    <Panel title={t("alerts.smsSwitchTitle")}>
+      <CheckboxField
+        label={t("alerts.smsSwitchLabel")}
+        checked={data.enabled}
+        onChange={(enabled) => save.mutate(enabled)}
+      />
+      <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={errorMsg} />
+    </Panel>
+  );
+}
+
+function StandbyPcPanel() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const { data: standby } = useSuspenseQuery({
+    queryKey: ["standby-pc"],
+    queryFn: () => api.standbyPc(),
+  });
+  const { data: directory } = useSuspenseQuery({
+    queryKey: ["directory"],
+    queryFn: () => api.directoryView(),
+  });
+  const [choice, setChoice] = useState(standby.device_id ?? "");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const candidates = directory.devices.filter((row) => row.status === "active" && row.role !== "authority");
+  const save = useMutation({
+    mutationFn: (deviceId: string | null) => api.setStandbyPc({ deviceId }),
+    onSuccess: (saved: StandbyPc) => {
+      setErrorMsg(null);
+      setChoice(saved.device_id ?? "");
+      setNotice(t("alerts.standbySaved"));
+      void queryClient.invalidateQueries({ queryKey: ["standby-pc"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("alerts.standbyFailed"));
+    },
+  });
+  return (
+    <Panel title={t("alerts.standbyTitle")}>
+      <Field label={t("alerts.standbyLabel")}>
+        <SelectInput value={choice} onChange={(event) => setChoice(event.target.value)} className="w-full">
+          <option value="">{t("alerts.standbyNone")}</option>
+          {candidates.map((row) => (
+            <option key={row.device_id} value={row.device_id}>
+              {row.role} {row.fingerprint_code}
+            </option>
+          ))}
+        </SelectInput>
+      </Field>
+      <Button type="button" disabled={save.isPending} onClick={() => save.mutate(choice === "" ? null : choice)}>
+        {t("alerts.standbySave")}
+      </Button>
+      <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={errorMsg} />
+    </Panel>
+  );
+}
+
+const SMS_ORDER_PRESETS = [
+  { key: "abc", labelKey: "alerts.smsOrderAbc", order: ["sms_android", "sms_modem", "sms_aggregator"] },
+  { key: "acb", labelKey: "alerts.smsOrderAcb", order: ["sms_android", "sms_aggregator", "sms_modem"] },
+  { key: "bac", labelKey: "alerts.smsOrderBac", order: ["sms_modem", "sms_android", "sms_aggregator"] },
+  { key: "bca", labelKey: "alerts.smsOrderBca", order: ["sms_modem", "sms_aggregator", "sms_android"] },
+  { key: "cab", labelKey: "alerts.smsOrderCab", order: ["sms_aggregator", "sms_android", "sms_modem"] },
+  { key: "cba", labelKey: "alerts.smsOrderCba", order: ["sms_aggregator", "sms_modem", "sms_android"] },
+] as const satisfies readonly {
+  key: string;
+  labelKey: string;
+  order: readonly [SmsRouteKind, SmsRouteKind, SmsRouteKind];
+}[];
+
+type SmsOrderPresetKey = (typeof SMS_ORDER_PRESETS)[number]["key"];
+
+function presetKeyFor(order: readonly SmsRouteKind[]): SmsOrderPresetKey {
+  return SMS_ORDER_PRESETS.find((preset) => preset.order.every((item, index) => item === order[index]))?.key ?? "abc";
+}
+
+function orderForPreset(key: string): SmsRouteKind[] {
+  const preset = SMS_ORDER_PRESETS.find((item) => item.key === key) ?? SMS_ORDER_PRESETS[0];
+  return [...preset.order];
+}
+
+function RouteSettingsPanel() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const { data: routes } = useSuspenseQuery({
+    queryKey: ["notification-routes"],
+    queryFn: () => api.notificationRoutes(),
+  });
+  const [smtpHost, setSmtpHost] = useState(routes.smtp_host ?? "");
+  const [smtpPort, setSmtpPort] = useState(routes.smtp_port === null ? "" : String(routes.smtp_port));
+  const [smtpUser, setSmtpUser] = useState(routes.smtp_user ?? "");
+  const [smtpPass, setSmtpPass] = useState("");
+  const [smtpFrom, setSmtpFrom] = useState(routes.smtp_from ?? "");
+  const [ntfyUrl, setNtfyUrl] = useState(routes.ntfy_url ?? "");
+  const [ntfyToken, setNtfyToken] = useState("");
+  const [smsUrl, setSmsUrl] = useState(routes.sms_url ?? "");
+  const [smsUser, setSmsUser] = useState(routes.sms_user ?? "");
+  const [smsPass, setSmsPass] = useState("");
+  const [modemPort, setModemPort] = useState(routes.modem_port ?? "");
+  const [smsOrderPreset, setSmsOrderPreset] = useState<string>(presetKeyFor(routes.sms_order));
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const apply = (saved: NotificationRoutes) => {
+    setSmtpHost(saved.smtp_host ?? "");
+    setSmtpPort(saved.smtp_port === null ? "" : String(saved.smtp_port));
+    setSmtpUser(saved.smtp_user ?? "");
+    setSmtpFrom(saved.smtp_from ?? "");
+    setNtfyUrl(saved.ntfy_url ?? "");
+    setSmsUrl(saved.sms_url ?? "");
+    setSmsUser(saved.sms_user ?? "");
+    setModemPort(saved.modem_port ?? "");
+    setSmsOrderPreset(presetKeyFor(saved.sms_order));
+    setSmtpPass("");
+    setNtfyToken("");
+    setSmsPass("");
+  };
+  const save = useMutation({
+    mutationFn: () => {
+      const port = smtpPort.trim();
+      return api.saveNotificationRoutes({
+        smtpHost: smtpHost.trim() || null,
+        smtpPort: port.length === 0 ? null : Number.parseInt(port, 10),
+        smtpUser: smtpUser.trim() || null,
+        smtpPass: smtpPass.trim() || null,
+        smtpFrom: smtpFrom.trim() || null,
+        ntfyUrl: ntfyUrl.trim() || null,
+        ntfyToken: ntfyToken.trim() || null,
+        smsUrl: smsUrl.trim() || null,
+        smsUser: smsUser.trim() || null,
+        smsPass: smsPass.trim() || null,
+        modemPort: modemPort.trim() || null,
+        smsOrder: orderForPreset(smsOrderPreset),
+      });
+    },
+    onSuccess: (saved) => {
+      setErrorMsg(null);
+      apply(saved);
+      setNotice(t("alerts.routesSaved"));
+      void queryClient.invalidateQueries({ queryKey: ["notification-routes"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("alerts.routesFailed"));
+    },
+  });
+  const test = useMutation({
+    mutationFn: (channel: string) => api.testNotificationRoute({ channel }),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("alerts.routeTested"));
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("alerts.routesFailed"));
+    },
+  });
+  const healthCheck = useMutation({
+    mutationFn: () => api.checkSmsHealth(),
+    onSuccess: () => {
+      setErrorMsg(null);
+      setNotice(t("alerts.smsHealthChecked"));
+      void queryClient.invalidateQueries({ queryKey: ["notification-routes"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("alerts.routesFailed"));
+    },
+  });
+  const health = routes.sms_health;
+  return (
+    <Panel title={t("alerts.routesTitle")}>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          save.mutate();
+        }}
+      >
+        <Field label={t("alerts.smtpHostLabel")}>
+          <TextInput value={smtpHost} onChange={(event) => setSmtpHost(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smtpPortLabel")}>
+          <TextInput value={smtpPort} onChange={(event) => setSmtpPort(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smtpUserLabel")}>
+          <TextInput value={smtpUser} onChange={(event) => setSmtpUser(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smtpPassLabel")}>
+          <TextInput
+            type="password"
+            value={smtpPass}
+            onChange={(event) => setSmtpPass(event.target.value)}
+            className="w-full"
+          />
+        </Field>
+        <Field label={t("alerts.smtpFromLabel")}>
+          <TextInput value={smtpFrom} onChange={(event) => setSmtpFrom(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.ntfyUrlLabel")}>
+          <TextInput value={ntfyUrl} onChange={(event) => setNtfyUrl(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.ntfyTokenLabel")}>
+          <TextInput
+            type="password"
+            value={ntfyToken}
+            onChange={(event) => setNtfyToken(event.target.value)}
+            className="w-full"
+          />
+        </Field>
+        <Field label={t("alerts.smsUrlLabel")}>
+          <TextInput value={smsUrl} onChange={(event) => setSmsUrl(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smsUserLabel")}>
+          <TextInput value={smsUser} onChange={(event) => setSmsUser(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smsPassLabel")}>
+          <TextInput
+            type="password"
+            value={smsPass}
+            onChange={(event) => setSmsPass(event.target.value)}
+            className="w-full"
+          />
+        </Field>
+        <Field label={t("alerts.modemPortLabel")}>
+          <TextInput value={modemPort} onChange={(event) => setModemPort(event.target.value)} className="w-full" />
+        </Field>
+        <Field label={t("alerts.smsOrderLabel")}>
+          <SelectInput
+            value={smsOrderPreset}
+            onChange={(event) => setSmsOrderPreset(event.target.value)}
+            className="w-full"
+          >
+            {SMS_ORDER_PRESETS.map((preset) => (
+              <option key={preset.key} value={preset.key}>
+                {t(preset.labelKey)}
+              </option>
+            ))}
+          </SelectInput>
+        </Field>
+        <p className="text-ink-2 text-sm">
+          {routes.smtp_password_set ? t("alerts.smtpPasswordSet") : t("alerts.smtpPasswordUnset")}
+        </p>
+        <Button type="submit" disabled={save.isPending}>
+          {t("alerts.saveRoutes")}
+        </Button>
+      </form>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" onClick={() => test.mutate("email")} disabled={test.isPending}>
+          {t("alerts.testEmail")}
+        </Button>
+        <Button type="button" onClick={() => test.mutate("push")} disabled={test.isPending}>
+          {t("alerts.testPush")}
+        </Button>
+        <Button type="button" onClick={() => test.mutate("sms")} disabled={test.isPending}>
+          {t("alerts.testSms")}
+        </Button>
+        <Button type="button" onClick={() => healthCheck.mutate()} disabled={healthCheck.isPending}>
+          {t("alerts.checkSmsHealth")}
+        </Button>
+      </div>
+      <div className="space-y-1 text-ink-2 text-sm">
+        <p>{t("alerts.smsHealthGateway", { status: t(`alerts.healthStatus.${health.android_gateway}`) })}</p>
+        <p>
+          {t("alerts.smsHealthModem", { status: t(`alerts.healthStatus.${health.modem}`) })}
+          {health.modem_signal === null ? "" : ` (${t("alerts.smsHealthSignal", { rssi: health.modem_signal })})`}
+        </p>
+      </div>
+      <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={errorMsg} />
+    </Panel>
   );
 }

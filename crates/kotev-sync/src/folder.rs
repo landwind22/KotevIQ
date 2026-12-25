@@ -11,7 +11,9 @@
 //! same way first, and a listing passes over a folder that something else replaced.
 //! A path is built only from the Work Pack ID and an [`ObjectName`], never from a listed name.
 
-use std::fs::{self, File, FileType, OpenOptions};
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
+use std::fs::{self, File, FileType};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,6 +81,11 @@ impl FolderTransport {
         let path = dir.join(file);
         Ok((dir, path))
     }
+
+    /// The last name of `name`, which is the file inside its kind folder.
+    fn file_name(name: &ObjectName) -> PortResult<&str> {
+        name.as_str().split_once('/').map(|(_, file)| file).ok_or(NOT_PLAIN)
+    }
 }
 
 impl Transport for FolderTransport {
@@ -88,16 +95,15 @@ impl Transport for FolderTransport {
         }
         let (dir, path) = self.locate(workpack_id, name, true)?;
         set_aside_unless(&path, FileType::is_file)?;
-        let temp = dir.join(temp_name());
-        let linked = write_new(&temp, bytes).and_then(|()| match fs::hard_link(&temp, &path) {
+        let file = Self::file_name(name)?;
+        let temp = temp_name();
+        let linked = write_new_in(&dir, &temp, bytes).and_then(|()| match link_in(&dir, &temp, file) {
             Ok(()) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
-            // shortcut: a filesystem without hard links (FAT, exFAT) cannot hold a Work Pack;
-            // add a create-new fallback if an organisation needs one.
-            Err(_) => Err(FOLDER_UNAVAILABLE),
+            Err(e) if e == OBJECT_EXISTS => Ok(false),
+            Err(e) => Err(e),
         });
         // The temporary name never parses as an object, so a leftover after a crash is ignored.
-        let _ = fs::remove_file(&temp);
+        let _ = remove_in(&dir, &temp);
         if linked? || read_bounded(&path, limit(name))? == bytes { Ok(()) } else { Err(OBJECT_EXISTS) }
     }
 
@@ -178,23 +184,59 @@ fn inside(error: &io::Error) -> PortError {
 }
 
 fn read_bounded(path: &Path, limit: usize) -> PortResult<Vec<u8>> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(OBJECT_MISSING),
-        Err(_) => return Err(FOLDER_UNAVAILABLE),
-    };
-    if !meta.file_type().is_file() {
+    let file = open_nofollow(path)?;
+    let opened = file.metadata().map_err(|_| FOLDER_UNAVAILABLE)?;
+    if !opened.file_type().is_file() {
         return Err(NOT_PLAIN);
     }
     let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
-    if meta.len() > limit_u64 {
+    if opened.len() > limit_u64 {
         return Err(OBJECT_TOO_LARGE);
     }
-    let file = File::open(path).map_err(|_| FOLDER_UNAVAILABLE)?;
     let mut bytes = Vec::new();
     // The file can grow between the size check and the read.
     file.take(limit_u64.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| FOLDER_UNAVAILABLE)?;
     if bytes.len() > limit { Err(OBJECT_TOO_LARGE) } else { Ok(bytes) }
+}
+
+/// Opens the last component without following a swapped parent or a swapped file (ADR-0054).
+fn open_nofollow(path: &Path) -> PortResult<File> {
+    #[cfg(unix)]
+    {
+        open_nofollow_unix(path)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|error| if error.kind() == ErrorKind::NotFound { OBJECT_MISSING } else { NOT_PLAIN })
+    }
+}
+
+#[cfg(unix)]
+fn open_nofollow_unix(path: &Path) -> PortResult<File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let parent = path.parent().ok_or(NOT_PLAIN)?;
+    let name = path.file_name().ok_or(NOT_PLAIN)?;
+    let dir = open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|error| map_open(error, NO_ACCESS))?;
+    let fd = openat(&dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|error| map_open(error, FOLDER_UNAVAILABLE))?;
+    Ok(File::from(fd))
+}
+
+#[cfg(unix)]
+fn map_open(error: rustix::io::Errno, refused: PortError) -> PortError {
+    if error == rustix::io::Errno::NOENT {
+        OBJECT_MISSING
+    } else if error == rustix::io::Errno::LOOP || error == rustix::io::Errno::NOTDIR {
+        NOT_PLAIN
+    } else if error == rustix::io::Errno::ACCESS || error == rustix::io::Errno::PERM {
+        refused
+    } else {
+        FOLDER_UNAVAILABLE
+    }
 }
 
 /// Renames what sits at `path` out of the listing, in the same folder, when `belongs` refuses its
@@ -219,9 +261,85 @@ fn aside_name() -> String {
     format!(".set-aside{}", temp_name())
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> PortResult<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| inside(&e))?;
+/// Writes `bytes` under `name` in `dir`. On Unix the parent is opened with `O_NOFOLLOW`, so a
+/// folder swapped for a link after the check does not receive the bytes (ADR-0054).
+fn write_new_in(dir: &Path, name: &str, bytes: &[u8]) -> PortResult<()> {
+    #[cfg(unix)]
+    {
+        write_new_in_unix(dir, name, bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        let path = dir.join(name);
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| inside(&e))?;
+        file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|_| FOLDER_UNAVAILABLE)
+    }
+}
+
+#[cfg(unix)]
+fn open_dir_nofollow(dir: &Path) -> PortResult<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    open(dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map(File::from)
+        .map_err(|error| map_open(error, NO_ACCESS))
+}
+
+#[cfg(unix)]
+fn write_new_in_unix(dir: &Path, name: &str, bytes: &[u8]) -> PortResult<()> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let folder = open_dir_nofollow(dir)?;
+    let fd = openat(
+        &folder,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|error| map_open(error, NO_ACCESS))?;
+    let mut file = File::from(fd);
     file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|_| FOLDER_UNAVAILABLE)
+}
+
+fn link_in(dir: &Path, from: &str, to: &str) -> PortResult<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, linkat};
+        let folder = open_dir_nofollow(dir)?;
+        match linkat(&folder, from, &folder, to, AtFlags::empty()) {
+            Ok(()) => Ok(()),
+            Err(rustix::io::Errno::EXIST) => Err(OBJECT_EXISTS),
+            // shortcut: a filesystem without hard links (FAT, exFAT) cannot hold a Work Pack;
+            // add a create-new fallback if an organisation needs one.
+            Err(_) => Err(FOLDER_UNAVAILABLE),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match fs::hard_link(dir.join(from), dir.join(to)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(OBJECT_EXISTS),
+            Err(_) => Err(FOLDER_UNAVAILABLE),
+        }
+    }
+}
+
+fn remove_in(dir: &Path, name: &str) -> PortResult<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, unlinkat};
+        let folder = open_dir_nofollow(dir)?;
+        match unlinkat(&folder, name, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+            Err(_) => Err(FOLDER_UNAVAILABLE),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match fs::remove_file(dir.join(name)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(FOLDER_UNAVAILABLE),
+        }
+    }
 }
 
 /// A name no other writer on this PC uses at the same time, and that never parses as an object.
@@ -231,4 +349,20 @@ fn temp_name() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     format!(".kotev-{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(all(test, unix))]
+mod write_tests {
+    use super::write_new_in;
+
+    #[test]
+    fn a_parent_folder_swapped_for_a_symlink_does_not_receive_the_put_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let linked = dir.path().join("events");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        assert!(write_new_in(&linked, "planted", b"outside-bytes").is_err());
+        assert!(!outside.join("planted").exists());
+    }
 }

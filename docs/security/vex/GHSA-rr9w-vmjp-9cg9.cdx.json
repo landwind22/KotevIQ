@@ -1,0 +1,28 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-25T00:00:00Z"
+  },
+  "vulnerabilities": [
+    {
+      "id": "GHSA-rr9w-vmjp-9cg9",
+      "source": {
+        "name": "GitHub Advisory Database",
+        "url": "https://github.com/advisories/GHSA-rr9w-vmjp-9cg9"
+      },
+      "description": "Pillow ImageMath integer division and modulo (DIV_I and MOD_I) can trigger a SIGFPE hardware exception on INT32_MIN with -1 (CVE-2026-137940). No fixed PyPI release exists yet beyond 13.0.0.",
+      "analysis": {
+        "state": "not_affected",
+        "justification": "code_not_reachable",
+        "detail": "pillow 13.0.0 is in worker/uv.lock only under optional docling and ocr extras, never installed in the base standard-library worker. KotevIQ's worker never imports PIL or calls ImageMath integer division or modulo. Review and delete when pillow ships a fixed release on PyPI."
+      },
+      "affects": [
+        {
+          "ref": "pkg:pypi/pillow@13.0.0"
+        }
+      ]
+    }
+  ]
+}

@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import { findDangling } from './check-doc-pointers.mjs';
 
 const repo = {
-  exists: (path) => ['docs/adr/README.md', 'crates/kotev-sync/src/round.rs', 'scripts'].includes(path),
+  exists: (path) =>
+    ['docs/adr/README.md', 'crates/kotev-sync/src/round.rs', 'fuzz/fuzz_targets/worker_reply.rs', 'scripts'].includes(
+      path,
+    ),
   words: new Set(['a_pull_takes_directories_first']),
 };
 const check = (text) => findDangling('docs/architecture/page.md', text, repo);
@@ -26,6 +29,13 @@ test('a path in code font must exist, and a line number after it is allowed', ()
   assert.deepEqual(check('`crates/kotev-sync/src/round.rs:758` and `scripts`.'), []);
   assert.deepEqual(check('`crates/kotev-sync/src/gone.rs`'), [
     'docs/architecture/page.md:1: path crates/kotev-sync/src/gone.rs',
+  ]);
+});
+
+test('a fuzz target path in code font must exist', () => {
+  assert.deepEqual(check('`fuzz/fuzz_targets/worker_reply.rs`'), []);
+  assert.deepEqual(check('`fuzz/fuzz_targets/gone.rs`'), [
+    'docs/architecture/page.md:1: path fuzz/fuzz_targets/gone.rs',
   ]);
 });
 

@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +51,20 @@ fn config(data_dir: &Path) -> Config {
     Config { data_dir: data_dir.to_path_buf(), workpack_dir: data_dir.join("workpacks") }
 }
 
+/// The data folder `--deliver-due` opens, and the environment variable that points the binary at it.
+fn headless_data_folder(root: &Path) -> (PathBuf, &'static str, PathBuf) {
+    if cfg!(windows) {
+        let local = root.join("local-app-data");
+        (local.join("KotevIQ"), "LOCALAPPDATA", local)
+    } else if cfg!(target_os = "macos") {
+        let home = root.join("home");
+        (home.join("Library/Application Support/KotevIQ"), "HOME", home)
+    } else {
+        let data_home = root.join("data-home");
+        (data_home.join("KotevIQ"), "XDG_DATA_HOME", data_home)
+    }
+}
+
 #[test]
 fn adr_0045_another_process_is_refused_while_one_holds_the_data_folder_and_a_crash_frees_it() {
     let root = tempfile::tempdir().unwrap();
@@ -78,6 +93,36 @@ fn adr_0045_another_process_is_refused_while_one_holds_the_data_folder_and_a_cra
         }
     };
     assert!(reopened.is_ok(), "the crashed holder still blocks the folder: {:?}", reopened.err());
+}
+
+#[test]
+fn adr_0045_a_headless_deliver_due_run_exits_75_when_the_data_folder_is_in_use() {
+    let root = tempfile::tempdir().unwrap();
+    let (data_dir, env_name, env_value) = headless_data_folder(root.path());
+    fs::create_dir_all(data_dir.join("workpacks")).unwrap();
+    let settings = serde_json::json!({ "workpack_dir": data_dir.join("workpacks") });
+    fs::write(data_dir.join("settings.json"), serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    let holder = App::open(&config(&data_dir), same_seeded_platform()).unwrap();
+    let busy = Command::new(env!("CARGO_BIN_EXE_kotev-desktop"))
+        .arg("--deliver-due")
+        .env(env_name, &env_value)
+        .output()
+        .unwrap();
+    assert_eq!(
+        busy.status.code(),
+        Some(75),
+        "a busy data folder must exit 75, got {:?} stderr {}",
+        busy.status.code(),
+        String::from_utf8_lossy(&busy.stderr)
+    );
+    drop(holder);
+    let free = Command::new(env!("CARGO_BIN_EXE_kotev-desktop"))
+        .arg("--deliver-due")
+        .env(env_name, &env_value)
+        .output()
+        .unwrap();
+    assert_ne!(free.status.code(), Some(75), "a free data folder must not exit 75");
 }
 
 #[test]

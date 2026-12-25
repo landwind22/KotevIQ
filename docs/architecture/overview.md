@@ -92,10 +92,9 @@ C-08, C-11, C-15, C-17) hold after any sequence of events.
    checks that the window's capability grants the command, and the isolation hook checks the
    shape of each argument: an identifier, a page number, or for enrolment a directory file and
    a code. The shell parses them and runs the plain-Rust command on `kotev_desktop::App` on a
-   blocking thread. No command of the window writes a tender event yet. The write operations are
-   functions of `App` that the tests call. Each goes through `WorkPackService`: `execute`, or
-   `create`, `rotate`, `execute_attested` or `reanchor` for an event that needs a key or an
-   attestation.
+   blocking thread. A write command of the window calls the same `App` functions the tests call.
+   Each goes through `WorkPackService`: `execute`, or `create`, `rotate`, `execute_attested` or
+   `reanchor` for an event that needs a key or an attestation.
 2. The service loads the Work Pack's events and folds them. The domain allows or refuses the
    new event.
 3. The service calls `WorkPackStore::commit` once. The store appends the event, adds an
@@ -187,13 +186,13 @@ product builds and runs in tests on a machine that cannot build a web view.
   ([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md)). Where
   there is none, the app does not start. One process at a time holds the data folder
   ([ADR-0045](../adr/ADR-0045-one-process-per-data-folder-and-a-sync-folds-only-work-packs-it-does-not-remember.md)).
-- The interface calls seven commands. Five read (`session`, `sync_status`, `authority_desk`,
-  `my_section`, `open_source`) and two belong to the enrolment screen (`this_pc`,
-  `pin_authority`,
-  [ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). All are plain functions that
-  return view types. The views carry
-  display strings and identifiers, never a path, and readiness arrives as basis points with its
-  band and thresholds. A failed command returns a code and a fixed sentence.
+- The interface calls the commands listed in `apps/desktop/src-tauri/build.rs`. Enrolment still
+  uses `this_pc` and `pin_authority`
+  ([ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). All are plain functions that
+  return view types. The views carry display strings and identifiers, never a path, and
+  readiness arrives as basis points with its band and thresholds. A failed command returns a
+  code and a fixed sentence. `scripts/check-capabilities.mjs` checks that the permission sets,
+  the shell handler and the isolation hook name the same commands.
 - The replies are committed as JSON fixtures that a Rust test and a Vitest test both check.
 - `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3), for while the window is
   closed. While it is open, the window runs the same pass, a sync and the due check, when it

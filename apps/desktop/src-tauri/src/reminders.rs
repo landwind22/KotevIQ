@@ -5,31 +5,44 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use kotev_app::ports::{LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult};
-use kotev_deadline::delivery::{Attempt, Route, after_failure, next_route};
+use kotev_app::ports::{
+    LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult, ReadinessCalculator as _,
+};
+use kotev_crypto::device::DeviceDirectory as _;
+use kotev_crypto::directory::DeviceStatus;
+use kotev_crypto::framing::Framed;
+use kotev_crypto::signature::Signature;
+use kotev_crypto::wrap::{open_bytes, seal_bytes};
+use kotev_deadline::delivery::{
+    Attempt, DEFAULT_SMS_ROUTES, NextStep, Route, after_failure, next_route, standby_may_send,
+};
 use kotev_deadline::plan::{
     Audience, NotificationRow, Recipient, Reminder, Slot, deadline_reminder_times, milestone_reminder_times,
 };
 use kotev_deadline::schedule::{LATE_AFTER_MS, Tick, tick};
-use kotev_domain::ids::{KeyId, NotificationId, WorkpackId};
+use kotev_domain::ids::{DeviceId, KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::Role;
-use kotev_domain::tender::Channel;
+use kotev_domain::tender::{Channel, TenderStatus};
 use kotev_domain::time::{TzName, UtcMillis};
 use kotev_notify::email::{SmtpConfig, SmtpRoute, SmtpSecurity};
 use kotev_notify::ics::{CalendarRequest, MilestoneEntry, calendar as render_ics};
+use kotev_notify::modem::ModemRoute;
 use kotev_notify::ntfy::NtfyRoute;
 use kotev_notify::sms_gateway::SmsGatewayRoute;
+use kotev_readiness::Rail;
 use kotev_store::{
-    InAppAlert, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StoredNotificationAddress,
+    InAppAlert, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StagedKind, StagedTrigger,
+    StoredNotificationAddress,
 };
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
@@ -49,6 +62,32 @@ pub const NO_ROUTE: PortError = PortError::new(PortErrorKind::NotFound, "no rout
 /// Where each key holder receives each external channel. The organisation keeps it; it is
 /// never synced.
 pub type Addresses = BTreeMap<(KeyId, Channel), String>;
+
+/// The signed-in key holder's local alert addresses, as the Alerts screen shows them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NotificationSettingsView {
+    pub email: Option<String>,
+    pub push_endpoint: Option<String>,
+    pub sms_number: Option<String>,
+    pub time_zone: String,
+    pub bid_manager: bool,
+}
+
+/// Whether the Authority has switched SMS on for this organisation (FR-32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SmsEnabledView {
+    pub enabled: bool,
+}
+
+/// The second PC the Authority named as the standby sender, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct StandbyPcView {
+    pub device_id: Option<DeviceId>,
+}
+
+fn clean_optional(value: Option<&str>) -> Option<String> {
+    value.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
 
 /// The routes a pass sends through, in the order each channel tries them.
 pub type Routes = Vec<(Route, Arc<dyn NotificationRoute>)>;
@@ -70,11 +109,15 @@ impl WindowTick {
     pub fn start(app: Arc<App>, every: Duration, routes: Routes, addresses: Addresses) -> io::Result<Self> {
         let (stop_when_dropped, stopped) = mpsc::channel::<()>();
         let thread = thread::Builder::new().name("kotev-window-tick".into()).spawn(move || {
-            let routes: Vec<(Route, &dyn NotificationRoute)> =
-                routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
             loop {
                 if app.check_unlocked().is_ok() {
-                    app.pass(&routes, &addresses);
+                    let owned = if routes.is_empty() { app.configured_notification_routes() } else { routes.clone() };
+                    let live: Vec<(Route, &dyn NotificationRoute)> =
+                        owned.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
+                    app.pass(&live, &addresses);
+                    if !crate::indexer::indexing_paused_on_battery() && !app.user_recently_active() {
+                        let _ = app.index_heritage_folders();
+                    }
                 }
                 if stopped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
                     break;
@@ -118,12 +161,12 @@ impl App {
         if !self.store_is_sealed() {
             *self.lock_last_clock_offset() = clock_offset;
             *self.lock_last_sync_offline() = offline;
-            *self.lock_last_pass() = Some(found);
+            *self.lock_last_pass() = Some(found.clone());
         }
         found
     }
 
-    /// Ticks every Work Pack at `now` and sends each external reminder that is due.
+    /// Ticks every Work Pack at `now` and sends each reminder that is due.
     ///
     /// `kotev_deadline::schedule::tick` reads one Work Pack's rows and decides: only for a
     /// confirmed deadline that has not passed, only to a recipient the audience still includes,
@@ -142,6 +185,12 @@ impl App {
         addresses: &Addresses,
         now: UtcMillis,
     ) -> Result<Vec<Delivery>, CommandError> {
+        self.collect_shared_alert_addresses();
+        self.collect_standby_pc();
+        if self.actor().is_ok_and(|actor| actor.role == Role::Authority) {
+            let _ = self.publish_standby_delivery();
+        }
+        self.collect_standby_delivery();
         let directory = self.org.current()?;
         let sms_enabled = self.store.org_policy()?.sms_enabled;
         let authority = directory.entries().iter().find(|e| e.role == Role::Authority).map(|e| e.key_id);
@@ -154,6 +203,14 @@ impl App {
                     first_failure.get_or_insert(failure);
                 }
             }
+        }
+        if self.publishes_reminder_attempts() {
+            let _ = self.publish_reminder_attempts();
+        }
+        self.maybe_run_daily_sms_health_check(now);
+        #[cfg(windows)]
+        if self.actor().is_ok_and(|actor| actor.role == Role::Authority) {
+            self.stage_os_task(now);
         }
         first_failure.map_or(Ok(deliveries), Err)
     }
@@ -195,42 +252,87 @@ impl App {
             decided = tick(&rows, &state, &audience, sms_enabled, now);
             self.apply(&decided, now)?;
         }
+        rows = self.reminders(workpack_id)?;
+        let sends_as_authority = self.actor().is_ok_and(|actor| actor.role == Role::Authority);
+        if sends_as_authority {
+            self.stage_outside_copies(workpack_id, &rows, &effective_addresses, now);
+        }
+        let sends_as_standby = self
+            .actor()
+            .ok()
+            .zip(self.store.org_policy().ok())
+            .is_some_and(|(actor, policy)| policy.standby_device == Some(actor.device_id));
+        let authority_device = self.org.current().ok().and_then(|directory| directory.authority_device());
         for due in decided.send {
             let Some(row) = rows.iter().find(|r| r.notification_id == due.notification_id) else { continue };
             let channel = row.slot.channel;
+            if matches!(channel, Channel::InApp | Channel::Os) {
+                if let Some(delivery) = self.deliver_local(workpack_id, row, due.late, &state, now)? {
+                    deliveries.push(delivery);
+                }
+                continue;
+            }
             if !channel.is_external() {
                 continue;
             }
-            let Some(claim) = self.store.claim_reminder(row.notification_id, now)? else { continue };
-            let mut attempts = self.attempts(row.notification_id)?;
-            let order: Vec<Route> =
-                routes.iter().filter(|(_, sender)| sender.channel() == channel).map(|(route, _)| *route).collect();
-            let target = next_route(channel, &order, &attempts)
-                .and_then(|next| routes.iter().find(|(route, _)| *route == next))
-                .zip(effective_addresses.get(&(row.slot.recipient, channel)));
-            let (route, outcome) = match target {
-                Some(((route, sender), address)) => (Some(*route), sender.send(address, &payload)),
-                None => (None, Err(NO_ROUTE)),
-            };
-            // shortcut: an escalation does not email the Authority (`NextStep::Escalate`), because
-            // no route for that email is configured; send it once the routes' settings exist.
-            let status = match (&outcome, route) {
-                (Ok(_), _) => NotificationStatus::Sent,
-                (Err(_), Some(route)) => {
-                    attempts.push(Attempt { device_id: self.device_id(), route, at: now });
-                    after_failure(NotificationStatus::Sending { claimed_at: now }, channel, &order, &attempts)?.status
-                }
-                // Nothing can carry it, so the Authority Desk has to show it now.
-                (Err(_), None) => NotificationStatus::Escalated,
-            };
-            let route = route.and_then(route_name);
-            let outcome_ref = outcome.as_deref().map_err(|error| *error);
-            let attempt = ReminderAttempt { route: route.as_deref(), late: due.late, outcome: outcome_ref };
-            self.store.record_reminder_attempt_by_device(claim, &attempt, status, Some(self.device_id()))?;
-            deliveries.push(Delivery { notification_id: row.notification_id, channel, late: due.late, outcome });
+            let standby_ok = sends_as_standby
+                && authority_device.is_some_and(|device| {
+                    standby_may_send(row, &self.authority_attempts_for(&row.dedupe_key()), device, now)
+                });
+            if !sends_as_authority && !standby_ok {
+                continue;
+            }
+            let send = ExternalSend { authority, routes, addresses: &effective_addresses, payload: &payload, now };
+            if let Some(delivery) = self.send_due_external(row, due.late, &send)? {
+                deliveries.push(delivery);
+            }
         }
         let _ = self.evaluate_in_app_alerts(workpack_id, now);
         Ok(deliveries)
+    }
+
+    fn send_due_external(
+        &self,
+        row: &NotificationRow,
+        late: bool,
+        send: &ExternalSend<'_>,
+    ) -> Result<Option<Delivery>, CommandError> {
+        let channel = row.slot.channel;
+        let Some(claim) = self.store.claim_reminder(row.notification_id, send.now)? else { return Ok(None) };
+        let mut attempts = self.attempts(row.notification_id)?;
+        let order: Vec<Route> =
+            send.routes.iter().filter(|(_, sender)| sender.channel() == channel).map(|(route, _)| *route).collect();
+        let target = next_route(channel, &order, &attempts)
+            .and_then(|next| send.routes.iter().find(|(route, _)| *route == next))
+            .zip(send.addresses.get(&(row.slot.recipient, channel)));
+        let (route, outcome) = match target {
+            Some(((route, sender), address)) => (Some(*route), sender.send(address, send.payload)),
+            None => (None, Err(NO_ROUTE)),
+        };
+        let mut email_authority = false;
+        let status = match (&outcome, route) {
+            (Ok(_), _) => NotificationStatus::Sent,
+            (Err(_), Some(route)) => {
+                attempts.push(Attempt { device_id: self.device_id(), route, at: send.now });
+                let after =
+                    after_failure(NotificationStatus::Sending { claimed_at: send.now }, channel, &order, &attempts)?;
+                email_authority = matches!(after.next, NextStep::Escalate { email_the_authority: true });
+                after.status
+            }
+            // Nothing can carry it, so the Authority Desk has to show it now.
+            (Err(_), None) => {
+                email_authority = channel != Channel::Email;
+                NotificationStatus::Escalated
+            }
+        };
+        if email_authority {
+            email_the_authority(send.authority, send.routes, send.addresses, send.payload);
+        }
+        let route = route.and_then(route_name);
+        let outcome_ref = outcome.as_deref().map_err(|error| *error);
+        let attempt = ReminderAttempt { route: route.as_deref(), late, outcome: outcome_ref };
+        self.store.record_reminder_attempt_by_device(claim, &attempt, status, Some(self.device_id()))?;
+        Ok(Some(Delivery { notification_id: row.notification_id, channel, late, outcome }))
     }
 
     /// Exports an RFC 5545 `.ics` calendar file for the tender's deadline and internal milestones (FR-30, E-02).
@@ -282,9 +384,7 @@ impl App {
                     acknowledged_at: None,
                     dedupe_key: format!("N-09/{}/{}", item.item_id, due),
                 };
-                if self.store.record_in_app_alert(&alert)? {
-                    added += 1;
-                }
+                added += self.raise_alert(&alert)?;
             }
         }
         let thirty_days_later =
@@ -311,9 +411,7 @@ impl App {
                         acknowledged_at: None,
                         dedupe_key: format!("N-20/{}/{exp}", req.req_id),
                     };
-                    if self.store.record_in_app_alert(&alert)? {
-                        added += 1;
-                    }
+                    added += self.raise_alert(&alert)?;
                 }
             }
         }
@@ -332,10 +430,144 @@ impl App {
                     acknowledged_at: None,
                     dedupe_key: format!("N-18/{workpack_id}/{}", until.get()),
                 };
-                if self.store.record_in_app_alert(&alert)? {
-                    added += 1;
-                }
+                added += self.raise_alert(&alert)?;
             }
+        }
+        added += self.raise_publish_and_status_alerts(workpack_id, &state, now)?;
+        Ok(added)
+    }
+
+    fn raise_publish_and_status_alerts(
+        &self,
+        workpack_id: WorkpackId,
+        state: &kotev_domain::state::TenderState,
+        now: UtcMillis,
+    ) -> PortResult<usize> {
+        let mut added = 0usize;
+        for section in state.sections.values() {
+            for version in &section.versions {
+                let alert = InAppAlert {
+                    alert_id: self.ids.next(),
+                    tender_id: Some(workpack_id),
+                    code: "N-05".to_owned(),
+                    recipient_key: None,
+                    summary: format!("A new version of the {:?} section was published", section.department),
+                    created_at: now,
+                    acknowledged_at: None,
+                    dedupe_key: format!("N-05/{workpack_id}/{}", version.version_id),
+                };
+                added += self.raise_alert(&alert)?;
+            }
+        }
+        let thresholds = self.store.org_policy()?.bands;
+        let readiness = Rail.compute(state, thresholds, now);
+        let snapshots = self.store.tender_readiness_snapshots(workpack_id)?;
+        if snapshots.len() >= 2 {
+            let previous = &snapshots[snapshots.len() - 2];
+            let latest = &snapshots[snapshots.len() - 1];
+            if previous.band != latest.band {
+                let alert = InAppAlert {
+                    alert_id: self.ids.next(),
+                    tender_id: Some(workpack_id),
+                    code: "N-06".to_owned(),
+                    recipient_key: None,
+                    summary: format!("Readiness band changed from {:?} to {:?}", previous.band, latest.band),
+                    created_at: now,
+                    acknowledged_at: None,
+                    dedupe_key: format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),
+                };
+                added += self.raise_alert(&alert)?;
+            }
+        }
+        if readiness.blocked {
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-07".to_owned(),
+                recipient_key: None,
+                summary: "A mandatory pass/fail requirement is unmet".to_owned(),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-07/{workpack_id}"),
+            };
+            added += self.raise_alert(&alert)?;
+        }
+        if state
+            .tender
+            .as_ref()
+            .is_some_and(|tender| tender.status == kotev_domain::tender::TenderStatus::WithAuthority)
+        {
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-12".to_owned(),
+                recipient_key: None,
+                summary: "The Authority is working on the combined draft".to_owned(),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-12/{workpack_id}"),
+            };
+            added += self.raise_alert(&alert)?;
+        }
+        added += self.raise_release_alerts(workpack_id, state, now)?;
+        if state.tender.as_ref().is_some_and(|tender| tender.key_epoch > 1) {
+            let epoch = state.tender.as_ref().map_or(1, |tender| tender.key_epoch);
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-13".to_owned(),
+                recipient_key: None,
+                summary: format!("The tender key moved to epoch {epoch}"),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-13/{workpack_id}/{epoch}"),
+            };
+            added += self.raise_alert(&alert)?;
+        }
+        Ok(added)
+    }
+
+    fn raise_alert(&self, alert: &InAppAlert) -> PortResult<usize> {
+        Ok(usize::from(self.store.record_in_app_alert(alert)?))
+    }
+
+    /// N-10 goes to every key holder. N-11 goes to the owner of each section (N-10, N-11).
+    fn raise_release_alerts(
+        &self,
+        workpack_id: WorkpackId,
+        state: &kotev_domain::state::TenderState,
+        now: UtcMillis,
+    ) -> PortResult<usize> {
+        let Some(tender) = state.tender.as_ref() else { return Ok(0) };
+        if !matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted) {
+            return Ok(0);
+        }
+        let mut added = 0usize;
+        let round = state.approvals.last().map_or(0, |approval| approval.round);
+        let released = InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: Some(workpack_id),
+            code: "N-10".to_owned(),
+            recipient_key: None,
+            summary: format!("Release approved for {}", tender.title),
+            created_at: now,
+            acknowledged_at: None,
+            dedupe_key: format!("N-10/{workpack_id}/{round}"),
+        };
+        added += self.raise_alert(&released)?;
+        let key_id = self.actor().map_err(|_| DATA_DIR_UNAVAILABLE)?.key_id;
+        for section in state.sections.values().filter(|section| section.owner_key_id == key_id) {
+            let review = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-11".to_owned(),
+                recipient_key: Some(section.owner_key_id),
+                summary: format!("Review the approved release for {}", tender.title),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-11/{workpack_id}/{round}/{}", section.section_id),
+            };
+            added += self.raise_alert(&review)?;
         }
         Ok(added)
     }
@@ -345,9 +577,156 @@ impl App {
         Ok(self.store.reminders(workpack_id)?.iter().map(engine_row).collect())
     }
 
+    /// Live copies of this Work Pack's reminders placed outside the app.
+    pub fn staged_triggers(&self, workpack_id: WorkpackId) -> PortResult<Vec<StagedTrigger>> {
+        self.store.live_staged_triggers(workpack_id)
+    }
+
     /// The attempts logged for one reminder, oldest first.
     pub fn reminder_log(&self, notification_id: NotificationId) -> PortResult<Vec<LoggedAttempt>> {
         self.store.reminder_log(notification_id)
+    }
+
+    /// Places layers 2 to 4 outside the app and withdraws copies whose rows are no longer due
+    /// to fire. A staging failure is left for the next tick.
+    fn stage_outside_copies(
+        &self,
+        workpack_id: WorkpackId,
+        rows: &[NotificationRow],
+        addresses: &Addresses,
+        now: UtcMillis,
+    ) {
+        let Ok(live) = self.store.live_staged_triggers(workpack_id) else { return };
+        let ntfy = self.configured_ntfy();
+        for copy in &live {
+            if copy.kind == StagedKind::Ics {
+                continue;
+            }
+            let still_needed = rows.iter().any(|row| {
+                row.notification_id == copy.notification_id
+                    && matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
+                    && row.slot.scheduled_at > now
+            });
+            if still_needed {
+                continue;
+            }
+            if copy.kind == StagedKind::Ntfy {
+                let Some(route) = ntfy.as_ref() else { continue };
+                let Some(row) = rows.iter().find(|row| row.notification_id == copy.notification_id) else { continue };
+                let Some(topic) = addresses.get(&(row.slot.recipient, Channel::Push)) else { continue };
+                if route.cancel(topic, &copy.external_ref).is_err() {
+                    continue;
+                }
+            }
+            #[cfg(windows)]
+            if copy.kind == StagedKind::OsToast && kotev_notify::windows::withdraw_toast(&copy.external_ref).is_err() {
+                continue;
+            }
+            #[cfg(windows)]
+            if copy.kind == StagedKind::OsTask {
+                continue;
+            }
+            let _ = self.store.withdraw_trigger(copy.kind, &copy.external_ref, now);
+        }
+
+        if let Some(route) = ntfy.as_ref() {
+            for row in rows.iter().filter(|row| {
+                row.slot.channel == Channel::Push
+                    && matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
+                    && row.slot.scheduled_at > now
+            }) {
+                let Some(topic) = addresses.get(&(row.slot.recipient, Channel::Push)) else { continue };
+                let sequence = row.notification_id.to_string();
+                let Ok(payload) = self.export_payload(workpack_id, now) else { continue };
+                if route.schedule(topic, &payload, row.slot.scheduled_at, &sequence).is_ok() {
+                    let _ = self.store.stage_trigger(row.notification_id, StagedKind::Ntfy, &sequence, now);
+                }
+            }
+        }
+
+        let Some(anchor) = rows
+            .iter()
+            .find(|row| matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. }))
+        else {
+            return;
+        };
+        let Ok(ics) = self.export_calendar_ics(workpack_id) else { return };
+        let dir = self.data_dir().join("calendars");
+        if crate::files::create_private_dir(&dir).is_err() {
+            return;
+        }
+        let path = dir.join(format!("{workpack_id}.ics"));
+        if crate::files::write_atomically(&path, ics.as_bytes()).is_err() {
+            return;
+        }
+        let uid = format!("{workpack_id}-deadline@kotev-iq");
+        let _ = self.store.stage_trigger(anchor.notification_id, StagedKind::Ics, &uid, now);
+
+        #[cfg(windows)]
+        self.stage_windows_toasts(rows, now);
+    }
+
+    #[cfg(windows)]
+    fn stage_windows_toasts(&self, rows: &[NotificationRow], now: UtcMillis) {
+        for row in rows.iter().filter(|row| {
+            matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
+                && row.slot.scheduled_at > now
+        }) {
+            let tag = kotev_notify::toast_tag(&row.dedupe_key());
+            let Ok(payload) = self.export_payload(row.slot.tender_id, row.slot.scheduled_at) else { continue };
+            let body = kotev_notify::external_message(&payload);
+            if kotev_notify::windows::stage_toast(&tag, &body, row.slot.scheduled_at).is_ok() {
+                let _ = self.store.stage_trigger(row.notification_id, StagedKind::OsToast, &tag, now);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn stage_os_task(&self, now: UtcMillis) {
+        let Ok(workpacks) = self.workpacks() else { return };
+        let mut next = None;
+        let mut anchor = None;
+        for workpack_id in workpacks {
+            let Ok(rows) = self.reminders(workpack_id) else { continue };
+            for row in rows {
+                if matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
+                    && row.slot.scheduled_at > now
+                    && next.is_none_or(|at| row.slot.scheduled_at < at)
+                {
+                    next = Some(row.slot.scheduled_at);
+                    anchor = Some(row.notification_id);
+                }
+            }
+        }
+        let Some(at) = next else {
+            let _ = kotev_notify::windows::withdraw_task();
+            let _ = self.store.withdraw_trigger(StagedKind::OsTask, kotev_notify::windows::TASK_NAME, now);
+            return;
+        };
+        let Ok(exe) = std::env::current_exe() else { return };
+        if kotev_notify::windows::stage_task(&exe, at).is_ok()
+            && let Some(notification_id) = anchor
+        {
+            let _ =
+                self.store.stage_trigger(notification_id, StagedKind::OsTask, kotev_notify::windows::TASK_NAME, now);
+        }
+    }
+
+    fn export_payload(&self, workpack_id: WorkpackId, now: UtcMillis) -> Result<ExternalPayload, CommandError> {
+        let state = self.service.view(workpack_id)?.state;
+        let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(crate::error::ErrorCode::NotFound))?;
+        ExternalPayload::for_tender(tender, now).ok_or_else(|| CommandError::new(crate::error::ErrorCode::Refused))
+    }
+
+    fn configured_ntfy(&self) -> Option<NtfyRoute> {
+        let timeout = Duration::from_secs(15);
+        if let Some(settings) = self.load_route_settings() {
+            let secrets = self.load_route_secrets().unwrap_or_default();
+            return settings.ntfy_url.and_then(|url| NtfyRoute::new(&url, secrets.ntfy_token, timeout).ok());
+        }
+        let url = std::env::var("KOTEV_NTFY_URL").ok()?;
+        let token = std::env::var("KOTEV_NTFY_TOKEN").ok().filter(|token| !token.trim().is_empty());
+        NtfyRoute::new(&url, token, timeout).ok()
     }
 
     fn apply(&self, decided: &Tick, now: UtcMillis) -> PortResult<()> {
@@ -363,6 +742,55 @@ impl App {
         self.store.apply_reminder_tick(&decided.cancel, &decided.escalate, &create, now)
     }
 
+    /// Claims a due in-app or OS row for this PC's key holder and raises the matching alert.
+    /// This PC has no show-now toast, so an OS row is shown in the app and logged as in-app.
+    fn deliver_local(
+        &self,
+        workpack_id: WorkpackId,
+        row: &NotificationRow,
+        late: bool,
+        state: &kotev_domain::state::TenderState,
+        now: UtcMillis,
+    ) -> Result<Option<Delivery>, CommandError> {
+        if row.slot.recipient != self.actor()?.key_id {
+            return Ok(None);
+        }
+        let Some(claim) = self.store.claim_reminder(row.notification_id, now)? else { return Ok(None) };
+        let (code, summary) = match row.slot.reminder {
+            Reminder::Deadline => ("N-01", "Submission deadline reminder".to_owned()),
+            Reminder::Milestone(milestone_id) => (
+                "N-03",
+                state.milestones.get(&milestone_id).map_or_else(
+                    || "Milestone reminder".to_owned(),
+                    |milestone| format!("Milestone reminder: {}", milestone.name),
+                ),
+            ),
+        };
+        self.raise_alert(&InAppAlert {
+            alert_id: self.ids.next(),
+            tender_id: Some(workpack_id),
+            code: code.to_owned(),
+            recipient_key: Some(row.slot.recipient),
+            summary,
+            created_at: now,
+            acknowledged_at: None,
+            dedupe_key: format!("{code}/{}", row.notification_id),
+        })?;
+        let attempt = ReminderAttempt { route: Some("in_app"), late, outcome: Ok("in-app") };
+        self.store.record_reminder_attempt_by_device(
+            claim,
+            &attempt,
+            NotificationStatus::Sent,
+            Some(self.device_id()),
+        )?;
+        Ok(Some(Delivery {
+            notification_id: row.notification_id,
+            channel: row.slot.channel,
+            late,
+            outcome: Ok("in-app".to_owned()),
+        }))
+    }
+
     fn attempts(&self, notification_id: NotificationId) -> PortResult<Vec<Attempt>> {
         let local_device = self.device_id();
         let logged = self.store.reminder_log(notification_id)?;
@@ -374,6 +802,28 @@ impl App {
             })
             .collect())
     }
+}
+
+/// Sends the C-12 payload to the Authority after a non-email reminder has no route left.
+/// A missing email route or address leaves the escalation on the Authority Desk.
+fn email_the_authority(
+    authority: KeyId,
+    routes: &[(Route, &dyn NotificationRoute)],
+    addresses: &Addresses,
+    payload: &ExternalPayload,
+) {
+    let Some((_, sender)) = routes.iter().find(|(route, _)| *route == Route::Email) else { return };
+    let Some(address) = addresses.get(&(authority, Channel::Email)) else { return };
+    let _ = sender.send(address, payload);
+}
+
+/// The routes, addresses and clock one external send uses.
+struct ExternalSend<'a> {
+    authority: KeyId,
+    routes: &'a [(Route, &'a dyn NotificationRoute)],
+    addresses: &'a Addresses,
+    payload: &'a ExternalPayload,
+    now: UtcMillis,
 }
 
 /// A route as `reminder_log.route` spells it: the name serde gives it.
@@ -446,11 +896,987 @@ impl App {
         Ok(addresses_from_rows(&self.store.notification_addresses()?))
     }
 
-    /// Builds configured external delivery routes (`kotev-notify` SMTP, ntfy push, SMS Gateway)
-    /// from local runtime configuration. Unconfigured channels fall through cleanly to escalation.
-    pub fn configured_notification_routes(&self) -> Routes {
-        build_routes_from_env()
+    /// The signed-in key holder's local alert addresses. Empty fields mean that channel is off.
+    pub fn notification_settings_view(&self) -> Result<NotificationSettingsView, crate::error::CommandError> {
+        let actor = self.actor().map_err(crate::error::CommandError::from)?;
+        let row = self
+            .store
+            .notification_addresses()
+            .map_err(crate::error::CommandError::from)?
+            .into_iter()
+            .find(|addr| addr.recipient_key == actor.key_id);
+        Ok(match row {
+            Some(addr) => NotificationSettingsView {
+                email: addr.email,
+                push_endpoint: addr.push_endpoint,
+                sms_number: addr.sms_number,
+                time_zone: addr.time_zone,
+                bid_manager: addr.bid_manager,
+            },
+            None => NotificationSettingsView {
+                email: None,
+                push_endpoint: None,
+                sms_number: None,
+                time_zone: self.time_zone.to_string(),
+                bid_manager: actor.role == kotev_domain::org::Role::BidManager,
+            },
+        })
     }
+
+    /// Saves the signed-in key holder's local alert addresses. The window never sends another
+    /// person's key.
+    pub fn save_notification_settings_view(
+        &self,
+        email: Option<&str>,
+        push_endpoint: Option<&str>,
+        sms_number: Option<&str>,
+        time_zone: &str,
+        bid_manager: bool,
+    ) -> Result<NotificationSettingsView, crate::error::CommandError> {
+        let actor = self.actor().map_err(crate::error::CommandError::from)?;
+        let zone = kotev_domain::time::TzName::parse(time_zone)
+            .map_err(|_| crate::error::CommandError::new(crate::error::ErrorCode::Invalid))?;
+        let email = clean_optional(email);
+        if email.as_deref().is_some_and(|value| !value.contains('@') || value.len() > 200) {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::Invalid));
+        }
+        let push_endpoint = clean_optional(push_endpoint);
+        let sms_number = clean_optional(sms_number);
+        self.save_notification_address(&StoredNotificationAddress {
+            recipient_key: actor.key_id,
+            email,
+            push_endpoint,
+            sms_number,
+            time_zone: zone.to_string(),
+            bid_manager,
+            updated_at: self.clock.now(),
+        })
+        .map_err(crate::error::CommandError::from)?;
+        self.publish_alert_address().map_err(crate::error::CommandError::from)?;
+        self.notification_settings_view()
+    }
+
+    /// FR-32: SMS stays off until the Authority switches it on.
+    pub fn sms_enabled_view(&self) -> Result<SmsEnabledView, crate::error::CommandError> {
+        if !self.actor().map_err(crate::error::CommandError::from)?.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        Ok(SmsEnabledView { enabled: self.store.org_policy()?.sms_enabled })
+    }
+
+    /// FR-32: the Authority switches SMS on or off for the last 72 hours.
+    pub fn set_sms_enabled_view(&self, enabled: bool) -> Result<SmsEnabledView, crate::error::CommandError> {
+        if !self.actor().map_err(crate::error::CommandError::from)?.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        let mut policy = self.store.org_policy()?;
+        policy.sms_enabled = enabled;
+        self.store.set_org_policy(&policy).map_err(crate::error::CommandError::from)?;
+        self.sms_enabled_view()
+    }
+
+    /// The named standby PC. A team PC reads the Authority's signed share record first.
+    pub fn standby_pc_view(&self) -> Result<StandbyPcView, crate::error::CommandError> {
+        let actor = self.actor().map_err(crate::error::CommandError::from)?;
+        if !actor.is_authority() {
+            self.collect_standby_pc();
+        }
+        Ok(StandbyPcView { device_id: self.store.org_policy()?.standby_device })
+    }
+
+    /// The Authority names a second active PC, or clears the name with `None`.
+    pub fn set_standby_pc_view(
+        &self,
+        device_id: Option<DeviceId>,
+    ) -> Result<StandbyPcView, crate::error::CommandError> {
+        let actor = self.actor().map_err(crate::error::CommandError::from)?;
+        if !actor.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        if let Some(named) = device_id {
+            self.refuse_unusable_standby(actor.device_id, named)?;
+        }
+        let mut policy = self.store.org_policy()?;
+        policy.standby_device = device_id;
+        self.store.set_org_policy(&policy).map_err(crate::error::CommandError::from)?;
+        self.publish_standby_pc(device_id).map_err(crate::error::CommandError::from)?;
+        self.publish_standby_delivery().map_err(crate::error::CommandError::from)?;
+        self.standby_pc_view()
+    }
+
+    fn refuse_unusable_standby(
+        &self,
+        authority_device: DeviceId,
+        named: DeviceId,
+    ) -> Result<(), crate::error::CommandError> {
+        if named == authority_device {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::Refused));
+        }
+        let directory = self.org.current().map_err(crate::error::CommandError::from)?;
+        let usable = directory.entries().iter().any(|entry| {
+            entry.device.device_id == named && entry.status == DeviceStatus::Active && entry.role != Role::Authority
+        });
+        if usable { Ok(()) } else { Err(crate::error::CommandError::new(crate::error::ErrorCode::Refused)) }
+    }
+
+    /// Builds configured external delivery routes (`kotev-notify` SMTP, ntfy push, SMS Gateway)
+    /// from saved Authority settings, then from the environment. Unconfigured channels fall
+    /// through cleanly to escalation.
+    pub fn configured_notification_routes(&self) -> Routes {
+        let saved = self.load_saved_routes();
+        if saved.is_empty() { build_routes_from_env() } else { saved }
+    }
+
+    /// Route settings the Authority saved on this PC. Passwords never leave the secret store.
+    pub fn notification_routes_view(&self) -> Result<NotificationRoutesView, crate::error::CommandError> {
+        if !self.actor().map_err(crate::error::CommandError::from)?.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        let settings = self.load_route_settings().unwrap_or_default();
+        let secrets = self.load_route_secrets().unwrap_or_default();
+        let sms_order = effective_sms_order(&settings.sms_order).into_iter().filter_map(route_name).collect();
+        Ok(NotificationRoutesView {
+            smtp_host: settings.smtp_host,
+            smtp_port: settings.smtp_port,
+            smtp_user: settings.smtp_user,
+            smtp_from: settings.smtp_from,
+            smtp_password_set: secrets.smtp_pass.as_ref().is_some_and(|value| !value.is_empty()),
+            ntfy_url: settings.ntfy_url,
+            ntfy_token_set: secrets.ntfy_token.as_ref().is_some_and(|value| !value.is_empty()),
+            sms_url: settings.sms_url,
+            sms_user: settings.sms_user,
+            sms_password_set: secrets.sms_pass.as_ref().is_some_and(|value| !value.is_empty()),
+            modem_port: settings.modem_port,
+            sms_order,
+            sms_health: self.load_sms_health(),
+        })
+    }
+
+    /// Runs the SMS route health check on the Authority PC and persists the privacy-safe result.
+    pub fn check_sms_health_view(&self) -> Result<SmsHealthView, crate::error::CommandError> {
+        if !self.actor().map_err(crate::error::CommandError::from)?.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        let settings = self.load_route_settings().unwrap_or_default();
+        let secrets = self.load_route_secrets().unwrap_or_default();
+        self.check_sms_health_with(&settings, &secrets, self.clock.now())
+    }
+
+    fn check_sms_health_with(
+        &self,
+        settings: &RouteSettings,
+        secrets: &RouteSecrets,
+        now: UtcMillis,
+    ) -> Result<SmsHealthView, crate::error::CommandError> {
+        let timeout = Duration::from_secs(5);
+        let android_gateway = match (
+            settings.sms_url.as_deref(),
+            settings.sms_user.as_deref(),
+            non_empty_secret(secrets.sms_pass.as_deref()),
+        ) {
+            (Some(url), Some(user), Some(pass)) => {
+                match SmsGatewayRoute::new(url, user.to_owned(), pass, timeout).and_then(|route| route.health()) {
+                    Ok(()) => RouteHealthStatus::Ok,
+                    Err(_) => RouteHealthStatus::Failed,
+                }
+            }
+            _ => RouteHealthStatus::Unconfigured,
+        };
+        let (modem, modem_signal) = match settings.modem_port.as_deref() {
+            Some(port) => {
+                match with_modem_lock(port, || ModemRoute::open(port, timeout).and_then(|route| route.signal())) {
+                    Ok(rssi) => (RouteHealthStatus::Ok, Some(rssi)),
+                    Err(_) => (RouteHealthStatus::Failed, None),
+                }
+            }
+            None => (RouteHealthStatus::Unconfigured, None),
+        };
+        let view = SmsHealthView { checked_at: Some(now), android_gateway, modem, modem_signal };
+        let json = serde_json::to_vec_pretty(&view)
+            .map_err(|_| crate::error::CommandError::new(crate::error::ErrorCode::Invalid))?;
+        crate::files::write_atomically(&self.data_dir().join(SMS_HEALTH_FILE), &json)
+            .map_err(|_| crate::error::CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        Ok(view)
+    }
+
+    fn maybe_run_daily_sms_health_check(&self, now: UtcMillis) {
+        if !self.actor().is_ok_and(|actor| actor.role == Role::Authority) {
+            return;
+        }
+        let Some(settings) = self.load_route_settings() else { return };
+        let secrets = self.load_route_secrets().unwrap_or_default();
+        let gateway_configured = settings.sms_url.is_some()
+            && settings.sms_user.is_some()
+            && non_empty_secret(secrets.sms_pass.as_deref()).is_some();
+        if !gateway_configured && settings.modem_port.is_none() {
+            return;
+        }
+        let due = self
+            .load_sms_health()
+            .checked_at
+            .is_none_or(|last| now.get().abs_diff(last.get()) >= SMS_HEALTH_CHECK_INTERVAL_MS.unsigned_abs());
+        if due {
+            let _ = self.check_sms_health_with(&settings, &secrets, now);
+        }
+    }
+
+    fn load_sms_health(&self) -> SmsHealthView {
+        let mut view: SmsHealthView =
+            crate::app::read_local_json(&self.data_dir().join(SMS_HEALTH_FILE)).ok().flatten().unwrap_or_default();
+        if view.modem_signal.is_some_and(|signal| signal > 31) {
+            view.modem_signal = None;
+            view.modem = RouteHealthStatus::Failed;
+        }
+        view
+    }
+
+    /// Saves reminder routes on the Authority PC. Empty secrets keep the stored ones, and
+    /// `sms_order: None` keeps the saved SMS route order.
+    pub fn save_notification_routes_view(
+        &self,
+        input: &NotificationRoutesInput,
+    ) -> Result<NotificationRoutesView, crate::error::CommandError> {
+        if !self.actor().map_err(crate::error::CommandError::from)?.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        if input.smtp_port == Some(0) {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::Invalid));
+        }
+        let previous = self.load_route_settings().unwrap_or_default();
+        let sms_order = match input.sms_order.as_deref() {
+            Some(items) => normalize_sms_order(Some(items))?,
+            None => effective_sms_order(&previous.sms_order),
+        };
+        let settings = RouteSettings {
+            smtp_host: clean_optional(input.smtp_host.as_deref()),
+            smtp_port: input.smtp_port,
+            smtp_user: clean_optional(input.smtp_user.as_deref()),
+            smtp_from: clean_optional(input.smtp_from.as_deref()),
+            ntfy_url: clean_optional(input.ntfy_url.as_deref()),
+            sms_url: clean_optional(input.sms_url.as_deref()),
+            sms_user: clean_optional(input.sms_user.as_deref()),
+            modem_port: clean_optional(input.modem_port.as_deref()),
+            sms_order,
+        };
+        let mut secrets = self.load_route_secrets().unwrap_or_default();
+        if let Some(pass) = non_empty_secret(input.smtp_pass.as_deref()) {
+            secrets.smtp_pass = Some(pass);
+        }
+        if let Some(token) = non_empty_secret(input.ntfy_token.as_deref()) {
+            secrets.ntfy_token = Some(token);
+        }
+        let sms_pass_updated = non_empty_secret(input.sms_pass.as_deref()).map(|pass| {
+            secrets.sms_pass = Some(pass);
+        });
+        let sms_changed = settings.sms_url != previous.sms_url
+            || settings.sms_user != previous.sms_user
+            || settings.modem_port != previous.modem_port
+            || sms_pass_updated.is_some();
+        let json = serde_json::to_vec_pretty(&settings)
+            .map_err(|_| crate::error::CommandError::new(crate::error::ErrorCode::Invalid))?;
+        crate::files::write_atomically(&self.data_dir().join(ROUTE_SETTINGS_FILE), &json)
+            .map_err(|_| crate::error::CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
+        let secret_json = serde_json::to_vec(&secrets)
+            .map_err(|_| crate::error::CommandError::new(crate::error::ErrorCode::Invalid))?;
+        self.secrets
+            .store(crate::secrets::SecretName::NotificationSecrets, &secret_json)
+            .map_err(crate::error::CommandError::from)?;
+        if sms_changed {
+            let _ = fs::remove_file(self.data_dir().join(SMS_HEALTH_FILE));
+        }
+        self.publish_standby_delivery().map_err(crate::error::CommandError::from)?;
+        self.notification_routes_view()
+    }
+
+    /// Sends a test message on one saved route to this Authority PC's own address.
+    pub fn test_notification_route_view(&self, channel: &str) -> Result<bool, crate::error::CommandError> {
+        if !self.actor().map_err(crate::error::CommandError::from)?.is_authority() {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::NotAllowed));
+        }
+        let routes = self.configured_notification_routes();
+        let wanted = match channel {
+            "email" => Route::Email,
+            "push" => Route::Push,
+            "sms" => routes
+                .iter()
+                .find(|(route, _)| is_sms_route(*route))
+                .map(|(route, _)| *route)
+                .ok_or_else(|| crate::error::CommandError::new(crate::error::ErrorCode::Refused))?,
+            _ => return Err(CommandError::new(crate::error::ErrorCode::Invalid)),
+        };
+        let Some((_, sender)) = routes.iter().find(|(route, _)| *route == wanted) else {
+            return Err(crate::error::CommandError::new(crate::error::ErrorCode::Refused));
+        };
+        let settings = self.notification_settings_view()?;
+        let recipient = match wanted {
+            Route::Email => settings.email,
+            Route::Push => settings.push_endpoint,
+            Route::SmsAndroid | Route::SmsModem | Route::SmsAggregator => settings.sms_number,
+            Route::InApp | Route::OsToast | Route::OsTask => None,
+        }
+        .ok_or_else(|| crate::error::CommandError::new(crate::error::ErrorCode::Invalid))?;
+        let payload = kotev_domain::notification::ExternalPayload {
+            tender_title: "KotevIQ route check".to_owned(),
+            deadline: kotev_domain::time::Deadline {
+                at: self.clock.now(),
+                tz: kotev_domain::time::TzName::parse(&settings.time_zone)
+                    .map_err(|_| crate::error::CommandError::new(crate::error::ErrorCode::Invalid))?,
+            },
+            days_remaining: 0,
+        };
+        sender.send(&recipient, &payload).map_err(crate::error::CommandError::from)?;
+        Ok(true)
+    }
+
+    fn load_route_settings(&self) -> Option<RouteSettings> {
+        crate::app::read_local_json(&self.data_dir().join(ROUTE_SETTINGS_FILE)).ok().flatten()
+    }
+
+    fn load_route_secrets(&self) -> Option<RouteSecrets> {
+        let bytes = self.secrets.load(crate::secrets::SecretName::NotificationSecrets).ok().flatten()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn load_saved_routes(&self) -> Routes {
+        let Some(settings) = self.load_route_settings() else {
+            return Routes::new();
+        };
+        let secrets = self.load_route_secrets().unwrap_or_default();
+        build_routes_from_settings(&settings, &secrets)
+    }
+}
+
+const ROUTE_SETTINGS_FILE: &str = "notification-routes.json";
+const SMS_HEALTH_FILE: &str = "sms-health.json";
+
+/// How often the Authority PC automatically checks configured SMS routes.
+pub const SMS_HEALTH_CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteHealthStatus {
+    #[default]
+    Unconfigured,
+    Ok,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SmsHealthView {
+    pub checked_at: Option<UtcMillis>,
+    pub android_gateway: RouteHealthStatus,
+    pub modem: RouteHealthStatus,
+    pub modem_signal: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotificationRoutesInput {
+    pub smtp_host: Option<String>,
+    pub smtp_port: Option<u16>,
+    pub smtp_user: Option<String>,
+    pub smtp_pass: Option<String>,
+    pub smtp_from: Option<String>,
+    pub ntfy_url: Option<String>,
+    pub ntfy_token: Option<String>,
+    pub sms_url: Option<String>,
+    pub sms_user: Option<String>,
+    pub sms_pass: Option<String>,
+    pub modem_port: Option<String>,
+    pub sms_order: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RouteSettings {
+    smtp_host: Option<String>,
+    smtp_port: Option<u16>,
+    smtp_user: Option<String>,
+    smtp_from: Option<String>,
+    ntfy_url: Option<String>,
+    sms_url: Option<String>,
+    sms_user: Option<String>,
+    modem_port: Option<String>,
+    #[serde(default = "default_sms_order")]
+    sms_order: Vec<Route>,
+}
+
+fn is_sms_route(route: Route) -> bool {
+    matches!(route, Route::SmsAndroid | Route::SmsModem | Route::SmsAggregator)
+}
+
+fn default_sms_order() -> Vec<Route> {
+    DEFAULT_SMS_ROUTES.to_vec()
+}
+
+fn effective_sms_order(order: &[Route]) -> Vec<Route> {
+    if order.len() == DEFAULT_SMS_ROUTES.len()
+        && order.iter().copied().all(is_sms_route)
+        && order.iter().enumerate().all(|(i, route)| order.get(..i).is_some_and(|head| !head.contains(route)))
+    {
+        order.to_vec()
+    } else {
+        default_sms_order()
+    }
+}
+
+fn normalize_sms_order(order: Option<&[String]>) -> Result<Vec<Route>, CommandError> {
+    let Some(items) = order else {
+        return Ok(default_sms_order());
+    };
+    if items.len() != DEFAULT_SMS_ROUTES.len() {
+        return Err(CommandError::new(crate::error::ErrorCode::Invalid));
+    }
+    let mut parsed = Vec::with_capacity(DEFAULT_SMS_ROUTES.len());
+    for item in items {
+        let route = parse_route(item)
+            .filter(|route| is_sms_route(*route))
+            .ok_or_else(|| CommandError::new(crate::error::ErrorCode::Invalid))?;
+        if parsed.contains(&route) {
+            return Err(CommandError::new(crate::error::ErrorCode::Invalid));
+        }
+        parsed.push(route);
+    }
+    Ok(parsed)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RouteSecrets {
+    smtp_pass: Option<String>,
+    ntfy_token: Option<String>,
+    sms_pass: Option<String>,
+}
+
+/// Route settings the Alerts screen may show. Secrets are only reported as set or unset.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NotificationRoutesView {
+    pub smtp_host: Option<String>,
+    pub smtp_port: Option<u16>,
+    pub smtp_user: Option<String>,
+    pub smtp_from: Option<String>,
+    pub smtp_password_set: bool,
+    pub ntfy_url: Option<String>,
+    pub ntfy_token_set: bool,
+    pub sms_url: Option<String>,
+    pub sms_user: Option<String>,
+    pub sms_password_set: bool,
+    pub modem_port: Option<String>,
+    pub sms_order: Vec<String>,
+    pub sms_health: SmsHealthView,
+}
+
+fn non_empty_secret(value: Option<&str>) -> Option<String> {
+    value.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+fn with_modem_lock<T>(path: &str, work: impl FnOnce() -> T) -> T {
+    static LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let lock = {
+        let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
+        map.entry(path.trim().to_owned()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    };
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    work()
+}
+
+struct ManagedModemRoute {
+    path: String,
+    timeout: Duration,
+}
+
+impl std::fmt::Debug for ManagedModemRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedModemRoute").finish_non_exhaustive()
+    }
+}
+
+impl NotificationRoute for ManagedModemRoute {
+    fn channel(&self) -> Channel {
+        Channel::Sms
+    }
+
+    fn send(&self, recipient: &str, payload: &ExternalPayload) -> PortResult<String> {
+        with_modem_lock(&self.path, || ModemRoute::open(&self.path, self.timeout)?.send(recipient, payload))
+    }
+}
+
+fn build_routes_from_settings(settings: &RouteSettings, secrets: &RouteSecrets) -> Routes {
+    let mut routes: Routes = Vec::new();
+    let timeout = Duration::from_secs(15);
+    if let (Some(host), Some(username), Some(password), Some(from)) =
+        (settings.smtp_host.clone(), settings.smtp_user.clone(), secrets.smtp_pass.clone(), settings.smtp_from.clone())
+    {
+        let port = settings.smtp_port.unwrap_or(587);
+        if let Ok(smtp) = SmtpRoute::new(SmtpConfig {
+            host,
+            port,
+            security: SmtpSecurity::StartTls,
+            username,
+            password,
+            from,
+            timeout,
+        }) {
+            routes.push((Route::Email, Arc::new(smtp)));
+        }
+    }
+    if let Some(ntfy_url) = settings.ntfy_url.clone()
+        && let Ok(ntfy) = NtfyRoute::new(&ntfy_url, secrets.ntfy_token.clone(), timeout)
+    {
+        routes.push((Route::Push, Arc::new(ntfy)));
+    }
+    for sms_route in effective_sms_order(&settings.sms_order) {
+        match sms_route {
+            Route::SmsAndroid => {
+                if let (Some(sms_url), Some(username), Some(password)) =
+                    (settings.sms_url.clone(), settings.sms_user.clone(), non_empty_secret(secrets.sms_pass.as_deref()))
+                    && let Ok(sms) = SmsGatewayRoute::new(&sms_url, username, password, timeout)
+                {
+                    routes.push((Route::SmsAndroid, Arc::new(sms)));
+                }
+            }
+            Route::SmsModem => {
+                if let Some(path) = non_empty_secret(settings.modem_port.as_deref()) {
+                    routes.push((Route::SmsModem, Arc::new(ManagedModemRoute { path, timeout })));
+                }
+            }
+            _ => {}
+        }
+    }
+    routes
+}
+
+const ALERT_ADDRESS_PURPOSE: &str = "KotevIQ/alert-address/v1";
+const ALERT_ADDRESS_SIGNATURE: &str = "KotevIQ/alert-address/signature/v1";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AlertAddressPayload {
+    email: Option<String>,
+    push_endpoint: Option<String>,
+    sms_number: Option<String>,
+    time_zone: String,
+    bid_manager: bool,
+    updated_at: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AlertAddressFile {
+    device_id: DeviceId,
+    key_id: KeyId,
+    sealed: String,
+    signature: Signature,
+}
+
+fn address_purpose(authority: DeviceId, key_id: KeyId) -> Framed {
+    Framed::new(ALERT_ADDRESS_PURPOSE, &[&authority.get().get().into_bytes(), &key_id.get().get().into_bytes()])
+}
+
+fn address_signature_message(device_id: DeviceId, key_id: KeyId, sealed: &str) -> Framed {
+    Framed::new(
+        ALERT_ADDRESS_SIGNATURE,
+        &[&device_id.get().get().into_bytes(), &key_id.get().get().into_bytes(), sealed.as_bytes()],
+    )
+}
+
+fn alert_address_path(dir: &Path, key_id: KeyId) -> PathBuf {
+    dir.join(format!("alert-address-{key_id}.json"))
+}
+
+impl App {
+    /// Writes this key holder's alert address into the shared folder, sealed to the Authority.
+    fn publish_alert_address(&self) -> PortResult<()> {
+        let actor = self.actor()?;
+        let Some(row) =
+            self.store.notification_addresses()?.into_iter().find(|addr| addr.recipient_key == actor.key_id)
+        else {
+            return Ok(());
+        };
+        let directory = self.org.current()?;
+        let authority = directory.authority_device().ok_or(crate::app::NOT_LISTED)?;
+        let recipient = directory.device(authority)?.ok_or(crate::app::NOT_LISTED)?;
+        let payload = serde_json::to_vec(&AlertAddressPayload {
+            email: row.email,
+            push_endpoint: row.push_endpoint,
+            sms_number: row.sms_number,
+            time_zone: row.time_zone,
+            bid_manager: row.bid_manager,
+            updated_at: row.updated_at.get(),
+        })
+        .map_err(|_| PortError::new(PortErrorKind::Invalid, "alert address"))?;
+        let sealed =
+            seal_bytes(&recipient, &address_purpose(authority, actor.key_id), &payload, self.entropy.as_ref())?;
+        let signature = self.identity.sign(&address_signature_message(actor.device_id, actor.key_id, &sealed));
+        let bytes = serde_json::to_vec(&AlertAddressFile {
+            device_id: actor.device_id,
+            key_id: actor.key_id,
+            sealed,
+            signature,
+        })
+        .map_err(|_| PortError::new(PortErrorKind::Invalid, "alert address"))?;
+        fs::write(alert_address_path(self.workpack_dir(), actor.key_id), bytes)
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "alert address folder"))
+    }
+
+    /// The Authority PC opens every signed alert address in the shared folder into its local store.
+    fn collect_shared_alert_addresses(&self) {
+        let Ok(actor) = self.actor() else { return };
+        if actor.role != Role::Authority {
+            return;
+        }
+        let Ok(directory) = self.org.current() else { return };
+        let Some(authority) = directory.authority_device() else { return };
+        let Ok(entries) = fs::read_dir(self.workpack_dir()) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !name.starts_with("alert-address-")
+                || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(entry.path()) else { continue };
+            let Ok(file) = serde_json::from_slice::<AlertAddressFile>(&bytes) else { continue };
+            let Some(listed) = directory.entries().iter().find(|item| item.device.device_id == file.device_id) else {
+                continue;
+            };
+            if listed.key_id != file.key_id || listed.status != kotev_crypto::directory::DeviceStatus::Active {
+                continue;
+            }
+            let message = address_signature_message(file.device_id, file.key_id, &file.sealed);
+            if listed.device.ed25519_public.verify(&message, &file.signature).is_err() {
+                continue;
+            }
+            let Ok(plain) = open_bytes(&self.identity, &address_purpose(authority, file.key_id), &file.sealed) else {
+                continue;
+            };
+            let Ok(payload) = serde_json::from_slice::<AlertAddressPayload>(&plain) else { continue };
+            let Ok(updated_at) = UtcMillis::new(payload.updated_at) else { continue };
+            let _ = self.store.save_notification_address(&StoredNotificationAddress {
+                recipient_key: file.key_id,
+                email: payload.email,
+                push_endpoint: payload.push_endpoint,
+                sms_number: payload.sms_number,
+                time_zone: payload.time_zone,
+                bid_manager: payload.bid_manager,
+                updated_at,
+            });
+        }
+    }
+}
+
+const STANDBY_PC_FILE: &str = "standby-pc.json";
+const STANDBY_PC_SIGNATURE: &str = "KotevIQ/standby-pc/signature/v1";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StandbyPcFile {
+    signer_device_id: DeviceId,
+    device_id: Option<DeviceId>,
+    updated_at: i64,
+    signature: Signature,
+}
+
+fn standby_signature_message(signer: DeviceId, named: Option<DeviceId>, updated_at: i64) -> Framed {
+    let signer_bytes = signer.get().get().into_bytes();
+    let flag = [u8::from(named.is_some())];
+    let named_bytes = named.map_or([0; 16], |id| id.get().get().into_bytes());
+    let updated = updated_at.to_be_bytes();
+    Framed::new(STANDBY_PC_SIGNATURE, &[&signer_bytes, &flag, &named_bytes, &updated])
+}
+
+const STANDBY_DELIVERY_FILE: &str = "standby-delivery.json";
+const STANDBY_DELIVERY_PURPOSE: &str = "KotevIQ/standby-delivery/v1";
+const STANDBY_DELIVERY_SIGNATURE: &str = "KotevIQ/standby-delivery/signature/v1";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StandbyAddress {
+    recipient_key: KeyId,
+    email: Option<String>,
+    push_endpoint: Option<String>,
+    sms_number: Option<String>,
+    time_zone: String,
+    bid_manager: bool,
+    updated_at: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StandbyDeliveryPayload {
+    settings: RouteSettings,
+    secrets: RouteSecrets,
+    addresses: Vec<StandbyAddress>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StandbyDeliveryFile {
+    signer_device_id: DeviceId,
+    device_id: DeviceId,
+    sealed: String,
+    updated_at: i64,
+    signature: Signature,
+}
+
+fn standby_delivery_purpose(authority: DeviceId, named: DeviceId) -> Framed {
+    Framed::new(STANDBY_DELIVERY_PURPOSE, &[&authority.get().get().into_bytes(), &named.get().get().into_bytes()])
+}
+
+fn standby_delivery_signature(signer: DeviceId, named: DeviceId, updated_at: i64, sealed: &str) -> Framed {
+    Framed::new(
+        STANDBY_DELIVERY_SIGNATURE,
+        &[
+            &signer.get().get().into_bytes(),
+            &named.get().get().into_bytes(),
+            &updated_at.to_be_bytes(),
+            sealed.as_bytes(),
+        ],
+    )
+}
+
+impl App {
+    fn publish_standby_pc(&self, device_id: Option<DeviceId>) -> PortResult<()> {
+        let actor = self.actor()?;
+        let updated_at = self.clock.now().get();
+        let signature = self.identity.sign(&standby_signature_message(actor.device_id, device_id, updated_at));
+        let bytes =
+            serde_json::to_vec(&StandbyPcFile { signer_device_id: actor.device_id, device_id, updated_at, signature })
+                .map_err(|_| PortError::new(PortErrorKind::Invalid, "standby pc"))?;
+        crate::files::write_atomically(&self.workpack_dir().join(STANDBY_PC_FILE), &bytes)
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "standby pc folder"))
+    }
+
+    fn collect_standby_pc(&self) {
+        let Ok(directory) = self.org.current() else { return };
+        let Some(authority) = directory.authority_device() else { return };
+        let Ok(bytes) = fs::read(self.workpack_dir().join(STANDBY_PC_FILE)) else { return };
+        let Ok(file) = serde_json::from_slice::<StandbyPcFile>(&bytes) else { return };
+        if file.signer_device_id != authority {
+            return;
+        }
+        let Some(listed) = directory.entries().iter().find(|item| item.device.device_id == authority) else {
+            return;
+        };
+        if listed.status != DeviceStatus::Active {
+            return;
+        }
+        let message = standby_signature_message(file.signer_device_id, file.device_id, file.updated_at);
+        if listed.device.ed25519_public.verify(&message, &file.signature).is_err() {
+            return;
+        }
+        if let Some(named) = file.device_id {
+            let usable = directory.entries().iter().any(|entry| {
+                entry.device.device_id == named && entry.status == DeviceStatus::Active && entry.role != Role::Authority
+            });
+            if !usable {
+                return;
+            }
+        }
+        let Ok(mut policy) = self.store.org_policy() else { return };
+        if policy.standby_device == file.device_id {
+            return;
+        }
+        policy.standby_device = file.device_id;
+        let _ = self.store.set_org_policy(&policy);
+    }
+
+    /// Seals the Authority routes and collected addresses to the named standby PC.
+    fn publish_standby_delivery(&self) -> PortResult<()> {
+        let actor = self.actor()?;
+        if actor.role != Role::Authority {
+            return Ok(());
+        }
+        let path = self.workpack_dir().join(STANDBY_DELIVERY_FILE);
+        let Some(named) = self.store.org_policy()?.standby_device else {
+            let _ = fs::remove_file(&path);
+            return Ok(());
+        };
+        let directory = self.org.current()?;
+        let recipient = directory.device(named)?.ok_or(crate::app::NOT_LISTED)?;
+        let mut settings = self.load_route_settings().unwrap_or_default();
+        settings.modem_port = None;
+        let addresses = self
+            .store
+            .notification_addresses()?
+            .into_iter()
+            .map(|row| StandbyAddress {
+                recipient_key: row.recipient_key,
+                email: row.email,
+                push_endpoint: row.push_endpoint,
+                sms_number: row.sms_number,
+                time_zone: row.time_zone,
+                bid_manager: row.bid_manager,
+                updated_at: row.updated_at.get(),
+            })
+            .collect();
+        let payload =
+            StandbyDeliveryPayload { settings, secrets: self.load_route_secrets().unwrap_or_default(), addresses };
+        let plain =
+            serde_json::to_vec(&payload).map_err(|_| PortError::new(PortErrorKind::Invalid, "standby delivery"))?;
+        let sealed =
+            seal_bytes(&recipient, &standby_delivery_purpose(actor.device_id, named), &plain, self.entropy.as_ref())?;
+        let updated_at = self.clock.now().get();
+        let signature = self.identity.sign(&standby_delivery_signature(actor.device_id, named, updated_at, &sealed));
+        let bytes = serde_json::to_vec(&StandbyDeliveryFile {
+            signer_device_id: actor.device_id,
+            device_id: named,
+            sealed,
+            updated_at,
+            signature,
+        })
+        .map_err(|_| PortError::new(PortErrorKind::Invalid, "standby delivery"))?;
+        crate::files::write_atomically(&path, &bytes)
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "standby delivery folder"))
+    }
+
+    /// The named standby PC opens the sealed routes and addresses into its local store.
+    fn collect_standby_delivery(&self) {
+        let Ok(actor) = self.actor() else { return };
+        if actor.role == Role::Authority {
+            return;
+        }
+        let Ok(policy) = self.store.org_policy() else { return };
+        if policy.standby_device != Some(actor.device_id) {
+            return;
+        }
+        let Ok(directory) = self.org.current() else { return };
+        let Some(authority) = directory.authority_device() else { return };
+        let Ok(bytes) = fs::read(self.workpack_dir().join(STANDBY_DELIVERY_FILE)) else { return };
+        let Ok(file) = serde_json::from_slice::<StandbyDeliveryFile>(&bytes) else { return };
+        if file.signer_device_id != authority || file.device_id != actor.device_id {
+            return;
+        }
+        let Some(listed) = directory.entries().iter().find(|item| item.device.device_id == authority) else {
+            return;
+        };
+        if listed.status != DeviceStatus::Active {
+            return;
+        }
+        let message = standby_delivery_signature(file.signer_device_id, file.device_id, file.updated_at, &file.sealed);
+        if listed.device.ed25519_public.verify(&message, &file.signature).is_err() {
+            return;
+        }
+        let Ok(plain) = open_bytes(&self.identity, &standby_delivery_purpose(authority, actor.device_id), &file.sealed)
+        else {
+            return;
+        };
+        let Ok(mut payload) = serde_json::from_slice::<StandbyDeliveryPayload>(&plain) else { return };
+        payload.settings.modem_port = None;
+        let Ok(json) = serde_json::to_vec_pretty(&payload.settings) else { return };
+        if crate::files::write_atomically(&self.data_dir().join(ROUTE_SETTINGS_FILE), &json).is_err() {
+            return;
+        }
+        let Ok(secret_json) = serde_json::to_vec(&payload.secrets) else { return };
+        if self.secrets.store(crate::secrets::SecretName::NotificationSecrets, &secret_json).is_err() {
+            return;
+        }
+        for row in payload.addresses {
+            let Ok(updated_at) = UtcMillis::new(row.updated_at) else { continue };
+            let _ = self.store.save_notification_address(&StoredNotificationAddress {
+                recipient_key: row.recipient_key,
+                email: row.email,
+                push_endpoint: row.push_endpoint,
+                sms_number: row.sms_number,
+                time_zone: row.time_zone,
+                bid_manager: row.bid_manager,
+                updated_at,
+            });
+        }
+    }
+
+    fn publishes_reminder_attempts(&self) -> bool {
+        self.actor().is_ok_and(|actor| {
+            actor.role == Role::Authority
+                || self.store.org_policy().ok().and_then(|policy| policy.standby_device) == Some(actor.device_id)
+        })
+    }
+
+    fn publish_reminder_attempts(&self) -> PortResult<()> {
+        let actor = self.actor()?;
+        let mut attempts = Vec::new();
+        for workpack_id in self.workpacks()? {
+            for row in self.reminders(workpack_id)? {
+                if !row.slot.channel.is_external() {
+                    continue;
+                }
+                for logged in self.store.reminder_log(row.notification_id)? {
+                    if logged.device_id.is_some_and(|device| device != actor.device_id) {
+                        continue;
+                    }
+                    attempts.push(PublishedAttempt {
+                        dedupe_key: row.dedupe_key(),
+                        device_id: logged.device_id.unwrap_or(actor.device_id),
+                        route: logged.route,
+                        at: logged.at.get(),
+                    });
+                }
+            }
+        }
+        let updated_at = self.clock.now().get();
+        let attempts_json =
+            serde_json::to_vec(&attempts).map_err(|_| PortError::new(PortErrorKind::Invalid, "reminder attempts"))?;
+        let signature = self.identity.sign(&attempts_signature_message(actor.device_id, updated_at, &attempts_json));
+        let bytes =
+            serde_json::to_vec(&AttemptLogFile { signer_device_id: actor.device_id, attempts, updated_at, signature })
+                .map_err(|_| PortError::new(PortErrorKind::Invalid, "reminder attempts"))?;
+        crate::files::write_atomically(&reminder_attempts_path(self.workpack_dir(), actor.device_id), &bytes)
+            .map_err(|_| PortError::new(PortErrorKind::Unavailable, "reminder attempts folder"))
+    }
+
+    fn authority_attempts_for(&self, dedupe_key: &str) -> Vec<Attempt> {
+        let Ok(directory) = self.org.current() else { return Vec::new() };
+        let Some(authority) = directory.authority_device() else { return Vec::new() };
+        let Ok(bytes) = fs::read(reminder_attempts_path(self.workpack_dir(), authority)) else { return Vec::new() };
+        let Ok(file) = serde_json::from_slice::<AttemptLogFile>(&bytes) else { return Vec::new() };
+        if file.signer_device_id != authority {
+            return Vec::new();
+        }
+        let Some(listed) = directory.entries().iter().find(|item| item.device.device_id == authority) else {
+            return Vec::new();
+        };
+        if listed.status != DeviceStatus::Active {
+            return Vec::new();
+        }
+        let Ok(attempts_json) = serde_json::to_vec(&file.attempts) else { return Vec::new() };
+        let message = attempts_signature_message(file.signer_device_id, file.updated_at, &attempts_json);
+        if listed.device.ed25519_public.verify(&message, &file.signature).is_err() {
+            return Vec::new();
+        }
+        file.attempts
+            .into_iter()
+            .filter(|attempt| attempt.dedupe_key == dedupe_key && attempt.device_id == authority)
+            .filter_map(|attempt| {
+                let at = UtcMillis::new(attempt.at).ok()?;
+                let route = attempt.route.as_deref().and_then(parse_route).unwrap_or(Route::Email);
+                Some(Attempt { device_id: attempt.device_id, route, at })
+            })
+            .collect()
+    }
+}
+
+const ATTEMPTS_SIGNATURE: &str = "KotevIQ/reminder-attempts/signature/v1";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PublishedAttempt {
+    dedupe_key: String,
+    device_id: DeviceId,
+    route: Option<String>,
+    at: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AttemptLogFile {
+    signer_device_id: DeviceId,
+    attempts: Vec<PublishedAttempt>,
+    updated_at: i64,
+    signature: Signature,
+}
+
+fn reminder_attempts_path(dir: &Path, device_id: DeviceId) -> PathBuf {
+    dir.join(format!("reminder-attempts-{device_id}.json"))
+}
+
+fn attempts_signature_message(signer: DeviceId, updated_at: i64, attempts_json: &[u8]) -> Framed {
+    let signer_bytes = signer.get().get().into_bytes();
+    let updated = updated_at.to_be_bytes();
+    Framed::new(ATTEMPTS_SIGNATURE, &[&signer_bytes, &updated, attempts_json])
+}
+
+fn parse_route(name: &str) -> Option<Route> {
+    serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
 }
 
 fn addresses_from_rows(rows: &[StoredNotificationAddress]) -> Addresses {
@@ -509,6 +1935,12 @@ pub fn build_routes_from_env() -> Routes {
     ) && let Ok(sms) = SmsGatewayRoute::new(&sms_url, username, password, timeout)
     {
         routes.push((Route::SmsAndroid, Arc::new(sms)));
+    }
+
+    if let Ok(modem_port) = std::env::var("KOTEV_SMS_MODEM_PORT")
+        && let Some(path) = non_empty_secret(Some(&modem_port))
+    {
+        routes.push((Route::SmsModem, Arc::new(ManagedModemRoute { path, timeout })));
     }
 
     routes

@@ -92,6 +92,7 @@
     "clock_offset_minutes": null,
     "succession_unchecked": 0,
     "workpack_store_mode": "Local encrypted Work Pack folder",
-    "last_pass_failure": null
+    "last_pass_failure": null,
+    "n_17_objects": []
   }
 }

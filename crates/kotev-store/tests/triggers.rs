@@ -245,3 +245,19 @@ fn c_17_a_requirement_has_at_most_one_open_missing_item() {
     )
     .unwrap();
 }
+
+#[test]
+fn t_06_a_status_change_queues_a_readiness_recompute() {
+    let (t, _) = committed();
+    let conn = raw(&t.path);
+    assert_eq!(count(&conn, "SELECT count(*) FROM readiness_recompute"), 0);
+    conn.execute_batch("DELETE FROM readiness_recompute").unwrap();
+    conn.execute_batch(
+        "UPDATE requirement SET status = 'in_progress' WHERE superseded IS NULL AND status <> 'in_progress'",
+    )
+    .unwrap();
+    assert_eq!(count(&conn, "SELECT count(*) FROM readiness_recompute WHERE reason = 'requirement'"), 1);
+    conn.execute_batch("DELETE FROM readiness_recompute").unwrap();
+    conn.execute_batch("UPDATE missing_item SET status = 'requested' WHERE status = 'open'").unwrap();
+    assert_eq!(count(&conn, "SELECT count(*) FROM readiness_recompute WHERE reason = 'missing_item'"), 1);
+}

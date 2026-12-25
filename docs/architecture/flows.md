@@ -2,7 +2,7 @@
 
 This page follows the things that move through KotevIQ: data across the trust boundaries, an
 event, a content key, a tender, and one round of sync. Each flow names the code that runs it, the
-decision records behind it and the tests that hold it. It describes the tree on 2026-12-04.
+decision records behind it and the tests that hold it. It describes the tree on 2026-12-24.
 
 [Sequences](sequences.md) shows the same operations as calls between parties, in order.
 [System context](context.md) names the parties.

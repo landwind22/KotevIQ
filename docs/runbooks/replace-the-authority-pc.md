@@ -21,8 +21,32 @@ event the old PC wrote after it counts for nothing on every PC.
 **Status.** Every step is built and tested end to end across four PCs, through the app's own
 functions ([ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
 [ADR-0043](../adr/ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md)).
-The screens are not. A step that needs a screen says **not available in the app yet** and names
-the function that does the work.
+The Operations screen has recover, take-over, rotation, hand-over, re-anchor, the device
+directory, and the organisation key ring. The new Authority PC reads the signed key ring from
+the shared Work Pack folder, so a revoked key stays revoked
+(`uc_13_a_replacement_authority_pc_reads_the_revoked_key_from_the_shared_ring`).
+The first read accepts a ring signed by the old Authority PC, then the new PC signs the ring
+again. Until that first read, a stolen old PC can still write the shared folder. After that
+read, a ring signed by the inactive old PC is ignored
+(`uc_13_an_inactive_authority_cannot_replace_the_shared_ring_after_the_new_pc_has_read_it`).
+If both ring files are gone, the signed revoked-keys file still keeps a revoked key revoked
+(`uc_13_the_key_ring_still_opens_after_a_revoked_key_is_replaced_and_both_ring_files_are_gone`).
+An older shared ring cannot undo that revocation while the revoked-keys file remains
+(`uc_13_an_older_shared_ring_cannot_undo_a_revocation`).
+If the ring files and the revoked-keys file are all gone, a key whose PCs are inactive can be
+listed again. The old PC itself stays inactive in the signed directory.
+If both shared ring files and both revoked-keys files are rolled back, and the local copies
+are gone, a revocation is lost. The directory cannot tell a revoked key from a reassigned key
+that is waiting for a successor.
+A damaged local `key-ring.json` falls back to the shared ring
+(`uc_13_a_damaged_local_ring_still_opens_from_the_shared_ring`).
+The Authority PC can still open the key ring while the shared folder is missing
+(`uc_13_the_key_ring_opens_when_the_shared_folder_is_missing`).
+Revoke and reassign refuse while the shared folder is missing, so the shared ring and the
+revoked-keys file are not left behind
+(`uc_13_revoke_refuses_when_the_shared_folder_is_missing`).
+Each enrolled PC has **Replace the Authority key**. Each step below names the screen control
+that does the work.
 
 ## If the old PC is still trusted
 
@@ -30,8 +54,8 @@ Use this when the Authority moves to a new PC and the old one still works and is
 control.
 
 1. Enrol the new PC under the Authority key. Follow [how to enrol a PC](enrol-a-pc.md).
-2. On the old PC, pull each open tender, then write a hand-over to the new PC in each one. **Not
-   available in the app yet:** the operation exists as `App::hand_over(workpack_id, to)`.
+2. On the old PC, select **Sync Work Pack**, then on the Operations screen type the new PC's
+   device ID and select **Hand over**.
 3. Sync the old PC, then the new PC. The new PC is now each tender's sequencer.
 4. Retire the old PC as [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
@@ -65,19 +89,18 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 
 ### Get the last directory the old PC signed
 
-1. On the team PC, read aloud the code of the Authority key that PC has pinned. **Not
-   available in the app yet:** the operation exists as `PinStore::pinned` and
-   `VerifyingKey::fingerprint_code`.
+1. On the team PC, read aloud the **Pinned Authority code** shown at the top of the window.
 2. On the new PC, load the newest directory from the Work Pack, or from the team PC. The app
    checks it against that code when it takes the tender keys back, below.
 
 ### Take the tender keys back
 
-1. On the new PC, write a new device list: the old Authority PC inactive, the new PC active
-   under the Authority key, and a serial above the last one. Sign it with the new PC, which also
-   pins the new PC's own key. The signing refuses a list with more active devices than your
-   package has keys (C-01). **Not available in the app yet:** the operation exists as
-   `App::sign_directory(listed, package)`.
+1. On the new PC, open **Enrol this PC**. Under **Replace the lost Authority PC**, select
+   **Choose and install a signed licence** if this PC has no licence yet. Then choose the last
+   signed directory, type the old Authority code a team PC reads aloud, type two recovery
+   shares, and select **List this PC as the Authority**
+   (`uc_13_a_replacement_authority_pc_lists_itself_with_the_recovery_kit`,
+   `uc_13_a_replacement_authority_pc_needs_its_own_extended_licence_to_list_a_sixth_key`).
 2. For each Work Pack, take back the keys with the old directory, the code read on the team PC,
    and two share holders typing their shares as
    [how to recover with the recovery kit](recover-with-the-recovery-kit.md) describes. The
@@ -92,9 +115,8 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
    If the first key is refused because the stored creation does not open with it, sync a team
    PC and take the keys back again. Each team PC that holds the creation puts it back.
    If the app says that the recovery could not read the tender, the keys it took back are kept:
-   run it again. Then sync. **Not available in the app yet:**
-   the operations exist as `App::recover_keys(workpack_id, old_directory, old_code, shares)`
-   and `App::sync`.
+   run it again. Then select **Sync Work Pack**. On the Operations screen this step is
+   **Recover keys**.
 3. Check that each tender opens on the new PC with its whole history.
 
 ### Re-pin the new key on each team PC
@@ -118,9 +140,8 @@ On the hosted Work Pack the server refuses that grant, and the team PC's sync re
 refused. There the new PC gets a later key from the recovery grant alone.
 
 1. On the new PC, read the code of the new Authority key aloud to the key holder.
-2. On the team PC, import the new directory, type the code and confirm that the Authority key
-   is being replaced. **Not available in the app yet:** the operation exists as
-   `App::enrol(directory_bytes, fingerprint_code, RePin::Confirmed)`.
+2. On the team PC, open **Replace the Authority key**, choose the new signed directory, type
+   the code, and select **Confirm the new Authority key**.
 3. Repeat for each active key holder. The team PC writes the replacement to its audit log as
    `AuthorityKeyRePinned`.
 
@@ -144,14 +165,13 @@ from its own clock, which a thief cannot set
 
    A PC that did not see the old PC listed before the loss, such as the new PC, is refused: "This
    PC did not sync the tender before the loss". A team PC that held nothing of a tender before the
-   loss gives no code for it. In both cases, ask on another team PC. **Not available in the app
-   yet:** `App::take_over_proposal(workpack_id, lost_pc, lost_at, new_pc)`, and `keep_code(keep)`
-   for the code.
+   loss gives no code for it. In both cases, ask on another team PC. On the Operations screen
+   this step is **Propose take-over**.
 3. The team PC's key holder reads the code aloud on the call, and the person at the new PC types
    it. Never take the code from a message: a code that travels in a message proves nothing. The
    code ends in a checksum, so a typing error is refused, as with a recovery share. Check the
-   event with the person who knows when the PC was lost. **Not available in the app yet:**
-   `keep_from_code(code)`.
+   event with the person who knows when the PC was lost. A typing error is refused on the
+   Operations screen.
 4. Go through the list to review together, by key holder and role as the newest directory names
    them. Remove with the take-over the old PC, and every PC on the list that nobody in the team
    recognises, such as a PC the thief listed. The list may also hold an honest PC listed between
@@ -162,8 +182,7 @@ from its own clock, which a thief cannot set
 5. On the new PC, pull each open tender, so the new PC holds the event to keep. Then write a
    take-over in every open tender at once, with the event typed and the PCs to remove, with two
    share holders typing their shares. The rebuilt recovery key attests each take-over and exists
-   only for that call. **Not available in the app yet:**
-   `App::take_over(workpack_id, keep, removed, shares)`.
+   only for that call. On the Operations screen this step is **Take over**.
 
    The app takes over from the PC that is the sequencer now, as the new PC sees it. If the thief
    handed the role to another Authority device it listed, or rotated this PC out of the tender,
@@ -204,12 +223,20 @@ from its own clock, which a thief cannot set
    inactive, and rotate each tender's key on the new PC, naming them. The rotation stops them
    reading anything new. It skips any key epoch the thief used, so the new key is one only the
    team holds. The app pulls the tender before it rotates and uploads the rotation at once.
-   **Not available in the app yet:** `App::sign_directory(listed, package)` and
-   `App::rotate_key(workpack_id, removed)`.
-7. If a share of the kit was exposed or a share holder has left, you cannot change the kit yet.
-   The recovery key is fixed in the directory so that a thief cannot swap it, and changing it is
-   not built. One share alone rebuilds nothing, so keep the remaining shares safe and record the
-   exposure.
+   On the Operations screen, select **Sign and download the directory**, then **Rotate tender
+   key**.
+7. If a share of the kit was exposed or a share holder has left, change the kit on the
+   Authority's PC while that PC still works. Two holders of the current kit type their shares
+   on the Operations screen under **Change the recovery kit with two current shares**. The app
+   prints three new shares once. Give those shares to the holders you choose, and destroy the
+   old shares. Sync every team PC so each adopts the new directory. If the app says the
+   recovery grants were not rewritten, select **Rewrite recovery grants**. After the change,
+   the old kit no longer opens a tender key
+   (`uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it`). A stolen
+   Authority PC cannot swap the kit, because a directory changes the recovery key only when
+   the current kit attests that change
+   (`uc_13_a_directory_changes_the_recovery_key_only_when_the_current_kit_attests_the_change`,
+   `uc_13_no_directory_after_the_pin_changes_the_recovery_key_even_under_the_pinned_key`).
 
 ## If the Authority's own PC was restored from a backup
 
@@ -225,10 +252,9 @@ wrote an event after the backup and that the event is lost.
 
 1. Make sure no other copy of the PC's last event exists: sync every team PC and check the
    shared folder. If one turns up, sync this PC and stop; it can write again.
-2. On the Authority's PC, re-anchor each tender with two share holders typing their shares. The
-   PC stays the sequencer, and its lost event changes nothing if it turns up later. The app
-   uploads the re-anchor at once. **Not available in the app yet:** the operation exists as
-   `App::reanchor(workpack_id, shares)`.
+2. On the Authority's PC, open Operations, type the two printed shares, and select
+   **Re-anchor**. The PC stays the sequencer, and its lost event changes nothing if it turns up
+   later. The app uploads the re-anchor at once.
 3. Sync the Authority's PC, then each team PC.
 
 ## Check that it worked

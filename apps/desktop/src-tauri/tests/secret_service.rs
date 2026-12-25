@@ -70,7 +70,7 @@ fn adr_0020_on_linux_the_app_starts_with_its_keys_in_the_secret_service_and_none
     assert_eq!(App::start(&config).unwrap().device_id(), device_id, "a restart loads the same identity");
 
     let written = files(&config.data_dir);
-    assert!(!written.is_empty(), "the store file is there to search");
+    assert_ne!(written.len(), 0, "the store file is there to search");
     for path in written {
         let bytes = std::fs::read(&path).unwrap();
         for (what, secret) in [("store key", &key[..]), ("device identity", &identity[16..])] {

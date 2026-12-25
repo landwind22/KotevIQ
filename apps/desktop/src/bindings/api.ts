@@ -8,24 +8,39 @@ import {
   AppLockStatus,
   AuditLogJson,
   AuthorityDesk,
+  AuthorityStatus,
   CalendarIcs,
+  CeremonyAck,
   type CodeSymbols,
   CommandError,
   type DatasetKind,
+  DirectoryView,
   type DocId,
   type ErrorCode,
   type EvidenceForm,
   type ExportFormat,
   FinalPolish,
+  FingerprintCode,
   HeritageScope,
   HeritageSearch,
   ImportScorecardsResult,
+  type InAppAlert,
+  InAppAlertList,
   IndexSummary,
   IngestResult,
   InterrogationAnswer,
+  KeyChange,
+  KeyRing,
+  LayoutCheck,
+  Learning,
+  LibraryInstall,
   type LockAction,
+  MailHit,
   MatchRatingAck,
   ModeBStatus,
+  NewRecoveryKit,
+  NotificationRoutes,
+  NotificationSettings,
   OnlineDraftPreview,
   type OnlineDraftReason,
   OnlineDraftResult,
@@ -33,7 +48,9 @@ import {
   type PageNo,
   PilotMetrics,
   type PlainDate,
+  ProvenSet,
   ReadinessDetail,
+  Recovered,
   type ReqId,
   type RequirementStatus,
   SectionDraft,
@@ -41,13 +58,20 @@ import {
   Session,
   type Sha256Hex,
   SignedAnalyticsBundle,
+  SignedDirectory,
+  SmsEnabled,
+  SmsHealth,
+  type SmsRouteKind,
   SourcePage,
+  StandbyPc,
   type SuggestionId,
   SyncStatus,
+  TakeOverProposal,
   type TenderId,
   type TenderOutcome,
   ThisPc,
   type VersionId,
+  WinDraft,
   WorkpackSummary,
   WorkpackSyncResult,
   WorkpacksOverview,
@@ -62,15 +86,25 @@ export interface Api {
   authorityDesk(args: { tenderId: TenderId }): Promise<AuthorityDesk>;
   /** The section the signed-in key owns. The core decides which, so a lead cannot ask for another. */
   mySection(args: { tenderId: TenderId }): Promise<SectionWorkspace>;
+  myInAppAlerts(args: { tenderId: TenderId }): Promise<InAppAlert[]>;
   /** Opens a tender document at a page and returns its verified display view. Never carries a path. */
   openSource(args: { docId: DocId; page: PageNo }): Promise<SourcePage>;
   thisPc(): Promise<ThisPc>;
   pinAuthority(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
+  confirmRepin(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
   readinessDetail(args: { tenderId: TenderId }): Promise<ReadinessDetail>;
   finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
   decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
   releaseBid(args: { tenderId: TenderId }): Promise<FinalPolish>;
   alertsDelivery(args: { tenderId: TenderId }): Promise<AlertsDelivery>;
+  notificationSettings(): Promise<NotificationSettings>;
+  saveNotificationSettings(args: {
+    email: string | null;
+    pushEndpoint: string | null;
+    smsNumber: string | null;
+    timeZone: string;
+    bidManager: boolean;
+  }): Promise<NotificationSettings>;
   pilotMetrics(args: { tenderId: TenderId }): Promise<PilotMetrics>;
   heritageSearch(args: { tenderId: TenderId; query: string }): Promise<HeritageSearch>;
   updateRequirementStatus(args: {
@@ -103,7 +137,7 @@ export interface Api {
   interrogateTender(args: { tenderId: TenderId; question: string }): Promise<InterrogationAnswer>;
   exportCalendarIcs(args: { tenderId: TenderId }): Promise<string>;
   exportAuditLog(): Promise<string>;
-  saveHeritageFolder(args: { folderPath: string; allow: boolean }): Promise<HeritageScope[]>;
+  saveHeritageFolder(args: { allow: boolean }): Promise<HeritageScope[] | null>;
   runHeritageIndex(): Promise<IndexSummary>;
   recordOutcome(args: {
     tenderId: TenderId;
@@ -121,12 +155,7 @@ export interface Api {
     passcode: string | null;
     timeoutMinutes: number | null;
   }): Promise<AppLockStatus>;
-  ingestDocumentText(args: {
-    tenderId: TenderId;
-    fileName: string;
-    amends: DocId | null;
-    text: string;
-  }): Promise<IngestResult>;
+  ingestTenderFile(args: { tenderId: TenderId; amends: DocId | null }): Promise<IngestResult | null>;
   overrideRequirement(args: {
     tenderId: TenderId;
     reqId: ReqId;
@@ -187,6 +216,89 @@ export interface Api {
     jurisdiction: string | null;
   }): Promise<WorkpackSummary>;
   joinWorkpack(args: { tenderId: TenderId }): Promise<WorkpackSummary>;
+  recoverKeys(args: {
+    tenderId: TenderId;
+    oldDirectory: ArrayBuffer;
+    oldCode: string;
+    firstShare: string;
+    secondShare: string;
+  }): Promise<Recovered>;
+  changeRecoveryKit(args: { firstShare: string; secondShare: string }): Promise<NewRecoveryKit>;
+  rewriteRecoveryGrants(): Promise<boolean>;
+  takeOverProposal(args: {
+    tenderId: TenderId;
+    lost: string;
+    lostAt: number;
+    successor: string;
+  }): Promise<TakeOverProposal>;
+  takeOver(args: {
+    tenderId: TenderId;
+    keepCode: string;
+    removed: string[];
+    firstShare: string;
+    secondShare: string;
+  }): Promise<CeremonyAck>;
+  rotateKey(args: { tenderId: TenderId; removed: string[] }): Promise<CeremonyAck>;
+  handOver(args: { tenderId: TenderId; to: string }): Promise<CeremonyAck>;
+  requestEarlyShred(args: { tenderId: TenderId; firstShare: string; secondShare: string }): Promise<CeremonyAck>;
+  reanchor(args: { tenderId: TenderId; firstShare: string; secondShare: string }): Promise<CeremonyAck>;
+  directoryView(): Promise<DirectoryView>;
+  addDirectoryDevice(args: {
+    publicKeys: string;
+    keyId: string;
+    role: string;
+    fingerprintCode: CodeSymbols;
+  }): Promise<DirectoryView>;
+  markDirectoryInactive(args: { deviceId: string }): Promise<DirectoryView>;
+  signDirectory(): Promise<SignedDirectory>;
+  deliverKeys(args: { tenderId: TenderId }): Promise<boolean>;
+  wipeHeritageIndex(): Promise<boolean>;
+  pinnedAuthorityCode(): Promise<string>;
+  keyRingView(): Promise<KeyRing>;
+  revokeKey(args: { keyId: string }): Promise<KeyChange>;
+  reassignKey(args: { keyId: string; successor: string }): Promise<KeyChange>;
+  renameKey(args: { keyId: string; person: string }): Promise<KeyRing>;
+  destroyLocalData(args: { confirm: string }): Promise<boolean>;
+  installLicenceFile(): Promise<string | null>;
+  replaceAuthorityPc(args: {
+    oldDirectory: ArrayBuffer;
+    oldCode: string;
+    firstShare: string;
+    secondShare: string;
+  }): Promise<SignedDirectory>;
+  smsEnabled(): Promise<SmsEnabled>;
+  setSmsEnabled(args: { enabled: boolean }): Promise<SmsEnabled>;
+  standbyPc(): Promise<StandbyPc>;
+  setStandbyPc(args: { deviceId: string | null }): Promise<StandbyPc>;
+  notificationRoutes(): Promise<NotificationRoutes>;
+  saveNotificationRoutes(args: {
+    smtpHost: string | null;
+    smtpPort: number | null;
+    smtpUser: string | null;
+    smtpPass: string | null;
+    smtpFrom: string | null;
+    ntfyUrl: string | null;
+    ntfyToken: string | null;
+    smsUrl: string | null;
+    smsUser: string | null;
+    smsPass: string | null;
+    modemPort: string | null;
+    smsOrder: SmsRouteKind[] | null;
+  }): Promise<NotificationRoutes>;
+  testNotificationRoute(args: { channel: string }): Promise<boolean>;
+  checkSmsHealth(): Promise<SmsHealth>;
+  withAuthorityVisible(): Promise<AuthorityStatus>;
+  setWithAuthorityVisible(args: { visible: boolean }): Promise<AuthorityStatus>;
+  draftWinThemes(args: { tenderId: TenderId }): Promise<WinDraft>;
+  layoutCheck(args: { tenderId: TenderId }): Promise<LayoutCheck>;
+  installedLibrary(): Promise<LibraryInstall>;
+  installLibraryFile(): Promise<LibraryInstall | null>;
+  searchMailArchive(args: { query: string }): Promise<MailHit[] | null>;
+  learning(): Promise<Learning>;
+  provenSet(): Promise<ProvenSet>;
+  saveProvenSetItem(args: { fileName: string; note: string }): Promise<ProvenSet>;
+  handOverProvenSet(): Promise<ProvenSet>;
+  provenSetArchive(): Promise<ProvenSet[]>;
 }
 
 export class ContractError extends Error {
@@ -229,16 +341,22 @@ export function createApi(raw: Transport): Api {
     syncStatus: () => call(transport, SyncStatus, "sync_status"),
     authorityDesk: (args) => call(transport, AuthorityDesk, "authority_desk", args),
     mySection: (args) => call(transport, SectionWorkspace, "my_section", args),
+    myInAppAlerts: (args) => call(transport, InAppAlertList, "my_in_app_alerts", args),
     openSource: (args) => call(transport, SourcePage, "open_source", args),
     thisPc: () => call(transport, ThisPc, "this_pc"),
     pinAuthority: async ({ directory, fingerprintCode }) => {
       await transport("pin_authority", { directory: Array.from(new Uint8Array(directory)), fingerprintCode });
+    },
+    confirmRepin: async ({ directory, fingerprintCode }) => {
+      await transport("confirm_repin", { directory: Array.from(new Uint8Array(directory)), fingerprintCode });
     },
     readinessDetail: (args) => call(transport, ReadinessDetail, "readiness_detail", args),
     finalPolish: (args) => call(transport, FinalPolish, "final_polish", args),
     decideSuggestion: (args) => call(transport, FinalPolish, "decide_suggestion", args),
     releaseBid: (args) => call(transport, FinalPolish, "release_bid", args),
     alertsDelivery: (args) => call(transport, AlertsDelivery, "alerts_delivery", args),
+    notificationSettings: () => call(transport, NotificationSettings, "notification_settings"),
+    saveNotificationSettings: (args) => call(transport, NotificationSettings, "save_notification_settings", args),
     pilotMetrics: (args) => call(transport, PilotMetrics, "pilot_metrics", args),
     heritageSearch: (args) => call(transport, HeritageSearch, "heritage_search", args),
     updateRequirementStatus: (args) => call(transport, SectionWorkspace, "update_requirement_status", args),
@@ -250,7 +368,7 @@ export function createApi(raw: Transport): Api {
     interrogateTender: (args) => call(transport, InterrogationAnswer, "interrogate_tender", args),
     exportCalendarIcs: (args) => call(transport, CalendarIcs, "export_calendar_ics", args),
     exportAuditLog: () => call(transport, AuditLogJson, "export_audit_log"),
-    saveHeritageFolder: (args) => call(transport, z.array(HeritageScope), "save_heritage_folder", args),
+    saveHeritageFolder: (args) => call(transport, z.array(HeritageScope).nullable(), "save_heritage_folder", args),
     runHeritageIndex: () => call(transport, IndexSummary, "run_heritage_index"),
     recordOutcome: (args) =>
       call(transport, OperationsOverview, "record_outcome", {
@@ -265,7 +383,7 @@ export function createApi(raw: Transport): Api {
       }),
     toggleCriticalFlag: (args) => call(transport, OperationsOverview, "toggle_critical_flag", args),
     appLockAction: (args) => call(transport, AppLockStatus, "app_lock_action", args),
-    ingestDocumentText: (args) => call(transport, IngestResult, "ingest_document_text", args),
+    ingestTenderFile: (args) => call(transport, IngestResult.nullable(), "ingest_tender_file", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
     rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
     importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),
@@ -281,5 +399,61 @@ export function createApi(raw: Transport): Api {
     downloadSectionVersion: (args) => call(transport, SectionDraft, "download_section_version", args),
     createWorkpack: (args) => call(transport, WorkpackSummary, "create_workpack", args),
     joinWorkpack: (args) => call(transport, WorkpackSummary, "join_workpack", args),
+    recoverKeys: (args) =>
+      call(transport, Recovered, "recover_keys", {
+        tenderId: args.tenderId,
+        oldDirectory: Array.from(new Uint8Array(args.oldDirectory)),
+        oldCode: args.oldCode,
+        firstShare: args.firstShare,
+        secondShare: args.secondShare,
+      }),
+    changeRecoveryKit: (args) => call(transport, NewRecoveryKit, "change_recovery_kit", args),
+    rewriteRecoveryGrants: () => call(transport, z.boolean(), "rewrite_recovery_grants"),
+    takeOverProposal: (args) => call(transport, TakeOverProposal, "take_over_proposal", args),
+    takeOver: (args) => call(transport, CeremonyAck, "take_over", args),
+    rotateKey: (args) => call(transport, CeremonyAck, "rotate_key", args),
+    handOver: (args) => call(transport, CeremonyAck, "hand_over", args),
+    requestEarlyShred: (args) => call(transport, CeremonyAck, "request_early_shred", args),
+    reanchor: (args) => call(transport, CeremonyAck, "reanchor", args),
+    directoryView: () => call(transport, DirectoryView, "directory_view"),
+    addDirectoryDevice: (args) => call(transport, DirectoryView, "add_directory_device", args),
+    markDirectoryInactive: (args) => call(transport, DirectoryView, "mark_directory_inactive", args),
+    signDirectory: () => call(transport, SignedDirectory, "sign_directory"),
+    deliverKeys: (args) => call(transport, z.boolean(), "deliver_keys", args),
+    wipeHeritageIndex: () => call(transport, z.boolean(), "wipe_heritage_index"),
+    pinnedAuthorityCode: () => call(transport, FingerprintCode, "pinned_authority_code"),
+    keyRingView: () => call(transport, KeyRing, "key_ring_view"),
+    revokeKey: (args) => call(transport, KeyChange, "revoke_key", args),
+    reassignKey: (args) => call(transport, KeyChange, "reassign_key", args),
+    renameKey: (args) => call(transport, KeyRing, "rename_key", args),
+    destroyLocalData: (args) => call(transport, z.boolean(), "destroy_local_data", args),
+    installLicenceFile: () => call(transport, z.string().nullable(), "install_licence_file"),
+    replaceAuthorityPc: (args) =>
+      call(transport, SignedDirectory, "replace_authority_pc", {
+        oldDirectory: Array.from(new Uint8Array(args.oldDirectory)),
+        oldCode: args.oldCode,
+        firstShare: args.firstShare,
+        secondShare: args.secondShare,
+      }),
+    smsEnabled: () => call(transport, SmsEnabled, "sms_enabled"),
+    setSmsEnabled: (args) => call(transport, SmsEnabled, "set_sms_enabled", args),
+    standbyPc: () => call(transport, StandbyPc, "standby_pc"),
+    setStandbyPc: (args) => call(transport, StandbyPc, "set_standby_pc", args),
+    notificationRoutes: () => call(transport, NotificationRoutes, "notification_routes"),
+    saveNotificationRoutes: (args) => call(transport, NotificationRoutes, "save_notification_routes", { routes: args }),
+    testNotificationRoute: (args) => call(transport, z.boolean(), "test_notification_route", args),
+    checkSmsHealth: () => call(transport, SmsHealth, "check_sms_health"),
+    withAuthorityVisible: () => call(transport, AuthorityStatus, "with_authority_visible"),
+    setWithAuthorityVisible: (args) => call(transport, AuthorityStatus, "set_with_authority_visible", args),
+    draftWinThemes: (args) => call(transport, WinDraft, "draft_win_themes", args),
+    layoutCheck: (args) => call(transport, LayoutCheck, "layout_check", args),
+    installedLibrary: () => call(transport, LibraryInstall, "installed_library"),
+    installLibraryFile: () => call(transport, LibraryInstall.nullable(), "install_library_file"),
+    searchMailArchive: (args) => call(transport, z.array(MailHit).nullable(), "search_mail_archive", args),
+    learning: () => call(transport, Learning, "learning"),
+    provenSet: () => call(transport, ProvenSet, "proven_set"),
+    saveProvenSetItem: (args) => call(transport, ProvenSet, "save_proven_set_item", args),
+    handOverProvenSet: () => call(transport, ProvenSet, "hand_over_proven_set"),
+    provenSetArchive: () => call(transport, z.array(ProvenSet), "proven_set_archive"),
   };
 }

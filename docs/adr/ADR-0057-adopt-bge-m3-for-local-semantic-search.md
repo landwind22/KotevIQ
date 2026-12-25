@@ -63,8 +63,8 @@ Chosen option: adopt `BAAI/bge-m3` (`ggml-org/bge-m3-Q8_0-GGUF` rev
     `llama_server_args` (`--embeddings --ubatch-size 2048 --batch-size 2048`) versus `72.45 ms`
     median (range `64.06-93.32 ms`) with `-t 8 -tb 10 -c 2048` (not yet wired into
     `llama_server_args`; overlapping ranges show no measurable difference). Query embedding uses
-    `~64 ms` of the 1-second p95 search budget; 200,000-chunk `sqlite-vec` + SQLCipher scan latency
-    is not yet measured.
+    `~64 ms` of the 1-second p95 search budget. On 2026-12-24 the 200,000-chunk vector scan p95
+    was `397 ms` in release (one run) with a 1 GiB store page cache.
   - 8-chunk batch indexing (`199` tokens/batch): `757.45 ms` median (range `745.36-786.10 ms`,
     `10.56 chunks/s`, `262.7 tok/s`) with shipped args versus `609.09 ms` median (range
     `594.15-612.27 ms`, `13.13 chunks/s`, `326.7 tok/s`, `1.24x` faster) with `-t 8 -tb 10 -c
@@ -84,7 +84,8 @@ Chosen option: adopt `BAAI/bge-m3` (`ggml-org/bge-m3-Q8_0-GGUF` rev
 - Neutral, because storing `float[1024]` takes `4 KiB` per chunk (`781.25 MiB` at 200,000 chunks,
   `819.2 MB` decimal) instead of `1 KiB` at 256 dimensions (`195.31 MiB`). This fits desktop disk
   budgets while preserving full BGE-M3 accuracy, though brute-force `sqlite-vec` scan latency over
-  `781.25 MiB` inside encrypted SQLCipher must still be benchmarked at 200,000-chunk scale.
+  `781.25 MiB` inside encrypted SQLCipher needs a 1 GiB page cache so a warm scan stays under
+  the 1-second p95 budget.
 - Bad, because `llama-server` exposes only BGE-M3's dense vector head (not its sparse or ColBERT
   heads); exact lexical retrieval continues to rely on SQLite FTS5 + RRF.
 - Revisit if the remaining 8 GB and 32 GB reference laptops uncover indexing CPU or memory limits.

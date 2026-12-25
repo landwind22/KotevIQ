@@ -43,8 +43,10 @@ What works today, and what does not:
   signed directory and the code read aloud
   ([ADR-0036](docs/adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md),
   [ADR-0039](docs/adr/ADR-0039-enrol-a-new-pc-from-the-app.md),
-  [how to run it](docs/runbooks/run-the-desktop-app-on-linux.md)). The Windows and macOS secret
-  stores type-check for their targets and have never run. No installer is released. On Linux a
+  [how to run it](docs/runbooks/run-the-desktop-app-on-linux.md)). The Windows DPAPI store has
+  a round-trip test, `dpapi_roundtrips_and_deletes_a_secret_on_windows`, which the Windows
+  merge-gate job runs. The macOS Keychain store type-checks for its target and has never run.
+  No installer is released. On Linux a
   developer can build a `.deb` and an AppImage of a debug build for their own machine, and CI's
   `linux-shell` job builds, lints and tests the shell, Secret Service included, on every pull
   request ([ADR-0040](docs/adr/ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md)).
@@ -143,9 +145,12 @@ What works today, and what does not:
   what to do next; and the open window keeps what its last sync found for the interface to read
   ([ADR-0049](docs/adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
   Known limits: a tender whose creating PC is gone is deleted after retention only with two
-  shares; the recovery kit cannot be changed, so an exposed share cannot be revoked; until every
-  team PC re-pins, a re-pinned PC and one not yet re-pinned exchange the directory file on each
-  sync; and a clock hours ahead on a quiet tender can go unnoticed.
+  shares; a stolen Authority PC cannot swap the recovery kit unless two holders of the current
+  kit attest the change
+  (`uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it`,
+  `uc_13_a_directory_changes_the_recovery_key_only_when_the_current_kit_attests_the_change`);
+  until every team PC re-pins, a re-pinned PC and one not yet re-pinned exchange the directory
+  file on each sync; and a clock hours ahead on a quiet tender can go unnoticed.
 - **The reminder engine was fixed after an independent review broke it.** A deadline moved to
   later the same day got no reminder at all. Planning and sending are now one step, and a
   reminder knows which deadline it belongs to
@@ -153,9 +158,43 @@ What works today, and what does not:
   Nobody independent has reviewed the fix. A PC that is off across the deadline still sends
   nothing. The store now keeps each reminder row, claims each send so two runs never both send
   it, and logs every attempt
-  ([ADR-0029](docs/adr/ADR-0029-store-reminder-rows-and-claim-each-send.md)). No route
-  settings or addresses are stored yet, so no reminder reaches a phone or a mailbox: each due
-  one is escalated to the Authority Desk instead.
+  ([ADR-0029](docs/adr/ADR-0029-store-reminder-rows-and-claim-each-send.md)). The Authority
+  saves reminder routes on Alerts, and each holder saves their own addresses. SMS stays off
+  until the Authority switches it on
+  (`fr_32_the_authority_switches_sms_on_for_the_last_72_hours`). When SMS is on
+  and an Android gateway is saved, a due SMS leaves through that gateway
+  (`route_a_a_due_sms_leaves_through_the_saved_android_gateway`). When SMS is on
+  and a USB modem port is saved, a due SMS leaves through that port
+  (`route_b_a_due_sms_leaves_through_the_saved_modem_port`). A due reminder
+  escalates to the Authority Desk when a route or an address is missing
+  (`n_01_the_authority_saves_reminder_routes_without_returning_the_password`,
+  `n_01_the_authority_pc_sends_the_bid_manager_reminder_after_both_pcs_save_addresses`).
+  When a push or SMS reminder fails every try, the Authority PC also emails the Authority
+  (`adr_0029_a_failed_push_escalation_emails_the_authority`).
+  A push reminder with no route also emails the Authority
+  (`adr_0029_a_push_reminder_with_no_route_emails_the_authority`).
+  A due in-app milestone reminder raises an N-03 alert on the recipient's PC
+  (`n_03_a_due_in_app_milestone_reminder_raises_an_alert`).
+  A due OS milestone reminder is claimed and shown as the same N-03 alert
+  (`n_03_a_due_os_milestone_reminder_is_claimed_and_shown_in_the_app`).
+  A Bid Manager PC does not send a due email at its scheduled time
+  (`standby_a_bid_manager_pc_does_not_send_a_due_email_at_its_scheduled_time`).
+  The Authority names a second PC as the standby sender from Alerts
+  (`standby_the_authority_names_a_second_pc`).
+  The named PC sends a due external reminder 15 minutes after its time when the
+  Authority PC made no attempt
+  (`standby_the_named_pc_sends_a_due_email_after_15_minutes_with_no_authority_attempt`).
+  The named PC stays silent when the Authority already tried
+  (`standby_the_named_pc_does_not_send_after_15_minutes_when_the_authority_already_tried`,
+  `standby_a_failed_authority_attempt_stops_the_named_pc`).
+  On the production pass the named PC sends with the routes and addresses the
+  Authority sealed to it
+  (`standby_the_named_pc_sends_a_due_push_on_the_production_pass_after_15_minutes`).
+  After each tick the Authority PC stages future push copies on the ntfy server and writes
+  the calendar file under `calendars/` in the data folder. A moved deadline withdraws those
+  ntfy copies
+  (`n_01_a_tick_stages_push_copies_on_ntfy_and_writes_the_calendar`,
+  `e_02_a_moved_deadline_withdraws_every_staged_ntfy_copy`).
 - **Rules with known limits.** Read the Consequences of
   [ADR-0024](docs/adr/ADR-0024-harden-the-event-fold-against-a-modified-client.md) and
   [ADR-0025](docs/adr/ADR-0025-rules-decided-while-fixing-the-second-review.md) before trusting
@@ -163,9 +202,8 @@ What works today, and what does not:
   reminder is not marked "late" in what the recipient sees. A failed attempt from the
   Authority's PC stops the standby PC from sending. Evidence with no expiry date counts as
   valid for as long as it is attached. The Final Polish check cannot read meaning.
-- **57 of the specification's 138 requirement IDs have no test.** That includes 18 of the 20
-  alert types (N-01 to N-20), six of the eleven event handlers, the Mode B settings screens
-  (FR-72 to FR-74) and FR-81 to FR-85. `node scripts/requirements-report.mjs` lists them.
+- **Every specification requirement ID has a test.** `node scripts/requirements-report.mjs`
+  reported 138 of 138 IDs with a test, and 660 tests that carry an ID.
 - **The hosted Work Pack API** stores no tender content in the clear and passes its tests, including the real
   client against the real server and the scripted team's PCs syncing through it. It stores a key
   grant only from a device that may grant its epoch, so no member can lock a PC out of a tender
@@ -175,14 +213,32 @@ What works today, and what does not:
   the Authority's PC grants the slot again, as on the shared folder; only the PC a grant is sealed
   to can set it aside
   ([ADR-0050](docs/adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md)).
-  It is off in pilot builds.
-- **Not built:** the file walker that indexes a PC, Windows scheduled toasts and tasks, the
-  Docling, OCR and Presidio back ends of the worker, the app lock, the disk-encryption check,
-  and the fuzz targets.
+  A first-run `settings.json` names only the Work Pack folder, so a new PC uses the shared
+  folder. `App::open` uses `HostedTransport` when `settings.json` names `workpack_url`
+  (`apps/desktop/src-tauri/src/app.rs`).
+- **The heritage walker, the app lock, the disk-encryption check, the optional worker extras
+  and the fuzz targets are in the tree.** The walker is
+  `apps/desktop/src-tauri/src/indexer.rs`
+  (`fr_11_local_heritage_indexer_walks_allowed_folders_skips_private_and_emits_n_15`). The app
+  lock and disk-encryption posture are covered by
+  `fr_74_app_lock_and_fr_101_disk_encryption_posture_work_end_to_end`. The worker loads Docling
+  when that extra is installed, and uses Presidio when `presidio_analyzer` is installed.
+  Nightly cargo-fuzz runs `sync_envelope`, `licence_file`, `worker_reply` and `word_writer`
+  under `fuzz/`. Docling and OCR remain optional extras. Their modules say they have not run
+  in the development environment.
+- **Mailbox search** reads a local `.mbox`, `.mbx` or `.pst` file. The path stays in Rust.
+  Tests: `fr_17_a_local_mbox_archive_returns_the_matching_subject`,
+  `fr_17_a_local_pst_archive_returns_the_matching_subject`,
+  `fr_17_a_pst_with_only_a_compressed_rtf_body_returns_the_matching_subject`,
+  `fr_17_a_damaged_pst_archive_is_unavailable`,
+  `fr_17_malformed_compressed_rtf_is_ignored`.
+- **Windows scheduled toasts and the Task Scheduler entry** are written in
+  `crates/kotev-notify/src/windows.rs`. A tick on Windows stages them. This Linux PC cannot
+  run that path. The Windows merge-gate job compiles it.
 - **Windows is built, linted and tested in CI.** The merge gate passes on `windows-2025` and
-  `ubuntu-24.04`. The Windows job builds with default features: the Windows secret store is
-  compiled there and never run, and the Tauri window is built on Linux only, in the `linux-shell`
-  job.
+  `ubuntu-24.04`. The Windows job builds with default features and runs
+  `dpapi_roundtrips_and_deletes_a_secret_on_windows`. The Tauri window is built on Linux only,
+  in the `linux-shell` job.
 - **Not verified anywhere:** a macOS build, the Tauri window on Windows or macOS, TLS paths, a
   real llama-server, a real phone or modem for SMS.
 - **Who decided.** An AI agent acting as engineering lead made most of the recorded decisions,
@@ -216,6 +272,7 @@ A path from a later phase is not in the repository until that phase lands.
 | `crates/kotev-testkit` | Fakes for every port, fixtures and a scripted multi-PC world |
 | `apps/desktop` | The React and TypeScript interface. `src-tauri` holds the desktop program: the core, and the Tauri window behind the `shell` feature |
 | `worker` | The Python parsing worker, a uv project, reached over stdio |
+| `fuzz/` | cargo-fuzz targets for sync envelopes, licence files, worker replies and Word-writer text |
 | `services/workpack-api` | The Phase 3 hosted Work Pack API, which stores no tender content in the clear |
 | `eval` | The evaluation harness for the plan's blind protocol on golden tenders |
 | `scripts` | The local merge gate, the module-boundary check, the documentation pointer check and the requirement report |

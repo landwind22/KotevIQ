@@ -113,10 +113,27 @@ pub struct Directory {
     /// Counts up by at least one with every change. A PC never accepts a lower one than it has seen.
     pub serial: u64,
     /// The public half of the recovery key, so that any PC can grant a tender key to its slot
-    /// and check what it attests. It never changes once a PC pinned it.
+    /// and check what it attests. A later directory may list another key only when
+    /// [`Self::recovery_change`] carries the current kit's word on that change.
     pub recovery_public: RecoveryPublic,
+    /// The current kit's word that [`Self::recovery_public`] replaces the previous key.
+    /// Later directories keep it, so a PC that missed the change serial can still adopt.
+    /// Left out of the JSON when absent, so a directory signed before this field existed
+    /// stays canonical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_change: Option<RecoveryChange>,
     /// Every device ever registered. [`sign`] puts them in order of device ID.
     pub devices: Vec<DirectoryEntry>,
+}
+
+/// The previous recovery key and the current kit's signature over the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryChange {
+    /// The recovery key this directory replaces.
+    pub previous: RecoveryPublic,
+    /// The previous kit's signature over the organisation, the previous key and the new key.
+    pub signature: Signature,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +152,7 @@ fn signed_message(directory: &Directory) -> Framed {
         directory.serial.to_be_bytes().to_vec(),
         directory.recovery_public.agreement().to_bytes().to_vec(),
         directory.recovery_public.attesting().to_bytes().to_vec(),
+        recovery_change_bytes(directory.recovery_change.as_ref()),
         count.to_be_bytes().to_vec(),
     ];
     for entry in &directory.devices {
@@ -158,6 +176,22 @@ fn signed_message(directory: &Directory) -> Framed {
     }
     let fields: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
     Framed::new(SIGNATURE_DOMAIN, &fields)
+}
+
+/// The signed form of a recovery-key change. Absent is one zero byte, so adding or stripping
+/// the JSON field changes the Authority's signature.
+fn recovery_change_bytes(change: Option<&RecoveryChange>) -> Vec<u8> {
+    match change {
+        None => vec![0],
+        Some(change) => {
+            let mut bytes = Vec::with_capacity(1 + 32 + 32 + 64);
+            bytes.push(1);
+            bytes.extend_from_slice(&change.previous.agreement().to_bytes());
+            bytes.extend_from_slice(&change.previous.attesting().to_bytes());
+            bytes.extend_from_slice(&change.signature.to_bytes());
+            bytes
+        }
+    }
 }
 
 /// The rules about the list itself. The Authority's PC checks them before it signs, and
@@ -273,6 +307,11 @@ impl VerifiedDirectory {
         self.0.recovery_public
     }
 
+    /// The current kit's word on the last recovery-key change, when this directory still carries it.
+    pub const fn recovery_change(&self) -> Option<RecoveryChange> {
+        self.0.recovery_change
+    }
+
     /// Every listed device, active or not, in order of device ID.
     pub fn entries(&self) -> &[DirectoryEntry] {
         &self.0.devices
@@ -363,6 +402,7 @@ mod tests {
             org_id: id(71),
             serial: 1,
             recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
+            recovery_change: None,
             devices: vec![
                 entry(&authority, 1, Role::Authority),
                 entry(&bid_manager, 2, Role::BidManager),
