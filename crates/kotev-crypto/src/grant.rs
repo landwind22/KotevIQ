@@ -240,7 +240,7 @@ fn signed_message(meta: &GrantMeta, sealed: &[u8; SEALED_LEN]) -> Framed {
             sealed,
             &meta.granted_by.get().get().into_bytes(),
             // Empty when absent. A hash is 32 bytes, so the two cannot be confused.
-            &meta.creation.map(|content| content.to_bytes().to_vec()).unwrap_or_default(),
+            &meta.creation.map_or_default(|content| content.to_bytes().to_vec()),
         ],
     )
 }

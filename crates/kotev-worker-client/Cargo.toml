@@ -20,7 +20,7 @@ hex.workspace = true
 tracing.workspace = true
 # Validates each worker reply against the same schema files the worker is tested against.
 # No default features: they add HTTP and file resolution of remote `$ref`s.
-jsonschema = { version = "0.63.2", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

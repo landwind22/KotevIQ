@@ -484,8 +484,7 @@ pub(crate) fn scan(text: &str, tokens: &[Token<'_>]) -> Vec<(Fact, usize, usize)
             FactKey::Standard { .. } | FactKey::Code(_) => (None, None),
             _ => (reader.label(i, last), reader.unit(last)),
         };
-        let span =
-            tokens.get(i).zip(tokens.get(last)).map(|(a, b)| text[a.start..b.end].to_owned()).unwrap_or_default();
+        let span = tokens.get(i).zip(tokens.get(last)).map_or_default(|(a, b)| text[a.start..b.end].to_owned());
         out.push((Fact { key, text: span, label, unit }, i, last));
         i = last + 1;
     }

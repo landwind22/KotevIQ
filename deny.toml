@@ -19,14 +19,7 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 # An accepted advisory needs its ID, a reason and a VEX statement in docs/security/vex/.
-ignore = [
-  # paste is unmaintained, with no reported vulnerability. It is a procedural macro that specta
-  # uses at build time, so none of its code ships. Remove this entry when specta drops paste.
-  { id = "RUSTSEC-2024-0436", reason = "build-time macro under specta; docs/security/vex/RUSTSEC-2024-0436.cdx.json" },
-  # Tauri's GTK 3 tree (gtk-rs 0.18). Remove both when Tauri leaves gtk-rs 0.18.
-  { id = "RUSTSEC-2024-0429", reason = "glib in the Linux-only GTK tree; docs/security/vex/RUSTSEC-2024-0429.cdx.json" },
-  { id = "RUSTSEC-2024-0370", reason = "build-time macro in the Linux-only GTK tree; docs/security/vex/RUSTSEC-2024-0370.cdx.json" },
-]
+ignore = []
 
 [licenses]
 allow = [
@@ -49,8 +42,8 @@ confidence-threshold = 0.93
 unused-allowed-license = "allow"
 # Each exception names one crate. Review it again when that crate changes major version.
 exceptions = [
-  # sqlcipher-src 420.0.0 declares "MIT AND BSD-3-Clause AND blessing AND WTFPL": SQLite's
-  # public-domain blessing, and WTFPL for the bundled libtomcrypt. The store builds SQLCipher
+  # sqlcipher-src 421.0.0 (and 422.0.0 under sqlite-wasm-rs) declares "MIT AND BSD-3-Clause AND
+  # blessing AND WTFPL": SQLite's public-domain blessing, and WTFPL for the bundled libtomcrypt. The store builds SQLCipher
   # with the vendored OpenSSL as its crypto provider. The built library holds no libtomcrypt
   # symbol (checked on the Linux build, ADR-0021).
   { allow = ["blessing", "WTFPL"], crate = "sqlcipher-src" },

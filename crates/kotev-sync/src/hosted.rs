@@ -119,6 +119,10 @@ pub mod client {
         ) -> PortResult<Self> {
             // reqwest is built without a crypto provider so the whole graph uses `ring`.
             // An error here only means a provider was already installed.
+            #[expect(
+                deprecated,
+                reason = "ring is required by KotevIQ's licence policy; aws-lc-sys uses the OpenSSL licence"
+            )]
             let _ = rustls::crypto::ring::default_provider().install_default();
             let client = Client::builder()
                 .timeout(timeout)

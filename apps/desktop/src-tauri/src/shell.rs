@@ -104,40 +104,34 @@ fn parse<T: FromStr>(text: &str) -> Result<T, CommandError> {
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn session(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::session).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn sync_status(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core_passive(core, App::sync_status).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn authority_desk(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core_passive(core, move |app| app.authority_desk(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.my_section(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn my_in_app_alerts(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.my_in_app_alerts(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result<WireReply, CommandError> {
     let doc_id: DocId = parse(&doc_id)?;
     let page = PageNo::new(page).ok_or(INVALID)?;
@@ -145,13 +139,11 @@ async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn this_pc(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::this_pc).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn pin_authority(
     core: State<'_, Core>,
     directory: Vec<u8>,
@@ -161,21 +153,18 @@ async fn pin_authority(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.readiness_detail(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn final_polish(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.final_polish(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn decide_suggestion(
     core: State<'_, Core>,
     tender_id: String,
@@ -188,27 +177,23 @@ async fn decide_suggestion(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.release_bid(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn alerts_delivery(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.alerts_delivery(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn notification_settings(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::notification_settings_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn save_notification_settings(
     core: State<'_, Core>,
     email: Option<String>,
@@ -230,14 +215,12 @@ async fn save_notification_settings(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn pilot_metrics(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.pilot_metrics(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn heritage_search(core: State<'_, Core>, tender_id: String, query: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.heritage_search(tender_id, &query)).await
@@ -265,7 +248,6 @@ fn parse_evidence_form(value: &str) -> Result<EvidenceForm, CommandError> {
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn update_requirement_status(
     core: State<'_, Core>,
     tender_id: String,
@@ -279,7 +261,6 @@ async fn update_requirement_status(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn attach_evidence(
     core: State<'_, Core>,
     tender_id: String,
@@ -301,7 +282,6 @@ async fn attach_evidence(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn log_missing_item(
     core: State<'_, Core>,
     tender_id: String,
@@ -317,7 +297,6 @@ async fn log_missing_item(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn set_section_publishable(
     core: State<'_, Core>,
     tender_id: String,
@@ -328,14 +307,12 @@ async fn set_section_publishable(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn operations_overview(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.operations_overview(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn confirm_or_change_deadline(
     core: State<'_, Core>,
     tender_id: String,
@@ -348,7 +325,6 @@ async fn confirm_or_change_deadline(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn interrogate_tender(
     core: State<'_, Core>,
     tender_id: String,
@@ -359,20 +335,17 @@ async fn interrogate_tender(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn export_calendar_ics(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.export_calendar_ics(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn export_audit_log(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::export_audit_log_json).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn save_heritage_folder(
     window: tauri::WebviewWindow,
     core: State<'_, Core>,
@@ -398,13 +371,11 @@ fn pick_heritage_folder(window: &tauri::WebviewWindow) -> Result<Option<std::pat
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn run_heritage_index(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::run_heritage_index_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 #[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
 async fn record_outcome(
     core: State<'_, Core>,
@@ -434,7 +405,6 @@ async fn record_outcome(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn toggle_critical_flag(
     core: State<'_, Core>,
     tender_id: String,
@@ -445,7 +415,6 @@ async fn toggle_critical_flag(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn app_lock_action(
     window: tauri::WebviewWindow,
     core: State<'_, Core>,
@@ -460,7 +429,6 @@ async fn app_lock_action(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn ingest_tender_file(
     window: tauri::WebviewWindow,
     core: State<'_, Core>,
@@ -477,39 +445,33 @@ async fn ingest_tender_file(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn with_authority_visible(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::with_authority_visible_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn set_with_authority_visible(core: State<'_, Core>, visible: bool) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.set_with_authority_visible_view(visible)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn draft_win_themes(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.draft_win_themes_view(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn layout_check(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.layout_check_view(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn installed_library(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::installed_library_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn install_library_file(window: tauri::WebviewWindow, core: State<'_, Core>) -> Result<WireReply, CommandError> {
     let picked = pick_named_file(&window, "Choose a signed library bundle", "Library bundle", &["json"])?;
     let Some(path) = picked else {
@@ -519,7 +481,6 @@ async fn install_library_file(window: tauri::WebviewWindow, core: State<'_, Core
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn search_mail_archive(
     window: tauri::WebviewWindow,
     core: State<'_, Core>,
@@ -533,19 +494,16 @@ async fn search_mail_archive(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn learning(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::learning_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn proven_set(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::proven_set_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn save_proven_set_item(
     core: State<'_, Core>,
     file_name: String,
@@ -555,13 +513,11 @@ async fn save_proven_set_item(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn hand_over_proven_set(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::hand_over_proven_set_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn proven_set_archive(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::proven_set_archive_view).await
 }
@@ -605,7 +561,6 @@ fn pick_tender_file(window: &tauri::WebviewWindow) -> Result<Option<std::path::P
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn override_requirement(
     core: State<'_, Core>,
     tender_id: String,
@@ -621,7 +576,6 @@ async fn override_requirement(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn rate_heritage_match(
     core: State<'_, Core>,
     tender_id: String,
@@ -635,7 +589,6 @@ async fn rate_heritage_match(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn import_evaluator_scorecards(
     core: State<'_, Core>,
     format: String,
@@ -645,7 +598,6 @@ async fn import_evaluator_scorecards(
 }
 
 #[tauri::command]
-#[specta::specta]
 #[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
 async fn import_eval_report(
     core: State<'_, Core>,
@@ -674,7 +626,6 @@ async fn import_eval_report(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn export_analytics_bundle(
     core: State<'_, Core>,
     tender_id: String,
@@ -685,13 +636,11 @@ async fn export_analytics_bundle(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn mode_b_status(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::mode_b_status).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn configure_mode_b(
     core: State<'_, Core>,
     mode_a_lock: bool,
@@ -715,7 +664,6 @@ async fn configure_mode_b(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn preview_online_draft(
     core: State<'_, Core>,
     tender_id: String,
@@ -734,7 +682,6 @@ async fn preview_online_draft(
 }
 
 #[tauri::command]
-#[specta::specta]
 #[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
 async fn generate_online_draft(
     core: State<'_, Core>,
@@ -767,19 +714,16 @@ async fn generate_online_draft(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn list_workpacks(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::list_workpacks_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn sync_workpack(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::sync_workpack_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn publish_section_version(
     core: State<'_, Core>,
     tender_id: String,
@@ -790,7 +734,6 @@ async fn publish_section_version(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn download_section_version(
     core: State<'_, Core>,
     tender_id: String,
@@ -802,7 +745,6 @@ async fn download_section_version(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn create_workpack(
     core: State<'_, Core>,
     title: String,
@@ -817,14 +759,12 @@ async fn create_workpack(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn join_workpack(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.join_workpack_view(tender_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn recover_keys(
     core: State<'_, Core>,
     tender_id: String,
@@ -839,7 +779,6 @@ async fn recover_keys(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn change_recovery_kit(
     core: State<'_, Core>,
     first_share: String,
@@ -849,13 +788,11 @@ async fn change_recovery_kit(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn rewrite_recovery_grants(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::rewrite_recovery_grants_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn take_over_proposal(
     core: State<'_, Core>,
     tender_id: String,
@@ -871,7 +808,6 @@ async fn take_over_proposal(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn take_over(
     core: State<'_, Core>,
     tender_id: String,
@@ -885,14 +821,12 @@ async fn take_over(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn rotate_key(core: State<'_, Core>, tender_id: String, removed: Vec<String>) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.rotate_key_view(tender_id, &removed)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn hand_over(core: State<'_, Core>, tender_id: String, to: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let to: DeviceId = parse(&to)?;
@@ -900,7 +834,6 @@ async fn hand_over(core: State<'_, Core>, tender_id: String, to: String) -> Resu
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn request_early_shred(
     core: State<'_, Core>,
     tender_id: String,
@@ -912,7 +845,6 @@ async fn request_early_shred(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn reanchor(
     core: State<'_, Core>,
     tender_id: String,
@@ -924,13 +856,11 @@ async fn reanchor(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn directory_view(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::directory_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn add_directory_device(
     core: State<'_, Core>,
     public_keys: String,
@@ -942,27 +872,23 @@ async fn add_directory_device(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn mark_directory_inactive(core: State<'_, Core>, device_id: String) -> Result<WireReply, CommandError> {
     let device_id: DeviceId = parse(&device_id)?;
     on_core(core, move |app| app.mark_directory_inactive_view(device_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn sign_directory(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::sign_directory_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn deliver_keys(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.deliver_keys(tender_id).map(|()| true).map_err(CommandError::from)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn confirm_repin(
     core: State<'_, Core>,
     directory: Vec<u8>,
@@ -972,49 +898,41 @@ async fn confirm_repin(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn wipe_heritage_index(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, |app| app.wipe_heritage_index().map(|()| true).map_err(CommandError::from)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn pinned_authority_code(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::pinned_authority_code_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn key_ring_view(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::key_ring_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn revoke_key(core: State<'_, Core>, key_id: String) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.revoke_key_view(&key_id)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn reassign_key(core: State<'_, Core>, key_id: String, successor: String) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.reassign_key_view(&key_id, &successor)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn rename_key(core: State<'_, Core>, key_id: String, person: String) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.rename_key_view(&key_id, &person)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn destroy_local_data(core: State<'_, Core>, confirm: String) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.destroy_local_data_view(&confirm)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn install_licence_file(window: tauri::WebviewWindow, core: State<'_, Core>) -> Result<WireReply, CommandError> {
     let picked = pick_named_file(&window, "Choose a signed licence file", "Licence", &["json"])?;
     let Some(path) = picked else {
@@ -1024,7 +942,6 @@ async fn install_licence_file(window: tauri::WebviewWindow, core: State<'_, Core
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn replace_authority_pc(
     core: State<'_, Core>,
     old_directory: Vec<u8>,
@@ -1037,25 +954,21 @@ async fn replace_authority_pc(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn sms_enabled(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::sms_enabled_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn set_sms_enabled(core: State<'_, Core>, enabled: bool) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.set_sms_enabled_view(enabled)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn standby_pc(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::standby_pc_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn set_standby_pc(core: State<'_, Core>, device_id: Option<String>) -> Result<WireReply, CommandError> {
     let named = match device_id {
         Some(text) => Some(DeviceId::from_str(&text).map_err(|_| INVALID)?),
@@ -1065,13 +978,11 @@ async fn set_standby_pc(core: State<'_, Core>, device_id: Option<String>) -> Res
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn notification_routes(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::notification_routes_view).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn save_notification_routes(
     core: State<'_, Core>,
     routes: SaveNotificationRoutes,
@@ -1096,13 +1007,11 @@ async fn save_notification_routes(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn test_notification_route(core: State<'_, Core>, channel: String) -> Result<WireReply, CommandError> {
     on_core(core, move |app| app.test_notification_route_view(&channel)).await
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn check_sms_health(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::check_sms_health_view).await
 }

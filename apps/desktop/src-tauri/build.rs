@@ -128,7 +128,7 @@ fn effective_endpoints(base: &serde_json::Value, override_val: Option<&serde_jso
         .and_then(|u| u.get("endpoints"))
         .or_else(|| updater_section(base).and_then(|u| u.get("endpoints")))
         .and_then(serde_json::Value::as_array)
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(serde_json::Value::as_str)
                 .map(str::trim)
@@ -136,7 +136,6 @@ fn effective_endpoints(base: &serde_json::Value, override_val: Option<&serde_jso
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[cfg(feature = "shell")]

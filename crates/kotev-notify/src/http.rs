@@ -16,6 +16,7 @@ const MAX_REPLY_BYTES: u64 = 64 * 1024;
 pub(crate) fn client(timeout: Duration) -> PortResult<Client> {
     // reqwest is built without a crypto provider so the whole graph uses `ring`.
     // An error here only means a provider was already installed, which is what we want.
+    #[expect(deprecated, reason = "ring is required by KotevIQ's licence policy; aws-lc-sys uses the OpenSSL licence")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .timeout(timeout)

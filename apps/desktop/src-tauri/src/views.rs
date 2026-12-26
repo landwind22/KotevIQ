@@ -1065,7 +1065,7 @@ impl App {
                 .unwrap_or(0),
             workpack_store_mode: non_empty(store_mode)?,
             last_pass_failure: last_pass.as_ref().and_then(|p| p.failure.map(|f| f.code)),
-            n_17_objects: last_pass.map(|p| p.n_17_objects).unwrap_or_default(),
+            n_17_objects: last_pass.map_or_default(|p| p.n_17_objects),
         };
         Ok(AlertsDeliveryView {
             tender_id: tender.tender_id,

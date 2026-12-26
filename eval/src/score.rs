@@ -568,7 +568,7 @@ pub fn assign(references: &[Reference], extracted: &[Extracted]) -> Vec<Option<u
 }
 
 fn augment(reference: usize, candidates: &[Vec<usize>], holder: &mut [Option<usize>], tried: &mut [bool]) -> bool {
-    for &extraction in candidates.get(reference).map(Vec::as_slice).unwrap_or_default() {
+    for &extraction in candidates.get(reference).map_or_default(Vec::as_slice) {
         if tried[extraction] {
             continue;
         }
@@ -643,7 +643,7 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
         .enumerate()
         .filter(|(i, _)| paired_ref_of(*i).is_none())
         .map(|(_, e)| Extra {
-            document: golden.documents.get(e.document).map(|d| d.id.clone()).unwrap_or_default(),
+            document: golden.documents.get(e.document).map_or_default(|d| d.id.clone()),
             page: e.page.get(),
             clause: e.clause.clone(),
         })

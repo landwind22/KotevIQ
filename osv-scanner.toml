@@ -1,20 +1,4 @@
 # OSV-Scanner configuration for the lockfiles in this folder (Cargo.lock and pnpm-lock.yaml).
 # OSV-Scanner reads the whole lockfile whatever the target, so it reports crates that are locked
 # but never built for a platform KotevIQ ships. Each entry needs a VEX statement in
-# docs/security/vex/ (ADR-0010). Remove an entry when its crate leaves Cargo.lock.
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0436"
-reason = "paste 1.0.15: docs/security/vex/RUSTSEC-2024-0436.cdx.json"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0543"
-reason = "chrono 0.4.45: docs/security/vex/RUSTSEC-2026-0543.cdx.json"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0429"
-reason = "glib 0.18.5: docs/security/vex/RUSTSEC-2024-0429.cdx.json"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0370"
-reason = "proc-macro-error 1.0.4: docs/security/vex/RUSTSEC-2024-0370.cdx.json"
+# docs/security/vex/ (ADR-0010). Remove an entry when its package leaves its lockfile.

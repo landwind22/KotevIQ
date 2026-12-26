@@ -5,15 +5,13 @@ does not affect the product.
 
 | Advisory | Component | Why it does not affect the product |
 |---|---|---|
-| [RUSTSEC-2024-0436](RUSTSEC-2024-0436.cdx.json) | `paste` 1.0.15 | Unmaintained, with no reported vulnerability. A build-time macro under `specta`: none of its code ships. |
-| [RUSTSEC-2026-0543](RUSTSEC-2026-0543.cdx.json) | `chrono` 0.4.45 | Unmaintained, with no reported vulnerability. Locked as an optional dependency of `serde_with` that no feature turns on: it is never compiled. |
-| [RUSTSEC-2024-0429](RUSTSEC-2024-0429.cdx.json) | `glib` 0.18.5 | Compiled only for a Linux desktop build of the Tauri shell, through GTK. KotevIQ ships Windows and macOS. |
-| [RUSTSEC-2024-0370](RUSTSEC-2024-0370.cdx.json) | `proc-macro-error` 1.0.4 | Unmaintained, with no reported vulnerability. A build-time helper in the same Linux-only GTK tree. |
 | [GHSA-rr9w-vmjp-9cg9](GHSA-rr9w-vmjp-9cg9.cdx.json) | `pillow` 13.0.0 | Locked only under optional `docling` and `ocr` extras; no fixed PyPI release exists yet beyond 13.0.0. The worker never imports `PIL` or calls `ImageMath`. |
 
-The engineering lead accepted these four on 2026-11-27 while setting up CI
-([ADR-0026](../../adr/ADR-0026-ci-on-github-hosted-runners-for-now.md)). The two founders have
-not yet approved them, which the rules below require.
+The four Rust advisories previously accepted on 2026-11-27
+([ADR-0026](../../adr/ADR-0026-ci-on-github-hosted-runners-for-now.md)) were removed once upgrading
+to Rust 1.101.0, Tauri 2.13.1, `rfd` 0.18.0, and `specta` 2.0.0-rc.29 dropped `paste`, `chrono`,
+and `proc-macro-error` and moved `glib` to 0.22.11. The two founders have not yet approved the
+remaining statement above, which the rules below require.
 
 ## Format
 

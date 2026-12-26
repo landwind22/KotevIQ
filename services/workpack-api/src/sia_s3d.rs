@@ -36,6 +36,10 @@ static TLS_PROVIDER: Once = Once::new();
 
 fn install_tls() {
     TLS_PROVIDER.call_once(|| {
+        #[expect(
+            deprecated,
+            reason = "ring is required by KotevIQ's licence policy; aws-lc-sys uses the OpenSSL licence"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

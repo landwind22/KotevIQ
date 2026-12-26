@@ -81,6 +81,10 @@ impl Endpoint {
         // (cargo unifies features across the workspace), and reqwest then panics when it builds a
         // client. Installing the provider here makes this client work whatever else is linked.
         // A second install is refused and ignored.
+        #[expect(
+            deprecated,
+            reason = "ring is required by KotevIQ's licence policy; aws-lc-sys uses the OpenSSL licence"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = Client::builder()
             // A proxy or a redirect could carry a request off this PC or to another host.
