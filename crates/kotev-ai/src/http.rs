@@ -83,7 +83,7 @@ impl Endpoint {
         // A second install is refused and ignored.
         #[expect(
             deprecated,
-            reason = "ring is required by KotevIQ's licence policy; aws-lc-sys uses the OpenSSL licence"
+            reason = "ring lacks PQ key exchange; kept while tauri-plugin-updater 2.14.1 enables rustls/ring to avoid adding aws-lc-rs (CMake)"
         )]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = Client::builder()

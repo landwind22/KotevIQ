@@ -38,7 +38,7 @@ fn install_tls() {
     TLS_PROVIDER.call_once(|| {
         #[expect(
             deprecated,
-            reason = "ring is required by KotevIQ's licence policy; aws-lc-sys uses the OpenSSL licence"
+            reason = "ring lacks PQ key exchange; workspace keeps one TLS provider while desktop tauri-plugin-updater 2.14.1 enables rustls/ring"
         )]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
