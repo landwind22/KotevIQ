@@ -213,8 +213,9 @@ What works today, and what does not:
   the Authority's PC grants the slot again, as on the shared folder; only the PC a grant is sealed
   to can set it aside
   ([ADR-0050](docs/adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md)).
-  A first-run `settings.json` names only the Work Pack folder, so a new PC uses the shared
-  folder. `App::open` uses `HostedTransport` when `settings.json` names `workpack_url`
+  A first-run `settings.json` names a private folder on the PC, and the person chooses the shared
+  one in the window
+  ([ADR-0060](docs/adr/ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md)). `App::open` uses `HostedTransport` when `settings.json` names `workpack_url`
   (`apps/desktop/src-tauri/src/app.rs`).
 - **The heritage walker, the app lock, the disk-encryption check, the optional worker extras
   and the fuzz targets are in the tree.** The walker is

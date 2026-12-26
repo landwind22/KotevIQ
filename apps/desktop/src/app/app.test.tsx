@@ -255,14 +255,14 @@ describe("App shell", () => {
     emptyWorld.session.current_tender_id = null;
     await renderApp({ world: emptyWorld, path: "/" });
     expect(await screen.findByRole("heading", { name: "No open tender" })).toBeTruthy();
-    const input = screen.getByLabelText(/Work Pack ID/);
+    const input = screen.getByLabelText("Tender ID");
     await user.type(input, "bad-id");
-    await user.click(screen.getByRole("button", { name: "Join Work Pack" }));
-    expect(await screen.findByText(/Could not join Work Pack/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Join this tender" }));
+    expect(await screen.findByText(/This is not a tender ID/)).toBeTruthy();
 
     await user.clear(input);
     await user.type(input, ids.tender);
-    await user.click(screen.getByRole("button", { name: "Join Work Pack" }));
+    await user.click(screen.getByRole("button", { name: "Join this tender" }));
     expect(await screen.findByRole("heading", { name: /Coastal gas pipeline/ })).toBeTruthy();
   });
 });

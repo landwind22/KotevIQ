@@ -43,7 +43,8 @@ The order is fixed so that a PC that cannot keep its keys is left as it was.
    and left as it was.
 7. `App::open` builds the Work Pack service and the sync adapter over the store, and reads
    `local.json`. The adapter is `HostedTransport` when `settings.json` names `workpack_url`.
-   Otherwise it is the shared folder named by `workpack_dir`.
+   Otherwise it is the folder named by
+   `workpack_dir`, which the window can change while the app runs (`apps/desktop/src-tauri/src/place.rs`).
 8. The shell builds the window, starts `WindowTick`, and on Linux starts `HeritageWatch`.
 
 A failed start says why on stderr and in a native message box
@@ -60,7 +61,7 @@ A failed start says why on stderr and in a native message box
 | File | What it holds | Written by |
 |---|---|---|
 | `kotev.db` | The encrypted store: events, read models, content keys, the pinned Authority key, section files, reminders and the audit log. The [data model](data-model.md) lists its tables | `kotev-store` |
-| `settings.json` | The Work Pack folder `workpack_dir`, an optional hosted URL `workpack_url`, optional model URLs, an optional worker command, and `require_disk_encryption`. A file that does not parse is refused, never replaced | `Config::load_or_create`, then the person who points the PC at the shared folder or the hosted API |
+| `settings.json` | The Work Pack folder `workpack_dir`, an optional hosted URL `workpack_url`, optional model URLs, an optional worker command, and `require_disk_encryption`. A file that does not parse is refused, never replaced | `Config::load_or_create`, then `App::use_work_pack_folder` when the person chooses the shared folder, or the operator who points the PC at the hosted API |
 | `local.json` | The Work Packs this PC takes part in, and when a sync last reached the Work Pack folder | `App` |
 | `key-ring.json` | The organisation key ring on the Authority PC. The same ring is also written, signed, into the shared Work Pack folder so a replacement Authority PC can read revoked keys | `App` |
 | `revoked-keys.json` | The revoked key IDs, signed by the Authority PC. A copy stays in the shared Work Pack folder so a rebuild can keep those keys revoked after both ring files are gone | `App` |

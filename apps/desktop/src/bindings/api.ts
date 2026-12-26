@@ -21,6 +21,7 @@ import {
   type ExportFormat,
   FinalPolish,
   FingerprintCode,
+  FirstRecoveryKit,
   HeritageScope,
   HeritageSearch,
   ImportScorecardsResult,
@@ -72,6 +73,7 @@ import {
   ThisPc,
   type VersionId,
   WinDraft,
+  WorkPackPlace,
   WorkpackSummary,
   WorkpackSyncResult,
   WorkpacksOverview,
@@ -92,6 +94,13 @@ export interface Api {
   thisPc(): Promise<ThisPc>;
   pinAuthority(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
   confirmRepin(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
+  /** Makes a recovery kit for an organisation this PC has not started yet. Each call makes another. */
+  firstRecoveryKit(): Promise<FirstRecoveryKit>;
+  /** Makes this PC the Authority of a new organisation, once two shares of its kit are typed back. */
+  startOrganisation(args: { person: string; firstShare: string; secondShare: string }): Promise<void>;
+  workPackPlace(): Promise<WorkPackPlace>;
+  /** Opens the folder picker. Resolves to null when the person cancels it. */
+  chooseWorkPackFolder(): Promise<WorkPackPlace | null>;
   readinessDetail(args: { tenderId: TenderId }): Promise<ReadinessDetail>;
   finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
   decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
@@ -245,7 +254,9 @@ export interface Api {
   directoryView(): Promise<DirectoryView>;
   addDirectoryDevice(args: {
     publicKeys: string;
-    keyId: string;
+    /** The key whose holder gets another PC, or null for someone new, whose key the core makes. */
+    keyId: string | null;
+    person: string | null;
     role: string;
     fingerprintCode: CodeSymbols;
   }): Promise<DirectoryView>;
@@ -344,6 +355,12 @@ export function createApi(raw: Transport): Api {
     myInAppAlerts: (args) => call(transport, InAppAlertList, "my_in_app_alerts", args),
     openSource: (args) => call(transport, SourcePage, "open_source", args),
     thisPc: () => call(transport, ThisPc, "this_pc"),
+    firstRecoveryKit: () => call(transport, FirstRecoveryKit, "first_recovery_kit"),
+    startOrganisation: async (args) => {
+      await transport("start_organisation", args);
+    },
+    workPackPlace: () => call(transport, WorkPackPlace, "work_pack_place"),
+    chooseWorkPackFolder: () => call(transport, WorkPackPlace.nullable(), "choose_work_pack_folder"),
     pinAuthority: async ({ directory, fingerprintCode }) => {
       await transport("pin_authority", { directory: Array.from(new Uint8Array(directory)), fingerprintCode });
     },

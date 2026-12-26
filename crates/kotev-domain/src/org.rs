@@ -346,13 +346,18 @@ impl KeyRing {
         Ok(RotationRequired { key_id, removed_device })
     }
 
+    /// Whether a live key other than `key_id` already goes by the name `person`.
+    pub fn holds_name(&self, person: &str, key_id: KeyId) -> bool {
+        self.live().any(|holder| holder.person == person && holder.key_id != key_id)
+    }
+
     /// Sets the organisation's own reference for a live key holder.
     pub fn rename(&mut self, key_id: KeyId, person: &str) -> Result<(), DomainError> {
         let person = person.trim();
         if person.is_empty() {
             return Err(DomainError::EmptyText);
         }
-        if self.live().any(|holder| holder.person == person && holder.key_id != key_id) {
+        if self.holds_name(person, key_id) {
             return Err(DomainError::PersonAlreadyHoldsKey);
         }
         let holder = self.holder_mut(key_id)?;

@@ -21,8 +21,8 @@ event the old PC wrote after it counts for nothing on every PC.
 **Status.** Every step is built and tested end to end across four PCs, through the app's own
 functions ([ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
 [ADR-0043](../adr/ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md)).
-The Operations screen has recover, take-over, rotation, hand-over, re-anchor, the device
-directory, and the organisation key ring. The new Authority PC reads the signed key ring from
+The Operations screen has recover, take-over, rotation, hand-over and re-anchor. The Organisation
+screen has the people, their PCs and the signed directory. The new Authority PC reads the signed key ring from
 the shared Work Pack folder, so a revoked key stays revoked
 (`uc_13_a_replacement_authority_pc_reads_the_revoked_key_from_the_shared_ring`).
 The first read accepts a ring signed by the old Authority PC, then the new PC signs the ring
@@ -96,7 +96,7 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 
 ### Take the tender keys back
 
-1. On the new PC, open **Enrol this PC**. Under **Replace the lost Authority PC**, select
+1. On the new PC, open KotevIQ. On **Set up this PC**, select **Replace a lost Authority PC**, then select
    **Choose and install a signed licence** if this PC has no licence yet. Then choose the last
    signed directory, type the old Authority code a team PC reads aloud, type two recovery
    shares, and select **List this PC as the Authority**
@@ -227,8 +227,8 @@ from its own clock, which a thief cannot set
    inactive, and rotate each tender's key on the new PC, naming them. The rotation stops them
    reading anything new. It skips any key epoch the thief used, so the new key is one only the
    team holds. The app pulls the tender before it rotates and uploads the rotation at once.
-   On the Operations screen, select **Sign and download the directory**, then **Rotate tender
-   key**. Check the device IDs in the question and select **Rotate tender key** again.
+   On the Organisation screen, select **Sign and download the directory**. On the Operations screen
+   of each tender, select **Rotate tender key**. Check the device IDs in the question and select **Rotate tender key** again.
 7. If a share of the kit was exposed or a share holder has left, change the kit on the
    Authority's PC while that PC still works. Two holders of the current kit type their shares
    on the Operations screen under **Change the recovery kit with two current shares**. The app

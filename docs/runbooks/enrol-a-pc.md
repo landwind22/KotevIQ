@@ -8,10 +8,12 @@ The Authority and the key holder do this together, in person or on a phone call.
 part of the security: the key holder's PC accepts the Authority's key only after the two of you
 compare a short code. [ADR-0015](../adr/ADR-0015-enrol-a-pc-by-fingerprint.md) explains why.
 
-**Status.** The new PC's steps have a screen, **Enrol this PC**, which KotevIQ opens by itself
+**Status.** The new PC's steps have a screen, **Set up this PC**, which KotevIQ opens by itself
 on a PC that is not enrolled ([ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). The
-Authority's steps are on the Operations screen under **Device directory**. Each step below
-names the screen control that does the work.
+Authority's steps are on the Organisation screen under **People and their PCs**
+([ADR-0060](../adr/ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md)).
+Each step below names the screen control that does the work. For the first PC of an organisation,
+follow [how to start an organisation](start-an-organisation.md) instead.
 
 ## Before you start
 
@@ -24,22 +26,24 @@ You need:
 
 ## Register the PC with the Authority
 
-1. On the new PC, open KotevIQ. Under **1. Send this PC's keys to the Authority**, select
+1. On the new PC, open KotevIQ and select **Join my organisation**. Under **1. Send this PC's keys to the Authority**, select
    **Copy the keys** and paste them into a message to the Authority. They are not secret. When
    the Authority adds the PC, read **This PC's code** aloud to them. Do not send the code with
    the keys.
-2. On the Authority's PC, open Operations and paste the keys into **Public keys the new PC
-   copied**. Type the key ID, the role, and the code the key holder reads aloud, then select
-   **Add this PC**. If the code does not match, the app refuses the add. If the key was
-   revoked, the app refuses the add. If the PC replaces another, the add marks the old PC
-   inactive in the same change.
+2. On the Authority's PC, open **Organisation**. Under **Add a PC**, choose whose PC it is. For
+   someone new, type their name and choose their role. For someone on the list, choose them: the
+   add marks their old PC inactive in the same change. Paste the keys into **Keys from their PC**,
+   type the code the key holder reads aloud, and select **Add this PC**. The app refuses a code
+   that does not match, a name that another live key holder has, and more people than the licence
+   has keys.
 3. On the Authority's PC, select **Sign and download the directory**.
 4. Send the signed directory file to the key holder. Any channel will do. The file is not
    secret, and it also reaches every Work Pack on the Authority's next sync.
 
 ## Pin the Authority's key on the new PC
 
-1. On the Authority's PC, read aloud the **Authority code** shown under **Device directory**.
+1. On the Authority's PC, read aloud **Your code**, shown on the Organisation screen under **Send
+   the signed directory**.
    The code is 32 letters and digits in groups of five.
 2. On the new PC, under **2. Pin the Authority's key**, choose the file in **Signed directory
    file** and type the code as you hear it in **The Authority's code**. Then select **Pin the

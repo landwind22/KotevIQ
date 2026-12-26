@@ -315,7 +315,7 @@ impl Team {
             full_reads: 0.into(),
         });
         let clock = Arc::new(ManualClock::at(self.world.now));
-        let org = Arc::new(OrgDirectory::new(store.clone(), store.clone(), clock.clone(), device_id));
+        let org = Arc::new(OrgDirectory::new(store.clone(), store.clone(), clock.clone(), identity.public().unwrap()));
         let deps = Deps {
             store: events.clone(),
             clock: clock.clone(),

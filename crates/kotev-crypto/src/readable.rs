@@ -31,6 +31,17 @@ const fn symbol_count(payload_len: usize) -> usize {
     ((payload_len + CHECKSUM_LEN) * 8).div_ceil(5)
 }
 
+/// The code of public `fields`: the first 128 bits of their tagged SHA-256.
+pub(crate) fn fingerprint(purpose: &'static str, fields: &[&[u8]]) -> String {
+    encode(purpose, &sha256(Framed::new(purpose, fields).as_bytes())[..16]).to_string()
+}
+
+/// Whether `typed` is the [`fingerprint`] of `fields`, as a person typed it.
+pub(crate) fn is_fingerprint(purpose: &'static str, fields: &[&[u8]], typed: &str) -> PortResult<bool> {
+    let claimed = decode::<16>(purpose, typed)?;
+    Ok(claimed[..] == sha256(Framed::new(purpose, fields).as_bytes())[..16])
+}
+
 /// Writes `payload` as a code. The result wipes itself, because a payload can be a secret.
 pub fn encode(purpose: &'static str, payload: &[u8]) -> Zeroizing<String> {
     let symbols = symbol_count(payload.len());

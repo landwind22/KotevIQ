@@ -8,9 +8,10 @@ The Authority performs every step. Only the Authority key can revoke or reassign
 If the lost PC is the Authority's own, follow
 [how to replace the Authority's PC](replace-the-authority-pc.md) instead.
 
-**Status.** The operations are built and tested end to end. The Operations screen has
-**Revoke key**, **Reassign key**, **Rotate tender key**, **Mark inactive**, and **Sign and
-download the directory**. Each PC has **Wipe this PC's heritage index**, which asks you to type
+**Status.** The operations are built and tested end to end. On the Organisation screen, each
+person under **People and their PCs** has **Change this person**, which holds **Revoke the key**,
+**Hand over the key** and **Stop using this PC**. The same panel has **Sign and download the
+directory**. The Operations screen of each tender has **Rotate tender key**. Each PC has **Wipe this PC's heritage index**, which asks you to type
 WIPE, and **Destroy local data on this PC**. Each step below names the screen control that
 does the work.
 
@@ -46,9 +47,9 @@ does the work.
 
 1. Tell your IT team. If the PC is enrolled in device management, ask them to lock or wipe it.
    Ask them to confirm that disk encryption was on.
-2. On the Operations screen, under **Organisation key ring**, select **Revoke key** for the
-   key that was bound to that PC, check the name in the question, and select **Revoke key**
-   again. The key's slot in your package becomes free (C-01). The
+2. On the Organisation screen, find the person under **People and their PCs**. Select **Change
+   this person**, then **Revoke the key**. Check the name in the question and select **Revoke the
+   key** again. The key's slot in your package becomes free (C-01). The
    revoke also marks that PC inactive. A PC added after the key ring was first opened is on
    the ring, so the same revoke still finds it
    (`uc_16_a_pc_added_after_the_key_ring_is_first_read_can_still_be_revoked`).
@@ -59,8 +60,8 @@ does the work.
    (`uc_13_marking_a_pc_inactive_releases_that_device_on_the_key_ring`).
 3. On your PC, select **Sync Work Pack**, so your PC holds the last events the lost PC wrote.
    The rotation keeps exactly the lost PC's events your PC holds.
-4. If the PC is still listed as active, select **Mark inactive** for that PC, check the device ID in
-   the question, and select **Mark inactive** again. Then select **Sign and download the directory**.
+4. If the PC is still listed as active, select **Stop using this PC** for that person, check the device
+   ID in the question, and select **Stop using this PC** again. Then select **Sign and download the directory**.
    The signing refuses a list with more active devices than your package has keys (C-01).
 5. Rotate every open tender at once and name the PC as removed. On the Operations screen,
    type the device IDs in **Device IDs to remove for rotation** and select **Rotate tender
@@ -76,9 +77,9 @@ does the work.
 
 1. Ask the outgoing holder to hand over their Proven Set list and notes to the organisation's
    archive (UC-16).
-2. On the Operations screen, under **Organisation key ring**, type the successor's name and
-   select **Reassign key**. Check both names in the question and select **Reassign key** again. The
-   reassign marks the old PC inactive.
+2. On the Organisation screen, find the outgoing holder under **People and their PCs** and select
+   **Change this person**. Type the successor's name and select **Hand over the key**. Check both
+   names in the question and select **Hand over the key** again. The hand-over marks the old PC inactive.
 3. On your PC, select **Sync Work Pack**, so your PC holds the last events the old PC wrote.
    The rotation keeps exactly the events your PC holds when you write it. Anything the old PC
    writes that the rotation has not seen counts for nothing on every PC.

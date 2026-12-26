@@ -1,6 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ids, type MemoryWorld, sampleWorld, unenrolledWorld } from "../../bindings/memory";
 import type { ErrorCode } from "../../bindings/schema";
 import type { Language } from "../../shared/i18n/format";
@@ -66,7 +66,8 @@ describe("enrolling a new PC", () => {
   it("uc_13_a_replacement_authority_pc_lists_itself_from_the_enrolment_screen", async () => {
     const user = userEvent.setup();
     const { core, history } = await renderApp({ world: unenrolledWorld() });
-    await screen.findByRole("heading", { level: 1, name: "Enrol this PC" });
+    await screen.findByRole("heading", { level: 1, name: "Set up this PC" });
+    await user.click(screen.getByRole("button", { name: "Replace a lost Authority PC" }));
     await user.upload(screen.getByLabelText("Last signed directory file"), directoryFile());
     await user.type(screen.getByLabelText("Old Authority fingerprint code"), "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
     await user.type(screen.getByLabelText("First printed share for replacement"), "AAAAA-BBBBB-CCCCC-DDDDD");
@@ -79,7 +80,8 @@ describe("enrolling a new PC", () => {
   it("uc_13_an_unenrolled_replacement_pc_can_install_its_licence_from_the_enrolment_screen", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: unenrolledWorld() });
-    await screen.findByRole("heading", { level: 1, name: "Enrol this PC" });
+    await screen.findByRole("heading", { level: 1, name: "Set up this PC" });
+    await user.click(screen.getByRole("button", { name: "Replace a lost Authority PC" }));
     await user.click(screen.getByRole("button", { name: "Choose and install a signed licence" }));
     expect(await screen.findByText("Licence installed.")).toBeTruthy();
     expect(core.calls.some((call) => call.command === "install_licence_file")).toBe(true);
@@ -87,7 +89,7 @@ describe("enrolling a new PC", () => {
 
   it("adr_0015_an_unenrolled_pc_opens_on_the_enrolment_screen_not_the_error_screen", async () => {
     const { history } = await renderApp({ world: unenrolledWorld() });
-    expect(await screen.findByRole("heading", { level: 1, name: "Enrol this PC" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Set up this PC" })).toBeTruthy();
     expect(history.location.pathname).toBe("/enrol");
     expect(screen.queryByText("This screen could not load")).toBeNull();
   });
@@ -95,7 +97,7 @@ describe("enrolling a new PC", () => {
   it("adr_0015_an_enrolled_pc_never_sees_the_enrolment_screen", async () => {
     const { history } = await renderApp({ world: sampleWorld(), path: "/enrol" });
     await waitFor(() => expect(history.location.pathname).toBe(DESK));
-    expect(screen.queryByRole("heading", { name: "Enrol this PC" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Set up this PC" })).toBeNull();
   });
 
   it("uc_16_shows_this_pcs_public_keys_and_copies_them_with_a_visible_confirmation", async () => {
@@ -171,6 +173,80 @@ describe("enrolling a new PC", () => {
     expect(document.activeElement).toBe(screen.getByLabelText(LABELS.en.code));
     await user.keyboard(`${HEARD}{Enter}`);
     await waitFor(() => expect(history.location.pathname).toBe(DESK));
+  });
+
+  const SHEETS = [
+    "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
+    "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK",
+    "LLLLL-MMMMM-NNNNN-PPPPP-QQQQQ",
+  ] as const;
+
+  async function reachTheKit(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "Set up KotevIQ for my organisation" }));
+    await user.type(screen.getByLabelText("Name of the Authority"), "Ngozi Eze");
+    await user.click(screen.getByRole("button", { name: "Make the recovery kit" }));
+    await screen.findByRole("heading", { name: "Print the recovery kit" });
+  }
+
+  it("uc_13_the_first_authority_starts_the_organisation_and_lands_on_the_home_screen", async () => {
+    const user = userEvent.setup();
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    const { core, history, missingKeys } = await open(unenrolledWorld());
+    await reachTheKit(user);
+    for (const sheet of SHEETS) expect(screen.getByText(sheet)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Print the three sheets" }));
+    expect(print).toHaveBeenCalledOnce();
+    await expectNoAxeViolations();
+
+    await user.click(screen.getByRole("button", { name: "I have the three sheets" }));
+    // The sheets are typed from the paper, so none of them may still be on screen.
+    for (const sheet of SHEETS) expect(document.body.textContent).not.toContain(sheet);
+    await user.type(screen.getByLabelText("One recovery sheet"), SHEETS[0]);
+    await user.type(screen.getByLabelText("Another recovery sheet"), SHEETS[2]);
+    await expectNoAxeViolations();
+    await user.click(screen.getByRole("button", { name: "Start the organisation" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "No open tender" })).toBeTruthy();
+    expect(history.location.pathname).toBe("/");
+    expect(core.calls).toContainEqual({
+      command: "start_organisation",
+      args: { person: "Ngozi Eze", firstShare: SHEETS[0], secondShare: SHEETS[2] },
+    });
+    expect(missingKeys).toEqual([]);
+  });
+
+  it("uc_13_the_same_sheet_typed_twice_starts_nothing_and_the_sheets_can_be_shown_again", async () => {
+    const user = userEvent.setup();
+    const { core, history } = await open(unenrolledWorld());
+    await reachTheKit(user);
+    await user.click(screen.getByRole("button", { name: "I have the three sheets" }));
+    await user.click(screen.getByRole("button", { name: "Start the organisation" }));
+    expect(await screen.findByText("Type two of the three sheets.")).toBeTruthy();
+    await user.type(screen.getByLabelText("One recovery sheet"), SHEETS[1]);
+    await user.type(screen.getByLabelText("Another recovery sheet"), SHEETS[1]);
+    await user.click(screen.getByRole("button", { name: "Start the organisation" }));
+    expect(await screen.findByText(/These are not two different sheets of this kit/)).toBeTruthy();
+    expect(history.location.pathname).toBe("/enrol");
+
+    await user.click(screen.getByRole("button", { name: "Show the sheets again" }));
+    expect(screen.getByText(SHEETS[1])).toBeTruthy();
+    // Going back must not make another kit, or the printed sheets would be worthless.
+    expect(core.calls.filter((call) => call.command === "first_recovery_kit")).toHaveLength(1);
+  });
+
+  it("uc_13_a_kit_forgotten_by_a_restart_sends_the_person_back_to_make_another", async () => {
+    const user = userEvent.setup();
+    const world = unenrolledWorld();
+    const { core } = await open(world);
+    await reachTheKit(user);
+    await user.click(screen.getByRole("button", { name: "I have the three sheets" }));
+    delete world.firstKit;
+    await user.type(screen.getByLabelText("One recovery sheet"), SHEETS[0]);
+    await user.type(screen.getByLabelText("Another recovery sheet"), SHEETS[1]);
+    await user.click(screen.getByRole("button", { name: "Start the organisation" }));
+    expect(await screen.findByText(/This kit no longer works/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Make the recovery kit" }));
+    await screen.findByRole("heading", { name: "Print the recovery kit" });
+    expect(core.calls.filter((call) => call.command === "first_recovery_kit")).toHaveLength(2);
   });
 
   it.each<Language>(["en", "fr"])("passes axe in %s, before and with a refusal on screen", async (language) => {

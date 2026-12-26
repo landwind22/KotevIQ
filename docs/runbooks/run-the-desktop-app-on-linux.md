@@ -5,7 +5,7 @@ the screens against a real core. Linux is not a shipped platform: you can build 
 AppImage for your own machine, but KotevIQ does not release one
 ([ADR-0036](../adr/ADR-0036-run-the-desktop-app-on-linux-with-the-secret-service.md),
 [ADR-0040](../adr/ADR-0040-package-the-desktop-app-for-linux-and-build-its-shell-in-ci.md)). A
-new PC opens on **Enrol this PC**, because it is not enrolled; to go past it you need a signed
+new PC opens on **Set up this PC**, because it is not enrolled; to go past it you need a signed
 directory from the Authority's PC ([how to enrol a PC](enrol-a-pc.md)). To look at the other
 screens with sample data instead, run `pnpm dev` in `apps/desktop`.
 
@@ -100,8 +100,8 @@ The packages hold a debug build: an optimised build is refused while the updater
 - Two items in the login keyring, labelled `KotevIQ store-key` and `KotevIQ device-identity`,
   each with the attribute `application=KotevIQ`.
 
-To share tenders with other PCs, close the app, set `workpack_dir` in `settings.json` to the
-shared folder, and start it again. The app never replaces an existing `settings.json`, and it
+To share tenders with other PCs, open **Organisation** and select **Choose the shared folder**
+under **Where Work Packs are kept**. The app never replaces an existing `settings.json`, and it
 refuses one that does not parse.
 
 ## Reset this PC
@@ -124,7 +124,7 @@ key does not open, and does not start until the data folder is gone too.
 | A start fails with `KotevIQ is already open on this PC` | The app is already open, or a `--deliver-due` reminder run is using the same data folder | Use the window that is already open. If none is open, wait a minute and start again. A process that crashed does not cause this: the operating system releases its lock when it ends |
 | The window is blank | A build from before ADR-0036, whose CSP blocked Tauri's isolation frame | Rebuild from the current tree |
 | The window shows "Could not connect to localhost" | Built without `tauri/custom-protocol` | Rebuild as in step 2 |
-| The window shows **Enrol this PC** | This PC is not enrolled | Expected on a new PC. Enrol it as in [how to enrol a PC](enrol-a-pc.md), or use `pnpm dev` to look at the other screens |
+| The window shows **Set up this PC** | This PC is not enrolled | Expected on a new PC. Enrol it as in [how to enrol a PC](enrol-a-pc.md), or use `pnpm dev` to look at the other screens |
 
 ## Check that it worked
 

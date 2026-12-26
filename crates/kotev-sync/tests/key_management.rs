@@ -407,7 +407,16 @@ fn adr_0016_an_older_directory_served_again_is_refused_and_the_revoked_pc_stays_
 fn adr_0015_enrolment_with_a_wrong_fingerprint_refuses_and_pins_nothing() {
     let (_dir, transport) = shared_folder();
     let mut team = team_on(World::new(), &transport);
-    let new_pc = team.new_pc(team.world.hse_lead, team.world.device(team.world.hse_lead));
+    let hse = team.world.hse_lead;
+    let new_pc = team.new_pc(hse, id(302));
+    team.deactivate(team.peer(hse).device_id());
+    team.listed.devices.push(DirectoryEntry {
+        device: new_pc.identity.public().unwrap(),
+        key_id: hse,
+        role: Role::DepartmentLead,
+        status: DeviceStatus::Active,
+    });
+    team.sign_directory();
     let (_, host_signed) = host_directory(&team, 1);
 
     // The host's directory with the code the real Authority read out.
@@ -425,7 +434,7 @@ fn adr_0015_enrolment_with_a_wrong_fingerprint_refuses_and_pins_nothing() {
     assert_eq!(new_pc.sync.pull(team.workpack_id()), Err(AppError::Port(enrolment::NOT_ENROLLED)));
 
     let enrolled = new_pc.org.enrol(&team.signed, &team.authority_code().to_lowercase(), RePin::Refuse).unwrap();
-    assert_eq!(enrolled.serial(), 1);
+    assert_eq!(enrolled.serial(), team.listed.serial);
     assert_eq!(
         new_pc.store.pinned().unwrap().map(|pin| pin.authority),
         directory::claimed_authority(&team.signed).ok()

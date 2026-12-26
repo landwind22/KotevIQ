@@ -44,7 +44,8 @@ Chosen options: a JSON array of bytes, one error code per refusal, and a route o
 **Two commands** (`apps/desktop/src-tauri/src/enrolment.rs`, wrapped in `src/shell.rs`):
 
 - `this_pc` returns `public_keys`, this PC's `DevicePublic` as JSON, which is the exact form a
-  directory entry takes, and `fingerprint_code`, the code of this PC's signing key. The key
+  directory entry takes, and `fingerprint_code`, the code of this PC's ID and both its keys (of the
+  signing key alone until [ADR-0060](ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md)). The key
   holder sends the keys by any channel and reads the code aloud to the Authority, who checks
   that the keys arrived unchanged, as SSH users compare a host key's fingerprint. The code is
   not part of the copied text.

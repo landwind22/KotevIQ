@@ -12,15 +12,15 @@ use kotev_crypto::directory::{self, DeviceStatus, Directory, DirectoryEntry, MAX
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::signature::Signature;
 use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
-use kotev_domain::org::{KeyRing, KeyStatus, Package, Role};
+use kotev_domain::org::{KeyHolder, KeyRing, KeyStatus, Package, Role};
 use kotev_domain::time::UtcMillis;
 use kotev_store::InAppAlert;
 use serde::{Deserialize, Serialize};
 
-const KEY_RING_FILE: &str = "key-ring.json";
+pub(crate) const KEY_RING_FILE: &str = "key-ring.json";
 const KEY_RING_PURPOSE: &str = "KotevIQ/key-ring/v1";
 const KEY_RING_ACCEPTED: &str = "key-ring.accepted";
-const REVOKED_KEYS_FILE: &str = "revoked-keys.json";
+pub(crate) const REVOKED_KEYS_FILE: &str = "revoked-keys.json";
 const REVOKED_KEYS_PURPOSE: &str = "KotevIQ/revoked-keys/v1";
 const LICENCE_PACKAGE_FILE: &str = "licence-package";
 
@@ -67,7 +67,81 @@ fn parse_devices(ids: &[String]) -> Result<BTreeSet<DeviceId>, CommandError> {
     ids.iter().map(|id| id.parse().map_err(|_| INVALID)).collect()
 }
 
+/// The three printed shares of a new organisation's recovery kit.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct FirstRecoveryKitView {
+    pub shares: Vec<String>,
+}
+
+impl std::fmt::Debug for FirstRecoveryKitView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FirstRecoveryKitView(<redacted>)")
+    }
+}
+
 impl App {
+    /// UC-13: makes the recovery kit of an organisation this PC is about to start, for the
+    /// Authority to write down. Nothing is stored: this PC keeps only the kit's public half, in
+    /// memory, until [`App::start_organisation_view`] is given two of the shares. Asking again
+    /// makes another kit, and the one before it stops counting.
+    pub fn first_recovery_kit_view(&self) -> Result<FirstRecoveryKitView, CommandError> {
+        self.refuse_when_enrolled()?;
+        let key = RecoveryKey::generate(self.entropy.as_ref())?;
+        let shares = key.split(self.entropy.as_ref())?;
+        *self.lock_first_kit() = Some(key.public()?);
+        Ok(FirstRecoveryKitView { shares: shares.iter().map(|share| share.to_printable().to_string()).collect() })
+    }
+
+    /// Starts an organisation with this PC as its Authority: signs its first device directory and
+    /// pins this PC's own key (ADR-0060).
+    ///
+    /// Two shares typed back from the kit come first. After this call a lost kit cannot be made
+    /// again, so the kit has to be proven to be on paper before anything depends on it.
+    pub fn start_organisation_view(
+        &self,
+        person: &str,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<(), CommandError> {
+        self.refuse_when_enrolled()?;
+        if person.trim().is_empty() {
+            return Err(INVALID);
+        }
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        // A restart forgets the kit. Shares of a kit this PC no longer knows prove nothing.
+        let recovery_public = (*self.lock_first_kit()).ok_or(CommandError::new(ErrorCode::NotFound))?;
+        RecoveryKey::recover_listed(&first, &second, &recovery_public)
+            .map_err(|_| CommandError::new(ErrorCode::CodeMismatch))?;
+        let key_id = KeyId::from(self.ids.next());
+        let listed = Directory {
+            org_id: self.ids.next().into(),
+            serial: 1,
+            recovery_public,
+            recovery_change: None,
+            devices: vec![DirectoryEntry {
+                device: self.device_public()?,
+                key_id,
+                role: Role::Authority,
+                status: DeviceStatus::Active,
+            }],
+        };
+        self.sign_directory(&listed, self.package_for_signing()?)?;
+        *self.lock_first_kit() = None;
+        // The organisation exists from here on, so a name that cannot be saved is no failure of
+        // this call. The Authority can name the key again under People and PCs.
+        let _ = self.rename_key_view(&key_id.to_string(), person);
+        Ok(())
+    }
+
+    fn refuse_when_enrolled(&self) -> Result<(), CommandError> {
+        match self.org.pinned() {
+            Ok(_) => Err(CommandError::new(ErrorCode::AlreadyPinned)),
+            Err(kotev_crypto::enrolment::NOT_ENROLLED) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// UC-13: a replacement Authority PC lists itself after the old PC is lost.
     pub fn replace_authority_pc_view(
         &self,
@@ -295,19 +369,24 @@ impl App {
                 .map(|entry| DirectoryDeviceView {
                     device_id: entry.device.device_id.to_string(),
                     key_id: entry.key_id.to_string(),
+                    person: self.named_person(entry.key_id),
                     role: role_name(entry.role).to_owned(),
                     status: status_name(entry.status).to_owned(),
-                    fingerprint_code: entry.device.ed25519_public.fingerprint_code(),
+                    fingerprint_code: entry.device.fingerprint_code(),
                 })
                 .collect(),
         })
     }
 
     /// Adds a PC to the directory after the Authority checks the code the key holder read aloud.
+    ///
+    /// With `key_id` the PC replaces the one that key's holder used. Without it the PC belongs to
+    /// someone new: the core makes their key, and `person` is the name shown for it.
     pub fn add_directory_device_view(
         &self,
         public_keys: &str,
-        key_id: &str,
+        key_id: Option<&str>,
+        person: Option<&str>,
         role: &str,
         fingerprint_code: &str,
     ) -> Result<DirectoryView, CommandError> {
@@ -315,11 +394,24 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         let device: DevicePublic = serde_json::from_str(public_keys).map_err(|_| INVALID)?;
-        if !device.ed25519_public.has_fingerprint_code(fingerprint_code).map_err(|_| CODE_MISTYPED)? {
+        if !device.has_fingerprint_code(fingerprint_code).map_err(|_| CODE_MISTYPED)? {
             return Err(CommandError::new(ErrorCode::CodeMismatch));
         }
-        let key_id: KeyId = key_id.parse().map_err(|_| INVALID)?;
+        let person = person.map(str::trim).filter(|name| !name.is_empty());
+        let key_id = match key_id {
+            Some(listed) => listed.parse().map_err(|_| INVALID)?,
+            // A key without a name would be shown to everyone as a bare identifier.
+            None if person.is_none() => return Err(INVALID),
+            None => KeyId::from(self.ids.next()),
+        };
         let role = parse_role(role)?;
+        if let Some(person) = person {
+            // The name is saved after the PC is listed, so what would refuse it is checked first.
+            self.require_shared_folder()?;
+            if self.load_or_seed_key_ring()?.holds_name(person, key_id) {
+                return Err(CommandError::new(ErrorCode::Conflict));
+            }
+        }
         if self.key_is_revoked(key_id)? {
             return Err(NOT_ALLOWED);
         }
@@ -332,6 +424,9 @@ impl App {
         }
         listed.devices.push(DirectoryEntry { device, key_id, role, status: DeviceStatus::Active });
         self.sign_listed(&listed)?;
+        if let Some(person) = person {
+            self.rename_key_view(&key_id.to_string(), person)?;
+        }
         self.directory_view()
     }
 
@@ -408,7 +503,7 @@ impl App {
                 .holders()
                 .map(|holder| KeyHolderView {
                     key_id: holder.key_id.to_string(),
-                    person: holder.person.clone(),
+                    person: given_name(holder),
                     role: role_name(holder.role).to_owned(),
                     status: key_status_name(holder.status).to_owned(),
                     device_id: holder.device_id.map(|id| id.to_string()),
@@ -475,15 +570,11 @@ impl App {
         self.key_ring_view()
     }
 
-    /// The saved ring name, when it differs from the seeded role and key id.
-    pub(crate) fn named_person(&self, key_id: KeyId, role: Role) -> Option<String> {
+    /// The name the Authority gave the holder of this key.
+    pub(crate) fn named_person(&self, key_id: KeyId) -> Option<String> {
         let ring = self.read_key_ring_for_display()?;
         let holder = ring.holders().find(|holder| holder.key_id == key_id)?;
-        if holder.person == seed_person(role, key_id) {
-            return None;
-        }
-        let name = holder.person.trim();
-        if name.is_empty() { None } else { Some(name.to_owned()) }
+        given_name(holder)
     }
 
     fn read_key_ring_for_display(&self) -> Option<KeyRing> {
@@ -841,6 +932,8 @@ impl App {
 pub struct DirectoryDeviceView {
     pub device_id: String,
     pub key_id: String,
+    /// The name the organisation gave this key holder. `None` until someone names them.
+    pub person: Option<String>,
     pub role: String,
     pub status: String,
     pub fingerprint_code: String,
@@ -865,7 +958,8 @@ pub struct SignedDirectoryView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyHolderView {
     pub key_id: String,
-    pub person: String,
+    /// The name the Authority gave this holder, or none when nobody has named them yet.
+    pub person: Option<String>,
     pub role: String,
     pub status: String,
     pub device_id: Option<String>,
@@ -904,6 +998,12 @@ fn key_ring_message(device_id: DeviceId, ring: &[u8]) -> Framed {
 
 fn revoked_keys_message(device_id: DeviceId, keys: &[u8]) -> Framed {
     Framed::new(REVOKED_KEYS_PURPOSE, &[&device_id.get().get().into_bytes(), keys])
+}
+
+/// A holder's name, unless it is still the one the ring was seeded with.
+fn given_name(holder: &KeyHolder) -> Option<String> {
+    let name = holder.person.trim();
+    (!name.is_empty() && name != seed_person(holder.role, holder.key_id)).then(|| name.to_owned())
 }
 
 fn seed_person(role: Role, key_id: KeyId) -> String {

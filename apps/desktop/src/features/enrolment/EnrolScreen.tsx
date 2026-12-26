@@ -12,6 +12,7 @@ import { CodeInput, Field, FileInput, LABEL_TEXT_CLASS, TextArea, TextInput } fr
 import { BlockedIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
+import { StartOrganisation } from "./StartOrganisation";
 
 const MAX_DIRECTORY_BYTES = 64 * 1024;
 
@@ -225,15 +226,47 @@ function PinForm() {
   );
 }
 
+const PATHS = ["join", "start", "replace"] as const;
+
 export function EnrolScreen() {
   const { t } = useTranslation();
+  const [path, setPath] = useState<(typeof PATHS)[number]>("join");
+  const choiceId = useId();
   useArrival(t("enrol.title"));
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-[var(--screen-gap)]">
-      <header className="flex flex-col gap-2">
+      <header className="flex flex-col gap-2 print:hidden">
         <h1 className="font-semibold text-2xl leading-tight">{t("enrol.title")}</h1>
-        <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.intro")}</p>
+        <p id={choiceId} className="max-w-[var(--prose-measure)] text-sm">
+          {t("enrol.choice.question")}
+        </p>
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would announce these buttons as form fields. */}
+        <div role="group" aria-labelledby={choiceId} className="flex flex-wrap gap-2">
+          {PATHS.map((option) => (
+            <Button key={option} aria-pressed={path === option} onClick={() => setPath(option)}>
+              {t(`enrol.choice.${option}`)}
+            </Button>
+          ))}
+        </div>
       </header>
+      {path === "join" && <JoinOrganisation />}
+      {path === "start" && <StartOrganisation />}
+      {path === "replace" && (
+        <Panel title={t("enrol.replace.title")}>
+          <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.replace.body")}</p>
+          <LicenceInstall />
+          <ReplaceForm />
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+function JoinOrganisation() {
+  const { t } = useTranslation();
+  return (
+    <>
+      <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.intro")}</p>
       <Panel title={t("enrol.keys.title")}>
         <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.keys.body")}</p>
         <Suspense fallback={null}>
@@ -244,12 +277,7 @@ export function EnrolScreen() {
         <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.pin.body")}</p>
         <PinForm />
       </Panel>
-      <Panel title={t("enrol.replace.title")}>
-        <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.replace.body")}</p>
-        <LicenceInstall />
-        <ReplaceForm />
-      </Panel>
-    </div>
+    </>
   );
 }
 

@@ -23,8 +23,8 @@ function QuestionDialog({
 }: Question & { opener: RefObject<HTMLButtonElement | null> }) {
   const { t } = useTranslation();
   const cancel = useRef<HTMLButtonElement>(null);
-  // What holds the button, kept from the moment of the answer: a confirmed act disables its button or
-  // removes it, and focus on it would fall back to the top of the page.
+  // The row or group that holds the button, kept from the moment of the answer: a confirmed act disables
+  // its button or removes it, and focus on it would fall back to the top of the page.
   const home = useRef<HTMLElement | null>(null);
   return (
     <Dialog.Portal>
@@ -54,7 +54,7 @@ function QuestionDialog({
           <Dialog.Close asChild>
             <Button
               onClick={() => {
-                home.current = opener.current?.parentElement ?? null;
+                home.current = opener.current?.closest("li") ?? opener.current?.parentElement ?? null;
                 onConfirm();
               }}
             >

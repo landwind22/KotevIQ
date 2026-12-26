@@ -64,6 +64,7 @@ use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_pa
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::files::write_atomically;
 use crate::indexer::{IndexSummary, index_selected_folders};
+use crate::place::WorkPackPlace;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
 use crate::views::PassView;
 
@@ -143,6 +144,20 @@ struct Settings {
     require_disk_encryption: Option<bool>,
 }
 
+impl Settings {
+    fn with_folder(workpack_dir: PathBuf) -> Self {
+        Self {
+            workpack_dir,
+            workpack_url: None,
+            embedder_url: None,
+            generator_url: None,
+            worker_program: None,
+            worker_args: Vec::new(),
+            require_disk_encryption: None,
+        }
+    }
+}
+
 impl Config {
     /// Reads `settings.json` in `data_dir`, which names the Work Pack folder.
     pub fn load(data_dir: &Path) -> PortResult<Self> {
@@ -157,21 +172,24 @@ impl Config {
     pub fn load_or_create(data_dir: &Path) -> PortResult<Self> {
         let path = data_dir.join(SETTINGS_FILE);
         if read_local_json::<Settings>(&path)?.is_none() {
-            let settings = Settings {
-                workpack_dir: data_dir.join("workpacks"),
-                workpack_url: None,
-                embedder_url: None,
-                generator_url: None,
-                worker_program: None,
-                worker_args: Vec::new(),
-                require_disk_encryption: None,
-            };
+            let settings = Settings::with_folder(data_dir.join("workpacks"));
             fs::create_dir_all(&settings.workpack_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
             let json = serde_json::to_vec_pretty(&settings).map_err(|_| LOCAL_FILE_CORRUPT)?;
             write_atomically(&path, &json).map_err(|_| DATA_DIR_UNAVAILABLE)?;
         }
         Self::load(data_dir)
     }
+}
+
+/// Names `dir` as the Work Pack folder in `settings.json`, keeping every other setting.
+pub(crate) fn save_work_pack_folder(data_dir: &Path, dir: &Path) -> PortResult<()> {
+    let path = data_dir.join(SETTINGS_FILE);
+    let settings = match read_local_json::<Settings>(&path)? {
+        Some(settings) => Settings { workpack_dir: dir.to_path_buf(), ..settings },
+        None => Settings::with_folder(dir.to_path_buf()),
+    };
+    let json = serde_json::to_vec_pretty(&settings).map_err(|_| LOCAL_FILE_CORRUPT)?;
+    write_atomically(&path, &json).map_err(|_| DATA_DIR_UNAVAILABLE)
 }
 
 /// What the app takes from the machine. Tests pass fixed ones.
@@ -283,35 +301,6 @@ struct WithoutATender {
     listings: BTreeMap<WorkpackId, Sha256Hex>,
 }
 
-/// The Work Pack folder, looked up again on every call: a share that is not mounted when the
-/// app starts must not stop it, and one that comes back is used again.
-#[derive(Debug)]
-struct SharedFolder(PathBuf);
-
-impl SharedFolder {
-    fn folder(&self) -> PortResult<FolderTransport> {
-        FolderTransport::new(self.0.clone())
-    }
-}
-
-impl Transport for SharedFolder {
-    fn put(&self, workpack_id: WorkpackId, name: &ObjectName, bytes: &[u8]) -> PortResult<()> {
-        self.folder()?.put(workpack_id, name, bytes)
-    }
-
-    fn list(&self, workpack_id: WorkpackId) -> PortResult<Vec<ObjectName>> {
-        self.folder()?.list(workpack_id)
-    }
-
-    fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
-        self.folder()?.get(workpack_id, name)
-    }
-
-    fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
-        self.folder()?.set_aside(workpack_id, name, seen)
-    }
-}
-
 /// What one sync round did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -375,8 +364,7 @@ const _: fn() = || {
 #[expect(missing_debug_implementations, reason = "most fields are trait objects with nothing useful to print")]
 pub struct App {
     data_dir: PathBuf,
-    workpack_dir: PathBuf,
-    pub(crate) hosted_workpack: bool,
+    pub(crate) place: Arc<WorkPackPlace>,
     embedder_url: Mutex<Option<String>>,
     generator_url: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
@@ -399,6 +387,8 @@ pub struct App {
     last_pass: Mutex<Option<PassView>>,
     last_clock_offset_ms: Mutex<Option<i64>>,
     last_sync_offline: Mutex<bool>,
+    /// The public half of a recovery kit made on this PC for an organisation it has not started yet.
+    first_kit: Mutex<Option<RecoveryPublic>>,
     passcode_lock: Mutex<AppLockState>,
     pub(crate) pending_mode_b_preview: Mutex<Option<crate::mode_b::PendingModeBPreview>>,
     _data_dir_lock_released_after_the_store: DataDirLock,
@@ -447,8 +437,7 @@ impl App {
         let identity =
             Arc::new(device_identity(platform.secrets.as_ref(), platform.ids.as_ref(), platform.entropy.as_ref())?);
         let store = Arc::new(Store::open(&config.data_dir.join(STORE_FILE), &db_key, Arc::new(Sha256Digest))?);
-        let org =
-            Arc::new(OrgDirectory::new(store.clone(), store.clone(), platform.clock.clone(), identity.device_id()));
+        let org = Arc::new(OrgDirectory::new(store.clone(), store.clone(), platform.clock.clone(), identity.public()?));
         let history = Arc::new(KeyStoreHistory { secrets: platform.secrets.clone(), pulled: Mutex::default() });
         let deps = Deps {
             store: store.clone(),
@@ -462,16 +451,16 @@ impl App {
         };
         let service = WorkPackService::new(deps, Bus::default());
         let settings = read_local_json::<Settings>(&config.data_dir.join(SETTINGS_FILE))?;
-        let (transport, hosted_workpack): (Arc<dyn Transport>, bool) = match settings
-            .as_ref()
-            .and_then(|s| s.workpack_url.as_deref())
-        {
-            Some(url) => (
-                Arc::new(HostedTransport::new(url, identity.clone(), platform.clock.clone(), Duration::from_secs(30))?),
-                true,
-            ),
-            None => (Arc::new(SharedFolder(config.workpack_dir.clone())), false),
+        let hosted: Option<Arc<dyn Transport>> = match settings.as_ref().and_then(|s| s.workpack_url.as_deref()) {
+            Some(url) => Some(Arc::new(HostedTransport::new(
+                url,
+                identity.clone(),
+                platform.clock.clone(),
+                Duration::from_secs(30),
+            )?)),
+            None => None,
         };
+        let place = Arc::new(WorkPackPlace::new(config.workpack_dir.clone(), hosted));
         let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
         let generator_url = settings
             .as_ref()
@@ -496,7 +485,7 @@ impl App {
         let sync = WorkPackSync {
             service: service.clone(),
             store: store.clone(),
-            transport,
+            transport: place.clone(),
             files: store.clone(),
             envelopes: store.clone(),
             identity: identity.clone(),
@@ -511,8 +500,7 @@ impl App {
         }
         let app = Self {
             data_dir: config.data_dir.clone(),
-            workpack_dir: config.workpack_dir.clone(),
-            hosted_workpack,
+            place,
             embedder_url: Mutex::new(embedder_url),
             generator_url: Mutex::new(generator_url),
             mode_a_key: Mutex::new(None),
@@ -535,6 +523,7 @@ impl App {
             last_pass: Mutex::default(),
             last_clock_offset_ms: Mutex::default(),
             last_sync_offline: Mutex::default(),
+            first_kit: Mutex::default(),
             passcode_lock: Mutex::new(lock_state),
             pending_mode_b_preview: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
@@ -728,10 +717,10 @@ impl App {
         let mut report = SyncReport { pushed: self.sync.push(), ..SyncReport::default() };
         report.offline = report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable);
         let remembered = self.lock_local()?.workpacks.clone();
-        let new_workpacks: BTreeSet<WorkpackId> = if self.hosted_workpack {
+        let new_workpacks: BTreeSet<WorkpackId> = if self.place.is_hosted() {
             BTreeSet::new()
         } else {
-            discover(&self.workpack_dir).into_iter().filter(|id| !remembered.contains(id)).collect()
+            discover(&self.place.dir()).into_iter().filter(|id| !remembered.contains(id)).collect()
         };
         let mut without_a_tender = self.lock_without_a_tender()?;
         let pinned = self.org.pinned().ok();
@@ -790,7 +779,7 @@ impl App {
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
         let mut local_changed = false;
-        if self.hosted_workpack {
+        if self.place.is_hosted() {
             for id in shredded_ids {
                 if local.workpacks.remove(&id) {
                     local_changed = true;
@@ -1192,7 +1181,7 @@ impl App {
     /// Directories are left out: every pull files this PC's own, and a new one counts only once
     /// adopted, which changes the pin.
     fn listing(&self, workpack_id: WorkpackId) -> Option<Sha256Hex> {
-        let folder = self.workpack_dir.join(workpack_id.to_string());
+        let folder = self.place.dir().join(workpack_id.to_string());
         let mut names = self.sync.transport.list(workpack_id).ok()?;
         names.sort_unstable();
         let mut listed = Vec::new();
@@ -1239,8 +1228,16 @@ impl App {
     }
 
     /// The shared Work Pack folder. Paths stay in Rust (C-19).
-    pub(crate) fn workpack_dir(&self) -> &Path {
-        &self.workpack_dir
+    pub(crate) fn workpack_dir(&self) -> PathBuf {
+        self.place.dir()
+    }
+
+    /// Drops what this PC remembers about the listings of the place it used before: a new place
+    /// with the same listing may hold other files.
+    pub(crate) fn forget_what_the_last_folder_held(&self) -> PortResult<()> {
+        *self.lock_without_a_tender()? = WithoutATender::default();
+        self.lock_earlier_pulls()?.clear();
+        Ok(())
     }
 
     /// Reads an encrypted Final Polish release artifact stored inside SQLCipher (FR-35).
@@ -1506,7 +1503,7 @@ impl App {
     }
 
     fn forget_workpack(&self, workpack_id: WorkpackId) -> PortResult<()> {
-        if !self.hosted_workpack {
+        if !self.place.is_hosted() {
             return Ok(());
         }
         let mut local = self.lock_local()?;
@@ -1773,6 +1770,10 @@ impl App {
         self.last_pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn lock_first_kit(&self) -> MutexGuard<'_, Option<RecoveryPublic>> {
+        self.first_kit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn lock_last_clock_offset(&self) -> MutexGuard<'_, Option<i64>> {
         self.last_clock_offset_ms.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1812,10 +1813,10 @@ impl App {
     }
 
     pub(crate) fn workpack_folder_reachable(&self) -> bool {
-        if self.hosted_workpack {
+        if self.place.is_hosted() {
             !*self.lock_last_sync_offline()
         } else {
-            FolderTransport::new(self.workpack_dir.clone()).is_ok()
+            FolderTransport::new(self.place.dir()).is_ok()
         }
     }
 

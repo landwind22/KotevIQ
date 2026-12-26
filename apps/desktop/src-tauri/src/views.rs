@@ -1054,7 +1054,7 @@ impl App {
         let clock_offset_minutes = (*self.lock_last_clock_offset())
             .map(|ms| i32::try_from(ms / 60_000).unwrap_or(if ms >= 0 { i32::MAX } else { i32::MIN }));
         let store_mode =
-            if self.hosted_workpack { "Hosted encrypted Work Pack API" } else { "Local encrypted Work Pack folder" };
+            if self.place.is_hosted() { "Hosted encrypted Work Pack API" } else { "Local encrypted Work Pack folder" };
         let sync_integrity = SyncIntegrityView {
             n_17: last_pass.as_ref().is_some_and(|p| p.n_17),
             n_19: last_pass.as_ref().is_some_and(|p| p.n_19),
@@ -1687,7 +1687,7 @@ impl App {
         role: Role,
         department: Option<Department>,
     ) -> Result<NonEmptyText, CommandError> {
-        if let Some(name) = self.named_person(key_id, role)
+        if let Some(name) = self.named_person(key_id)
             && let Ok(text) = NonEmptyText::new(&name)
         {
             return Ok(text);

@@ -230,7 +230,8 @@ fn uc_16_the_authority_adds_a_pc_after_the_typed_code_matches() {
         .app()
         .add_directory_device_view(
             &public.public_keys,
-            &team.finance_lead.key_id.to_string(),
+            Some(&team.finance_lead.key_id.to_string()),
+            None,
             "department_lead",
             "short",
         )
@@ -241,7 +242,8 @@ fn uc_16_the_authority_adds_a_pc_after_the_typed_code_matches() {
         .app()
         .add_directory_device_view(
             &public.public_keys,
-            &team.finance_lead.key_id.to_string(),
+            Some(&team.finance_lead.key_id.to_string()),
+            None,
             "department_lead",
             &public.fingerprint_code,
         )
@@ -324,11 +326,9 @@ fn uc_16_the_authority_reassigns_a_key_to_a_named_successor() {
     let change = team.authority.app().reassign_key_view(&key, "Successor").unwrap();
     assert!(change.removed_device.is_some());
     let ring = team.authority.app().key_ring_view().unwrap();
-    assert!(
-        ring.holders
-            .iter()
-            .any(|holder| holder.key_id == key && holder.person == "Successor" && holder.status == "issued")
-    );
+    assert!(ring.holders.iter().any(|holder| holder.key_id == key
+        && holder.person.as_deref() == Some("Successor")
+        && holder.status == "issued"));
     let listed = team.authority.app().directory_view().unwrap();
     assert!(listed.devices.iter().any(|row| row.key_id == key && row.status == "inactive"));
 }
@@ -351,7 +351,7 @@ fn a_team_pc_reads_the_pinned_authority_code() {
 fn uc_16_a_pc_added_after_the_key_ring_is_first_read_can_still_be_revoked() {
     let team = Team::enrolled();
     let before = team.authority.app().key_ring_view().unwrap();
-    assert!(before.holders.iter().all(|holder| holder.person == format!("{} {}", holder.role, holder.key_id)));
+    assert!(before.holders.iter().all(|holder| holder.person.is_none()));
     let extra_key = id(9);
     let extra = Pc::new(team.root.path(), "new-lead", extra_key, Role::DepartmentLead, &team.workpack_dir, 9);
     let public = extra.app().this_pc().unwrap();
@@ -359,7 +359,8 @@ fn uc_16_a_pc_added_after_the_key_ring_is_first_read_can_still_be_revoked() {
         .app()
         .add_directory_device_view(
             &public.public_keys,
-            &extra_key.to_string(),
+            Some(&extra_key.to_string()),
+            None,
             "department_lead",
             &public.fingerprint_code,
         )
@@ -391,14 +392,14 @@ fn uc_16_a_successor_enrolled_after_reassign_is_bound_and_can_be_revoked() {
     let public = successor.app().this_pc().unwrap();
     team.authority
         .app()
-        .add_directory_device_view(&public.public_keys, &key, "department_lead", &public.fingerprint_code)
+        .add_directory_device_view(&public.public_keys, Some(&key), None, "department_lead", &public.fingerprint_code)
         .unwrap();
     let successor_id = successor.app().device_id().to_string();
     let ring = team.authority.app().key_ring_view().unwrap();
     assert!(
         ring.holders.iter().any(|holder| {
             holder.key_id == key
-                && holder.person == "Successor"
+                && holder.person.as_deref() == Some("Successor")
                 && holder.status == "active"
                 && holder.device_id.as_deref() == Some(successor_id.as_str())
         }),
@@ -447,7 +448,8 @@ fn uc_13_the_key_ring_still_opens_after_a_revoked_key_is_replaced_and_both_ring_
         .app()
         .add_directory_device_view(
             &fifth_public.public_keys,
-            &fifth_key.to_string(),
+            Some(&fifth_key.to_string()),
+            None,
             "department_lead",
             &fifth_public.fingerprint_code,
         )
@@ -460,7 +462,8 @@ fn uc_13_the_key_ring_still_opens_after_a_revoked_key_is_replaced_and_both_ring_
         .app()
         .add_directory_device_view(
             &public.public_keys,
-            &extra_key.to_string(),
+            Some(&extra_key.to_string()),
+            None,
             "department_lead",
             &public.fingerprint_code,
         )
@@ -493,7 +496,7 @@ fn uc_13_a_revoked_key_cannot_be_added_back_as_an_active_pc() {
     let error = team
         .authority
         .app()
-        .add_directory_device_view(&public.public_keys, &key, "department_lead", &public.fingerprint_code)
+        .add_directory_device_view(&public.public_keys, Some(&key), None, "department_lead", &public.fingerprint_code)
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::NotAllowed);
     let listed = team.authority.app().directory_view().unwrap();
@@ -516,7 +519,7 @@ fn uc_16_a_successor_can_still_be_enrolled_after_both_ring_files_are_gone() {
     let public = successor.app().this_pc().unwrap();
     team.authority
         .app()
-        .add_directory_device_view(&public.public_keys, &key, "department_lead", &public.fingerprint_code)
+        .add_directory_device_view(&public.public_keys, Some(&key), None, "department_lead", &public.fingerprint_code)
         .unwrap();
     let successor_id = successor.app().device_id().to_string();
     let ring = team.authority.app().key_ring_view().unwrap();
@@ -541,7 +544,8 @@ fn uc_13_the_key_ring_opens_after_eight_listed_keys_and_both_ring_files_are_gone
             .app()
             .add_directory_device_view(
                 &public.public_keys,
-                &key.to_string(),
+                Some(&key.to_string()),
+                None,
                 "department_lead",
                 &public.fingerprint_code,
             )
@@ -611,7 +615,7 @@ fn uc_13_an_older_shared_ring_cannot_undo_a_revocation() {
     let error = team
         .authority
         .app()
-        .add_directory_device_view(&public.public_keys, &key, "department_lead", &public.fingerprint_code)
+        .add_directory_device_view(&public.public_keys, Some(&key), None, "department_lead", &public.fingerprint_code)
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::NotAllowed);
 }
@@ -654,7 +658,8 @@ fn c_01_marking_a_pc_inactive_does_not_free_its_key_slot() {
         .app()
         .add_directory_device_view(
             &fifth_public.public_keys,
-            &fifth_key.to_string(),
+            Some(&fifth_key.to_string()),
+            None,
             "department_lead",
             &fifth_public.fingerprint_code,
         )
@@ -669,7 +674,8 @@ fn c_01_marking_a_pc_inactive_does_not_free_its_key_slot() {
         .app()
         .add_directory_device_view(
             &public.public_keys,
-            &extra_key.to_string(),
+            Some(&extra_key.to_string()),
+            None,
             "department_lead",
             &public.fingerprint_code,
         )
@@ -707,7 +713,7 @@ fn uc_13_a_damaged_local_ring_still_opens_from_the_shared_ring() {
     std::fs::write(team.authority.data_dir.join("key-ring.json"), b"{").unwrap();
     let ring = team.authority.app().key_ring_view().unwrap();
     assert!(
-        ring.holders.iter().any(|holder| holder.key_id == key && holder.person == "Named Successor"),
+        ring.holders.iter().any(|holder| holder.key_id == key && holder.person.as_deref() == Some("Named Successor")),
         "a damaged local ring must fall back to the shared ring, not a directory rebuild: {ring:?}"
     );
 }
@@ -848,7 +854,8 @@ fn c_01_an_extended_licence_lets_the_directory_list_a_sixth_key() {
             .app()
             .add_directory_device_view(
                 &public.public_keys,
-                &extra_key.to_string(),
+                Some(&extra_key.to_string()),
+                None,
                 "department_lead",
                 &public.fingerprint_code,
             )
@@ -902,7 +909,8 @@ fn uc_13_a_replacement_authority_pc_needs_its_own_extended_licence_to_list_a_six
             .app()
             .add_directory_device_view(
                 &public.public_keys,
-                &extra_key.to_string(),
+                Some(&extra_key.to_string()),
+                None,
                 "department_lead",
                 &public.fingerprint_code,
             )
@@ -939,7 +947,7 @@ fn uc_16_the_authority_names_a_key_holder_and_the_name_survives_a_reload() {
     let key = team.hse_lead.key_id.to_string();
     team.authority.app().rename_key_view(&key, "Amina HSE").unwrap();
     let ring = team.authority.app().key_ring_view().unwrap();
-    assert!(ring.holders.iter().any(|holder| holder.key_id == key && holder.person == "Amina HSE"));
+    assert!(ring.holders.iter().any(|holder| holder.key_id == key && holder.person.as_deref() == Some("Amina HSE")));
     assert_eq!(team.hse_lead.app().session().unwrap().person.as_str(), "Amina HSE");
     let refused = team.hse_lead.app().rename_key_view(&key, "Someone").unwrap_err();
     assert_eq!(refused.code, ErrorCode::NotAllowed);
@@ -947,6 +955,7 @@ fn uc_16_the_authority_names_a_key_holder_and_the_name_survives_a_reload() {
     assert_eq!(empty.code, ErrorCode::Invalid);
     let taken = team.authority.app().key_ring_view().unwrap();
     let other = taken.holders.iter().find(|holder| holder.key_id != key && holder.status != "revoked").unwrap();
-    let duplicate = team.authority.app().rename_key_view(&key, &other.person).unwrap_err();
+    team.authority.app().rename_key_view(&other.key_id, "Tunde Bakare").unwrap();
+    let duplicate = team.authority.app().rename_key_view(&key, "Tunde Bakare").unwrap_err();
     assert_eq!(duplicate.code, ErrorCode::Refused);
 }

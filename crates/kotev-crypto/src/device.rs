@@ -13,6 +13,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::entropy::Entropy;
 use crate::framing::Framed;
+use crate::readable;
 use crate::recovery::RecoveryPublic;
 use crate::signature::{Signature, SigningKey, VerifyingKey};
 use crate::wrap::{AgreementPublic, AgreementSecret};
@@ -97,6 +98,34 @@ pub struct DevicePublic {
     pub x25519_public: AgreementPublic,
 }
 
+const FINGERPRINT_PURPOSE: &str = "KotevIQ/device-public/fingerprint/v1";
+
+impl DevicePublic {
+    /// The short code a key holder reads aloud so the Authority can tell that this PC's keys
+    /// arrived unchanged (ADR-0039).
+    ///
+    /// It covers the ID and both keys. A code of the signing key alone would still match after
+    /// someone replaced the other key, and every tender key is wrapped for that one.
+    pub fn fingerprint_code(&self) -> String {
+        readable::fingerprint(FINGERPRINT_PURPOSE, &self.fingerprint_fields().each_ref().map(Vec::as_slice))
+    }
+
+    /// Whether `typed` is this PC's [`Self::fingerprint_code`], with the same tolerance and the same
+    /// refusal of a slip as [`VerifyingKey::has_fingerprint_code`].
+    pub fn has_fingerprint_code(&self, typed: &str) -> PortResult<bool> {
+        let fields = self.fingerprint_fields();
+        readable::is_fingerprint(FINGERPRINT_PURPOSE, &fields.each_ref().map(Vec::as_slice), typed)
+    }
+
+    fn fingerprint_fields(&self) -> [Vec<u8>; 3] {
+        [
+            self.device_id.get().get().into_bytes().to_vec(),
+            self.ed25519_public.to_bytes().to_vec(),
+            self.x25519_public.to_bytes().to_vec(),
+        ]
+    }
+}
+
 /// The registered devices of an organisation.
 ///
 /// The directory answers one question: which public keys belong to a device ID. It keeps a
@@ -133,6 +162,25 @@ mod tests {
 
     use super::*;
     use crate::entropy::SeededEntropy;
+
+    #[test]
+    fn adr_0039_the_code_of_a_pc_changes_with_its_id_and_with_either_key() {
+        let entropy = SeededEntropy::new(31);
+        let own = DeviceIdentity::generate(id(1), &entropy).unwrap().public().unwrap();
+        let other = DeviceIdentity::generate(id(2), &entropy).unwrap().public().unwrap();
+        let code = own.fingerprint_code();
+        assert_eq!(own.has_fingerprint_code(&code.to_lowercase().replace('-', " ")), Ok(true));
+        assert_eq!(code.replace('-', "").len(), 32, "{code}");
+        for altered in [
+            DevicePublic { device_id: other.device_id, ..own },
+            DevicePublic { ed25519_public: other.ed25519_public, ..own },
+            DevicePublic { x25519_public: other.x25519_public, ..own },
+        ] {
+            assert_eq!(altered.has_fingerprint_code(&code), Ok(false), "{altered:?}");
+        }
+        // The Authority's code is of its signing key alone. Neither is read as the other.
+        assert!(own.has_fingerprint_code(&own.ed25519_public.fingerprint_code()).is_err());
+    }
 
     #[test]
     fn a_device_gets_two_independent_keys_and_no_two_devices_share_one() {

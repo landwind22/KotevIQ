@@ -56,8 +56,8 @@ flowchart LR
 A solid line is built and tested. A dotted line is a release channel that has not produced a
 signed installer. The hosted API can stand in for the shared folder. `App::open` uses
 `HostedTransport` when `settings.json` names `workpack_url`. A first-run `settings.json` names
-only the Work Pack folder, so a new PC uses the shared folder until the operator sets
-`workpack_url`.
+a private folder on the PC. The person chooses the shared folder in the window, or the operator
+sets `workpack_url`.
 
 | Neighbour | What crosses | Form | State today | Boundary in the [threat model](threat-model.md) |
 |---|---|---|---|---|

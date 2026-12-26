@@ -129,7 +129,7 @@ impl App {
         }
         workpacks.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.tender_id.cmp(&b.tender_id)));
         let current_tender_id = workpacks.first().map(|w| w.tender_id);
-        let transport_mode = if self.hosted_workpack { "hosted_api" } else { "shared_folder" };
+        let transport_mode = if self.place.is_hosted() { "hosted_api" } else { "shared_folder" };
         Ok(WorkpacksOverviewView { transport_mode, current_tender_id, workpacks })
     }
 

@@ -38,7 +38,7 @@ describe("Simulation scenarios and multi-department persona switching", () => {
 
     // Switch to Unenrolled PC -> Enrolment ceremony screen loads.
     await user.selectOptions(screen.getByLabelText("Signed-in key"), "unenrolled");
-    expect(await screen.findByRole("heading", { level: 1, name: "Enrol this PC" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Set up this PC" })).toBeTruthy();
 
     // Switch back to Authority and test Final 24h Critical + N-19 clock skew scenario.
     await user.selectOptions(screen.getByLabelText("Signed-in key"), "authority");

@@ -374,7 +374,7 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 
 ### Navigation
 - A Clean Sheet rail, the product name at the top in bold, one link per screen the role may
-  open, the signed-in person at the bottom in Label size. The current link is filled Blueprint
+  open, **Organisation** last because it belongs to no tender, the signed-in person at the bottom in Label size. The current link is filled Blueprint
   Ink. Hover fills Drafting Film.
 - Opening a screen names the window after it, returns to the top and puts the focus on its heading.
   The first screen of a session leaves the focus alone.
@@ -396,6 +396,13 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
   and a change that arrives by sync shows too. Another tender starts every form afresh.
 - Every action reports its outcome, refusals included. `PanelFeedback` keeps the line in view at the
   foot of a panel taller than the window.
+
+### Choice of path (set-up)
+- **Set up this PC** opens with one question and three pressed toggles. One path shows at a time, and
+  joining, the most frequent, is chosen first.
+- A recovery sheet is a Drafting Film block with the share in the system monospace face. Printing gives
+  one sheet a page, without the header or the footer. The step that asks for the shares back never shows
+  them.
 
 ### Forms (enrolment)
 - Each field has a visible label, a Pencil Grey hint under it, and, when refused, a No-Go Red

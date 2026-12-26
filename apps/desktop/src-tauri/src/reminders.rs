@@ -1475,8 +1475,10 @@ fn address_signature_message(device_id: DeviceId, key_id: KeyId, sealed: &str) -
     )
 }
 
+pub(crate) const ALERT_ADDRESS_PREFIX: &str = "alert-address-";
+
 fn alert_address_path(dir: &Path, key_id: KeyId) -> PathBuf {
-    dir.join(format!("alert-address-{key_id}.json"))
+    dir.join(format!("{ALERT_ADDRESS_PREFIX}{key_id}.json"))
 }
 
 impl App {
@@ -1510,7 +1512,7 @@ impl App {
             signature,
         })
         .map_err(|_| PortError::new(PortErrorKind::Invalid, "alert address"))?;
-        fs::write(alert_address_path(self.workpack_dir(), actor.key_id), bytes)
+        fs::write(alert_address_path(&self.workpack_dir(), actor.key_id), bytes)
             .map_err(|_| PortError::new(PortErrorKind::Unavailable, "alert address folder"))
     }
 
@@ -1526,7 +1528,7 @@ impl App {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !name.starts_with("alert-address-")
+            if !name.starts_with(ALERT_ADDRESS_PREFIX)
                 || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             {
                 continue;
@@ -1561,7 +1563,7 @@ impl App {
     }
 }
 
-const STANDBY_PC_FILE: &str = "standby-pc.json";
+pub(crate) const STANDBY_PC_FILE: &str = "standby-pc.json";
 const STANDBY_PC_SIGNATURE: &str = "KotevIQ/standby-pc/signature/v1";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1580,7 +1582,7 @@ fn standby_signature_message(signer: DeviceId, named: Option<DeviceId>, updated_
     Framed::new(STANDBY_PC_SIGNATURE, &[&signer_bytes, &flag, &named_bytes, &updated])
 }
 
-const STANDBY_DELIVERY_FILE: &str = "standby-delivery.json";
+pub(crate) const STANDBY_DELIVERY_FILE: &str = "standby-delivery.json";
 const STANDBY_DELIVERY_PURPOSE: &str = "KotevIQ/standby-delivery/v1";
 const STANDBY_DELIVERY_SIGNATURE: &str = "KotevIQ/standby-delivery/signature/v1";
 
@@ -1812,14 +1814,14 @@ impl App {
         let bytes =
             serde_json::to_vec(&AttemptLogFile { signer_device_id: actor.device_id, attempts, updated_at, signature })
                 .map_err(|_| PortError::new(PortErrorKind::Invalid, "reminder attempts"))?;
-        crate::files::write_atomically(&reminder_attempts_path(self.workpack_dir(), actor.device_id), &bytes)
+        crate::files::write_atomically(&reminder_attempts_path(&self.workpack_dir(), actor.device_id), &bytes)
             .map_err(|_| PortError::new(PortErrorKind::Unavailable, "reminder attempts folder"))
     }
 
     fn authority_attempts_for(&self, dedupe_key: &str) -> Vec<Attempt> {
         let Ok(directory) = self.org.current() else { return Vec::new() };
         let Some(authority) = directory.authority_device() else { return Vec::new() };
-        let Ok(bytes) = fs::read(reminder_attempts_path(self.workpack_dir(), authority)) else { return Vec::new() };
+        let Ok(bytes) = fs::read(reminder_attempts_path(&self.workpack_dir(), authority)) else { return Vec::new() };
         let Ok(file) = serde_json::from_slice::<AttemptLogFile>(&bytes) else { return Vec::new() };
         if file.signer_device_id != authority {
             return Vec::new();
@@ -1865,8 +1867,10 @@ struct AttemptLogFile {
     signature: Signature,
 }
 
+pub(crate) const REMINDER_ATTEMPTS_PREFIX: &str = "reminder-attempts-";
+
 fn reminder_attempts_path(dir: &Path, device_id: DeviceId) -> PathBuf {
-    dir.join(format!("reminder-attempts-{device_id}.json"))
+    dir.join(format!("{REMINDER_ATTEMPTS_PREFIX}{device_id}.json"))
 }
 
 fn attempts_signature_message(signer: DeviceId, updated_at: i64, attempts_json: &[u8]) -> Framed {

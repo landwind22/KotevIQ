@@ -37,7 +37,7 @@ impl App {
         let public = self.device_public()?;
         Ok(ThisPcView {
             public_keys: serde_json::to_string_pretty(&public).map_err(|_| CommandError::new(ErrorCode::Invalid))?,
-            fingerprint_code: public.ed25519_public.fingerprint_code(),
+            fingerprint_code: public.fingerprint_code(),
         })
     }
 

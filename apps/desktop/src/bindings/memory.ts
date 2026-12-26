@@ -35,6 +35,7 @@ import type {
   SyncStatus,
   TenderOutcome,
   ThisPc,
+  WorkPackPlace,
   WorkpackSummary,
 } from "./schema";
 
@@ -107,17 +108,23 @@ export interface MemoryWorld {
     devices: {
       device_id: string;
       key_id: string;
+      person: string | null;
       role: "authority" | "bid_manager" | "department_lead";
       status: "active" | "inactive";
       fingerprint_code: string;
     }[];
   };
+  /** Set while this PC holds a recovery kit for an organisation it has not started. */
+  firstKit?: string[];
+  place?: z.input<typeof WorkPackPlace>;
+  /** What the folder picker answers: a folder's name, or null when the person cancels. */
+  pickedFolder?: string | null;
   heritageWiped?: boolean;
   destroyed?: boolean;
   keyRing?: {
     holders: {
       key_id: string;
-      person: string;
+      person: string | null;
       role: "authority" | "bid_manager" | "department_lead";
       status: "issued" | "active" | "suspended" | "revoked";
       device_id: string | null;
@@ -787,6 +794,24 @@ const NEEDS_ENROLMENT = new Set([
 ]);
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
+const SAMPLE_KIT = [
+  "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
+  "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK",
+  "LLLLL-MMMMM-NNNNN-PPPPP-QQQQQ",
+] as const;
+
+const authorityDevice = (person: string) => ({
+  device_id: id(90),
+  key_id: ids.key.authority,
+  person,
+  role: "authority" as const,
+  status: "active" as const,
+  fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+});
+
+const placeOf = (world: MemoryWorld) =>
+  world.place ?? { kind: "hosted_api" as const, folder_name: null, reachable: world.sync.online };
+
 function directoryOf(world: MemoryWorld) {
   if (world.directory) return world.directory;
   world.directory = {
@@ -796,6 +821,7 @@ function directoryOf(world: MemoryWorld) {
       {
         device_id: id(90),
         key_id: ids.key.authority,
+        person: "Ngozi Eze",
         role: "authority",
         status: "active",
         fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
@@ -803,6 +829,7 @@ function directoryOf(world: MemoryWorld) {
       {
         device_id: id(92),
         key_id: ids.key.hse,
+        person: "Tunde Bakare",
         role: "department_lead",
         status: "active",
         fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
@@ -818,13 +845,76 @@ function keyRingOf(world: MemoryWorld) {
   world.keyRing = {
     holders: listed.devices.map((row) => ({
       key_id: row.key_id,
-      person: row.key_id,
+      person: row.person,
       role: row.role,
       status: row.status === "active" ? ("active" as const) : ("issued" as const),
       device_id: row.device_id,
     })),
   };
   return world.keyRing;
+}
+
+type SampleKeyRing = NonNullable<MemoryWorld["keyRing"]>;
+
+/** Whether a live key other than `keyId` already goes by this name. */
+const holdsName = (ring: SampleKeyRing, person: string, keyId: string) =>
+  ring.holders.some((row) => row.key_id !== keyId && row.status !== "revoked" && row.person === person);
+
+function readNewDevice(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const person = typeof args?.person === "string" ? args.person.trim() : "";
+  const listedKey = typeof args?.keyId === "string" ? args.keyId : null;
+  const role = String(args?.role ?? "");
+  if (listedKey === null && person === "") throw refusal("invalid");
+  if (listedKey === "" || !args?.publicKeys || String(args.fingerprintCode ?? "").length !== 32) {
+    throw refusal("invalid");
+  }
+  // The signed directory holds one active Authority, the PC that signs it.
+  if (role === "authority") throw refusal("directory_refused");
+  if (role !== "bid_manager" && role !== "department_lead") throw refusal("invalid");
+  return { person, keyId: listedKey ?? id(70 + directoryOf(world).devices.length), role } as const;
+}
+
+function handleAddDirectoryDevice(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const { person, keyId, role } = readNewDevice(world, args);
+  const ring = keyRingOf(world);
+  if (holdsName(ring, person, keyId)) throw refusal("conflict");
+  const listed = directoryOf(world);
+  const deviceId = id(80 + listed.devices.length);
+  for (const row of listed.devices) if (row.key_id === keyId) row.status = "inactive";
+  const holder = ring.holders.find((row) => row.key_id === keyId);
+  if (holder) Object.assign(holder, { device_id: deviceId, status: "active" });
+  else ring.holders.push({ key_id: keyId, person, role, status: "active", device_id: deviceId });
+  listed.devices.push({
+    device_id: deviceId,
+    key_id: keyId,
+    person: person || (holder?.person ?? null),
+    role,
+    status: "active",
+    fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
+  });
+  listed.serial += 1;
+  return listed;
+}
+
+const readKeyAndPerson = (args: Record<string, unknown> | undefined) => ({
+  keyId: String(args?.keyId ?? ""),
+  person: String(args?.person ?? "").trim(),
+});
+
+function handleRenameKey(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const { keyId, person } = readKeyAndPerson(args);
+  if (!person) throw refusal("invalid");
+  const ring = keyRingOf(world);
+  const holder = ring.holders.find((row) => row.key_id === keyId);
+  if (!holder) throw refusal("invalid");
+  if (holder.status === "revoked") throw refusal("refused");
+  if (holdsName(ring, person, keyId)) throw refusal("refused");
+  holder.person = person;
+  for (const row of directoryOf(world).devices) if (row.key_id === keyId) row.person = person;
+  if (world.session.key_id === keyId) world.session = { ...world.session, person };
+  return ring;
 }
 
 const DEFAULT_SMS_ORDER: SmsRouteKind[] = ["sms_android", "sms_modem", "sms_aggregator"];
@@ -1775,7 +1865,7 @@ function handleListWorkpacks(world: MemoryWorld) {
   }
   list.sort((a, b) => b.created_at - a.created_at || a.tender_id.localeCompare(b.tender_id));
   return {
-    transport_mode: "hosted_api" as const,
+    transport_mode: placeOf(world).kind === "hosted_api" ? ("hosted_api" as const) : ("shared_folder" as const),
     current_tender_id: world.session.current_tender_id,
     workpacks: list,
   };
@@ -1955,6 +2045,43 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       if (world.enrolment?.refusal) throw refusal(world.enrolment.refusal);
       delete world.enrolment;
       return null;
+    },
+    first_recovery_kit: () => {
+      if (!world.enrolment) throw refusal("already_pinned");
+      world.firstKit = [...SAMPLE_KIT];
+      return { shares: world.firstKit };
+    },
+    start_organisation: (args) => {
+      if (!world.enrolment) throw refusal("already_pinned");
+      const person = String(args?.person ?? "").trim();
+      const typed = [String(args?.firstShare ?? ""), String(args?.secondShare ?? "")];
+      if (person === "") throw refusal("invalid");
+      if (!world.firstKit) throw refusal("not_found");
+      if (typed[0] === typed[1] || !typed.every((share) => world.firstKit?.includes(share))) {
+        throw refusal("code_mismatch");
+      }
+      delete world.enrolment;
+      delete world.firstKit;
+      world.place = { kind: "private_folder", folder_name: null, reachable: true };
+      world.directory = { ...directoryOf(world), devices: [authorityDevice(person)] };
+      delete world.keyRing;
+      world.session = {
+        ...world.session,
+        key_id: ids.key.authority,
+        person,
+        role: "authority",
+        department: null,
+        current_tender_id: null,
+      };
+      return null;
+    },
+    work_pack_place: () => placeOf(world),
+    choose_work_pack_folder: () => {
+      if (placeOf(world).kind === "hosted_api") throw refusal("not_allowed");
+      const picked = world.pickedFolder === undefined ? "Bids share" : world.pickedFolder;
+      if (picked === null) return null;
+      world.place = { kind: "shared_folder", folder_name: picked, reachable: true };
+      return world.place;
     },
     readiness_detail: (args) => {
       checkTenderId(world, args);
@@ -2204,7 +2331,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       const second = String(args?.secondShare ?? "");
       if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
       return {
-        shares: ["AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK", "LLLLL-MMMMM-NNNNN-PPPPP-QQQQQ"],
+        shares: [...SAMPLE_KIT],
         grants_rewritten: true,
       };
     },
@@ -2262,30 +2389,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       if (world.session.role !== "authority") throw refusal("not_allowed");
       return directoryOf(world);
     },
-    add_directory_device: (args) => {
-      if (world.session.role !== "authority") throw refusal("not_allowed");
-      const publicKeys = String(args?.publicKeys ?? "");
-      const keyId = String(args?.keyId ?? "");
-      const role = String(args?.role ?? "");
-      const fingerprintCode = String(args?.fingerprintCode ?? "");
-      if (publicKeys.length === 0 || keyId.length === 0 || fingerprintCode.length !== 32) throw refusal("invalid");
-      if (role !== "authority" && role !== "bid_manager" && role !== "department_lead") throw refusal("invalid");
-      const listed = directoryOf(world);
-      const deviceId = id(91);
-      listed.devices = listed.devices.map((row) =>
-        row.key_id === keyId && row.status === "active" ? { ...row, status: "inactive" as const } : row,
-      );
-      listed.devices.push({
-        device_id: deviceId,
-        key_id: keyId,
-        role: role,
-        status: "active",
-        fingerprint_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
-      });
-      listed.serial += 1;
-      world.directory = listed;
-      return listed;
-    },
+    add_directory_device: (args) => handleAddDirectoryDevice(world, args),
     mark_directory_inactive: (args) => {
       if (world.session.role !== "authority") throw refusal("not_allowed");
       const deviceId = String(args?.deviceId ?? "");
@@ -2360,22 +2464,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       }
       return { key_id: keyId, removed_device: removed };
     },
-    rename_key: (args) => {
-      if (world.session.role !== "authority") throw refusal("not_allowed");
-      const keyId = String(args?.keyId ?? "");
-      const person = String(args?.person ?? "").trim();
-      if (!person) throw refusal("invalid");
-      const ring = keyRingOf(world);
-      const holder = ring.holders.find((row) => row.key_id === keyId);
-      if (!holder) throw refusal("invalid");
-      if (holder.status === "revoked") throw refusal("refused");
-      if (ring.holders.some((row) => row.key_id !== keyId && row.status !== "revoked" && row.person === person)) {
-        throw refusal("refused");
-      }
-      holder.person = person;
-      if (world.session.key_id === keyId) world.session = { ...world.session, person };
-      return ring;
-    },
+    rename_key: (args) => handleRenameKey(world, args),
     install_licence_file: () => {
       if (!world.enrolment && world.session.role !== "authority") throw refusal("not_allowed");
       return "Licence installed.";

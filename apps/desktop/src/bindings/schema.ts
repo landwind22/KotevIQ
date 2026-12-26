@@ -919,6 +919,17 @@ export const NewRecoveryKit = z.strictObject({
   grants_rewritten: z.boolean(),
 });
 
+export const FirstRecoveryKit = z.strictObject({
+  shares: z.array(NonEmptyText).length(3),
+});
+
+/** Where this PC keeps Work Packs. It carries the folder's name, never its path (C-19). */
+export const WorkPackPlace = z.strictObject({
+  kind: z.enum(["private_folder", "shared_folder", "hosted_api"]),
+  folder_name: z.string().nullable(),
+  reachable: z.boolean(),
+});
+
 export const TakeOverProposal = z.strictObject({
   keep_code: NonEmptyText,
   removed: z.array(NonEmptyText),
@@ -932,6 +943,7 @@ export const CeremonyAck = z.strictObject({
 const DirectoryDevice = z.strictObject({
   device_id: DeviceId,
   key_id: KeyId,
+  person: NonEmptyText.nullable(),
   role: z.enum(["authority", "bid_manager", "department_lead"]),
   status: z.enum(["active", "inactive"]),
   fingerprint_code: FingerprintCode,
@@ -947,7 +959,8 @@ export const SignedDirectory = z.strictObject({
 });
 const KeyRingHolder = z.strictObject({
   key_id: KeyId,
-  person: NonEmptyText,
+  /** Null until the Authority names the holder. */
+  person: NonEmptyText.nullable(),
   role: z.enum(["authority", "bid_manager", "department_lead"]),
   status: z.enum(["issued", "active", "suspended", "revoked"]),
   device_id: DeviceId.nullable(),
@@ -1237,6 +1250,8 @@ export type AppLockStatus = z.infer<typeof AppLockStatus>;
 export type HeritageScope = z.infer<typeof HeritageScope>;
 export type Recovered = z.infer<typeof Recovered>;
 export type NewRecoveryKit = z.infer<typeof NewRecoveryKit>;
+export type FirstRecoveryKit = z.infer<typeof FirstRecoveryKit>;
+export type WorkPackPlace = z.infer<typeof WorkPackPlace>;
 export type TakeOverProposal = z.infer<typeof TakeOverProposal>;
 export type CeremonyAck = z.infer<typeof CeremonyAck>;
 export type DirectoryView = z.infer<typeof DirectoryView>;

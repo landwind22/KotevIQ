@@ -12,7 +12,7 @@ import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useRef, use
 import { useTranslation } from "react-i18next";
 import { ContractError, CoreRefusal } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
-import { CodeSymbols, TenderId } from "../bindings/schema";
+import { CodeSymbols, type TenderId } from "../bindings/schema";
 import { ScreenLoading, useArrival } from "../shared/arrival";
 import { useApi, useNow, useSampleController, useSession } from "../shared/core";
 import { rememberLanguage } from "../shared/i18n";
@@ -22,7 +22,7 @@ import { Button } from "../shared/ui/button";
 import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../shared/ui/notice";
-import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
+import { RUNS_THE_BID, SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 
 const STALE_AFTER = 24 * 3_600_000;
 
@@ -304,6 +304,9 @@ function ThemeToggle() {
   );
 }
 
+const NAV_LINK_CLASS =
+  "flex min-h-[var(--control-min-h)] items-center rounded-sm px-2.5 py-1.5 text-sm hover:bg-paper aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-sheet aria-[current=page]:forced-color-adjust-none";
+
 function Nav() {
   const { t } = useTranslation();
   const api = useApi();
@@ -316,6 +319,7 @@ function Nav() {
   const tenderId = open ?? session.current_tender_id;
   const workpacks = overview?.workpacks ?? [];
   const defaultScreen = SCREENS_BY_ROLE[session.role][0];
+  const seesOrganisation = RUNS_THE_BID.includes(session.role);
   const [nextTender, setNextTender] = useState<TenderId | null>(null);
   const links = useRef<HTMLUListElement>(null);
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -357,22 +361,26 @@ function Nav() {
           {nextTender !== null && nextTender !== tenderId && <Button type="submit">{t("workpack.openButton")}</Button>}
         </form>
       )}
-      {tenderId !== null && (
+      {(tenderId !== null || seesOrganisation) && (
         <ul
           ref={links}
           className="order-1 -mx-1.5 flex w-[calc(100%+0.75rem)] gap-1 overflow-x-auto p-1.5 md:order-none md:mx-0 md:w-auto md:flex-col md:overflow-visible md:p-0"
         >
-          {SCREENS_BY_ROLE[session.role].map((screen) => (
-            <li key={screen} className="shrink-0">
-              <Link
-                to={`/tenders/$tenderId/${screen}`}
-                params={{ tenderId }}
-                className="flex min-h-[var(--control-min-h)] items-center rounded-sm px-2.5 py-1.5 text-sm hover:bg-paper aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-sheet aria-[current=page]:forced-color-adjust-none"
-              >
-                {t(SCREEN_LABEL[screen])}
+          {tenderId !== null &&
+            SCREENS_BY_ROLE[session.role].map((screen) => (
+              <li key={screen} className="shrink-0">
+                <Link to={`/tenders/$tenderId/${screen}`} params={{ tenderId }} className={NAV_LINK_CLASS}>
+                  {t(SCREEN_LABEL[screen])}
+                </Link>
+              </li>
+            ))}
+          {seesOrganisation && (
+            <li className="shrink-0">
+              <Link to="/organisation" className={NAV_LINK_CLASS}>
+                {t("nav.organisation")}
               </Link>
             </li>
-          ))}
+          )}
         </ul>
       )}
       <p className="ml-auto px-2 text-ink-2 text-xs md:mt-auto md:ml-0">
@@ -601,80 +609,6 @@ function RepinForm() {
   );
 }
 
-export function NoTender() {
-  const { t } = useTranslation();
-  const api = useApi();
-  const session = useSession();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [joinId, setJoinId] = useState("");
-  const [joinError, setJoinError] = useState<string | null>(null);
-  const [joinNotice, setJoinNotice] = useState<string | null>(null);
-  const joinErrorId = useId();
-  useArrival(t("noTender.title"));
-
-  const joinMutation = useMutation({
-    mutationFn: (rawId: string) => api.joinWorkpack({ tenderId: TenderId.parse(rawId.trim().toLowerCase()) }),
-    onSuccess: async (summary) => {
-      setJoinError(null);
-      setJoinId("");
-      setJoinNotice(t("workpack.joinedNotice", { title: summary.title, id: summary.tender_id.slice(0, 12) }));
-      await queryClient.invalidateQueries({ queryKey: ["session"] });
-      await queryClient.invalidateQueries({ queryKey: ["workpacks"] });
-      const defaultScreen = SCREENS_BY_ROLE[session.role][0];
-      await navigate({ to: `/tenders/$tenderId/${defaultScreen}`, params: { tenderId: summary.tender_id } });
-    },
-    onError: () => {
-      setJoinNotice(null);
-      setJoinError(t("noTender.joinFailed"));
-    },
-  });
-
-  const handleJoin = (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = joinId.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(cleaned)) {
-      setJoinError(t("noTender.joinFailed"));
-      return;
-    }
-    joinMutation.mutate(cleaned);
-  };
-
-  return (
-    <section aria-labelledby="no-tender" className="flex max-w-xl flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <h1 id="no-tender" className="font-semibold text-2xl leading-tight">
-          {t("noTender.title")}
-        </h1>
-        <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("noTender.body")}</p>
-      </div>
-      <form onSubmit={handleJoin} className="flex flex-col gap-3 border border-rule-strong bg-sheet p-4">
-        <h2 className="font-semibold text-sm">{t("noTender.joinTitle")}</h2>
-        <div className="flex flex-wrap items-end gap-3">
-          <Field
-            label={t("noTender.joinIdLabel")}
-            refusedBy={joinError === null ? undefined : joinErrorId}
-            className="min-w-[min(100%,13rem)] flex-1"
-          >
-            <CodeInput
-              value={joinId}
-              onChange={(e) => setJoinId(e.target.value)}
-              maxLength={64}
-              placeholder="01010101…"
-              className="w-full"
-            />
-          </Field>
-          <Button type="submit" disabled={joinMutation.isPending}>
-            {t("noTender.joinButton")}
-          </Button>
-        </div>
-        <StatusRegion tone="go" message={joinNotice} />
-        <InlineAlert id={joinErrorId} message={joinError} />
-      </form>
-    </section>
-  );
-}
-
 export function LockScreen() {
   const { t } = useTranslation();
   const api = useApi();
@@ -781,7 +715,7 @@ export function BareShell({ children }: { children: ReactNode }) {
         {t("app.skip")}
       </a>
       <SampleBar />
-      <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-4 py-2 md:px-6">
+      <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-4 py-2 md:px-6 print:hidden">
         <p className="font-semibold text-lg tracking-tight">{t("app.name")}</p>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <LanguageSelect />
@@ -791,7 +725,7 @@ export function BareShell({ children }: { children: ReactNode }) {
       <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 focus:outline-none md:px-6">
         <div className="mx-auto w-full max-w-[var(--shell-max-w)]">{children}</div>
       </main>
-      <footer className="border-rule-strong border-t px-4 py-2 md:px-6 text-ink-2 text-xs">
+      <footer className="border-rule-strong border-t px-4 py-2 md:px-6 text-ink-2 text-xs print:hidden">
         <p lang="en" className="max-w-[var(--prose-measure)]">
           {APPROVED_PRIVACY_WORDING}
         </p>

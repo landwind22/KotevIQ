@@ -51,7 +51,7 @@ fn uc_16_this_pc_shows_the_public_keys_the_authority_lists_and_the_code_that_che
     let shown = pc.app().this_pc().unwrap();
     let sent: DevicePublic = serde_json::from_str(&shown.public_keys).unwrap();
     assert_eq!(sent, pc.app().device_public().unwrap(), "the text is exactly this PC's public keys");
-    assert_eq!(shown.fingerprint_code, sent.ed25519_public.fingerprint_code(), "the code is of the keys sent");
+    assert_eq!(shown.fingerprint_code, sent.fingerprint_code(), "the code is of the keys sent");
 }
 
 #[test]

@@ -28,6 +28,7 @@ pub mod mode_a;
 pub mod mode_b;
 pub mod navigation;
 pub mod operations;
+pub mod place;
 mod pst;
 pub mod reminders;
 pub mod secrets;

@@ -295,45 +295,16 @@ describe("Operations and governance screen", () => {
     expect(await screen.findByText("The early deletion was requested.")).toBeTruthy();
   });
 
-  it("uc_13_signs_the_directory_grants_keys_and_reanchors", async () => {
+  it("uc_13_grants_keys_and_reanchors", async () => {
     const user = userEvent.setup();
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:kotev-directory");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     await renderApp({ path: OPS });
     await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    expect(await screen.findByRole("heading", { name: "Device directory" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Mark inactive" }));
-    await answer(user, "Mark inactive");
-    // The button is gone, and the focus stays with the PC it acted on instead of the top of the page.
-    await waitFor(() => expect(document.activeElement?.tagName).toBe("LI"));
-    await user.click(screen.getByRole("button", { name: "Sign and download the directory" }));
-    expect(await screen.findByText(/Directory serial/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Grant the keys in use to every active PC" }));
     expect(await screen.findByText("The keys in use were granted.")).toBeTruthy();
     await user.type(screen.getByLabelText("First printed share for re-anchor"), "AAAAA-BBBBB-CCCCC-DDDDD");
     await user.type(screen.getByLabelText("Second printed share for re-anchor"), "EEEEE-FFFFF-GGGGG-HHHHH");
     await user.click(screen.getByRole("button", { name: "Re-anchor" }));
     expect(await screen.findByText(/Ceremony wrote event/)).toBeTruthy();
-
-    await user.type(screen.getByLabelText("Public keys the new PC copied"), '{{"device_id":"spare"}');
-    await user.type(screen.getByLabelText("Key ID"), ids.key.finance);
-    await user.type(screen.getByLabelText("Code the key holder reads aloud"), "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
-    await user.click(screen.getByRole("button", { name: "Add this PC" }));
-    expect(await screen.findByText(/Directory serial/)).toBeTruthy();
-  });
-
-  it("uc_13_revokes_a_key_and_uc_16_reassigns_a_key", async () => {
-    const user = userEvent.setup();
-    await renderApp({ path: OPS });
-    await screen.findByRole("heading", { name: "Organisation key ring" });
-    await user.type(screen.getByLabelText("Successor name"), "Successor");
-    await user.click(screen.getByRole("button", { name: "Reassign key" }));
-    await answer(user, "Reassign key");
-    expect(await screen.findByText(/was reassigned to Successor/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Revoke key" }));
-    await answer(user, "Revoke key");
-    expect(await screen.findByText(/was revoked/)).toBeTruthy();
   });
 
   it("refuses a lead key-ring read and an Authority key revoke", async () => {
@@ -348,38 +319,42 @@ describe("Operations and governance screen", () => {
     await expect(api.destroyLocalData({ confirm: "no" })).rejects.toThrow(/invalid/);
   });
 
-  it("uc_16_renames_a_key_holder", async () => {
-    const user = userEvent.setup();
-    await renderApp({ path: OPS });
-    await screen.findByRole("heading", { name: "Organisation key ring" });
-    await user.type(screen.getByLabelText("Holder name"), "Amina HSE");
-    await user.click(screen.getByRole("button", { name: "Rename key" }));
-    expect(await screen.findByText("Amina HSE, Department Lead, active")).toBeTruthy();
-    expect(await screen.findByText(/is now named Amina HSE/)).toBeTruthy();
-  });
-
   it("refuses a directory add, a re-anchor, and a lead directory read", async () => {
     const user = userEvent.setup();
     await renderApp({ path: OPS });
-    await screen.findByRole("heading", { name: "Device directory" });
-    await user.click(screen.getByRole("button", { name: "Add this PC" }));
-    expect(await screen.findByText("The ceremony was refused.")).toBeTruthy();
+    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
     await user.type(screen.getByLabelText("First printed share for re-anchor"), "short");
     await user.type(screen.getByLabelText("Second printed share for re-anchor"), "also");
     await user.click(screen.getByRole("button", { name: "Re-anchor" }));
-    expect((await screen.findAllByText("The ceremony was refused.")).length).toBeGreaterThan(1);
+    expect(await screen.findByText("The ceremony was refused.")).toBeTruthy();
 
     const api = createApi(memoryCore(sampleWorld()).transport);
     const leadApi = createApi(memoryCore(leadWorld()).transport);
     const code = CodeSymbols.parse("4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
     await expect(
-      api.addDirectoryDevice({ publicKeys: "", keyId: ids.key.hse, role: "department_lead", fingerprintCode: code }),
+      api.addDirectoryDevice({
+        publicKeys: "",
+        keyId: ids.key.hse,
+        person: null,
+        role: "department_lead",
+        fingerprintCode: code,
+      }),
     ).rejects.toThrow(/invalid/);
     await expect(
       api.addDirectoryDevice({
         publicKeys: "{}",
         keyId: ids.key.hse,
+        person: null,
         role: "auditor",
+        fingerprintCode: code,
+      }),
+    ).rejects.toThrow(/invalid/);
+    await expect(
+      api.addDirectoryDevice({
+        publicKeys: "{}",
+        keyId: null,
+        person: null,
+        role: "department_lead",
         fingerprintCode: code,
       }),
     ).rejects.toThrow(/invalid/);
@@ -694,43 +669,6 @@ describe("Operations and governance screen", () => {
     await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
     expect(await within(panel).findByText("Locked to Mode A (local only)")).toBeTruthy();
     await expectNoAxeViolations();
-  });
-
-  it("manages Work Packs topology: lists, creates, and joins Work Packs by ID", async () => {
-    const user = userEvent.setup();
-    const { core } = await renderApp({ path: OPS });
-    const panel = await screen.findByRole("region", { name: /Work Packs and sync topology/ });
-    expect(within(panel).getByText("Hosted encrypted Work Pack API")).toBeTruthy();
-
-    await user.type(within(panel).getByLabelText("Tender title"), "Deepwater Subsea Tieback");
-    await user.type(within(panel).getByLabelText(/Buyer/), "Atlantic Energy");
-    await user.click(within(panel).getByRole("button", { name: "Create Work Pack" }));
-    expect(await within(panel).findByText(/Opened Work Pack/)).toBeTruthy();
-    expect(core.calls.some((c) => c.command === "create_workpack")).toBe(true);
-
-    const joinInput = within(panel).getByLabelText(/Work Pack ID/);
-    await user.type(joinInput, ids.tender);
-    await user.click(within(panel).getByRole("button", { name: "Join & pull" }));
-    expect(await within(panel).findByText(/Joined Work Pack/)).toBeTruthy();
-    expect(core.calls.some((c) => c.command === "join_workpack")).toBe(true);
-    await expectNoAxeViolations();
-  });
-
-  it("says so, with the whole ID to copy by hand, when the clipboard refuses", async () => {
-    const user = userEvent.setup();
-    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("no", "NotAllowedError"));
-    await renderApp({ path: OPS });
-    const panel = await screen.findByRole("region", { name: /Work Packs and sync topology/ });
-    const [copy] = within(panel).getAllByRole("button", { name: /Copy/ });
-    if (!copy) throw new Error("no copy button");
-    await user.click(copy);
-    await waitFor(() =>
-      expect(
-        within(panel)
-          .getAllByRole("alert")
-          .some((alert) => alert.textContent?.includes(ids.tender)),
-      ).toBe(true),
-    );
   });
 
   it("fr_87_fr_91_fr_93_fr_94_fr_96_the_operations_screen_runs_the_remaining_authority_actions", async () => {

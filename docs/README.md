@@ -40,6 +40,7 @@ product cannot be installed and run end to end.
 ## How-to guides: runbooks
 
 - [How to verify a release](runbooks/verify-a-release.md) before you approve it.
+- [How to start an organisation](runbooks/start-an-organisation.md), on the first PC that runs KotevIQ.
 - [How to enrol a PC](runbooks/enrol-a-pc.md), so that it trusts the Authority's key.
 - [How to respond when a laptop is lost or a key holder leaves](runbooks/lost-or-departed-laptop.md).
 - [How to replace the Authority's PC](runbooks/replace-the-authority-pc.md).

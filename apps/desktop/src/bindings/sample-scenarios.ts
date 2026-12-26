@@ -658,7 +658,7 @@ export function createSampleController(
     personas: PERSONAS,
     transport: async (command, args) => {
       const reply = await core.transport(command, args);
-      if (command === "pin_authority" && persona === "unenrolled") {
+      if ((command === "pin_authority" || command === "start_organisation") && persona === "unenrolled") {
         persona = PERSONAS.find((p) => p.keyId === state.world.session.key_id)?.id ?? "authority";
         notify();
       }

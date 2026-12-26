@@ -153,6 +153,37 @@ async fn pin_authority(
 }
 
 #[tauri::command]
+async fn first_recovery_kit(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::first_recovery_kit_view).await
+}
+
+#[tauri::command]
+async fn start_organisation(
+    core: State<'_, Core>,
+    person: String,
+    first_share: String,
+    second_share: String,
+) -> Result<(), CommandError> {
+    on_core(core, move |app| app.start_organisation_view(&person, &first_share, &second_share)).await.map(|_| ())
+}
+
+#[tauri::command]
+async fn work_pack_place(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, |app| Ok::<_, CommandError>(app.work_pack_place_view())).await
+}
+
+#[tauri::command]
+async fn choose_work_pack_folder(
+    window: tauri::WebviewWindow,
+    core: State<'_, Core>,
+) -> Result<WireReply, CommandError> {
+    let Some(path) = pick_folder(&window, "Choose the folder your team shares")? else {
+        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
+    };
+    on_core(core, move |app| app.use_work_pack_folder(&path)).await
+}
+
+#[tauri::command]
 async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.readiness_detail(tender_id)).await
@@ -351,7 +382,7 @@ async fn save_heritage_folder(
     core: State<'_, Core>,
     allow: bool,
 ) -> Result<WireReply, CommandError> {
-    let picked = pick_heritage_folder(&window)?;
+    let picked = pick_folder(&window, "Choose a Heritage folder")?;
     let Some(path) = picked else {
         return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
     };
@@ -359,11 +390,11 @@ async fn save_heritage_folder(
 }
 
 /// Opens the native folder dialog on the window thread. The path stays in Rust (C-19).
-fn pick_heritage_folder(window: &tauri::WebviewWindow) -> Result<Option<std::path::PathBuf>, CommandError> {
+fn pick_folder(window: &tauri::WebviewWindow, title: &'static str) -> Result<Option<std::path::PathBuf>, CommandError> {
     let (tx, rx) = std::sync::mpsc::channel();
     window
         .run_on_main_thread(move || {
-            let picked = rfd::FileDialog::new().set_title("Choose a Heritage folder").pick_folder();
+            let picked = rfd::FileDialog::new().set_title(title).pick_folder();
             let _ = tx.send(picked);
         })
         .map_err(|_| UNAVAILABLE)?;
@@ -864,11 +895,15 @@ async fn directory_view(core: State<'_, Core>) -> Result<WireReply, CommandError
 async fn add_directory_device(
     core: State<'_, Core>,
     public_keys: String,
-    key_id: String,
+    key_id: Option<String>,
+    person: Option<String>,
     role: String,
     fingerprint_code: String,
 ) -> Result<WireReply, CommandError> {
-    on_core(core, move |app| app.add_directory_device_view(&public_keys, &key_id, &role, &fingerprint_code)).await
+    on_core(core, move |app| {
+        app.add_directory_device_view(&public_keys, key_id.as_deref(), person.as_deref(), &role, &fingerprint_code)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1100,6 +1135,10 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         open_source,
         this_pc,
         pin_authority,
+        first_recovery_kit,
+        start_organisation,
+        work_pack_place,
+        choose_work_pack_folder,
         readiness_detail,
         final_polish,
         decide_suggestion,

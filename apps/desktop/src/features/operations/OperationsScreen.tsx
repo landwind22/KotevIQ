@@ -1,17 +1,14 @@
-import { useMutation, useQuery, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import {
   type AuthorityDesk,
-  CodeSymbols,
-  type DirectoryView,
   type DocId,
   type IndexSummary,
   type IngestResult,
   type InterrogationAnswer,
-  type KeyRing,
   type LayoutCheck,
   type Learning,
   type LibraryInstall,
@@ -19,15 +16,14 @@ import {
   type ModeBStatus,
   type OperationsOverview,
   type ProvenSet,
-  TenderId,
+  type TenderId,
   type TenderOutcome,
   TzName,
   type UtcMillis,
   type WinDraft,
-  type WorkpacksOverview,
 } from "../../bindings/schema";
-import { copyText } from "../../shared/clipboard";
 import { useApi, useSession } from "../../shared/core";
+import { download } from "../../shared/download";
 import {
   asLanguage,
   formatCount,
@@ -49,16 +45,6 @@ import { MODE_B_LOOK } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 import { ZoneInput } from "../../shared/ui/zone-input";
-
-function downloadText(filename: string, mime: string, content: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 function SecurityPostureSection({
   overview,
@@ -1417,469 +1403,6 @@ function CeremonySection({
   );
 }
 
-function downloadBytes(filename: string, bytes: number[]) {
-  const blob = new Blob([new Uint8Array(bytes)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-function DirectorySection() {
-  const { t } = useTranslation();
-  const rows = useId();
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const [publicKeys, setPublicKeys] = useState("");
-  const [keyId, setKeyId] = useState("");
-  const [role, setRole] = useState("department_lead");
-  const [code, setCode] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const { data } = useQuery({ queryKey: ["directory"], queryFn: () => api.directoryView() });
-  const fail = () => {
-    setNotice(null);
-    setErrorMsg(t("operations.ceremony.failed"));
-  };
-  const refresh = (listed: DirectoryView) => {
-    setErrorMsg(null);
-    queryClient.setQueryData(["directory"], listed);
-  };
-  const addMutation = useMutation({
-    mutationFn: () => {
-      const symbols = CodeSymbols.parse(code);
-      return api.addDirectoryDevice({
-        publicKeys: publicKeys.trim(),
-        keyId: keyId.trim(),
-        role,
-        fingerprintCode: symbols,
-      });
-    },
-    onSuccess: (listed) => {
-      refresh(listed);
-      setNotice(t("operations.ceremony.signedNotice", { serial: listed.serial }));
-    },
-    onError: fail,
-  });
-  const inactiveMutation = useMutation({
-    mutationFn: (deviceId: string) => api.markDirectoryInactive({ deviceId }),
-    onSuccess: refresh,
-    onError: fail,
-  });
-  const signMutation = useMutation({
-    mutationFn: () => api.signDirectory(),
-    onSuccess: (signed) => {
-      setErrorMsg(null);
-      downloadBytes(`directory-${signed.serial}.json`, signed.signed);
-      setNotice(t("operations.ceremony.signedNotice", { serial: signed.serial }));
-      void queryClient.invalidateQueries({ queryKey: ["directory"] });
-    },
-    onError: fail,
-  });
-  return (
-    <Panel title={t("operations.ceremony.directoryTitle")}>
-      {data && (
-        <>
-          <p className="text-ink-2 text-sm">{t("operations.ceremony.directorySerial", { serial: data.serial })}</p>
-          <p className="font-mono text-sm">{t("operations.ceremony.directoryCode", { code: data.authority_code })}</p>
-          <ul className="flex flex-col gap-2">
-            {data.devices.map((row) => (
-              <li key={row.device_id} className="flex flex-wrap items-center gap-2 text-sm">
-                <span id={`${rows}-${row.device_id}`} className="break-all">
-                  {t("operations.ceremony.directoryDevice", {
-                    role: t(`role.${row.role}`),
-                    status: t(`operations.ceremony.deviceStatus.${row.status}`),
-                    device: row.device_id,
-                  })}
-                </span>
-                {row.role !== "authority" && row.status === "active" && (
-                  <ConfirmButton
-                    title={t("operations.ceremony.inactiveConfirmTitle")}
-                    body={t("operations.ceremony.inactiveConfirmBody", {
-                      role: t(`role.${row.role}`),
-                      device: row.device_id,
-                    })}
-                    confirmLabel={t("operations.ceremony.markInactive")}
-                    onConfirm={() => inactiveMutation.mutate(row.device_id)}
-                    disabled={inactiveMutation.isPending}
-                    describedBy={`${rows}-${row.device_id}`}
-                  >
-                    {t("operations.ceremony.markInactive")}
-                  </ConfirmButton>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <form
-        className="flex flex-col gap-3 border-rule border-t pt-3"
-        onSubmit={(event: FormEvent) => {
-          event.preventDefault();
-          addMutation.mutate();
-        }}
-      >
-        <h3 className="font-semibold text-sm">{t("operations.ceremony.addTitle")}</h3>
-        <Field label={t("operations.ceremony.publicKeysLabel")}>
-          <CodeInput value={publicKeys} onChange={(event) => setPublicKeys(event.target.value)} />
-        </Field>
-        <Field label={t("operations.ceremony.keyIdLabel")}>
-          <CodeInput value={keyId} onChange={(event) => setKeyId(event.target.value)} />
-        </Field>
-        <Field label={t("operations.ceremony.roleLabel")}>
-          <SelectInput value={role} onChange={(event) => setRole(event.target.value)}>
-            <option value="department_lead">{t("role.department_lead")}</option>
-            <option value="bid_manager">{t("role.bid_manager")}</option>
-            <option value="authority">{t("role.authority")}</option>
-          </SelectInput>
-        </Field>
-        <Field label={t("operations.ceremony.addCodeLabel")}>
-          <CodeInput value={code} onChange={(event) => setCode(event.target.value)} />
-        </Field>
-        <Button type="submit" disabled={addMutation.isPending}>
-          {t("operations.ceremony.addButton")}
-        </Button>
-      </form>
-      <Button type="button" onClick={() => signMutation.mutate()} disabled={signMutation.isPending}>
-        {t("operations.ceremony.signButton")}
-      </Button>
-      <PanelFeedback notice={notice} error={errorMsg} />
-    </Panel>
-  );
-}
-
-function KeyRingSection() {
-  const { t } = useTranslation();
-  const rows = useId();
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const [successor, setSuccessor] = useState("");
-  const [holderName, setHolderName] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const { data } = useQuery({ queryKey: ["key-ring"], queryFn: () => api.keyRingView() });
-  const fail = () => {
-    setNotice(null);
-    setErrorMsg(t("operations.ceremony.failed"));
-  };
-  const refresh = () => {
-    setErrorMsg(null);
-    void queryClient.invalidateQueries({ queryKey: ["key-ring"] });
-    void queryClient.invalidateQueries({ queryKey: ["directory"] });
-  };
-  const revokeMutation = useMutation({
-    mutationFn: (keyId: string) => api.revokeKey({ keyId }),
-    onSuccess: (change) => {
-      refresh();
-      setNotice(t("operations.ceremony.revokeNotice", { key: change.key_id }));
-    },
-    onError: fail,
-  });
-  const reassignMutation = useMutation({
-    mutationFn: (keyId: string) => api.reassignKey({ keyId, successor: successor.trim() }),
-    onSuccess: (change) => {
-      refresh();
-      setNotice(t("operations.ceremony.reassignNotice", { key: change.key_id, person: successor.trim() }));
-    },
-    onError: fail,
-  });
-  const renameMutation = useMutation({
-    mutationFn: (keyId: string) => api.renameKey({ keyId, person: holderName.trim() }),
-    onSuccess: (ring, keyId) => {
-      refresh();
-      const named = ring.holders.find((holder) => holder.key_id === keyId);
-      setNotice(t("operations.ceremony.renameNotice", { key: keyId, person: named?.person ?? holderName.trim() }));
-    },
-    onError: fail,
-  });
-  return (
-    <Panel title={t("operations.ceremony.keyRingTitle")}>
-      {data && (
-        <ul className="flex flex-col gap-2">
-          {data.holders.map((holder: KeyRing["holders"][number]) => (
-            <li key={holder.key_id} className="flex flex-wrap items-center gap-2 text-sm">
-              <span id={`${rows}-${holder.key_id}`}>
-                {t("operations.ceremony.keyHolder", {
-                  person: holder.person,
-                  role: t(`role.${holder.role}`),
-                  status: t(`operations.ceremony.keyStatus.${holder.status}`),
-                })}
-              </span>
-              {holder.role !== "authority" && holder.status !== "revoked" && (
-                <>
-                  <ConfirmButton
-                    title={t("operations.ceremony.revokeConfirmTitle", { person: holder.person })}
-                    body={t("operations.ceremony.revokeConfirmBody")}
-                    confirmLabel={t("operations.ceremony.revokeButton")}
-                    onConfirm={() => revokeMutation.mutate(holder.key_id)}
-                    disabled={revokeMutation.isPending}
-                    describedBy={`${rows}-${holder.key_id}`}
-                  >
-                    {t("operations.ceremony.revokeButton")}
-                  </ConfirmButton>
-                  <ConfirmButton
-                    title={t("operations.ceremony.reassignConfirmTitle", { person: holder.person })}
-                    body={t("operations.ceremony.reassignConfirmBody", {
-                      person: holder.person,
-                      successor: successor.trim(),
-                    })}
-                    confirmLabel={t("operations.ceremony.reassignButton")}
-                    onConfirm={() => reassignMutation.mutate(holder.key_id)}
-                    disabled={reassignMutation.isPending || successor.trim().length === 0}
-                    describedBy={`${rows}-${holder.key_id}`}
-                  >
-                    {t("operations.ceremony.reassignButton")}
-                  </ConfirmButton>
-                  <Button
-                    type="button"
-                    aria-describedby={`${rows}-${holder.key_id}`}
-                    onClick={() => renameMutation.mutate(holder.key_id)}
-                    disabled={renameMutation.isPending || holderName.trim().length === 0}
-                  >
-                    {t("operations.ceremony.renameButton")}
-                  </Button>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      <Field label={t("operations.ceremony.successorNameLabel")}>
-        <TextInput value={successor} onChange={(event) => setSuccessor(event.target.value)} />
-      </Field>
-      <Field label={t("operations.ceremony.holderNameLabel")}>
-        <TextInput value={holderName} onChange={(event) => setHolderName(event.target.value)} />
-      </Field>
-      <PanelFeedback notice={notice} error={errorMsg} />
-    </Panel>
-  );
-}
-
-function WorkpacksTopologySection({
-  activeTenderId,
-  workpacks,
-  lng,
-  onUpdated,
-}: {
-  activeTenderId: TenderId;
-  workpacks: WorkpacksOverview;
-  lng: Language;
-  onUpdated: () => void;
-}) {
-  const { t } = useTranslation();
-  const api = useApi();
-  const navigate = useNavigate();
-  const [title, setTitle] = useState("");
-  const [buyer, setBuyer] = useState("");
-  const [referenceNo, setReferenceNo] = useState("");
-  const [jurisdiction, setJurisdiction] = useState("");
-  const [joinId, setJoinId] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const createMutation = useMutation({
-    mutationFn: () =>
-      api.createWorkpack({
-        title: title.trim(),
-        buyer: buyer.trim() || null,
-        referenceNo: referenceNo.trim() || null,
-        jurisdiction: jurisdiction.trim() || null,
-      }),
-    onSuccess: (summary) => {
-      setErrorMsg(null);
-      setTitle("");
-      setBuyer("");
-      setReferenceNo("");
-      setJurisdiction("");
-      setNotice(t("workpack.createdNotice", { id: summary.tender_id.slice(0, 12) }));
-      onUpdated();
-    },
-    onError: () => {
-      setNotice(null);
-      setErrorMsg(t("workpack.createFailed"));
-    },
-  });
-
-  const joinMutation = useMutation({
-    mutationFn: (rawId: string) => api.joinWorkpack({ tenderId: TenderId.parse(rawId.trim().toLowerCase()) }),
-    onSuccess: (summary) => {
-      setErrorMsg(null);
-      setJoinId("");
-      setNotice(t("workpack.joinedNotice", { title: summary.title, id: summary.tender_id.slice(0, 12) }));
-      onUpdated();
-    },
-    onError: () => {
-      setNotice(null);
-      setErrorMsg(t("workpack.joinFailed"));
-    },
-  });
-
-  const handleCreate = (e: FormEvent) => {
-    e.preventDefault();
-    if (title.trim()) createMutation.mutate();
-  };
-
-  const handleJoin = (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = joinId.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(cleaned)) {
-      setNotice(null);
-      setErrorMsg(t("workpack.joinFailed"));
-      return;
-    }
-    joinMutation.mutate(cleaned);
-  };
-
-  const copyId = async (id: string) => {
-    try {
-      await copyText(id);
-      setErrorMsg(null);
-      setNotice(t("workpack.idCopied"));
-    } catch {
-      setNotice(null);
-      setErrorMsg(t("workpack.idCopyFailed", { id }));
-    }
-  };
-
-  return (
-    <Panel
-      title={t("workpack.panelTitle")}
-      subtitle={t("workpack.panelSubtitle")}
-      headerAction={
-        <Chip wrap look={{ icon: GoIcon, className: "text-go bg-go-wash border-go" }}>
-          {t(`workpack.transport.${workpacks.transport_mode}`)}
-        </Chip>
-      }
-    >
-      <DataTable caption={t("workpack.panelTitle")}>
-        <thead className="border-rule-strong border-b text-ink-2">
-          <tr>
-            <th scope="col" className={TH_CLASS}>
-              {t("workpack.colTender")}
-            </th>
-            <th scope="col" className={TH_CLASS}>
-              {t("workpack.colWorkpackId")}
-            </th>
-            <th scope="col" className={`${TH_CLASS} text-right`}>
-              {t("workpack.colEpoch")}
-            </th>
-            <th scope="col" className={`${TH_CLASS} text-right`}>
-              {t("workpack.colSections")}
-            </th>
-            <th scope="col" className={`${TH_CLASS} text-right`}>
-              {t("workpack.colVersions")}
-            </th>
-            <th scope="col" className={TH_CLASS}>
-              {t("workpack.colActions")}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {workpacks.workpacks.map((wp) => (
-            <tr key={wp.tender_id} className="border-rule border-b align-middle last:border-b-0">
-              <th scope="row" className={ROW_TH_CLASS}>
-                <span className="block font-semibold">{wp.title}</span>
-                <span className="block font-normal text-ink-2 text-xs">
-                  {t(`polish.tenderStatus.${wp.status}`)}
-                  {wp.tender_id === activeTenderId && ` · ${t("workpack.activeBadge")}`}
-                </span>
-              </th>
-              <td className={`${TD_CLASS} font-mono text-ink-2 text-xs`}>{wp.tender_id.slice(0, 16)}…</td>
-              <td className={`${TD_CLASS} text-right`}>{formatCount(wp.key_epoch, lng)}</td>
-              <td className={`${TD_CLASS} text-right`}>
-                {formatCount(wp.published_sections, lng)} / {formatCount(wp.total_sections, lng)}
-              </td>
-              <td className={`${TD_CLASS} text-right`}>{formatCount(wp.published_versions, lng)}</td>
-              <td className={`${TD_CLASS} whitespace-nowrap`}>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" onClick={() => void copyId(wp.tender_id)}>
-                    {t("workpack.copyIdButton")}
-                  </Button>
-                  {wp.tender_id !== activeTenderId && (
-                    <Button
-                      type="button"
-                      onClick={() =>
-                        void navigate({ to: "/tenders/$tenderId/desk", params: { tenderId: wp.tender_id } })
-                      }
-                    >
-                      {t("workpack.openButton")}
-                    </Button>
-                  )}
-                </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </DataTable>
-
-      <div className="grid gap-4 border-rule border-t pt-3 lg:grid-cols-2">
-        <form onSubmit={handleCreate} className="flex flex-col gap-3">
-          <h3 className="font-semibold text-sm">{t("workpack.createTitle")}</h3>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t("workpack.titleLabel")}>
-              <TextInput
-                type="text"
-                required
-                maxLength={160}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </Field>
-            <Field label={t("workpack.buyerLabel")}>
-              <TextInput type="text" maxLength={160} value={buyer} onChange={(e) => setBuyer(e.target.value)} />
-            </Field>
-            <Field label={t("workpack.refLabel")}>
-              <TextInput
-                type="text"
-                maxLength={120}
-                value={referenceNo}
-                onChange={(e) => setReferenceNo(e.target.value)}
-              />
-            </Field>
-            <Field label={t("workpack.jurisdictionLabel")}>
-              <TextInput
-                type="text"
-                maxLength={120}
-                value={jurisdiction}
-                onChange={(e) => setJurisdiction(e.target.value)}
-              />
-            </Field>
-          </div>
-          <div>
-            <Button type="submit" disabled={createMutation.isPending || title.trim().length === 0}>
-              {t("workpack.createButton")}
-            </Button>
-          </div>
-        </form>
-
-        <form onSubmit={handleJoin} className="flex flex-col gap-3">
-          <h3 className="font-semibold text-sm">{t("workpack.joinTitle")}</h3>
-          <Field label={t("workpack.joinIdLabel")}>
-            <TextInput
-              type="text"
-              maxLength={64}
-              value={joinId}
-              onChange={(e) => setJoinId(e.target.value)}
-              placeholder="01010101…"
-              className="w-full font-mono text-xs"
-            />
-          </Field>
-          <div>
-            <Button type="submit" disabled={joinMutation.isPending || joinId.trim().length === 0}>
-              {t("workpack.joinButton")}
-            </Button>
-          </div>
-        </form>
-      </div>
-
-      <StatusRegion tone="go" message={notice} />
-      <InlineAlert message={errorMsg} />
-    </Panel>
-  );
-}
-
 /** Field operations, governance, intake, Q&A interrogation, security posture, and Success Log screen. */
 export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
@@ -1909,16 +1432,14 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     return Number.isSafeInteger(n) && n >= 0 && n <= 100_000 ? n : null;
   };
 
-  const [{ data: overview }, { data: readiness }, { data: modeB }, { data: workpacks }, { data: desk }] =
-    useSuspenseQueries({
-      queries: [
-        { queryKey: ["operations", tenderId], queryFn: () => api.operationsOverview({ tenderId }) },
-        { queryKey: ["readiness-detail", tenderId], queryFn: () => api.readinessDetail({ tenderId }) },
-        { queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() },
-        { queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() },
-        { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }) },
-      ],
-    });
+  const [{ data: overview }, { data: readiness }, { data: modeB }, { data: desk }] = useSuspenseQueries({
+    queries: [
+      { queryKey: ["operations", tenderId], queryFn: () => api.operationsOverview({ tenderId }) },
+      { queryKey: ["readiness-detail", tenderId], queryFn: () => api.readinessDetail({ tenderId }) },
+      { queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() },
+      { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }) },
+    ],
+  });
 
   const mainDocId = readiness.documents.find((d) => d.kind === "main")?.doc_id ?? null;
 
@@ -1984,7 +1505,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const exportIcsMutation = useMutation({
     mutationFn: () => api.exportCalendarIcs({ tenderId }),
     onSuccess: (ics) => {
-      downloadText(`koteviq-${tenderId.slice(0, 8)}.ics`, "text/calendar;charset=utf-8", ics);
+      download(`koteviq-${tenderId.slice(0, 8)}.ics`, "text/calendar;charset=utf-8", ics);
       headerDone(t("operations.icsExported"));
     },
     onError: headerFailed,
@@ -1993,7 +1514,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const exportAuditMutation = useMutation({
     mutationFn: () => api.exportAuditLog(),
     onSuccess: (json) => {
-      downloadText("koteviq-signed-audit-log.json", "application/json;charset=utf-8", json);
+      download("koteviq-signed-audit-log.json", "application/json;charset=utf-8", json);
       headerDone(t("operations.auditExported"));
     },
     onError: headerFailed,
@@ -2029,13 +1550,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       <StatusRegion message={headerNotice} />
       <InlineAlert message={headerError} />
 
-      <WorkpacksTopologySection activeTenderId={tenderId} workpacks={workpacks} lng={lng} onUpdated={invalidateAll} />
-
       <CeremonySection tenderId={tenderId} isAuthority={isAuthority} lng={lng} onUpdated={invalidateAll} />
-
-      {isAuthority && <DirectorySection />}
-
-      {isAuthority && <KeyRingSection />}
 
       <InterrogationSection tenderId={tenderId} lng={lng} />
 

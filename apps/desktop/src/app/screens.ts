@@ -9,6 +9,9 @@ export const SCREENS_BY_ROLE: Record<Role, readonly [Screen, ...Screen[]]> = {
   department_lead: ["my-section"],
 };
 
+/** The roles that see what belongs to the organisation rather than to one tender. */
+export const RUNS_THE_BID: readonly Role[] = ["authority", "bid_manager"];
+
 export const SCREEN_LABEL = {
   desk: "nav.desk",
   "my-section": "nav.mySection",

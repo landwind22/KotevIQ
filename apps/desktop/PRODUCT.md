@@ -59,18 +59,20 @@ deadline, no disqualifying gap discovered too late, and less time spent assembli
 
 - Screens (specification, section 2.6): Authority Desk home, Readiness detail, Section
   workspace, Final Polish review, Alerts and delivery, and Pilot metrics — all six screens plus
-  the first-run Enrol this PC ceremony and in-app cited source viewer are built, wired to both
+  the first-run Set up this PC ceremony, the Organisation screen and in-app cited source viewer are built, wired to both
   typed Rust commands and an interactive multi-department synthetic scenario runner in sample
   mode (stripped from `--mode shell` builds).
 - The interface reads only from the local store: no spinners for network calls.
 - Two languages, English and French, through i18next.
 - Light and dark themes on the same accessible components.
 - The window may load only the app's own pages; external links open in the system browser.
-- A PC that is not enrolled opens on **Enrol this PC**: its public keys to send, then the
-  Authority's signed directory and the code read aloud (ADR-0039). It has no navigation rail,
-  because there is no key holder yet.
-- Undecided: onboarding, the Authority's side of enrolment, and a settings screen are not
-  designed yet.
+- A PC that is not enrolled opens on **Set up this PC**, which asks whether to join an organisation,
+  start one, or replace a lost Authority PC. Joining shows its public keys to send, then takes the
+  Authority's signed directory and the code read aloud (ADR-0039). Starting makes the recovery kit
+  first (ADR-0060). It has no navigation rail, because there is no key holder yet.
+- **Organisation** holds what belongs to no single tender: the tenders on this PC, the people and
+  their PCs, and where Work Packs are kept.
+- Undecided: a settings screen is not designed yet.
 
 ## Brand Commitments
 

@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::b64;
-use crate::digest::sha256;
 use crate::entropy::Entropy;
 use crate::framing::Framed;
 use crate::readable;
@@ -105,8 +104,7 @@ impl VerifyingKey {
     /// five as a recovery share: 32 characters with a checksum at the end. Two different keys
     /// with one code would take about 2^128 tries to find.
     pub fn fingerprint_code(&self) -> String {
-        let digest = sha256(Framed::new(FINGERPRINT_PURPOSE, &[&self.to_bytes()]).as_bytes());
-        readable::encode(FINGERPRINT_PURPOSE, &digest[..16]).to_string()
+        readable::fingerprint(FINGERPRINT_PURPOSE, &[&self.to_bytes()])
     }
 
     /// Whether `typed` is this key's [`Self::fingerprint_code`] as a person typed it.
@@ -115,9 +113,7 @@ impl VerifyingKey {
     /// tolerated, and nothing else. A slip of the hand fails the code's own checksum and is
     /// refused with that reason, so a typing error is told apart from another key's code.
     pub fn has_fingerprint_code(&self, typed: &str) -> PortResult<bool> {
-        let claimed = readable::decode::<16>(FINGERPRINT_PURPOSE, typed)?;
-        let digest = sha256(Framed::new(FINGERPRINT_PURPOSE, &[&self.to_bytes()]).as_bytes());
-        Ok(claimed[..] == digest[..16])
+        readable::is_fingerprint(FINGERPRINT_PURPOSE, &[&self.to_bytes()], typed)
     }
 
     fn verify_raw(&self, message: &[u8], signature: &[u8; 64]) -> PortResult<()> {
@@ -185,6 +181,7 @@ impl fmt::Debug for Signature {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::digest::sha256;
     use crate::entropy::SeededEntropy;
     use crate::entropy::tests::NoEntropy;
 

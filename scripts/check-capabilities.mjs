@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url';
 const MAIN_ONLY = [
   'this_pc',
   'pin_authority',
+  'first_recovery_kit',
+  'start_organisation',
+  'choose_work_pack_folder',
   'recover_keys',
   'change_recovery_kit',
   'rewrite_recovery_grants',

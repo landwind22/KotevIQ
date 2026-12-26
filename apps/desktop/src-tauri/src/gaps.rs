@@ -102,7 +102,7 @@ impl App {
         let mut policy = self.store.org_policy()?;
         policy.with_authority_status_visible = visible;
         self.store.set_org_policy(&policy)?;
-        write_status_flag(self.workpack_dir(), visible)?;
+        write_status_flag(&self.workpack_dir(), visible)?;
         Ok(AuthorityStatusView { visible })
     }
 
@@ -326,7 +326,7 @@ impl App {
             handed_at: self.clock.now(),
         };
         self.store.save_proven_set_handover(&handover)?;
-        write_handover_file(self.workpack_dir(), &handover)?;
+        write_handover_file(&self.workpack_dir(), &handover)?;
         Ok(ProvenSetView {
             items: items
                 .into_iter()
@@ -349,15 +349,18 @@ impl App {
                     .collect(),
             })
             .collect();
-        if let Some(shared) = read_handover_file(self.workpack_dir()) {
+        if let Some(shared) = read_handover_file(&self.workpack_dir()) {
             rows.push(shared);
         }
         Ok(rows)
     }
 }
 
+/// The Authority's status switch, in a plain file any PC of the team may read.
+pub(crate) const STATUS_FLAG_FILE: &str = "kotev-status.json";
+
 pub(crate) fn status_visible(app: &App) -> Result<bool, CommandError> {
-    let path = app.workpack_dir().join("kotev-status.json");
+    let path = app.workpack_dir().join(STATUS_FLAG_FILE);
     if let Ok(bytes) = fs::read(&path)
         && let Ok(flag) = serde_json::from_slice::<StatusFlag>(&bytes)
     {
@@ -366,9 +369,9 @@ pub(crate) fn status_visible(app: &App) -> Result<bool, CommandError> {
     Ok(app.store.org_policy()?.with_authority_status_visible)
 }
 
-fn write_status_flag(dir: &Path, visible: bool) -> Result<(), CommandError> {
+pub(crate) fn write_status_flag(dir: &Path, visible: bool) -> Result<(), CommandError> {
     let bytes = serde_json::to_vec(&StatusFlag { with_authority_status_visible: visible }).map_err(|_| INVALID)?;
-    fs::write(dir.join("kotev-status.json"), bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
+    fs::write(dir.join(STATUS_FLAG_FILE), bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

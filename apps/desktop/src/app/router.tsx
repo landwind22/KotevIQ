@@ -13,9 +13,9 @@ import { TenderId } from "../bindings/schema";
 import { DeskScreen } from "../features/authority-desk/DeskScreen";
 import { SectionWorkspaceScreen } from "../features/section-workspace/SectionWorkspaceScreen";
 import { ScreenLoading, useArrival } from "../shared/arrival";
-import { sessionQuery } from "../shared/core";
-import { BareShell, ErrorScreen, LockScreen, NoTender, Shell } from "./Shell";
-import { SCREEN_LABEL, SCREENS_BY_ROLE, type Screen } from "./screens";
+import { sessionQuery, useSession } from "../shared/core";
+import { BareShell, ErrorScreen, LockScreen, Shell } from "./Shell";
+import { RUNS_THE_BID, SCREEN_LABEL, SCREENS_BY_ROLE, type Screen } from "./screens";
 
 // Secondary routes split into separate chunks so first paint parses only the landing workspace.
 const EnrolScreen = lazy(() => import("../features/enrolment/EnrolScreen").then((m) => ({ default: m.EnrolScreen })));
@@ -28,6 +28,12 @@ const FinalPolishScreen = lazy(() =>
 const AlertsScreen = lazy(() => import("../features/alerts/AlertsScreen").then((m) => ({ default: m.AlertsScreen })));
 const OperationsScreen = lazy(() =>
   import("../features/operations/OperationsScreen").then((m) => ({ default: m.OperationsScreen })),
+);
+const NoTenderScreen = lazy(() =>
+  import("../features/organisation/NoTenderScreen").then((m) => ({ default: m.NoTenderScreen })),
+);
+const OrganisationScreen = lazy(() =>
+  import("../features/organisation/OrganisationScreen").then((m) => ({ default: m.OrganisationScreen })),
 );
 const PilotMetricsScreen = lazy(() =>
   import("../features/pilot-metrics/PilotMetricsScreen").then((m) => ({ default: m.PilotMetricsScreen })),
@@ -121,7 +127,17 @@ const indexRoute = createRoute({
       });
     }
   },
-  component: NoTender,
+  component: () => <NoTenderScreen home={SCREENS_BY_ROLE[useSession().role][0]} />,
+});
+
+const organisationRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "organisation",
+  beforeLoad: async ({ context }) => {
+    const session = await loadSession({ context });
+    if (!RUNS_THE_BID.includes(session.role)) throw redirect({ to: "/" });
+  },
+  component: () => <OrganisationScreen home={SCREENS_BY_ROLE[useSession().role][0]} />,
 });
 
 const tenderRoute = createRoute({
@@ -161,6 +177,7 @@ const routeTree = rootRoute.addChildren([
   enrolRoute,
   appRoute.addChildren([
     indexRoute,
+    organisationRoute,
     tenderRoute.addChildren([
       screenRoute("desk", DeskScreen),
       screenRoute("my-section", SectionWorkspaceScreen),

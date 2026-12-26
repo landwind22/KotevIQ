@@ -20,6 +20,7 @@ use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{DeviceId, KeyId, OrgId};
 use kotev_domain::time::UtcMillis;
 
+use crate::device::DevicePublic;
 use crate::directory::{self, DirectoryEntry, VerifiedDirectory};
 use crate::signature::VerifyingKey;
 
@@ -129,15 +130,15 @@ pub struct Enrolled {
 ///
 /// `current` is what the PC has pinned, `directory_bytes` the signed directory the key
 /// holder imported, `fingerprint_code` the code they confirmed with the Authority, and `me`
-/// this PC. In order: the directory's Authority key must have exactly that code, no other
+/// this PC's own public keys. In order: the directory's Authority key must have exactly that code, no other
 /// key may be pinned unless `re_pin` confirms it, the directory must verify under that key
 /// and not be older than one already accepted under it, it must keep every entry the pinned
-/// directory lists, as [`adopt`] does, and it must list this PC as active.
+/// directory lists, as [`adopt`] does, and it must list this PC, with these keys, as active.
 pub fn enrol(
     current: Option<&Pinned>,
     directory_bytes: &[u8],
     fingerprint_code: &str,
-    me: DeviceId,
+    me: &DevicePublic,
     re_pin: RePin,
 ) -> PortResult<Enrolled> {
     let authority = directory::claimed_authority(directory_bytes)?;
@@ -205,9 +206,11 @@ pub fn current(pinned: &Pinned) -> PortResult<VerifiedDirectory> {
     adopt(pinned, &pinned.directory).map(|(_, verified)| verified)
 }
 
-fn listed_key(directory: &VerifiedDirectory, me: DeviceId) -> PortResult<KeyId> {
-    let entry = directory.entries().iter().find(|entry| entry.device.device_id == me);
-    entry.filter(|_| directory.is_active(me)).map(|entry| entry.key_id).ok_or(NOT_LISTED)
+/// The key `me` is listed under. An entry with this PC's ID and any key that is not its own is
+/// no listing of this PC: whoever holds that other key would receive what is meant for it.
+fn listed_key(directory: &VerifiedDirectory, me: &DevicePublic) -> PortResult<KeyId> {
+    let entry = directory.entries().iter().find(|entry| entry.device == *me);
+    entry.filter(|_| directory.is_active(me.device_id)).map(|entry| entry.key_id).ok_or(NOT_LISTED)
 }
 
 #[cfg(test)]
@@ -263,6 +266,10 @@ mod tests {
             self.authority.public().unwrap().ed25519_public
         }
 
+        fn lead(&self) -> DevicePublic {
+            self.directory.devices[1].device
+        }
+
         fn code(&self) -> String {
             self.key().fingerprint_code()
         }
@@ -277,7 +284,7 @@ mod tests {
         }
 
         fn pinned(&self, serial: u64) -> Pinned {
-            enrol(None, &self.signed(serial), &self.code(), id(LEAD_PC), RePin::Refuse).unwrap().pinned
+            enrol(None, &self.signed(serial), &self.code(), &self.lead(), RePin::Refuse).unwrap().pinned
         }
     }
 
@@ -285,7 +292,7 @@ mod tests {
     fn adr_0015_a_pc_pins_the_authority_key_whose_code_its_key_holder_confirmed() {
         let org = org(110);
         let signed = org.signed(1);
-        let enrolled = enrol(None, &signed, &org.code(), id(LEAD_PC), RePin::Refuse).unwrap();
+        let enrolled = enrol(None, &signed, &org.code(), &org.lead(), RePin::Refuse).unwrap();
 
         assert_eq!(enrolled.pinned, Pinned { authority: org.key(), org_id: id(71), serial: 1, directory: signed });
         assert_eq!((enrolled.key_id, enrolled.replaced), (id(3), None));
@@ -297,7 +304,7 @@ mod tests {
     fn adr_0015_the_code_is_read_as_a_person_types_it_and_a_slip_is_refused_as_a_typing_error() {
         let org = org(111);
         let (signed, code) = (org.signed(1), org.code());
-        let attempt = |typed: &str| enrol(None, &signed, typed, id(LEAD_PC), RePin::Refuse).map(|_| ());
+        let attempt = |typed: &str| enrol(None, &signed, typed, &org.lead(), RePin::Refuse).map(|_| ());
 
         assert_eq!(attempt(&code.to_lowercase().replace('-', " ")), Ok(()), "case and spacing");
         assert_eq!(attempt(&code.replace('0', "O").replace('1', "l")), Ok(()), "look-alike letters");
@@ -314,10 +321,10 @@ mod tests {
         // A host swaps in its own list, signed with its own key, and shows it to the key
         // holder, who types the code the real Authority read out.
         let host = self::org(113);
-        let refused = enrol(None, &host.signed(1), &org.code(), id(LEAD_PC), RePin::Refuse);
+        let refused = enrol(None, &host.signed(1), &org.code(), &org.lead(), RePin::Refuse);
         assert_eq!(refused, Err(CODE_MISMATCH));
         // The real list with the host's code is refused the same way.
-        assert_eq!(enrol(None, &org.signed(1), &host.code(), id(LEAD_PC), RePin::Refuse), Err(CODE_MISMATCH));
+        assert_eq!(enrol(None, &org.signed(1), &host.code(), &org.lead(), RePin::Refuse), Err(CODE_MISMATCH));
     }
 
     #[test]
@@ -325,7 +332,7 @@ mod tests {
         let old = org(114);
         let new = replacement(&old, 115);
         let pinned = old.pinned(4);
-        let attempt = |re_pin| enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), re_pin);
+        let attempt = |re_pin| enrol(Some(&pinned), &new.signed(1), &new.code(), &old.lead(), re_pin);
 
         assert_eq!(attempt(RePin::Refuse), Err(ALREADY_PINNED));
         let replaced = attempt(RePin::Confirmed).unwrap();
@@ -336,7 +343,7 @@ mod tests {
             "the new key starts its own count"
         );
         // Confirmation does not stand in for the code.
-        let wrong_code = enrol(Some(&pinned), &new.signed(1), &old.code(), id(LEAD_PC), RePin::Confirmed);
+        let wrong_code = enrol(Some(&pinned), &new.signed(1), &old.code(), &old.lead(), RePin::Confirmed);
         assert_eq!(wrong_code, Err(CODE_MISMATCH));
     }
 
@@ -344,7 +351,7 @@ mod tests {
     fn adr_0015_enrolling_again_under_the_same_key_never_goes_back_to_an_older_directory() {
         let org = org(116);
         let pinned = org.pinned(4);
-        let again = |serial| enrol(Some(&pinned), &org.signed(serial), &org.code(), id(LEAD_PC), RePin::Confirmed);
+        let again = |serial| enrol(Some(&pinned), &org.signed(serial), &org.code(), &org.lead(), RePin::Confirmed);
 
         assert_eq!(again(3).map(|_| ()), Err(directory::ROLLED_BACK), "confirmation does not allow a rollback");
         assert_eq!(again(4).map(|enrolled| enrolled.replaced), Ok(None));
@@ -355,9 +362,27 @@ mod tests {
     fn adr_0015_a_pc_enrols_only_into_a_directory_that_lists_it_as_active() {
         let mut org = org(117);
         let signed = org.signed(1);
-        assert_eq!(enrol(None, &signed, &org.code(), id(999), RePin::Refuse), Err(NOT_LISTED));
+        let stranger = DevicePublic { device_id: id(999), ..org.lead() };
+        assert_eq!(enrol(None, &signed, &org.code(), &stranger, RePin::Refuse), Err(NOT_LISTED));
         org.directory.devices[1].status = DeviceStatus::Inactive;
-        assert_eq!(enrol(None, &org.signed(2), &org.code(), id(LEAD_PC), RePin::Refuse), Err(NOT_LISTED));
+        assert_eq!(enrol(None, &org.signed(2), &org.code(), &org.lead(), RePin::Refuse), Err(NOT_LISTED));
+    }
+
+    #[test]
+    fn adr_0039_a_pc_refuses_a_directory_that_lists_its_id_with_a_key_that_is_not_its_own() {
+        let org = org(122);
+        let me = org.lead();
+        let thief = DeviceIdentity::generate(id(LEAD_PC), &SeededEntropy::new(123)).unwrap().public().unwrap();
+        for swapped in [
+            DevicePublic { x25519_public: thief.x25519_public, ..me },
+            DevicePublic { ed25519_public: thief.ed25519_public, ..me },
+        ] {
+            let mut listed = Org { directory: org.directory.clone(), ..self::org(122) };
+            listed.directory.devices[1].device = swapped;
+            let refused = enrol(None, &listed.signed(1), &org.code(), &me, RePin::Refuse);
+            assert_eq!(refused, Err(NOT_LISTED));
+        }
+        assert!(enrol(None, &org.signed(1), &org.code(), &me, RePin::Refuse).is_ok());
     }
 
     #[test]
@@ -385,14 +410,14 @@ mod tests {
         org.directory.devices[1].role = Role::BidManager;
         let changed = org.signed(2);
         assert_eq!(adopt(&pinned, &changed).map(|_| ()), Err(ENTRY_CHANGED), "adopt refuses it");
-        let again = enrol(Some(&pinned), &changed, &org.code(), id(LEAD_PC), RePin::Refuse);
+        let again = enrol(Some(&pinned), &changed, &org.code(), &org.lead(), RePin::Refuse);
         assert_eq!(again.map(|_| ()), Err(ENTRY_CHANGED), "and so does enrolling again under the pinned key");
         org.directory.devices[1].role = Role::DepartmentLead;
         let mut new = replacement(&org, 131);
-        let kept = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
+        let kept = enrol(Some(&pinned), &new.signed(1), &new.code(), &org.lead(), RePin::Confirmed);
         assert!(kept.is_ok(), "a re-pin that keeps every entry is taken");
         new.directory.devices[1].role = Role::BidManager;
-        let moved = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
+        let moved = enrol(Some(&pinned), &new.signed(1), &new.code(), &org.lead(), RePin::Confirmed);
         assert_eq!(moved.map(|_| ()), Err(ENTRY_CHANGED), "a re-pin that relists the lead's PC is not");
     }
 
@@ -406,12 +431,12 @@ mod tests {
         let kept = org.directory.recovery_public;
         org.directory.recovery_public = thiefs_kit;
         assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "adopt refuses it");
-        let again = enrol(Some(&pinned), &org.signed(2), &org.code(), id(LEAD_PC), RePin::Refuse);
+        let again = enrol(Some(&pinned), &org.signed(2), &org.code(), &org.lead(), RePin::Refuse);
         assert_eq!(again.map(|_| ()), Err(RECOVERY_KEY_CHANGED), "and so does enrolling again");
         org.directory.recovery_public = kept;
         let mut new = replacement(&org, 134);
         new.directory.recovery_public = thiefs_kit;
-        let re_pin = enrol(Some(&pinned), &new.signed(1), &new.code(), id(LEAD_PC), RePin::Confirmed);
+        let re_pin = enrol(Some(&pinned), &new.signed(1), &new.code(), &org.lead(), RePin::Confirmed);
         assert_eq!(re_pin.map(|_| ()), Err(RECOVERY_KEY_CHANGED), "and a confirmed re-pin");
         assert!(adopt(&pinned, &org.signed(2)).is_ok(), "the same kit is taken");
     }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use kotev_app::ports::{AuditLog, Clock, Digest as _, PortError, PortErrorKind, PortResult};
 use kotev_crypto::Sha256Digest;
+use kotev_crypto::device::DevicePublic;
 use kotev_crypto::directory::VerifiedDirectory;
 use kotev_crypto::enrolment::{self, NOT_ENROLLED, PinStore, Pinned, RePin};
 use kotev_domain::audit::AuditEntry;
@@ -30,13 +31,13 @@ pub struct OrgDirectory {
     pins: Arc<dyn PinStore>,
     audit: Arc<dyn AuditLog>,
     clock: Arc<dyn Clock>,
-    device_id: DeviceId,
+    device: DevicePublic,
 }
 
 impl OrgDirectory {
-    /// `pins` and `audit` are the local store. `device_id` is this PC.
-    pub fn new(pins: Arc<dyn PinStore>, audit: Arc<dyn AuditLog>, clock: Arc<dyn Clock>, device_id: DeviceId) -> Self {
-        Self { pins, audit, clock, device_id }
+    /// `pins` and `audit` are the local store. `device` is this PC.
+    pub fn new(pins: Arc<dyn PinStore>, audit: Arc<dyn AuditLog>, clock: Arc<dyn Clock>, device: DevicePublic) -> Self {
+        Self { pins, audit, clock, device }
     }
 
     /// Pins the Authority key of a signed directory, after the key holder confirmed that
@@ -53,7 +54,7 @@ impl OrgDirectory {
         re_pin: RePin,
     ) -> PortResult<VerifiedDirectory> {
         let current = self.pins.pinned()?;
-        let enrolled = enrolment::enrol(current.as_ref(), directory_bytes, fingerprint_code, self.device_id, re_pin)?;
+        let enrolled = enrolment::enrol(current.as_ref(), directory_bytes, fingerprint_code, &self.device, re_pin)?;
         if enrolled.replaced.is_some() {
             self.audit.append(AuditEntry {
                 ts: self.clock.now(),
