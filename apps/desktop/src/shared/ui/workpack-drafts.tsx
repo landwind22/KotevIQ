@@ -90,7 +90,7 @@ export function SectionVersionsTable({
 
   return (
     <div className="flex flex-col gap-2">
-      <DataTable>
+      <DataTable caption={t("workpack.versionsHeading")}>
         <thead className="border-rule-strong border-b text-ink-2">
           <tr>
             <th scope="col" className={TH_CLASS}>

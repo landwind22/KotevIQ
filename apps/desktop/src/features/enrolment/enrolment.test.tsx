@@ -106,7 +106,8 @@ describe("enrolling a new PC", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Copy the keys" }));
     expect(await navigator.clipboard.readText()).toBe(keys.value);
-    expect(screen.getByRole("status").textContent).toBe("Copied. Paste the keys into your message to the Authority.");
+    const said = screen.getAllByRole("status").map((status) => status.textContent);
+    expect(said).toContain("Copied. Paste the keys into your message to the Authority.");
   });
 
   it("adr_0015_a_code_typed_as_heard_pins_the_key_and_goes_home", async () => {

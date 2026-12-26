@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import {
+  type AuthorityDesk,
   CodeSymbols,
   type DirectoryView,
   type DocId,
@@ -20,19 +21,34 @@ import {
   type ProvenSet,
   TenderId,
   type TenderOutcome,
+  TzName,
+  type UtcMillis,
   type WinDraft,
   type WorkpacksOverview,
 } from "../../bindings/schema";
+import { copyText } from "../../shared/clipboard";
 import { useApi, useSession } from "../../shared/core";
-import { asLanguage, formatCount, formatInstant, formatPercent, type Language } from "../../shared/i18n/format";
+import {
+  asLanguage,
+  formatCount,
+  formatInstant,
+  formatPercent,
+  type Language,
+  readWallTime,
+  type TypedTime,
+  wallTime,
+  zoneCity,
+} from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
-import { CheckboxField, Field, SelectInput, TextInput } from "../../shared/ui/field";
+import { ConfirmButton, ConfirmSubmit } from "../../shared/ui/confirm";
+import { CheckboxField, CodeInput, Field, FileInput, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, GoIcon, NoGoIcon, SearchIcon } from "../../shared/ui/icons";
-import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
+import { InlineAlert, PanelFeedback, StatusRegion } from "../../shared/ui/notice";
 import { MODE_B_LOOK } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { ZoneInput } from "../../shared/ui/zone-input";
 
 function downloadText(filename: string, mime: string, content: string) {
   const blob = new Blob([content], { type: mime });
@@ -61,6 +77,7 @@ function SecurityPostureSection({
   const [timeoutMin, setTimeoutMin] = useState(String(overview.app_lock.timeout_minutes));
   const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [lockError, setLockError] = useState<string | null>(null);
+  const lockErrorId = useId();
 
   const lockMutation = useMutation({
     mutationFn: (vars: { action: "configure" | "lock"; code: string | null; timeout: number | null }) =>
@@ -70,9 +87,7 @@ function SecurityPostureSection({
       setLockError(null);
       if (vars.action === "lock") {
         void queryClient.cancelQueries();
-        void navigate({ to: "/locked", replace: true }).then(() => {
-          queryClient.removeQueries();
-        });
+        void navigate({ to: "/locked", replace: true });
         return;
       }
       onLockMutated();
@@ -158,14 +173,15 @@ function SecurityPostureSection({
         </div>
 
         <form onSubmit={handleLockSubmit} className="flex flex-wrap items-end gap-3">
-          <Field label={t("operations.lock.passcodeLabel")}>
+          <Field label={t("operations.lock.passcodeLabel")} refusedBy={lockError === null ? undefined : lockErrorId}>
             <TextInput
               type="password"
+              autoComplete="new-password"
               value={passcode}
               onChange={(e) => setPasscode(e.target.value)}
-              minLength={8}
+              minLength={15}
+              maxLength={128}
               required
-              aria-invalid={lockError !== null}
             />
           </Field>
           <Field label={t("operations.lock.timeoutLabel")}>
@@ -192,7 +208,7 @@ function SecurityPostureSection({
           )}
         </form>
         <StatusRegion tone="go" message={lockNotice} />
-        <InlineAlert message={lockError} />
+        <InlineAlert id={lockErrorId} message={lockError} />
       </div>
     </Panel>
   );
@@ -279,6 +295,7 @@ function ModeBPolicyForm({
         <Field label={t("modeB.apiKeyLabel")}>
           <TextInput
             type="password"
+            autoComplete="off"
             maxLength={300}
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
@@ -352,10 +369,17 @@ function InterrogationSection({ tenderId, lng }: { tenderId: TenderId; lng: Lang
   const api = useApi();
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<InterrogationAnswer | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const askMutation = useMutation({
     mutationFn: (q: string) => api.interrogateTender({ tenderId, question: q }),
+    // An old answer left under a new question would read as its answer.
+    onMutate: () => {
+      setAnswer(null);
+      setErrorMsg(null);
+    },
     onSuccess: (res) => setAnswer(res),
+    onError: () => setErrorMsg(t("operations.qa.failed")),
   });
 
   const handleAsk = (e: FormEvent) => {
@@ -367,7 +391,7 @@ function InterrogationSection({ tenderId, lng }: { tenderId: TenderId; lng: Lang
     <Panel title={t("operations.qa.title")}>
       <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("operations.qa.subtitle")}</p>
       <form onSubmit={handleAsk} className="flex flex-wrap items-end gap-3">
-        <Field label={t("operations.qa.inputLabel")} className="min-w-0 flex-1 sm:min-w-52">
+        <Field label={t("operations.qa.inputLabel")} className="min-w-[min(100%,13rem)] flex-1">
           <TextInput
             type="text"
             value={question}
@@ -398,7 +422,9 @@ function InterrogationSection({ tenderId, lng }: { tenderId: TenderId; lng: Lang
               >
                 {t(`operations.qa.status.${answer.status}`)}
               </Chip>
-              <span className="text-ink-2 text-xs">{t("operations.qa.confidence", { level: answer.confidence })}</span>
+              <span className="text-ink-2 text-xs">
+                {t("operations.qa.confidence", { level: t(`operations.qa.level.${answer.confidence}`) })}
+              </span>
               {answer.needs_review && (
                 <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
                   <AlertIcon />
@@ -418,34 +444,178 @@ function InterrogationSection({ tenderId, lng }: { tenderId: TenderId; lng: Lang
           </div>
         )}
       </div>
+      <InlineAlert message={errorMsg} />
     </Panel>
+  );
+}
+
+type ConfirmedDeadline = NonNullable<AuthorityDesk["tender"]["confirmed"]>;
+
+/** The typed deadline as the tender's zone and this PC's zone show it, to check before it is saved (WCAG 3.3.4). */
+function DeadlineReadback({
+  at,
+  zone,
+  repeated,
+  lng,
+}: {
+  at: UtcMillis;
+  zone: TzName;
+  repeated: boolean;
+  lng: Language;
+}) {
+  const { t } = useTranslation();
+  const userZone = useSession().time_zone;
+  return (
+    <div className="flex flex-col gap-0.5 border border-rule bg-paper px-3 py-2 text-sm">
+      <p className="font-semibold">
+        {t("countdown.tender", { time: formatInstant(at, zone, lng), city: zoneCity(zone, lng) })}
+      </p>
+      <p className="text-ink-2">
+        {t("countdown.yours", { time: formatInstant(at, userZone, lng), city: zoneCity(userZone, lng) })}
+      </p>
+      {repeated && <RepeatedTime />}
+    </div>
+  );
+}
+
+function RepeatedTime() {
+  const { t } = useTranslation();
+  return (
+    <p className="inline-flex items-center gap-1.5 font-semibold text-mid">
+      <AlertIcon />
+      {t("operations.deadline.repeatedTime")}
+    </p>
+  );
+}
+
+/**
+ * Confirms or moves the submission deadline. The time is typed as the tender's own clock shows it,
+ * the way the tender document prints it, and is read back in both zones before anything is saved.
+ */
+function DeadlineForm({
+  tenderId,
+  confirmed,
+  isAuthority,
+  lng,
+  onSaved,
+}: {
+  tenderId: TenderId;
+  confirmed: ConfirmedDeadline | null;
+  isAuthority: boolean;
+  lng: Language;
+  onSaved: () => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  const api = useApi();
+  // Until someone types, the form shows what is confirmed, so a change that arrives by sync shows too.
+  const [draft, setDraft] = useState<{ local: string; tz: string; method: string } | null>(null);
+  const [outcome, setOutcome] = useState<"saved" | "refused" | null>(null);
+  const { local, tz, method } = draft ?? {
+    local: confirmed ? wallTime(confirmed.deadline.at, confirmed.deadline.tz) : "",
+    tz: confirmed?.deadline.tz ?? "",
+    method: confirmed?.submission_method ?? "",
+  };
+  const edit = (change: Partial<{ local: string; tz: string; method: string }>) => {
+    setOutcome(null);
+    setDraft({ local, tz, method, ...change });
+  };
+  const zone = TzName.safeParse(tz.trim());
+  const typed: TypedTime = zone.success ? readWallTime(local, zone.data) : { kind: "unreadable" };
+  const at = "at" in typed ? typed.at : null;
+
+  const unchanged = confirmed !== null && at === confirmed.deadline.at && tz.trim() === confirmed.deadline.tz;
+
+  const save = useMutation({
+    // What was on show when the button was pressed, whatever is typed before the core answers.
+    mutationFn: (sent: { draft: typeof draft; at: UtcMillis; tz: string; method: string }) =>
+      api.confirmOrChangeDeadline({ tenderId, deadlineMs: sent.at, tz: sent.tz, submissionMethod: sent.method }),
+    onMutate: () => setOutcome(null),
+    onSuccess: async (_reply, sent) => {
+      setOutcome("saved");
+      // The draft stays on show until the confirmed deadline has been read again, and a correction
+      // typed in the meantime stays after it.
+      await onSaved();
+      setDraft((current) => (current === sent.draft ? null : current));
+    },
+    onError: () => setOutcome("refused"),
+  });
+
+  const problem = () => {
+    if (tz.trim() !== "" && !zone.success) return t("operations.deadline.unknownZone");
+    if (typed.kind === "skipped" && zone.success)
+      return t("operations.deadline.skippedTime", { city: zoneCity(zone.data, lng) });
+    return outcome === "refused" ? t("operations.deadline.failed") : null;
+  };
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (at !== null && !unchanged) save.mutate({ draft, at, tz: tz.trim(), method: method.trim() });
+      }}
+      className="flex flex-col gap-3"
+    >
+      <div className="grid items-end gap-3 sm:grid-cols-2">
+        <Field label={t("operations.deadline.instantLabel")} hint={t("operations.deadline.instantHint")}>
+          <TextInput
+            type="datetime-local"
+            value={local}
+            onChange={(e) => edit({ local: e.target.value })}
+            disabled={!isAuthority}
+            required
+          />
+        </Field>
+        <Field label={t("operations.deadline.tzLabel")} hint={t("operations.deadline.tzHint")}>
+          <ZoneInput value={tz} onChange={(e) => edit({ tz: e.target.value })} disabled={!isAuthority} required />
+        </Field>
+      </div>
+      <Field
+        label={t("operations.deadline.methodLabel")}
+        hint={confirmed ? t("operations.deadline.methodFixed") : undefined}
+      >
+        <TextInput
+          type="text"
+          value={method}
+          onChange={(e) => edit({ method: e.target.value })}
+          readOnly={confirmed !== null}
+          disabled={!isAuthority}
+          required
+        />
+      </Field>
+      {at !== null && zone.success && (
+        <DeadlineReadback at={at} zone={zone.data} repeated={typed.kind === "twice"} lng={lng} />
+      )}
+      <div>
+        <Button type="submit" disabled={!isAuthority || at === null || unchanged || save.isPending}>
+          {confirmed ? t("operations.deadline.saveButton") : t("operations.deadline.confirmButton")}
+        </Button>
+      </div>
+      <InlineAlert message={problem()} />
+      <StatusRegion tone="go" message={outcome === "saved" ? t("operations.deadline.updatedNotice") : null} />
+    </form>
   );
 }
 
 function IntakeAndDeadlineSection({
   tenderId,
   mainDocId,
+  confirmed,
   isAuthority,
   lng,
   onUpdated,
 }: {
   tenderId: TenderId;
   mainDocId: DocId | null;
+  confirmed: ConfirmedDeadline | null;
   isAuthority: boolean;
   lng: Language;
-  onUpdated: () => void;
+  onUpdated: () => Promise<unknown>;
 }) {
   const { t } = useTranslation();
   const api = useApi();
   const [isAddendum, setIsAddendum] = useState(false);
   const [lastIngest, setLastIngest] = useState<IngestResult | null>(null);
   const [ingestError, setIngestError] = useState<string | null>(null);
-
-  const [deadlineIso, setDeadlineIso] = useState("2027-03-18T15:00");
-  const [tz, setTz] = useState("Africa/Lagos");
-  const [method, setMethod] = useState("Sealed hard copy and e-portal upload");
-  const [deadlineNotice, setDeadlineNotice] = useState<string | null>(null);
-  const [deadlineError, setDeadlineError] = useState<string | null>(null);
 
   const ingestMutation = useMutation({
     mutationFn: () =>
@@ -456,33 +626,11 @@ function IntakeAndDeadlineSection({
     onSuccess: (res) => {
       setIngestError(null);
       setLastIngest(res);
-      if (res) onUpdated();
+      if (res) void onUpdated();
     },
     onError: () => {
       setLastIngest(null);
       setIngestError(t("operations.intake.failed"));
-    },
-  });
-
-  const deadlineMutation = useMutation({
-    mutationFn: () => {
-      const parsed = Date.parse(`${deadlineIso}:00Z`);
-      if (Number.isNaN(parsed)) throw new Error("invalid date");
-      return api.confirmOrChangeDeadline({
-        tenderId,
-        deadlineMs: parsed,
-        tz: tz.trim(),
-        submissionMethod: method.trim(),
-      });
-    },
-    onSuccess: () => {
-      setDeadlineError(null);
-      setDeadlineNotice(t("operations.deadline.updatedNotice"));
-      onUpdated();
-    },
-    onError: () => {
-      setDeadlineNotice(null);
-      setDeadlineError(t("operations.deadline.failed"));
     },
   });
 
@@ -519,50 +667,13 @@ function IntakeAndDeadlineSection({
       </Panel>
 
       <Panel title={t("operations.deadline.title")}>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            deadlineMutation.mutate();
-          }}
-          className="flex flex-col gap-3"
-        >
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t("operations.deadline.instantLabel")}>
-              <TextInput
-                type="datetime-local"
-                value={deadlineIso}
-                onChange={(e) => setDeadlineIso(e.target.value)}
-                disabled={!isAuthority}
-                required
-              />
-            </Field>
-            <Field label={t("operations.deadline.tzLabel")}>
-              <TextInput
-                type="text"
-                value={tz}
-                onChange={(e) => setTz(e.target.value)}
-                disabled={!isAuthority}
-                required
-              />
-            </Field>
-          </div>
-          <Field label={t("operations.deadline.methodLabel")}>
-            <TextInput
-              type="text"
-              value={method}
-              onChange={(e) => setMethod(e.target.value)}
-              disabled={!isAuthority}
-              required
-            />
-          </Field>
-          <div>
-            <Button type="submit" disabled={!isAuthority || deadlineMutation.isPending}>
-              {t("operations.deadline.saveButton")}
-            </Button>
-          </div>
-          <StatusRegion tone="go" message={deadlineNotice} />
-          <InlineAlert message={deadlineError} />
-        </form>
+        <DeadlineForm
+          tenderId={tenderId}
+          confirmed={confirmed}
+          isAuthority={isAuthority}
+          lng={lng}
+          onSaved={onUpdated}
+        />
       </Panel>
     </div>
   );
@@ -582,34 +693,33 @@ function HeritageFoldersSection({
   const [allow, setAllow] = useState(true);
   const [lastIndex, setLastIndex] = useState<IndexSummary | null>(null);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const fail = () => {
+    setLastIndex(null);
+    setFolderNotice(null);
+    setErrorMsg(t("operations.heritage.failed"));
+  };
 
   const saveFolder = useMutation({
     mutationFn: () => api.saveHeritageFolder({ allow }),
     onSuccess: (scopes) => {
       if (scopes === null) return;
+      setErrorMsg(null);
+      setLastIndex(null);
       onUpdated();
       setFolderNotice(t("operations.heritage.savedNotice"));
     },
+    onError: fail,
   });
 
   const runIndex = useMutation({
     mutationFn: () => api.runHeritageIndex(),
     onSuccess: (summary) => {
+      setErrorMsg(null);
       setLastIndex(summary);
       onUpdated();
-      setFolderNotice(
-        summary.files_failed > 0
-          ? t("operations.heritage.indexedWithFailures", {
-              indexed: formatCount(summary.files_indexed, lng),
-              chunks: formatCount(summary.chunks_written, lng),
-              failed: formatCount(summary.files_failed, lng),
-            })
-          : t("operations.heritage.indexedNotice", {
-              indexed: formatCount(summary.files_indexed, lng),
-              chunks: formatCount(summary.chunks_written, lng),
-            }),
-      );
     },
+    onError: fail,
   });
 
   return (
@@ -655,6 +765,7 @@ function HeritageFoldersSection({
             : folderNotice
         }
       />
+      <InlineAlert message={errorMsg} />
       <ul className="text-sm">
         {overview.heritage_scopes.map((scope) => (
           <li
@@ -692,10 +803,10 @@ function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAut
   const [layout, setLayout] = useState<LayoutCheck | null>(null);
   const [library, setLibrary] = useState<LibraryInstall | null>(null);
   const [licenceNotice, setLicenceNotice] = useState<string | null>(null);
-  const [mailQuery, setMailQuery] = useState("ISO 14001");
+  const [mailQuery, setMailQuery] = useState("");
   const [mailHits, setMailHits] = useState<MailHit[] | null>(null);
   const [learned, setLearned] = useState<Learning | null>(null);
-  const [provenFile, setProvenFile] = useState("yard-hse-plan.pdf");
+  const [provenFile, setProvenFile] = useState("");
   const [provenNote, setProvenNote] = useState("");
   const [proven, setProven] = useState<ProvenSet | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -813,7 +924,12 @@ function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAut
           }}
         >
           <Field label={t("operations.gaps.mailLabel")}>
-            <TextInput value={mailQuery} onChange={(event) => setMailQuery(event.target.value)} />
+            <TextInput
+              type="search"
+              value={mailQuery}
+              onChange={(event) => setMailQuery(event.target.value)}
+              required
+            />
           </Field>
           <Button type="submit">{t("operations.gaps.mailButton")}</Button>
         </form>
@@ -857,7 +973,7 @@ function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAut
           }}
         >
           <Field label={t("operations.gaps.provenFileLabel")}>
-            <TextInput value={provenFile} onChange={(event) => setProvenFile(event.target.value)} />
+            <TextInput value={provenFile} onChange={(event) => setProvenFile(event.target.value)} required />
           </Field>
           <Field label={t("operations.gaps.provenNoteLabel")}>
             <TextInput value={provenNote} onChange={(event) => setProvenNote(event.target.value)} />
@@ -892,13 +1008,16 @@ function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAut
 function CeremonySection({
   tenderId,
   isAuthority,
+  lng,
   onUpdated,
 }: {
   tenderId: TenderId;
   isAuthority: boolean;
+  lng: Language;
   onUpdated: () => void;
 }) {
   const { t } = useTranslation();
+  const userZone = useSession().time_zone;
   const api = useApi();
   const [directory, setDirectory] = useState<File | null>(null);
   const [oldCode, setOldCode] = useState("");
@@ -918,6 +1037,8 @@ function CeremonySection({
   const [kitFirst, setKitFirst] = useState("");
   const [kitSecond, setKitSecond] = useState("");
   const [newShares, setNewShares] = useState<string[] | null>(null);
+  const [review, setReview] = useState<string[] | null>(null);
+  const reviewId = useId();
   const [grantsRewritten, setGrantsRewritten] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -991,16 +1112,17 @@ function CeremonySection({
     onError: fail,
   });
 
+  const loss = readWallTime(lostAt, userZone);
+  const lossAt = "at" in loss ? loss.at : null;
   const proposalMutation = useMutation({
-    mutationFn: () =>
-      api.takeOverProposal({
-        tenderId,
-        lost: lost.trim(),
-        lostAt: Number.parseInt(lostAt.trim(), 10),
-        successor: successor.trim(),
-      }),
+    mutationFn: async () => {
+      setReview(null);
+      if (lossAt === null) throw new Error("no such time");
+      return api.takeOverProposal({ tenderId, lost: lost.trim(), lostAt: lossAt, successor: successor.trim() });
+    },
     onSuccess: (proposal) => {
       setErrorMsg(null);
+      setReview(proposal.review);
       setKeepCode(proposal.keep_code);
       setRemoved(proposal.removed.join(", "));
       setNotice(t("operations.ceremony.proposalNotice", { code: proposal.keep_code }));
@@ -1076,17 +1198,54 @@ function CeremonySection({
       >
         <h3 className="font-semibold text-sm">{t("operations.ceremony.proposalTitle")}</h3>
         <Field label={t("operations.ceremony.lostLabel")}>
-          <TextInput value={lost} onChange={(event) => setLost(event.target.value)} />
+          <CodeInput value={lost} onChange={(event) => setLost(event.target.value)} />
         </Field>
-        <Field label={t("operations.ceremony.lostAtLabel")}>
-          <TextInput value={lostAt} onChange={(event) => setLostAt(event.target.value)} />
+        <Field
+          label={t("operations.ceremony.lostAtLabel")}
+          hint={t("operations.ceremony.lostAtHint", { city: zoneCity(userZone, lng) })}
+        >
+          <TextInput
+            type="datetime-local"
+            value={lostAt}
+            onChange={(event) => setLostAt(event.target.value)}
+            required
+          />
         </Field>
+        {lossAt !== null && (
+          <div className="flex flex-col gap-0.5 text-sm">
+            <p>{t("countdown.yours", { time: formatInstant(lossAt, userZone, lng), city: zoneCity(userZone, lng) })}</p>
+            {loss.kind === "twice" && <RepeatedTime />}
+          </div>
+        )}
+        {loss.kind === "skipped" && (
+          <InlineAlert message={t("operations.deadline.skippedTime", { city: zoneCity(userZone, lng) })} />
+        )}
         <Field label={t("operations.ceremony.successorLabel")}>
-          <TextInput value={successor} onChange={(event) => setSuccessor(event.target.value)} />
+          <CodeInput value={successor} onChange={(event) => setSuccessor(event.target.value)} />
         </Field>
-        <Button type="submit" disabled={proposalMutation.isPending}>
+        <Button type="submit" disabled={proposalMutation.isPending || lossAt === null}>
           {t("operations.ceremony.proposalButton")}
         </Button>
+        {review !== null && (
+          <section
+            aria-labelledby={reviewId}
+            className="flex flex-col gap-1 border border-rule-strong px-3 py-2 text-sm"
+          >
+            <h4 id={reviewId} className="font-semibold">
+              {t("operations.ceremony.reviewTitle")}
+            </h4>
+            <p className="max-w-[var(--prose-measure)]">
+              {t(review.length > 0 ? "operations.ceremony.reviewBody" : "operations.ceremony.reviewNone")}
+            </p>
+            {review.length > 0 && (
+              <ul className="wrap-anywhere font-mono">
+                {review.map((device) => (
+                  <li key={device}>{device}</li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
       </form>
 
       {isAuthority && (
@@ -1100,10 +1259,10 @@ function CeremonySection({
           >
             <h3 className="font-semibold text-sm">{t("operations.ceremony.kitTitle")}</h3>
             <Field label={t("operations.ceremony.kitFirstShareLabel")}>
-              <TextInput value={kitFirst} onChange={(event) => setKitFirst(event.target.value)} />
+              <CodeInput value={kitFirst} onChange={(event) => setKitFirst(event.target.value)} />
             </Field>
             <Field label={t("operations.ceremony.kitSecondShareLabel")}>
-              <TextInput value={kitSecond} onChange={(event) => setKitSecond(event.target.value)} />
+              <CodeInput value={kitSecond} onChange={(event) => setKitSecond(event.target.value)} />
             </Field>
             <Button type="submit" disabled={changeKitMutation.isPending}>
               {t("operations.ceremony.kitButton")}
@@ -1135,16 +1294,16 @@ function CeremonySection({
           >
             <h3 className="font-semibold text-sm">{t("operations.ceremony.recoverTitle")}</h3>
             <Field label={t("operations.ceremony.directoryLabel")}>
-              <TextInput type="file" onChange={(event) => setDirectory(event.target.files?.[0] ?? null)} />
+              <FileInput onChange={(event) => setDirectory(event.target.files?.[0] ?? null)} />
             </Field>
             <Field label={t("operations.ceremony.oldCodeLabel")}>
-              <TextInput value={oldCode} onChange={(event) => setOldCode(event.target.value)} />
+              <CodeInput value={oldCode} onChange={(event) => setOldCode(event.target.value)} />
             </Field>
             <Field label={t("operations.ceremony.firstShareLabel")}>
-              <TextInput value={firstShare} onChange={(event) => setFirstShare(event.target.value)} />
+              <CodeInput value={firstShare} onChange={(event) => setFirstShare(event.target.value)} />
             </Field>
             <Field label={t("operations.ceremony.secondShareLabel")}>
-              <TextInput value={secondShare} onChange={(event) => setSecondShare(event.target.value)} />
+              <CodeInput value={secondShare} onChange={(event) => setSecondShare(event.target.value)} />
             </Field>
             <Button type="submit" disabled={recoverMutation.isPending || directory === null}>
               {t("operations.ceremony.recoverButton")}
@@ -1160,16 +1319,16 @@ function CeremonySection({
           >
             <h3 className="font-semibold text-sm">{t("operations.ceremony.takeOverTitle")}</h3>
             <Field label={t("operations.ceremony.keepCodeLabel")}>
-              <TextInput value={keepCode} onChange={(event) => setKeepCode(event.target.value)} />
+              <CodeInput value={keepCode} onChange={(event) => setKeepCode(event.target.value)} />
             </Field>
             <Field label={t("operations.ceremony.removedLabel")}>
-              <TextInput value={removed} onChange={(event) => setRemoved(event.target.value)} />
+              <CodeInput value={removed} onChange={(event) => setRemoved(event.target.value)} />
             </Field>
             <Field label={t("operations.ceremony.takeOverFirstShareLabel")}>
-              <TextInput value={firstShare} onChange={(event) => setFirstShare(event.target.value)} />
+              <CodeInput value={firstShare} onChange={(event) => setFirstShare(event.target.value)} />
             </Field>
             <Field label={t("operations.ceremony.takeOverSecondShareLabel")}>
-              <TextInput value={secondShare} onChange={(event) => setSecondShare(event.target.value)} />
+              <CodeInput value={secondShare} onChange={(event) => setSecondShare(event.target.value)} />
             </Field>
             <Button type="submit" disabled={takeOverMutation.isPending}>
               {t("operations.ceremony.takeOverButton")}
@@ -1178,26 +1337,38 @@ function CeremonySection({
 
           <div className="flex flex-col gap-3 border-rule border-t pt-3">
             <Field label={t("operations.ceremony.rotateRemovedLabel")}>
-              <TextInput value={rotateRemoved} onChange={(event) => setRotateRemoved(event.target.value)} />
+              <CodeInput value={rotateRemoved} onChange={(event) => setRotateRemoved(event.target.value)} />
             </Field>
-            <Button type="button" onClick={() => rotateMutation.mutate()} disabled={rotateMutation.isPending}>
-              {t("operations.ceremony.rotateButton")}
-            </Button>
-            <form
-              className="flex flex-col gap-3"
-              onSubmit={(event: FormEvent) => {
-                event.preventDefault();
-                handOverMutation.mutate();
-              }}
-            >
+            <div>
+              <ConfirmButton
+                title={t("operations.ceremony.rotateConfirmTitle")}
+                body={
+                  splitIds(rotateRemoved).length > 0
+                    ? t("operations.ceremony.rotateConfirmBody", { devices: splitIds(rotateRemoved).join(", ") })
+                    : t("operations.ceremony.rotateConfirmNone")
+                }
+                confirmLabel={t("operations.ceremony.rotateButton")}
+                onConfirm={() => rotateMutation.mutate()}
+                disabled={rotateMutation.isPending}
+              >
+                {t("operations.ceremony.rotateButton")}
+              </ConfirmButton>
+            </div>
+            <div className="flex flex-col gap-3">
               <h3 className="font-semibold text-sm">{t("operations.ceremony.handOverTitle")}</h3>
               <Field label={t("operations.ceremony.handOverToLabel")}>
-                <TextInput value={handOverTo} onChange={(event) => setHandOverTo(event.target.value)} />
+                <CodeInput value={handOverTo} onChange={(event) => setHandOverTo(event.target.value)} />
               </Field>
-              <Button type="submit" disabled={handOverMutation.isPending}>
+              <ConfirmButton
+                title={t("operations.ceremony.handOverConfirmTitle")}
+                body={t("operations.ceremony.handOverConfirmBody", { device: handOverTo.trim() })}
+                confirmLabel={t("operations.ceremony.handOverButton")}
+                onConfirm={() => handOverMutation.mutate()}
+                disabled={handOverMutation.isPending || handOverTo.trim() === ""}
+              >
                 {t("operations.ceremony.handOverButton")}
-              </Button>
-            </form>
+              </ConfirmButton>
+            </div>
             <form
               className="flex flex-col gap-3"
               onSubmit={(event: FormEvent) => {
@@ -1207,10 +1378,10 @@ function CeremonySection({
             >
               <h3 className="font-semibold text-sm">{t("operations.ceremony.shredTitle")}</h3>
               <Field label={t("operations.ceremony.shredFirstShareLabel")}>
-                <TextInput value={shredFirst} onChange={(event) => setShredFirst(event.target.value)} />
+                <CodeInput value={shredFirst} onChange={(event) => setShredFirst(event.target.value)} />
               </Field>
               <Field label={t("operations.ceremony.shredSecondShareLabel")}>
-                <TextInput value={shredSecond} onChange={(event) => setShredSecond(event.target.value)} />
+                <CodeInput value={shredSecond} onChange={(event) => setShredSecond(event.target.value)} />
               </Field>
               <Button type="submit" disabled={shredMutation.isPending}>
                 {t("operations.ceremony.shredButton")}
@@ -1225,10 +1396,10 @@ function CeremonySection({
             >
               <h3 className="font-semibold text-sm">{t("operations.ceremony.reanchorTitle")}</h3>
               <Field label={t("operations.ceremony.reanchorFirstShareLabel")}>
-                <TextInput value={reanchorFirst} onChange={(event) => setReanchorFirst(event.target.value)} />
+                <CodeInput value={reanchorFirst} onChange={(event) => setReanchorFirst(event.target.value)} />
               </Field>
               <Field label={t("operations.ceremony.reanchorSecondShareLabel")}>
-                <TextInput value={reanchorSecond} onChange={(event) => setReanchorSecond(event.target.value)} />
+                <CodeInput value={reanchorSecond} onChange={(event) => setReanchorSecond(event.target.value)} />
               </Field>
               <Button type="submit" disabled={reanchorMutation.isPending}>
                 {t("operations.ceremony.reanchorButton")}
@@ -1241,8 +1412,7 @@ function CeremonySection({
         </>
       )}
 
-      <StatusRegion message={notice} />
-      <InlineAlert message={errorMsg} />
+      <PanelFeedback notice={notice} error={errorMsg} />
     </Panel>
   );
 }
@@ -1259,6 +1429,7 @@ function downloadBytes(filename: string, bytes: number[]) {
 
 function DirectorySection() {
   const { t } = useTranslation();
+  const rows = useId();
   const api = useApi();
   const queryClient = useQueryClient();
   const [publicKeys, setPublicKeys] = useState("");
@@ -1316,21 +1487,27 @@ function DirectorySection() {
           <ul className="flex flex-col gap-2">
             {data.devices.map((row) => (
               <li key={row.device_id} className="flex flex-wrap items-center gap-2 text-sm">
-                <span>
+                <span id={`${rows}-${row.device_id}`} className="break-all">
                   {t("operations.ceremony.directoryDevice", {
-                    role: row.role,
-                    status: row.status,
+                    role: t(`role.${row.role}`),
+                    status: t(`operations.ceremony.deviceStatus.${row.status}`),
                     device: row.device_id,
                   })}
                 </span>
                 {row.role !== "authority" && row.status === "active" && (
-                  <Button
-                    type="button"
-                    onClick={() => inactiveMutation.mutate(row.device_id)}
+                  <ConfirmButton
+                    title={t("operations.ceremony.inactiveConfirmTitle")}
+                    body={t("operations.ceremony.inactiveConfirmBody", {
+                      role: t(`role.${row.role}`),
+                      device: row.device_id,
+                    })}
+                    confirmLabel={t("operations.ceremony.markInactive")}
+                    onConfirm={() => inactiveMutation.mutate(row.device_id)}
                     disabled={inactiveMutation.isPending}
+                    describedBy={`${rows}-${row.device_id}`}
                   >
                     {t("operations.ceremony.markInactive")}
-                  </Button>
+                  </ConfirmButton>
                 )}
               </li>
             ))}
@@ -1346,20 +1523,20 @@ function DirectorySection() {
       >
         <h3 className="font-semibold text-sm">{t("operations.ceremony.addTitle")}</h3>
         <Field label={t("operations.ceremony.publicKeysLabel")}>
-          <TextInput value={publicKeys} onChange={(event) => setPublicKeys(event.target.value)} />
+          <CodeInput value={publicKeys} onChange={(event) => setPublicKeys(event.target.value)} />
         </Field>
         <Field label={t("operations.ceremony.keyIdLabel")}>
-          <TextInput value={keyId} onChange={(event) => setKeyId(event.target.value)} />
+          <CodeInput value={keyId} onChange={(event) => setKeyId(event.target.value)} />
         </Field>
         <Field label={t("operations.ceremony.roleLabel")}>
           <SelectInput value={role} onChange={(event) => setRole(event.target.value)}>
-            <option value="department_lead">department_lead</option>
-            <option value="bid_manager">bid_manager</option>
-            <option value="authority">authority</option>
+            <option value="department_lead">{t("role.department_lead")}</option>
+            <option value="bid_manager">{t("role.bid_manager")}</option>
+            <option value="authority">{t("role.authority")}</option>
           </SelectInput>
         </Field>
         <Field label={t("operations.ceremony.addCodeLabel")}>
-          <TextInput value={code} onChange={(event) => setCode(event.target.value)} />
+          <CodeInput value={code} onChange={(event) => setCode(event.target.value)} />
         </Field>
         <Button type="submit" disabled={addMutation.isPending}>
           {t("operations.ceremony.addButton")}
@@ -1368,14 +1545,14 @@ function DirectorySection() {
       <Button type="button" onClick={() => signMutation.mutate()} disabled={signMutation.isPending}>
         {t("operations.ceremony.signButton")}
       </Button>
-      <StatusRegion message={notice} />
-      <InlineAlert message={errorMsg} />
+      <PanelFeedback notice={notice} error={errorMsg} />
     </Panel>
   );
 }
 
 function KeyRingSection() {
   const { t } = useTranslation();
+  const rows = useId();
   const api = useApi();
   const queryClient = useQueryClient();
   const [successor, setSuccessor] = useState("");
@@ -1423,31 +1600,41 @@ function KeyRingSection() {
         <ul className="flex flex-col gap-2">
           {data.holders.map((holder: KeyRing["holders"][number]) => (
             <li key={holder.key_id} className="flex flex-wrap items-center gap-2 text-sm">
-              <span>
+              <span id={`${rows}-${holder.key_id}`}>
                 {t("operations.ceremony.keyHolder", {
                   person: holder.person,
-                  role: holder.role,
-                  status: holder.status,
+                  role: t(`role.${holder.role}`),
+                  status: t(`operations.ceremony.keyStatus.${holder.status}`),
                 })}
               </span>
               {holder.role !== "authority" && holder.status !== "revoked" && (
                 <>
-                  <Button
-                    type="button"
-                    onClick={() => revokeMutation.mutate(holder.key_id)}
+                  <ConfirmButton
+                    title={t("operations.ceremony.revokeConfirmTitle", { person: holder.person })}
+                    body={t("operations.ceremony.revokeConfirmBody")}
+                    confirmLabel={t("operations.ceremony.revokeButton")}
+                    onConfirm={() => revokeMutation.mutate(holder.key_id)}
                     disabled={revokeMutation.isPending}
+                    describedBy={`${rows}-${holder.key_id}`}
                   >
                     {t("operations.ceremony.revokeButton")}
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() => reassignMutation.mutate(holder.key_id)}
+                  </ConfirmButton>
+                  <ConfirmButton
+                    title={t("operations.ceremony.reassignConfirmTitle", { person: holder.person })}
+                    body={t("operations.ceremony.reassignConfirmBody", {
+                      person: holder.person,
+                      successor: successor.trim(),
+                    })}
+                    confirmLabel={t("operations.ceremony.reassignButton")}
+                    onConfirm={() => reassignMutation.mutate(holder.key_id)}
                     disabled={reassignMutation.isPending || successor.trim().length === 0}
+                    describedBy={`${rows}-${holder.key_id}`}
                   >
                     {t("operations.ceremony.reassignButton")}
-                  </Button>
+                  </ConfirmButton>
                   <Button
                     type="button"
+                    aria-describedby={`${rows}-${holder.key_id}`}
                     onClick={() => renameMutation.mutate(holder.key_id)}
                     disabled={renameMutation.isPending || holderName.trim().length === 0}
                   >
@@ -1465,8 +1652,7 @@ function KeyRingSection() {
       <Field label={t("operations.ceremony.holderNameLabel")}>
         <TextInput value={holderName} onChange={(event) => setHolderName(event.target.value)} />
       </Field>
-      <StatusRegion message={notice} />
-      <InlineAlert message={errorMsg} />
+      <PanelFeedback notice={notice} error={errorMsg} />
     </Panel>
   );
 }
@@ -1539,6 +1725,7 @@ function WorkpacksTopologySection({
     e.preventDefault();
     const cleaned = joinId.trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(cleaned)) {
+      setNotice(null);
       setErrorMsg(t("workpack.joinFailed"));
       return;
     }
@@ -1547,10 +1734,12 @@ function WorkpacksTopologySection({
 
   const copyId = async (id: string) => {
     try {
-      await navigator.clipboard.writeText(id);
+      await copyText(id);
+      setErrorMsg(null);
       setNotice(t("workpack.idCopied"));
     } catch {
       setNotice(null);
+      setErrorMsg(t("workpack.idCopyFailed", { id }));
     }
   };
 
@@ -1564,7 +1753,7 @@ function WorkpacksTopologySection({
         </Chip>
       }
     >
-      <DataTable>
+      <DataTable caption={t("workpack.panelTitle")}>
         <thead className="border-rule-strong border-b text-ink-2">
           <tr>
             <th scope="col" className={TH_CLASS}>
@@ -1701,15 +1890,17 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const isAuthority = session.role === "authority";
 
   const [headerNotice, setHeaderNotice] = useState<string | null>(null);
+  const [headerError, setHeaderError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<TenderOutcome>("withdrawn");
   const [debrief, setDebrief] = useState("");
-  const [baselineHours, setBaselineHours] = useState("140");
-  const [actualHours, setActualHours] = useState("28");
+  const [baselineHours, setBaselineHours] = useState("");
+  const [actualHours, setActualHours] = useState("");
   const [contractValueBand, setContractValueBand] = useState("");
   const [currency, setCurrency] = useState("");
   const [lossReasonCode, setLossReasonCode] = useState("");
   const [outcomeNotice, setOutcomeNotice] = useState<string | null>(null);
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
+  const [closing, setClosing] = useState<{ base: number; actual: number } | null>(null);
 
   const parseWholeHours = (raw: string): number | null => {
     const trimmed = raw.trim();
@@ -1718,31 +1909,45 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     return Number.isSafeInteger(n) && n >= 0 && n <= 100_000 ? n : null;
   };
 
-  const [{ data: overview }, { data: readiness }, { data: modeB }, { data: workpacks }] = useSuspenseQueries({
-    queries: [
-      { queryKey: ["operations", tenderId], queryFn: () => api.operationsOverview({ tenderId }) },
-      { queryKey: ["readiness-detail", tenderId], queryFn: () => api.readinessDetail({ tenderId }) },
-      { queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() },
-      { queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() },
-    ],
-  });
+  const [{ data: overview }, { data: readiness }, { data: modeB }, { data: workpacks }, { data: desk }] =
+    useSuspenseQueries({
+      queries: [
+        { queryKey: ["operations", tenderId], queryFn: () => api.operationsOverview({ tenderId }) },
+        { queryKey: ["readiness-detail", tenderId], queryFn: () => api.readinessDetail({ tenderId }) },
+        { queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() },
+        { queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() },
+        { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }) },
+      ],
+    });
 
   const mainDocId = readiness.documents.find((d) => d.kind === "main")?.doc_id ?? null;
 
-  const invalidateAll = () => {
-    void queryClient.invalidateQueries({ queryKey: ["operations", tenderId] });
-    void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
-    void queryClient.invalidateQueries({ queryKey: ["readiness-detail", tenderId] });
-    void queryClient.invalidateQueries({ queryKey: ["mode-b-status"] });
-    void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
+  const invalidateAll = () =>
+    Promise.all(
+      [
+        ["operations", tenderId],
+        ["desk", tenderId],
+        ["readiness-detail", tenderId],
+        ["mode-b-status"],
+        ["workpacks"],
+      ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+    );
+  const headerFailed = () => {
+    setHeaderNotice(null);
+    setHeaderError(t("operations.headerFailed"));
+  };
+  const headerDone = (notice: string) => {
+    setHeaderError(null);
+    setHeaderNotice(notice);
   };
 
   const criticalMutation = useMutation({
     mutationFn: (critical: boolean) => api.toggleCriticalFlag({ tenderId, critical }),
     onSuccess: (next) => {
-      invalidateAll();
-      setHeaderNotice(next.critical ? t("operations.criticalOnNotice") : t("operations.criticalOffNotice"));
+      void invalidateAll();
+      headerDone(next.critical ? t("operations.criticalOnNotice") : t("operations.criticalOffNotice"));
     },
+    onError: headerFailed,
   });
 
   const outcomeMutation = useMutation({
@@ -1763,7 +1968,9 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       setContractValueBand("");
       setCurrency("");
       setLossReasonCode("");
-      invalidateAll();
+      setBaselineHours("");
+      setActualHours("");
+      void invalidateAll();
       setOutcomeNotice(t("operations.successLog.recordedNotice"));
     },
     onError: (err) => {
@@ -1778,16 +1985,18 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     mutationFn: () => api.exportCalendarIcs({ tenderId }),
     onSuccess: (ics) => {
       downloadText(`koteviq-${tenderId.slice(0, 8)}.ics`, "text/calendar;charset=utf-8", ics);
-      setHeaderNotice(t("operations.icsExported"));
+      headerDone(t("operations.icsExported"));
     },
+    onError: headerFailed,
   });
 
   const exportAuditMutation = useMutation({
     mutationFn: () => api.exportAuditLog(),
     onSuccess: (json) => {
       downloadText("koteviq-signed-audit-log.json", "application/json;charset=utf-8", json);
-      setHeaderNotice(t("operations.auditExported"));
+      headerDone(t("operations.auditExported"));
     },
+    onError: headerFailed,
   });
 
   return (
@@ -1818,10 +2027,11 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       </header>
 
       <StatusRegion message={headerNotice} />
+      <InlineAlert message={headerError} />
 
       <WorkpacksTopologySection activeTenderId={tenderId} workpacks={workpacks} lng={lng} onUpdated={invalidateAll} />
 
-      <CeremonySection tenderId={tenderId} isAuthority={isAuthority} onUpdated={invalidateAll} />
+      <CeremonySection tenderId={tenderId} isAuthority={isAuthority} lng={lng} onUpdated={invalidateAll} />
 
       {isAuthority && <DirectorySection />}
 
@@ -1832,6 +2042,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       <IntakeAndDeadlineSection
         tenderId={tenderId}
         mainDocId={mainDocId}
+        confirmed={desk.tender.confirmed}
         isAuthority={isAuthority}
         lng={lng}
         onUpdated={invalidateAll}
@@ -1882,7 +2093,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                 return;
               }
               setOutcomeError(null);
-              outcomeMutation.mutate({ base, actual });
+              setClosing({ base, actual });
             }}
             className="flex flex-col gap-3 border-rule border-b pb-4"
           >
@@ -1895,7 +2106,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                   <option value="no_bid">{t("operations.successLog.outcome.no_bid")}</option>
                 </SelectInput>
               </Field>
-              <Field label={t("operations.successLog.debriefLabel")} className="min-w-0 flex-1 sm:min-w-48">
+              <Field label={t("operations.successLog.debriefLabel")} className="min-w-[min(100%,13rem)] flex-1">
                 <TextInput
                   type="text"
                   value={debrief}
@@ -1926,9 +2137,19 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                   className="w-24"
                 />
               </Field>
-              <Button type="submit" disabled={outcomeMutation.isPending}>
+              <ConfirmSubmit
+                open={closing !== null}
+                onClose={() => setClosing(null)}
+                title={t("operations.successLog.confirmTitle", { tender: overview.tender_title })}
+                body={t("operations.successLog.confirmBody", {
+                  outcome: t(`operations.successLog.outcome.${outcome}`),
+                })}
+                confirmLabel={t("operations.successLog.saveButton")}
+                onConfirm={() => closing && outcomeMutation.mutate(closing)}
+                disabled={outcomeMutation.isPending}
+              >
                 {t("operations.successLog.saveButton")}
-              </Button>
+              </ConfirmSubmit>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label={t("operations.successLog.valueBandLabel")}>
@@ -1964,7 +2185,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
           </form>
         )}
 
-        <DataTable>
+        <DataTable caption={t("operations.successLog.title")}>
           <thead className="border-rule-strong border-b text-ink-2">
             <tr>
               <th scope="col" className={TH_CLASS}>

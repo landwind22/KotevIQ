@@ -2,7 +2,8 @@
   "app": {
     "name": "KotevIQ",
     "skip": "Aller au contenu",
-    "screens": "Écrans"
+    "screens": "Écrans",
+    "loading": "Ouverture de l’écran…"
   },
   "nav": {
     "desk": "Bureau de l’Autorité",
@@ -47,7 +48,8 @@
     "destroyConfirmLabel": "Tapez DESTROY pour confirmer",
     "destroyButton": "Détruire les données locales",
     "destroyNotice": "Les données locales de ce PC ont été détruites. Fermez KotevIQ.",
-    "destroyFailed": "Les données locales n’ont pas été détruites."
+    "destroyFailed": "Les données locales n’ont pas été détruites.",
+    "thisPc": "Ce PC"
   },
   "sample": {
     "region": "Contrôles de simulation",
@@ -268,7 +270,8 @@
     "rateUsefulKnown": "Utile et connu",
     "rateNotUseful": "Peu utile",
     "ratedNotice": "Évaluation d’utilité enregistrée (FR-105).",
-    "rateFailed": "Impossible d’enregistrer l’évaluation d’utilité."
+    "rateFailed": "Impossible d’enregistrer l’évaluation d’utilité.",
+    "saveStatus": "Enregistrer le statut"
   },
   "material": {
     "page": "page {{page}}",
@@ -325,9 +328,9 @@
     "deadlineChanged": "Échéance modifiée le {{at}} : {{from}} → {{to}}",
     "noDeadlineChanges": "Aucune révision d’échéance enregistrée.",
     "forecastTitle": "Vélocité de préparation et prévision d’échéance",
-    "forecastVelocity": "Vélocité : {{val}} / jour",
-    "forecastProjected": "Projection à l’échéance : {{val}}",
-    "forecastDaysToGo": "Jours estimés avant GO : {{n}}",
+    "forecastVelocity": "Évolution par jour",
+    "forecastProjected": "Projection à l’échéance",
+    "forecastDaysToGo": "Jours estimés avant GO",
     "forecastInsufficient": "Prévision masquée tant que moins de 3 relevés historiques existent (actuellement {{n}}).",
     "forecastRisk": {
       "on_track": "En bonne voie pour GO",
@@ -360,7 +363,8 @@
     "expiringTitle": "Alertes de renouvellement avant expiration (30 jours et avant dépôt)",
     "expiringEmpty": "Aucune preuve jointe n’expire sous 30 jours ni avant l’échéance de dépôt.",
     "expiringDays": "Expire le {{date}} ({{days}} j)",
-    "expiringExpired": "Expirée le {{date}} (il y a {{days}} j)"
+    "expiringExpired": "Expirée le {{date}} (il y a {{days}} j)",
+    "forecastPerDay": "{{val}} / jour"
   },
   "polish": {
     "title": "Finition",
@@ -435,7 +439,10 @@
     "releasedBanner": "Offre approuvée et diffusée. Les insertions acceptées sont scellées dans le dossier de sortie.",
     "hygieneTitle": "Alerte d’hygiène de supervision humaine (ISO/IEC 42001 et Règlement IA UE Art. 14)",
     "hygieneRapidAccept": "Série d’acceptations rapides détectée ({{streak}} acceptations consécutives en moins de 2 s). Prenez le temps de vérifier les sources citées.",
-    "hygieneHighOverride": "Taux élevé de dérogations de l’Autorité ({{pct}}, {{overrides}} sur {{total}} exigences actives). Vérifiez les preuves avant diffusion."
+    "hygieneHighOverride": "Taux élevé de dérogations de l’Autorité ({{pct}}, {{overrides}} sur {{total}} exigences actives). Vérifiez les preuves avant diffusion.",
+    "releaseConfirmTitle": "Approuver et diffuser {{tender}} ?",
+    "releaseConfirmBody": "Les insertions acceptées ({{accepted}}) sont scellées dans le dossier de sortie et la diffusion est inscrite au journal d’audit sous votre clé. Vous ne pouvez pas l’annuler ici.",
+    "releaseConfirmButton": "Diffuser l’offre"
   },
   "alerts": {
     "title": "Alertes et envois",
@@ -550,7 +557,8 @@
       "unconfigured": "Non configurée",
       "ok": "OK",
       "failed": "Échec"
-    }
+    },
+    "settingsFailed": "Les adresses d’alerte n’ont pas été enregistrées. Vérifiez chaque adresse et le fuseau horaire."
   },
   "operations": {
     "title": "Opérations et gouvernance",
@@ -600,6 +608,12 @@
         "partly_met": "Partiellement satisfaite",
         "not_met": "Non satisfaite",
         "not_found": "Non trouvée"
+      },
+      "failed": "La question n’a pas reçu de réponse. Réessayez.",
+      "level": {
+        "low": "faible",
+        "medium": "moyenne",
+        "high": "élevée"
       }
     },
     "intake": {
@@ -611,12 +625,19 @@
     },
     "deadline": {
       "title": "Confirmer ou réviser l’échéance de dépôt (C-06, N-02)",
-      "instantLabel": "Échéance de dépôt (UTC)",
+      "instantLabel": "Échéance de dépôt",
       "tzLabel": "Fuseau horaire IANA de l’appel d’offres",
       "methodLabel": "Mode de dépôt",
       "saveButton": "Mettre à jour l’échéance",
       "updatedNotice": "Échéance de dépôt mise à jour et journalisée (N-02).",
-      "failed": "Impossible de mettre à jour l’échéance."
+      "failed": "Impossible de mettre à jour l’échéance.",
+      "instantHint": "Telle qu’imprimée dans l’appel d’offres, à l’heure de son propre fuseau.",
+      "tzHint": "Par exemple Africa/Lagos.",
+      "methodFixed": "Consigné à la première confirmation de l’échéance. Ce formulaire ne change que l’heure et le fuseau.",
+      "confirmButton": "Confirmer l’échéance",
+      "unknownZone": "Ce n’est pas un fuseau IANA nommé. Choisissez-en un dans la liste, par exemple Africa/Lagos.",
+      "skippedTime": "Cette heure n’existe pas à {{city}} : le passage à l’heure d’été la saute. Vérifiez l’heure.",
+      "repeatedTime": "Au passage à l’heure d’hiver, cette heure revient deux fois. La première est retenue."
     },
     "heritage": {
       "title": "Dossiers Heritage locaux et indexeur incrémental (FR-10, FR-11, UC-03)",
@@ -628,7 +649,8 @@
       "savedNotice": "Règle de dossier Heritage local enregistrée.",
       "indexedNotice": "{{indexed}} fichier(s) indexé(s) ({{chunks}} extrait(s)).",
       "indexedWithFailures": "{{indexed}} fichier(s) indexé(s) ({{chunks}} extrait(s)) ; {{failed}} fichier(s) en échec d’analyse.",
-      "lockedFiles": "Fichiers protégés par mot de passe ignorés (FR-12) : {{count}}"
+      "lockedFiles": "Fichiers protégés par mot de passe ignorés (FR-12) : {{count}}",
+      "failed": "Le dossier ou l’index Heritage n’a pas été mis à jour. Réessayez."
     },
     "gaps": {
       "title": "Ligne d’état, bibliothèque, mise en page, apprentissage et passation",
@@ -672,7 +694,7 @@
       "recoveredNotice": "{{count}} époque(s) de clé récupérée(s).",
       "proposalTitle": "Proposer une reprise depuis ce PC",
       "lostLabel": "Identifiant de l’appareil perdu",
-      "lostAtLabel": "Heure de la perte (millisecondes UTC)",
+      "lostAtLabel": "Heure de la perte",
       "successorLabel": "Identifiant du nouveau PC de l’Autorité",
       "proposalButton": "Proposer la reprise",
       "proposalNotice": "Code à conserver {{code}}. Lisez-le à voix haute au nouveau PC de l’Autorité.",
@@ -722,7 +744,32 @@
       "revokeNotice": "La clé {{key}} a été révoquée.",
       "reassignNotice": "La clé {{key}} a été réattribuée à {{person}}.",
       "renameNotice": "La clé {{key}} s’appelle maintenant {{person}}.",
-      "failed": "La cérémonie a été refusée."
+      "failed": "La cérémonie a été refusée.",
+      "lostAtHint": "À l’heure de {{city}}, le fuseau de ce PC. La reprise garde ce que le PC perdu a écrit avant cette heure et que ce PC avait alors déjà synchronisé.",
+      "handOverConfirmTitle": "Remettre cet appel d’offres ?",
+      "handOverConfirmBody": "{{device}} devient le séquenceur de cet appel d’offres à la place de ce PC. Dès lors, seul ce nouveau PC peut faire tourner la clé de l’appel d’offres.",
+      "inactiveConfirmTitle": "Marquer ce PC inactif ?",
+      "inactiveConfirmBody": "Le PC {{device}} ({{role}}) cesse d’être un appareil actif de l’organisation. Sa clé reste émise. Signez et téléchargez ensuite l’annuaire.",
+      "revokeConfirmTitle": "Révoquer la clé de {{person}} ?",
+      "revokeConfirmBody": "Une clé révoquée ne peut plus servir, et son PC est marqué inactif. Faites ensuite tourner la clé de chaque appel d’offres ouvert.",
+      "reassignConfirmTitle": "Réattribuer la clé de {{person}} ?",
+      "reassignConfirmBody": "La clé passe de {{person}} à {{successor}}, et le PC de {{person}} est marqué inactif. Inscrivez ensuite le PC du nouveau titulaire.",
+      "deviceStatus": {
+        "active": "actif",
+        "inactive": "inactif"
+      },
+      "keyStatus": {
+        "issued": "émise",
+        "active": "active",
+        "suspended": "suspendue",
+        "revoked": "révoquée"
+      },
+      "reviewTitle": "PC à vérifier",
+      "reviewBody": "Ce PC a vu ces PC inscrits pour la première fois après la perte. Vérifiez chacun avec la personne qui connaît l’équipe. Ajoutez ceux que personne ne reconnaît aux PC que la reprise retire.",
+      "reviewNone": "Ce PC n’a vu aucun autre PC inscrit après la perte.",
+      "rotateConfirmTitle": "Faire tourner la clé de cet appel d’offres ?",
+      "rotateConfirmBody": "Retirés de cet appel d’offres : {{devices}}. Un PC retiré ne peut rien lire de nouveau, et ce qu’il a écrit que ce PC n’a pas synchronisé ne compte pas. Les PC actifs reçoivent la nouvelle clé.",
+      "rotateConfirmNone": "Aucun PC à retirer n’est indiqué. Les PC actifs reçoivent la nouvelle clé."
     },
     "alertsTitle": "Alertes opérationnelles intégrées (N-01 à N-20)",
     "alertsEmpty": "Aucune alerte intégrée enregistrée pour cet appel d’offres.",
@@ -754,8 +801,11 @@
         "lost": "Perdu",
         "withdrawn": "Retiré",
         "no_bid": "Sans suite / Non déposé"
-      }
-    }
+      },
+      "confirmTitle": "Clore {{tender}} ?",
+      "confirmBody": "Résultat : {{outcome}}. L’appel d’offres est clos et sa durée de conservation commence. Le résultat ne peut plus être modifié ensuite."
+    },
+    "headerFailed": "L’action n’a pas abouti. Réessayez."
   },
   "pilot": {
     "title": "Mesures du pilote",
@@ -832,7 +882,8 @@
       "pinned": "SHA-256 épinglé",
       "unpinned": "Non épinglé (refusé)"
     },
-    "sizeMb": "{{val}} Mo"
+    "sizeMb": "{{val}} Mo",
+    "exportFailed": "Le lot d’analyse n’a pas été exporté. Réessayez."
   },
   "error": {
     "title": "Cet écran n’a pas pu se charger",
@@ -951,7 +1002,8 @@
     "queuedNotice": "Ajouté à la file de Finition comme suggestion Externe (retenue sous C-09 jusqu’à vérification).",
     "copyButton": "Copier le brouillon",
     "copiedNotice": "Texte du brouillon copié dans le presse-papiers.",
-    "noRequirements": "Aucune exigence active disponible pour la rédaction."
+    "noRequirements": "Aucune exigence active disponible pour la rédaction.",
+    "copyFailed": "Le brouillon n’a pas été copié. Sélectionnez le texte et copiez-le vous-même."
   },
   "workpack": {
     "draftsTitle": "Brouillons de section du Work Pack (FR-86, C-11)",
@@ -1003,6 +1055,10 @@
     "joinIdLabel": "ID Work Pack (64 hex)",
     "joinButton": "Rejoindre et récupérer",
     "joinedNotice": "Work Pack {{title}} rejoint ({{id}}…).",
-    "joinFailed": "Impossible de rejoindre le Work Pack. Vérifiez l’ID à 64 hex, la connexion et l’octroi de clé."
+    "joinFailed": "Impossible de rejoindre le Work Pack. Vérifiez l’ID à 64 hex, la connexion et l’octroi de clé.",
+    "idCopyFailed": "L’ID n’a pas été copié. Le voici : {{id}}"
+  },
+  "confirm": {
+    "cancel": "Annuler"
   }
 }

@@ -1,13 +1,16 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, Suspense, useEffect, useRef, useState } from "react";
+import { type FormEvent, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import { CodeSymbols, type ErrorCode } from "../../bindings/schema";
+import { useArrival } from "../../shared/arrival";
+import { copyText } from "../../shared/clipboard";
 import { useApi } from "../../shared/core";
 import { Button } from "../../shared/ui/button";
-import { LABEL_TEXT_CLASS, TextArea, TextInput } from "../../shared/ui/field";
+import { CodeInput, Field, FileInput, LABEL_TEXT_CLASS, TextArea, TextInput } from "../../shared/ui/field";
 import { BlockedIcon } from "../../shared/ui/icons";
+import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 
 const MAX_DIRECTORY_BYTES = 64 * 1024;
@@ -52,12 +55,10 @@ function ThisPcKeys() {
   const { data } = useSuspenseQuery({ queryKey: ["this_pc"], queryFn: () => api.thisPc() });
   const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
   const copy = () =>
-    Promise.resolve()
-      .then(() => navigator.clipboard.writeText(data.public_keys))
-      .then(
-        () => setCopied("copied"),
-        () => setCopied("failed"),
-      );
+    copyText(data.public_keys).then(
+      () => setCopied("copied"),
+      () => setCopied("failed"),
+    );
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -193,12 +194,7 @@ function PinForm() {
           {t("enrol.pin.fileHint")}
         </p>
         {fieldError("file")}
-        <input
-          type="file"
-          {...describe("file")}
-          onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-          className="self-start rounded-sm text-sm file:mr-3 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:border-solid file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet aria-invalid:ring-2 aria-invalid:ring-nogo"
-        />
+        <FileInput {...describe("file")} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor={FIELD_IDS.code} className={LABEL_TEXT_CLASS}>
@@ -231,6 +227,7 @@ function PinForm() {
 
 export function EnrolScreen() {
   const { t } = useTranslation();
+  useArrival(t("enrol.title"));
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-[var(--screen-gap)]">
       <header className="flex flex-col gap-2">
@@ -272,13 +269,16 @@ function LicenceInstall() {
               setProblem(null);
               if (next) setNotice(next);
             })
-            .catch(() => setProblem(t("enrol.replace.failed")));
+            .catch(() => {
+              setNotice(null);
+              setProblem(t("enrol.replace.failed"));
+            });
         }}
       >
         {t("operations.gaps.licenceButton")}
       </Button>
-      {notice !== null && <p className="text-sm">{notice}</p>}
-      {problem !== null && <p role="alert">{problem}</p>}
+      <StatusRegion message={notice} />
+      <InlineAlert message={problem} />
     </div>
   );
 }
@@ -293,6 +293,9 @@ function ReplaceForm() {
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  const problemId = useId();
+  // The core refuses the four values as one, so the message belongs to each of them.
+  const refusedBy = problem === null ? undefined : problemId;
   const replace = useMutation({
     mutationFn: api.replaceAuthorityPc,
     onSuccess: () => {
@@ -320,34 +323,22 @@ function ReplaceForm() {
         );
       }}
     >
-      <label htmlFor="replace-directory" className={LABEL_TEXT_CLASS}>
-        {t("enrol.replace.file")}
-      </label>
-      <input
-        id="replace-directory"
-        type="file"
-        onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-        className="self-start rounded-sm text-sm file:mr-3 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:border-solid file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet"
-      />
-      <Fieldless label={t("enrol.replace.code")} value={code} onChange={setCode} />
-      <Fieldless label={t("enrol.replace.first")} value={first} onChange={setFirst} />
-      <Fieldless label={t("enrol.replace.second")} value={second} onChange={setSecond} />
+      <Field label={t("enrol.replace.file")} refusedBy={refusedBy}>
+        <FileInput onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+      </Field>
+      <Field label={t("enrol.replace.code")} refusedBy={refusedBy}>
+        <CodeInput value={code} onChange={(event) => setCode(event.target.value)} />
+      </Field>
+      <Field label={t("enrol.replace.first")} refusedBy={refusedBy}>
+        <CodeInput value={first} onChange={(event) => setFirst(event.target.value)} />
+      </Field>
+      <Field label={t("enrol.replace.second")} refusedBy={refusedBy}>
+        <CodeInput value={second} onChange={(event) => setSecond(event.target.value)} />
+      </Field>
       <Button type="submit" disabled={replace.isPending}>
         {t("enrol.replace.submit")}
       </Button>
-      {problem !== null && <p role="alert">{problem}</p>}
+      <InlineAlert id={problemId} message={problem} />
     </form>
-  );
-}
-
-function Fieldless({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
-  const id = label;
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className={LABEL_TEXT_CLASS}>
-        {label}
-      </label>
-      <TextInput id={id} value={value} onChange={(event) => onChange(event.target.value)} autoComplete="off" />
-    </div>
   );
 }

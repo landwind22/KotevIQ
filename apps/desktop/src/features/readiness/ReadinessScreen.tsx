@@ -18,6 +18,7 @@ import {
   formatPercent,
   formatPlainDate,
   formatShortDay,
+  formatSignedDeltaBp,
   formatWeight,
   type Language,
   tenderToday,
@@ -31,6 +32,7 @@ import { AlertIcon, BlockedIcon, GoIcon, NoGoIcon } from "../../shared/ui/icons"
 import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
+import { ScrollFrame } from "../../shared/ui/scroll";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 
 type FocusFilter = "all" | "gates" | "expired" | "needs_action" | "met" | "superseded";
@@ -64,7 +66,7 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
         <p className="text-ink-2 text-sm">{t("readiness.trendEmpty")}</p>
       ) : (
         <div className="flex flex-col gap-3">
-          <div className="overflow-x-auto">
+          <ScrollFrame label={t("readiness.trendTitle")}>
             <svg
               role="img"
               aria-label={t("readiness.trendCaption")}
@@ -119,7 +121,7 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
                 );
               })}
             </svg>
-          </div>
+          </ScrollFrame>
           <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {trend.map((pt) => (
               <li
@@ -231,7 +233,7 @@ function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng:
   return (
     <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[3fr_2fr]">
       <Panel title={t("readiness.documentsTitle")}>
-        <DataTable>
+        <DataTable caption={t("readiness.documentsTitle")}>
           <thead className="border-rule-strong border-b text-ink-2">
             <tr>
               <th scope="col" className={TH_CLASS}>
@@ -370,15 +372,13 @@ function ForecastAndAdvisory({ detail, desk, lng }: { detail: ReadinessDetail; d
         ) : (
           <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="border border-rule bg-paper px-3 py-2 text-xs">
-              <dt className="text-ink-2">{t("readiness.forecastTitle")}</dt>
+              <dt className="text-ink-2">{t("readiness.forecastVelocity")}</dt>
               <dd className="font-semibold text-sm">
-                {t("readiness.forecastVelocity", {
-                  val: `${forecast.velocity_bp_per_day >= 0 ? "+" : ""}${(forecast.velocity_bp_per_day / 100).toFixed(1)}%`,
-                })}
+                {t("readiness.forecastPerDay", { val: formatSignedDeltaBp(forecast.velocity_bp_per_day, lng) })}
               </dd>
             </div>
             <div className="border border-rule bg-paper px-3 py-2 text-xs">
-              <dt className="text-ink-2">{t("readiness.forecastProjected", { val: "" }).replace(": ", "")}</dt>
+              <dt className="text-ink-2">{t("readiness.forecastProjected")}</dt>
               <dd className="font-semibold text-sm">
                 {forecast.projected_bp_at_deadline !== null
                   ? formatPercent(forecast.projected_bp_at_deadline, lng)
@@ -386,7 +386,7 @@ function ForecastAndAdvisory({ detail, desk, lng }: { detail: ReadinessDetail; d
               </dd>
             </div>
             <div className="border border-rule bg-paper px-3 py-2 text-xs">
-              <dt className="text-ink-2">{t("readiness.forecastDaysToGo", { n: "" }).replace(": ", "")}</dt>
+              <dt className="text-ink-2">{t("readiness.forecastDaysToGo")}</dt>
               <dd className="font-semibold text-sm">
                 {forecast.estimated_days_to_go !== null ? formatCount(forecast.estimated_days_to_go, lng) : "—"}
               </dd>
@@ -478,7 +478,9 @@ function ForecastAndAdvisory({ detail, desk, lng }: { detail: ReadinessDetail; d
                     className="flex flex-wrap items-center justify-between gap-2 border border-rule bg-paper px-3 py-1.5"
                   >
                     <span className="font-medium">
-                      {req ? `Clause ${req.clause_ref ?? "?"} (p. ${req.page})` : cf.req_id.slice(0, 8)}
+                      {req
+                        ? t("explain.clause", { clause: req.clause_ref ?? "?", page: formatCount(req.page, lng) })
+                        : cf.req_id.slice(0, 8)}
                       {cf.blocks_gate ? ` · ${t("bucket.blocker")}` : ""}
                     </span>
                     <span className="font-mono font-semibold text-go">+{formatPercent(cf.score_impact_bp, lng)}</span>
@@ -609,7 +611,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
         {filtered.length === 0 ? (
           <p className="py-2 text-ink-2 text-sm">{t("readiness.noMatches")}</p>
         ) : (
-          <DataTable>
+          <DataTable caption={t("readiness.matrixTitle")}>
             <thead className="border-rule-strong border-b text-ink-2">
               <tr>
                 <th scope="col" className={TH_CLASS}>

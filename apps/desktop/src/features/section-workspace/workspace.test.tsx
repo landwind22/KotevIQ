@@ -168,12 +168,12 @@ describe("Section workspace", () => {
     if (!ltiRow) throw new Error("LTI row missing");
     await user.click(within(ltiRow).getByRole("button", { name: "Update status" }));
     await user.selectOptions(within(ltiRow).getByLabelText(/Status/), "met");
-    expect(await within(ltiRow).findByRole("alert")).toBeTruthy();
-    expect(within(ltiRow).getByRole("alert").textContent).toContain("FR-86");
+    await user.click(within(ltiRow).getByRole("button", { name: "Save status" }));
+    await waitFor(() => expect(within(ltiRow).getByRole("alert").textContent).toContain("FR-86"));
 
     await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
     expect(await screen.findByText("Published to Work Pack")).toBeTruthy();
-    await user.selectOptions(within(ltiRow).getByLabelText(/Status/), "met");
+    await user.click(within(ltiRow).getByRole("button", { name: "Save status" }));
     await waitFor(() => expect(within(ltiRow).getByRole("alert").textContent).toContain("Refused (C-04)"));
 
     // Search Hybrid Heritage for ISO 45001 and attach the renewed 2030 certificate -> closes HSE's open gate live!
@@ -205,6 +205,41 @@ describe("Section workspace", () => {
     );
     await user.click(within(hsePlanRow).getByRole("button", { name: "Add to Action Bucket" }));
     expect(await within(hsePlanRow).findByText("Missing item logged in the Action Bucket.")).toBeTruthy();
+  });
+
+  it("saves a status only on request, and gives the focus back to the button that opened the editor", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: leadWorld() });
+    await user.click(await screen.findByRole("button", { name: "Publish section to Work Pack" }));
+    await screen.findByText("Published to Work Pack");
+    const row = screen.getByText("State lost-time injury statistics for the last five years.").closest("li");
+    if (!row) throw new Error("LTI row missing");
+    const toggle = within(row).getByRole("button", { name: "Update status" });
+    await user.click(toggle);
+    const save = within(row).getByRole("button", { name: "Save status" });
+    expect(save).toHaveProperty("disabled", true);
+    await user.selectOptions(within(row).getByLabelText(/Status/), "not_met");
+    expect(core.calls.some((call) => call.command === "update_requirement_status")).toBe(false);
+    await user.click(save);
+    await waitFor(() => expect(within(row).queryByLabelText(/Status/)).toBeNull());
+    expect(core.calls.filter((call) => call.command === "update_requirement_status")).toHaveLength(1);
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("shows a status that a sync changed under an open editor, instead of offering the old one back", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    await renderApp({ world });
+    const quote = "State lost-time injury statistics for the last five years.";
+    const row = (await screen.findByText(quote)).closest("li");
+    const requirement = world.sections[world.session.key_id]?.requirements.find((r) => r.quote === quote);
+    if (!row || !requirement) throw new Error("LTI row missing");
+    await user.click(within(row).getByRole("button", { name: "Update status" }));
+    expect(within(row).getByLabelText<HTMLSelectElement>(/Status/).value).toBe("partly_met");
+    requirement.status = "not_met";
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    await waitFor(() => expect(within(row).getByLabelText<HTMLSelectElement>(/Status/).value).toBe("not_met"));
+    expect(within(row).getByRole("button", { name: "Save status" })).toHaveProperty("disabled", true);
   });
 
   it("c_19_hashes_a_local_evidence_file_client_side_and_attaches_only_its_sha256", async () => {

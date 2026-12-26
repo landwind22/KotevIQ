@@ -84,6 +84,8 @@ export interface MemoryWorld {
     redactions: number;
   } | null;
   appLockPasscode: string | null;
+  /** The PCs a take-over proposal lists as first seen after the loss. */
+  takeOverReview?: string[];
   heritageCorpus: Record<Department, WireHeritageHit[]>;
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
   today: string;
@@ -2215,7 +2217,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       return {
         keep_code: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S",
         removed: typeof args?.lost === "string" ? [args.lost] : [],
-        review: [],
+        review: world.takeOverReview ?? [],
       };
     },
     take_over: (args) => {

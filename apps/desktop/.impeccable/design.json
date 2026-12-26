@@ -509,7 +509,7 @@
       "refersTo": "button",
       "description": "The one button: outlined sheet, ink text; fills with ink when pressed.",
       "html": "<button class=\"ds-btn\" type=\"button\">Retry</button> <button class=\"ds-btn\" type=\"button\" aria-pressed=\"true\">Dark theme</button> <button class=\"ds-btn\" type=\"button\" disabled>Pin the Authority's key</button>",
-      "css": ".ds-btn{min-height:32px;padding:0 12px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font:inherit;font-size:.875rem;cursor:pointer}.ds-btn:hover{background:var(--paper)}.ds-btn:disabled{opacity:.6;cursor:not-allowed}.ds-btn[aria-pressed=true]{background:var(--ink);color:var(--sheet)}.ds-btn:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
+      "css": ".ds-btn{min-height:36px;padding:0 12px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font:inherit;font-size:.875rem;cursor:pointer}.ds-btn:hover{background:var(--paper)}.ds-btn:disabled{opacity:.6;cursor:not-allowed}.ds-btn[aria-pressed=true]{background:var(--ink);color:var(--sheet)}.ds-btn:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
     },
     {
       "name": "Verdict chips",
@@ -557,7 +557,7 @@
       "refersTo": "nav-link",
       "description": "One link per screen the role may open; current is filled ink.",
       "html": "<nav class=\"ds-nav\"><a aria-current=\"page\" href=\"#\">Authority Desk</a><a href=\"#\">Readiness detail</a><a href=\"#\">Final Polish</a></nav>",
-      "css": ".ds-nav{display:flex;flex-direction:column;gap:2px;width:13rem;padding:16px 12px;background:var(--sheet);border-right:1px solid var(--rule-strong)}.ds-nav a{min-height:32px;padding:6px 8px;border-radius:4px;color:var(--ink);font-size:.875rem;text-decoration:none}.ds-nav a:hover{background:var(--paper)}.ds-nav a[aria-current=page]{background:var(--ink);color:var(--sheet);font-weight:600}.ds-nav a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:2px;width:13.5rem;padding:16px 12px;background:var(--sheet);border-right:1px solid var(--rule-strong)}.ds-nav a{min-height:36px;padding:6px 8px;border-radius:4px;color:var(--ink);font-size:.875rem;text-decoration:none}.ds-nav a:hover{background:var(--paper)}.ds-nav a[aria-current=page]{background:var(--ink);color:var(--sheet);font-weight:600}.ds-nav a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
     },
     {
       "name": "Language select",
@@ -565,7 +565,7 @@
       "refersTo": "select",
       "description": "Native select in the header.",
       "html": "<label class=\"ds-field\">Language <select><option>English</option><option>Français</option></select></label>",
-      "css": ".ds-field{display:inline-flex;align-items:center;gap:8px;font-size:.875rem;color:var(--ink)}.ds-field select{min-height:32px;padding:0 8px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font:inherit}.ds-field select:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
+      "css": ".ds-field{display:inline-flex;align-items:center;gap:8px;font-size:.875rem;color:var(--ink)}.ds-field select{min-height:36px;padding:0 8px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font:inherit}.ds-field select:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
     },
     {
       "name": "External label",
@@ -589,7 +589,7 @@
       "refersTo": "select",
       "description": "Visible label, grey hint, red message in words when refused; codes in monospace with wide tracking.",
       "html": "<div class=\"ds-text\"><label for=\"code\">The Authority's code</label><p id=\"code-hint\">32 letters and digits, typed as you hear them.</p><p id=\"code-error\" class=\"ds-error\">The code has a typing error.</p><input id=\"code\" aria-describedby=\"code-hint code-error\" aria-invalid=\"true\" autocomplete=\"off\" spellcheck=\"false\"></div>",
-      "css": ".ds-text{display:flex;flex-direction:column;gap:4px;font-size:.875rem;color:var(--ink)}.ds-text label{font-weight:600}.ds-text p{margin:0;color:var(--ink-2)}.ds-text .ds-error{color:var(--nogo);font-weight:600}.ds-text input{min-height:32px;max-width:28rem;padding:0 8px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font-family:ui-monospace,monospace;letter-spacing:.05em}.ds-text input[aria-invalid=true]{border:2px solid var(--nogo)}.ds-text input:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
+      "css": ".ds-text{display:flex;flex-direction:column;gap:4px;font-size:.875rem;color:var(--ink)}.ds-text label{font-weight:600}.ds-text p{margin:0;color:var(--ink-2)}.ds-text .ds-error{color:var(--nogo);font-weight:600}.ds-text input{min-height:36px;max-width:28rem;padding:0 8px;border:1px solid var(--rule-strong);border-radius:4px;background:var(--sheet);color:var(--ink);font-family:ui-monospace,monospace;letter-spacing:.05em}.ds-text input[aria-invalid=true]{border:2px solid var(--nogo)}.ds-text input:focus-visible{outline:3px solid var(--focus);outline-offset:2px}"
     }
   ],
   "narrative": {
@@ -619,6 +619,11 @@
         "section": "colors"
       },
       {
+        "name": "The Ink Fill Rule",
+        "body": "Text on a Blueprint Ink fill carries `forced-color-adjust-none`. A contrast theme lays a plate in the page colour behind text, and without the class the label vanishes. axe does not report it; `contrast.test.ts` does.",
+        "section": "colors"
+      },
+      {
         "name": "The Tabular Rule",
         "body": "Every number is set in tabular figures (`font-variant-numeric: tabular-nums` on the root). Never turn it off for a number.",
         "section": "typography"
@@ -634,8 +639,13 @@
         "section": "layout"
       },
       {
+        "name": "The Wrap Rule",
+        "body": "A field or text block that shares a row is never narrower than 13rem or its column, whichever is smaller (`min-w-[min(100%,13rem)]`). It wraps; it does not shrink to nothing.",
+        "section": "layout"
+      },
+      {
         "name": "The One Lift Rule",
-        "body": "Only a surface that sits over the screen (the drawer) casts a shadow. Panels, tiles, chips and buttons never do.",
+        "body": "Only a drawer casts a shadow. Panels, tiles, chips and buttons never do, and a confirmation uses a 2px Border Rule edge instead.",
         "section": "elevation"
       }
     ],
@@ -650,7 +660,7 @@
     "donts": [
       "Don't use gauges, pie charts, radial progress or sparkline decoration; use bars, a line or a timeline.",
       "Don't add shadows to panels, tiles, chips or buttons.",
-      "Don't add a spinner for local reads; the store is on the PC.",
+      "Don't add a spinner for local reads; the store is on the PC. A screen that takes longer than 400 ms says so in words.",
       "Don't use red, amber, green or violet for decoration or emphasis.",
       "Don't invent a logo, a brand colour, customer names or claims; there is no brand yet.",
       "Don't translate or reword the approved privacy sentence in `src/shared/privacy.ts`."

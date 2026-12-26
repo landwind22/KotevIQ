@@ -42,7 +42,7 @@ function BlockedBanner({ desk }: { desk: AuthorityDesk }) {
           <BlockedIcon size={22} />
           {t("band.blocked")}
         </h2>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-[min(100%,13rem)] flex-1 flex-col gap-1">
           <p className="max-w-[var(--prose-measure)] font-medium">{t("desk.blocked.body", { n: gates.length })}</p>
           <ul className="flex max-w-[var(--prose-measure)] flex-col gap-1 text-sm">
             {gates.map(({ line, section }) => {

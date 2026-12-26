@@ -1,6 +1,6 @@
 // Every date, time and number the interface shows goes through here. Each formatter takes
 // an explicit IANA zone, so nothing ever renders in the browser's default zone.
-import { PlainDate, TzName, type UtcMillis } from "../../bindings/schema";
+import { PlainDate, TzName, UtcMillis } from "../../bindings/schema";
 import frenchZoneCities from "./zone-cities.fr.json";
 
 export type Language = "en" | "fr";
@@ -41,6 +41,36 @@ export function formatDayClock(at: UtcMillis | number, zone: TzName, lng: Langua
     hour: "2-digit",
     minute: "2-digit",
   }).format(at);
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** The clock on the wall in a zone, as a `datetime-local` input holds it: "2027-03-10T16:00". */
+export function wallTime(at: UtcMillis | number, zone: TzName): string {
+  // The Swedish form is the ISO one, with a space where the input wants a T.
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: zone, dateStyle: "short", timeStyle: "short" })
+    .format(at)
+    .replace(" ", "T");
+}
+
+/** What a typed wall time names in a zone. `twice` holds the earlier instant, which is the safe one for a deadline. */
+export type TypedTime = { kind: "once" | "twice"; at: UtcMillis } | { kind: "skipped" } | { kind: "unreadable" };
+
+/** Reads a `datetime-local` value as the wall time of a zone, across its clock changes. */
+export function readWallTime(local: string, zone: TzName): TypedTime {
+  // A browser reports a half-typed year as 0002, and Date.parse guesses at a half-typed date.
+  const asUtc = /^(19|20|21)\d\d-\d\d-\d\dT\d\d:\d\d$/.test(local) ? Date.parse(`${local}:00Z`) : Number.NaN;
+  if (Number.isNaN(asUtc)) return { kind: "unreadable" };
+  // A zone's offset a day either side covers both sides of any clock change near the typed time.
+  const offsets = new Set([-DAY, DAY].map((d) => Date.parse(`${wallTime(asUtc + d, zone)}:00Z`) - (asUtc + d)));
+  const [first, second] = [...offsets]
+    .map((offset) => asUtc - offset)
+    .filter((at) => wallTime(at, zone) === local)
+    .sort((a, b) => a - b);
+  if (first === undefined) return { kind: "skipped" };
+  return { kind: second === undefined ? "once" : "twice", at: UtcMillis.parse(first) };
 }
 
 /** The calendar date an instant falls on in a zone, as the core counts days (`date_in`). */
@@ -104,12 +134,26 @@ export function formatCount(n: number, lng: Language): string {
   return new Intl.NumberFormat(INTL_LOCALE[lng]).format(n);
 }
 
+/** A number at a fixed number of decimals: 0.812 shows "0.812" in en and "0,812" in fr. */
+export function formatFixed(value: number, digits: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
 /** Formats hundredths (e.g. 543 -> "5.43" in en, "5,43" in fr). */
 export function formatHundredths(hundredths: number, lng: Language): string {
+  return formatFixed(hundredths / 100, 2, lng);
+}
+
+/** A ratio in basis points at one decimal: 3000 shows "30.0%" in en and "30,0 %" in fr. */
+export function formatRatio(basisPoints: number, lng: Language): string {
   return new Intl.NumberFormat(INTL_LOCALE[lng], {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(hundredths / 100);
+    style: "percent",
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(basisPoints / 10_000);
 }
 
 /** Signed basis-point delta formatted as a localised percent (e.g. "+1.20%" / "+1,20 %"). */
@@ -130,10 +174,6 @@ export function formatShortDay(at: UtcMillis, zone: TzName, lng: Language): stri
     month: "short",
   }).format(at);
 }
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
 
 export type Countdown =
   | { kind: "days"; days: number; hours: number }

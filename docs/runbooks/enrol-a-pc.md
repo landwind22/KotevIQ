@@ -62,8 +62,8 @@ You need:
    on it at once and name the old PC as removed. The rotation keeps exactly the old PC's events
    the Authority's PC holds, so what was not pulled before the rotation counts for nothing
    ([ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md)). The rotation
-   grants the new PC every epoch. On the Operations screen, type the old PC and select
-   **Rotate tender key**.
+   grants the new PC every epoch. On the Operations screen, type the old PC's device ID and select
+   **Rotate tender key**. Check the device ID in the question and select **Rotate tender key** again.
 2. If the PC is an addition and no PC leaves, on the Operations screen select **Grant the keys
    in use to every active PC**.
 3. Select **Sync Work Pack** on the Authority's PC, then on the new PC.

@@ -122,6 +122,48 @@
   }
 }
 
+/* A stronger edge and no second text tone, for a person who asked the system for more contrast. */
+@media (prefers-contrast: more) {
+  :root {
+    --ink-2: var(--ink);
+    --rule: var(--rule-strong);
+    --rule-strong: var(--ink);
+  }
+}
+
+/*
+ * Windows contrast themes. The browser keeps a system colour and replaces any other, so the fills
+ * that carry meaning (current link, pressed toggle, readiness bar, chart marks) survive only here.
+ * It also lays a Canvas plate behind text, so text on an ink fill needs forced-color-adjust-none.
+ */
+@media (forced-colors: active) {
+  :root {
+    --paper: Canvas;
+    --sheet: Canvas;
+    --ink: CanvasText;
+    --ink-2: CanvasText;
+    --rule: CanvasText;
+    --rule-strong: CanvasText;
+    --focus: Highlight;
+    --go: CanvasText;
+    --go-wash: Canvas;
+    --mid: CanvasText;
+    --mid-wash: Canvas;
+    --nogo: CanvasText;
+    --nogo-wash: Canvas;
+    --ext: CanvasText;
+    --ext-wash: Canvas;
+  }
+}
+
+/* Paper is a light sheet whatever theme the screen is in. */
+@media print {
+  :root,
+  :root[data-theme] {
+    color-scheme: light;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-fast: 0ms;
@@ -162,6 +204,8 @@
     color: var(--ink);
     font-family: var(--font-sans);
     font-size: 100%;
+    /* Keeps a control the keyboard reaches clear of a panel's sticky outcome line (WCAG 2.4.11). */
+    scroll-padding-block: 4rem;
     line-height: var(--body-leading);
     letter-spacing: var(--body-tracking);
     font-optical-sizing: auto;

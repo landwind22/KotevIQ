@@ -6,6 +6,7 @@ import { useApi } from "../../shared/core";
 import {
   asLanguage,
   formatCount,
+  formatFixed,
   formatHundredths,
   formatPercent,
   formatPlainDate,
@@ -81,7 +82,7 @@ function UsefulForgottenSection({ metrics, lng }: { metrics: PilotMetrics; lng: 
           {t("pilot.legendNotUseful")}
         </span>
       </p>
-      <DataTable>
+      <DataTable caption={t("pilot.usefulTitle")}>
         <thead className="border-rule-strong border-b text-ink-2">
           <tr>
             <th scope="col" className={TH_CLASS}>
@@ -233,7 +234,9 @@ function EvaluatorAgreementSection({
 
   const s = metrics.evaluator_summary;
   const kappaDisplay =
-    s.cohens_kappa_thousandths !== null ? (s.cohens_kappa_thousandths / 1000).toFixed(3) : t("pilot.notApplicable");
+    s.cohens_kappa_thousandths !== null
+      ? formatFixed(s.cohens_kappa_thousandths / 1000, 3, lng)
+      : t("pilot.notApplicable");
 
   return (
     <Panel title={t("pilot.agreementTitle")}>
@@ -249,7 +252,7 @@ function EvaluatorAgreementSection({
         </p>
       )}
       {metrics.evaluator_agreement.length > 0 && (
-        <DataTable>
+        <DataTable caption={t("pilot.agreementTitle")}>
           <thead className="border-rule-strong border-b text-ink-2">
             <tr>
               <th scope="col" className={TH_CLASS}>
@@ -382,7 +385,7 @@ function OperationalAndTelemetrySection({ metrics, lng }: { metrics: PilotMetric
         {metrics.ai_telemetry.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("pilot.telemetryEmpty")}</p>
         ) : (
-          <DataTable>
+          <DataTable caption={t("pilot.telemetryTitle")}>
             <thead className="border-rule-strong border-b text-ink-2">
               <tr>
                 <th scope="col" className={TH_CLASS}>
@@ -434,6 +437,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
   const lng = asLanguage(i18n.language);
   const api = useApi();
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const { data: metrics } = useSuspenseQuery({
     queryKey: ["pilot-metrics", tenderId],
@@ -449,9 +453,14 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
           ? JSON.stringify(bundle, null, 2)
           : `${bundle.payload}\n# sha256=${bundle.payload_sha256}\n# signature_ed25519_hex=${bundle.signature_hex}\n`;
       downloadBundle(`koteviq-analytics-${tenderId.slice(0, 8)}.${bundle.format}`, mime, fileContent);
+      setExportError(null);
       setExportNotice(
         t("pilot.exportDone", { fmt: bundle.format.toUpperCase(), hash: bundle.payload_sha256.slice(0, 12) }),
       );
+    },
+    onError: () => {
+      setExportNotice(null);
+      setExportError(t("pilot.exportFailed"));
     },
   });
 
@@ -482,6 +491,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
       </header>
 
       <StatusRegion tone="go" message={exportNotice} />
+      <InlineAlert message={exportError} />
 
       <div className="border border-mid bg-mid-wash px-4 py-3 text-ink text-sm">
         <p className="max-w-[var(--prose-measure)]">{metrics.dataset_note}</p>
@@ -498,7 +508,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
         {metrics.dept_roi_rollups.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("pilot.roiRollupEmpty")}</p>
         ) : (
-          <DataTable>
+          <DataTable caption={t("pilot.roiRollupTitle")}>
             <thead className="border-rule-strong border-b text-ink-2">
               <tr>
                 <th scope="col" className={TH_CLASS}>
@@ -541,7 +551,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
       <OperationalAndTelemetrySection metrics={metrics} lng={lng} />
 
       <Panel title={t("pilot.benchTitle")}>
-        <DataTable>
+        <DataTable caption={t("pilot.benchTitle")}>
           <thead className="border-rule-strong border-b text-ink-2">
             <tr>
               <th scope="col" className={TH_CLASS}>
@@ -579,7 +589,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
       </Panel>
 
       <Panel title={t("pilot.modelsTitle")}>
-        <DataTable>
+        <DataTable caption={t("pilot.modelsTitle")}>
           <thead className="border-rule-strong border-b text-ink-2">
             <tr>
               <th scope="col" className={TH_CLASS}>
@@ -641,8 +651,8 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
 
 function formatCalibration(run: PilotMetrics["benchmark_runs"][number], lng: Language, naLabel: string): string {
   if (run.brier_bp === null && run.ece_bp === null && run.macro_f1_bp === null) return naLabel;
-  const brier = run.brier_bp === null ? "—" : (run.brier_bp / 10_000).toFixed(3);
-  const ece = run.ece_bp === null ? "—" : (run.ece_bp / 10_000).toFixed(3);
+  const brier = run.brier_bp === null ? "—" : formatFixed(run.brier_bp / 10_000, 3, lng);
+  const ece = run.ece_bp === null ? "—" : formatFixed(run.ece_bp / 10_000, 3, lng);
   const f1 = run.macro_f1_bp === null ? "—" : formatPercent(run.macro_f1_bp, lng);
   return `${brier} / ${ece} / ${f1}`;
 }

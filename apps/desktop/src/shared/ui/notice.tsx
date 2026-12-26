@@ -1,15 +1,28 @@
 import { BlockedIcon, GoIcon } from "./icons";
 
 /** Always-mounted live error region (WCAG 4.1.3) pairing word + shape + colour. */
-export function InlineAlert({ message }: { message: string | null }) {
+export function InlineAlert({ id, message }: { id?: string; message: string | null }) {
   return (
-    <div role="alert" aria-live="assertive">
+    <div id={id} role="alert" aria-live="assertive">
       {message && (
         <p className="inline-flex max-w-[var(--prose-measure)] items-center gap-2 border-2 border-nogo bg-nogo-wash px-3 py-2 font-semibold text-nogo text-sm">
           <BlockedIcon />
           <span>{message}</span>
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * One panel's outcome line, kept at the foot of the window while any of the panel is on screen, for a
+ * panel whose buttons sit screens away from its end.
+ */
+export function PanelFeedback({ notice, error }: { notice: string | null; error: string | null }) {
+  return (
+    <div className="sticky bottom-0 bg-sheet">
+      <StatusRegion message={notice} />
+      <InlineAlert message={error} />
     </div>
   );
 }

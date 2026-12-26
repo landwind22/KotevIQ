@@ -172,6 +172,18 @@ describe("Alerts and delivery screen", () => {
     expect(screen.getByLabelText("Email address")).toHaveProperty("value", "authority@example.test");
   });
 
+  it("n_01_says_so_when_the_alert_addresses_are_refused", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    await renderApp({ world, path: ALERTS });
+    const zone = await screen.findByLabelText("Your IANA time zone");
+    await user.clear(zone);
+    await user.type(zone, " ");
+    await user.click(screen.getByRole("button", { name: "Save alert addresses" }));
+    expect(await screen.findByText(/The alert addresses were not saved/)).toBeTruthy();
+    expect(screen.queryByText(/Alert addresses saved/)).toBeNull();
+  });
+
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
       const { missingKeys, unmount } = await renderApp({ path: ALERTS, language });

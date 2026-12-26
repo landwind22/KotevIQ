@@ -1,15 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ErrorComponentProps, Link, Outlet, useNavigate, useRouter } from "@tanstack/react-router";
-import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useState } from "react";
+import {
+  type ErrorComponentProps,
+  Link,
+  Outlet,
+  useLocation,
+  useNavigate,
+  useParams,
+  useRouter,
+} from "@tanstack/react-router";
+import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContractError, CoreRefusal } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
 import { CodeSymbols, TenderId } from "../bindings/schema";
+import { ScreenLoading, useArrival } from "../shared/arrival";
 import { useApi, useNow, useSampleController, useSession } from "../shared/core";
+import { rememberLanguage } from "../shared/i18n";
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { Button } from "../shared/ui/button";
-import { Field, SelectInput, TextInput } from "../shared/ui/field";
+import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../shared/ui/notice";
 import { SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
@@ -30,10 +40,8 @@ function SyncIndicator() {
     onSuccess: (result) => {
       setSyncError(null);
       queryClient.setQueryData(["sync"], result.sync);
-      void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
-      void queryClient.invalidateQueries({ queryKey: ["desk"] });
-      void queryClient.invalidateQueries({ queryKey: ["my-section"] });
-      void queryClient.invalidateQueries({ queryKey: ["operations"] });
+      // A pull can change any screen, so every reply but this one is read again.
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "sync" });
       setSyncNotice(
         result.offline
           ? t("header.syncOffline")
@@ -117,7 +125,7 @@ function SyncIntegrityBanner() {
     <div
       role="alert"
       aria-label={t("header.syncAlert.label")}
-      className="flex flex-wrap items-center gap-x-5 gap-y-1 border-nogo border-b-2 bg-nogo-wash px-6 py-2 text-ink text-sm"
+      className="flex flex-wrap items-center gap-x-5 gap-y-1 border-nogo border-b-2 bg-nogo-wash px-4 py-2 md:px-6 text-ink text-sm"
     >
       {alerts.map((message) => (
         <p key={message} className="inline-flex items-center gap-1.5 font-medium">
@@ -159,13 +167,13 @@ function SampleBar() {
   return (
     <section
       aria-label={t("sample.region")}
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-rule-strong border-b bg-paper px-6 py-2 text-xs"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-rule-strong border-b bg-paper px-4 py-2 text-xs md:px-6 print:hidden"
     >
       <span className="inline-flex items-center gap-1.5 rounded-sm border border-rule-strong bg-sheet px-2 py-0.5 font-semibold text-ink">
         {t("sample.badge")}
       </span>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="flex items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           <label htmlFor={scenarioId} className="font-medium text-ink-2">
             {t("sample.scenario")}
           </label>
@@ -185,7 +193,7 @@ function SampleBar() {
             ))}
           </SelectInput>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           <label htmlFor={personaId} className="font-medium text-ink-2">
             {t("sample.persona")}
           </label>
@@ -237,7 +245,11 @@ function LanguageSelect() {
         id={langId}
         surface="sheet"
         value={asLanguage(i18n.language)}
-        onChange={(e) => i18n.changeLanguage(asLanguage(e.target.value))}
+        onChange={(e) => {
+          const next = asLanguage(e.target.value);
+          rememberLanguage(next);
+          void i18n.changeLanguage(next);
+        }}
       >
         <option value="en" lang="en">
           English
@@ -299,28 +311,42 @@ function Nav() {
   const navigate = useNavigate();
   const wpSelectId = useId();
   const { data: overview } = useQuery({ queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() });
-  const tenderId = session.current_tender_id;
+  // The session names the newest tender, which is not always the one that is open.
+  const open = useParams({ strict: false, select: (params) => params.tenderId });
+  const tenderId = open ?? session.current_tender_id;
   const workpacks = overview?.workpacks ?? [];
   const defaultScreen = SCREENS_BY_ROLE[session.role][0];
+  const [nextTender, setNextTender] = useState<TenderId | null>(null);
+  const links = useRef<HTMLUListElement>(null);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the current link moves when the path does.
+  useEffect(() => {
+    links.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [pathname]);
   return (
     <nav
       aria-label={t("app.screens")}
-      className="flex flex-wrap items-center gap-x-6 gap-y-2 border-rule-strong border-b bg-sheet px-3 py-2 md:flex-col md:flex-nowrap md:items-stretch md:gap-6 md:border-r md:border-b-0 md:py-4"
+      className="flex flex-wrap items-center gap-x-6 gap-y-2 border-rule-strong border-b bg-sheet px-3 py-2 md:sticky md:top-0 md:h-dvh md:flex-col md:flex-nowrap md:items-stretch md:gap-6 md:self-start md:overflow-y-auto md:border-r md:border-b-0 md:py-4 print:hidden"
     >
       <p className="px-2 font-semibold text-lg tracking-tight">{t("app.name")}</p>
       {workpacks.length > 1 && tenderId !== null && (
-        <div className="flex flex-col gap-1 px-2 text-xs">
+        <form
+          className="flex min-w-0 flex-col gap-1 px-2 text-xs"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (nextTender === null) return;
+            void navigate({ to: `/tenders/$tenderId/${defaultScreen}`, params: { tenderId: nextTender } });
+            setNextTender(null);
+          }}
+        >
           <label htmlFor={wpSelectId} className="font-medium text-ink-2">
             {t("header.workpackLabel")}
           </label>
           <SelectInput
             id={wpSelectId}
             surface="sheet"
-            value={tenderId}
-            onChange={(e) => {
-              const nextId = e.target.value as TenderId;
-              void navigate({ to: `/tenders/$tenderId/${defaultScreen}`, params: { tenderId: nextId } });
-            }}
+            value={nextTender ?? tenderId}
+            onChange={(e) => setNextTender(e.target.value as TenderId)}
           >
             {workpacks.map((wp) => (
               <option key={wp.tender_id} value={wp.tender_id}>
@@ -328,16 +354,20 @@ function Nav() {
               </option>
             ))}
           </SelectInput>
-        </div>
+          {nextTender !== null && nextTender !== tenderId && <Button type="submit">{t("workpack.openButton")}</Button>}
+        </form>
       )}
       {tenderId !== null && (
-        <ul className="flex flex-wrap gap-1 md:flex-col">
+        <ul
+          ref={links}
+          className="order-1 -mx-1.5 flex w-[calc(100%+0.75rem)] gap-1 overflow-x-auto p-1.5 md:order-none md:mx-0 md:w-auto md:flex-col md:overflow-visible md:p-0"
+        >
           {SCREENS_BY_ROLE[session.role].map((screen) => (
-            <li key={screen}>
+            <li key={screen} className="shrink-0">
               <Link
                 to={`/tenders/$tenderId/${screen}`}
                 params={{ tenderId }}
-                className="flex min-h-[var(--control-min-h)] items-center rounded-sm px-2.5 py-1.5 text-sm hover:bg-paper aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-sheet"
+                className="flex min-h-[var(--control-min-h)] items-center rounded-sm px-2.5 py-1.5 text-sm hover:bg-paper aria-[current=page]:bg-ink aria-[current=page]:font-semibold aria-[current=page]:text-sheet aria-[current=page]:forced-color-adjust-none"
               >
                 {t(SCREEN_LABEL[screen])}
               </Link>
@@ -345,7 +375,7 @@ function Nav() {
           ))}
         </ul>
       )}
-      <p className="px-2 text-ink-2 text-xs md:mt-auto">
+      <p className="ml-auto px-2 text-ink-2 text-xs md:mt-auto md:ml-0">
         {t("header.signedIn", { person: session.person, role: t(`role.${session.role}`) })}
       </p>
     </nav>
@@ -355,7 +385,7 @@ function Nav() {
 export function Shell() {
   const { t } = useTranslation();
   return (
-    <div className="grid min-h-screen grid-rows-[auto_1fr] md:grid-cols-[var(--shell-rail-w)_1fr] md:grid-rows-none">
+    <div className="grid min-h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] md:grid-cols-[var(--shell-rail-w)_1fr] md:grid-rows-none">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[var(--z-skip)] focus:bg-sheet focus:p-2"
@@ -365,24 +395,22 @@ export function Shell() {
       <Nav />
       <div className="flex min-w-0 flex-col">
         <SampleBar />
-        <header className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
+        <header className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-4 py-2 md:px-6 print:hidden">
           <PinnedAuthorityCode />
           <SyncIndicator />
           <LanguageSelect />
           <ThemeToggle />
         </header>
         <SyncIntegrityBanner />
-        <RepinForm />
-        <WipeHeritageIndex />
-        <DestroyLocalData />
-        <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
+        <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 focus:outline-none md:px-6">
           <div className="mx-auto w-full max-w-[var(--shell-max-w)]">
-            <Suspense fallback={null}>
+            <Suspense fallback={<ScreenLoading />}>
               <Outlet />
             </Suspense>
           </div>
         </main>
-        <footer className="border-rule-strong border-t px-6 py-2 text-ink-2 text-xs">
+        <ThisPc />
+        <footer className="border-rule-strong border-t px-4 py-2 text-ink-2 text-xs md:px-6">
           <p lang="en" className="max-w-[var(--prose-measure)]">
             {APPROVED_PRIVACY_WORDING}
           </p>
@@ -392,12 +420,43 @@ export function Shell() {
   );
 }
 
+/** What an administrator does to this PC once in its life. It sits below every screen's work, not above it. */
+function ThisPc() {
+  const { t } = useTranslation();
+  const headingId = useId();
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="border-rule-strong border-t bg-sheet px-4 py-2 md:px-6 print:hidden"
+    >
+      <h2 id={headingId} className="font-medium text-ink-2 text-xs">
+        {t("header.thisPc")}
+      </h2>
+      <RepinForm />
+      <WipeHeritageIndex />
+      <DestroyLocalData />
+    </section>
+  );
+}
+
+function Maintenance({ title, children }: { title: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="border-rule border-b last:border-b-0" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="min-h-[var(--control-min-h)] cursor-pointer content-center font-semibold text-sm">
+        {title}
+      </summary>
+      {open && <div className="pt-1 pb-3">{children}</div>}
+    </details>
+  );
+}
+
 function PinnedAuthorityCode() {
   const { t } = useTranslation();
   const api = useApi();
   const { data } = useQuery({ queryKey: ["pinned-authority-code"], queryFn: () => api.pinnedAuthorityCode() });
   if (!data) return null;
-  return <p className="mr-auto font-mono text-sm">{t("header.pinnedCode", { code: data })}</p>;
+  return <p className="mr-auto font-mono text-xs">{t("header.pinnedCode", { code: data })}</p>;
 }
 
 function WipeHeritageIndex() {
@@ -406,7 +465,7 @@ function WipeHeritageIndex() {
   const [confirm, setConfirm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const refusalId = useId();
   const queryClient = useQueryClient();
   const wipe = useMutation({
     mutationFn: () => api.wipeHeritageIndex(),
@@ -421,36 +480,33 @@ function WipeHeritageIndex() {
     },
   });
   return (
-    <details
-      className="border-rule border-b bg-sheet px-6 py-2"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="cursor-pointer font-semibold text-sm">{t("workspace.wipeIndex")}</summary>
-      {open && (
-        <form
-          className="mt-2 flex flex-wrap items-end gap-3"
-          aria-label={t("workspace.wipeIndex")}
-          onSubmit={(event: FormEvent) => {
-            event.preventDefault();
-            if (confirm.trim() !== "WIPE") {
-              setNotice(null);
-              setErrorMsg(t("workspace.wipeRefused"));
-              return;
-            }
-            wipe.mutate();
-          }}
+    <Maintenance title={t("workspace.wipeIndex")}>
+      <form
+        className="flex flex-wrap items-end gap-3"
+        aria-label={t("workspace.wipeIndex")}
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          if (confirm.trim() !== "WIPE") {
+            setNotice(null);
+            setErrorMsg(t("workspace.wipeRefused"));
+            return;
+          }
+          wipe.mutate();
+        }}
+      >
+        <Field
+          label={t("workspace.wipeConfirmLabel")}
+          refusedBy={errorMsg === t("workspace.wipeRefused") ? refusalId : undefined}
         >
-          <Field label={t("workspace.wipeConfirmLabel")}>
-            <TextInput value={confirm} onChange={(event) => setConfirm(event.target.value)} />
-          </Field>
-          <Button type="submit" disabled={wipe.isPending}>
-            {t("workspace.wipeIndex")}
-          </Button>
-          {notice !== null && <StatusRegion message={notice} />}
-          <InlineAlert message={errorMsg} />
-        </form>
-      )}
-    </details>
+          <CodeInput value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+        </Field>
+        <Button type="submit" disabled={wipe.isPending}>
+          {t("workspace.wipeIndex")}
+        </Button>
+        <StatusRegion message={notice} />
+        <InlineAlert id={refusalId} message={errorMsg} />
+      </form>
+    </Maintenance>
   );
 }
 
@@ -460,7 +516,6 @@ function DestroyLocalData() {
   const [confirm, setConfirm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
   const destroy = useMutation({
     mutationFn: () => api.destroyLocalData({ confirm: confirm.trim() }),
     onSuccess: () => {
@@ -473,31 +528,25 @@ function DestroyLocalData() {
     },
   });
   return (
-    <details
-      className="border-rule border-b bg-sheet px-6 py-2"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="cursor-pointer font-semibold text-sm">{t("header.destroyTitle")}</summary>
-      {open && (
-        <form
-          className="mt-2 flex flex-wrap items-end gap-3"
-          aria-label={t("header.destroyTitle")}
-          onSubmit={(event: FormEvent) => {
-            event.preventDefault();
-            destroy.mutate();
-          }}
-        >
-          <Field label={t("header.destroyConfirmLabel")}>
-            <TextInput value={confirm} onChange={(event) => setConfirm(event.target.value)} />
-          </Field>
-          <Button type="submit" disabled={destroy.isPending}>
-            {t("header.destroyButton")}
-          </Button>
-          <StatusRegion message={notice} />
-          <InlineAlert message={errorMsg} />
-        </form>
-      )}
-    </details>
+    <Maintenance title={t("header.destroyTitle")}>
+      <form
+        className="flex flex-wrap items-end gap-3"
+        aria-label={t("header.destroyTitle")}
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault();
+          destroy.mutate();
+        }}
+      >
+        <Field label={t("header.destroyConfirmLabel")}>
+          <CodeInput value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+        </Field>
+        <Button type="submit" disabled={destroy.isPending}>
+          {t("header.destroyButton")}
+        </Button>
+        <StatusRegion message={notice} />
+        <InlineAlert message={errorMsg} />
+      </form>
+    </Maintenance>
   );
 }
 
@@ -509,7 +558,8 @@ function RepinForm() {
   const [code, setCode] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const errorId = useId();
+  const refusedBy = errorMsg === null ? undefined : errorId;
   const pin = useMutation({
     mutationFn: api.confirmRepin,
     onSuccess: () => {
@@ -533,27 +583,21 @@ function RepinForm() {
     pin.mutate({ directory: await file.arrayBuffer(), fingerprintCode: symbols.data });
   };
   return (
-    <details
-      className="border-rule border-b bg-sheet px-6 py-2"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="cursor-pointer font-semibold text-sm">{t("header.repinTitle")}</summary>
-      {open && (
-        <form onSubmit={submit} className="mt-2 flex flex-wrap items-end gap-3" aria-label={t("header.repinTitle")}>
-          <Field label={t("header.repinDirectoryLabel")}>
-            <TextInput type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-          </Field>
-          <Field label={t("header.repinCodeLabel")}>
-            <TextInput value={code} onChange={(event) => setCode(event.target.value)} />
-          </Field>
-          <Button type="submit" disabled={pin.isPending}>
-            {t("header.repinButton")}
-          </Button>
-          <StatusRegion message={notice} />
-          <InlineAlert message={errorMsg} />
-        </form>
-      )}
-    </details>
+    <Maintenance title={t("header.repinTitle")}>
+      <form onSubmit={submit} className="flex flex-wrap items-end gap-3" aria-label={t("header.repinTitle")}>
+        <Field label={t("header.repinDirectoryLabel")} refusedBy={refusedBy}>
+          <FileInput onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+        </Field>
+        <Field label={t("header.repinCodeLabel")} refusedBy={refusedBy}>
+          <CodeInput value={code} onChange={(event) => setCode(event.target.value)} />
+        </Field>
+        <Button type="submit" disabled={pin.isPending}>
+          {t("header.repinButton")}
+        </Button>
+        <StatusRegion message={notice} />
+        <InlineAlert id={errorId} message={errorMsg} />
+      </form>
+    </Maintenance>
   );
 }
 
@@ -566,6 +610,8 @@ export function NoTender() {
   const [joinId, setJoinId] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joinNotice, setJoinNotice] = useState<string | null>(null);
+  const joinErrorId = useId();
+  useArrival(t("noTender.title"));
 
   const joinMutation = useMutation({
     mutationFn: (rawId: string) => api.joinWorkpack({ tenderId: TenderId.parse(rawId.trim().toLowerCase()) }),
@@ -605,14 +651,17 @@ export function NoTender() {
       <form onSubmit={handleJoin} className="flex flex-col gap-3 border border-rule-strong bg-sheet p-4">
         <h2 className="font-semibold text-sm">{t("noTender.joinTitle")}</h2>
         <div className="flex flex-wrap items-end gap-3">
-          <Field label={t("noTender.joinIdLabel")} className="min-w-0 flex-1">
-            <TextInput
-              type="text"
+          <Field
+            label={t("noTender.joinIdLabel")}
+            refusedBy={joinError === null ? undefined : joinErrorId}
+            className="min-w-[min(100%,13rem)] flex-1"
+          >
+            <CodeInput
               value={joinId}
               onChange={(e) => setJoinId(e.target.value)}
               maxLength={64}
               placeholder="01010101…"
-              className="w-full font-mono text-xs"
+              className="w-full"
             />
           </Field>
           <Button type="submit" disabled={joinMutation.isPending}>
@@ -620,7 +669,7 @@ export function NoTender() {
           </Button>
         </div>
         <StatusRegion tone="go" message={joinNotice} />
-        <InlineAlert message={joinError} />
+        <InlineAlert id={joinErrorId} message={joinError} />
       </form>
     </section>
   );
@@ -635,6 +684,10 @@ export function LockScreen() {
   const headingId = useId();
   const [passcode, setPasscode] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const feedbackId = useId();
+  useArrival(t("lockScreen.title"));
+  // Whatever route led here, no reply read and no share or passcode sent before the lock outlives it.
+  useEffect(() => queryClient.clear(), [queryClient]);
 
   const unlockMutation = useMutation({
     mutationFn: (code: string) => api.appLockAction({ action: "unlock", passcode: code, timeoutMinutes: null }),
@@ -666,14 +719,14 @@ export function LockScreen() {
       </div>
       <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("lockScreen.body")}</p>
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-        <Field label={t("operations.lock.unlockLabel")}>
+        <Field label={t("operations.lock.unlockLabel")} refusedBy={feedback === null ? undefined : feedbackId}>
           <TextInput
             type="password"
+            autoComplete="current-password"
             value={passcode}
             onChange={(e) => setPasscode(e.target.value)}
             minLength={8}
             required
-            aria-invalid={feedback !== null}
           />
         </Field>
         <div>
@@ -682,13 +735,14 @@ export function LockScreen() {
           </Button>
         </div>
       </form>
-      <InlineAlert message={feedback} />
+      <InlineAlert id={feedbackId} message={feedback} />
     </section>
   );
 }
 
 export function ErrorScreen({ error }: ErrorComponentProps) {
   const { t } = useTranslation();
+  useArrival(t("error.title"));
   const router = useRouter();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -696,9 +750,7 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
   useEffect(() => {
     if (isLocked) {
       void queryClient.cancelQueries();
-      void navigate({ to: "/locked", replace: true }).then(() => {
-        queryClient.removeQueries();
-      });
+      void navigate({ to: "/locked", replace: true });
     }
   }, [isLocked, navigate, queryClient]);
   if (isLocked) return null;
@@ -721,7 +773,7 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
 export function BareShell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-dvh flex-col">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[var(--z-skip)] focus:bg-sheet focus:p-2"
@@ -729,17 +781,17 @@ export function BareShell({ children }: { children: ReactNode }) {
         {t("app.skip")}
       </a>
       <SampleBar />
-      <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-6 py-2">
+      <header className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-rule-strong border-b bg-sheet px-4 py-2 md:px-6">
         <p className="font-semibold text-lg tracking-tight">{t("app.name")}</p>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <LanguageSelect />
           <ThemeToggle />
         </div>
       </header>
-      <main id="main" tabIndex={-1} className="flex-1 px-6 py-5 focus:outline-none">
+      <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 focus:outline-none md:px-6">
         <div className="mx-auto w-full max-w-[var(--shell-max-w)]">{children}</div>
       </main>
-      <footer className="border-rule-strong border-t px-6 py-2 text-ink-2 text-xs">
+      <footer className="border-rule-strong border-t px-4 py-2 md:px-6 text-ink-2 text-xs">
         <p lang="en" className="max-w-[var(--prose-measure)]">
           {APPROVED_PRIVACY_WORDING}
         </p>

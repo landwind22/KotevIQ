@@ -69,6 +69,7 @@ it.
 | [ADR-0056](ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md) | Place Sia decentralized blob storage behind the hosted Work Pack API's `Store` seam, not directly in the desktop client | accepted | lead, not reviewed |
 | [ADR-0057](ADR-0057-adopt-bge-m3-for-local-semantic-search.md) | Adopt BAAI/bge-m3 (MIT) at native 1,024 dimensions for local semantic search | accepted | lead, not reviewed |
 | [ADR-0058](ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md) | Complete Milestones 1–4: pilot wiring, field security UI, eval & AIBOM, chunked AEAD, PQ grant agility, and Sia S3d storage | accepted | lead, not reviewed |
+| [ADR-0059](ADR-0059-the-window-reads-a-time-in-its-own-zone-asks-before-an-act-it-cannot-take-back-and-asks-the-core-before-every-screen.md) | The window reads a time in its own zone, asks before an act it cannot take back, and asks the core before every screen | accepted | lead, not reviewed |
 
 ## Write a new record
 

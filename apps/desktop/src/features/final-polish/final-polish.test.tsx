@@ -1,9 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, sampleWorld } from "../../bindings/memory";
 import { buildScenarioWorld } from "../../bindings/sample-scenarios";
-import { expectNoAxeViolations, renderApp } from "../../test/render";
+import { answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const POLISH = `/tenders/${ids.tender}/final-polish`;
 
@@ -32,6 +32,18 @@ describe("Final Polish screen", () => {
     // Rejecting the blocked suggestion works and updates progress count.
     await user.click(within(inspector).getByRole("button", { name: "Reject insertion" }));
     await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
+  });
+
+  it("c_10_a_held_key_decides_one_suggestion_and_not_the_ones_after_it", async () => {
+    const { core } = await renderApp({ path: POLISH });
+    await screen.findByRole("region", { name: "Suggestion review and provenance" });
+    fireEvent.keyDown(window, { key: "a", repeat: true });
+    fireEvent.keyDown(window, { key: "r", repeat: true });
+    expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
+    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.keyDown(window, { key: "a", repeat: true });
+    await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
+    expect(core.calls.filter((call) => call.command === "decide_suggestion")).toHaveLength(1);
   });
 
   it("supports keyboard-first review shortcuts and WCAG 2.1.4 shortcut toggle", async () => {
@@ -68,6 +80,10 @@ describe("Final Polish screen", () => {
     const releaseBtn = screen.getByRole("button", { name: "Approve & Release bid" });
     expect(releaseBtn).toHaveProperty("disabled", false);
     await user.click(releaseBtn);
+    await answer(user, "Cancel");
+    expect(screen.queryByText(/Accepted insertions are sealed/)).toBeNull();
+    await user.click(releaseBtn);
+    await answer(user, "Release the bid");
     const releaseSection = screen.getByRole("region", { name: "Authority Approve & Release" });
     expect(await within(releaseSection).findByText(/Accepted insertions are sealed/)).toBeTruthy();
   });

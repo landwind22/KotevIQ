@@ -25,9 +25,7 @@ export function App({ api, language = "en", history, clock, sample, onMissingKey
       if (error instanceof CoreRefusal && error.code === "denied" && appRouter) {
         if (appRouter.state.location.pathname === "/locked") return;
         void queryClient.cancelQueries();
-        void appRouter.navigate({ to: "/locked", replace: true }).then(() => {
-          queryClient.removeQueries();
-        });
+        void appRouter.navigate({ to: "/locked", replace: true });
       }
     };
     const queryClient = new QueryClient({

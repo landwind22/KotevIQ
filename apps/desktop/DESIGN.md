@@ -94,8 +94,9 @@ components:
   nav-link:
     textColor: "{colors.blueprint-ink}"
     rounded: "{rounded.sm}"
-    padding: "6px 8px"
-    height: "32px"
+    padding: "6px 10px"
+    height: "36px"
+    coarseHeight: "44px"
   nav-link-current:
     backgroundColor: "{colors.blueprint-ink}"
     textColor: "{colors.clean-sheet}"
@@ -103,8 +104,9 @@ components:
     backgroundColor: "{colors.clean-sheet}"
     textColor: "{colors.blueprint-ink}"
     rounded: "{rounded.sm}"
-    padding: "0 8px"
-    height: "32px"
+    padding: "0 10px"
+    height: "36px"
+    coarseHeight: "44px"
   verdict-go:
     backgroundColor: "{colors.go-wash}"
     textColor: "{colors.go-green}"
@@ -172,11 +174,12 @@ The system rejects dashboard theatre: no gauges, no pie charts, no gradients, no
 hero numbers without a source. A number that cannot open its inputs does not belong on screen.
 
 **Key Characteristics:**
-- Ruled, flat sheets on a tinted film; depth only for the explanation drawer.
+- Ruled, flat sheets on a tinted film; depth only for drawers.
 - One small radius (4px) everywhere; square panels.
 - State colour paired with a word and an icon shape, every time.
 - Tabular figures in every number.
-- Two complete themes from one token set, each held to WCAG 2.2 AA by a test.
+- Two complete themes from one token set, each held to WCAG 2.2 AA by a test, and the same drawing
+  in a Windows contrast theme and under a request for more contrast.
 
 ## Colors
 
@@ -210,7 +213,17 @@ never appear without their word.
 
 The `night-*` tokens are the same roles in the dark theme. `src/shared/ui/theme.css` switches them
 on `prefers-color-scheme` unless the person chose a theme (`data-theme` on the root).
-`public/theme-boot.js` sets that choice before the first paint, so it never flashes.
+`public/theme-boot.js` sets that choice before the first paint, so it never flashes. A test keeps
+the colours at the head of this file, the window frame (`theme-color`) and the install splash the
+same as the tokens.
+
+Two system settings replace token values, never components:
+
+- **More contrast** (`prefers-contrast: more`): Pencil Grey becomes Blueprint Ink, and each rule
+  moves one step darker.
+- **A Windows contrast theme** (`forced-colors: active`): every role becomes a system colour, so
+  the readiness bar, the chart marks and the current link keep their fill in the person's own
+  palette.
 
 ### Named Rules
 **The Word-Shape-Colour Rule.** A state hue never appears alone. Every verdict carries its word
@@ -222,6 +235,10 @@ violet is only "external", blue is only focus.
 
 **The Contrast Test Rule.** Every text pair in both themes is listed in
 `src/shared/ui/contrast.test.ts` and must pass AA. Add the pair before you use it.
+
+**The Ink Fill Rule.** Text on a Blueprint Ink fill carries `forced-color-adjust-none`. A contrast
+theme lays a plate in the page colour behind text, and without the class the label vanishes. axe
+does not report it; `contrast.test.ts` does.
 
 ## Typography
 
@@ -251,21 +268,31 @@ wrapping a label to truncating it; never truncate a number or a verdict.
 
 ## Layout
 
-A fixed navigation rail (13rem) on the left, a header bar for sync state, language and theme,
-the screen in the middle, and the approved privacy sentence in a footer. The window's minimum is
-1024×640; the design target is 1366×768.
+A navigation rail (13.5rem) on the left that stays in view while the screen scrolls, a header bar
+for sync state, language and theme, the screen in the middle, **This PC** below it, and the approved
+privacy sentence in a footer. The window's minimum is 1024×640; the design target is 1366×768.
+
+**This PC** holds what an administrator does once in a PC's life: replace the Authority key, wipe
+the heritage index, destroy local data. It sits below the work, closed, on every screen.
+
+Below 768px the rail becomes a strip above the header and its links scroll sideways in one row.
+Nothing else scrolls sideways except a table or a chart, inside its own frame, down to 320px wide
+(WCAG 1.4.10), which is also 1280px at 400% zoom.
 
 The screen column stacks with 20px gaps: title block, countdown line, the BLOCKED banner when
 present, the four tiles, then two panels side by side from 1280px (`xl`, 3:2) and stacked below
 that. Tiles sit four across from 1024px and two across below.
 
 Spacing steps are 4, 8, 12, 16 and 24px (Tailwind's 0.25rem scale). Panels pad 16px; the main
-column pads 24px across and 20px down. Interactive rows and controls are at least 32px tall
-(chips 24px).
+column pads 24px across and 20px down (16px across below 768px). Interactive rows and controls are
+at least 36px tall, and 44px on a touch screen (chips 24px).
 
 ### Named Rules
 **The Above-The-Fold Rule.** At 1366×768 the countdown, the verdict and the four tiles are fully
 visible without scrolling, with the BLOCKED banner present.
+
+**The Wrap Rule.** A field or text block that shares a row is never narrower than 13rem or its
+column, whichever is smaller (`min-w-[min(100%,13rem)]`). It wraps; it does not shrink to nothing.
 
 ## Elevation & Depth
 
@@ -273,12 +300,12 @@ Flat by default. Sheets are separated from the film by a 1px Border Rule line, a
 Hairline Rule lines. Tone, not shadow, carries hierarchy: Clean Sheet panels on Drafting Film.
 
 ### Shadow Vocabulary
-- **Drawer** (`box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)`):
-  the explanation drawer only, over a Blueprint Ink scrim at 40%.
+- **Drawer** (`--shadow-drawer`: `0 20px 25px -5px rgb(18 35 59 / 0.14)` in the light theme,
+  `0 24px 32px -4px rgb(0 0 0 / 0.6)` in the dark one): drawers only, over a scrim.
 
 ### Named Rules
-**The One Lift Rule.** Only a surface that sits over the screen (the drawer) casts a shadow.
-Panels, tiles, chips and buttons never do.
+**The One Lift Rule.** Only a drawer casts a shadow. Panels, tiles, chips and buttons never do, and a
+confirmation uses a 2px Border Rule edge instead.
 
 ## Shapes
 
@@ -289,7 +316,8 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 ## Components
 
 ### Buttons
-- **Shape:** gently squared (4px), 32px tall, 12px side padding, 1px Border Rule outline.
+- **Shape:** gently squared (4px), 36px tall (44px on a touch screen), 12px side padding, 1px Border
+  Rule outline, as wide as its label.
 - **Default:** Clean Sheet fill, Blueprint Ink text.
 - **Hover:** Drafting Film fill. **Pressed toggle** (`aria-pressed`): filled Blueprint Ink with
   Clean Sheet text.
@@ -298,6 +326,16 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
   cited page.
 - **One component:** `src/shared/ui/button.tsx` draws every outlined button (the theme toggle,
   Try again, the drawer's Close, the source button). There is one size.
+
+### Confirmation
+- `ConfirmButton` (`src/shared/ui/confirm.tsx`) asks once before an act the app cannot take back:
+  release a bid, record an outcome (which closes the tender), hand over a tender, rotate its key, mark
+  a PC inactive, revoke or reassign a key. The dialog names the person, PC or tender, says what
+  follows, and repeats the verb on its button. `ConfirmSubmit` does the same for a form that checks
+  its values first.
+- Cancel takes the focus, so Enter by habit changes nothing. A click outside does nothing. After the
+  act the focus stays with the row or group it acted on.
+- An act that already asks for a typed word or two printed shares gets no dialog.
 
 ### Verdict chips (signature)
 - **Style:** 24px tall, 4px radius, 1px border in the state hue, the state wash behind, a 16px
@@ -326,20 +364,38 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 - Head row in Pencil Grey with a Border Rule underline; rows ruled by Hairline Rule; a row that
   blocks the bid is tinted No-Go Wash and flagged with the octagon and a word.
 - A percentage is a button with a dotted underline that opens the explanation drawer.
+- `DataTable` needs a `caption`, which names the table. Its frame (`ScrollFrame`) takes a place in the
+  tab order, under that name, only while part of the table is out of view.
 
 ### Explanation drawer
-- Slides from the right edge, up to 48rem wide, Clean Sheet with a Border Rule left edge and the
-  Drawer shadow. Title states the claim ("Why HSE scored 37%"), a description states the rule,
+- Opens at the right edge without motion, up to 48rem wide, Clean Sheet with a Border Rule left edge
+  and the Drawer shadow. Title states the claim ("Why HSE scored 37%"), a description states the rule,
   and the table lists every requirement with weight, score and reason, gates first.
 
 ### Navigation
 - A Clean Sheet rail, the product name at the top in bold, one link per screen the role may
   open, the signed-in person at the bottom in Label size. The current link is filled Blueprint
   Ink. Hover fills Drafting Film.
+- Opening a screen names the window after it, returns to the top and puts the focus on its heading.
+  The first screen of a session leaves the focus alone.
+- A list that navigates or saves waits for a button. Moving through its options with the arrow keys
+  changes nothing (WCAG 3.2.2).
 
 ### External label
 - A violet-washed 4px tag with an external-link icon and the word "External", followed by source,
   jurisdiction and effective date.
+
+### Forms
+- `Field` (`src/shared/ui/field.tsx`) ties the label, the hint and the alert that refused the value
+  (`refusedBy`) to its control. `CodeInput` takes keys, codes and shares; `FileInput` takes files;
+  `ZoneInput` lists the IANA zones the system knows.
+- A time is typed on the clock of the place it belongs to, named beside the field, and read back
+  before it is saved: a deadline in the tender's zone and the user's, a time of loss in the user's. A
+  time the clocks skip is refused, and a time that comes twice says which one is used.
+- A form never opens with sample values. It shows what is recorded, or nothing, until someone types,
+  and a change that arrives by sync shows too. Another tender starts every form afresh.
+- Every action reports its outcome, refusals included. `PanelFeedback` keeps the line in view at the
+  foot of a panel taller than the window.
 
 ### Forms (enrolment)
 - Each field has a visible label, a Pencil Grey hint under it, and, when refused, a No-Go Red
@@ -367,7 +423,8 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 - **Don't** use gauges, pie charts, radial progress or sparkline decoration; use bars, a line or
   a timeline.
 - **Don't** add shadows to panels, tiles, chips or buttons.
-- **Don't** add a spinner for local reads; the store is on the PC.
+- **Don't** add a spinner for local reads; the store is on the PC. A screen that takes longer than
+  400 ms says so in words.
 - **Don't** use red, amber, green or violet for decoration or emphasis.
 - **Don't** invent a logo, a brand colour, customer names or claims; there is no brand yet.
 - **Don't** translate or reword the approved privacy sentence in `src/shared/privacy.ts`.

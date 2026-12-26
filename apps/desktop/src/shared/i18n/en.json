@@ -2,7 +2,8 @@
   "app": {
     "name": "KotevIQ",
     "skip": "Skip to content",
-    "screens": "Screens"
+    "screens": "Screens",
+    "loading": "Opening the screen…"
   },
   "nav": {
     "desk": "Authority Desk",
@@ -47,7 +48,8 @@
     "destroyConfirmLabel": "Type DESTROY to confirm",
     "destroyButton": "Destroy local data",
     "destroyNotice": "Local data on this PC was destroyed. Close KotevIQ.",
-    "destroyFailed": "Local data was not destroyed."
+    "destroyFailed": "Local data was not destroyed.",
+    "thisPc": "This PC"
   },
   "sample": {
     "region": "Simulation controls",
@@ -268,7 +270,8 @@
     "rateUsefulKnown": "Useful & known",
     "rateNotUseful": "Not useful",
     "ratedNotice": "Heritage usefulness rating saved (FR-105).",
-    "rateFailed": "Could not record heritage usefulness rating."
+    "rateFailed": "Could not record heritage usefulness rating.",
+    "saveStatus": "Save status"
   },
   "material": {
     "page": "page {{page}}",
@@ -325,9 +328,9 @@
     "deadlineChanged": "Deadline revised {{at}}: {{from}} → {{to}}",
     "noDeadlineChanges": "No deadline revisions logged.",
     "forecastTitle": "Readiness velocity and deadline forecast",
-    "forecastVelocity": "Velocity: {{val}} / day",
-    "forecastProjected": "Projected at deadline: {{val}}",
-    "forecastDaysToGo": "Estimated days to GO: {{n}}",
+    "forecastVelocity": "Change per day",
+    "forecastProjected": "Projected at deadline",
+    "forecastDaysToGo": "Estimated days to GO",
     "forecastInsufficient": "Forecast suppressed until at least 3 historical snapshots are recorded (currently {{n}}).",
     "forecastRisk": {
       "on_track": "On track for GO",
@@ -360,7 +363,8 @@
     "expiringTitle": "Pre-expiry evidence renewal alerts (30-day & pre-deadline window)",
     "expiringEmpty": "No attached evidence expires within 30 days or before the submission deadline.",
     "expiringDays": "Expires {{date}} ({{days}} d)",
-    "expiringExpired": "Expired {{date}} ({{days}} d ago)"
+    "expiringExpired": "Expired {{date}} ({{days}} d ago)",
+    "forecastPerDay": "{{val}} / day"
   },
   "polish": {
     "title": "Final Polish",
@@ -435,7 +439,10 @@
     "releasedBanner": "Bid approved and released. Accepted insertions are sealed for the output pack.",
     "hygieneTitle": "Human-oversight hygiene advisory (ISO/IEC 42001 & EU AI Act Art. 14)",
     "hygieneRapidAccept": "Rapid-accept streak detected ({{streak}} consecutive accepts under 2 s). Pause to verify cited sources independently.",
-    "hygieneHighOverride": "High Authority override rate ({{pct}}, {{overrides}} of {{total}} live requirements). Review evidence coverage before release."
+    "hygieneHighOverride": "High Authority override rate ({{pct}}, {{overrides}} of {{total}} live requirements). Review evidence coverage before release.",
+    "releaseConfirmTitle": "Approve and release {{tender}}?",
+    "releaseConfirmBody": "The {{accepted}} accepted insertion(s) are sealed for the output pack, and the release is recorded in the audit log under your key. You cannot take it back here.",
+    "releaseConfirmButton": "Release the bid"
   },
   "alerts": {
     "title": "Alerts and delivery",
@@ -550,7 +557,8 @@
       "unconfigured": "Not configured",
       "ok": "OK",
       "failed": "Failed"
-    }
+    },
+    "settingsFailed": "The alert addresses were not saved. Check each address and the time zone."
   },
   "operations": {
     "title": "Operations and governance",
@@ -600,6 +608,12 @@
         "partly_met": "Partly met",
         "not_met": "Not met",
         "not_found": "Not found"
+      },
+      "failed": "The question was not answered. Try again.",
+      "level": {
+        "low": "low",
+        "medium": "medium",
+        "high": "high"
       }
     },
     "intake": {
@@ -611,12 +625,19 @@
     },
     "deadline": {
       "title": "Confirm or revise submission deadline (C-06, N-02)",
-      "instantLabel": "Submission deadline (UTC)",
+      "instantLabel": "Submission deadline",
       "tzLabel": "Tender IANA time zone",
       "methodLabel": "Submission method",
       "saveButton": "Update deadline",
       "updatedNotice": "Submission deadline updated and logged (N-02).",
-      "failed": "Could not update submission deadline."
+      "failed": "Could not update submission deadline.",
+      "instantHint": "As printed in the tender, on the clock of the tender's own zone.",
+      "tzHint": "For example Africa/Lagos.",
+      "methodFixed": "Recorded when the deadline was first confirmed. This form changes only the time and zone.",
+      "confirmButton": "Confirm deadline",
+      "unknownZone": "This is not a named IANA time zone. Pick one from the list, such as Africa/Lagos.",
+      "skippedTime": "This time does not exist in {{city}}: the clocks go forward over it. Check the time.",
+      "repeatedTime": "The clocks go back, so this time comes twice. The earlier one is used."
     },
     "heritage": {
       "title": "Local Heritage folders and incremental indexer (FR-10, FR-11, UC-03)",
@@ -628,7 +649,8 @@
       "savedNotice": "Local Heritage folder rule saved.",
       "indexedNotice": "Indexed {{indexed}} file(s) ({{chunks}} chunk(s)).",
       "indexedWithFailures": "Indexed {{indexed}} file(s) ({{chunks}} chunk(s)); {{failed}} file(s) failed to parse.",
-      "lockedFiles": "Password-protected files skipped (FR-12): {{count}}"
+      "lockedFiles": "Password-protected files skipped (FR-12): {{count}}",
+      "failed": "The Heritage folder or index was not updated. Try again."
     },
     "gaps": {
       "title": "Status line, library, layout, learning and handover",
@@ -672,7 +694,7 @@
       "recoveredNotice": "Recovered {{count}} key epoch(s).",
       "proposalTitle": "Propose a take-over from this PC",
       "lostLabel": "Lost PC device ID",
-      "lostAtLabel": "Loss time (UTC milliseconds)",
+      "lostAtLabel": "Time of loss",
       "successorLabel": "New Authority PC device ID",
       "proposalButton": "Propose take-over",
       "proposalNotice": "Keep code {{code}}. Read it aloud to the new Authority PC.",
@@ -722,7 +744,32 @@
       "revokeNotice": "Key {{key}} was revoked.",
       "reassignNotice": "Key {{key}} was reassigned to {{person}}.",
       "renameNotice": "Key {{key}} is now named {{person}}.",
-      "failed": "The ceremony was refused."
+      "failed": "The ceremony was refused.",
+      "lostAtHint": "In {{city}} time, the zone of this PC. The take-over keeps what the lost PC wrote before this time and this PC had synced by then.",
+      "handOverConfirmTitle": "Hand over this tender?",
+      "handOverConfirmBody": "{{device}} becomes the sequencer of this tender in place of this PC. From then on, only that PC can rotate the tender's key.",
+      "inactiveConfirmTitle": "Mark this PC inactive?",
+      "inactiveConfirmBody": "The {{role}} PC {{device}} stops being one of the organisation's active devices. Its key stays issued. Sign and download the directory next.",
+      "revokeConfirmTitle": "Revoke the key of {{person}}?",
+      "revokeConfirmBody": "A revoked key cannot be used again, and its PC is marked inactive. Rotate the key of every open tender next.",
+      "reassignConfirmTitle": "Reassign the key of {{person}}?",
+      "reassignConfirmBody": "The key passes from {{person}} to {{successor}}, and the PC of {{person}} is marked inactive. Enrol the new holder's PC next.",
+      "deviceStatus": {
+        "active": "active",
+        "inactive": "inactive"
+      },
+      "keyStatus": {
+        "issued": "issued",
+        "active": "active",
+        "suspended": "suspended",
+        "revoked": "revoked"
+      },
+      "reviewTitle": "PCs to review",
+      "reviewBody": "This PC first saw these PCs listed after the loss. Check each one with the person who knows the team. Add any that nobody recognises to the PCs that the take-over removes.",
+      "reviewNone": "This PC saw no other PC listed after the loss.",
+      "rotateConfirmTitle": "Rotate the key of this tender?",
+      "rotateConfirmBody": "Removed from this tender: {{devices}}. A removed PC can read nothing new, and whatever it wrote that this PC has not synced counts for nothing. The active PCs get the new key.",
+      "rotateConfirmNone": "No PC is named for removal. The active PCs get the new key."
     },
     "alertsTitle": "In-app operational alerts (N-01 to N-20)",
     "alertsEmpty": "No in-app alerts recorded for this tender.",
@@ -754,8 +801,11 @@
         "lost": "Lost",
         "withdrawn": "Withdrawn",
         "no_bid": "No bid / No decision"
-      }
-    }
+      },
+      "confirmTitle": "Close {{tender}}?",
+      "confirmBody": "Outcome: {{outcome}}. The tender is closed and its retention period starts. The outcome cannot be changed afterwards."
+    },
+    "headerFailed": "That did not complete. Try again."
   },
   "pilot": {
     "title": "Pilot metrics",
@@ -832,7 +882,8 @@
       "pinned": "Pinned SHA-256",
       "unpinned": "Unpinned (refused)"
     },
-    "sizeMb": "{{val}} MB"
+    "sizeMb": "{{val}} MB",
+    "exportFailed": "The analytics bundle was not exported. Try again."
   },
   "error": {
     "title": "This screen could not load",
@@ -951,7 +1002,8 @@
     "queuedNotice": "Saved into the Final Polish queue as an External suggestion (held under C-09 until verified).",
     "copyButton": "Copy draft",
     "copiedNotice": "Draft text copied to clipboard.",
-    "noRequirements": "No live requirements available to draft for."
+    "noRequirements": "No live requirements available to draft for.",
+    "copyFailed": "The draft was not copied. Select the text and copy it yourself."
   },
   "workpack": {
     "draftsTitle": "Work Pack section drafts (FR-86, C-11)",
@@ -1003,6 +1055,10 @@
     "joinIdLabel": "Work Pack ID (64-hex)",
     "joinButton": "Join & pull",
     "joinedNotice": "Joined Work Pack {{title}} ({{id}}…).",
-    "joinFailed": "Could not join Work Pack. Verify the 64-hex ID, network reachability, and your device key grant."
+    "joinFailed": "Could not join Work Pack. Verify the 64-hex ID, network reachability, and your device key grant.",
+    "idCopyFailed": "The ID was not copied. It is {{id}}"
+  },
+  "confirm": {
+    "cancel": "Cancel"
   }
 }

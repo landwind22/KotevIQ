@@ -7,13 +7,15 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { type ComponentType, lazy, Suspense } from "react";
+import { useTranslation } from "react-i18next";
 import { type Api, CoreRefusal } from "../bindings/api";
 import { TenderId } from "../bindings/schema";
 import { DeskScreen } from "../features/authority-desk/DeskScreen";
 import { SectionWorkspaceScreen } from "../features/section-workspace/SectionWorkspaceScreen";
+import { ScreenLoading, useArrival } from "../shared/arrival";
 import { sessionQuery } from "../shared/core";
 import { BareShell, ErrorScreen, LockScreen, NoTender, Shell } from "./Shell";
-import { SCREENS_BY_ROLE, type Screen } from "./screens";
+import { SCREEN_LABEL, SCREENS_BY_ROLE, type Screen } from "./screens";
 
 // Secondary routes split into separate chunks so first paint parses only the landing workspace.
 const EnrolScreen = lazy(() => import("../features/enrolment/EnrolScreen").then((m) => ({ default: m.EnrolScreen })));
@@ -39,8 +41,14 @@ interface RouterContext {
 const loadSession = ({ context }: { context: RouterContext }) =>
   context.queryClient.ensureQueryData(sessionQuery(context.api));
 
+/**
+ * Asks the core before every screen: a session and queries still in the cache would otherwise draw a
+ * recently visited screen on a PC that has locked since (FR-74). Reading the status is not activity.
+ */
 async function sessionGate(context: RouterContext): Promise<"ok" | "locked" | "not_enrolled"> {
   try {
+    const lock = await context.api.appLockAction({ action: "status", passcode: null, timeoutMinutes: null });
+    if (lock.locked) return "locked";
     await loadSession({ context });
     return "ok";
   } catch (error) {
@@ -50,7 +58,14 @@ async function sessionGate(context: RouterContext): Promise<"ok" | "locked" | "n
   }
 }
 
-const rootRoute = createRootRouteWithContext<RouterContext>()({ errorComponent: ErrorScreen });
+const rootRoute = createRootRouteWithContext<RouterContext>()({
+  // Outside the shell nothing else gives the page a main landmark.
+  errorComponent: (props) => (
+    <main id="main" className="px-4 py-5 md:px-6">
+      <ErrorScreen {...props} />
+    </main>
+  ),
+});
 
 const lockedRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -87,7 +102,7 @@ const enrolRoute = createRoute({
   },
   component: () => (
     <BareShell>
-      <Suspense fallback={null}>
+      <Suspense fallback={<ScreenLoading />}>
         <EnrolScreen />
       </Suspense>
     </BareShell>
@@ -119,6 +134,12 @@ const tenderRoute = createRoute({
 });
 
 function screenRoute<P extends Screen>(path: P, Component: ComponentType<{ tenderId: TenderId }>) {
+  function Opened({ tenderId }: { tenderId: TenderId }) {
+    const { t } = useTranslation();
+    const label: (typeof SCREEN_LABEL)[Screen] = SCREEN_LABEL[path];
+    useArrival(t(label));
+    return <Component tenderId={tenderId} />;
+  }
   const route = createRoute({
     getParentRoute: () => tenderRoute,
     path,
@@ -127,7 +148,9 @@ function screenRoute<P extends Screen>(path: P, Component: ComponentType<{ tende
       if (!SCREENS_BY_ROLE[session.role].includes(path)) throw redirect({ to: "/" });
     },
     component: function ScreenRoute() {
-      return <Component tenderId={tenderRoute.useParams().tenderId} />;
+      const { tenderId } = tenderRoute.useParams();
+      // Another tender is another screen: nothing typed for one may stay on show for the next.
+      return <Opened key={tenderId} tenderId={tenderId} />;
     },
   });
   return route;

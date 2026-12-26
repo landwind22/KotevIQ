@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import design from "../../../DESIGN.md?raw";
+import indexHtml from "../../../index.html?raw";
+import manifest from "../../../public/manifest.webmanifest?raw";
 import css from "./theme.css?raw";
 
 function resolveThemeTokens(): { light: Record<string, string>; dark: Record<string, string> } {
@@ -85,6 +88,51 @@ describe("WCAG 2.2 AA contrast of the three-layer theme tokens", () => {
     expect(Object.keys(themes.dark)).toEqual(Object.keys(themes.light));
     expect(css).toContain("--font-mono:");
     expect(css).toContain("slashed-zero");
+  });
+
+  it("gives every colour that carries meaning a system colour in a Windows contrast theme", () => {
+    const block = css.slice(css.indexOf("@media (forced-colors: active)"));
+    const remapped = [...block.slice(0, block.indexOf("}")).matchAll(/--([\w-]+):/g)].map((m) => m[1]);
+    expect(remapped.sort()).toEqual(Object.keys(themes.light).sort());
+  });
+
+  it("keeps the label of an ink-filled control readable there, where the browser lays a plate behind text", () => {
+    const sources = import.meta.glob<string>("/src/**/*.tsx", { query: "?raw", import: "default", eager: true });
+    const inverted = Object.entries(sources).flatMap(([file, source]) =>
+      [...source.matchAll(/className="([^"]*text-sheet[^"]*)"/g)].map((m) => ({ file, classes: m[1] ?? "" })),
+    );
+    expect(inverted.length).toBeGreaterThan(0);
+    expect(inverted.filter(({ classes }) => !classes.includes("forced-color-adjust-none"))).toEqual([]);
+  });
+
+  it("raises every rule and the second text tone to at least 4.5:1 when more contrast is asked for", () => {
+    const block = css.slice(css.indexOf("@media (prefers-contrast: more)"));
+    const swaps = [...block.slice(0, block.indexOf("}")).matchAll(/--([\w-]+):\s*var\(--([\w-]+)\);/g)];
+    expect(swaps.map((m) => m[1]).sort()).toEqual(["ink-2", "rule", "rule-strong"]);
+    for (const tokens of Object.values(themes)) {
+      const strong: Record<string, string> = { ...tokens, "rule-strong": tokens.ink ?? "", "ink-2": tokens.ink ?? "" };
+      strong.rule = strong["rule-strong"] ?? "";
+      for (const name of ["ink-2", "rule", "rule-strong"])
+        for (const ground of ["sheet", "paper"])
+          expect(ratio(strong[name] ?? "", strong[ground] ?? "")).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("paints the window frame, the install splash and DESIGN.md with the same colours as the app", () => {
+    const head = new DOMParser().parseFromString(indexHtml, "text/html").head;
+    const frame = (scheme: string) =>
+      head
+        .querySelector(`meta[name="theme-color"][media="(prefers-color-scheme: ${scheme})"]`)
+        ?.getAttribute("content");
+    expect(frame("light")).toBe(themes.light.sheet);
+    expect(frame("dark")).toBe(themes.dark.sheet);
+    expect(JSON.parse(manifest)).toMatchObject({
+      background_color: themes.light.paper,
+      theme_color: themes.light.sheet,
+    });
+    const documented = new Set([...design.matchAll(/^ {2}[\w-]+: "(#[0-9a-f]{6})"$/gm)].map((m) => m[1]));
+    const shipped = new Set([...Object.values(themes.light), ...Object.values(themes.dark)]);
+    expect([...documented].sort()).toEqual([...shipped].sort());
   });
 
   for (const [name, tokens] of Object.entries(themes)) {

@@ -55,7 +55,8 @@ control.
 
 1. Enrol the new PC under the Authority key. Follow [how to enrol a PC](enrol-a-pc.md).
 2. On the old PC, select **Sync Work Pack**, then on the Operations screen type the new PC's
-   device ID and select **Hand over**.
+   device ID and select **Hand over**. Check the device ID in the question and select **Hand over**
+   again.
 3. Sync the old PC, then the new PC. The new PC is now each tender's sequencer.
 4. Retire the old PC as [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
@@ -140,8 +141,9 @@ On the hosted Work Pack the server refuses that grant, and the team PC's sync re
 refused. There the new PC gets a later key from the recovery grant alone.
 
 1. On the new PC, read the code of the new Authority key aloud to the key holder.
-2. On the team PC, open **Replace the Authority key**, choose the new signed directory, type
-   the code, and select **Confirm the new Authority key**.
+2. On the team PC, go to **This PC** at the foot of any screen and open **Replace the Authority
+   key**. Choose the new signed directory, type the code, and select **Confirm the new Authority
+   key**.
 3. Repeat for each active key holder. The team PC writes the replacement to its audit log as
    `AuthorityKeyRePinned`.
 
@@ -166,7 +168,9 @@ from its own clock, which a thief cannot set
    A PC that did not see the old PC listed before the loss, such as the new PC, is refused: "This
    PC did not sync the tender before the loss". A team PC that held nothing of a tender before the
    loss gives no code for it. In both cases, ask on another team PC. On the Operations screen
-   this step is **Propose take-over**.
+   this step is **Propose take-over**. Type the time of the loss as a date and time in the zone of the
+   PC you type it on; the field names that zone. The list to review appears under the button as
+   **PCs to review**.
 3. The team PC's key holder reads the code aloud on the call, and the person at the new PC types
    it. Never take the code from a message: a code that travels in a message proves nothing. The
    code ends in a checksum, so a typing error is refused, as with a recovery share. Check the
@@ -224,7 +228,7 @@ from its own clock, which a thief cannot set
    reading anything new. It skips any key epoch the thief used, so the new key is one only the
    team holds. The app pulls the tender before it rotates and uploads the rotation at once.
    On the Operations screen, select **Sign and download the directory**, then **Rotate tender
-   key**.
+   key**. Check the device IDs in the question and select **Rotate tender key** again.
 7. If a share of the kit was exposed or a share holder has left, change the kit on the
    Authority's PC while that PC still works. Two holders of the current kit type their shares
    on the Operations screen under **Change the recovery kit with two current shares**. The app

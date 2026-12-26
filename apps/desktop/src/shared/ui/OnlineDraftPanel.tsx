@@ -9,6 +9,7 @@ import type {
   ReqId,
   TenderId,
 } from "../../bindings/schema";
+import { copyText } from "../clipboard";
 import { useApi } from "../core";
 import { asLanguage, formatCount } from "../i18n/format";
 import { Button } from "./button";
@@ -17,6 +18,9 @@ import { CheckboxField, Field, SelectInput, TextArea, TextInput } from "./field"
 import { AlertIcon, BlockedIcon, ExternalIcon, GoIcon, LockIcon } from "./icons";
 import { InlineAlert, StatusRegion } from "./notice";
 import { Panel } from "./panel";
+import { ScrollFrame } from "./scroll";
+
+type CopyState = "idle" | "done" | "failed";
 
 export interface DraftTargetRequirement {
   req_id: ReqId;
@@ -59,9 +63,9 @@ function PreviewConfirmationBox({
           model: preview.model ?? "—",
         })}
       </p>
-      <pre className="max-h-48 overflow-auto whitespace-pre-wrap border border-rule bg-sheet p-2.5 font-mono text-xs">
-        {preview.redacted_excerpt}
-      </pre>
+      <ScrollFrame label={t("modeB.previewTitle")} className="max-h-48 border border-rule bg-sheet">
+        <pre className="whitespace-pre-wrap p-2.5 font-mono text-xs">{preview.redacted_excerpt}</pre>
+      </ScrollFrame>
       {preview.blocked_reason && <InlineAlert message={t(`modeB.blocked.${preview.blocked_reason}`)} />}
       {!blocked && (
         <div className="flex flex-col gap-2">
@@ -84,7 +88,7 @@ function GeneratedDraftCard({
   onCopy,
 }: {
   result: OnlineDraftResult;
-  copied: boolean;
+  copied: CopyState;
   onCopy: () => void;
 }) {
   const { t } = useTranslation();
@@ -118,7 +122,8 @@ function GeneratedDraftCard({
         </ul>
       )}
       {result.suggestion_id && <p className="font-medium text-ext text-xs">{t("modeB.queuedNotice")}</p>}
-      <StatusRegion tone="go" message={copied ? t("modeB.copiedNotice") : null} />
+      <StatusRegion tone="go" message={copied === "done" ? t("modeB.copiedNotice") : null} />
+      <InlineAlert message={copied === "failed" ? t("modeB.copyFailed") : null} />
     </div>
   );
 }
@@ -134,7 +139,8 @@ export function OnlineDraftPanel({
   defaultReqId?: ReqId | undefined;
   saveAsSuggestion: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
   const api = useApi();
   const queryClient = useQueryClient();
 
@@ -156,7 +162,7 @@ export function OnlineDraftPanel({
   const [confirmed, setConfirmed] = useState(false);
   const [result, setResult] = useState<OnlineDraftResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<CopyState>("idle");
 
   const previewMutation = useMutation({
     mutationFn: () => {
@@ -174,7 +180,7 @@ export function OnlineDraftPanel({
       setPreview(data);
       setConfirmed(false);
       setResult(null);
-      setCopied(false);
+      setCopied("idle");
     },
     onError: () => {
       setPreview(null);
@@ -222,10 +228,10 @@ export function OnlineDraftPanel({
 
   const handleCopy = () => {
     if (!result) return;
-    void navigator.clipboard
-      ?.writeText(result.draft_text)
-      .then(() => setCopied(true))
-      .catch(() => {});
+    copyText(result.draft_text).then(
+      () => setCopied("done"),
+      () => setCopied("failed"),
+    );
   };
 
   return (
@@ -257,7 +263,7 @@ export function OnlineDraftPanel({
                 >
                   {requirements.map((r) => (
                     <option key={r.req_id} value={r.req_id}>
-                      {t("explain.clause", { clause: r.clause_ref ?? "?", page: r.page })}
+                      {t("explain.clause", { clause: r.clause_ref ?? "?", page: formatCount(r.page, lng) })}
                     </option>
                   ))}
                 </SelectInput>

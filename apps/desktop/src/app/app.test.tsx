@@ -1,9 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ids, sampleWorld } from "../bindings/memory";
+import { startLanguage } from "../shared/i18n";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
-import { expectNoAxeViolations, renderApp } from "../test/render";
+import { COLD, expectNoAxeViolations, renderApp } from "../test/render";
 
 const at = (screenPath: string) => `/tenders/${ids.tender}/${screenPath}`;
 
@@ -97,6 +98,81 @@ describe("App shell", () => {
     await user.click(theme);
     expect(theme.getAttribute("aria-pressed")).toBe("true");
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("keeps the language the person chose for the next start, and otherwise follows the system", async () => {
+    localStorage.clear();
+    const system = vi.spyOn(navigator, "language", "get").mockReturnValue("fr-CA");
+    expect(startLanguage()).toBe("fr");
+    const user = userEvent.setup();
+    await renderApp({ path: at("desk"), language: "fr" });
+    await user.selectOptions(screen.getByLabelText("Langue"), "en");
+    expect(startLanguage()).toBe("en");
+    localStorage.setItem("kotev.language", "tlh");
+    expect(startLanguage()).toBe("fr");
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("storage is off", "SecurityError");
+    });
+    expect(startLanguage()).toBe("fr");
+    vi.restoreAllMocks();
+    localStorage.clear();
+    system.mockRestore();
+  });
+
+  it("names the window after the screen, and moves the focus to the heading of the next one only", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: at("desk") });
+    await waitFor(() => expect(document.title).toBe("Authority Desk - KotevIQ"));
+    expect(document.activeElement).toBe(document.body);
+    await user.click(screen.getByRole("link", { name: "Alerts and delivery" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Alerts and delivery" }, COLD);
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(document.title).toBe("Alerts and delivery - KotevIQ");
+  });
+
+  it("keeps the open tender in every link when it is not the newest one", async () => {
+    const world = sampleWorld();
+    const newest = "0b".repeat(32);
+    world.session.current_tender_id = newest;
+    await renderApp({ world, path: at("desk") });
+    const nav = await screen.findByRole("navigation", { name: "Screens" });
+    const targets = within(nav)
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    expect(targets).toContain(at("final-polish"));
+    expect(targets.filter((href) => href?.includes(newest))).toEqual([]);
+  });
+
+  it("opens another tender from the same screen, and moves the focus to its heading", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const other = "0b".repeat(32);
+    const title = "Refinery turnaround, Phase 2";
+    world.extraWorkpacks = [
+      {
+        tender_id: other,
+        title,
+        buyer: null,
+        reference_no: null,
+        jurisdiction: null,
+        status: "open",
+        critical: false,
+        key_epoch: 1,
+        published_sections: 0,
+        total_sections: 5,
+        published_versions: 0,
+        created_at: 1,
+      },
+    ];
+    await renderApp({ world, path: at("desk") });
+    await user.selectOptions(await screen.findByLabelText("Active Work Pack"), other);
+    world.desk.tender.tender_id = other;
+    world.desk.tender.title = title;
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: title }, COLD);
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    const nav = screen.getByRole("navigation", { name: "Screens" });
+    expect(within(nav).getByRole("link", { name: "Final Polish" }).getAttribute("href")).toContain(other);
   });
 
   it("refuses a reply that breaks the contract instead of showing it", async () => {

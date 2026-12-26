@@ -16,13 +16,13 @@ import type {
   TenderId,
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
-import { asLanguage, formatCount, formatPercent, formatPlainDate, tenderToday } from "../../shared/i18n/format";
+import { asLanguage, formatCount, formatPlainDate, tenderToday } from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
 import { Chip } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
-import { Field, SelectInput, TextInput } from "../../shared/ui/field";
+import { Field, FileInput, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, BlockedIcon, ExternalIcon, GoIcon, LockIcon, SearchIcon } from "../../shared/ui/icons";
 import { MaterialItem } from "../../shared/ui/material";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
@@ -111,7 +111,7 @@ function MissingItemForm({
   return (
     <form onSubmit={submit} className="flex flex-col gap-3 border border-rule bg-paper p-3 text-xs">
       <div className="flex flex-wrap items-end gap-3">
-        <Field label={t("workspace.missingBriefLabel")} className="min-w-0 flex-1 sm:min-w-52">
+        <Field label={t("workspace.missingBriefLabel")} className="min-w-[min(100%,13rem)] flex-1">
           <TextInput
             surface="paper"
             type="text"
@@ -151,21 +151,36 @@ function EvidenceSummary({ requirement, today }: { requirement: Requirement; tod
   );
 }
 
+/**
+ * Picks a status and saves it on request. A select that saved on every change would write each
+ * status a keyboard passes on the way to the one meant (WCAG 3.2.2).
+ */
 function StatusEditor({
   clause,
   status,
   disabled,
-  onChange,
+  refusedBy,
+  onSave,
 }: {
   clause: string;
   status: RequirementStatus;
   disabled: boolean;
-  onChange: (next: RequirementStatus) => void;
+  refusedBy: string | undefined;
+  onSave: (next: RequirementStatus) => void;
 }) {
   const { t } = useTranslation();
   const statusId = useId();
+  // Until someone picks, the editor shows the core's status, so a change that arrives by sync shows too.
+  const [picked, setPicked] = useState<RequirementStatus | null>(null);
+  const next = picked ?? status;
   return (
-    <div className="flex flex-wrap items-center gap-2 border border-rule bg-paper px-3 py-2 text-xs">
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave(next);
+      }}
+      className="flex flex-wrap items-center gap-2 border border-rule bg-paper px-3 py-2 text-xs"
+    >
       <label htmlFor={statusId} className="font-medium text-ink-2">
         {t("workspace.statusLabel")}
       </label>
@@ -173,9 +188,10 @@ function StatusEditor({
         id={statusId}
         surface="paper"
         aria-label={`${t("workspace.statusLabel")} — ${clause}`}
-        value={status}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value as RequirementStatus)}
+        aria-describedby={refusedBy}
+        aria-invalid={refusedBy !== undefined}
+        value={next}
+        onChange={(e) => setPicked(e.target.value as RequirementStatus)}
       >
         {(status === "extracted" || status === "assigned") && (
           <option value={status} disabled>
@@ -188,7 +204,10 @@ function StatusEditor({
           </option>
         ))}
       </SelectInput>
-    </div>
+      <Button type="submit" disabled={disabled || next === status}>
+        {t("workspace.saveStatus")}
+      </Button>
+    </form>
   );
 }
 
@@ -196,17 +215,19 @@ function RequirementNotices({
   blocks,
   reason,
   statusError,
+  statusErrorId,
   missingLogged,
 }: {
   blocks: boolean;
   reason: ScoreLine["reason"] | null;
   statusError: string | null;
+  statusErrorId: string;
   missingLogged: boolean;
 }) {
   const { t } = useTranslation();
   return (
     <>
-      <InlineAlert message={statusError} />
+      <InlineAlert id={statusErrorId} message={statusError} />
       <StatusRegion tone="go" message={missingLogged ? t("workspace.missingLogged") : null} />
       {(blocks || reason) && (
         <p className="flex flex-wrap items-center gap-x-2 text-sm">
@@ -238,10 +259,12 @@ function RequirementRow({
   workspace: SectionWorkspace;
   today: PlainDate;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
   const [statusError, setStatusError] = useState<string | null>(null);
+  const statusErrorId = useId();
+  const statusToggle = useRef<HTMLButtonElement>(null);
   const [editingStatus, setEditingStatus] = useState(false);
   const [showMissingForm, setShowMissingForm] = useState(false);
   const [missingLogged, setMissingLogged] = useState(false);
@@ -253,6 +276,8 @@ function RequirementRow({
     onSuccess: (updated) => {
       setStatusError(null);
       setEditingStatus(false);
+      // The editor closes with the focus inside it, so the focus goes back to what opened it.
+      statusToggle.current?.focus();
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
     },
@@ -270,7 +295,7 @@ function RequirementRow({
   const doc = workspace.documents.find((d) => d.doc_id === requirement.doc_id);
   const sourceLabel = t("workspace.openSource", {
     clause: requirement.clause_ref ?? "?",
-    page: requirement.page,
+    page: formatCount(requirement.page, asLanguage(i18n.language)),
     document: doc?.file_name ?? t("workspace.unknownDocument"),
   });
   const material = workspace.material.filter((m) => m.req_id === requirement.req_id);
@@ -293,7 +318,14 @@ function RequirementRow({
         <SourceClauseButton docId={requirement.doc_id} page={requirement.page} label={sourceLabel} />
         {ownsRequirement && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button aria-expanded={editingStatus} onClick={() => setEditingStatus((prev) => !prev)}>
+            <Button
+              ref={statusToggle}
+              aria-expanded={editingStatus}
+              onClick={() => {
+                setStatusError(null);
+                setEditingStatus((prev) => !prev);
+              }}
+            >
               {t("workspace.updateStatusToggle")}
             </Button>
             <Button aria-expanded={showMissingForm} onClick={() => setShowMissingForm((prev) => !prev)}>
@@ -308,11 +340,18 @@ function RequirementRow({
           clause={requirement.clause_ref ?? requirement.req_id}
           status={requirement.status}
           disabled={statusMutation.isPending}
-          onChange={(next) => statusMutation.mutate(next)}
+          refusedBy={statusError === null ? undefined : statusErrorId}
+          onSave={(next) => statusMutation.mutate(next)}
         />
       )}
 
-      <RequirementNotices blocks={blocks} reason={reason} statusError={statusError} missingLogged={missingLogged} />
+      <RequirementNotices
+        blocks={blocks}
+        reason={reason}
+        statusError={statusError}
+        statusErrorId={statusErrorId}
+        missingLogged={missingLogged}
+      />
 
       <p className="max-w-[var(--prose-measure)]">{requirement.quote}</p>
 
@@ -390,7 +429,7 @@ function HeritageHitRow({
             </span>
           )}
           <span className="font-semibold text-xs">
-            {t("workspace.heritageRrf", { score: formatPercent(hit.rrf_score_bp, lng).replace("%", "").trim() })}
+            {t("workspace.heritageRrf", { score: formatCount(Math.floor(hit.rrf_score_bp / 100), lng) })}
           </span>
         </div>
         {targetReqId !== null && (
@@ -467,7 +506,6 @@ function LocalEvidenceForm({
   const [expiresOn, setExpiresOn] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const fileId = useId();
 
   const fileMutation = useMutation({
     mutationFn: async (chosen: File) => {
@@ -513,14 +551,8 @@ function LocalEvidenceForm({
     <form onSubmit={submit} className="flex flex-col gap-3 border-rule border-t pt-3 text-xs">
       <h3 className="font-semibold text-ink text-sm">{t("workspace.localFileTitle")}</h3>
       <div className="flex flex-wrap items-end gap-3">
-        <Field label={t("workspace.localFileLabel")} htmlFor={fileId}>
-          <input
-            id={fileId}
-            ref={fileInputRef}
-            type="file"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="text-sm file:mr-2 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet"
-          />
+        <Field label={t("workspace.localFileLabel")}>
+          <FileInput ref={fileInputRef} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </Field>
         <Field label={t("workspace.localFileForm")}>
           <SelectInput value={form} onChange={(e) => setForm(e.target.value as EvidenceForm)}>
@@ -552,7 +584,8 @@ function HeritageSearchPanel({
   sectionKey: readonly unknown[];
   ownedRequirements: readonly Requirement[];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
   const api = useApi();
   const session = useSession();
   const queryClient = useQueryClient();
@@ -625,7 +658,7 @@ function HeritageSearchPanel({
       headerAction={searchResult && <span className="font-mono text-ink-2 text-xs">{searchResult.engine}</span>}
     >
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
-        <Field label={t("workspace.heritageLabel")} className="min-w-0 flex-1 sm:min-w-52">
+        <Field label={t("workspace.heritageLabel")} className="min-w-[min(100%,13rem)] flex-1">
           <TextInput
             type="search"
             maxLength={200}
@@ -640,7 +673,7 @@ function HeritageSearchPanel({
             <SelectInput value={effectiveTarget ?? ""} onChange={(e) => setTargetReqId(e.target.value as ReqId)}>
               {ownedRequirements.map((r) => (
                 <option key={r.req_id} value={r.req_id}>
-                  {t("explain.clause", { clause: r.clause_ref ?? "?", page: r.page })}
+                  {t("explain.clause", { clause: r.clause_ref ?? "?", page: formatCount(r.page, lng) })}
                 </option>
               ))}
             </SelectInput>
@@ -703,7 +736,6 @@ function WorkpackDraftsPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const inputId = useId();
 
   const publishDraftMutation = useMutation({
     mutationFn: async (chosen: File) => {
@@ -747,14 +779,11 @@ function WorkpackDraftsPanel({
   return (
     <Panel title={t("workpack.draftsTitle")} subtitle={t("workpack.draftsSubtitle")}>
       <form onSubmit={handleSubmit} className="flex flex-wrap items-end gap-3 text-xs">
-        <Field label={t("workpack.uploadFileLabel")} htmlFor={inputId}>
-          <input
-            id={inputId}
+        <Field label={t("workpack.uploadFileLabel")}>
+          <FileInput
             ref={inputRef}
-            type="file"
             disabled={!isPublished || publishDraftMutation.isPending}
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="text-sm file:mr-2 file:min-h-[var(--control-min-h)] file:rounded-sm file:border file:border-rule-strong file:bg-paper file:px-3 file:text-ink hover:file:bg-sheet disabled:opacity-60"
           />
         </Field>
         <Button type="submit" disabled={!isPublished || file === null || publishDraftMutation.isPending}>

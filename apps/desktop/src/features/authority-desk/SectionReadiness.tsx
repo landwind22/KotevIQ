@@ -87,15 +87,15 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
   const requirements = new Map(desk.requirements.map((r) => [r.req_id, r]));
   const name = row.section ? t(`department.${row.section.department}`) : "";
   const today = tenderToday(useNow(), desk.tender.confirmed?.deadline.tz);
+  const title =
+    row.score === null
+      ? t("explain.titleUnscored", { section: name })
+      : t("explain.title", { section: name, score: formatPercent(row.score.basis_points, lng) });
   return (
     <DrawerPortal maxWidth="max-w-3xl">
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
-          <Dialog.Title className="font-semibold text-xl leading-tight">
-            {row.score === null
-              ? t("explain.titleUnscored", { section: name })
-              : t("explain.title", { section: name, score: formatPercent(row.score.basis_points, lng) })}
-          </Dialog.Title>
+          <Dialog.Title className="font-semibold text-xl leading-tight">{title}</Dialog.Title>
           <Dialog.Description className="text-ink-2 text-sm">
             {row.lines.length === 0 ? t("explain.nothingToScore") : t("explain.basis")}
           </Dialog.Description>
@@ -105,7 +105,7 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
         </Dialog.Close>
       </div>
       {row.lines.length > 0 && (
-        <DataTable>
+        <DataTable caption={title}>
           <thead className="border-rule-strong border-b text-ink-2">
             <tr>
               <th scope="col" className={TH_CLASS}>
@@ -144,7 +144,7 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
                       <p className="text-ink-2">
                         {t("explain.clause", {
                           clause: requirement?.clause_ref ?? "?",
-                          page: requirement?.page ?? "?",
+                          page: requirement ? formatCount(requirement.page, lng) : "?",
                         })}
                       </p>
                       <p className="max-w-[var(--prose-measure)]">{requirement?.quote}</p>
@@ -164,7 +164,7 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
                         page={requirement.page}
                         label={t("sourceViewer.openShort", {
                           clause: requirement.clause_ref ?? "?",
-                          page: requirement.page,
+                          page: formatCount(requirement.page, lng),
                         })}
                       />
                     )}

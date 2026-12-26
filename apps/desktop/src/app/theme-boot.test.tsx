@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import indexHtml from "../../index.html?raw";
 import bootSource from "../../public/theme-boot.js?raw";
+import { startLanguage } from "../shared/i18n";
 import { renderApp } from "../test/render";
 
 const boot = () => new Function(bootSource)();
@@ -10,6 +11,7 @@ const root = document.documentElement;
 
 afterEach(() => {
   localStorage.clear();
+  root.lang = "";
   delete root.dataset.theme;
   vi.restoreAllMocks();
 });
@@ -39,6 +41,22 @@ describe("the theme at startup", () => {
     localStorage.setItem("kotev.theme", "sepia");
     boot();
     expect(root.dataset.theme).toBeUndefined();
+  });
+
+  it("names the page's language before the first paint, by the same rule as the app", () => {
+    for (const [saved, system] of [
+      [null, "fr-CA"],
+      [null, "de-DE"],
+      ["en", "fr-FR"],
+      ["fr", "en-GB"],
+      ["tlh", "fr-FR"],
+    ] as const) {
+      vi.spyOn(navigator, "language", "get").mockReturnValue(system);
+      if (saved === null) localStorage.removeItem("kotev.language");
+      else localStorage.setItem("kotev.language", saved);
+      boot();
+      expect(root.lang).toBe(startLanguage());
+    }
   });
 
   it("starts with the system theme when storage cannot be read", () => {

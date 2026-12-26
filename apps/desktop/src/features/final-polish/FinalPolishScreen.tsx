@@ -4,10 +4,18 @@ import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import type { FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
-import { asLanguage, formatCount, formatInstant, formatPlainDate, type Language } from "../../shared/i18n/format";
+import {
+  asLanguage,
+  formatCount,
+  formatInstant,
+  formatPlainDate,
+  formatRatio,
+  type Language,
+} from "../../shared/i18n/format";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Chip, type ChipLook } from "../../shared/ui/chip";
+import { ConfirmButton } from "../../shared/ui/confirm";
 import { SelectInput } from "../../shared/ui/field";
 import {
   AiDraftIcon,
@@ -51,7 +59,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
   if (target.isContentEditable) return true;
-  return target.closest('[role="dialog"]') !== null;
+  return target.closest('[role="dialog"], [role="alertdialog"]') !== null;
 }
 
 function stepSelection(visible: readonly Suggestion[], current: number, delta: number): string | null {
@@ -82,12 +90,10 @@ function handlePolishShortcut(
     return;
   }
   if (!ctx.active) return;
-  if (key === "a") {
+  if (key === "a" || key === "r") {
     event.preventDefault();
-    ctx.decide(true);
-  } else if (key === "r" && ctx.active.state !== "released") {
-    event.preventDefault();
-    ctx.decide(false);
+    // A held key repeats, and each repeat would decide the next suggestion that no one has read (C-10).
+    if (!event.repeat) ctx.decide(key === "a");
   } else if (key === "s") {
     event.preventDefault();
     ctx.openSource();
@@ -298,10 +304,18 @@ function ReleaseBar({
     <Panel
       title={t("polish.releaseSection")}
       headerAction={
-        <Button disabled={approved || polish.open_gates > 0 || busy} onClick={onRelease}>
+        <ConfirmButton
+          title={t("polish.releaseConfirmTitle", { tender: polish.tender_title })}
+          body={t("polish.releaseConfirmBody", {
+            accepted: formatCount(polish.suggestions.filter((s) => s.state === "accepted").length, lng),
+          })}
+          confirmLabel={t("polish.releaseConfirmButton")}
+          onConfirm={onRelease}
+          disabled={approved || polish.open_gates > 0 || busy}
+        >
           <LockIcon />
           {t("polish.releaseButton")}
-        </Button>
+        </ConfirmButton>
       }
     >
       {approved ? (
@@ -406,7 +420,10 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         visible,
         activeIndex,
         active,
-        select: setSelectedId,
+        select: (id) => {
+          setSelectedId(id);
+          setAnnouncement(visible.find((s) => s.suggestion_id === id)?.anchor ?? "");
+        },
         decide: decideActive,
         openSource: () => sourceContainerRef.current?.querySelector("button")?.click(),
       });
@@ -463,7 +480,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
           {polish.automation_hygiene.high_override_warning && (
             <p className="max-w-[var(--prose-measure)] text-xs">
               {t("polish.hygieneHighOverride", {
-                pct: `${(polish.automation_hygiene.override_ratio_bp / 100).toFixed(1)}%`,
+                pct: formatRatio(polish.automation_hygiene.override_ratio_bp, lng),
                 overrides: formatCount(polish.automation_hygiene.override_count, lng),
                 total: formatCount(polish.automation_hygiene.live_requirement_count, lng),
               })}

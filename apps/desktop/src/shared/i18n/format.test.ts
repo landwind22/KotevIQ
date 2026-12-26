@@ -5,9 +5,13 @@ import {
   countdownParts,
   dateIn,
   formatDayClock,
+  formatFixed,
   formatInstant,
   formatPercent,
   formatPlainDate,
+  formatRatio,
+  readWallTime,
+  wallTime,
   zoneCity,
 } from "./format";
 
@@ -78,5 +82,55 @@ describe("days", () => {
 
   it("names the day with the time when it is not today", () => {
     expect(formatDayClock(at("2027-02-26T08:52:00Z"), TzName.parse("Europe/London"), "en")).toBe("26 Feb, 08:52");
+  });
+});
+
+describe("a typed wall time", () => {
+  const zone = (name: string) => TzName.parse(name);
+
+  it("means the clock of the zone it is typed for, never UTC", () => {
+    expect(readWallTime("2027-03-10T16:00", zone("Africa/Lagos"))).toEqual({
+      kind: "once",
+      at: at("2027-03-10T15:00:00Z"),
+    });
+    expect(readWallTime("2027-07-01T09:30", zone("Asia/Kolkata"))).toEqual({
+      kind: "once",
+      at: at("2027-07-01T04:00:00Z"),
+    });
+  });
+
+  it("follows the zone's offset on the day, either side of a clock change", () => {
+    const london = zone("Europe/London");
+    expect(readWallTime("2027-03-28T00:30", london)).toMatchObject({ at: at("2027-03-28T00:30:00Z") });
+    expect(readWallTime("2027-03-28T02:30", london)).toMatchObject({ at: at("2027-03-28T01:30:00Z") });
+  });
+
+  it("refuses a time the clocks skip, and takes the earlier of a time they repeat", () => {
+    expect(readWallTime("2027-03-28T01:30", zone("Europe/London"))).toEqual({ kind: "skipped" });
+    expect(readWallTime("2027-10-31T01:30", zone("Europe/London"))).toEqual({
+      kind: "twice",
+      at: at("2027-10-31T00:30:00Z"),
+    });
+    expect(readWallTime("2011-12-30T12:00", zone("Pacific/Apia"))).toEqual({ kind: "skipped" });
+  });
+
+  it("reads back what it wrote, and refuses an empty or half-typed value", () => {
+    for (const year of ["0002", "0020", "0202", "9999"])
+      expect(readWallTime(`${year}-12-31T16:00`, TzName.parse("Africa/Lagos"))).toEqual({ kind: "unreadable" });
+    for (const name of ["Africa/Lagos", "America/St_Johns", "Pacific/Kiritimati", "UTC"]) {
+      const instant = UtcMillis.parse(at("2027-03-10T15:07:00Z"));
+      expect(readWallTime(wallTime(instant, zone(name)), zone(name))).toEqual({ kind: "once", at: instant });
+    }
+    expect(readWallTime("", zone("UTC"))).toEqual({ kind: "unreadable" });
+    expect(readWallTime("2027-03-", zone("UTC"))).toEqual({ kind: "unreadable" });
+  });
+});
+
+describe("decimals", () => {
+  it("uses the reader's decimal mark", () => {
+    expect(formatFixed(0.812, 3, "en")).toBe("0.812");
+    expect(formatFixed(0.812, 3, "fr")).toBe("0,812");
+    expect(formatRatio(3000, "en")).toBe("30.0%");
+    expect(formatRatio(3000, "fr")).toMatch(/^30,0\s%$/);
   });
 });

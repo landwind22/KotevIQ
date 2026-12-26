@@ -29,6 +29,7 @@ import {
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { ZoneInput } from "../../shared/ui/zone-input";
 
 const ALERT_STATUS_LOOK: Record<ScheduledAlert["status"], ChipLook> = {
   scheduled: { icon: UnscoredIcon, className: "text-ink-2 border-rule-strong" },
@@ -200,7 +201,7 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
         {filteredSchedule.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("alerts.noSchedule")}</p>
         ) : (
-          <DataTable>
+          <DataTable caption={t("alerts.scheduleTitle")}>
             <thead className="border-rule-strong border-b text-ink-2">
               <tr>
                 <th scope="col" className={TH_CLASS}>
@@ -287,7 +288,7 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
         {alerts.deliveries.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("alerts.noDeliveries")}</p>
         ) : (
-          <DataTable>
+          <DataTable caption={t("alerts.deliveryTitle")}>
             <thead className="border-rule-strong border-b text-ink-2">
               <tr>
                 <th scope="col" className={TH_CLASS}>
@@ -351,6 +352,7 @@ function NotificationSettingsPanel() {
   const [zone, setZone] = useState(settings.time_zone);
   const [bidManager, setBidManager] = useState(settings.bid_manager);
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const save = useMutation({
     mutationFn: () =>
@@ -367,8 +369,13 @@ function NotificationSettingsPanel() {
       setSms(saved.sms_number ?? "");
       setZone(saved.time_zone);
       setBidManager(saved.bid_manager);
+      setErrorMsg(null);
       setNotice(t("alerts.settingsSaved"));
       void queryClient.invalidateQueries({ queryKey: ["notification-settings"] });
+    },
+    onError: () => {
+      setNotice(null);
+      setErrorMsg(t("alerts.settingsFailed"));
     },
   });
 
@@ -382,16 +389,34 @@ function NotificationSettingsPanel() {
         className="flex flex-col gap-3"
       >
         <Field label={t("alerts.emailLabel")}>
-          <TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full" />
+          <TextInput
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full"
+          />
         </Field>
         <Field label={t("alerts.pushLabel")}>
-          <TextInput type="text" value={push} onChange={(e) => setPush(e.target.value)} className="w-full" />
+          <TextInput
+            type="text"
+            spellCheck={false}
+            value={push}
+            onChange={(e) => setPush(e.target.value)}
+            className="w-full"
+          />
         </Field>
         <Field label={t("alerts.smsLabel")}>
-          <TextInput type="text" value={sms} onChange={(e) => setSms(e.target.value)} className="w-full" />
+          <TextInput
+            type="tel"
+            autoComplete="tel"
+            value={sms}
+            onChange={(e) => setSms(e.target.value)}
+            className="w-full"
+          />
         </Field>
         <Field label={t("alerts.zoneLabel")}>
-          <TextInput type="text" value={zone} onChange={(e) => setZone(e.target.value)} className="w-full" />
+          <ZoneInput value={zone} onChange={(e) => setZone(e.target.value)} className="w-full" />
         </Field>
         <CheckboxField label={t("alerts.bidManagerLabel")} checked={bidManager} onChange={setBidManager} />
         <Button type="submit" disabled={save.isPending}>
@@ -399,6 +424,7 @@ function NotificationSettingsPanel() {
         </Button>
       </form>
       <StatusRegion tone="go" message={notice} />
+      <InlineAlert message={errorMsg} />
     </Panel>
   );
 }
@@ -474,7 +500,7 @@ function StandbyPcPanel() {
           <option value="">{t("alerts.standbyNone")}</option>
           {candidates.map((row) => (
             <option key={row.device_id} value={row.device_id}>
-              {row.role} {row.fingerprint_code}
+              {t(`role.${row.role}`)} {row.fingerprint_code}
             </option>
           ))}
         </SelectInput>
@@ -614,7 +640,14 @@ function RouteSettingsPanel() {
           <TextInput value={smtpHost} onChange={(event) => setSmtpHost(event.target.value)} className="w-full" />
         </Field>
         <Field label={t("alerts.smtpPortLabel")}>
-          <TextInput value={smtpPort} onChange={(event) => setSmtpPort(event.target.value)} className="w-full" />
+          <TextInput
+            type="number"
+            min={1}
+            max={65535}
+            value={smtpPort}
+            onChange={(event) => setSmtpPort(event.target.value)}
+            className="w-full"
+          />
         </Field>
         <Field label={t("alerts.smtpUserLabel")}>
           <TextInput value={smtpUser} onChange={(event) => setSmtpUser(event.target.value)} className="w-full" />
@@ -622,6 +655,7 @@ function RouteSettingsPanel() {
         <Field label={t("alerts.smtpPassLabel")}>
           <TextInput
             type="password"
+            autoComplete="off"
             value={smtpPass}
             onChange={(event) => setSmtpPass(event.target.value)}
             className="w-full"
@@ -636,6 +670,7 @@ function RouteSettingsPanel() {
         <Field label={t("alerts.ntfyTokenLabel")}>
           <TextInput
             type="password"
+            autoComplete="off"
             value={ntfyToken}
             onChange={(event) => setNtfyToken(event.target.value)}
             className="w-full"
@@ -650,6 +685,7 @@ function RouteSettingsPanel() {
         <Field label={t("alerts.smsPassLabel")}>
           <TextInput
             type="password"
+            autoComplete="off"
             value={smsPass}
             onChange={(event) => setSmsPass(event.target.value)}
             className="w-full"
