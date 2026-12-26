@@ -2,7 +2,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kotev_domain::ids::{DeviceId, DocId, ReqId, SuggestionId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
@@ -17,6 +17,7 @@ use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::error::{CommandError, ErrorCode};
 use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftReason};
 use crate::navigation::is_app_url;
+use crate::owners::SectionOwnerInput;
 use crate::reminders::{Addresses, NotificationRoutesInput, Routes, WINDOW_TICK, WindowTick, default_data_dir};
 use crate::views::AttachEvidenceInput;
 
@@ -120,9 +121,14 @@ async fn authority_desk(core: State<'_, Core>, tender_id: String) -> Result<Wire
 }
 
 #[tauri::command]
-async fn my_section(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+async fn my_section(
+    core: State<'_, Core>,
+    tender_id: String,
+    section_id: Option<String>,
+) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.my_section(tender_id)).await
+    let section_id = section_id.as_deref().map(parse::<SectionId>).transpose()?;
+    on_core(core, move |app| app.my_section(tender_id, section_id)).await
 }
 
 #[tauri::command]
@@ -331,10 +337,12 @@ async fn log_missing_item(
 async fn set_section_publishable(
     core: State<'_, Core>,
     tender_id: String,
+    section_id: String,
     publishable: bool,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.set_section_publishable_view(tender_id, publishable)).await
+    let section_id: SectionId = parse(&section_id)?;
+    on_core(core, move |app| app.set_section_publishable_view(tender_id, section_id, publishable)).await
 }
 
 #[tauri::command]
@@ -610,13 +618,15 @@ async fn override_requirement(
 async fn rate_heritage_match(
     core: State<'_, Core>,
     tender_id: String,
+    section_id: String,
     content_hash: String,
     useful: bool,
     forgotten: bool,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
+    let section_id: SectionId = parse(&section_id)?;
     let content_hash = Sha256Hex::parse(&content_hash).map_err(|_| INVALID)?;
-    on_core(core, move |app| app.rate_heritage_match(tender_id, content_hash, useful, forgotten)).await
+    on_core(core, move |app| app.rate_heritage_match(tender_id, section_id, content_hash, useful, forgotten)).await
 }
 
 #[tauri::command]
@@ -758,10 +768,12 @@ async fn sync_workpack(core: State<'_, Core>) -> Result<WireReply, CommandError>
 async fn publish_section_version(
     core: State<'_, Core>,
     tender_id: String,
+    section_id: String,
     content_base64: String,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.publish_section_version_view(tender_id, &content_base64)).await
+    let section_id: SectionId = parse(&section_id)?;
+    on_core(core, move |app| app.publish_section_version_view(tender_id, section_id, &content_base64)).await
 }
 
 #[tauri::command]
@@ -782,11 +794,28 @@ async fn create_workpack(
     buyer: Option<String>,
     reference_no: Option<String>,
     jurisdiction: Option<String>,
+    owners: Vec<SectionOwnerInput>,
 ) -> Result<WireReply, CommandError> {
     on_core(core, move |app| {
-        app.create_workpack_view(&title, buyer.as_deref(), reference_no.as_deref(), jurisdiction.as_deref())
+        app.create_workpack_view(&title, buyer.as_deref(), reference_no.as_deref(), jurisdiction.as_deref(), &owners)
     })
     .await
+}
+
+#[tauri::command]
+async fn section_owners(core: State<'_, Core>, tender_id: Option<String>) -> Result<WireReply, CommandError> {
+    let tender_id = tender_id.as_deref().map(parse::<WorkpackId>).transpose()?;
+    on_core(core, move |app| app.section_owners_view(tender_id)).await
+}
+
+#[tauri::command]
+async fn set_section_owners(
+    core: State<'_, Core>,
+    tender_id: String,
+    owners: Vec<SectionOwnerInput>,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.set_section_owners_view(tender_id, &owners)).await
 }
 
 #[tauri::command]
@@ -1189,6 +1218,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         publish_section_version,
         download_section_version,
         create_workpack,
+        section_owners,
+        set_section_owners,
         join_workpack,
         recover_keys,
         change_recovery_kit,

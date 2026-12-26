@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { type FormEvent, useId, useRef, useState } from "react";
+import { type FormEvent, Fragment, startTransition, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import type {
@@ -11,6 +11,7 @@ import type {
   Requirement,
   RequirementStatus,
   ScoreLine,
+  SectionId,
   SectionWorkspace,
   Sha256Hex,
   TenderId,
@@ -577,10 +578,12 @@ function LocalEvidenceForm({
 
 function HeritageSearchPanel({
   tenderId,
+  sectionId,
   sectionKey,
   ownedRequirements,
 }: {
   tenderId: TenderId;
+  sectionId: SectionId;
   sectionKey: readonly unknown[];
   ownedRequirements: readonly Requirement[];
 }) {
@@ -634,7 +637,7 @@ function HeritageSearchPanel({
 
   const rateMutation = useMutation({
     mutationFn: ({ hit, useful, forgotten }: { hit: HeritageHit; useful: boolean; forgotten: boolean }) =>
-      api.rateHeritageMatch({ tenderId, contentHash: hit.content_hash, useful, forgotten }),
+      api.rateHeritageMatch({ tenderId, sectionId, contentHash: hit.content_hash, useful, forgotten }),
     onSuccess: () => {
       setAttachError(null);
       setNotice(t("workspace.ratedNotice"));
@@ -740,7 +743,7 @@ function WorkpackDraftsPanel({
   const publishDraftMutation = useMutation({
     mutationFn: async (chosen: File) => {
       const contentBase64 = await fileToBase64(chosen);
-      return api.publishSectionVersion({ tenderId, contentBase64 });
+      return api.publishSectionVersion({ tenderId, sectionId: workspace.section.section_id, contentBase64 });
     },
     onSuccess: (updated) => {
       setErrorMsg(null);
@@ -817,8 +820,26 @@ function SectionAlerts({ alerts }: { alerts: InAppAlert[] }) {
   );
 }
 
-/** A department lead's own section: requirements, C-04 updates, hybrid heritage search, and FR-86 publishing. */
+/** The key holder's own section, or what to do when nobody has given them one. */
 export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const { data: list } = useSuspenseQuery({ queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() });
+  const tender = list.workpacks.find((wp) => wp.tender_id === tenderId);
+  if (tender?.my_departments.length !== 0) return <OwnSection tenderId={tenderId} />;
+  return (
+    <div className="flex flex-col gap-[var(--screen-gap)]">
+      <header className="flex flex-col gap-1">
+        <h1 className="font-semibold text-2xl leading-tight">{t("workspace.noSection.title")}</h1>
+        <p className="text-ink-2 text-sm">{tender.title}</p>
+      </header>
+      <p className="max-w-[var(--prose-measure)] text-sm">{t("workspace.noSection.body")}</p>
+    </div>
+  );
+}
+
+/** One section at a time: requirements, C-04 updates, hybrid heritage search, and FR-86 publishing. */
+function OwnSection({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
@@ -826,19 +847,23 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const now = useNow();
   const queryClient = useQueryClient();
   const [publishError, setPublishError] = useState<string | null>(null);
-  const sectionKey = ["my-section", session.key_id, tenderId] as const;
+  const [chosen, setChosen] = useState<SectionId | null>(null);
+  const switchId = useId();
+  const sectionKey = ["my-section", session.key_id, tenderId, chosen] as const;
 
   const { data: workspace } = useSuspenseQuery({
     queryKey: sectionKey,
-    queryFn: () => api.mySection({ tenderId }),
+    queryFn: () => api.mySection({ tenderId, sectionId: chosen }),
   });
   const { data: alerts } = useSuspenseQuery({
     queryKey: ["my-in-app-alerts", session.key_id, tenderId],
     queryFn: () => api.myInAppAlerts({ tenderId }),
   });
 
+  const sectionId = workspace.section.section_id;
+
   const publishMutation = useMutation({
-    mutationFn: (publishable: boolean) => api.setSectionPublishable({ tenderId, publishable }),
+    mutationFn: (publishable: boolean) => api.setSectionPublishable({ tenderId, sectionId, publishable }),
     onSuccess: (updated) => {
       setPublishError(null);
       queryClient.setQueryData(sectionKey, updated);
@@ -850,7 +875,7 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   });
 
   const live = workspace.requirements.filter((r) => r.superseded === null);
-  const ownedLive = live.filter((r) => r.section_id === workspace.section.section_id);
+  const ownedLive = live.filter((r) => r.section_id === sectionId);
   const supersededCount = workspace.requirements.length - live.length;
   const lines = new Map(workspace.readiness.lines.map((l) => [l.req_id, l]));
   const deadline = workspace.tender.confirmed?.deadline ?? null;
@@ -863,7 +888,31 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   return (
     <div className="flex flex-col gap-[var(--screen-gap)]">
       <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1">
+          {workspace.my_sections.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label htmlFor={switchId} className="font-medium text-ink-2">
+                {t("workspace.switchLabel")}
+              </label>
+              <SelectInput
+                id={switchId}
+                surface="paper"
+                value={sectionId}
+                onChange={(e) => {
+                  const next = e.target.value as SectionId;
+                  setPublishError(null);
+                  // The open section stays on show until the next one has loaded.
+                  startTransition(() => setChosen(next));
+                }}
+              >
+                {workspace.my_sections.map((own) => (
+                  <option key={own.section_id} value={own.section_id}>
+                    {t(`department.${own.department}`)}
+                  </option>
+                ))}
+              </SelectInput>
+            </div>
+          )}
           <h1 className="font-semibold text-2xl leading-tight">
             {t("workspace.title", { section: t(`department.${workspace.section.department}`) })}
           </h1>
@@ -899,33 +948,41 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
           </p>
         </div>
       )}
-      <Panel title={t("workspace.requirements")}>
-        {live.length === 0 ? (
-          <p className="text-ink-2 text-sm">{t("workspace.none")}</p>
-        ) : (
-          <ul>
-            {live.map((r) => (
-              <RequirementRow
-                key={r.req_id}
-                tenderId={tenderId}
-                sectionKey={sectionKey}
-                requirement={r}
-                line={lines.get(r.req_id)}
-                workspace={workspace}
-                today={today}
-              />
-            ))}
-          </ul>
-        )}
-      </Panel>
-      <WorkpackDraftsPanel
-        tenderId={tenderId}
-        sectionKey={sectionKey}
-        workspace={workspace}
-        isPublished={isPublished}
-      />
-      <HeritageSearchPanel tenderId={tenderId} sectionKey={sectionKey} ownedRequirements={ownedLive} />
-      <OnlineDraftPanel tenderId={tenderId} requirements={ownedLive} saveAsSuggestion={false} />
+      {/* Nothing typed for one section may stay on show for the next. */}
+      <Fragment key={sectionId}>
+        <Panel title={t("workspace.requirements")}>
+          {live.length === 0 ? (
+            <p className="text-ink-2 text-sm">{t("workspace.none")}</p>
+          ) : (
+            <ul>
+              {live.map((r) => (
+                <RequirementRow
+                  key={r.req_id}
+                  tenderId={tenderId}
+                  sectionKey={sectionKey}
+                  requirement={r}
+                  line={lines.get(r.req_id)}
+                  workspace={workspace}
+                  today={today}
+                />
+              ))}
+            </ul>
+          )}
+        </Panel>
+        <WorkpackDraftsPanel
+          tenderId={tenderId}
+          sectionKey={sectionKey}
+          workspace={workspace}
+          isPublished={isPublished}
+        />
+        <HeritageSearchPanel
+          tenderId={tenderId}
+          sectionId={sectionId}
+          sectionKey={sectionKey}
+          ownedRequirements={ownedLive}
+        />
+        <OnlineDraftPanel tenderId={tenderId} requirements={ownedLive} saveAsSuggestion={false} />
+      </Fragment>
     </div>
   );
 }

@@ -9,7 +9,7 @@ use kotev_domain::event::{
     ApprovalReleased, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, HandOver,
     ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet, MissingItemOpened,
     MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded, RecordedEvent,
-    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionSeed,
+    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned, SectionSeed,
     SectionVersionPublished, ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
     TenderSubmitted,
 };
@@ -216,6 +216,9 @@ fn set_up() -> impl Strategy<Value = EventBody> {
         (req(), section()).prop_map(|(req_id, to_section_id)| {
             EventBody::RequirementReassigned(RequirementReassigned { req_id, to_section_id })
         }),
+        (section(), key()).prop_map(|(section_id, to_key_id)| {
+            EventBody::SectionReassigned(SectionReassigned { section_id, to_key_id })
+        }),
         deadline().prop_map(|deadline| {
             EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: text("written") })
         }),
@@ -360,7 +363,6 @@ fn assert_invariants(state: &TenderState) -> Result<(), TestCaseError> {
             prop_assert_eq!(version.seq as usize, index + 1, "C-08: seq is not strictly increasing");
             let parent = index.checked_sub(1).map(|i| section.versions[i].version_id);
             prop_assert_eq!(version.parent_version_id, parent);
-            prop_assert_eq!(version.author_key_id, section.owner_key_id, "C-11");
         }
     }
     let departments: BTreeSet<_> = state.sections.values().map(|s| s.department).collect();
@@ -383,6 +385,10 @@ proptest! {
         let fold = Fold::of(&subset);
         prop_assert_eq!(fold.judged.len() + fold.waiting.len() + fold.removed.len(), subset.len());
         assert_invariants(&fold.state)?;
+        // No event of this history moves a section, so its owner wrote every version of it.
+        for section in fold.state.sections.values() {
+            prop_assert!(section.versions.iter().all(|v| v.author_key_id == section.owner_key_id), "C-11");
+        }
     }
 
     #[test]
@@ -398,6 +404,10 @@ proptest! {
             let verdict = state.apply(WP, author, step_time(step), body);
             if verdict.is_err() {
                 prop_assert_eq!(&state, &before, "{} was refused but changed the state", body.type_name());
+            }
+            if let (Ok(()), EventBody::SectionVersionPublished(version)) = (&verdict, body) {
+                let owner = before.sections[&version.section_id].owner_key_id;
+                prop_assert_eq!(author.key_id, owner, "C-11: a version by someone who did not own the section");
             }
             prop_assert!(!shredded || verdict.is_err(), "a shredded tender accepted {}", body.type_name());
             prop_assert_eq!(before.check(WP, author, step_time(step), body), verdict);
@@ -435,6 +445,7 @@ fn the_random_sequences_get_every_event_type_accepted() {
         "DocumentAdded",
         "RequirementsExtracted",
         "RequirementReassigned",
+        "SectionReassigned",
         "DeadlineConfirmed",
         "DeadlineChanged",
         "MilestoneSet",

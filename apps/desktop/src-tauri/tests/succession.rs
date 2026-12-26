@@ -39,7 +39,7 @@ fn deadline_a_week_earlier() -> EventBody {
 
 fn tender_on(pc: &Pc) -> Tender {
     match pc.role {
-        Role::DepartmentLead => pc.app().my_section(tender_id()).unwrap().tender,
+        Role::DepartmentLead => pc.app().my_section(tender_id(), None).unwrap().tender,
         _ => pc.app().authority_desk(tender_id()).unwrap().tender,
     }
 }

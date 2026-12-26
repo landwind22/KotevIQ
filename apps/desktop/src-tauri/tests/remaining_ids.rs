@@ -22,10 +22,10 @@ fn fr_87_the_authority_can_switch_off_the_with_authority_status_line() {
     team.sync_all();
     team.authority.app().execute(wp, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
     team.sync_all();
-    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::WithAuthority);
+    assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::WithAuthority);
     team.authority.app().set_with_authority_visible_view(false).unwrap();
     team.sync_all();
-    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::Published);
+    assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::Published);
     assert_eq!(
         team.authority
             .app()

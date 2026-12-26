@@ -40,8 +40,11 @@ fn an_01_to_an_20_full_analytics_and_decision_support_pipeline() {
         }],
     )
     .unwrap();
-    assert_eq!(lead.rate_heritage_match(wp, hash_hex.clone(), false, true).unwrap_err().code, ErrorCode::Invalid);
-    let ack = lead.rate_heritage_match(wp, hash_hex.clone(), true, true).unwrap();
+    assert_eq!(
+        lead.rate_heritage_match(wp, hse_section(), hash_hex.clone(), false, true).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    let ack = lead.rate_heritage_match(wp, hse_section(), hash_hex.clone(), true, true).unwrap();
     assert!(ack.useful && ack.forgotten);
     let search = lead.heritage_search(wp, "ISO 45001").unwrap();
     assert_eq!(search.hits[0].rated_useful, Some(true));

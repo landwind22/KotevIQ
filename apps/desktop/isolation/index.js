@@ -42,6 +42,16 @@ const isOptUint = (value) => value === null || (Number.isInteger(value) && value
 const isUint = (value) => Number.isInteger(value) && value >= 0 && value <= 100_000;
 const isMillis = (value) => Number.isSafeInteger(value);
 const isOptId = (value) => value === null || isId(value);
+const isOptSha256Hex = (value) => value === null || isSha256Hex(value);
+const DEPARTMENT = new Set(["qa_qc", "hse", "finance", "core_technical", "legal_hr_national_content"]);
+/** One owner for each section at most, and no field but the two the core reads. */
+const isOwner = (value) =>
+  typeof value === "object" &&
+  value !== null &&
+  Object.keys(value).length === 2 &&
+  DEPARTMENT.has(value.department) &&
+  isId(value.keyId);
+const isOwners = (value) => Array.isArray(value) && value.length <= DEPARTMENT.size && value.every(isOwner);
 const isOutcome = (value) => typeof value === "string" && OUTCOME.has(value);
 const isLockAction = (value) => typeof value === "string" && LOCK_ACTION.has(value);
 const isExportFormat = (value) => typeof value === "string" && EXPORT_FORMAT.has(value);
@@ -61,7 +71,7 @@ const ARGUMENTS = {
   session: {},
   sync_status: {},
   authority_desk: { tenderId: isSha256Hex },
-  my_section: { tenderId: isSha256Hex },
+  my_section: { tenderId: isSha256Hex, sectionId: isOptId },
   my_in_app_alerts: { tenderId: isSha256Hex },
   open_source: { docId: isId, page: isPage },
   this_pc: {},
@@ -95,7 +105,7 @@ const ARGUMENTS = {
     expiresOn: isOptDate,
   },
   log_missing_item: { tenderId: isSha256Hex, reqId: isId, brief: isNonEmptyShortText, dueDate: isOptDate },
-  set_section_publishable: { tenderId: isSha256Hex, publishable: isBool },
+  set_section_publishable: { tenderId: isSha256Hex, sectionId: isId, publishable: isBool },
   operations_overview: { tenderId: isSha256Hex },
   confirm_or_change_deadline: {
     tenderId: isSha256Hex,
@@ -134,7 +144,13 @@ const ARGUMENTS = {
   hand_over_proven_set: {},
   proven_set_archive: {},
   override_requirement: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
-  rate_heritage_match: { tenderId: isSha256Hex, contentHash: isSha256Hex, useful: isBool, forgotten: isBool },
+  rate_heritage_match: {
+    tenderId: isSha256Hex,
+    sectionId: isId,
+    contentHash: isSha256Hex,
+    useful: isBool,
+    forgotten: isBool,
+  },
   import_evaluator_scorecards: { format: isExportFormat, payload: isLongText },
   import_eval_report: {
     tenderId: isSha256Hex,
@@ -176,6 +192,7 @@ const ARGUMENTS = {
   sync_workpack: {},
   publish_section_version: {
     tenderId: isSha256Hex,
+    sectionId: isId,
     contentBase64: isBase64Draft,
   },
   download_section_version: {
@@ -187,7 +204,10 @@ const ARGUMENTS = {
     buyer: isOptShortText,
     referenceNo: isOptShortText,
     jurisdiction: isOptShortText,
+    owners: isOwners,
   },
+  section_owners: { tenderId: isOptSha256Hex },
+  set_section_owners: { tenderId: isSha256Hex, owners: isOwners },
   join_workpack: {
     tenderId: isSha256Hex,
   },

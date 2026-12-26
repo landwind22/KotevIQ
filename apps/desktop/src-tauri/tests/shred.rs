@@ -129,7 +129,7 @@ fn fr_88_an_early_shred_with_two_shares_purges_on_every_pc_and_one_without_them_
     sync_each(&team);
     for pc in team.pcs() {
         assert!(!pc.app().holds_key(workpack_id, 1).unwrap(), "{:?} purged the tender", pc.role);
-        assert_eq!(pc.app().my_section(tender_id()).map_err(|e| e.code), Err(ErrorCode::Shredded));
+        assert_eq!(pc.app().my_section(tender_id(), None).map_err(|e| e.code), Err(ErrorCode::Shredded));
     }
 }
 

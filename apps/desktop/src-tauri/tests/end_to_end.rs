@@ -37,7 +37,7 @@ fn views(pc: &Pc) -> Vec<String> {
         json(app.session().map(|v| serde_json::to_value(v).unwrap())),
         json(app.sync_status().map(|v| serde_json::to_value(v).unwrap())),
         json(app.authority_desk(tender_id()).map(|v| serde_json::to_value(v).unwrap())),
-        json(app.my_section(tender_id()).map(|v| serde_json::to_value(v).unwrap())),
+        json(app.my_section(tender_id(), None).map(|v| serde_json::to_value(v).unwrap())),
     ]
 }
 
@@ -79,12 +79,12 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
 
     // C-11: a lead sees only their own section, and the Authority Desk is not theirs to open.
     let hse_lead = team.hse_lead.app();
-    let mine = hse_lead.my_section(tender_id()).unwrap();
+    let mine = hse_lead.my_section(tender_id(), None).unwrap();
     assert_eq!(mine.section.section_id, hse_section());
     assert_eq!(mine.requirements.len(), 3);
     assert!(mine.requirements.iter().all(|r| r.section_id == hse_section()), "c_11_no_other_section_leaks");
     assert_eq!(hse_lead.authority_desk(tender_id()).unwrap_err().code, ErrorCode::NotAllowed);
-    assert_eq!(team.authority.app().my_section(tender_id()).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(team.authority.app().my_section(tender_id(), None).unwrap_err().code, ErrorCode::NotFound);
 
     // FR-86: a section is private until its owner marks it publishable; C-11: a lead never
     // publishes into another section, even one marked publishable on their PC.
@@ -137,7 +137,7 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     let offline = team.hse_lead.app().sync().unwrap();
     assert!(offline.offline && offline.pushed.uploaded.is_empty(), "{offline:?}");
     assert!(!team.hse_lead.app().sync_status().unwrap().online);
-    assert_eq!(team.hse_lead.app().my_section(tender_id()).unwrap().section.versions.len(), 4);
+    assert_eq!(team.hse_lead.app().my_section(tender_id(), None).unwrap().section.versions.len(), 4);
     assert_eq!(versions(&team.authority).len(), 2, "nothing left the offline PC");
     let workpack_dir = team.workpack_dir.clone();
     team.hse_lead.restart_with_workpack_dir(&workpack_dir);
@@ -219,7 +219,7 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
         // A lead is refused the desk before the tender is looked up.
         let refused = if pc.role == Role::DepartmentLead { ErrorCode::NotAllowed } else { ErrorCode::Shredded };
         assert_eq!(app.authority_desk(tender_id()).unwrap_err().code, refused);
-        assert_eq!(app.my_section(tender_id()).unwrap_err().code, ErrorCode::Shredded);
+        assert_eq!(app.my_section(tender_id(), None).unwrap_err().code, ErrorCode::Shredded);
         assert_eq!(app.session().unwrap().current_tender_id, None);
         let pulled = app.sync().unwrap();
         assert!(pulled.pulled[&workpack_id].stored.is_empty(), "a pull of a shredded tender takes nothing");
@@ -272,7 +272,11 @@ fn n_17_a_malformed_envelope_in_the_work_pack_is_refused_and_raised() {
     let report = team.hse_lead.app().sync().unwrap();
     assert!(report.raises_n_17(), "{report:?}");
     assert_eq!(report.pulled[&workpack_id].refused.len(), 1);
-    assert_eq!(team.hse_lead.app().my_section(tender_id()).unwrap().requirements.len(), 3, "the rest still applies");
+    assert_eq!(
+        team.hse_lead.app().my_section(tender_id(), None).unwrap().requirements.len(),
+        3,
+        "the rest still applies"
+    );
 }
 
 #[test]

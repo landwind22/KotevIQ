@@ -71,6 +71,7 @@ it.
 | [ADR-0058](ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md) | Complete Milestones 1–4: pilot wiring, field security UI, eval & AIBOM, chunked AEAD, PQ grant agility, and Sia S3d storage | accepted | lead, not reviewed |
 | [ADR-0059](ADR-0059-the-window-reads-a-time-in-its-own-zone-asks-before-an-act-it-cannot-take-back-and-asks-the-core-before-every-screen.md) | The window reads a time in its own zone, asks before an act it cannot take back, and asks the core before every screen | accepted | lead, not reviewed |
 | [ADR-0060](ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md) | The first Authority starts the organisation in the app, and the Work Pack folder is chosen in the window | accepted | lead, not reviewed |
+| [ADR-0062](ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md) | A person chooses who owns each section, and a section moves with its work | accepted | lead, not reviewed |
 
 ## Write a new record
 

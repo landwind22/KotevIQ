@@ -2,10 +2,13 @@ import type { Role } from "../bindings/schema";
 
 export type Screen = "desk" | "my-section" | "readiness" | "final-polish" | "alerts" | "operations" | "pilot-metrics";
 
-/** Which screens each key may open; the first is home. A department lead sees only their own section. */
+/**
+ * Which screens each key may open; the first is home. A department lead sees only their own sections.
+ * For the other two the link to a section shows only on a tender where they own one.
+ */
 export const SCREENS_BY_ROLE: Record<Role, readonly [Screen, ...Screen[]]> = {
-  authority: ["desk", "readiness", "final-polish", "alerts", "operations", "pilot-metrics"],
-  bid_manager: ["desk", "readiness", "operations"],
+  authority: ["desk", "my-section", "readiness", "final-polish", "alerts", "operations", "pilot-metrics"],
+  bid_manager: ["desk", "my-section", "readiness", "operations"],
   department_lead: ["my-section"],
 };
 

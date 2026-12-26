@@ -312,7 +312,13 @@ pub fn open_tender(team: &Team) -> WorkpackId {
 
 /// The requirements of a section as the owner's PC holds them, in ID order.
 pub fn requirements_of(pc: &Pc, section: SectionId) -> Vec<Requirement> {
-    pc.app().my_section(tender_id()).unwrap().requirements.into_iter().filter(|r| r.section_id == section).collect()
+    pc.app()
+        .my_section(tender_id(), None)
+        .unwrap()
+        .requirements
+        .into_iter()
+        .filter(|r| r.section_id == section)
+        .collect()
 }
 
 /// The pass/fail requirement of a section.

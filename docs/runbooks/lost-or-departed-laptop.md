@@ -68,9 +68,13 @@ does the work.
    key**. Check the device IDs in the question and select **Rotate tender key** again. The app pulls
    each tender before it rotates and uploads the rotation at once. The app refuses the rotation while
    the directory still lists the PC as active.
-6. Select **Sync Work Pack**.
-7. To give the person a replacement PC, follow [how to enrol a PC](enrol-a-pc.md).
-8. If the lost PC held personal data, ask your data protection officer whether the loss must be
+6. If someone else must go on with the person's sections meanwhile, open the Operations screen of each
+   tender. Under **Who owns each section**, choose that colleague and select **Save the owners**. The
+   answers and evidence move with the section
+   ([ADR-0062](../adr/ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md)).
+7. Select **Sync Work Pack**.
+8. To give the person a replacement PC, follow [how to enrol a PC](enrol-a-pc.md).
+9. If the lost PC held personal data, ask your data protection officer whether the loss must be
    reported under your country's law.
 
 ## If a key holder leaves

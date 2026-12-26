@@ -60,7 +60,9 @@ describe("the bindings contract", () => {
     await expect(api.syncStatus()).resolves.toMatchObject({ online: true });
     const desk = await apiFor(sampleWorld()).authorityDesk({ tenderId });
     expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 6470, band: "intermediate" } });
-    await expect(api.mySection({ tenderId })).resolves.toMatchObject({ section: { department: "hse" } });
+    await expect(api.mySection({ tenderId, sectionId: null })).resolves.toMatchObject({
+      section: { department: "hse" },
+    });
   });
 
   it("fr_40_refuses_a_band_that_disagrees_with_its_score", async () => {
@@ -98,37 +100,37 @@ describe("the bindings contract", () => {
 
   it("c_11_refuses_a_workspace_scored_for_another_section", async () => {
     const world = leadWorld();
-    const workspace = world.sections[ids.key.hse];
+    const workspace = world.sections[ids.section.hse];
     if (!workspace) throw new Error("fixture changed");
     workspace.readiness.section_id = ids.section.legal;
-    const error = await refusal(apiFor(world).mySection({ tenderId }));
+    const error = await refusal(apiFor(world).mySection({ tenderId, sectionId: null }));
     expect(error.issues.map((i) => i.message)).toEqual(["readiness is for another section"]);
   });
 
   it("fr_41_refuses_a_workspace_whose_gate_count_disagrees_with_its_lines", async () => {
     const world = leadWorld();
-    const workspace = world.sections[ids.key.hse];
+    const workspace = world.sections[ids.section.hse];
     if (!workspace) throw new Error("fixture changed");
     workspace.readiness.gate_open = 0;
-    const error = await refusal(apiFor(world).mySection({ tenderId }));
+    const error = await refusal(apiFor(world).mySection({ tenderId, sectionId: null }));
     expect(error.issues.map((i) => i.message)).toEqual(["open gates disagree with lines"]);
   });
 
   it("c_19_refuses_a_field_it_does_not_know_such_as_a_path", async () => {
     const world = leadWorld();
-    const section = world.sections[ids.key.hse];
+    const section = world.sections[ids.section.hse];
     if (!section?.requirements[0]) throw new Error("fixture changed");
     Object.assign(section.requirements[0], { file_path: "C:\\Users\\lead\\Bids\\iso45001.pdf" });
-    const error = await refusal(apiFor(world).mySection({ tenderId }));
+    const error = await refusal(apiFor(world).mySection({ tenderId, sectionId: null }));
     expect(error.issues[0]).toMatchObject({ code: "unrecognized_keys", keys: ["file_path"] });
   });
 
   it("c_19_refuses_a_display_name_that_is_a_path", async () => {
     const world = leadWorld();
-    const section = world.sections[ids.key.hse];
+    const section = world.sections[ids.section.hse];
     if (!section?.documents[0]) throw new Error("fixture changed");
     section.documents[0].file_name = "C:\\Users\\lead\\Bids\\ITT.pdf";
-    const error = await refusal(apiFor(world).mySection({ tenderId }));
+    const error = await refusal(apiFor(world).mySection({ tenderId, sectionId: null }));
     expect(error.issues.map((i) => i.message)).toEqual(["a display name is never a path"]);
   });
 
@@ -234,12 +236,15 @@ describe("the bindings contract", () => {
   it("enforces_fr_86_and_c_11_on_workpack_draft_publish_download_and_creation", async () => {
     const leadApi = apiFor(leadWorld());
     const sampleB64 = btoa("HSE section draft content");
+    const sectionId = (await leadApi.mySection({ tenderId, sectionId: null })).section.section_id;
     // HSE starts private (drafting): publishing a draft is refused until FR-86 switch is on.
-    await expect(leadApi.publishSectionVersion({ tenderId, contentBase64: sampleB64 })).rejects.toMatchObject({
+    await expect(
+      leadApi.publishSectionVersion({ tenderId, sectionId, contentBase64: sampleB64 }),
+    ).rejects.toMatchObject({
       code: "not_allowed",
     });
-    await leadApi.setSectionPublishable({ tenderId, publishable: true });
-    const published = await leadApi.publishSectionVersion({ tenderId, contentBase64: sampleB64 });
+    await leadApi.setSectionPublishable({ tenderId, sectionId, publishable: true });
+    const published = await leadApi.publishSectionVersion({ tenderId, sectionId, contentBase64: sampleB64 });
     const latest = published.section.versions.at(-1);
     if (!latest) throw new Error("expected published section version");
     expect(latest.seq).toBe(1);
@@ -252,7 +257,7 @@ describe("the bindings contract", () => {
       code: "not_allowed",
     });
     await expect(
-      leadApi.createWorkpack({ title: "Blocked", buyer: null, referenceNo: null, jurisdiction: null }),
+      leadApi.createWorkpack({ title: "Blocked", buyer: null, referenceNo: null, jurisdiction: null, owners: [] }),
     ).rejects.toMatchObject({ code: "not_allowed" });
 
     // Authority can list, sync, create, join, and download any published department draft.
@@ -268,6 +273,7 @@ describe("the bindings contract", () => {
       buyer: "Delta Gas",
       referenceNo: "ITT-99",
       jurisdiction: "Nigeria",
+      owners: [],
     });
     expect(created.key_epoch).toBe(1);
     const joined = await authApi.joinWorkpack({ tenderId: created.tender_id });

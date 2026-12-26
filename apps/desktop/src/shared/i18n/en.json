@@ -272,7 +272,12 @@
     "rateNotUseful": "Not useful",
     "ratedNotice": "Heritage usefulness rating saved (FR-105).",
     "rateFailed": "Could not record heritage usefulness rating.",
-    "saveStatus": "Save status"
+    "saveStatus": "Save status",
+    "switchLabel": "Your sections",
+    "noSection": {
+      "title": "You have no section in this tender",
+      "body": "Ask the Authority or the Bid Manager to give you one on their Operations screen. It appears here after your next sync."
+    }
   },
   "material": {
     "page": "page {{page}}",
@@ -1047,6 +1052,17 @@
     "titleMissing": "Type the title of the tender.",
     "joinIdHint": "The Authority or the Bid Manager copies it from their Organisation screen and sends it to you. It is 64 letters and digits.",
     "joinMistyped": "This is not a tender ID. An ID is 64 characters long, with the digits 0 to 9 and the letters a to f."
+  },
+  "owners": {
+    "title": "Who owns each section",
+    "subtitle": "The owner answers the section's requirements and publishes its drafts. A section you move keeps the work already in it.",
+    "settled": "Once the Authority holds the draft, only they can move a section, because its owner reviews the release. After the bid is submitted nobody can.",
+    "startHint": "Each person works only in their own sections. One person can own several, and you can change this later on the Operations screen.",
+    "save": "Save the owners",
+    "saved": "The owners were saved. Each PC sees them after its next sync.",
+    "failed": "The owners were not all saved. Check the list, then try again.",
+    "gone": "{{person}} has no PC in use. Choose someone else.",
+    "goneOption": "{{person}} (no PC in use)"
   },
   "confirm": {
     "cancel": "Cancel"

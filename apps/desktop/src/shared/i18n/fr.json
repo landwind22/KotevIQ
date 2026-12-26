@@ -272,7 +272,12 @@
     "rateNotUseful": "Peu utile",
     "ratedNotice": "Évaluation d’utilité enregistrée (FR-105).",
     "rateFailed": "Impossible d’enregistrer l’évaluation d’utilité.",
-    "saveStatus": "Enregistrer le statut"
+    "saveStatus": "Enregistrer le statut",
+    "switchLabel": "Vos sections",
+    "noSection": {
+      "title": "Vous n’avez aucune section dans cet appel d’offres",
+      "body": "Demandez à l’Autorité ou au Responsable d’offre de vous en attribuer une sur son écran Opérations. Elle apparaîtra ici après votre prochaine synchronisation."
+    }
   },
   "material": {
     "page": "page {{page}}",
@@ -1047,6 +1052,17 @@
     "titleMissing": "Tapez l’intitulé de l’appel d’offres.",
     "joinIdHint": "L’Autorité ou le Responsable d’offre le copie depuis son écran Organisation et vous l’envoie. Il compte 64 lettres et chiffres.",
     "joinMistyped": "Ceci n’est pas un identifiant d’appel d’offres. Un identifiant compte 64 caractères : les chiffres 0 à 9 et les lettres a à f."
+  },
+  "owners": {
+    "title": "Qui est responsable de chaque section",
+    "subtitle": "Le responsable répond aux exigences de la section et publie ses projets. Une section que vous réattribuez garde le travail déjà fait.",
+    "settled": "Dès que l’Autorité détient le projet, elle seule peut réattribuer une section, car son responsable vérifie la version finale. Après le dépôt de l’offre, plus personne ne le peut.",
+    "startHint": "Chaque personne ne travaille que dans ses propres sections. Une personne peut en avoir plusieurs, et vous pourrez modifier ce choix plus tard sur l’écran Opérations.",
+    "save": "Enregistrer les responsables",
+    "saved": "Les responsables ont été enregistrés. Chaque PC les voit après sa prochaine synchronisation.",
+    "failed": "Les responsables n’ont pas tous été enregistrés. Vérifiez la liste, puis réessayez.",
+    "gone": "{{person}} n’a plus de PC en service. Choisissez quelqu’un d’autre.",
+    "goneOption": "{{person}} (aucun PC en service)"
   },
   "confirm": {
     "cancel": "Annuler"

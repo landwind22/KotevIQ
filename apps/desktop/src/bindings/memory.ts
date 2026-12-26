@@ -61,7 +61,7 @@ export interface MemoryWorld {
   session: WireSession;
   sync: WireSync;
   desk: WireDesk;
-  /** Keyed by the session's key ID: the core answers `my_section` for the signed-in key only. */
+  /** Keyed by section ID. The core answers `my_section` only for one the signed-in key owns. */
   sections: Record<string, WireSection>;
   readinessDetail: WireReadinessDetail;
   finalPolish: WireFinalPolish;
@@ -378,7 +378,7 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
       gate_open: gateOpen,
       lines,
     };
-    const ws = world.sections[sec.owner_key_id];
+    const ws = world.sections[sec.section_id];
     if (ws) {
       ws.section = { ...sec };
       ws.readiness = structuredClone(sectionReadiness);
@@ -551,9 +551,10 @@ export function sampleWorld(): MemoryWorld {
 
   const sections: Record<string, WireSection> = {};
   for (const sec of allSections) {
-    sections[sec.owner_key_id] = {
+    sections[sec.section_id] = {
       tender: theTender,
       section: sec,
+      my_sections: [],
       readiness: { section_id: sec.section_id, basis_points: null, band: null, gate_open: 0, lines: [] },
       thresholds,
       requirements: reqs.filter((q) => q.section_id === sec.section_id),
@@ -759,6 +760,8 @@ const NEEDS_ENROLMENT = new Set([
   "publish_section_version",
   "download_section_version",
   "create_workpack",
+  "section_owners",
+  "set_section_owners",
   "join_workpack",
   "recover_keys",
   "change_recovery_kit",
@@ -969,9 +972,21 @@ export interface MemoryCore {
   calls: { command: string; args: Record<string, unknown> | undefined }[];
 }
 
-function ownWorkspace(world: MemoryWorld): WireSection {
-  const ws = world.sections[world.session.key_id];
+const DEPARTMENTS: Department[] = ["qa_qc", "hse", "finance", "core_technical", "legal_hr_national_content"];
+
+function ownSections(world: MemoryWorld): Section[] {
+  return world.desk.sections
+    .filter((sec) => sec.owner_key_id === world.session.key_id)
+    .sort((a, b) => DEPARTMENTS.indexOf(a.department) - DEPARTMENTS.indexOf(b.department));
+}
+
+/** The section asked for if the signed-in key owns it, and the first it owns when none is named. */
+function ownWorkspace(world: MemoryWorld, asked: unknown = null): WireSection {
+  const mine = ownSections(world);
+  const section = asked === null ? mine[0] : mine.find((sec) => sec.section_id === asked);
+  const ws = section && world.sections[section.section_id];
   if (!ws) throw refusal("not_found");
+  ws.my_sections = mine.map(({ section_id, department }) => ({ section_id, department }));
   return ws;
 }
 
@@ -992,10 +1007,10 @@ function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | un
   if (!doc) throw refusal("not_found");
   if (doc.pages !== null && page > doc.pages) throw refusal("invalid");
   if (world.session.role === "department_lead") {
-    const ws = ownWorkspace(world);
-    const cited = ws.requirements.some((q) => q.doc_id === docId && q.page === page);
-    if (!cited) throw refusal("not_allowed");
-    return buildSourcePage(doc, page, ws.requirements);
+    const mine = ownSections(world).flatMap((sec) => ownWorkspace(world, sec.section_id).requirements);
+    if (mine.length === 0) throw refusal("not_found");
+    if (!mine.some((q) => q.doc_id === docId && q.page === page)) throw refusal("not_allowed");
+    return buildSourcePage(doc, page, mine);
   }
   return buildSourcePage(doc, page, world.desk.requirements);
 }
@@ -1029,9 +1044,10 @@ function handleReleaseBid(world: MemoryWorld) {
 }
 
 function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
-  const ws = ownWorkspace(world);
   const rawQuery = String(args?.query ?? "").trim();
-  const corpus = world.heritageWiped ? [] : (world.heritageCorpus[ws.section.department] ?? []);
+  const corpus = world.heritageWiped
+    ? []
+    : ownSections(world).flatMap((sec) => world.heritageCorpus[sec.department] ?? []);
   const terms = rawQuery
     .toLowerCase()
     .split(/\s+/)
@@ -1047,12 +1063,12 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
 }
 
 function requireOwnedPublishedTarget(world: MemoryWorld, reqId: string): WireRequirement {
-  const ws = ownWorkspace(world);
-  const visible = ws.requirements.find((q) => q.req_id === reqId);
-  if (!visible) throw refusal("not_found");
-  if (visible.section_id !== ws.section.section_id || !isPublishedSection(ws.section)) throw refusal("not_allowed");
-  const target = world.desk.requirements.find((q) => q.req_id === reqId && q.section_id === ws.section.section_id);
-  if (!target) throw refusal("not_found");
+  const mine = ownSections(world);
+  const target = world.desk.requirements.find((q) => q.req_id === reqId);
+  const sees = (sec: Section) => target?.section_id === sec.section_id || target?.shared_with.includes(sec.section_id);
+  if (!target || !mine.some(sees)) throw refusal("not_found");
+  const section = mine.find((sec) => sec.section_id === target.section_id);
+  if (!section || !isPublishedSection(section)) throw refusal("not_allowed");
   if (target.superseded !== null) throw refusal("refused");
   return target;
 }
@@ -1069,7 +1085,7 @@ function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | 
     target.status = status;
   }
   recomputeWorldReadiness(world);
-  return ownWorkspace(world);
+  return ownWorkspace(world, target.section_id);
 }
 
 function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
@@ -1099,7 +1115,7 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
     if (needsFallback) target.status = "in_progress";
   }
   recomputeWorldReadiness(world);
-  return ownWorkspace(world);
+  return ownWorkspace(world, target.section_id);
 }
 
 function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
@@ -1107,7 +1123,7 @@ function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> 
   const brief = String(args?.brief ?? "").trim();
   const dueDate = (args?.dueDate ?? null) as string | null;
   if (!brief) throw refusal("invalid");
-  requireOwnedPublishedTarget(world, reqId);
+  const target = requireOwnedPublishedTarget(world, reqId);
   const alreadyOpen = world.desk.missing_items.some(
     (item) => item.req_id === reqId && (item.status === "open" || item.status === "requested"),
   );
@@ -1123,11 +1139,11 @@ function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> 
     due_date: dueDate,
     status: "open",
   });
-  return ownWorkspace(world);
+  return ownWorkspace(world, target.section_id);
 }
 
 function handlePublishable(world: MemoryWorld, args: Record<string, unknown> | undefined) {
-  const ws = ownWorkspace(world);
+  const ws = ownWorkspace(world, args?.sectionId);
   const publishable = Boolean(args?.publishable);
   const nextStatus = publishable ? "published" : "drafting";
   const deskSec = world.desk.sections.find((sec) => sec.section_id === ws.section.section_id);
@@ -1385,7 +1401,7 @@ function recordRatingCount(world: MemoryWorld, department: string, useful: boole
 }
 
 function handleRateHeritageMatch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
-  const ws = ownWorkspace(world);
+  const ws = ownWorkspace(world, args?.sectionId);
   const contentHash = String(args?.contentHash ?? "");
   const useful = Boolean(args?.useful);
   const forgotten = Boolean(args?.forgotten);
@@ -1849,6 +1865,7 @@ function primaryWorkpackSummary(world: MemoryWorld): WireWorkpackSummary {
     published_sections: publishedSections,
     total_sections: world.desk.sections.length,
     published_versions: publishedVersions,
+    my_departments: ownSections(world).map((sec) => sec.department),
     created_at: t.created_at,
   };
 }
@@ -1906,7 +1923,7 @@ function handlePublishSectionVersion(
   args: Record<string, unknown> | undefined,
   nextSeq: () => number,
 ) {
-  const ws = ownWorkspace(world);
+  const ws = ownWorkspace(world, args?.sectionId);
   const isPublished =
     ws.section.status === "published" || ws.section.status === "with_authority" || ws.section.status === "reviewed";
   if (!isPublished) throw refusal("not_allowed");
@@ -1966,6 +1983,65 @@ function handleDownloadSectionVersion(world: MemoryWorld, args: Record<string, u
   };
 }
 
+const isWorking = (world: MemoryWorld, keyId: string) =>
+  world.desk.key_holders.some((holder) => holder.key_id === keyId && holder.status === "active");
+
+/** The choices sent, refused as the core refuses them: a section twice, or someone with no PC. */
+function ownersOf(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const sent = (args?.owners ?? []) as { department: Department; keyId: string }[];
+  if (new Set(sent.map((row) => row.department)).size !== sent.length) throw refusal("invalid");
+  if (!sent.every((row) => isWorking(world, row.keyId))) throw refusal("invalid");
+  return new Map(sent.map((row) => [row.department, row.keyId]));
+}
+
+/** A new tender starts with the owners of the last one, and otherwise with whoever opens it. */
+function startingOwners(world: MemoryWorld, chosen: Map<Department, string> = new Map()) {
+  const last = world.session.current_tender_id === null ? [] : world.desk.sections;
+  return DEPARTMENTS.map((department) => {
+    const before = last.find((sec) => sec.department === department)?.owner_key_id;
+    const kept = before !== undefined && isWorking(world, before) ? before : world.session.key_id;
+    return { department, key_id: chosen.get(department) ?? kept };
+  });
+}
+
+/** From the import on, only the Authority moves a section, and nobody does after submission. */
+function maySetOwners(world: MemoryWorld): boolean {
+  const { status } = world.desk.tender;
+  if (status === "draft" || status === "open") return true;
+  return (status === "with_authority" || status === "approved") && world.session.role === "authority";
+}
+
+function handleSectionOwners(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role === "department_lead") throw refusal("not_allowed");
+  const holders = world.desk.key_holders;
+  const rows =
+    args?.tenderId === null
+      ? startingOwners(world)
+      : world.desk.sections.map((sec) => ({ department: sec.department, key_id: sec.owner_key_id }));
+  return {
+    can_change: args?.tenderId === null || maySetOwners(world),
+    owners: rows.map((row) => ({
+      ...row,
+      person: holders.find((holder) => holder.key_id === row.key_id)?.person ?? world.session.person,
+      active: isWorking(world, row.key_id),
+    })),
+    people: holders
+      .filter((holder) => holder.status === "active")
+      .map(({ key_id, person, role }) => ({ key_id, person, role })),
+  };
+}
+
+function handleSetSectionOwners(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role === "department_lead" || !maySetOwners(world)) throw refusal("not_allowed");
+  for (const [department, keyId] of ownersOf(world, args)) {
+    const section = world.desk.sections.find((sec) => sec.department === department);
+    if (!section) throw refusal("not_found");
+    section.owner_key_id = keyId;
+  }
+  recomputeWorldReadiness(world);
+  return handleSectionOwners(world, args);
+}
+
 function handleCreateWorkpack(
   world: MemoryWorld,
   args: Record<string, unknown> | undefined,
@@ -1978,6 +2054,7 @@ function handleCreateWorkpack(
   const referenceNo = typeof args?.referenceNo === "string" && args.referenceNo.trim() ? args.referenceNo.trim() : null;
   const jurisdiction =
     typeof args?.jurisdiction === "string" && args.jurisdiction.trim() ? args.jurisdiction.trim() : null;
+  const owners = startingOwners(world, ownersOf(world, args));
   const tag = (0x50 + nextSeq()).toString(16).padStart(2, "0").slice(-2);
   const summary: WireWorkpackSummary = {
     tender_id: hash(tag),
@@ -1991,6 +2068,7 @@ function handleCreateWorkpack(
     published_sections: 0,
     total_sections: 5,
     published_versions: 0,
+    my_departments: owners.filter((row) => row.key_id === world.session.key_id).map((row) => row.department),
     created_at: SAMPLE_NOW + nextSeq(),
   };
   world.extraWorkpacks ??= [];
@@ -2030,7 +2108,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     },
     my_section: (args) => {
       checkTenderId(world, args);
-      return ownWorkspace(world);
+      return ownWorkspace(world, args?.sectionId);
     },
     my_in_app_alerts: (args) => {
       checkTenderId(world, args);
@@ -2316,6 +2394,14 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       return handleDownloadSectionVersion(world, args);
     },
     create_workpack: (args) => handleCreateWorkpack(world, args, nextSeq),
+    section_owners: (args) => {
+      if (args?.tenderId !== null) checkTenderId(world, args);
+      return handleSectionOwners(world, args);
+    },
+    set_section_owners: (args) => {
+      checkTenderId(world, args);
+      return handleSetSectionOwners(world, args);
+    },
     join_workpack: (args) => handleJoinWorkpack(world, args),
     recover_keys: (args) => {
       checkTenderId(world, args);

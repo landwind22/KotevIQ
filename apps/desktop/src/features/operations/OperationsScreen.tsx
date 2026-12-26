@@ -45,6 +45,7 @@ import { MODE_B_LOOK } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 import { ZoneInput } from "../../shared/ui/zone-input";
+import { SectionOwnersPanel } from "./SectionOwnersPanel";
 
 function SecurityPostureSection({
   overview,
@@ -1562,6 +1563,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
         lng={lng}
         onUpdated={invalidateAll}
       />
+
+      <SectionOwnersPanel tenderId={tenderId} />
 
       <SecurityPostureSection overview={overview} lng={lng} onLockMutated={invalidateAll} />
 

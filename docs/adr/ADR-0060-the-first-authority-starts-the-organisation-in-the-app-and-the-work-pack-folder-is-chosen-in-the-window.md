@@ -61,7 +61,8 @@ and found that the path did not exist:
   ([ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md)).
 - Bad: a tender started before the folder was chosen stays in the private folder until its next sync
   writes it to the new one. The home screen puts the folder first for this reason.
-- Not decided here: who owns each section of a new tender.
+- Who owns each section of a new tender is decided in
+  [ADR-0062](ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md).
 
 ## Considered Options
 

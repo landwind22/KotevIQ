@@ -594,8 +594,9 @@ describe("Operations and governance screen", () => {
     await expect(
       leadApi.importEvaluatorScorecards({ format: "csv", payload: "T1,9900,go,9900,go,true" }),
     ).rejects.toThrow(/not_allowed/);
+    const sectionId = (await leadApi.mySection({ tenderId, sectionId: null })).section.section_id;
     await expect(
-      leadApi.rateHeritageMatch({ tenderId, contentHash: "a".repeat(64), useful: false, forgotten: true }),
+      leadApi.rateHeritageMatch({ tenderId, sectionId, contentHash: "a".repeat(64), useful: false, forgotten: true }),
     ).rejects.toThrow(/invalid/);
     await expect(
       leadApi.importEvalReport({
@@ -773,5 +774,40 @@ describe("Operations and governance screen", () => {
       expect(missingKeys).toEqual([]);
       unmount();
     }
+  });
+
+  it("fr_03_the_authority_takes_over_a_section_whose_owner_left_and_can_work_in_it", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const lead = world.desk.key_holders.find((holder) => holder.key_id === ids.key.hse);
+    if (!lead) throw new Error("fixture changed");
+    lead.status = "suspended";
+    await renderApp({ world, path: OPS });
+    const panel = await screen.findByRole("region", { name: "Who owns each section" });
+    const hse = within(panel).getByRole("combobox", { name: "HSE" });
+    expect(within(panel).getByText("Tunde Bakare has no PC in use. Choose someone else.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "My section" })).toBeNull();
+
+    await user.selectOptions(hse, "Ngozi Eze");
+    expect(within(panel).queryByText(/has no PC in use/)).toBeNull();
+    await user.click(within(panel).getByRole("button", { name: "Save the owners" }));
+    expect(await within(panel).findByText(/The owners were saved/)).toBeTruthy();
+    expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "Save the owners" }));
+
+    await user.click(await screen.findByRole("link", { name: "My section" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "HSE section" })).toBeTruthy();
+  });
+
+  it("c_10_once_the_authority_holds_the_draft_a_bid_manager_sees_the_owners_and_cannot_change_them", async () => {
+    const world = sampleWorld();
+    world.desk.tender.status = "with_authority";
+    world.session = { ...world.session, key_id: ids.key.bidManager, person: "Ibrahim Sule", role: "bid_manager" };
+    await renderApp({ world, path: OPS });
+    const panel = await screen.findByRole("region", { name: "Who owns each section" });
+    expect(within(panel).getByText(/only they can move a section/)).toBeTruthy();
+    expect(within(panel).getByText("Tunde Bakare")).toBeTruthy();
+    expect(within(panel).queryByRole("combobox")).toBeNull();
+    expect(within(panel).queryByRole("button")).toBeNull();
+    await expectNoAxeViolations();
   });
 });

@@ -115,6 +115,7 @@ pub enum EventBody {
     DocumentAdded(DocumentAdded),
     RequirementsExtracted(RequirementsExtracted),
     RequirementReassigned(RequirementReassigned),
+    SectionReassigned(SectionReassigned),
     DeadlineConfirmed(DeadlineConfirmed),
     DeadlineChanged(DeadlineChanged),
     MilestoneSet(MilestoneSet),
@@ -149,6 +150,7 @@ impl EventBody {
             Self::DocumentAdded(_) => "DocumentAdded",
             Self::RequirementsExtracted(_) => "RequirementsExtracted",
             Self::RequirementReassigned(_) => "RequirementReassigned",
+            Self::SectionReassigned(_) => "SectionReassigned",
             Self::DeadlineConfirmed(_) => "DeadlineConfirmed",
             Self::DeadlineChanged(_) => "DeadlineChanged",
             Self::MilestoneSet(_) => "MilestoneSet",
@@ -241,6 +243,13 @@ pub struct RequirementsExtracted {
 pub struct RequirementReassigned {
     pub req_id: ReqId,
     pub to_section_id: SectionId,
+}
+
+/// A section goes to another key holder, with everything done in it so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionReassigned {
+    pub section_id: SectionId,
+    pub to_key_id: KeyId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

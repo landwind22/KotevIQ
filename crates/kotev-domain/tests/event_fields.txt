@@ -90,6 +90,8 @@ RequirementsExtracted.superseded.req_id
 ReviewDecided.approval_id
 ReviewDecided.decision
 ReviewDecided.section_id
+SectionReassigned.section_id
+SectionReassigned.to_key_id
 SectionVersionPublished.parent_version_id
 SectionVersionPublished.section_id
 SectionVersionPublished.seq

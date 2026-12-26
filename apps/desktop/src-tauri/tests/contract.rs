@@ -102,12 +102,12 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("session", pretty(&lead.session().unwrap())),
         ("sync_status", pretty(&sync_status)),
         ("authority_desk", pretty(&authority.authority_desk(tender_id()).unwrap())),
-        ("my_section", pretty(&lead.my_section(tender_id()).unwrap())),
+        ("my_section", pretty(&lead.my_section(tender_id(), None).unwrap())),
         ("this_pc", pretty(&lead.this_pc().unwrap())),
         ("errors", pretty(&ERROR_CODES.map(CommandError::new))),
     ];
     let hse_req =
-        lead.my_section(tender_id()).unwrap().requirements.into_iter().find(|r| r.req_id == hse_gate).unwrap();
+        lead.my_section(tender_id(), None).unwrap().requirements.into_iter().find(|r| r.req_id == hse_gate).unwrap();
     let source_hash = sha(77);
     let local_file = SourceFile {
         file_id: id(901),
@@ -191,7 +191,7 @@ fn c_05_a_lead_sees_their_section_scored_exactly_as_the_desk_scores_it() {
     team.set_clocks("2027-02-26T09:00:00Z");
 
     let desk = team.authority.app().authority_desk(tender_id()).unwrap();
-    let mine = lead.my_section(tender_id()).unwrap();
+    let mine = lead.my_section(tender_id(), None).unwrap();
     let on_desk = desk.readiness.sections.iter().find(|s| s.section_id == hse_section()).unwrap();
     assert_eq!(&mine.readiness, on_desk);
     assert_eq!(mine.thresholds, desk.readiness.thresholds);
@@ -238,9 +238,9 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
     // another department's page from a department lead (C-11).
     let hse_gate = gate(&team.hse_lead, hse_section());
     let finance_gate = gate(&team.finance_lead, finance_section());
-    let mine = lead.my_section(workpack_id).unwrap();
+    let mine = lead.my_section(workpack_id, None).unwrap();
     let gate_req = mine.requirements.iter().find(|r| r.req_id == hse_gate).unwrap();
-    let finance_ws = team.finance_lead.app().my_section(workpack_id).unwrap();
+    let finance_ws = team.finance_lead.app().my_section(workpack_id, None).unwrap();
     let finance_req = finance_ws.requirements.iter().find(|r| r.req_id == finance_gate).unwrap();
     let page = lead.source_page(gate_req.doc_id, gate_req.page).unwrap();
     assert!(!page.file_name.as_str().contains('/') && !page.file_name.as_str().contains('\\'));
@@ -251,7 +251,7 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
 
     // FR-86 publish switch publishes a section version, then C-04 refuses Met without evidence,
     // while attach_evidence with unexpired evidence marks it Met and resolves the missing item.
-    let published = lead.set_section_publishable_view(workpack_id, true).unwrap();
+    let published = lead.set_section_publishable_view(workpack_id, hse_section(), true).unwrap();
     assert_eq!(published.section.status, kotev_domain::tender::SectionStatus::Published);
     let search = lead.heritage_search(workpack_id, "ISO 45001").unwrap();
     assert_eq!(search.query, "ISO 45001");
@@ -275,9 +275,12 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
     team.sync_all();
     let desk_after = authority.authority_desk(workpack_id).unwrap();
     assert!(desk_after.missing_items.iter().all(|m| m.req_id != hse_gate || !m.status.is_open()));
-    let toggled_private = lead.set_section_publishable_view(workpack_id, false).unwrap();
+    let toggled_private = lead.set_section_publishable_view(workpack_id, hse_section(), false).unwrap();
     assert_eq!(toggled_private.section.status, kotev_domain::tender::SectionStatus::Drafting);
-    assert_eq!(lead.my_section(workpack_id).unwrap().section.status, kotev_domain::tender::SectionStatus::Drafting);
+    assert_eq!(
+        lead.my_section(workpack_id, None).unwrap().section.status,
+        kotev_domain::tender::SectionStatus::Drafting
+    );
     assert_eq!(
         lead.update_requirement_status(workpack_id, hse_gate, RequirementStatus::PartlyMet).unwrap_err().code,
         ErrorCode::NotAllowed

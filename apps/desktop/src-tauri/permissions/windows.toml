@@ -67,6 +67,8 @@ permissions = [
   "allow-publish-section-version",
   "allow-download-section-version",
   "allow-create-workpack",
+  "allow-section-owners",
+  "allow-set-section-owners",
   "allow-join-workpack",
   "allow-recover-keys",
   "allow-change-recovery-kit",

@@ -60,7 +60,7 @@ fn uc_13_a_pc_with_nothing_on_it_becomes_the_authoritys_and_shares_a_tender_with
     // The tender and the alert address are written before the PC is pointed at the shared folder,
     // and both move with it.
     authority.save_notification_settings_view(Some("ngozi@example.com"), None, None, "Africa/Lagos", false).unwrap();
-    let tender = authority.create_workpack_view("Coastal pipeline", None, None, None).unwrap().tender_id;
+    let tender = authority.create_workpack_view("Coastal pipeline", None, None, None, &[]).unwrap().tender_id;
     assert!(!authority.sync_workpack_view().unwrap().offline);
 
     add_person(authority, bid_manager, "Ibrahim Sule", "bid_manager");

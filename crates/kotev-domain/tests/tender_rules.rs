@@ -9,7 +9,7 @@ use kotev_domain::event::{
     CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, ImportedForPolish, KeyEpochRotated,
     ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived,
     OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
-    ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
+    SectionReassigned, ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Rejection;
 use kotev_domain::ids::{EventId, MissingItemId, ReqId};
@@ -314,6 +314,76 @@ fn c_03_a_requirement_cannot_cite_a_page_beyond_its_document() {
     beyond.page = 4.try_into().unwrap();
     let body = RequirementsExtracted { doc_id, requirements: vec![beyond], superseded: vec![] };
     assert_eq!(w.try_write(w.bid_manager, EventBody::RequirementsExtracted(body)), Err(DomainError::PageOutOfRange));
+}
+
+#[test]
+fn fr_03_a_section_goes_to_another_key_holder_with_its_work_and_its_open_items() {
+    let (mut w, hse_req, finance_req) = two_section_tender();
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![evidence(1, None)])]).unwrap();
+    let (item_id, item) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, item);
+    // The same person may be asked for something in a section they do not own.
+    let (elsewhere, item) = missing_item(&mut w, finance_req);
+    w.write(w.finance_lead, item);
+    let before = w.state();
+
+    let reassign =
+        EventBody::SectionReassigned(SectionReassigned { section_id: w.hse_section, to_key_id: w.finance_lead });
+    assert_eq!(
+        w.try_write(w.hse_lead, reassign.clone()),
+        Err(DomainError::NotAllowed),
+        "a department lead cannot hand a section on"
+    );
+    w.write(w.bid_manager, reassign);
+
+    let after = w.state();
+    let (old, new) = (&before.sections[&w.hse_section], &after.sections[&w.hse_section]);
+    assert_eq!(new.owner_key_id, w.finance_lead);
+    assert_eq!((new.status, &new.versions), (old.status, &old.versions), "the work stays");
+    assert_eq!(after.requirements, before.requirements, "answers and evidence stay");
+    assert_eq!(after.missing_items[&item_id].owner_key_id, w.finance_lead);
+    assert_eq!(after.missing_items[&elsewhere].owner_key_id, w.hse_lead);
+
+    let version = EventBody::SectionVersionPublished(w.version_body(w.hse_section));
+    assert_eq!(w.try_write(w.hse_lead, version), Err(DomainError::NotAllowed));
+    w.answer(w.finance_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![evidence(2, None)])]).unwrap();
+}
+
+#[test]
+fn fr_03_a_section_no_tender_has_or_one_already_submitted_is_not_handed_on() {
+    let (mut w, ..) = two_section_tender();
+    let to = |section_id, to_key_id| EventBody::SectionReassigned(SectionReassigned { section_id, to_key_id });
+    assert_eq!(w.try_write(w.authority, to(id(999), w.finance_lead)), Err(DomainError::UnknownReference));
+    w.import_for_polish();
+    let approval = w.approval_body(w.state().requirements.keys().copied().collect());
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    w.write(w.authority, EventBody::TenderSubmitted(TenderSubmitted {}));
+    let late = w.try_write(w.authority, to(w.hse_section, w.finance_lead));
+    assert_eq!(late, Err(DomainError::WrongTenderState));
+}
+
+#[test]
+fn c_10_from_the_import_on_only_the_authority_moves_a_section_so_no_bid_manager_reviews_a_release_alone() {
+    let (mut w, ..) = two_section_tender();
+    w.publish(w.hse_lead, w.hse_section);
+    let to = |section_id, to_key_id| EventBody::SectionReassigned(SectionReassigned { section_id, to_key_id });
+    w.import_for_polish();
+    let taken = w.try_write(w.bid_manager, to(w.hse_section, w.bid_manager));
+    assert_eq!(taken, Err(DomainError::NotAllowed), "with the Authority");
+
+    let approval = w.approval_body(w.state().requirements.keys().copied().collect());
+    let approval_id = approval.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    let taken = w.try_write(w.bid_manager, to(w.hse_section, w.bid_manager));
+    assert_eq!(taken, Err(DomainError::NotAllowed), "released");
+    let review = |section_id| {
+        EventBody::ReviewDecided(ReviewDecided { approval_id, section_id, decision: ReviewDecision::Accepted })
+    };
+    assert_eq!(w.try_write(w.bid_manager, review(w.hse_section)), Err(DomainError::NotAllowed));
+
+    // The Authority still can: a lead who left must not hold the release up.
+    w.write(w.authority, to(w.hse_section, w.finance_lead));
+    w.write(w.finance_lead, review(w.hse_section));
 }
 
 #[test]

@@ -323,6 +323,8 @@ export const SectionWorkspace = z
   .strictObject({
     tender: Tender,
     section: Section,
+    /** Every section this key owns in the tender, the open one included. */
+    my_sections: z.array(z.strictObject({ section_id: SectionId, department: Department })),
     readiness: SectionReadinessWire,
     thresholds: BandThresholds,
     requirements: z.array(Requirement),
@@ -339,6 +341,8 @@ export const SectionWorkspace = z
   });
 
 export type TenderId = z.infer<typeof TenderId>;
+export type SectionId = z.infer<typeof SectionId>;
+export type KeyId = z.infer<typeof KeyId>;
 export type PageNo = z.infer<typeof PageNo>;
 export type DocId = z.infer<typeof DocId>;
 export type TzName = z.infer<typeof TzName>;
@@ -1154,7 +1158,24 @@ export const WorkpackSummary = z.strictObject({
   published_sections: z.int().min(0),
   total_sections: z.int().min(0),
   published_versions: z.int().min(0),
+  /** The sections the signed-in key owns. */
+  my_departments: z.array(Department),
   created_at: UtcMillis,
+});
+
+export const SectionOwners = z.strictObject({
+  /** False once the Authority holds the draft, for anyone else, and for everyone after submission. */
+  can_change: z.boolean(),
+  owners: z.array(
+    z.strictObject({
+      department: Department,
+      key_id: KeyId,
+      person: NonEmptyText,
+      /** False for someone who has no PC in use any more: the section needs another owner. */
+      active: z.boolean(),
+    }),
+  ),
+  people: z.array(z.strictObject({ key_id: KeyId, person: NonEmptyText, role: Role })),
 });
 
 export const WorkpacksOverview = z.strictObject({
@@ -1272,6 +1293,7 @@ export type OnlineDraftPreview = z.infer<typeof OnlineDraftPreview>;
 export type OnlineDraftResult = z.infer<typeof OnlineDraftResult>;
 export type VersionId = z.infer<typeof VersionId>;
 export type WorkpackSummary = z.infer<typeof WorkpackSummary>;
+export type SectionOwners = z.infer<typeof SectionOwners>;
 export type WorkpacksOverview = z.infer<typeof WorkpacksOverview>;
 export type WorkpackSyncResult = z.infer<typeof WorkpackSyncResult>;
 export type SectionDraft = z.infer<typeof SectionDraft>;

@@ -41,6 +41,7 @@ use crate::analytics::{
 use crate::app::{App, SyncReport};
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
+use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
 
 /// Who is signed in on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -169,17 +170,25 @@ pub struct AuthorityDeskView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Material {}
 
-/// A department lead's own section and nothing else (C-11). Its readiness is the desk's for
+/// One of a key holder's own sections and nothing else (C-11). Its readiness is the desk's for
 /// this section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SectionWorkspaceView {
     pub tender: Tender,
     pub section: Section,
+    /// Every section this key owns in the tender, the open one included.
+    pub my_sections: Vec<OwnedSectionView>,
     pub readiness: SectionReadinessView,
     pub thresholds: BandThresholds,
     pub requirements: Vec<Requirement>,
     pub documents: Vec<TenderDocument>,
     pub material: Vec<Material>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OwnedSectionView {
+    pub section_id: SectionId,
+    pub department: Department,
 }
 
 /// A page of a tender document the shell's viewer may open for this key.
@@ -520,13 +529,27 @@ impl App {
         })
     }
 
-    /// The section the signed-in key owns, its requirements and the documents they cite. The
-    /// section is chosen here from the key, never from the interface (C-11).
-    pub fn my_section(&self, tender_id: WorkpackId) -> Result<SectionWorkspaceView, CommandError> {
+    /// One section the signed-in key owns, its requirements and the documents they cite: the one
+    /// asked for, or the first. A section of another key is not found, whatever the interface asks
+    /// for (C-11).
+    pub fn my_section(
+        &self,
+        tender_id: WorkpackId,
+        section_id: Option<SectionId>,
+    ) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
-        let Workspace { mut section, requirements, documents } = workspace(&state, key_id)?;
+        let mut section = match section_id {
+            Some(asked) => owned_section(&state, key_id, asked)?,
+            None => owned_sections(&state, key_id).next().ok_or(NOT_FOUND)?,
+        }
+        .clone();
+        let requirements = section_requirements(&state, section.section_id);
+        let documents = cited_documents(&state, &requirements)?;
+        let my_sections = owned_sections(&state, key_id)
+            .map(|s| OwnedSectionView { section_id: s.section_id, department: s.department })
+            .collect();
         if matches!(
             section.status,
             kotev_domain::tender::SectionStatus::Published
@@ -547,6 +570,7 @@ impl App {
         Ok(SectionWorkspaceView {
             tender,
             section,
+            my_sections,
             readiness,
             thresholds,
             requirements,
@@ -571,7 +595,7 @@ impl App {
                 return Err(CommandError::new(ErrorCode::Shredded));
             }
             let visible =
-                actor.runs_the_bid() || workspace(&state, actor.key_id)?.documents.iter().any(|d| d.doc_id == doc_id);
+                actor.runs_the_bid() || visible_requirements(&state, actor.key_id)?.iter().any(|r| r.doc_id == doc_id);
             if !visible {
                 return Err(NOT_ALLOWED);
             }
@@ -593,11 +617,11 @@ impl App {
         let allowed_reqs: Option<BTreeSet<ReqId>> = if actor.runs_the_bid() {
             None
         } else {
-            let mine = workspace(&state, actor.key_id)?;
-            if !mine.requirements.iter().any(|r| r.doc_id == doc_id && r.page == page) {
+            let mine = visible_requirements(&state, actor.key_id)?;
+            if !mine.iter().any(|r| r.doc_id == doc_id && r.page == page) {
                 return Err(NOT_ALLOWED);
             }
-            Some(mine.requirements.into_iter().map(|r| r.req_id).collect())
+            Some(mine.into_iter().map(|r| r.req_id).collect())
         };
         let clauses: Vec<SourceClauseView> = state
             .requirements
@@ -1256,19 +1280,12 @@ impl App {
         key_id: KeyId,
         tender_id: WorkpackId,
     ) -> Result<BTreeMap<String, (bool, bool)>, CommandError> {
-        match state.sections.values().find(|section| section.owner_key_id == key_id) {
-            Some(section) => {
-                let dept_str = match section.department {
-                    Department::QaQc => "qa_qc",
-                    Department::Hse => "hse",
-                    Department::Finance => "finance",
-                    Department::CoreTechnical => "core_technical",
-                    Department::LegalHrNationalContent => "legal_hr_national_content",
-                };
-                Ok(self.store.match_ratings_for_department(tender_id, dept_str)?)
-            }
-            None => Ok(BTreeMap::new()),
+        let mut ratings = BTreeMap::new();
+        for section in owned_sections(state, key_id) {
+            let department = crate::analytics::department_str(section.department);
+            ratings.extend(self.store.match_ratings_for_department(tender_id, department)?);
         }
+        Ok(ratings)
     }
 
     fn record_search_audit(
@@ -1301,12 +1318,8 @@ impl App {
         }
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let mine = workspace(&state, key_id)?;
-        let req = mine.requirements.iter().find(|r| r.req_id == req_id).ok_or(NOT_FOUND)?;
-        if req.section_id != mine.section.section_id || !self.store.section_publishable(mine.section.section_id)? {
-            return Err(NOT_ALLOWED);
-        }
-        let version = mine.section.versions.last().ok_or(NOT_ALLOWED)?;
+        let (section, req) = self.answerable(&state, key_id, req_id)?;
+        let version = section.versions.last().ok_or(NOT_ALLOWED)?;
         let today = state.today(self.clock.now());
         if status == RequirementStatus::Met && req.override_reason.is_none() && !req.has_valid_evidence(today) {
             return Err(REFUSED);
@@ -1314,22 +1327,15 @@ impl App {
         let entry = kotev_domain::event::ManifestEntry { req_id, status, evidence: req.evidence.clone() };
         let manifest = kotev_domain::event::ManifestPublished { version_id: version.version_id, entries: vec![entry] };
         self.execute(tender_id, EventBody::ManifestPublished(manifest))?;
-        self.my_section(tender_id)
+        self.my_section(tender_id, Some(section.section_id))
     }
 
     /// Attaches evidence by content hash to a requirement in the lead's own section (C-11, C-19, FR-86).
     pub fn attach_evidence(&self, input: AttachEvidenceInput) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(input.tender_id)?;
-        let mine = workspace(&state, key_id)?;
-        let req = mine.requirements.iter().find(|r| r.req_id == input.req_id).ok_or(NOT_FOUND)?;
-        if req.section_id != mine.section.section_id {
-            return Err(NOT_ALLOWED);
-        }
-        if !self.store.section_publishable(mine.section.section_id)? {
-            return Err(NOT_ALLOWED);
-        }
-        let version = mine.section.versions.last().ok_or(NOT_ALLOWED)?;
+        let (section, req) = self.answerable(&state, key_id, input.req_id)?;
+        let version = section.versions.last().ok_or(NOT_ALLOWED)?;
         let today = state.today(self.clock.now());
         let new_evidence = kotev_domain::tender::EvidenceRef {
             evidence_id: self.ids.next().into(),
@@ -1363,7 +1369,7 @@ impl App {
                 }
             }
         }
-        self.my_section(input.tender_id)
+        self.my_section(input.tender_id, Some(section.section_id))
     }
 
     /// Logs a missing item in the Action Bucket for a requirement in the lead's own section (FR-15).
@@ -1376,11 +1382,7 @@ impl App {
     ) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let mine = workspace(&state, key_id)?;
-        let req = mine.requirements.iter().find(|r| r.req_id == req_id).ok_or(NOT_FOUND)?;
-        if req.section_id != mine.section.section_id || !self.store.section_publishable(mine.section.section_id)? {
-            return Err(NOT_ALLOWED);
-        }
+        let (section, _) = self.answerable(&state, key_id, req_id)?;
         let item = MissingItemOpened {
             item_id: self.ids.next().into(),
             req_id,
@@ -1392,7 +1394,7 @@ impl App {
             due_date,
         };
         self.execute(tender_id, EventBody::MissingItemOpened(item))?;
-        self.my_section(tender_id)
+        self.my_section(tender_id, Some(section.section_id))
     }
 
     /// Toggles the lead's own section publish switch (FR-86). Enabling publish ensures a section
@@ -1400,22 +1402,38 @@ impl App {
     pub fn set_section_publishable_view(
         &self,
         tender_id: WorkpackId,
+        section_id: SectionId,
         publishable: bool,
     ) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let mine = workspace(&state, key_id)?;
-        let was_publishable = self.store.section_publishable(mine.section.section_id)?;
-        self.set_section_publishable(mine.section.section_id, publishable)?;
+        let section = owned_section(&state, key_id, section_id)?;
+        let was_publishable = self.store.section_publishable(section_id)?;
+        self.set_section_publishable(section_id, publishable)?;
         if publishable
-            && mine.section.versions.is_empty()
-            && let Err(error) =
-                self.publish_version(tender_id, mine.section.section_id, b"Section published from desktop")
+            && section.versions.is_empty()
+            && let Err(error) = self.publish_version(tender_id, section_id, b"Section published from desktop")
         {
-            let _ = self.set_section_publishable(mine.section.section_id, was_publishable);
+            let _ = self.set_section_publishable(section_id, was_publishable);
             return Err(error.into());
         }
-        self.my_section(tender_id)
+        self.my_section(tender_id, Some(section_id))
+    }
+
+    /// A requirement this key may answer: in a section it owns and has switched to publishing.
+    fn answerable<'a>(
+        &self,
+        state: &'a TenderState,
+        key_id: KeyId,
+        req_id: ReqId,
+    ) -> Result<(&'a Section, &'a Requirement), CommandError> {
+        let req = visible_requirements(state, key_id)?.into_iter().find(|r| r.req_id == req_id).ok_or(NOT_FOUND)?;
+        // One shared with this key's section is visible, and only its own section answers it.
+        let section = owned_section(state, key_id, req.section_id).map_err(|_| NOT_ALLOWED)?;
+        if !self.store.section_publishable(section.section_id)? {
+            return Err(NOT_ALLOWED);
+        }
+        Ok((section, req))
     }
 
     /// The tender with this ID among the Work Packs this PC holds; its ID is its Work Pack's.
@@ -1676,12 +1694,13 @@ pub(crate) fn parse_department_name(value: &str) -> Option<Department> {
     }
 }
 
+/// The department a lead is described by when no name is known: the first they own.
 fn owned_department(state: &TenderState, key_id: KeyId) -> Option<Department> {
-    state.sections.values().find(|s| s.owner_key_id == key_id).map(|s| s.department)
+    owned_sections(state, key_id).next().map(|s| s.department)
 }
 
 impl App {
-    fn display_person(
+    pub(crate) fn display_person(
         &self,
         key_id: KeyId,
         role: Role,
@@ -1724,20 +1743,13 @@ fn person(role: Role, department: Option<Department>) -> Result<NonEmptyText, Co
     NonEmptyText::new(label).map_err(|_| CommandError::new(ErrorCode::Invalid))
 }
 
-struct Workspace {
-    section: Section,
-    requirements: Vec<Requirement>,
-    documents: Vec<TenderDocument>,
+fn section_requirements(state: &TenderState, section_id: SectionId) -> Vec<Requirement> {
+    state.requirements.values().filter(|r| belongs_to(r, section_id)).cloned().collect()
 }
 
-fn workspace(state: &TenderState, key_id: KeyId) -> Result<Workspace, CommandError> {
-    let section = state.sections.values().find(|s| s.owner_key_id == key_id).ok_or(NOT_FOUND)?.clone();
-    let mine = |r: &&Requirement| r.section_id == section.section_id || r.shared_with.contains(&section.section_id);
-    let requirements: Vec<Requirement> = state.requirements.values().filter(mine).cloned().collect();
+fn cited_documents(state: &TenderState, requirements: &[Requirement]) -> Result<Vec<TenderDocument>, CommandError> {
     let cited: BTreeSet<DocId> = requirements.iter().map(|r| r.doc_id).collect();
-    let documents =
-        cited.iter().filter_map(|id| state.documents.get(id)).map(display_only).collect::<Result<_, _>>()?;
-    Ok(Workspace { section, requirements, documents })
+    cited.iter().filter_map(|id| state.documents.get(id)).map(display_only).collect()
 }
 
 fn strip_path_segments(raw: &str) -> Result<NonEmptyText, CommandError> {

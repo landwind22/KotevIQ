@@ -9,6 +9,7 @@ new Function(hookSource)();
 const hook = (window as unknown as { __TAURI_ISOLATION_HOOK__: Hook }).__TAURI_ISOLATION_HOOK__;
 const tenderId = "82741580994927f847bf653b6b0092409909374dcd16cc2fb9e2d7aad3be8676";
 const docId = "01a0c450-6c0a-700a-8000-00000000000a";
+const sectionId = "01a0c450-6c3d-703d-8000-00000000003d";
 
 describe("the isolation hook", () => {
   it("passes the app's commands with exactly their arguments", () => {
@@ -23,12 +24,15 @@ describe("the isolation hook", () => {
   });
 
   it("c_19_reroutes_a_call_that_carries_a_path_or_an_unknown_argument", () => {
+    expect(hook({ cmd: "my_section", payload: { tenderId, sectionId: null } }).cmd).toBe("my_section");
     for (const payload of [
-      { tenderId: "C:\\Users\\lead\\Bids\\ITT.pdf" },
-      { tenderId, file_path: "/home/lead/itt.pdf" },
+      { tenderId: "C:\\Users\\lead\\Bids\\ITT.pdf", sectionId: null },
+      { tenderId, sectionId: "/home/lead/itt.pdf" },
+      { tenderId, sectionId, file_path: "/home/lead/itt.pdf" },
       {},
-      { tenderId: tenderId.toUpperCase() },
-      { tenderId: docId },
+      { tenderId },
+      { tenderId: tenderId.toUpperCase(), sectionId },
+      { tenderId: docId, sectionId },
     ]) {
       expect(hook({ cmd: "my_section", payload }).cmd).toBe("refused_by_isolation");
     }
@@ -139,7 +143,7 @@ describe("the isolation hook", () => {
         },
       },
       { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "Renewed certificate", dueDate: null } },
-      { cmd: "set_section_publishable", payload: { tenderId, publishable: true } },
+      { cmd: "set_section_publishable", payload: { tenderId, sectionId, publishable: true } },
     ]) {
       expect(hook(message)).toEqual(message);
     }
@@ -160,7 +164,7 @@ describe("the isolation hook", () => {
           expiresOn: null,
         },
       },
-      { cmd: "set_section_publishable", payload: { tenderId, publishable: 1 } },
+      { cmd: "set_section_publishable", payload: { tenderId, sectionId, publishable: 1 } },
     ]) {
       expect(hook(bad).cmd).toBe("refused_by_isolation");
     }
@@ -203,7 +207,7 @@ describe("the isolation hook", () => {
       },
       {
         cmd: "rate_heritage_match",
-        payload: { tenderId, contentHash: "b".repeat(64), useful: true, forgotten: true },
+        payload: { tenderId, sectionId, contentHash: "b".repeat(64), useful: true, forgotten: true },
       },
       {
         cmd: "import_evaluator_scorecards",
@@ -259,12 +263,21 @@ describe("the isolation hook", () => {
       },
       { cmd: "list_workpacks", payload: {} },
       { cmd: "sync_workpack", payload: {} },
-      { cmd: "publish_section_version", payload: { tenderId, contentBase64: "SGVsbG8gd29ybGQ=" } },
+      { cmd: "publish_section_version", payload: { tenderId, sectionId, contentBase64: "SGVsbG8gd29ybGQ=" } },
       { cmd: "download_section_version", payload: { tenderId, versionId: "d".repeat(64) } },
       {
         cmd: "create_workpack",
-        payload: { title: "Pipeline Expansion", buyer: "Operator", referenceNo: "ITT-2027", jurisdiction: "Nigeria" },
+        payload: {
+          title: "Pipeline Expansion",
+          buyer: "Operator",
+          referenceNo: "ITT-2027",
+          jurisdiction: "Nigeria",
+          owners: [{ department: "hse", keyId: docId }],
+        },
       },
+      { cmd: "section_owners", payload: { tenderId: null } },
+      { cmd: "section_owners", payload: { tenderId } },
+      { cmd: "set_section_owners", payload: { tenderId, owners: [{ department: "qa_qc", keyId: docId }] } },
       { cmd: "join_workpack", payload: { tenderId } },
       {
         cmd: "recover_keys",
@@ -414,7 +427,10 @@ describe("the isolation hook", () => {
       { cmd: "interrogate_tender", payload: { tenderId, question: "bad\u0000query" } },
       { cmd: "export_audit_log", payload: { extra: 1 } },
       { cmd: "export_analytics_bundle", payload: { tenderId, format: "xml" } },
-      { cmd: "rate_heritage_match", payload: { tenderId, contentHash: "/etc/passwd", useful: true, forgotten: false } },
+      {
+        cmd: "rate_heritage_match",
+        payload: { tenderId, sectionId, contentHash: "/etc/passwd", useful: true, forgotten: false },
+      },
       {
         cmd: "configure_mode_b",
         payload: {
@@ -460,10 +476,22 @@ describe("the isolation hook", () => {
       },
       { cmd: "list_workpacks", payload: { extra: true } },
       { cmd: "sync_workpack", payload: { tenderId } },
-      { cmd: "publish_section_version", payload: { tenderId, contentBase64: "" } },
-      { cmd: "publish_section_version", payload: { tenderId, contentBase64: "not-base64!" } },
+      { cmd: "publish_section_version", payload: { tenderId, sectionId, contentBase64: "" } },
+      { cmd: "section_owners", payload: { tenderId: "C:\\Bids" } },
+      { cmd: "set_section_owners", payload: { tenderId, owners: [{ department: "sales", keyId: docId }] } },
+      { cmd: "set_section_owners", payload: { tenderId, owners: [{ department: "hse", keyId: "/etc/passwd" }] } },
+      { cmd: "set_section_owners", payload: { tenderId, owners: [{ department: "hse", keyId: docId, path: "/" }] } },
+      { cmd: "set_section_owners", payload: { tenderId, owners: [null] } },
+      {
+        cmd: "set_section_owners",
+        payload: { tenderId, owners: Array.from({ length: 6 }, () => ({ department: "hse", keyId: docId })) },
+      },
+      { cmd: "publish_section_version", payload: { tenderId, sectionId, contentBase64: "not-base64!" } },
       { cmd: "download_section_version", payload: { tenderId, versionId: "/etc/passwd" } },
-      { cmd: "create_workpack", payload: { title: "   ", buyer: null, referenceNo: null, jurisdiction: null } },
+      {
+        cmd: "create_workpack",
+        payload: { title: "   ", buyer: null, referenceNo: null, jurisdiction: null, owners: [] },
+      },
       { cmd: "join_workpack", payload: { tenderId: "short" } },
       {
         cmd: "recover_keys",

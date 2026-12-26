@@ -1,9 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
+import { chosenOwners, type OwnerChoices, OwnerFields } from "../../shared/section-owners";
 import { Button } from "../../shared/ui/button";
 import { CodeInput, Field, TextInput } from "../../shared/ui/field";
 import { InlineAlert } from "../../shared/ui/notice";
@@ -30,7 +31,13 @@ export function CreateTenderForm() {
   const [buyer, setBuyer] = useState("");
   const [referenceNo, setReferenceNo] = useState("");
   const [jurisdiction, setJurisdiction] = useState("");
+  const [choices, setChoices] = useState<OwnerChoices>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Without an answer the form still works: the core then keeps the owners of the last tender.
+  const { data: owners } = useQuery({
+    queryKey: ["section-owners", null],
+    queryFn: () => api.sectionOwners({ tenderId: null }),
+  });
   const create = useMutation({
     mutationFn: () =>
       api.createWorkpack({
@@ -38,6 +45,7 @@ export function CreateTenderForm() {
         buyer: buyer.trim() || null,
         referenceNo: referenceNo.trim() || null,
         jurisdiction: jurisdiction.trim() || null,
+        owners: owners ? chosenOwners(owners, choices) : [],
       }),
     onSuccess: (summary) => openTender(summary.tender_id, "operations"),
     onError: () => setErrorMsg(t("workpack.createFailed")),
@@ -67,6 +75,13 @@ export function CreateTenderForm() {
           <TextInput maxLength={120} value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)} />
         </Field>
       </div>
+      {owners && (
+        <fieldset className="flex min-w-0 flex-col gap-3 border-rule border-t pt-3">
+          <legend className="float-left font-semibold text-sm">{t("owners.title")}</legend>
+          <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{t("owners.startHint")}</p>
+          <OwnerFields data={owners} choices={choices} onChoose={setChoices} />
+        </fieldset>
+      )}
       <div>
         <Button type="submit" disabled={create.isPending}>
           {t("workpack.createButton")}

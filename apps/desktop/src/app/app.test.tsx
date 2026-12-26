@@ -161,6 +161,7 @@ describe("App shell", () => {
         published_sections: 0,
         total_sections: 5,
         published_versions: 0,
+        my_departments: [],
         created_at: 1,
       },
     ];

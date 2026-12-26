@@ -90,7 +90,7 @@ describe("Section workspace", () => {
 
   it("c_05_the_workspace_shows_the_cores_verdict_even_where_a_date_looks_expired", async () => {
     const world = leadWorld();
-    const workspace = world.sections[ids.key.hse];
+    const workspace = world.sections[ids.section.hse];
     const gate = workspace?.readiness.lines[0];
     if (!(workspace && gate?.req_id === ids.req.iso45001)) throw new Error("fixture changed");
     Object.assign(gate, { score: "full", reason: "met_with_evidence", blocks_gate: false });
@@ -232,7 +232,7 @@ describe("Section workspace", () => {
     await renderApp({ world });
     const quote = "State lost-time injury statistics for the last five years.";
     const row = (await screen.findByText(quote)).closest("li");
-    const requirement = world.sections[world.session.key_id]?.requirements.find((r) => r.quote === quote);
+    const requirement = world.sections[ids.section.hse]?.requirements.find((r) => r.quote === quote);
     if (!row || !requirement) throw new Error("LTI row missing");
     await user.click(within(row).getByRole("button", { name: "Update status" }));
     expect(within(row).getByLabelText<HTMLSelectElement>(/Status/).value).toBe("partly_met");
@@ -368,6 +368,48 @@ describe("Section workspace", () => {
     await user.upload(fileInput, emptyDraft);
     await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
     expect(await within(panel).findByText(/Draft file is empty or exceeds the 4 MB limit/)).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
+  /** The HSE lead also owns Finance. */
+  function twoSections() {
+    const world = leadWorld();
+    const finance = world.desk.sections.find((sec) => sec.department === "finance");
+    if (!finance) throw new Error("fixture changed");
+    finance.owner_key_id = ids.key.hse;
+    return world;
+  }
+
+  it("c_11_someone_with_two_sections_switches_between_them_and_each_command_names_its_section", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: twoSections() });
+    expect(await screen.findByRole("heading", { level: 1, name: "HSE section" })).toBeTruthy();
+    const choice = screen.getByRole("combobox", { name: "Your sections" });
+    expect(within(choice).getAllByRole("option")).toHaveLength(2);
+
+    await user.selectOptions(choice, "Finance");
+    expect(await screen.findByRole("heading", { level: 1, name: "Finance section" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Your sections" }));
+    const list = screen.getByRole("region", { name: "Your requirements" });
+    expect(list.textContent).not.toContain("valid ISO 45001 certificate");
+
+    await user.click(screen.getByRole("button", { name: /^(Publish|Mark|Keep|Make|Stop)/ }));
+    await waitFor(() =>
+      expect(core.calls.find((call) => call.command === "set_section_publishable")?.args).toMatchObject({
+        sectionId: ids.section.finance,
+      }),
+    );
+    await expectNoAxeViolations();
+  });
+
+  it("fr_03_a_lead_without_a_section_is_told_who_can_give_them_one", async () => {
+    const world = leadWorld();
+    for (const sec of world.desk.sections) {
+      if (sec.owner_key_id === ids.key.hse) sec.owner_key_id = ids.key.authority;
+    }
+    await renderApp({ world });
+    expect(await screen.findByRole("heading", { level: 1, name: "You have no section in this tender" })).toBeTruthy();
+    expect(screen.getByText(/Ask the Authority or the Bid Manager/)).toBeTruthy();
     await expectNoAxeViolations();
   });
 });

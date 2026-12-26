@@ -132,9 +132,9 @@ fn fr_21_release_assembles_the_latest_published_draft_of_each_section() {
 fn fr_22_each_section_shows_its_status_line_after_publish() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::NotStarted);
+    assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::NotStarted);
     answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
-    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::Published);
+    assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::Published);
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn fr_81_the_authority_desk_holds_every_department_and_a_lead_sees_one_slice() {
     assert!(desk.requirements.iter().any(|r| r.section_id == hse_section()));
     assert!(desk.requirements.iter().any(|r| r.section_id == finance_section()));
     assert_eq!(team.hse_lead.app().authority_desk(wp).unwrap_err().code, ErrorCode::NotAllowed);
-    let slice = team.hse_lead.app().my_section(wp).unwrap();
+    let slice = team.hse_lead.app().my_section(wp, None).unwrap();
     assert!(slice.requirements.iter().all(|r| r.section_id == hse_section()));
 }
 
@@ -213,8 +213,8 @@ fn fr_81_the_authority_desk_holds_every_department_and_a_lead_sees_one_slice() {
 fn fr_82_a_lead_opens_only_their_own_requirements() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    let hse = team.hse_lead.app().my_section(wp).unwrap();
-    let finance = team.finance_lead.app().my_section(wp).unwrap();
+    let hse = team.hse_lead.app().my_section(wp, None).unwrap();
+    let finance = team.finance_lead.app().my_section(wp, None).unwrap();
     assert!(hse.requirements.iter().all(|r| r.section_id == hse_section()));
     assert!(finance.requirements.iter().all(|r| r.section_id == finance_section()));
     assert!(hse.requirements.iter().any(|r| r.quote.as_str().contains("ISO 45001")));
@@ -299,7 +299,7 @@ fn fr_85_evidence_can_be_an_extract_or_a_whole_file() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
     let lead = team.hse_lead.app();
-    lead.set_section_publishable_view(wp, true).unwrap();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
     let reqs = requirements_of(&team.hse_lead, hse_section());
     let extract_req = reqs[0].req_id;
     let file_req = reqs[1].req_id;
@@ -340,7 +340,7 @@ fn fr_87_after_import_a_lead_sees_with_authority_and_not_the_polish_desk() {
     team.sync_all();
     team.authority.app().execute(wp, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
     team.sync_all();
-    assert_eq!(team.hse_lead.app().my_section(wp).unwrap().section.status, SectionStatus::WithAuthority);
+    assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::WithAuthority);
     assert_eq!(team.hse_lead.app().final_polish(wp).unwrap_err().code, ErrorCode::NotAllowed);
 }
 
@@ -371,7 +371,7 @@ fn uc_05_a_missing_item_stays_open_until_the_real_file_is_attached() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
     let lead = team.hse_lead.app();
-    lead.set_section_publishable_view(wp, true).unwrap();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
     let opened = lead
         .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-02-20")))
@@ -401,7 +401,7 @@ fn uc_05_a_missing_item_stays_open_until_the_real_file_is_attached() {
 fn uc_07_the_authority_desk_lists_readiness_and_open_gaps_by_owner() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    team.hse_lead.app().set_section_publishable_view(wp, true).unwrap();
+    team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
     team.hse_lead
         .app()
@@ -557,7 +557,7 @@ fn index_wipe_clears_heritage_hits_on_this_pc() {
 fn e_09_a_missing_item_past_its_due_date_notifies_the_owner_and_the_authority() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    team.hse_lead.app().set_section_publishable_view(wp, true).unwrap();
+    team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
     team.hse_lead
         .app()
@@ -662,7 +662,7 @@ fn n_08_an_addendum_that_changes_a_section_notifies_its_owner() {
 fn n_09_an_overdue_missing_item_raises_the_overdue_alert() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    team.hse_lead.app().set_section_publishable_view(wp, true).unwrap();
+    team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
     team.hse_lead
         .app()
@@ -819,7 +819,7 @@ fn n_20_evidence_that_expires_within_thirty_days_raises_the_expiry_alert() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
     let lead = team.hse_lead.app();
-    lead.set_section_publishable_view(wp, true).unwrap();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
     lead.attach_evidence(AttachEvidenceInput {
         tender_id: wp,

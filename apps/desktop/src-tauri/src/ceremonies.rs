@@ -680,7 +680,7 @@ impl App {
         if ring.holders().any(|holder| holder.key_id == key_id && holder.status == KeyStatus::Revoked) {
             return Ok(true);
         }
-        Ok(self.read_revoked_keys(self.bootstrap_allowed())?.contains(&key_id))
+        Ok(self.revoked_keys()?.contains(&key_id))
     }
 
     fn bootstrap_allowed(&self) -> bool {
@@ -842,6 +842,10 @@ impl App {
             let _ = ring.release(key_id).map_err(CommandError::from)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn revoked_keys(&self) -> Result<Vec<KeyId>, CommandError> {
+        self.read_revoked_keys(self.bootstrap_allowed())
     }
 
     fn read_revoked_keys(&self, bootstrap: bool) -> Result<Vec<KeyId>, CommandError> {

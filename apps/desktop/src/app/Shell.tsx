@@ -319,6 +319,10 @@ function Nav() {
   const tenderId = open ?? session.current_tender_id;
   const workpacks = overview?.workpacks ?? [];
   const defaultScreen = SCREENS_BY_ROLE[session.role][0];
+  const ownsSection = (workpacks.find((wp) => wp.tender_id === tenderId)?.my_departments.length ?? 0) > 0;
+  const screens = SCREENS_BY_ROLE[session.role].filter(
+    (screen) => screen !== "my-section" || screen === defaultScreen || ownsSection,
+  );
   const seesOrganisation = RUNS_THE_BID.includes(session.role);
   const [nextTender, setNextTender] = useState<TenderId | null>(null);
   const links = useRef<HTMLUListElement>(null);
@@ -367,7 +371,7 @@ function Nav() {
           className="order-1 -mx-1.5 flex w-[calc(100%+0.75rem)] gap-1 overflow-x-auto p-1.5 md:order-none md:mx-0 md:w-auto md:flex-col md:overflow-visible md:p-0"
         >
           {tenderId !== null &&
-            SCREENS_BY_ROLE[session.role].map((screen) => (
+            screens.map((screen) => (
               <li key={screen} className="shrink-0">
                 <Link to={`/tenders/$tenderId/${screen}`} params={{ tenderId }} className={NAV_LINK_CLASS}>
                   {t(SCREEN_LABEL[screen])}

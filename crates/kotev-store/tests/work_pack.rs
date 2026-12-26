@@ -9,8 +9,8 @@ use common::{Rail, count, dump, raw, scripted_tender, service, temp_store};
 use kotev_app::ports::{Commit, PortError, PortErrorKind, ReadinessCalculator, SectionFiles as _, WorkPackStore};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
-    EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, ShredReason, Superseded,
-    TenderCreated, TenderShredRequested,
+    EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, SectionReassigned,
+    ShredReason, Superseded, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::readiness::BandThresholds;
@@ -82,6 +82,27 @@ fn replay_rebuilding_the_read_models_from_events_gives_the_live_state() {
     let other = temp_store();
     service(other.store.clone(), now()).receive(world.workpack_id, world.events.clone()).unwrap();
     assert_eq!(dump(&raw(&other.path)), live_dump, "a PC that receives the whole log at once agrees");
+}
+
+#[test]
+fn fr_03_a_section_that_changes_hands_changes_its_owner_in_the_store_and_a_rebuild_agrees() {
+    let (mut world, _) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section)]);
+    let live = temp_store();
+    let pc = service(live.store.clone(), now());
+    pc.receive(world.workpack_id, world.events.clone()).unwrap();
+    // The new owner already owns Finance: one person may hold several sections.
+    let body = SectionReassigned { section_id: world.hse_section, to_key_id: world.finance_lead };
+    world.write(world.authority, EventBody::SectionReassigned(body));
+    let report = pc.receive(world.workpack_id, vec![world.events.last().unwrap().clone()]).unwrap();
+    assert!(report.rejected.is_empty() && report.waiting.is_empty());
+
+    let conn = raw(&live.path);
+    let owners = format!("SELECT count(*) FROM section WHERE owner_key_id = '{}'", world.finance_lead);
+    assert_eq!(count(&conn, &owners), 2);
+    let live_dump = dump(&conn);
+    conn.execute_batch("DELETE FROM tender").unwrap();
+    pc.rebuild(world.workpack_id).unwrap();
+    assert_eq!(dump(&conn), live_dump);
 }
 
 #[test]

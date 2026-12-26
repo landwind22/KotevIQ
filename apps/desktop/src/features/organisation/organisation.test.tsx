@@ -225,4 +225,19 @@ describe("the organisation", () => {
     await expectNoAxeViolations();
     expect([...missingKeys, ...home.missingKeys]).toEqual([]);
   });
+
+  it("fr_03_a_new_tender_is_started_with_the_owners_chosen_for_its_sections", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: ORG });
+    const form = await screen.findByRole("region", { name: "Start a new tender" });
+    const hse = await within(form).findByRole("combobox", { name: "HSE" });
+    expect(within(hse).getByRole<HTMLOptionElement>("option", { selected: true }).text).toBe("Tunde Bakare");
+    await user.type(within(form).getByLabelText("Tender title"), "Jetty repair");
+    await user.selectOptions(hse, "Funmi Adeyemi");
+    await user.click(within(form).getByRole("button", { name: "Start this tender" }));
+    await waitFor(() => expect(core.calls.some((call) => call.command === "create_workpack")).toBe(true));
+    const sent = core.calls.find((call) => call.command === "create_workpack")?.args;
+    expect(sent?.owners).toContainEqual({ department: "hse", keyId: ids.key.finance });
+    expect(sent?.owners).toContainEqual({ department: "qa_qc", keyId: ids.key.qaqc });
+  });
 });

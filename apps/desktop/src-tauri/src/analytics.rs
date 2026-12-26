@@ -8,7 +8,7 @@ use std::time::Instant;
 use kotev_app::ports::{AuditLog as _, GenerationRequest, PortResult, TextGenerator};
 use kotev_crypto::Framed;
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::{DeviceId, WorkpackId};
+use kotev_domain::ids::{DeviceId, SectionId, WorkpackId};
 use kotev_domain::org::Department;
 use kotev_domain::readiness::Band;
 use kotev_domain::tender::{NonEmptyText, Sha256Hex};
@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
+use crate::owners::owned_section;
 use crate::views::{EvaluatorAgreementView, PilotMetricsView, parse_department_name};
 
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
@@ -33,7 +34,7 @@ fn non_empty(raw: &str) -> Result<NonEmptyText, CommandError> {
     NonEmptyText::new(raw).map_err(|_| INVALID)
 }
 
-fn department_str(dept: Department) -> &'static str {
+pub(crate) fn department_str(dept: Department) -> &'static str {
     match dept {
         Department::QaQc => "qa_qc",
         Department::Hse => "hse",
@@ -512,6 +513,7 @@ impl App {
     pub fn rate_heritage_match(
         &self,
         tender_id: WorkpackId,
+        section_id: SectionId,
         content_hash: Sha256Hex,
         useful: bool,
         forgotten: bool,
@@ -521,7 +523,7 @@ impl App {
         }
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let section = state.sections.values().find(|s| s.owner_key_id == key_id).ok_or(NOT_ALLOWED)?;
+        let section = owned_section(&state, key_id, section_id).map_err(|_| NOT_ALLOWED)?;
         let dept = section.department;
         self.store.record_match_rating(&NewMatchRating {
             rating_id: self.ids.next(),

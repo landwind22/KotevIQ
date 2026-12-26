@@ -51,10 +51,14 @@ If your IT team runs the hosted service instead, they set it up on each PC, and 
 
 ## Start the first tender
 
-1. Under **Start a new tender**, type the title and select **Start this tender**. KotevIQ opens the
-   tender's Operations screen.
-2. Load the tender's documents there and confirm the deadline.
-3. Select **Sync Work Pack**. Each colleague sees the tender after their own next sync.
+1. Under **Start a new tender**, type the title.
+2. Under **Who owns each section**, choose a person for each of the five sections. On the first tender
+   every section starts with you. One person can own several
+   ([ADR-0062](../adr/ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md)).
+3. Select **Start this tender**. KotevIQ opens the tender's Operations screen, where you can change the
+   owners later.
+4. Load the tender's documents there and confirm the deadline.
+5. Select **Sync Work Pack**. Each colleague sees the tender after their own next sync.
 
 ## Check that it worked
 

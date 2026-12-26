@@ -67,6 +67,8 @@ const COMMANDS: &[&str] = &[
     "publish_section_version",
     "download_section_version",
     "create_workpack",
+    "section_owners",
+    "set_section_owners",
     "join_workpack",
     "recover_keys",
     "change_recovery_kit",

@@ -12,8 +12,8 @@ use crate::error::DomainError;
 use crate::event::{
     ApprovalReleased, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish, KeyEpochRotated,
     ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved, MissingItemWaived, OutcomeRecorded,
-    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionVersionPublished,
-    ShredReason, TenderCreated, TenderShredRequested,
+    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned,
+    SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
 };
 use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, WorkpackId};
 use crate::org::{Actor, Role};
@@ -119,6 +119,7 @@ impl TenderState {
             EventBody::DocumentAdded(e) => self.add_document(at, e),
             EventBody::RequirementsExtracted(e) => self.extract_requirements(author, at, e),
             EventBody::RequirementReassigned(e) => self.reassign_requirement(author, e),
+            EventBody::SectionReassigned(e) => self.reassign_section(author, e),
             EventBody::DeadlineConfirmed(e) => self.confirm_deadline(author, at, e),
             EventBody::DeadlineChanged(e) => self.change_deadline(author, at, e),
             EventBody::MilestoneSet(e) => self.set_milestone(author, e),
@@ -376,6 +377,31 @@ impl TenderState {
                 req.status = RequirementStatus::Assigned;
             } else if req.status == RequirementStatus::Extracted {
                 req.status = RequirementStatus::Assigned;
+            }
+        }
+        Ok(())
+    }
+
+    /// The section keeps its status, versions, answers and evidence: they are the organisation's, and
+    /// the new owner goes on from them. The open items the previous owner was to find in this section
+    /// go too, so that no reminder reaches someone who no longer owns the work.
+    ///
+    /// From the import on, only the Authority moves a section. Each owner's review accepts a release
+    /// or sends it back, and a Bid Manager who could take a section over then would review it alone.
+    fn reassign_section(&mut self, author: &Author, e: &SectionReassigned) -> Result<(), DomainError> {
+        self.require_status(BEFORE_SUBMISSION)?;
+        if self.require_status(&[TenderStatus::WithAuthority, TenderStatus::Approved]).is_ok() {
+            require_authority(author)?;
+        } else if !author.runs_the_bid() {
+            return Err(DomainError::NotAllowed);
+        }
+        let section = self.sections.get_mut(&e.section_id).ok_or(DomainError::UnknownReference)?;
+        let from = std::mem::replace(&mut section.owner_key_id, e.to_key_id);
+        let requirements = &self.requirements;
+        let in_section = |req_id| requirements.get(req_id).is_some_and(|r| r.section_id == e.section_id);
+        for item in self.missing_items.values_mut() {
+            if item.owner_key_id == from && item.status.is_open() && in_section(&item.req_id) {
+                item.owner_key_id = e.to_key_id;
             }
         }
         Ok(())

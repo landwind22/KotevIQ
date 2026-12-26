@@ -64,6 +64,7 @@ use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_pa
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::files::write_atomically;
 use crate::indexer::{IndexSummary, index_selected_folders};
+use crate::owners::{owned_sections, visible_requirements};
 use crate::place::WorkPackPlace;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
 use crate::views::PassView;
@@ -1376,17 +1377,14 @@ impl App {
         Ok(summary)
     }
 
-    /// Re-runs heritage matches for open requirements in this key holder's own section (E-08).
+    /// Re-runs heritage matches for open requirements in this key holder's own sections (E-08).
     pub fn rerun_open_matches(&self) -> PortResult<()> {
         let Ok(actor) = self.actor() else { return Ok(()) };
         for workpack_id in self.workpacks()? {
             let Ok(view) = self.service.view(workpack_id) else { continue };
-            let Some(section) = view.state.sections.values().find(|section| section.owner_key_id == actor.key_id)
-            else {
-                continue;
-            };
+            let mine: BTreeSet<_> = owned_sections(&view.state, actor.key_id).map(|s| s.section_id).collect();
             for req in view.state.requirements.values() {
-                if req.section_id != section.section_id || req.status == kotev_domain::tender::RequirementStatus::Met {
+                if !mine.contains(&req.section_id) || req.status == kotev_domain::tender::RequirementStatus::Met {
                     continue;
                 }
                 let hits = kotev_heritage::hybrid_search(self.store.as_ref(), None, req.quote.as_str(), 5)?;
@@ -1519,13 +1517,12 @@ impl App {
         let actor = self.actor()?;
         let mut state = self.service.view(workpack_id)?.state;
         if !actor.runs_the_bid() {
-            let my_section = state
-                .sections
-                .values()
-                .find(|s| s.owner_key_id == actor.key_id)
-                .map(|s| s.section_id)
-                .ok_or(DomainError::NotAllowed)?;
-            state.requirements.retain(|_, r| r.section_id == my_section || r.shared_with.contains(&my_section));
+            let visible: BTreeSet<_> = visible_requirements(&state, actor.key_id)
+                .map_err(|_| DomainError::NotAllowed)?
+                .into_iter()
+                .map(|r| r.req_id)
+                .collect();
+            state.requirements.retain(|req_id, _| visible.contains(req_id));
             state.missing_items.retain(|_, m| state.requirements.contains_key(&m.req_id));
         }
         let today = self.clock.now().date_in(&self.time_zone);

@@ -40,6 +40,12 @@
       }
     ]
   },
+  "my_sections": [
+    {
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "department": "hse"
+    }
+  ],
   "readiness": {
     "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
     "basis_points": 8333,

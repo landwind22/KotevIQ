@@ -14,6 +14,7 @@ import {
   type CodeSymbols,
   CommandError,
   type DatasetKind,
+  type Department,
   DirectoryView,
   type DocId,
   type ErrorCode,
@@ -31,6 +32,7 @@ import {
   IngestResult,
   InterrogationAnswer,
   KeyChange,
+  type KeyId,
   KeyRing,
   LayoutCheck,
   Learning,
@@ -55,6 +57,8 @@ import {
   type ReqId,
   type RequirementStatus,
   SectionDraft,
+  type SectionId,
+  SectionOwners,
   SectionWorkspace,
   Session,
   type Sha256Hex,
@@ -82,12 +86,19 @@ import {
 /** Sends one named command to the core and resolves with its raw JSON reply. */
 export type Transport = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
+/** One section, named by its department, and the key it is given to. */
+export interface SectionOwner {
+  department: Department;
+  keyId: KeyId;
+}
+
 export interface Api {
   session(): Promise<Session>;
   syncStatus(): Promise<SyncStatus>;
   authorityDesk(args: { tenderId: TenderId }): Promise<AuthorityDesk>;
   /** The section the signed-in key owns. The core decides which, so a lead cannot ask for another. */
-  mySection(args: { tenderId: TenderId }): Promise<SectionWorkspace>;
+  /** One of the signed-in key's own sections. With no `sectionId` it is the first. */
+  mySection(args: { tenderId: TenderId; sectionId: SectionId | null }): Promise<SectionWorkspace>;
   myInAppAlerts(args: { tenderId: TenderId }): Promise<InAppAlert[]>;
   /** Opens a tender document at a page and returns its verified display view. Never carries a path. */
   openSource(args: { docId: DocId; page: PageNo }): Promise<SourcePage>;
@@ -135,7 +146,11 @@ export interface Api {
     brief: string;
     dueDate: PlainDate | null;
   }): Promise<SectionWorkspace>;
-  setSectionPublishable(args: { tenderId: TenderId; publishable: boolean }): Promise<SectionWorkspace>;
+  setSectionPublishable(args: {
+    tenderId: TenderId;
+    sectionId: SectionId;
+    publishable: boolean;
+  }): Promise<SectionWorkspace>;
   operationsOverview(args: { tenderId: TenderId }): Promise<OperationsOverview>;
   confirmOrChangeDeadline(args: {
     tenderId: TenderId;
@@ -173,6 +188,7 @@ export interface Api {
   }): Promise<OperationsOverview>;
   rateHeritageMatch(args: {
     tenderId: TenderId;
+    sectionId: SectionId;
     contentHash: Sha256Hex;
     useful: boolean;
     forgotten: boolean;
@@ -216,14 +232,22 @@ export interface Api {
   }): Promise<OnlineDraftResult>;
   listWorkpacks(): Promise<WorkpacksOverview>;
   syncWorkpack(): Promise<WorkpackSyncResult>;
-  publishSectionVersion(args: { tenderId: TenderId; contentBase64: string }): Promise<SectionWorkspace>;
+  publishSectionVersion(args: {
+    tenderId: TenderId;
+    sectionId: SectionId;
+    contentBase64: string;
+  }): Promise<SectionWorkspace>;
   downloadSectionVersion(args: { tenderId: TenderId; versionId: VersionId }): Promise<SectionDraft>;
   createWorkpack(args: {
     title: string;
     buyer: string | null;
     referenceNo: string | null;
     jurisdiction: string | null;
+    owners: SectionOwner[];
   }): Promise<WorkpackSummary>;
+  /** Who owns each section of a tender. With no tender, who would own those of a new one. */
+  sectionOwners(args: { tenderId: TenderId | null }): Promise<SectionOwners>;
+  setSectionOwners(args: { tenderId: TenderId; owners: SectionOwner[] }): Promise<SectionOwners>;
   joinWorkpack(args: { tenderId: TenderId }): Promise<WorkpackSummary>;
   recoverKeys(args: {
     tenderId: TenderId;
@@ -415,6 +439,8 @@ export function createApi(raw: Transport): Api {
     publishSectionVersion: (args) => call(transport, SectionWorkspace, "publish_section_version", args),
     downloadSectionVersion: (args) => call(transport, SectionDraft, "download_section_version", args),
     createWorkpack: (args) => call(transport, WorkpackSummary, "create_workpack", args),
+    sectionOwners: (args) => call(transport, SectionOwners, "section_owners", args),
+    setSectionOwners: (args) => call(transport, SectionOwners, "set_section_owners", args),
     joinWorkpack: (args) => call(transport, WorkpackSummary, "join_workpack", args),
     recoverKeys: (args) =>
       call(transport, Recovered, "recover_keys", {
