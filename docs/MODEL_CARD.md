@@ -125,6 +125,12 @@ release. Phase 0 collects the first three: one lost, one won and one scanned.
 `kotev-eval` and `eval/tests/smoke.rs` in the merge gate. No real golden tender is in the
 repository yet.
 
+**Answers use no model.** Rules match a question to its clause
+([ADR-0061](adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
+On 26 December 2026 they answered 17 of 26 questions (65.4%) on the held-out synthetic tender and 71
+of 81 (87.7%) over all three, two of which the rules were developed on. The target is 90%. All 23
+decoys were "not found" and no wrong "met" was confident. `eval/README.md` holds the full results.
+
 ## Training data
 
 KotevIQ trains nothing. The base models' training data is described by their suppliers. This

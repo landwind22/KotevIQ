@@ -154,9 +154,13 @@ fn uc_14_a_question_that_fits_two_look_alike_clauses_equally_is_not_found() {
             "The Supplier must hold a current ISO 22301 certificate covering hosting services in the data centre.",
         ),
     ]);
-    let ask = "Do we need a business continuity certificate for the hosting services in the data centre?";
+    let ask = "Which certificate do we need for the hosting services in the data centre?";
     let reply = answer(&hosting, Question::Text(ask), date(TODAY));
     assert_eq!((reply.status, reply.req_id, reply.source), (AnswerStatus::NotFound, None, None));
+    // ISO 22301 is the business continuity standard, so this one is not equal.
+    let ask = "Do we need a business continuity certificate for the hosting services in the data centre?";
+    let told_apart = answer(&hosting, Question::Text(ask), date(TODAY));
+    assert_eq!((told_apart.req_id, told_apart.confidence), (Some(id(2)), Confidence::Low));
     let named = answer(&hosting, Question::Text("Is ISO 22301 needed for hosting?"), date(TODAY));
     assert_eq!((named.req_id, named.status), (Some(id(2)), AnswerStatus::NotMet));
 }
@@ -225,7 +229,7 @@ fn uc_14_of_two_clauses_with_the_same_words_the_one_sharing_more_phrases_answers
 fn uc_14_a_loose_match_is_low_confidence() {
     let reply = answer(&tender(), Question::Text("certificate for the drilling camp"), date(TODAY));
     assert_eq!(reply.status, AnswerStatus::NotFound);
-    let loose = answer(&tender(), Question::Text("certificate submit drilling"), date(TODAY));
+    let loose = answer(&tender(), Question::Text("Do we submit an ISO 14001 certificate for drilling?"), date(TODAY));
     assert_eq!(loose.req_id, Some(id(1)));
     assert_eq!(loose.confidence, Confidence::Low, "the clause says nothing of drilling");
 }
@@ -274,4 +278,107 @@ fn uc_14_the_clause_a_question_names_still_answers_and_a_word_it_lacks_lowers_co
         (Some(id(1)), AnswerStatus::Met, Confidence::High),
         "document-type acronym RFP frames the question rather than acting as a clause anchor"
     );
+}
+
+fn asked(state: &TenderState, question: &str) -> (Option<ReqId>, AnswerStatus, Confidence) {
+    let reply = answer(state, Question::Text(question), date(TODAY));
+    (reply.req_id, reply.status, reply.confidence)
+}
+
+const NOT_FOUND: (Option<ReqId>, AnswerStatus, Confidence) = (None, AnswerStatus::NotFound, Confidence::Low);
+
+#[test]
+fn fr_97_another_name_for_the_same_thing_finds_the_clause_at_low_confidence() {
+    let commercial = state(vec![
+        met(requirement(1, "7.3", 9, "Tenderers shall not propose any advance payment.")),
+        met(requirement(2, "7.4", 9, "Delay damages of 0.1% of the Contract Price per day shall apply.")),
+        met(requirement(3, "7.5", 9, "The Tenderer shall submit audited accounts for three years.")),
+    ]);
+    for (question, clause) in [
+        ("Can we ask for a down payment?", 1),
+        ("What is the penalty per day if we are late?", 2),
+        ("How many years of financial statements do they want?", 3),
+    ] {
+        assert_eq!(asked(&commercial, question), (Some(id(clause)), AnswerStatus::Met, Confidence::Low), "{question}");
+    }
+}
+
+#[test]
+fn t_wrong_met_a_standard_the_question_names_must_be_in_the_clause() {
+    let general = state(vec![met(requirement(
+        1,
+        "6.1",
+        7,
+        "The Contractor shall operate a documented safety management system certified by an accredited body.",
+    ))]);
+    assert_eq!(asked(&general, "Do we hold a certified safety management system to ISO 45001?"), NOT_FOUND);
+    // The other way round the clause says more than the question asks, and answers it.
+    let named = state(vec![met(requirement(1, "6.1", 7, "The Contractor shall hold an ISO 45001 certificate."))]);
+    let reply = asked(&named, "Do we need a certified safety management system?");
+    assert_eq!(reply, (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+}
+
+#[test]
+fn fr_97_a_standard_is_the_same_standard_with_or_without_its_year_of_edition() {
+    let quality = state(vec![met(requirement(1, "4.1", 5, "You must hold a current ISO 9001 certificate."))]);
+    let reply = asked(&quality, "Do we need an ISO 9001:2015 certificate?");
+    assert_eq!(reply, (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    let data = state(vec![met(requirement(1, "4.2", 5, "You must hold a current ISO/IEC 27001:2022 certificate."))]);
+    let reply = asked(&data, "Do we need an ISO 27001 certificate?");
+    assert_eq!((reply.0, reply.1), (Some(id(1)), AnswerStatus::Met));
+}
+
+#[test]
+fn t_wrong_met_a_particular_thing_the_question_names_must_be_in_the_clause() {
+    let offshore = state(vec![met(requirement(
+        1,
+        "2.1",
+        2,
+        "All offshore crews shall complete permit to work training before they travel offshore.",
+    ))]);
+    assert_eq!(asked(&offshore, "Must our offshore crews complete training in first aid?"), NOT_FOUND);
+    let trained = asked(&offshore, "Must our offshore crews complete training in the permit to work?");
+    assert_eq!((trained.0, trained.1), (Some(id(1)), AnswerStatus::Met));
+}
+
+#[test]
+fn t_wrong_met_a_clause_that_holds_only_half_of_what_is_asked_is_not_the_answer() {
+    let cover = state(vec![met(requirement(1, "7.4", 9, "The Contractor shall maintain insurance for the Works."))]);
+    assert_eq!(asked(&cover, "Do we have to insure the vehicles?"), NOT_FOUND);
+}
+
+#[test]
+fn uc_14_two_clauses_that_mean_the_question_equally_well_are_not_found() {
+    let bonds = state(vec![
+        met(requirement(1, "3.1", 4, "The Tenderer shall provide a bid bond with its Tender.")),
+        met(requirement(2, "3.2", 4, "The Contractor shall provide a performance bond on award.")),
+    ]);
+    assert_eq!(asked(&bonds, "Which guarantee do we need?"), NOT_FOUND);
+    let one = asked(&bonds, "Which performance guarantee do we need?");
+    assert_eq!((one.0, one.2), (Some(id(2)), Confidence::Low));
+}
+
+#[test]
+fn t_wrong_met_what_the_asker_wants_to_know_does_not_choose_between_two_clauses() {
+    // Each clause holds the validity and a number of days. Only the second names "how long" first.
+    let validity = state(vec![
+        met(requirement(1, "3.1", 4, "Tenders shall remain valid for 120 days.")),
+        met(requirement(
+            2,
+            "3.4",
+            5,
+            "For a period of 28 days beyond the tender validity the bond shall stay in force.",
+        )),
+    ]);
+    assert_eq!(asked(&validity, "How long must our tender remain open for acceptance?"), NOT_FOUND);
+}
+
+#[test]
+fn fr_97_the_flags_of_a_requirement_answer_whether_it_can_sink_the_bid() {
+    let mut turnover = met(requirement(1, "4.3", 5, "Annual turnover shall be not less than USD 150 million."));
+    turnover.pass_fail = true;
+    let growth = met(requirement(2, "4.4", 5, "The Tenderer shall state its expected annual turnover for next year."));
+    let finance = state(vec![turnover, growth]);
+    let reply = asked(&finance, "Below which yearly revenue are we disqualified?");
+    assert_eq!((reply.0, reply.2), (Some(id(1)), Confidence::Low));
 }

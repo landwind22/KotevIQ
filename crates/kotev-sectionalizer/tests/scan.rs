@@ -297,6 +297,68 @@ fn fr_02_is_to_without_a_party_before_it_is_not_an_obligation() {
 }
 
 #[test]
+fn fr_02_a_plainly_written_tender_binds_the_bidder_without_shall_or_must() {
+    let found = scanned(vec![page(
+        5,
+        "3.1 Please provide three client references.\n\n\
+         3.2 We expect you to hold monthly progress meetings.\n\n\
+         3.3 The Employer expects all bidders to visit the site.\n\n\
+         3.4 If you intend to subcontract any work, list each subcontractor in Form 4.\n\n\
+         3.5 We would like you to offer training to local staff.\n\n\
+         3.6 Ideally, your site manager will speak French.",
+    )]);
+    let summary: Vec<(Option<&str>, Strength, Option<&str>)> =
+        found.candidates.iter().map(|c| (c.clause_ref.as_deref(), c.strength, c.condition.as_deref())).collect();
+    assert_eq!(
+        summary,
+        [
+            (Some("3.1"), Strength::Mandatory, None),
+            (Some("3.2"), Strength::Mandatory, None),
+            (Some("3.3"), Strength::Mandatory, None),
+            (Some("3.4"), Strength::Mandatory, Some("If you intend to subcontract any work")),
+            (Some("3.5"), Strength::Optional, None),
+            (Some("3.6"), Strength::Optional, None),
+        ]
+    );
+}
+
+#[test]
+fn fr_02_courtesy_expectation_and_form_wording_that_ask_nothing_of_the_bid_are_not_requirements() {
+    let found = scanned(vec![page(
+        5,
+        "3.1 Please send any questions through the portal.\n\n\
+         3.2 Please note that the offices are closed in August.\n\n\
+         3.3 We expect each platform to need two campaigns a year.\n\n\
+         3.4 State your turnover for each of the last three years.\n\n\
+         3.5 If yes, give details of the notice you received.\n\n\
+         3.6 If you have any questions about the price list, call us.",
+    )]);
+    assert_eq!(found.candidates, Vec::new());
+}
+
+#[test]
+fn fr_41_a_row_marked_optional_in_a_cell_of_its_own_is_optional_under_a_mandatory_lead_in() {
+    let found = scanned(vec![page(
+        9,
+        "8.1 Your proposal must include the items below.\n\n\
+         Item   Content                                    Status\n\
+         C1     Method statement                           Mandatory\n\
+         C2     Price list, with optional items priced     MANDATORY\n\
+         C3     Example of a work pack                     Optional",
+    )]);
+    let summary: Vec<(&str, Strength)> =
+        found.candidates.iter().filter(|c| c.quote.starts_with('C')).map(|c| (c.quote.as_str(), c.strength)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("C1 Method statement Mandatory", Strength::Mandatory),
+            ("C2 Price list, with optional items priced MANDATORY", Strength::Mandatory),
+            ("C3 Example of a work pack Optional", Strength::Optional),
+        ]
+    );
+}
+
+#[test]
 fn fr_02_narrative_text_is_not_a_requirement_and_is_not_listed_as_stripped() {
     let found = scanned(vec![page(1, "The project is located in the Niger Delta. It involves 40 km of pipeline.")]);
     assert_eq!(found.candidates, Vec::new());

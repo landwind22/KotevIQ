@@ -1,10 +1,10 @@
 //! Candidate finding by rules over parsed pages (pipeline step 2), and the list of what was
 //! stripped as non-actionable boilerplate (FR-04).
 //!
-//! The rules read three shapes of text: prose with an obligation word, list items under a lead-in
-//! such as "The bidder shall submit the following documents:", and the rows of a
-//! returnable-document table or annex checklist. A clause number that leads a block becomes the
-//! clause reference of every sentence in it.
+//! The rules read three shapes of text: prose that binds the bidder ("shall", "please provide",
+//! "we expect you to"), list items under a lead-in such as "The bidder shall submit the following
+//! documents:", and the rows of a returnable-document table or annex checklist. A clause number
+//! that leads a block becomes the clause reference of every sentence in it.
 //!
 //! A pass/fail condition (FR-41) often sits in a different sentence from the requirement it
 //! governs. The rules carry it as far as the tender's structure says, and no further:
@@ -23,8 +23,8 @@
 //! A list item or a table row answers its lead-in, so it binds at least as strongly as the
 //! lead-in. A stray "should" in an item ("audited accounts, which should be signed") or the word
 //! "optional" in a document's name does not make a required document optional. Under a lead-in, a
-//! row is optional only when the tender marks it "O" in a cell of its own; without one, a row that
-//! calls itself optional is optional too. A row marked "M" never is.
+//! row is optional only when the tender marks it "O" or "Optional" in a cell of its own; without one,
+//! a row that calls itself optional is optional too. A row marked "M" or "Mandatory" never is.
 //!
 //! Deletion and amendment instructions are read only in an addendum ([`scan_addendum`]), and only
 //! when they name a clause after a word such as "Clause". In a main tender, "any earlier bid is
@@ -86,6 +86,18 @@ pub const OBLIGATIONS: &[(&str, Strength)] = &[
     ("preferably", Strength::Optional),
     ("encouraged", Strength::Optional),
     ("optional", Strength::Optional),
+    ("ideally", Strength::Optional),
+    ("would like you to", Strength::Optional),
+    ("would prefer", Strength::Optional),
+    ("would welcome", Strength::Optional),
+];
+
+/// What a plainly written tender tells the bidder to do with a document or a fact: "please provide
+/// your audited accounts". "Send" is not here, because "please send any questions through the
+/// portal" opens a channel and asks for nothing.
+const RESPONSE_VERBS: &[&str] = &[
+    "provide", "submit", "supply", "furnish", "attach", "enclose", "include", "complete", "sign", "return", "list",
+    "name", "state", "describe", "confirm", "give",
 ];
 
 /// Why a piece of text was left out of the requirements (FR-04).
@@ -306,7 +318,7 @@ const FORMAT_WORDS: &[&str] = &[
     "english language",
 ];
 
-pub(crate) const SUBMIT_VERBS: &[&str] = &[
+const SUBMIT_VERBS: &[&str] = &[
     "submit",
     "submits",
     "submitted",
@@ -475,9 +487,36 @@ fn party_is_to(words: &[String]) -> bool {
     words.windows(3).any(|w| PARTIES.contains(&w[0].as_str()) && matches!(w[1].as_str(), "is" | "are") && w[2] == "to")
 }
 
+/// "We expect you to record each work order", "The Employer expects all bidders to attend": the buyer
+/// puts a party under an expectation. "We expect the work to take two weeks" tells a party nothing.
+fn party_is_expected_to(words: &[String]) -> bool {
+    words.iter().enumerate().filter(|(_, word)| matches!(word.as_str(), "expect" | "expects")).any(|(at, _)| {
+        let mut rest = words.iter().skip(at + 1).map(String::as_str).peekable();
+        rest.next_if(|word| matches!(*word, "the" | "all" | "each" | "every"));
+        rest.next().is_some_and(|word| PARTIES.contains(&word)) && rest.next() == Some("to")
+    })
+}
+
+/// "Please provide your audited accounts": the courteous form of "you must provide".
+fn politely_instructs(words: &[String]) -> bool {
+    words.windows(2).any(|pair| pair[0] == "please" && RESPONSE_VERBS.contains(&pair[1].as_str()))
+}
+
+/// The condition of an instruction to those it applies to: "If you intend to subcontract" in "If
+/// you intend to subcontract, list each subcontractor in Form 4". An instruction with no such
+/// opening is left out: "State your turnover" is mostly the wording of a form to fill in, and the
+/// clause that asks for the form is the requirement.
+fn condition_of_instruction(text: &str) -> Option<&str> {
+    let (condition, instruction) = text.split_once(", ")?;
+    let addressed = matches!(words(condition).as_slice(), [first, second, ..] if first == "if" && second == "you");
+    let told = words(instruction).first().is_some_and(|word| RESPONSE_VERBS.contains(&word.as_str()));
+    (addressed && told).then_some(condition)
+}
+
 /// The strongest obligation the words express, if any.
 pub fn strength_of(words: &[String]) -> Option<Strength> {
-    let party = party_is_to(words).then_some(Strength::Mandatory);
+    let party =
+        (party_is_to(words) || party_is_expected_to(words) || politely_instructs(words)).then_some(Strength::Mandatory);
     OBLIGATIONS.iter().filter(|(phrase, _)| has_phrase(words, phrase)).map(|(_, strength)| *strength).chain(party).max()
 }
 
@@ -960,7 +999,8 @@ impl Scanner {
     fn requirement(&mut self, page: &ParsedPage, clause_ref: Option<&str>, text: &str) {
         let w = words(text);
         let suspicious = has_any(&w, INJECTION_MARKERS) || addressed_to_a_machine(&w);
-        let Some(strength) = strength_of(&w) else {
+        let condition = condition_of_instruction(text);
+        let Some(strength) = strength_of(&w).or(condition.map(|_| Strength::Mandatory)) else {
             if suspicious {
                 self.strip(page.number, text, StripReason::SuspectedInjection);
             }
@@ -972,7 +1012,7 @@ impl Scanner {
             quote: text.to_owned(),
             kind: kind_of(&w),
             strength,
-            condition: None,
+            condition: condition.map(str::to_owned),
             heading_path: page.heading_path.clone(),
             ocr: page.ocr_used,
             suspicious,
@@ -1045,12 +1085,16 @@ impl Scanner {
         if w.len() < 2 || header_or_index {
             return;
         }
-        // Returnable-document schedules mark each row "M" or "O" in a column of its own. A form
-        // lettered O ("Form O") is a document, not a mark. Under a lead-in, the word "optional"
-        // in a row names part of a document, and the lead-in decides.
+        // Returnable-document schedules mark each row "M" or "O", or "Mandatory" or "Optional", in a
+        // column of its own. A form lettered O ("Form O") is a document, not a mark. Under a
+        // lead-in, the word "optional" among others in a cell names part of a document, and the
+        // lead-in decides.
         let cells: Vec<&str> = raw.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
-        let marked = |mark: &str| cells.iter().skip(1).any(|cell| *cell == mark);
-        let optional = !marked("M") && (marked("O") || (lead.is_none() && has_any(&w, OPTIONAL_ROWS)));
+        let marked = |letter: &str, word: &str| {
+            cells.iter().skip(1).any(|cell| *cell == letter || cell.eq_ignore_ascii_case(word))
+        };
+        let optional =
+            !marked("M", "mandatory") && (marked("O", "optional") || (lead.is_none() && has_any(&w, OPTIONAL_ROWS)));
         let strength = if optional {
             Strength::Optional
         } else {

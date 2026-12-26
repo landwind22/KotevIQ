@@ -69,9 +69,12 @@ What works today, and what does not:
   storage (`KOTEV_STORE=sia` / `sia-s3d`, [ADR-0056](docs/adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md),
   [ADR-0058](docs/adr/ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md)).
 - **Evaluation harness progress (`eval/README.md`).** On the three synthetic tenders (keyword
-  fallback, no model), overall mandatory recall reaches **97.2%** (`105/108`: `t01` `100%`, `t02`
-  `91.2%`, `t03` `100%`) and answer accuracy reaches **63.0%** (`51/81`), with `23/23` decoys
-  answered `"not found"` and `0` confident wrong `"met"` answers. Live local CPU runs with
+  fallback, no model), mandatory recall is **100%** (`108/108`), `23/23` decoys are answered
+  `"not found"`, and there are `0` confident wrong `"met"` answers. Answer accuracy misses its 90%
+  target: **65.4%** (`17/26`) on the held-out tender `t03`, and `87.7%` (`71/81`) over all three,
+  two of which the matcher was developed on
+  ([ADR-0061](docs/adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
+  Live local CPU runs with
   `Qwen3-8B-Q4_K_M.gguf` and `bge-m3-q8_0.gguf` are documented in `eval/README.md` and
   `docs/MODEL_CARD.md`; ten+ real non-synthetic pilot tenders remain required for held-out
   validation.

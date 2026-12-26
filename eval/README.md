@@ -318,7 +318,7 @@ sectionaliser changes of the first review round, which took the run from those n
 - **Recall.** Every miss below was checked against the page text. None of them is caused by the
   matching rule rejecting a correct extraction.
 
-### Known misses
+### Known misses on 27 November
 
 `tests/smoke.rs` lists these misses for the smoke tenders by identifier, so the test passes today
 and fails on any new miss or on a fixed one whose entry was not removed.
@@ -327,7 +327,7 @@ Recall (mandatory requirements not extracted):
 
 | Tender, requirement | Cause |
 |---|---|
-| t02 R09, R16, R25 | "Please provide", "We expect you to" and an imperative carry no obligation phrase. Left on purpose: t02 section 1.3 defines only "must" and "will be required to" as requirement words, and a rule that made every polite request mandatory would add false requirements to every tender. |
+| t02 R09, R16, R25 | Read as requirements since 26 December ([ADR-0061](../docs/adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)). "Please provide", "We expect you to" and an imperative carry no obligation phrase. Left on purpose at the time: t02 section 1.3 defines only "must" and "will be required to" as requirement words, and a rule that made every polite request mandatory would add false requirements to every tender. |
 | t02 R27 to R31 | The table on page 9 has no checklist heading ("What to send us"), and its lead-in ("must include the items below, in this order.") does not end with a colon. A table is read without a heading only after a colon lead-in that asks for documents, so the rows fold into one paragraph and come out as one extraction. |
 | t03 R35 to R39 | The guarantee table has no obligation word in its rows, no checklist heading and no colon lead-in. These rows are pass/fail. |
 
@@ -397,6 +397,61 @@ Overall mandatory recall increased by **+9.2 percentage points** (`88.0%` → `9
 non-obligation sentences `R09`, `R16`, `R25`). Answer accuracy rose by **+5.0 percentage points**
 (`58.0%` → `63.0%`) while preserving `23/23` decoys (`100%`) and `0` confident wrong `"met"`.
 `eval/tests/smoke.rs` has been tightened to remove `R27–R31`, `Q01`, and `Q17` from `KNOWN`.
+
+## Results on 26 December 2026 (concepts and word roots)
+
+Keyword fallback, no model. `cargo run -p kotev-eval -- --set full`, after the changes of
+[ADR-0061](../docs/adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md):
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department |
+|---|---|---|---|---|---|---|
+| t01 (developed on) | 26/27 (96.3%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
+| t02 (developed on) | 28/28 (100.0%) | 34/34 (100.0%) | 8/8 | 0 | 38/47 (80.9%) | 20/38 (52.6%) |
+| t03 (held out) | 17/26 (65.4%) | 37/37 (100.0%) | 7/7 | 0 | 39/49 (79.6%) | 27/39 (69.2%) |
+| All | 71/81 (87.7%) | 108/108 (100.0%) | 23/23 | 0 | 116/142 (81.7%) | 76/116 (65.5%) |
+
+**The run still fails: correct answers miss the 90% target.** Expect about two answers in three on
+a new tender, not 87.7%. The engine was developed on t01 and t02, and their scores show how well it
+fits them. t03 was run once, after the design was committed, and gained 2 answers (15 to 17 of 26).
+Its misses have since been read, so t03 cannot be held out again.
+
+Two further checks ask questions the golden files do not hold:
+
+| Check | Engine of 20 December | This engine |
+|---|---|---|
+| Own-words questions over clauses from two other sectors, `crates/kotev-sectionalizer/tests/own_words.rs` | 6/53 | 40/53 |
+| Decoys of the same file refused | 26/26 | 26/26 |
+| More decoys over t01 and t02 refused, `tests/decoys.rs` | 50/60 | 57/60 |
+
+Both checks have the author of the matcher as their author. The first was committed before the
+matcher and scored 38/53 on its first run. The matcher was then adjusted with both in view, so
+neither is held out.
+
+### Why answers are still missed
+
+- **A wrong clause at low confidence.** Three of the nine t03 misses cite a wrong clause (Q07, Q08,
+  Q10). The engine of 20 December did that once. Q07 answers "met". All three are marked for review,
+  so none counts as confident.
+- **Two clauses that fit equally.** t03 Q13 asks how long the tender stays open. The tender validity
+  clause and the tender security clause both hold a validity and a period, so the answer is "not
+  found". On the held-out run it cited the security clause as "met". The rule that changed this was
+  added after that run, and changes no count in the table above.
+- **Facts the words do not hold.** "Spring and early summer" for "between 1 March and 31 July" (t03
+  Q19) and "designed to last" for "a service life" (t03 Q03) need general knowledge.
+- **Text the page breaks.** "guaran tees" (t03 Q07) and table rows of a few symbols (t03 Q08) leave
+  little to match.
+
+### Known misses
+
+`tests/smoke.rs` lists the misses of the smoke tenders by identifier, so the test passes today and
+fails on any new miss or on a fixed one whose entry was not removed.
+
+- t01 Q12 is "not found". It asks about value engineering "ideas" that the clause calls proposals.
+- t02 has no miss. Its R25 is marked pass/fail, which the reference list does not: the rejection
+  sentence beside it covers its clause.
+
+The new extraction rules add one extraction that the reference list does not hold (t02 page 5,
+clause 4.2, "If you have traded for less than two years, provide ...").
 
 ## What a synthetic set cannot show
 

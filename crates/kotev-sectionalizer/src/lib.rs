@@ -24,9 +24,12 @@ pub mod candidates;
 pub mod classify;
 pub mod extract;
 pub mod interrogate;
+mod matching;
 pub mod record;
+mod roots;
 pub mod routing;
 pub mod text;
+mod vocabulary;
 
 pub use addendum::{AddendumDiff, AddendumScope, Change, diff_addendum};
 pub use candidates::{Candidate, Instruction, Scan, Strength, StripReason, Stripped, scan, scan_addendum};

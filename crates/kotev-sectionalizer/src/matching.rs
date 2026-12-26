@@ -1,0 +1,493 @@
+//! Which clause a question asked in the asker's own words is about (FR-97, UC-14).
+//!
+//! A question and a clause are both read as terms: a concept of the [`vocabulary`](crate::vocabulary)
+//! where a phrase names one, and a word root everywhere else, so "welders" and "welding", or "down
+//! payment" and "advance payment", are the same term. Words that carry no meaning, such as "we"
+//! or "have to", are left out.
+//!
+//! A clause qualifies when it holds more than half the weight of the question's terms, and:
+//!
+//! - every number and unknown acronym of the question, because an ISO 14001 clause does not answer
+//!   a question about ISO 27001;
+//! - every particular thing the first part of the question names ([`Role::Subject`]), because a bid
+//!   bond clause does not answer a question about a performance bond;
+//! - no other kind of a document that both name, when the vocabulary knows neither kind ("a lifting
+//!   certificate" against "a calibration certificate").
+//!
+//! A term that few clauses hold weighs more than one that many hold. A particular thing weighs twice
+//! an ordinary term, and what the asker wants to know about it ("how long") or an everyday word
+//! ("explain") weighs half of one. A term that only qualifies the thing asked about ("an emergency
+//! plan *for the remote camps*") counts half.
+//!
+//! The clause that holds the most weight answers. When another clause comes close, neither does: a
+//! status read from either would be a guess. The one exception is a tie on the asker's own words,
+//! which goes to the first clause and is marked for review.
+//!
+//! Only a question whose every content word stands in the clause is matched at high confidence. A
+//! match that rests on a synonym or a word root is always low, and so marked for review.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::LazyLock;
+
+use kotev_domain::state::TenderState;
+use kotev_domain::tender::{Confidence, Requirement};
+
+use crate::candidates::DOCUMENT_NOUNS;
+use crate::roots::{root, stem};
+use crate::text::words;
+use crate::vocabulary::{CONCEPTS, EVERYDAY, FRAMING, OPTIONAL, QUALIFIERS, QUANTITY, REJECTED, Role, STOPWORDS};
+
+/// A clause must hold more than this share of the question's weight. At exactly half it is as
+/// likely to be about something else.
+const MIN_COVERAGE: f64 = 0.5;
+/// Two shares closer than this differ only by rounding.
+const ROUNDING: f64 = 1e-9;
+/// Two clauses whose shares differ by less than this are equally plausible.
+const MARGIN: f64 = 0.05;
+/// How much a term that only qualifies the thing asked about counts, against one that names it.
+const QUALIFYING: f64 = 0.5;
+/// How far ahead in the clause the second term of a phrase may sit: right after the first, or one
+/// later, so "site plan" finds "site safety plan".
+const PHRASE_REACH: usize = 2;
+/// How many words without meaning may stand between two words of a vocabulary phrase.
+const MAX_GAP: usize = 3;
+
+/// Acronyms that name the tender itself.
+const FRAMING_ACRONYMS: &[&str] = &["rfp", "itt", "rfq", "itb"];
+
+/// The content words of `text` in reading order, stemmed: what the confidence rule compares.
+fn content_words(text: &str) -> Vec<String> {
+    words(text).into_iter().filter(|w| !VOCABULARY.stopwords.contains(w.as_str())).map(|w| stem(&w)).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Term {
+    /// An index into [`CONCEPTS`].
+    Concept(usize),
+    Root(String),
+}
+
+impl Term {
+    fn role(&self) -> Role {
+        match self {
+            Self::Concept(at) => CONCEPTS.get(*at).map_or(Role::Topic, |concept| concept.role),
+            Self::Root(root) if VOCABULARY.everyday.contains(root) => Role::Detail,
+            Self::Root(_) => Role::Topic,
+        }
+    }
+}
+
+/// A vocabulary phrase as word roots.
+struct Phrase {
+    roots: Vec<String>,
+    concept: usize,
+}
+
+impl Phrase {
+    /// Whether the phrase is `word` itself, not another form of it.
+    fn is(&self, word: &Word) -> bool {
+        self.roots == [word.lower.as_str()]
+    }
+}
+
+struct Vocabulary {
+    /// Phrases by their first root, longest first.
+    by_first: BTreeMap<String, Vec<Phrase>>,
+    /// The wider concepts of each concept, by index.
+    broader: Vec<Vec<usize>>,
+    stopwords: HashSet<&'static str>,
+    framing: HashSet<&'static str>,
+    qualifiers: HashSet<&'static str>,
+    /// As roots.
+    everyday: HashSet<String>,
+}
+
+fn concept_named(name: &str) -> Option<usize> {
+    CONCEPTS.iter().position(|concept| concept.phrases.first() == Some(&name))
+}
+
+static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
+    let mut by_first: BTreeMap<String, Vec<Phrase>> = BTreeMap::new();
+    for (concept, entry) in CONCEPTS.iter().enumerate() {
+        for phrase in entry.phrases {
+            let roots: Vec<String> = words(phrase).iter().map(|word| root(word)).collect();
+            if let Some(first) = roots.first() {
+                by_first.entry(first.clone()).or_default().push(Phrase { roots, concept });
+            }
+        }
+    }
+    for phrases in by_first.values_mut() {
+        phrases.sort_by_key(|phrase| std::cmp::Reverse(phrase.roots.len()));
+    }
+    let broader = CONCEPTS.iter().map(|c| c.broader.iter().filter_map(|name| concept_named(name)).collect()).collect();
+    Vocabulary {
+        by_first,
+        broader,
+        stopwords: STOPWORDS.split(' ').collect(),
+        framing: FRAMING.split(' ').collect(),
+        qualifiers: QUALIFIERS.split(' ').collect(),
+        everyday: EVERYDAY.split(' ').map(root).collect(),
+    }
+});
+
+struct Word {
+    lower: String,
+    root: String,
+    /// Written as an acronym or with a digit.
+    exact: bool,
+    /// Punctuation that ends a part of the sentence follows.
+    ends_part: bool,
+}
+
+impl Word {
+    fn is_light(&self) -> bool {
+        let lower = self.lower.as_str();
+        VOCABULARY.stopwords.contains(lower) || VOCABULARY.framing.contains(lower)
+    }
+
+    fn is_number(&self) -> bool {
+        self.lower.chars().all(|c| c.is_ascii_digit())
+    }
+
+    /// "Keep our offer open" is "keep open". "Have to finish" is not "have finished".
+    fn may_part_a_phrase(&self) -> bool {
+        self.is_light() && self.lower != "to"
+    }
+}
+
+fn read_words(text: &str) -> Vec<Word> {
+    // "2%" is two words, "2" and "percent". "ISO/IEC 27001" and "ISO 27001" are one standard.
+    let text = text.replace('%', " percent ").replace("ISO/IEC", "ISO");
+    let mut out: Vec<Word> = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find(char::is_alphanumeric) {
+        let from = &rest[start..];
+        let end = from.find(|c: char| !c.is_alphanumeric()).unwrap_or(from.len());
+        let written = &from[..end];
+        rest = after_edition(written, &from[end..]);
+        let digit = written.chars().any(|c| c.is_ascii_digit());
+        let acronym = written.chars().count() >= 2 && written.chars().all(|c| c.is_uppercase() || c.is_ascii_digit());
+        let next = rest.chars().nth(1);
+        let lower = written.to_lowercase();
+        out.push(Word {
+            root: root(&lower),
+            lower,
+            exact: digit || acronym,
+            // The full stop of "1.5" ends nothing.
+            ends_part: rest.starts_with([',', ';', ':', '?', '!', '.']) && next.is_none_or(char::is_whitespace),
+        });
+    }
+    out
+}
+
+/// What follows a standard's number, past its year of edition: "ISO 9001:2015" is ISO 9001.
+fn after_edition<'t>(number: &str, rest: &'t str) -> &'t str {
+    let is_number = |text: &str| text.len() >= 4 && text.chars().all(|c| c.is_ascii_digit());
+    match (rest.strip_prefix(':'), rest.get(1..5)) {
+        (Some(after), Some(year)) if is_number(number) && is_number(year) => &after[4..],
+        _ => rest,
+    }
+}
+
+/// Words before a number that make it a name, not a quantity: "ISO 9001", "Form 2".
+const NUMBERED: &[&str] = &[
+    "iso", "iec", "api", "asme", "astm", "bs", "en", "form", "clause", "section", "annex", "appendix", "schedule",
+    "part", "volume", "class", "grade", "level", "category", "revision", "rev", "kp",
+];
+
+/// Whether the text states a quantity: "150 days", "USD 6 million".
+fn states_a_number(text: &[Word]) -> bool {
+    let before = std::iter::once("").chain(text.iter().map(|word| word.lower.as_str()));
+    before.zip(text).any(|(before, word)| word.is_number() && !NUMBERED.contains(&before))
+}
+
+/// Where the phrase ends if it starts at `at`: each word in order, with only words that carry no
+/// meaning between them.
+fn phrase_end(text: &[Word], at: usize, phrase: &Phrase) -> Option<usize> {
+    let mut next = at;
+    for (n, wanted) in phrase.roots.iter().enumerate() {
+        let reach = if n == 0 { 0 } else { MAX_GAP };
+        let ahead = text.get(next..)?.iter().take(reach + 1);
+        let found = ahead.enumerate().find(|(_, word)| word.root == *wanted || !word.may_part_a_phrase())?;
+        if found.1.root != *wanted || text.get(next..next + found.0)?.iter().any(|word| word.ends_part) {
+            return None;
+        }
+        next += found.0 + 1;
+    }
+    Some(next)
+}
+
+/// A stretch of text that means one thing, or nothing when `term` is `None`.
+struct Unit {
+    term: Option<Term>,
+    from: usize,
+    to: usize,
+}
+
+/// Reads `text` as terms from left to right, taking the longest phrase at each word.
+fn read_units(text: &[Word]) -> Vec<Unit> {
+    let mut units = Vec::new();
+    let mut at = 0;
+    while let Some(word) = text.get(at) {
+        let phrases = VOCABULARY.by_first.get(&word.root).map_or(&[][..], Vec::as_slice);
+        // "The Contractor" is a party. Alone, it is no form of "contract".
+        let mut phrases = phrases.iter().filter(|phrase| phrase.roots.len() > 1 || !word.is_light() || phrase.is(word));
+        let found = phrases.find_map(|phrase| Some((phrase.concept, phrase_end(text, at, phrase)?)));
+        let (term, to) = match found {
+            Some((concept, to)) => (Some(Term::Concept(concept)), to),
+            None => ((!word.is_light()).then(|| Term::Root(word.root.clone())), at + 1),
+        };
+        units.push(Unit { term, from: at, to });
+        at = to;
+    }
+    units
+}
+
+/// One term of a question.
+struct AskedTerm {
+    term: Term,
+    /// What it weighs before the clauses say how rare it is.
+    weight: f64,
+    /// The asker's own words for it, as roots.
+    words: Vec<Term>,
+}
+
+struct Asked {
+    /// Each term once.
+    terms: Vec<AskedTerm>,
+    /// The particular things the first part of the question names.
+    subjects: Vec<Term>,
+    /// Numbers, and acronyms the vocabulary does not know, in lowercase.
+    exact: Vec<String>,
+    sequence: Vec<Option<Term>>,
+    content: BTreeSet<String>,
+}
+
+fn read_question(question: &str) -> Asked {
+    let text = read_words(question);
+    let units = read_units(&text);
+    let mut asked = Asked {
+        terms: Vec::new(),
+        subjects: Vec::new(),
+        exact: Vec::new(),
+        sequence: Vec::new(),
+        content: content_words(question).into_iter().collect(),
+    };
+    let mut named = false;
+    let mut qualifies = false;
+    let mut first_part = true;
+    for unit in &units {
+        let span = text.get(unit.from..unit.to).unwrap_or_default();
+        if named && span.first().is_some_and(|word| VOCABULARY.qualifiers.contains(word.lower.as_str())) {
+            qualifies = true;
+        }
+        if let Some(term) = &unit.term {
+            let role = term.role();
+            let focus = if qualifies { QUALIFYING } else { 1.0 };
+            let weight = focus * role.weight();
+            match asked.terms.iter_mut().find(|seen| seen.term == *term) {
+                Some(seen) => seen.weight = seen.weight.max(weight),
+                None => asked.terms.push(AskedTerm {
+                    term: term.clone(),
+                    weight,
+                    words: span.iter().filter(|w| !w.is_light()).map(|w| Term::Root(w.root.clone())).collect(),
+                }),
+            }
+            if role == Role::Subject && first_part {
+                asked.subjects.push(term.clone());
+            }
+            named |= role != Role::Detail;
+        }
+        // "PPE" may be spelt out in the clause. A number may not be missing from it: a clause that
+        // asks for some safety management system does not say that ISO 45001 is held.
+        let known = matches!(unit.term, Some(Term::Concept(_)));
+        let exact = span.iter().filter(|word| if known { word.is_number() } else { word.exact });
+        let exact = exact.map(|word| word.lower.clone()).filter(|word| !FRAMING_ACRONYMS.contains(&word.as_str()));
+        asked.exact.extend(exact);
+        if named && span.last().is_some_and(|word| word.ends_part) {
+            first_part = false;
+            qualifies = true;
+        }
+        asked.sequence.push(unit.term.clone());
+    }
+    asked
+}
+
+struct Clause<'s> {
+    req: &'s Requirement,
+    /// Every concept the clause names, with the wider ones, and every word root.
+    holds: BTreeSet<Term>,
+    words: Vec<String>,
+    content: BTreeSet<String>,
+    sequence: Vec<Option<Term>>,
+}
+
+fn read_clause(req: &Requirement) -> Clause<'_> {
+    let quote = req.quote.as_str();
+    let text = read_words(quote);
+    let sequence: Vec<Option<Term>> = read_units(&text).into_iter().map(|unit| unit.term).collect();
+    let mut holds: BTreeSet<Term> = sequence.iter().flatten().cloned().collect();
+    let wider = holds.iter().filter_map(|term| match term {
+        Term::Concept(at) => VOCABULARY.broader.get(*at),
+        Term::Root(_) => None,
+    });
+    let wider: Vec<Term> = wider.flatten().map(|at| Term::Concept(*at)).collect();
+    holds.extend(wider);
+    holds.extend(text.iter().map(|word| Term::Root(word.root.clone())));
+    // The requirement's own flags answer "are we thrown out without it?" and "is it optional?".
+    let known = [(REJECTED, req.pass_fail), (OPTIONAL, !req.mandatory), (QUANTITY, states_a_number(&text))];
+    holds.extend(
+        known.iter().filter(|(_, is_so)| *is_so).filter_map(|(name, _)| concept_named(name)).map(Term::Concept),
+    );
+    Clause {
+        req,
+        holds,
+        words: text.into_iter().map(|word| word.lower).collect(),
+        content: content_words(quote).into_iter().collect(),
+        sequence,
+    }
+}
+
+/// The terms that name the kind of `document` wherever it stands: up to three right before it,
+/// back to the first word without meaning, number or detail.
+fn kinds_of<'t>(sequence: &'t [Option<Term>], document: &Term) -> BTreeSet<&'t Term> {
+    let mut kinds = BTreeSet::new();
+    for (at, _) in sequence.iter().enumerate().filter(|(_, term)| term.as_ref() == Some(document)) {
+        let before = sequence.get(..at).unwrap_or_default().iter().rev().take(3);
+        kinds.extend(before.map_while(Option::as_ref).take_while(|term| match term {
+            Term::Root(word) => !word.chars().any(|c| c.is_ascii_digit()),
+            Term::Concept(_) => term.role() != Role::Detail,
+        }));
+    }
+    kinds
+}
+
+/// Whether the question and the clause name different kinds of a document they share: each names
+/// a kind the other does not. A clause that names no kind can still answer, and a question that
+/// names part of the clause's kind ("a site plan" for a "site safety plan") agrees with it.
+fn other_kind(asked: &Asked, clause: &Clause<'_>) -> bool {
+    asked.terms.iter().map(|asked| &asked.term).any(|term| {
+        let Term::Root(word) = term else {
+            return false;
+        };
+        if !clause.holds.contains(term) || !DOCUMENT_ROOTS.contains(word) {
+            return false;
+        }
+        let wanted = kinds_of(&asked.sequence, term);
+        let named = kinds_of(&clause.sequence, term);
+        !wanted.iter().all(|kind| clause.holds.contains(*kind)) && !named.iter().all(|kind| wanted.contains(*kind))
+    })
+}
+
+static DOCUMENT_ROOTS: LazyLock<BTreeSet<String>> =
+    LazyLock::new(|| DOCUMENT_NOUNS.iter().map(|noun| root(noun)).collect());
+
+/// How many pairs of neighbouring question terms the clause holds in the same order. A pair with a
+/// detail ("how long") does not count: every clause with a period in it would hold one, so it says
+/// nothing about which of two clauses is meant.
+fn shared_phrases(asked: &[Option<Term>], clause: &[Option<Term>]) -> usize {
+    let asked: Vec<&Term> = asked.iter().flatten().collect();
+    let clause: Vec<&Term> = clause.iter().flatten().collect();
+    asked
+        .windows(2)
+        .filter(|pair| pair.iter().all(|term| term.role() != Role::Detail))
+        .filter(|pair| {
+            clause.iter().enumerate().any(|(at, term)| {
+                *term == pair[0] && clause.iter().skip(at + 1).take(PHRASE_REACH).any(|next| *next == pair[1])
+            })
+        })
+        .count()
+}
+
+/// Two clauses that say the same thing about different numbers, such as an ISO 9001 and an ISO
+/// 14001 certificate. A question that gives neither number cannot tell them apart.
+fn look_alike(a: &Clause<'_>, b: &Clause<'_>) -> bool {
+    let wording = |clause: &Clause<'_>| -> BTreeSet<String> {
+        clause.content.iter().filter(|word| !word.chars().any(|c| c.is_ascii_digit())).cloned().collect()
+    };
+    wording(a) == wording(b)
+}
+
+fn count(n: usize) -> f64 {
+    f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The clause the question is about, if the rules can tell, and how sure they are.
+pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Requirement, Confidence)> {
+    let asked = read_question(question);
+    let clauses: Vec<Clause<'_>> = state.requirements.values().filter(|req| req.is_live()).map(read_clause).collect();
+    // A term that n clauses hold weighs one over the square root of n: the rarer, the more it tells.
+    let weights: Vec<(&AskedTerm, f64)> = asked
+        .terms
+        .iter()
+        .map(|asked| {
+            let holders = clauses.iter().filter(|clause| clause.holds.contains(&asked.term)).count();
+            (asked, asked.weight / count(holders.max(1)).sqrt())
+        })
+        .collect();
+    let whole: f64 = weights.iter().map(|(_, weight)| weight).sum();
+    let mut scored: Vec<(&Clause<'_>, f64, usize)> = clauses
+        .iter()
+        .filter(|clause| asked.exact.iter().all(|word| clause.words.contains(word)))
+        .filter(|clause| asked.subjects.iter().all(|subject| clause.holds.contains(subject)))
+        .filter(|clause| !other_kind(&asked, clause))
+        .filter_map(|clause| {
+            let held = || weights.iter().filter(|(asked, _)| clause.holds.contains(&asked.term));
+            let share = held().map(|(_, weight)| weight).sum::<f64>() / whole;
+            let about_it = held().any(|(asked, _)| asked.term.role() != Role::Detail);
+            (about_it && share - MIN_COVERAGE > ROUNDING)
+                .then(|| (clause, share, shared_phrases(&asked.sequence, &clause.sequence)))
+        })
+        .collect();
+    scored.sort_by(|(a, share_a, phrases_a), (b, share_b, phrases_b)| {
+        share_b
+            .total_cmp(share_a)
+            .then(phrases_b.cmp(phrases_a))
+            .then(a.req.page.cmp(&b.req.page))
+            .then(a.req.req_id.cmp(&b.req.req_id))
+    });
+    let (best, share, phrases) = *scored.first()?;
+    let rivals: Vec<&Clause<'_>> = scored
+        .iter()
+        .skip(1)
+        .filter(|(_, other, shared)| share - other < MARGIN && *shared >= phrases)
+        .map(|(rival, _, _)| *rival)
+        .collect();
+    let own_words = |clause: &Clause<'_>| {
+        asked
+            .terms
+            .iter()
+            .filter(|a| clause.holds.contains(&a.term))
+            .all(|a| a.words.iter().all(|w| clause.holds.contains(w)))
+    };
+    if rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival) || !own_words(best)) {
+        return None;
+    }
+    let certain = rivals.is_empty() && asked.content.is_subset(&best.content);
+    Some((best.req, if certain { Confidence::High } else { Confidence::Low }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr_97_each_vocabulary_phrase_names_one_concept_and_each_wider_concept_exists() {
+        let mut seen: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+        let mut shared = Vec::new();
+        for (at, concept) in CONCEPTS.iter().enumerate() {
+            for phrase in concept.phrases {
+                assert_eq!(words(phrase).join(" "), *phrase, "not plain lowercase words");
+                let roots = words(phrase).iter().map(|word| root(word)).collect();
+                if *seen.entry(roots).or_insert(at) != at {
+                    shared.push(*phrase);
+                }
+            }
+            for name in concept.broader {
+                assert!(concept_named(name).is_some(), "{name} is no concept");
+            }
+        }
+        assert_eq!(shared, Vec::<&str>::new(), "phrases that name two concepts");
+        assert!(concept_named(REJECTED).is_some() && concept_named(OPTIONAL).is_some());
+    }
+}
