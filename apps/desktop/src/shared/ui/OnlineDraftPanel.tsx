@@ -22,13 +22,14 @@ import { ScrollFrame } from "./scroll";
 
 type CopyState = "idle" | "done" | "failed";
 
-export interface DraftTargetRequirement {
+interface DraftTargetRequirement {
   req_id: ReqId;
   clause_ref: string | null;
   page: number;
 }
 
-export const MODE_B_LOOK: Record<ModeBStatus["readiness"], ChipLook> = {
+/** Every state a build that has Mode B can be in. A standard build has none and shows none. */
+export const MODE_B_LOOK: Record<Exclude<ModeBStatus["readiness"], "not_in_this_build">, ChipLook> = {
   ready: { icon: GoIcon, className: "text-go bg-go-wash border-go" },
   locked_mode_a: { icon: LockIcon, className: "text-ink-2 bg-paper border-rule-strong" },
   unconfigured: { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" },
@@ -128,26 +129,32 @@ function GeneratedDraftCard({
   );
 }
 
-export function OnlineDraftPanel({
-  tenderId,
-  requirements,
-  defaultReqId,
-  saveAsSuggestion,
-}: {
+interface OnlineDraftProps {
   tenderId: TenderId;
   requirements: readonly DraftTargetRequirement[];
   defaultReqId?: ReqId | undefined;
   saveAsSuggestion: boolean;
-}) {
+}
+
+/** Shown only in a build that has Mode B (C-13). */
+export function OnlineDraftPanel(props: OnlineDraftProps) {
+  const api = useApi();
+  const { data: modeB } = useQuery({ queryKey: ["mode-b-status"], queryFn: () => api.modeBStatus() });
+  if (!modeB || modeB.readiness === "not_in_this_build") return null;
+  return <OnlineDraftAssistant {...props} readiness={modeB.readiness} />;
+}
+
+function OnlineDraftAssistant({
+  tenderId,
+  requirements,
+  defaultReqId,
+  saveAsSuggestion,
+  readiness,
+}: OnlineDraftProps & { readiness: keyof typeof MODE_B_LOOK }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
   const queryClient = useQueryClient();
-
-  const { data: modeB } = useQuery({
-    queryKey: ["mode-b-status"],
-    queryFn: () => api.modeBStatus(),
-  });
 
   const [userSelectedReqId, setUserSelectedReqId] = useState<ReqId | null>(null);
   const validDefault = defaultReqId && requirements.some((r) => r.req_id === defaultReqId) ? defaultReqId : undefined;
@@ -239,11 +246,9 @@ export function OnlineDraftPanel({
       title={t("modeB.assistantTitle")}
       subtitle={t("modeB.assistantSubtitle")}
       headerAction={
-        modeB && (
-          <Chip wrap look={MODE_B_LOOK[modeB.readiness]}>
-            {t(`modeB.status.${modeB.readiness}`)}
-          </Chip>
-        )
+        <Chip wrap look={MODE_B_LOOK[readiness]}>
+          {t(`modeB.status.${readiness}`)}
+        </Chip>
       }
     >
       {requirements.length === 0 ? (

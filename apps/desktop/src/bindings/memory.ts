@@ -645,7 +645,7 @@ export function sampleWorld(): MemoryWorld {
     },
     appLockPasscode: null,
     modeB: {
-      readiness: "unconfigured",
+      readiness: "not_in_this_build",
       mode_a_lock: false,
       contract_verified: false,
       provider_name: null,
@@ -1638,7 +1638,13 @@ function applyModeBProvider(world: MemoryWorld, name: string, baseUrl: string, m
   }
 }
 
+/** A standard build has no Mode B, and its core refuses every command of it. */
+function requireModeB(world: MemoryWorld) {
+  if (world.modeB.readiness === "not_in_this_build") throw refusal("refused");
+}
+
 function handleConfigureModeB(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  requireModeB(world);
   if (world.session.role !== "authority") throw refusal("not_allowed");
   const modeALock = Boolean(args?.modeALock);
   const name = typeof args?.providerName === "string" ? args.providerName.trim() : "";
@@ -1667,6 +1673,7 @@ function findAuthorisedReq(world: MemoryWorld, reqId: string): WireRequirement {
 }
 
 function handlePreviewOnlineDraft(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  requireModeB(world);
   const reqId = String(args?.reqId ?? "");
   const reason = String(args?.reason ?? "") as OnlineDraftReason;
   const req = findAuthorisedReq(world, reqId);
@@ -1723,6 +1730,7 @@ function handleGenerateOnlineDraft(
   args: Record<string, unknown> | undefined,
   nextSeq: () => number,
 ) {
+  requireModeB(world);
   const reqId = String(args?.reqId ?? "");
   const reason = String(args?.reason ?? "") as OnlineDraftReason;
   const redactedExcerpt = String(args?.redactedExcerpt ?? "");

@@ -1101,7 +1101,14 @@ export const IndexSummary = z.strictObject({
   chunks_written: z.int().min(0),
 });
 
-const ModeBReadiness = z.enum(["locked_mode_a", "unconfigured", "unverified", "missing_api_key", "ready"]);
+const ModeBReadiness = z.enum([
+  "not_in_this_build",
+  "locked_mode_a",
+  "unconfigured",
+  "unverified",
+  "missing_api_key",
+  "ready",
+]);
 
 export const ModeBStatus = z.strictObject({
   readiness: ModeBReadiness,

@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createApi } from "../../bindings/api";
@@ -639,9 +639,32 @@ describe("Operations and governance screen", () => {
     expect(screen.getByText("$25M-$50M · USD · capacity")).toBeTruthy();
   });
 
+  it("c_13_a_standard_build_shows_nothing_of_online_drafting_and_its_core_refuses_it", async () => {
+    await renderApp({ path: OPS });
+    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    expect(screen.queryByRole("region", { name: /Online drafting policy/ })).toBeNull();
+    cleanup();
+    await renderApp({ world: leadWorld() });
+    await screen.findByRole("heading", { level: 1, name: "HSE section" });
+    expect(screen.queryByRole("region", { name: /Online Draft Assistant/ })).toBeNull();
+
+    const api = createApi(memoryCore(sampleWorld()).transport);
+    const verified = {
+      modeALock: false,
+      providerName: "Zero-Retention Cloud",
+      baseUrl: "https://api.zero-retention.example/v1",
+      model: "model",
+      apiKey: "key",
+      contractVerified: true,
+    };
+    await expect(api.configureModeB(verified)).rejects.toThrow(/refused/);
+  });
+
   it("fr_71_fr_102_configures_mode_b_policy_validates_https_and_toggles_mode_a_lock", async () => {
     const user = userEvent.setup();
-    await renderApp({ path: OPS });
+    const world = sampleWorld();
+    world.modeB.readiness = "unconfigured";
+    await renderApp({ path: OPS, world });
     const panel = await screen.findByRole("region", { name: /Online drafting policy/ });
     expect(within(panel).getByText("Not configured")).toBeTruthy();
 

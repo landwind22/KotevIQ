@@ -152,7 +152,7 @@ device a grant is sealed to set it aside
 | The core alone | `cargo build -p kotev-desktop` | Nothing with a window. The tests run this build |
 | The window | `cargo build -p kotev-desktop --features shell` | Tauri, the updater plugin, the message box and the Linux secret store |
 | The hosted transport | `--features hosted` on `kotev-sync`. `kotev-desktop` enables that feature | The HTTPS client for the hosted Work Pack |
-| Mode B | `--features mode-b` on `kotev-ai` | The client for a cloud model provider |
+| Mode B | `--features mode-b` on `kotev-desktop` | The client for a cloud model provider, and its panels in the window. No standard or release build has it (ADR-0022, decision 6) |
 | The interface the app ships | `pnpm run build` in `apps/desktop` | Talks to the core and carries no sample data |
 | The interface with sample data | `pnpm dev` or `pnpm run build:sample` in `apps/desktop` | Runs in a browser on a fictional tender |
 

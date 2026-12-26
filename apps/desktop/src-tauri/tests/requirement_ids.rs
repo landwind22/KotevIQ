@@ -9,12 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{Team, answer, finance_section, gate, hse_section, open_tender, requirements_of, sign_next};
+use common::{Team, answer, finance_section, hse_section, open_tender, requirements_of, sign_next};
 use kotev_crypto::SigningKey;
 use kotev_crypto::directory::DeviceStatus;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
-use kotev_desktop::mode_b::{ConfigureModeBInput, OnlineDraftReason};
 use kotev_desktop::reminders::Addresses;
 use kotev_desktop::views::AttachEvidenceInput;
 use kotev_domain::event::{EventBody, ImportedForPolish, MilestoneSet, RequirementOverridden};
@@ -135,49 +134,6 @@ fn fr_22_each_section_shows_its_status_line_after_publish() {
     assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::NotStarted);
     answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
     assert_eq!(team.hse_lead.app().my_section(wp, None).unwrap().section.status, SectionStatus::Published);
-}
-
-#[test]
-fn fr_72_mode_b_preview_redacts_the_excerpt_and_sends_nothing() {
-    let team = Team::enrolled();
-    let wp = open_tender(&team);
-    let authority = team.authority.app();
-    let req = gate(&team.hse_lead, hse_section());
-    authority
-        .configure_mode_b(ConfigureModeBInput {
-            mode_a_lock: false,
-            provider_name: Some("Verified Cloud Gateway"),
-            base_url: Some("https://llm.example.com/v1"),
-            model: Some("Qwen3-32B-Instruct"),
-            api_key: Some("secret-key"),
-            contract_verified: true,
-        })
-        .unwrap();
-    let preview = authority
-        .preview_online_draft(
-            wp,
-            req,
-            OnlineDraftReason::InsufficientLocal,
-            Some("Contact ops@example.com about /home/user/vault/bid.pdf"),
-            None,
-        )
-        .unwrap();
-    assert!(!preview.redacted_excerpt.contains("ops@example.com"));
-    assert!(!preview.redacted_excerpt.contains("/home/user/vault"));
-    assert!(preview.redactions >= 1);
-    assert!(preview.blocked_reason.is_none());
-
-    let blocked = authority
-        .preview_online_draft(
-            wp,
-            req,
-            OnlineDraftReason::InsufficientLocal,
-            Some("Attach the CV and bank account"),
-            None,
-        )
-        .unwrap();
-    assert!(blocked.includes_never_send_item);
-    assert_eq!(blocked.blocked_reason, Some("never_send_item"));
 }
 
 #[test]
@@ -776,27 +732,6 @@ fn n_15_indexing_with_no_allowed_folder_raises_no_alert() {
     let summary = team.authority.app().index_heritage_folders().unwrap();
     assert_eq!(summary.files_scanned, 0);
     assert!(!alert_codes(&team, wp).iter().any(|code| code == "N-15"));
-}
-
-#[test]
-fn n_16_mode_b_preview_is_required_before_anything_is_sent() {
-    let team = Team::enrolled();
-    let wp = open_tender(&team);
-    let authority = team.authority.app();
-    let req = gate(&team.hse_lead, hse_section());
-    authority
-        .configure_mode_b(ConfigureModeBInput {
-            mode_a_lock: false,
-            provider_name: Some("Verified Cloud Gateway"),
-            base_url: Some("https://llm.example.com/v1"),
-            model: Some("Qwen3-32B-Instruct"),
-            api_key: Some("secret-key"),
-            contract_verified: true,
-        })
-        .unwrap();
-    let preview = authority.preview_online_draft(wp, req, OnlineDraftReason::InsufficientLocal, None, None).unwrap();
-    assert_ne!(preview.redacted_excerpt, "");
-    assert_eq!(preview.req_id, req);
 }
 
 #[test]

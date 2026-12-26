@@ -38,7 +38,7 @@ flowchart LR
     end
 
     proc["Alert processors<br/>email, ntfy, SMS"]
-    cloud["Mode B model provider<br/>off by default"]
+    cloud["Mode B model provider<br/>not in a standard build"]
     vendor["KotevIQ, the vendor"]
 
     holders --> apc
@@ -67,7 +67,7 @@ sets `workpack_url`.
 | The parsing worker, `kotev-worker` | Tender documents in, JSON-RPC replies out | stdio | The core starts the worker when a parse or a Word build needs it | B1, B2 |
 | The local model server, `llama-server` | Prompts and model output | 127.0.0.1 with a key for the session | The shell starts Mode A when the binary and the pinned model files are on this PC | B3 |
 | Alert processors | Three fields: the tender title, the deadline and the days left (C-12) | Email, ntfy push, SMS | The Authority saves routes on Alerts. Each holder saves their own addresses. A due reminder escalates when a route or an address is missing. A push or SMS reminder that fails every try also emails the Authority | B6 |
-| Mode B model provider | One excerpt the user confirmed | HTTPS, with a permit that lives 60 seconds | Off by default. The Authority sets the policy on Operations. A confirmed excerpt can leave the PC | B6 |
+| Mode B model provider | One excerpt the user confirmed | HTTPS, with a permit that lives 60 seconds | Not in a standard build. In a build with the feature `mode-b` it is off by default, and the Authority sets the policy on Operations. A confirmed excerpt can leave the PC | B6 |
 | The release channel | Installers, updates, model packs | Signed | The release workflows have never run | B8 |
 | The licence vendor | Challenge codes and signed licence files | Typed or sent by the client | The enrolment screen installs a signed licence file | B9 |
 

@@ -1,3 +1,6 @@
+//! Mode B, in a build that has it. `mode_b_absent.rs` covers the standard build.
+#![cfg(feature = "mode-b")]
+
 #[expect(clippy::unwrap_used, reason = "shared test helpers outside #[test] bodies")]
 mod common;
 
@@ -398,4 +401,68 @@ fn c_13_fr_60_c_09_live_mode_b_round_trip_redacts_logs_send_and_labels_external_
     assert_eq!(saved.origin, kotev_domain::suggestion::Origin::External);
     assert!(saved.external_meta.as_ref().unwrap().source.as_str().contains("Online draft (Mode B)"));
     assert_eq!(saved.checks.as_ref().map(|c| c.coverage), Some(false));
+}
+
+#[test]
+fn fr_72_mode_b_preview_redacts_the_excerpt_and_sends_nothing() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let req = gate(&team.hse_lead, hse_section());
+    authority
+        .configure_mode_b(ConfigureModeBInput {
+            mode_a_lock: false,
+            provider_name: Some("Verified Cloud Gateway"),
+            base_url: Some("https://llm.example.com/v1"),
+            model: Some("Qwen3-32B-Instruct"),
+            api_key: Some("secret-key"),
+            contract_verified: true,
+        })
+        .unwrap();
+    let preview = authority
+        .preview_online_draft(
+            wp,
+            req,
+            OnlineDraftReason::InsufficientLocal,
+            Some("Contact ops@example.com about /home/user/vault/bid.pdf"),
+            None,
+        )
+        .unwrap();
+    assert!(!preview.redacted_excerpt.contains("ops@example.com"));
+    assert!(!preview.redacted_excerpt.contains("/home/user/vault"));
+    assert!(preview.redactions >= 1);
+    assert!(preview.blocked_reason.is_none());
+
+    let blocked = authority
+        .preview_online_draft(
+            wp,
+            req,
+            OnlineDraftReason::InsufficientLocal,
+            Some("Attach the CV and bank account"),
+            None,
+        )
+        .unwrap();
+    assert!(blocked.includes_never_send_item);
+    assert_eq!(blocked.blocked_reason, Some("never_send_item"));
+}
+
+#[test]
+fn n_16_mode_b_preview_is_required_before_anything_is_sent() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let req = gate(&team.hse_lead, hse_section());
+    authority
+        .configure_mode_b(ConfigureModeBInput {
+            mode_a_lock: false,
+            provider_name: Some("Verified Cloud Gateway"),
+            base_url: Some("https://llm.example.com/v1"),
+            model: Some("Qwen3-32B-Instruct"),
+            api_key: Some("secret-key"),
+            contract_verified: true,
+        })
+        .unwrap();
+    let preview = authority.preview_online_draft(wp, req, OnlineDraftReason::InsufficientLocal, None, None).unwrap();
+    assert_ne!(preview.redacted_excerpt, "");
+    assert_eq!(preview.req_id, req);
 }

@@ -24,6 +24,9 @@ shell = [
   "dep:specta-typescript",
   "dep:dbus-secret-service",
 ]
+# Mode B: drafts from a cloud model (C-13). Off in every standard build until a provider and its
+# contract are approved (ADR-0022, decision 6). The merge gate builds and tests it.
+mode-b = ["kotev-ai/mode-b", "dep:url"]
 
 [dependencies]
 kotev-domain.workspace = true
@@ -35,7 +38,7 @@ kotev-readiness.workspace = true
 kotev-sectionalizer.workspace = true
 kotev-audit.workspace = true
 kotev-deadline.workspace = true
-kotev-ai = { workspace = true, features = ["mode-b"] }
+kotev-ai.workspace = true
 kotev-heritage.workspace = true
 kotev-polish.workspace = true
 kotev-worker-client.workspace = true
@@ -54,7 +57,7 @@ subtle = "2.6.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-url.workspace = true
+url = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v7"] }
 # Only the shell asks the operating system which zone the key holder is in. Zone rules still
 # come from the bundled database.

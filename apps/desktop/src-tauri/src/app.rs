@@ -391,6 +391,7 @@ pub struct App {
     /// The public half of a recovery kit made on this PC for an organisation it has not started yet.
     first_kit: Mutex<Option<RecoveryPublic>>,
     passcode_lock: Mutex<AppLockState>,
+    #[cfg(feature = "mode-b")]
     pub(crate) pending_mode_b_preview: Mutex<Option<crate::mode_b::PendingModeBPreview>>,
     _data_dir_lock_released_after_the_store: DataDirLock,
 }
@@ -526,6 +527,7 @@ impl App {
             last_sync_offline: Mutex::default(),
             first_kit: Mutex::default(),
             passcode_lock: Mutex::new(lock_state),
+            #[cfg(feature = "mode-b")]
             pending_mode_b_preview: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         };

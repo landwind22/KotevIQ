@@ -200,6 +200,12 @@ event alike.
 
 ## Mode B
 
+No standard build contains Mode B. The cloud client is left out when the app is compiled, every command
+of it is refused, and the window shows no sign of it
+(`c_13_a_standard_build_has_no_mode_b_and_nothing_turns_it_on`). The rest of this section describes a
+build made with the feature `mode-b`, which needs the decision in
+[ADR-0022](../adr/ADR-0022-adopt-the-defaults-for-the-nine-founder-decisions.md) first.
+
 Mode B sends excerpts to a cloud model. It is off by default, and an organisation can lock its
 installation to Mode A (FR-71). A send needs all of these (C-13): the lock is off, the provider's
 no-retention and no-training contract has been checked, no excerpt carries a "never send" tag,

@@ -318,6 +318,8 @@ function ModeBPolicySection({
 }) {
   const { t } = useTranslation();
   const [notice, setNotice] = useState<string | null>(null);
+  const { readiness } = modeB;
+  if (readiness === "not_in_this_build") return null;
   const formKey = [
     modeB.mode_a_lock,
     modeB.provider_name ?? "",
@@ -332,8 +334,8 @@ function ModeBPolicySection({
       title={t("modeB.policyTitle")}
       subtitle={t("modeB.policySubtitle")}
       headerAction={
-        <Chip wrap look={MODE_B_LOOK[modeB.readiness]}>
-          {t(`modeB.status.${modeB.readiness}`)}
+        <Chip wrap look={MODE_B_LOOK[readiness]}>
+          {t(`modeB.status.${readiness}`)}
         </Chip>
       }
     >
