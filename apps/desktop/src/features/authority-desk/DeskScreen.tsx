@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, TenderId } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatPercent, formatRecent } from "../../shared/i18n/format";
+import { isOpenItem } from "../../shared/missing-items";
 import { SentBackNotice } from "../../shared/release-reviews";
 import { VerdictChip } from "../../shared/ui/band";
 import { Countdown } from "../../shared/ui/Countdown";
@@ -116,7 +117,7 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
   const zone = useSession().time_zone;
   const { readiness } = desk;
   const gates = readiness.sections.reduce((sum, s) => sum + s.gate_open, 0);
-  const missing = desk.missing_items.filter((m) => m.status === "open" || m.status === "requested").length;
+  const missing = desk.missing_items.filter(isOpenItem).length;
   const published = desk.sections.filter((s) => PUBLISHED.has(s.status)).length;
   const overall = readiness.score === null ? "–" : formatPercent(readiness.score.basis_points, lng);
   const publishedValue = t("desk.tiles.publishedValue", {

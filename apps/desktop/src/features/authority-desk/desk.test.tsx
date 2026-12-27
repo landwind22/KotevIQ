@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, type MemoryWorld, releaseSampleBid, sampleWorld } from "../../bindings/memory";
@@ -161,6 +161,59 @@ describe("Authority Desk home", () => {
     await renderApp({ path: DESK, language: "fr" });
     const flag = screen.getByText("Aucune exigence affectée");
     expect(flag.closest("tr")?.querySelector("th")?.textContent).toMatch(/^Finances/);
+  });
+
+  it("fr_15_the_bid_manager_marks_a_missing_item_as_asked_for_and_cannot_waive_it", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.session = { ...world.session, key_id: ids.key.bidManager, role: "bid_manager" };
+    await renderApp({ world, path: DESK });
+    const bucket = within(await screen.findByRole("region", { name: "Action Bucket" }));
+    expect(bucket.queryByRole("button", { name: /^Waive/ })).toBeNull();
+    const [button] = bucket.getAllByRole("button", { name: /^Mark as asked for/ });
+    const row = button?.closest("li");
+    if (!button || !row) throw new Error("fixture changed");
+    expect(row.textContent).toContain(", Open");
+    await user.click(button);
+    await waitFor(() => expect(row.textContent).toContain(", Requested"));
+    expect(within(row).queryByRole("button")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it("fr_15_the_authority_waives_a_missing_item_with_a_reason_and_the_gate_stays_open", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: DESK });
+    const bucket = within(await screen.findByRole("region", { name: "Action Bucket" }));
+    const gates = tile("Open mandatory gates");
+    const [button] = bucket.getAllByRole("button", { name: /^Waive: / });
+    if (!button) throw new Error("fixture changed");
+    const brief = button.getAttribute("aria-label")?.replace("Waive: ", "") ?? "";
+    await user.click(button);
+    await user.click(bucket.getByRole("button", { name: "Waive this item" }));
+    expect(core.calls.some((call) => call.command === "waive_missing_item")).toBe(false);
+    await user.type(bucket.getByLabelText("Why the bid can go without it"), "The buyer accepts a letter");
+    await expectNoAxeViolations();
+    await user.click(bucket.getByRole("button", { name: "Waive this item" }));
+    expect(await bucket.findByText(`Waived: ${brief}`)).toBeTruthy();
+    await waitFor(() => expect(bucket.queryByRole("button", { name: `Waive: ${brief}` })).toBeNull());
+    expect(document.activeElement?.textContent).toContain(`Waived: ${brief}`);
+    expect(tile("Open mandatory gates")).toBe(gates);
+    expect(core.calls.find((call) => call.command === "waive_missing_item")?.args).toMatchObject({
+      reason: "The buyer accepts a letter",
+    });
+  });
+
+  it("fr_15_a_change_that_the_core_refuses_is_said_once_for_the_whole_bucket", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    await renderApp({ world, path: DESK });
+    const bucket = within(await screen.findByRole("region", { name: "Action Bucket" }));
+    const [button] = bucket.getAllByRole("button", { name: /^Mark as asked for/ });
+    if (!button) throw new Error("fixture changed");
+    // Another PC closed the items, and this screen has not heard of it yet.
+    world.desk.missing_items = [];
+    await user.click(button);
+    expect((await bucket.findByRole("alert")).textContent).toBe("Your change was not saved. Sync, then try again.");
   });
 
   /** HSE and Finance sent round 1 back, and only Finance has published again. */

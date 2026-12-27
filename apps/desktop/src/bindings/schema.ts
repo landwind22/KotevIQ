@@ -186,7 +186,7 @@ const missingBase = {
   due_date: PlainDate.nullable(),
 };
 // MissingItemStatus is flattened into the item with its "status" tag.
-const MissingItem = z.discriminatedUnion("status", [
+export const MissingItem = z.discriminatedUnion("status", [
   z.strictObject({ ...missingBase, status: z.literal("open") }),
   z.strictObject({ ...missingBase, status: z.literal("requested") }),
   z.strictObject({ ...missingBase, status: z.literal("resolved"), resolved_at: UtcMillis, evidence: EvidenceRef }),
@@ -354,6 +354,8 @@ export const SectionWorkspace = z
     requirements: z.array(Requirement),
     documents: z.array(TenderDocument),
     material: z.array(Material),
+    /** The items of this section's own requirements, the closed ones included. */
+    missing_items: z.array(MissingItem),
     release: OwnRelease.nullable(),
   })
   .transform((raw, ctx) => {
@@ -381,6 +383,9 @@ export type SyncStatus = z.infer<typeof SyncStatus>;
 export type Deadline = z.infer<typeof Deadline>;
 export type Requirement = z.infer<typeof Requirement>;
 export type MissingItem = z.infer<typeof MissingItem>;
+export type MissingItemId = z.infer<typeof MissingItemId>;
+export type MilestoneId = z.infer<typeof MilestoneId>;
+export type TenderStatus = z.infer<typeof Tender>["status"];
 export type KeyHolder = z.infer<typeof KeyHolder>;
 export type Material = z.infer<typeof Material>;
 export type SectionReadiness = z.infer<typeof TenderReadiness>["sections"][number];

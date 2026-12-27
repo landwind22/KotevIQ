@@ -190,7 +190,19 @@
   },
   "missingStatus": {
     "open": "Open",
-    "requested": "Requested"
+    "requested": "Requested",
+    "waived": "Waived"
+  },
+  "missingItem": {
+    "askedFor": "Mark as asked for",
+    "askedForItem": "Mark as asked for: {{brief}}",
+    "waive": "Waive…",
+    "waiveItem": "Waive: {{brief}}",
+    "reason": "Why the bid can go without it",
+    "waiveHint": "The section reads your reason. The requirement keeps its status, and a pass/fail gate stays open until the requirement is met or you set its status yourself.",
+    "waiveSave": "Waive this item",
+    "waived": "Waived: {{brief}}",
+    "failed": "Your change was not saved. Sync, then try again."
   },
   "department": {
     "qa_qc": "QA/QC",
@@ -386,10 +398,40 @@
       "save": "Set the status",
       "done": "The status of clause {{clause}} is set, with your reason.",
       "failed": "The status was not set. Sync, then try again.",
+      "chooseStatus": "Choose a status"
+    },
+    "choose": {
       "requirement": "Requirement",
       "requirementHint": "The list follows the filters of the matrix.",
-      "chooseRequirement": "Choose a requirement",
-      "chooseStatus": "Choose a status"
+      "chooseRequirement": "Choose a requirement"
+    },
+    "move": {
+      "open": "Move a requirement to another section",
+      "body": "KotevIQ sorts requirements by rules, so some start in the wrong section.",
+      "section": "New section",
+      "now": "It is now in {{section}}.",
+      "chooseSection": "Choose a section",
+      "save": "Move the requirement",
+      "confirmTitle": "Move clause {{clause}}?",
+      "confirmBody": "It goes from {{from}} to {{to}}, and {{person}} answers it from now on. Its status starts again, and the evidence attached to it does not follow. An open missing item does.",
+      "done": "Clause {{clause}} is now in {{to}}.",
+      "failed": "The requirement was not moved. Sync, then try again.",
+      "released": "The bid is released, so its requirements stay where they are. To move one, a section owner sends the release back first.",
+      "decided": "The Authority set the status of this requirement, so only the Authority can move it."
+    },
+    "milestone": {
+      "open": "Set a milestone",
+      "body": "A milestone is a date for your own team, such as an internal review. You get a reminder in KotevIQ one day before it and when it is due. The calendar file holds it too.",
+      "which": "Milestone",
+      "new": "New milestone",
+      "name": "Name",
+      "due": "Date and time",
+      "dueHint": "On the clock of {{city}}, the zone of the tender.",
+      "save": "Save the milestone",
+      "done": "Saved: {{name}}, {{time}}.",
+      "past": "This time has passed. Choose a later one.",
+      "afterDeadline": "A milestone has to come before the submission deadline.",
+      "failed": "The milestone was not saved. Sync, then try again."
     }
   },
   "polish": {

@@ -569,6 +569,7 @@ export function sampleWorld(): MemoryWorld {
       requirements: reqs.filter((q) => q.section_id === sec.section_id),
       documents: docs,
       material: materialByDept[sec.department],
+      missing_items: [],
       release: null,
     };
   }
@@ -735,6 +736,10 @@ const NEEDS_ENROLMENT = new Set([
   "update_requirement_status",
   "attach_evidence",
   "log_missing_item",
+  "request_missing_item",
+  "waive_missing_item",
+  "move_requirement",
+  "set_milestone",
   "set_section_publishable",
   "operations_overview",
   "confirm_or_change_deadline",
@@ -1009,6 +1014,8 @@ function ownWorkspace(world: MemoryWorld, asked: unknown = null): WireSection {
   const section = asked === null ? mine[0] : mine.find((sec) => sec.section_id === asked);
   const ws = section && world.sections[section.section_id];
   if (!ws) throw refusal("not_found");
+  const own = new Set(ws.requirements.filter((q) => q.section_id === ws.section.section_id).map((q) => q.req_id));
+  ws.missing_items = world.desk.missing_items.filter((item) => own.has(item.req_id));
   ws.my_sections = mine.map(({ section_id, department }) => ({ section_id, department }));
   return ws;
 }
@@ -1217,6 +1224,73 @@ function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> 
     status: "open",
   });
   return ownWorkspace(world, target.section_id);
+}
+
+/** The open item under this ID, replaced by what `change` makes of it. */
+function changeOpenItem(world: MemoryWorld, itemId: unknown, change: (item: Item) => Item): Item {
+  const at = world.desk.missing_items.findIndex((item) => item.item_id === itemId);
+  const item = world.desk.missing_items[at];
+  if (!item) throw refusal("not_found");
+  if (item.status !== "open" && item.status !== "requested") throw refusal("refused");
+  const changed = change(item);
+  world.desk.missing_items[at] = changed;
+  return changed;
+}
+
+function handleRequestMissingItem(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  return changeOpenItem(world, args?.itemId, (item) => {
+    if (world.session.role === "department_lead") requireOwnedPublishedTarget(world, item.req_id);
+    if (item.status !== "open") throw refusal("refused");
+    return { ...item, status: "requested" };
+  });
+}
+
+function handleWaiveMissingItem(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const reason = String(args?.reason ?? "").trim();
+  if (!reason) throw refusal("invalid");
+  const { key_id } = world.session;
+  return changeOpenItem(world, args?.itemId, (item) => ({ ...item, status: "waived", reason, waived_by: key_id }));
+}
+
+function handleMoveRequirement(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role === "department_lead") throw refusal("not_allowed");
+  const requirement = world.desk.requirements.find((q) => q.req_id === args?.reqId);
+  const to = world.desk.sections.find((sec) => sec.section_id === args?.toSectionId);
+  if (!requirement || !to) throw refusal("not_found");
+  if (world.desk.tender.status === "approved") throw refusal("refused");
+  if (requirement.override_reason !== null && world.session.role !== "authority") throw refusal("not_allowed");
+  const from = world.desk.sections.find((sec) => sec.section_id === requirement.section_id);
+  Object.assign(requirement, {
+    section_id: to.section_id,
+    status: "assigned",
+    evidence: [],
+    override_reason: null,
+    shared_with: requirement.shared_with.filter((section) => section !== to.section_id),
+  });
+  for (const item of world.desk.missing_items) {
+    const open = item.status === "open" || item.status === "requested";
+    if (item.req_id === requirement.req_id && open && item.owner_key_id === from?.owner_key_id) {
+      item.owner_key_id = to.owner_key_id;
+    }
+  }
+  recomputeWorldReadiness(world);
+  return world.desk;
+}
+
+function handleSetMilestone(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const label = String(args?.name ?? "").trim();
+  const dueAt = Number(args?.dueMs);
+  const deadline = world.desk.tender.confirmed?.deadline;
+  if (!label) throw refusal("invalid");
+  if (!deadline || dueAt >= deadline.at) throw refusal("refused");
+  const { milestones } = world.readinessDetail;
+  const changed = milestones.find((m) => m.milestone_id === args?.milestoneId);
+  if (args?.milestoneId && !changed) throw refusal("not_found");
+  if (changed) Object.assign(changed, { label, due_at: dueAt });
+  else milestones.push({ milestone_id: id(980 + nextSeq()), label, due_at: dueAt, department: null });
+  return world.readinessDetail;
 }
 
 function handlePublishable(world: MemoryWorld, args: Record<string, unknown> | undefined) {
@@ -2332,6 +2406,22 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     attach_evidence: (args) => {
       checkTenderId(world, args);
       return handleAttachEvidence(world, args, nextSeq);
+    },
+    request_missing_item: (args) => {
+      checkTenderId(world, args);
+      return handleRequestMissingItem(world, args);
+    },
+    waive_missing_item: (args) => {
+      checkTenderId(world, args);
+      return handleWaiveMissingItem(world, args);
+    },
+    move_requirement: (args) => {
+      checkTenderId(world, args);
+      return handleMoveRequirement(world, args);
+    },
+    set_milestone: (args) => {
+      checkTenderId(world, args);
+      return handleSetMilestone(world, args, nextSeq);
     },
     log_missing_item: (args) => {
       checkTenderId(world, args);

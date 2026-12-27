@@ -5,7 +5,7 @@ what is missing, how each gap was found, who can close it, and what closes it.
 
 It describes 27 December 2026: `main` with the pull requests
 [#17](https://github.com/mpairwe7/kotevIQ/pull/17) to
-[#27](https://github.com/mpairwe7/kotevIQ/pull/27). The end of this page names the closed gaps.
+[#28](https://github.com/mpairwe7/kotevIQ/pull/28). The end of this page names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
 
@@ -13,13 +13,12 @@ It describes 27 December 2026: `main` with the pull requests
 
 ### The product does not finish the job yet
 
-Most of G-02 and G-28 is written and tested in the core. No part of the app starts it, and the
-sample data in the interface hides that.
+Most of G-02 is written and tested in the core. No part of the app starts it, and the sample data in
+the interface hides that.
 
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
 | G-02 | **Final Polish is always empty.** Nothing asks the local model for suggestions. The only other source is online drafting, and standard builds leave it out | Nothing calls `App::polish_requirement`, not even a test | Engineering | A suggestion made from the team's own files appears in a build without sample data, and the Authority can take back one they accepted. It needs G-09 |
-| G-28 | **Four acts have no screen**: moving a requirement to the right department, setting a milestone, and asking for or waiving a missing item. The app routes requirements by rules, so some start in the wrong section | No code in the app writes the events `RequirementReassigned`, `MilestoneSet`, `MissingItemRequested` or `MissingItemWaived` | Engineering | Each act has a screen, or the screens stop showing it |
 | G-05 | **Answers miss the 90% target.** The app gets 17 of 26 right (65.4%) on the one tender it was not developed on. Expect two right answers in three on a new tender | `cargo run -p kotev-eval -- --set full` ends with exit code 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on tenders the engine has not seen |
 | G-06 | **No real tender has been tried.** The three test tenders are synthetic and have one author. The specification asks for 10 or more real ones, some scanned and some lost | [Model card](MODEL_CARD.md#evaluation-data) | Owner | 10 real tenders with reference lists are in a protected folder, and the evaluation has run on them |
 
@@ -84,13 +83,13 @@ request on Linux and Windows before its merge.
 | Hosted Work Pack API and client | 116 passed, 0 failed |
 | Accuracy evaluation | **Fails**: G-05 |
 
-These tests did not show G-02 and G-28. The requirements report counts a requirement as covered when a test
+These tests did not show G-02. The requirements report counts a requirement as covered when a test
 names it, and those tests call the core directly.
 
 ## The order that saves the most time
 
-1. Connect the finished parts (G-02, G-28).
-2. Build one installer and use it on Windows (G-07, G-08), and decide on local AI (G-09).
+1. Build one installer and use it on Windows (G-07, G-08), and decide on local AI (G-09).
+2. Connect Final Polish to the local AI (G-02).
 3. Collect real tenders (G-06), then work on accuracy (G-05).
 4. Start the reviews and decisions now, beside this work (G-11 to G-13). They wait for people, not for
    code.
@@ -102,12 +101,14 @@ gh run list --workflow release.yml
 gh api repos/mpairwe7/kotevIQ/environments --jq .total_count
 gh api repos/mpairwe7/kotevIQ/branches/main/protection
 cargo run -p kotev-eval -- --set full
-grep -rnE "polish_requirement|RequirementReassigned|MilestoneSet" apps/desktop/src-tauri/src
+grep -rn "polish_requirement" apps/desktop/src-tauri/src
 ```
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
-G-27 (a released bid could not be corrected) is closed by
+G-28 (four acts had no screen) is closed by
+[ADR-0069](adr/ADR-0069-the-people-who-run-the-bid-steer-its-open-work-from-the-screens-that-show-it.md),
+G-27 (a released bid could not be corrected) by
 [ADR-0068](adr/ADR-0068-each-owner-answers-a-release-and-one-section-sent-back-opens-the-bid-again.md),
 G-04 (no PDF had been read) by
 [ADR-0067](adr/ADR-0067-the-worker-carries-the-models-that-read-a-pdf-and-downloads-none.md),

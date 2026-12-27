@@ -362,13 +362,23 @@ impl TenderState {
         if !author.runs_the_bid() {
             return Err(DomainError::NotAllowed);
         }
-        self.require_status(BEFORE_SUBMISSION)?;
-        self.live_requirement(e.req_id)?;
-        if !self.sections.contains_key(&e.to_section_id) {
-            return Err(DomainError::UnknownReference);
+        // A released bid takes no new draft, so the new owner could not answer it (UC-10).
+        self.require_status(&[TenderStatus::Draft, TenderStatus::Open, TenderStatus::WithAuthority])?;
+        let req = self.live_requirement(e.req_id)?;
+        // A move drops the status, and nobody else may undo one that the Authority set (C-10).
+        if req.override_reason.is_some() && req.section_id != e.to_section_id {
+            require_authority(author)?;
         }
+        let to_key_id = self.sections.get(&e.to_section_id).ok_or(DomainError::UnknownReference)?.owner_key_id;
         if let Some(req) = self.requirements.get_mut(&e.req_id) {
             if req.section_id != e.to_section_id {
+                let from = self.sections.get(&req.section_id).map(|section| section.owner_key_id);
+                // An open gap follows the requirement: its owner no longer sees what it is about.
+                for item in self.missing_items.values_mut() {
+                    if item.req_id == e.req_id && item.status.is_open() && Some(item.owner_key_id) == from {
+                        item.owner_key_id = to_key_id;
+                    }
+                }
                 // The previous owner's claims and evidence do not follow the requirement.
                 req.section_id = e.to_section_id;
                 req.shared_with.remove(&e.to_section_id);

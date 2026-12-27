@@ -187,6 +187,8 @@ pub struct SectionWorkspaceView {
     pub requirements: Vec<Requirement>,
     pub documents: Vec<TenderDocument>,
     pub material: Vec<Material>,
+    /// The items of this section's own requirements, the closed ones included.
+    pub missing_items: Vec<MissingItem>,
     /// None before the first release.
     pub release: Option<OwnReleaseView>,
 }
@@ -556,6 +558,9 @@ impl App {
         .clone();
         let requirements = section_requirements(&state, section.section_id);
         let documents = cited_documents(&state, &requirements)?;
+        let own_req =
+            |req_id| state.requirements.get(req_id).is_some_and(|r: &Requirement| r.section_id == section.section_id);
+        let missing_items = state.missing_items.values().filter(|item| own_req(&item.req_id)).cloned().collect();
         let my_sections = owned_sections(&state, key_id)
             .map(|s| OwnedSectionView { section_id: s.section_id, department: s.department })
             .collect();
@@ -586,6 +591,7 @@ impl App {
             requirements,
             documents,
             material: Vec::new(),
+            missing_items,
         })
     }
 
@@ -1380,7 +1386,7 @@ impl App {
     }
 
     /// A requirement this key may answer: in a section it owns and has switched to publishing.
-    fn answerable<'a>(
+    pub(crate) fn answerable<'a>(
         &self,
         state: &'a TenderState,
         key_id: KeyId,

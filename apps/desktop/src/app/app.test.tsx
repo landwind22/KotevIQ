@@ -65,15 +65,22 @@ describe("App shell", () => {
     expect(screen.queryByText("Stale")).toBeNull();
   });
 
+  /** The live line of the header that holds this word. */
+  async function syncStatus(word: string) {
+    const line = (await screen.findByText(word)).closest<HTMLElement>('[role="status"]');
+    if (!line) throw new Error(`${word} is not in a live region`);
+    return line;
+  }
+
   it("says stale in words, with the age, once the last sync is more than a day old", async () => {
     const now = Date.parse("2027-03-09T10:00:00Z");
     const { unmount } = await renderApp({ now });
-    const status = await screen.findByRole("status");
+    const status = await syncStatus("Stale");
     expect(within(status).getByText("Stale")).toBeTruthy();
     expect(status.textContent).toContain("Last synced 26 Feb, 08:52, London time (11 days ago)");
     unmount();
     await renderApp({ now, language: "fr" });
-    const statut = await screen.findByRole("status");
+    const statut = await syncStatus("Pas à jour");
     expect(within(statut).getByText("Pas à jour")).toBeTruthy();
     expect(statut.textContent).toContain("heure de Londres (il y a 11 jours)");
   });
@@ -82,7 +89,7 @@ describe("App shell", () => {
     const world = sampleWorld();
     world.sync.last_synced_at = null;
     await renderApp({ world });
-    const status = await screen.findByRole("status");
+    const status = await syncStatus("Stale");
     expect(within(status).getByText("Stale")).toBeTruthy();
     expect(status.textContent).toContain("Not synced yet");
   });

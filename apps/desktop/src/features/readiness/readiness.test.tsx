@@ -1,9 +1,9 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids, sampleWorld } from "../../bindings/memory";
+import { ids, releaseSampleBid, sampleWorld } from "../../bindings/memory";
 import { buildScenarioWorld } from "../../bindings/sample-scenarios";
-import { addRequirements, expectNoAxeViolations, openTask, renderApp } from "../../test/render";
+import { addRequirements, answer, expectNoAxeViolations, openTask, renderApp } from "../../test/render";
 
 const READINESS = `/tenders/${ids.tender}/readiness`;
 
@@ -188,6 +188,105 @@ describe("Readiness detail screen", () => {
     await renderApp({ path: READINESS, world: submitted });
     await screen.findByRole("region", { name: "Requirements of every department" });
     expect(screen.queryByText("Set a status yourself")).toBeNull();
+  });
+
+  it("fr_03_the_bid_manager_moves_a_requirement_to_the_right_section_after_a_warning", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.session = { ...world.session, key_id: ids.key.bidManager, role: "bid_manager" };
+    const { core } = await renderApp({ world, path: READINESS });
+    const task = await openTask(user, "Move a requirement to another section");
+    const save = task.getByRole("button", { name: "Move the requirement" });
+    expect(save).toHaveProperty("disabled", true);
+    await user.selectOptions(task.getByLabelText("Requirement"), ids.req.iso45001);
+    expect(task.getByText("It is now in HSE.")).toBeTruthy();
+    const sections = within(task.getByLabelText("New section")).getAllByRole("option");
+    expect(sections.map((option) => option.textContent)).not.toContain("HSE, Tunde Bakare");
+    await user.selectOptions(task.getByLabelText("New section"), ids.section.finance);
+    await user.click(save);
+    expect((await screen.findByRole("alertdialog")).textContent).toContain(
+      "It goes from HSE to Finance, and Funmi Adeyemi answers it from now on.",
+    );
+    await answer(user, "Cancel");
+    expect(core.calls.some((call) => call.command === "move_requirement")).toBe(false);
+    await user.click(save);
+    await answer(user, "Move the requirement");
+    expect(await task.findByText(/^Clause .* is now in Finance\.$/)).toBeTruthy();
+    const matrix = screen.getByRole("region", { name: "Requirements of every department" });
+    const row = within(matrix)
+      .getAllByRole("row")
+      .find((line) => line.textContent?.includes("valid ISO 45001 certificate"));
+    expect(row?.textContent).toMatch(/^Finance/);
+    expect(screen.queryByText("Set a milestone")).toBeNull();
+    expect(screen.queryByText("Set a status yourself")).toBeNull();
+  });
+
+  it("c_10_the_bid_manager_reads_why_a_status_of_the_authority_keeps_a_requirement_in_place", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.session = { ...world.session, key_id: ids.key.bidManager, role: "bid_manager" };
+    const decided = world.desk.requirements.find((r) => r.req_id === ids.req.iso45001);
+    if (!decided) throw new Error("fixture changed");
+    decided.override_reason = "The copy is out of date";
+    await renderApp({ world, path: READINESS });
+    const task = await openTask(user, "Move a requirement to another section");
+    await user.selectOptions(task.getByLabelText("Requirement"), ids.req.iso45001);
+    await user.selectOptions(task.getByLabelText("New section"), ids.section.finance);
+    expect(task.getByText(/so only the Authority can move it/)).toBeTruthy();
+    expect(task.getByRole("button", { name: "Move the requirement" })).toHaveProperty("disabled", true);
+  });
+
+  it("fr_03_a_released_bid_says_why_no_requirement_moves", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    releaseSampleBid(world);
+    await renderApp({ world, path: READINESS });
+    const task = await openTask(user, "Move a requirement to another section");
+    expect(task.getByText(/a section owner sends the release back first/)).toBeTruthy();
+    expect(task.queryByRole("button")).toBeNull();
+  });
+
+  it("n_03_the_authority_sets_a_milestone_and_changes_it_on_the_clock_of_the_tender", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: READINESS });
+    const milestones = within(await screen.findByRole("region", { name: "Milestones and changes of deadline" }));
+    const task = await openTask(user, "Set a milestone");
+    const save = task.getByRole("button", { name: "Save the milestone" });
+    await user.type(task.getByLabelText("Name"), "Price review");
+    for (const [local, problem] of [
+      ["2027-01-05T09:00", /This time has passed/],
+      ["2027-12-05T09:00", /has to come before the submission deadline/],
+    ] as const) {
+      fireEvent.change(task.getByLabelText("Date and time"), { target: { value: local } });
+      expect(task.getByText(problem)).toBeTruthy();
+      expect(save).toHaveProperty("disabled", true);
+    }
+    fireEvent.change(task.getByLabelText("Date and time"), { target: { value: "2027-03-02T09:00" } });
+    await user.click(save);
+    expect(await task.findByText(/^Saved: Price review, .*2 Mar 2027, 09:00/)).toBeTruthy();
+    expect(milestones.getAllByText("Price review", { selector: "p" })).toHaveLength(1);
+    const [sent] = core.calls.filter((call) => call.command === "set_milestone");
+    // 09:00 in Lagos.
+    expect(sent?.args).toMatchObject({ milestoneId: null, dueMs: Date.parse("2027-03-02T08:00:00Z") });
+
+    await user.selectOptions(task.getByLabelText("Milestone"), "Price review");
+    expect(task.getByLabelText("Date and time")).toHaveProperty("value", "2027-03-02T09:00");
+    fireEvent.change(task.getByLabelText("Date and time"), { target: { value: "2027-03-03T09:00" } });
+    await user.click(save);
+    expect(await task.findByText(/^Saved: Price review, .*3 Mar 2027/)).toBeTruthy();
+    expect(milestones.getAllByText("Price review", { selector: "p" })).toHaveLength(1);
+  });
+
+  it.each([
+    ["en", "Move a requirement to another section", "Set a milestone"],
+    ["fr", "Déplacer une exigence vers une autre section", "Fixer un jalon"],
+  ] as const)("the_open_tasks_pass_axe_and_miss_no_text_in_%s", async (language, move, milestone) => {
+    const user = userEvent.setup();
+    const { missingKeys } = await renderApp({ path: READINESS, language });
+    await openTask(user, move);
+    await openTask(user, milestone);
+    await expectNoAxeViolations();
+    expect(missingKeys).toEqual([]);
   });
 
   it("shows_a_long_matrix_a_part_at_a_time_and_starts_again_with_another_filter", async () => {

@@ -190,7 +190,19 @@
   },
   "missingStatus": {
     "open": "Ouvert",
-    "requested": "Demandé"
+    "requested": "Demandé",
+    "waived": "Dispensé"
+  },
+  "missingItem": {
+    "askedFor": "Marquer comme demandé",
+    "askedForItem": "Marquer comme demandé : {{brief}}",
+    "waive": "Dispenser…",
+    "waiveItem": "Dispenser : {{brief}}",
+    "reason": "Pourquoi l’offre peut s’en passer",
+    "waiveHint": "La section lit votre motif. L’exigence garde son statut, et une condition éliminatoire reste ouverte jusqu’à ce que l’exigence soit satisfaite ou que vous fixiez son statut.",
+    "waiveSave": "Dispenser de cet élément",
+    "waived": "Dispensé : {{brief}}",
+    "failed": "Votre changement n’a pas été enregistré. Synchronisez, puis réessayez."
   },
   "department": {
     "qa_qc": "QA/QC",
@@ -386,10 +398,40 @@
       "save": "Fixer le statut",
       "done": "Le statut de la clause {{clause}} est fixé, avec votre motif.",
       "failed": "Le statut n’a pas été fixé. Synchronisez, puis réessayez.",
+      "chooseStatus": "Choisissez un statut"
+    },
+    "choose": {
       "requirement": "Exigence",
       "requirementHint": "La liste suit les filtres de la matrice.",
-      "chooseRequirement": "Choisissez une exigence",
-      "chooseStatus": "Choisissez un statut"
+      "chooseRequirement": "Choisissez une exigence"
+    },
+    "move": {
+      "open": "Déplacer une exigence vers une autre section",
+      "body": "KotevIQ classe les exigences selon des règles, certaines commencent donc dans la mauvaise section.",
+      "section": "Nouvelle section",
+      "now": "Elle est actuellement dans {{section}}.",
+      "chooseSection": "Choisissez une section",
+      "save": "Déplacer l’exigence",
+      "confirmTitle": "Déplacer la clause {{clause}} ?",
+      "confirmBody": "Elle passe de {{from}} à {{to}}, et {{person}} y répond désormais. Son statut repart de zéro et les preuves jointes ne suivent pas. Un élément manquant encore ouvert suit.",
+      "done": "La clause {{clause}} est maintenant dans {{to}}.",
+      "failed": "L’exigence n’a pas été déplacée. Synchronisez, puis réessayez.",
+      "released": "L’offre est diffusée, ses exigences restent donc à leur place. Pour en déplacer une, un responsable de section renvoie d’abord la diffusion.",
+      "decided": "L’Autorité a fixé le statut de cette exigence, elle seule peut donc la déplacer."
+    },
+    "milestone": {
+      "open": "Fixer un jalon",
+      "body": "Un jalon est une date pour votre propre équipe, par exemple une revue interne. KotevIQ vous le rappelle un jour avant et à l’échéance. Le fichier de calendrier le contient aussi.",
+      "which": "Jalon",
+      "new": "Nouveau jalon",
+      "name": "Nom",
+      "due": "Date et heure",
+      "dueHint": "À l’heure de {{city}}, le fuseau de l’appel d’offres.",
+      "save": "Enregistrer le jalon",
+      "done": "Enregistré : {{name}}, {{time}}.",
+      "past": "Cette heure est passée. Choisissez-en une plus tardive.",
+      "afterDeadline": "Un jalon doit précéder l’échéance de dépôt.",
+      "failed": "Le jalon n’a pas été enregistré. Synchronisez, puis réessayez."
     }
   },
   "polish": {

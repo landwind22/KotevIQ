@@ -23,6 +23,7 @@ import {
   type Language,
   tenderToday,
 } from "../../shared/i18n/format";
+import { isBeforeSubmission } from "../../shared/missing-items";
 import { VerdictChip } from "../../shared/ui/band";
 import { Countdown } from "../../shared/ui/Countdown";
 import { Chip } from "../../shared/ui/chip";
@@ -35,6 +36,8 @@ import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { ScrollFrame } from "../../shared/ui/scroll";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { MilestoneForm } from "./MilestoneForm";
+import { MoveRequirementPanel } from "./MoveRequirementPanel";
 import { OverridePanel } from "./OverridePanel";
 
 type FocusFilter = "all" | "gates" | "expired" | "needs_action" | "met" | "superseded";
@@ -229,9 +232,20 @@ function MatrixTableRow({ row, today, lng }: { row: MatrixRow; today: PlainDate;
   );
 }
 
-function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng: Language }) {
+function DocumentsAndMilestones({
+  tenderId,
+  detail,
+  desk,
+  lng,
+}: {
+  tenderId: TenderId;
+  detail: ReadinessDetail;
+  desk: AuthorityDesk;
+  lng: Language;
+}) {
   const { t } = useTranslation();
   const session = useSession();
+  const { confirmed, status } = desk.tender;
   return (
     <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[3fr_2fr]">
       <Panel title={t("readiness.documentsTitle")}>
@@ -309,6 +323,9 @@ function DocumentsAndMilestones({ detail, lng }: { detail: ReadinessDetail; lng:
               </li>
             ))}
           </ul>
+        )}
+        {session.role === "authority" && confirmed && isBeforeSubmission(status) && (
+          <MilestoneForm tenderId={tenderId} milestones={detail.milestones} deadline={confirmed.deadline} />
         )}
         <div className="border-rule-strong border-t pt-3">
           {detail.deadline_changes.length === 0 ? (
@@ -551,9 +568,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
   }, [allRows, deferredDept, deferredFocus, deferredSearch]);
 
   const list = useFirstRows(filtered, { filter: `${deferredDept}/${deferredFocus}/${deferredSearch}` });
-  // The core takes no other status once the bid is submitted.
-  const mayOverride =
-    session.role === "authority" && ["draft", "open", "with_authority", "approved"].includes(desk.tender.status);
+  const beforeSubmission = isBeforeSubmission(desk.tender.status);
   const live = filtered.map((row) => row.requirement).filter((requirement) => requirement.superseded === null);
 
   const today = tenderToday(now, desk.tender.confirmed?.deadline.tz);
@@ -650,10 +665,15 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
           </DataTable>
         )}
         <MoreRows list={list} />
-        {mayOverride && <OverridePanel tenderId={tenderId} requirements={live} />}
+        {beforeSubmission && (
+          <div>
+            {session.role === "authority" && <OverridePanel tenderId={tenderId} requirements={live} />}
+            <MoveRequirementPanel tenderId={tenderId} desk={desk} requirements={live} />
+          </div>
+        )}
       </Panel>
 
-      <DocumentsAndMilestones detail={detail} lng={lng} />
+      <DocumentsAndMilestones tenderId={tenderId} detail={detail} desk={desk} lng={lng} />
     </div>
   );
 }

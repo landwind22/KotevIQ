@@ -3,21 +3,17 @@ import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ReqId, Requirement, RequirementStatus, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
-import { asLanguage, formatCount } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { Field, SelectInput, TextArea } from "../../shared/ui/field";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
-
-/** Enough of the text to tell two requirements of one clause apart. */
-const inShort = (quote: string) => (quote.length > 70 ? `${quote.slice(0, 70).trimEnd()}…` : quote);
+import { RequirementSelect } from "./RequirementSelect";
 
 const DECIDED = ["met", "partly_met", "not_met", "not_found"] as const satisfies readonly RequirementStatus[];
 
 /** The Authority's own status for one requirement, with the reason that the audit log keeps (C-04, C-10). */
 export function OverridePanel({ tenderId, requirements }: { tenderId: TenderId; requirements: Requirement[] }) {
-  const { t, i18n } = useTranslation();
-  const lng = asLanguage(i18n.language);
+  const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
   const [reqId, setReqId] = useState<ReqId | null>(null);
@@ -53,22 +49,7 @@ export function OverridePanel({ tenderId, requirements }: { tenderId: TenderId; 
             if (chosen && status !== "") save.mutate({ requirement: chosen, status, reason: reason.trim() });
           }}
         >
-          <Field label={t("readiness.override.requirement")} hint={t("readiness.override.requirementHint")}>
-            <SelectInput
-              required
-              value={chosen?.req_id ?? ""}
-              onChange={(event) => setReqId(event.target.value as ReqId)}
-            >
-              <option value="">{t("readiness.override.chooseRequirement")}</option>
-              {requirements.map((r) => (
-                <option key={r.req_id} value={r.req_id}>
-                  {t("explain.clause", { clause: r.clause_ref ?? "?", page: formatCount(r.page, lng) })}:{" "}
-                  {inShort(r.quote)}
-                </option>
-              ))}
-            </SelectInput>
-          </Field>
-          {chosen && <p className="max-w-[var(--prose-measure)] text-sm">{chosen.quote}</p>}
+          <RequirementSelect requirements={requirements} chosen={chosen} onChoose={setReqId} />
           <Field label={t("readiness.override.status")}>
             <SelectInput
               required

@@ -406,6 +406,44 @@ fn fr_03_reassigning_a_requirement_drops_the_previous_owners_claim() {
 }
 
 #[test]
+fn c_10_only_the_authority_moves_a_requirement_whose_status_they_set() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let decided = RequirementOverridden { req_id: hse_req, status: NotMet, reason: text("The certificate is forged") };
+    w.write(w.authority, EventBody::RequirementOverridden(decided));
+
+    let reassign = RequirementReassigned { req_id: hse_req, to_section_id: w.finance_section };
+    assert_eq!(
+        w.try_write(w.bid_manager, EventBody::RequirementReassigned(reassign)),
+        Err(DomainError::NotAllowed),
+        "moving it would undo the Authority's decision"
+    );
+    let req = &w.state().requirements[&hse_req];
+    assert_eq!((req.section_id, req.status, req.override_reason.is_some()), (w.hse_section, NotMet, true));
+
+    w.write(w.authority, EventBody::RequirementReassigned(reassign));
+    let req = &w.state().requirements[&hse_req];
+    assert_eq!(
+        (req.section_id, req.status, req.override_reason.is_some()),
+        (w.finance_section, RequirementStatus::Assigned, false)
+    );
+}
+
+#[test]
+fn fr_03_an_open_missing_item_follows_its_requirement_to_the_new_owner() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (item_id, open) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, open);
+    assert_eq!(w.state().missing_items[&item_id].owner_key_id, w.hse_lead);
+
+    let reassign = RequirementReassigned { req_id: hse_req, to_section_id: w.finance_section };
+    w.write(w.bid_manager, EventBody::RequirementReassigned(reassign));
+    assert_eq!(w.state().missing_items[&item_id].owner_key_id, w.finance_lead);
+    let request = EventBody::MissingItemRequested(MissingItemRequested { item_id });
+    assert_eq!(w.try_write(w.hse_lead, request.clone()), Err(DomainError::NotAllowed), "the old owner is out of it");
+    w.write(w.finance_lead, request);
+}
+
+#[test]
 fn c_17_at_most_one_open_missing_item_per_requirement() {
     let (mut w, hse_req, _) = two_section_tender();
     let (item_id, first) = missing_item(&mut w, hse_req);
@@ -510,6 +548,20 @@ fn fr_41_approve_needs_every_blocking_gap_acknowledged() {
     let state = w.state();
     assert_eq!(state.tender.unwrap().status, TenderStatus::Approved);
     assert_eq!(state.approvals[0].acknowledged_gaps, BTreeSet::from([gate_req]));
+}
+
+#[test]
+fn uc_10_the_requirements_of_a_released_bid_stay_in_their_sections() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, NotMet, vec![])]).unwrap();
+    w.import_for_polish();
+    let approval = w.approval_body(BTreeSet::new());
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+
+    let reassign = RequirementReassigned { req_id: hse_req, to_section_id: w.finance_section };
+    for author in [w.bid_manager, w.authority] {
+        assert_eq!(w.try_write(author, EventBody::RequirementReassigned(reassign)), Err(DomainError::WrongTenderState));
+    }
 }
 
 #[test]

@@ -18,6 +18,7 @@ import type {
 import { useApi, useNow, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatPlainDate, tenderToday } from "../../shared/i18n/format";
 import { InAppAlerts } from "../../shared/in-app-alerts";
+import { AskedForButton, isBeforeSubmission, isOpenItem } from "../../shared/missing-items";
 import { ProvenSetPanel } from "../../shared/proven-set";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
@@ -248,6 +249,50 @@ function RequirementNotices({
   );
 }
 
+/** What is missing for one requirement: the open item, and what the Authority waived. */
+function OwnMissingItems({
+  workspace,
+  requirement,
+  today,
+  onOutcome,
+}: {
+  workspace: SectionWorkspace;
+  requirement: Requirement;
+  today: PlainDate;
+  onOutcome: (failure: string | null) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const items = workspace.missing_items
+    .filter((item) => item.req_id === requirement.req_id)
+    .filter((item) => item.status !== "resolved");
+  if (items.length === 0) return null;
+  const detail = (item: (typeof items)[number]) => {
+    if (item.status === "waived") return t("explain.authorityReason", { reason: item.reason });
+    if (item.due_date === null) return null;
+    const date = formatPlainDate(item.due_date, lng);
+    return t(item.due_date < today ? "bucket.overdue" : "bucket.due", { date });
+  };
+  return (
+    <ul className="flex flex-col gap-2 text-sm">
+      {items.map((item) => (
+        <li key={item.item_id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border border-rule bg-paper p-3">
+          <p>
+            <span className="font-medium">{item.brief}</span>
+            <span className="text-ink-2">
+              {", "}
+              {[t(`missingStatus.${item.status}`), detail(item)].filter((part) => part !== null).join(", ")}
+            </span>
+          </p>
+          {isOpenItem(item) && isBeforeSubmission(workspace.tender.status) && (
+            <AskedForButton tenderId={workspace.tender.tender_id} item={item} onOutcome={onOutcome} />
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function RequirementRow({
   tenderId,
   sectionKey,
@@ -360,6 +405,8 @@ function RequirementRow({
       <p className="max-w-[var(--prose-measure)]">{requirement.quote}</p>
 
       <EvidenceSummary requirement={requirement} today={today} />
+
+      <OwnMissingItems workspace={workspace} requirement={requirement} today={today} onOutcome={setStatusError} />
 
       {showMissingForm && ownsRequirement && (
         <MissingItemForm

@@ -145,6 +145,10 @@ describe("the isolation hook", () => {
         },
       },
       { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "Renewed certificate", dueDate: null } },
+      { cmd: "request_missing_item", payload: { tenderId, itemId: docId } },
+      { cmd: "waive_missing_item", payload: { tenderId, itemId: docId, reason: "A letter will do" } },
+      { cmd: "move_requirement", payload: { tenderId, reqId: docId, toSectionId: sectionId } },
+      { cmd: "set_milestone", payload: { tenderId, milestoneId: null, name: "Review", dueMs: 1_803_124_800_000 } },
       { cmd: "set_section_publishable", payload: { tenderId, sectionId, publishable: true } },
     ]) {
       expect(hook(message)).toEqual(message);
@@ -155,6 +159,8 @@ describe("the isolation hook", () => {
       { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "invented" } },
       { cmd: "heritage_search", payload: { tenderId, query: "ok\u0000bad" } },
       { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "   ", dueDate: null } },
+      { cmd: "waive_missing_item", payload: { tenderId, itemId: docId, reason: " " } },
+      { cmd: "set_milestone", payload: { tenderId, milestoneId: null, name: "Review", dueMs: "tomorrow" } },
       {
         cmd: "attach_evidence",
         payload: {

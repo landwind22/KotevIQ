@@ -1,6 +1,5 @@
-import type { AuthorityDesk, KeyHolder, MissingItem, Requirement } from "../../bindings/schema";
-
-type OpenItem = Extract<MissingItem, { status: "open" | "requested" }>;
+import type { AuthorityDesk, KeyHolder, Requirement } from "../../bindings/schema";
+import { isOpenItem, type OpenItem } from "../../shared/missing-items";
 
 type BucketItem =
   | {
@@ -26,8 +25,6 @@ export interface OwnerGroup {
   items: BucketItem[];
   blockers: number;
 }
-
-const isOpen = (item: MissingItem): item is OpenItem => item.status === "open" || item.status === "requested";
 
 function dueOf(entry: BucketItem): string {
   return entry.kind === "missing_document" ? (entry.item.due_date ?? "9999") : "9999";
@@ -79,7 +76,7 @@ export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
     groups.set(ownerKeyId, group);
   };
 
-  for (const item of desk.missing_items.filter(isOpen)) {
+  for (const item of desk.missing_items.filter(isOpenItem)) {
     hasOpenMissing.add(item.req_id);
     const requirement = requirements.get(item.req_id);
     pushTo(item.owner_key_id, {

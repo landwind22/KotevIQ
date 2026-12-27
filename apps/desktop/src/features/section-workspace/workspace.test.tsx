@@ -1,13 +1,54 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids, leadWorld, releaseSampleBid, SAMPLE_NOW } from "../../bindings/memory";
+import { ids, leadWorld, recomputeWorldReadiness, releaseSampleBid, SAMPLE_NOW } from "../../bindings/memory";
 import { addRequirements, answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
 describe("Section workspace", () => {
   it("n_11_a_department_lead_sees_the_review_alert_on_their_section", async () => {
     await renderApp({ world: leadWorld() });
     expect(await screen.findByText("Review the approved release for this tender")).toBeTruthy();
+  });
+
+  it("fr_15_the_lead_sees_what_is_missing_marks_it_as_asked_for_and_reads_why_it_was_waived", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    for (const section of world.desk.sections) if (section.section_id === ids.section.hse) section.status = "published";
+    recomputeWorldReadiness(world);
+    const mine = world.desk.missing_items.find((item) => item.owner_key_id === ids.key.hse && item.status === "open");
+    if (!mine) throw new Error("fixture changed");
+    await renderApp({ world });
+    const requirements = within(await screen.findByRole("region", { name: "Your requirements" }));
+    const row = requirements.getByText(mine.brief).closest("li");
+    if (!row) throw new Error("the item is not in a list");
+    await user.click(within(row).getByRole("button", { name: `Mark as asked for: ${mine.brief}` }));
+    await waitFor(() => expect(row.textContent).toContain("Requested"));
+    await waitFor(() => expect(document.activeElement).toBe(row));
+
+    const asked = world.desk.missing_items.findIndex((item) => item.item_id === mine.item_id);
+    const { status: _, ...rest } = mine;
+    world.desk.missing_items[asked] = {
+      ...rest,
+      status: "waived",
+      reason: "A letter will do",
+      waived_by: ids.key.authority,
+    };
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    await waitFor(() => expect(row.textContent).toContain("Waived"));
+    expect(row.textContent).toContain("A letter will do");
+    await expectNoAxeViolations();
+  });
+
+  it("fr_86_a_private_section_says_so_when_the_lead_marks_an_item_as_asked_for", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: leadWorld() });
+    const requirements = within(await screen.findByRole("region", { name: "Your requirements" }));
+    const [button] = requirements.getAllByRole("button", { name: /^Mark as asked for/ });
+    const row = button?.closest("li")?.parentElement?.closest("li");
+    if (!button || !row) throw new Error("fixture changed");
+    await user.click(button);
+    expect((await within(row).findByRole("alert")).textContent).toMatch(/private/i);
+    expect(core.calls.some((call) => call.command === "request_missing_item")).toBe(true);
   });
 
   /** The HSE lead has published draft 1, and the Authority has released the bid. */

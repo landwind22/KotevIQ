@@ -3,7 +3,9 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kotev_domain::ids::{ApprovalId, DeviceId, DocId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId};
+use kotev_domain::ids::{
+    ApprovalId, DeviceId, DocId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId,
+};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
@@ -383,6 +385,58 @@ async fn log_missing_item(
     let brief = NonEmptyText::new(&brief).map_err(|_| INVALID)?;
     let due_date = due_date.as_deref().map(parse::<PlainDate>).transpose()?;
     on_core(core, move |app| app.log_missing_item(tender_id, req_id, brief, due_date)).await
+}
+
+#[tauri::command]
+async fn request_missing_item(
+    core: State<'_, Core>,
+    tender_id: String,
+    item_id: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let item_id: MissingItemId = parse(&item_id)?;
+    on_core(core, move |app| app.request_missing_item(tender_id, item_id)).await
+}
+
+#[tauri::command]
+async fn waive_missing_item(
+    core: State<'_, Core>,
+    tender_id: String,
+    item_id: String,
+    reason: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let item_id: MissingItemId = parse(&item_id)?;
+    let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.waive_missing_item(tender_id, item_id, reason)).await
+}
+
+#[tauri::command]
+async fn move_requirement(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    to_section_id: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let to_section_id: SectionId = parse(&to_section_id)?;
+    on_core(core, move |app| app.move_requirement(tender_id, req_id, to_section_id)).await
+}
+
+#[tauri::command]
+async fn set_milestone(
+    core: State<'_, Core>,
+    tender_id: String,
+    milestone_id: Option<String>,
+    name: String,
+    due_ms: WireMillis,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let milestone_id = milestone_id.as_deref().map(parse::<MilestoneId>).transpose()?;
+    let name = NonEmptyText::new(&name).map_err(|_| INVALID)?;
+    let due_at = UtcMillis::new(due_ms.0).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.set_milestone(tender_id, milestone_id, name, due_at)).await
 }
 
 #[tauri::command]
@@ -1339,6 +1393,10 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         update_requirement_status,
         attach_evidence,
         log_missing_item,
+        request_missing_item,
+        waive_missing_item,
+        move_requirement,
+        set_milestone,
         set_section_publishable,
         operations_overview,
         confirm_or_change_deadline,
@@ -1560,7 +1618,11 @@ mod tests {
         assert!(ts.contains("operations_overview"));
         assert!(ts.contains("confirm_or_change_deadline"));
         assert!(ts.contains("release_bid"));
-        assert!(ts.contains("review_release"));
+        for command in
+            ["review_release", "request_missing_item", "waive_missing_item", "move_requirement", "set_milestone"]
+        {
+            assert!(ts.contains(command), "{command}");
+        }
         assert!(ts.contains("rate_heritage_match"));
         assert!(ts.contains("import_evaluator_scorecards"));
         assert!(ts.contains("import_eval_report"));

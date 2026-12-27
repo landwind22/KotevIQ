@@ -45,6 +45,9 @@ import {
   type LockAction,
   MailHit,
   MatchRatingAck,
+  type MilestoneId,
+  MissingItem,
+  type MissingItemId,
   ModeBStatus,
   NewRecoveryKit,
   NotificationRoutes,
@@ -81,6 +84,7 @@ import {
   type TenderOutcome,
   ThisPc,
   UpdateOffer,
+  type UtcMillis,
   type VersionId,
   WinDraft,
   WorkPackPlace,
@@ -155,6 +159,19 @@ export interface Api {
     docDate: PlainDate | null;
     expiresOn: PlainDate | null;
   }): Promise<SectionWorkspace>;
+  /** Notes that somebody has asked for the item. */
+  requestMissingItem(args: { tenderId: TenderId; itemId: MissingItemId }): Promise<MissingItem>;
+  /** The Authority closes the item without the document. The requirement keeps its status. */
+  waiveMissingItem(args: { tenderId: TenderId; itemId: MissingItemId; reason: string }): Promise<MissingItem>;
+  /** What the first owner claimed and attached does not follow the requirement. */
+  moveRequirement(args: { tenderId: TenderId; reqId: ReqId; toSectionId: SectionId }): Promise<AuthorityDesk>;
+  /** Null sets a new milestone. */
+  setMilestone(args: {
+    tenderId: TenderId;
+    milestoneId: MilestoneId | null;
+    name: string;
+    dueMs: UtcMillis;
+  }): Promise<ReadinessDetail>;
   logMissingItem(args: {
     tenderId: TenderId;
     reqId: ReqId;
@@ -424,6 +441,10 @@ export function createApi(raw: Transport): Api {
     heritageSearch: (args) => call(transport, HeritageSearch, "heritage_search", args),
     updateRequirementStatus: (args) => call(transport, SectionWorkspace, "update_requirement_status", args),
     attachEvidence: (args) => call(transport, SectionWorkspace, "attach_evidence", args),
+    requestMissingItem: (args) => call(transport, MissingItem, "request_missing_item", args),
+    waiveMissingItem: (args) => call(transport, MissingItem, "waive_missing_item", args),
+    moveRequirement: (args) => call(transport, AuthorityDesk, "move_requirement", args),
+    setMilestone: (args) => call(transport, ReadinessDetail, "set_milestone", args),
     logMissingItem: (args) => call(transport, SectionWorkspace, "log_missing_item", args),
     setSectionPublishable: (args) => call(transport, SectionWorkspace, "set_section_publishable", args),
     operationsOverview: (args) => call(transport, OperationsOverview, "operations_overview", args),

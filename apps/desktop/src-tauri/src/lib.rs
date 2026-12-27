@@ -16,6 +16,7 @@
 pub mod analytics;
 pub mod app;
 pub mod app_lock;
+pub mod bid_control;
 pub mod bid_pack;
 pub mod ceremonies;
 pub mod diagnostics;
