@@ -1,0 +1,156 @@
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { CoreRefusal } from "../../bindings/api";
+import type { AuthorityDesk, FinalPolish, ReqId, SuggestionDraft, TenderId } from "../../bindings/schema";
+import { useApi } from "../../shared/core";
+import { asLanguage, formatCount } from "../../shared/i18n/format";
+import { Button } from "../../shared/ui/button";
+import { Field, SelectInput } from "../../shared/ui/field";
+import { AiDraftIcon } from "../../shared/ui/icons";
+import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
+import { Panel } from "../../shared/ui/panel";
+
+type Requirement = AuthorityDesk["requirements"][number];
+type SuggestionId = FinalPolish["suggestions"][number]["suggestion_id"];
+type Finding = Extract<SuggestionDraft["outcome"], { result: "gap" }>["findings"][number];
+
+/** A requirement that has one of these gets no second text, because both would go into the bid. */
+const isUsable = (item: FinalPolish["suggestions"][number]) =>
+  item.state === "accepted" || item.state === "passed_checks";
+
+function failureText(t: TFunction, error: Error): string {
+  const code = error instanceof CoreRefusal ? error.code : null;
+  if (code === "unavailable") return t("polish.draft.unavailable");
+  return t(code === "refused" ? "polish.draft.refused" : "polish.draft.failed");
+}
+
+function Findings({ findings }: { findings: readonly Finding[] }) {
+  const { t } = useTranslation();
+  if (findings.length === 0) return null;
+  return (
+    <ul className="max-w-[var(--prose-measure)] list-disc pl-5 text-sm">
+      {findings.map((finding) => (
+        <li key={`${finding.kind}:${finding.words ?? ""}`} className="break-words">
+          {t(`polish.draft.finding.${finding.kind}`, { words: finding.words ?? "" })}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Asks the model on this PC for one suggestion at a time (UC-08). It writes for minutes, so what it is doing and
+ * what came of it are still here when the Authority comes back from another screen.
+ */
+export function DraftSuggestionPanel({
+  tenderId,
+  polish,
+  requirements,
+  checking,
+  onCheckAgain,
+  shownId,
+  onShow,
+}: {
+  tenderId: TenderId;
+  polish: FinalPolish;
+  requirements: readonly Requirement[];
+  checking: boolean;
+  onCheckAgain: () => void;
+  /** The suggestion that the Authority is reading. */
+  shownId: SuggestionId | null;
+  onShow: (suggestionId: SuggestionId) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const [chosenId, setChosenId] = useState<ReqId | null>(null);
+
+  const mutationKey = ["draft-suggestion", tenderId];
+  const draft = useMutation({
+    mutationKey,
+    mutationFn: (wanted: Requirement) => api.draftSuggestion({ tenderId, reqId: wanted.req_id }),
+    onSuccess: ({ polish: updated }) => queryClient.setQueryData(["final-polish", tenderId], updated),
+  });
+  const last = useMutationState({
+    filters: { mutationKey },
+    select: ({ state }) => ({
+      status: state.status,
+      error: state.error,
+      outcome: (state.data as SuggestionDraft | undefined)?.outcome,
+      wanted: state.variables as Requirement | undefined,
+    }),
+  }).at(-1);
+
+  const placeOf = (r: Requirement) =>
+    r.clause_ref === null
+      ? t("sourceViewer.pageOnly", { page: formatCount(r.page, lng) })
+      : t("explain.clause", { clause: r.clause_ref, page: formatCount(r.page, lng) });
+  const place = last?.wanted ? placeOf(last.wanted) : "";
+
+  const covered = new Set(polish.suggestions.filter(isUsable).map((item) => item.req_id));
+  const open = requirements.filter((r) => !covered.has(r.req_id));
+  const chosen = open.find((r) => r.req_id === chosenId) ?? open[0];
+  const running = last?.status === "pending";
+
+  // It never takes the place of the one on show: the next press of "A" would accept a text that nobody read (C-10).
+  const outcome = running ? undefined : last?.outcome;
+  const ready =
+    outcome?.result === "suggested"
+      ? polish.suggestions.find((item) => item.suggestion_id === outcome.suggestion_id)
+      : undefined;
+
+  let notice: string | null = null;
+  if (running) notice = t("polish.draft.running", { place });
+  else if (last?.outcome?.result === "suggested") notice = t("polish.draft.ready", { place });
+  else if (last?.outcome) notice = t(`polish.draft.gap.${last.outcome.reason}`, { place });
+
+  return (
+    <Panel title={t("polish.draft.title")}>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("polish.draft.body")}</p>
+      {!polish.local_ai && (
+        <>
+          <p className="max-w-[var(--prose-measure)] text-sm">{t("polish.draft.notRunning")}</p>
+          <Button onClick={onCheckAgain} disabled={checking}>
+            {t("polish.draft.checkAgain")}
+          </Button>
+        </>
+      )}
+      {polish.local_ai && chosen === undefined && <p className="text-sm">{t("polish.draft.noneLeft")}</p>}
+      {polish.local_ai && chosen !== undefined && (
+        <form
+          className="flex flex-col items-start gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!running) draft.mutate(chosen);
+          }}
+        >
+          <Field label={t("polish.draft.requirement")}>
+            <SelectInput value={chosen.req_id} onChange={(event) => setChosenId(event.target.value as ReqId)}>
+              {open.map((r) => (
+                <option key={r.req_id} value={r.req_id}>
+                  {placeOf(r)}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+          <blockquote className="max-w-[var(--prose-measure)] border-rule-strong border-l-2 pl-3 text-sm">
+            {chosen.quote}
+          </blockquote>
+          <Button type="submit" disabled={running}>
+            <AiDraftIcon />
+            {t("polish.draft.button")}
+          </Button>
+        </form>
+      )}
+      <StatusRegion message={notice} />
+      {ready !== undefined && ready.suggestion_id !== shownId && (
+        <Button onClick={() => onShow(ready.suggestion_id)}>{t("polish.draft.show")}</Button>
+      )}
+      {!running && last?.outcome?.result === "gap" && <Findings findings={last.outcome.findings} />}
+      <InlineAlert message={last?.error ? failureText(t, last.error) : null} />
+    </Panel>
+  );
+}

@@ -80,6 +80,7 @@ it.
 | [ADR-0067](ADR-0067-the-worker-carries-the-models-that-read-a-pdf-and-downloads-none.md) | The worker carries the models that read a PDF, and downloads none | accepted | lead, not reviewed |
 | [ADR-0068](ADR-0068-each-owner-answers-a-release-and-one-section-sent-back-opens-the-bid-again.md) | Each owner answers a release, and one section sent back opens the bid again | accepted | lead, not reviewed |
 | [ADR-0069](ADR-0069-the-people-who-run-the-bid-steer-its-open-work-from-the-screens-that-show-it.md) | The people who run the bid steer its open work from the screens that show it | accepted | lead, not reviewed |
+| [ADR-0070](ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md) | Final Polish drafts one suggestion at a time, from the Authority's own files | accepted | lead, not reviewed |
 
 ## Write a new record
 

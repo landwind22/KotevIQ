@@ -16,6 +16,7 @@ pub mod pipeline;
 mod prose;
 pub mod verify;
 
-pub use facts::{Fact, FactKey, facts};
+pub use facts::{Fact, FactKey, StatedDates, facts, stated_dates};
 pub use pipeline::{Candidate, Gap, GapReason, PolishError, PolishRequest, Polished, polish};
+pub use prose::same_name;
 pub use verify::{Cited, Finding, Verdict, verify};

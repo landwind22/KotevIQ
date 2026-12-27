@@ -55,6 +55,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 18 | `0018_library_handover_pages.sql` | The installed library, Proven Set hand-overs and the pages of a tender document |
 | 19 | `0019_signed_team_files.sql` | The signed status switch, and hand-overs keyed by holder and ID |
 | 20 | `0020_bid_pack.sql` | `release_file` accepts a zip, the bid pack |
+| 21 | `0021_suggestion_passages.sql` | `suggestion_source` keeps the name of the file and the passage that a suggestion was checked against (ADR-0070) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -123,7 +124,7 @@ Nothing in these tables is synced.
 | Table | Key | Holds |
 |---|---|---|
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
-| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09) |
+| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09), each source with its file name and passage |
 | `notification` | `notification_id`; unique `dedupe_key` | One reminder row per slot and generation: the deadline it was planned for, its status, and `claimed_at` exactly when it is being sent or `retry_at` exactly when it failed. No message text: the message is built from the tender at send time (C-12, ADR-0029) |
 | `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address. The Authority PC and the named standby PC also publish those external attempts, signed, into the shared Work Pack folder |
 | `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app. A tick records each ntfy sequence ID and calendar UID, and a moved deadline withdraws them (`e_02_a_staged_copy_is_recorded_and_withdrawn_when_the_row_is_cancelled`) |

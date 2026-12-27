@@ -448,6 +448,39 @@
     },
     "oversightTitle": "Vous décidez de chaque suggestion",
     "oversightBody": "L’IA a rédigé chaque insertion ci-dessous. Vérifiez sa source avant de l’accepter. Rien n’entre dans l’offre sans votre accord, et une suggestion dont un contrôle a échoué ou sans source ne peut pas être acceptée.",
+    "draft": {
+      "title": "Demander une suggestion",
+      "body": "L’IA de ce PC cherche dans vos propres fichiers les passages qui répondent à une exigence et en tire une insertion. Les documents des appels d’offres présents dans KotevIQ ne servent jamais de preuve.",
+      "requirement": "Exigence",
+      "button": "Rédiger une suggestion",
+      "running": "{{place}} : l’IA rédige. Cela peut prendre quelques minutes ; vous pouvez continuer à travailler.",
+      "ready": "{{place}} : une suggestion est prête. Vérifiez sa source avant de l’accepter.",
+      "noneLeft": "Chaque exigence a une suggestion acceptée ou prête à trancher.",
+      "notRunning": "L’IA de ce PC n’est pas en marche et ne peut pas rédiger. Si ses fichiers de modèle sont installés, elle démarre avec KotevIQ et est prête après une minute environ.",
+      "checkAgain": "Vérifier de nouveau",
+      "gap": {
+        "no_matching_files": "{{place}} : rien dans vos fichiers ne correspond. Dans Opérations, ajoutez le dossier d’offres passées qui contient la preuve, puis réessayez.",
+        "no_answer_in_files": "{{place}} : vos fichiers ne répondent pas à cette exigence ; rien n’a été rédigé.",
+        "unusable_reply": "{{place}} : l’IA n’a pas donné de réponse utilisable. Réessayez.",
+        "failed_checks": "{{place}} : le texte a échoué à un contrôle et a été écarté."
+      },
+      "finding": {
+        "not_in_source": "« {{words}} » ne figure pas dans le fichier cité.",
+        "conflicts_with_draft": "« {{words}} » diffère d’un brouillon de section.",
+        "names_other_client": "Il nomme un autre client : {{words}}.",
+        "personal_data": "Il contient une adresse e-mail.",
+        "no_source": "Il ne cite aucun fichier.",
+        "old_price": "Le prix « {{words}} » vient d’un fichier trop ancien ou sans date.",
+        "old_headcount": "L’effectif « {{words}} » vient d’un fichier trop ancien ou sans date.",
+        "old_certificate": "Le certificat « {{words}} » a expiré, ou son fichier est trop ancien ou sans date.",
+        "old_project_value": "La valeur de projet « {{words}} » vient d’un fichier trop ancien ou sans date.",
+        "source_ended": "Une source indique « {{words}} » comme dernier jour. Ce jour est passé, ou sa date n’est pas claire."
+      },
+      "unavailable": "L’IA de ce PC n’a pas répondu à temps ou s’est arrêtée. Réessayez, ou redémarrez KotevIQ.",
+      "refused": "Rien n’a été rédigé. L’exigence a déjà une suggestion, ou l’offre a été diffusée.",
+      "failed": "Rien n’a été rédigé. Réessayez.",
+      "show": "Afficher la suggestion"
+    },
     "aiBadge": "Suggestion rédigée par IA",
     "filterLabel": "Filtre de file",
     "filterAll": "Toutes les suggestions",
@@ -461,9 +494,10 @@
     "shortcutsHint": "J/K suivante ou précédente · A accepter · R rejeter · S ouvrir la source",
     "queueTitle": "Suggestions à décider",
     "queueEmpty": "Aucune suggestion pour ce filtre.",
+    "queueNone": "Il n’y a pas encore de suggestion.",
     "inspectorTitle": "Examiner cette suggestion",
     "selectPrompt": "Sélectionnez une suggestion dans la file pour inspecter ses contrôles et ses sources.",
-    "beforeLabel": "Extrait actuel du brouillon",
+    "beforeLabel": "Ce que demande l’appel d’offres",
     "afterLabel": "Insertion proposée",
     "checksTitle": "Contrôles",
     "checks": {
@@ -472,6 +506,10 @@
       "consistency": "Cohérence",
       "coverage": "Couverture source"
     },
+    "checksClients": "Le contrôle de confidentialité connaît les adresses e-mail et les acheteurs des autres appels d’offres dans KotevIQ. Cherchez vous-même les noms d’autres clients.",
+    "whoseDocument": "KotevIQ ne sait pas à qui appartient ce document. Vérifiez qu’il concerne votre organisation, et non un partenaire, un fournisseur ou un client.",
+    "passageGone": "KotevIQ n’a plus le texte de cette source.",
+    "checksUnread": "Le contrôle de cohérence ne peut pas lire les brouillons de {{sections}}, car ce sont des fichiers. Comparez vous-même le texte avec eux.",
     "checkPass": "Validé",
     "checkFail": "Échec",
     "sourcesTitle": "Sources",
@@ -479,6 +517,11 @@
     "blockedNotice": "Ne peut pas être acceptée : {{reason}}",
     "accept": "Accepter l’insertion",
     "reject": "Rejeter l’insertion",
+    "takeBack": "Revenir sur la décision",
+    "decisionsStand": "L’offre est diffusée : ses suggestions ne peuvent plus changer.",
+    "clauseReplaced": "L’appel d’offres a remplacé ou retiré cette clause. L’offre ne contient pas ce texte, et il n’y a plus rien à trancher.",
+    "decideFailed": "Votre décision n’a pas été enregistrée. Réessayez.",
+    "takeBackFailed": "La décision n’a pas été annulée. L’exigence a peut-être déjà une autre suggestion.",
     "decidedBy": "{{decision}} par {{person}} à {{time}}",
     "decisionWord": {
       "accepted": "Acceptée",
@@ -490,13 +533,15 @@
       "failed_checks": "Bloquée (contrôles en échec)",
       "accepted": "Acceptée",
       "rejected": "Rejetée",
-      "released": "Diffusée"
+      "released": "Diffusée",
+      "clause_replaced": "Clause remplacée"
     },
     "announced": {
       "accepted": "Suggestion acceptée pour la clause {{clause}}.",
       "rejected": "Suggestion rejetée pour la clause {{clause}}.",
       "refused": "Cette suggestion ne peut pas être acceptée. Les quatre contrôles doivent réussir et au moins une source doit être citée.",
-      "released": "Offre approuvée et diffusée par l’Autorité."
+      "released": "Offre approuvée et diffusée par l’Autorité.",
+      "takenBack": "Décision annulée pour la clause {{clause}}. La suggestion attend de nouveau une décision."
     },
     "releaseSection": "Diffuser l’offre",
     "releaseBlocked": "Conditions obligatoires ouvertes : {{n}}. Réglez-les toutes avant de diffuser l’offre.",

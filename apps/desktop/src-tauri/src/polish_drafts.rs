@@ -1,0 +1,283 @@
+//! Final Polish asks the local model for one suggestion at a time, from the files that this PC indexed for the
+//! Authority, and the Authority can take a decision back until the release (UC-08, FR-34, C-09, C-10, ADR-0070).
+
+use std::collections::BTreeSet;
+use std::sync::PoisonError;
+use std::time::Duration;
+
+use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _};
+use kotev_domain::audit::AuditEntry;
+use kotev_domain::ids::{ReqId, SuggestionId, WorkpackId};
+use kotev_domain::policy::DatedFact;
+use kotev_domain::state::TenderState;
+use kotev_domain::suggestion::Origin;
+use kotev_domain::tender::{NonEmptyText, Requirement, Sha256Hex, TenderStatus};
+use kotev_heritage::hybrid_search;
+use kotev_polish::pipeline::MAX_CANDIDATES;
+use kotev_polish::{Candidate, Finding, GapReason, PolishError, PolishRequest, Polished, polish, same_name};
+use kotev_store::{IndexedChunk, StoredSuggestion, SuggestionDecision};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+use crate::analytics::TelemetryGenerator;
+use crate::app::App;
+use crate::error::{CommandError, ErrorCode};
+use crate::views::{FinalPolishView, clause_stands, polish_round};
+
+const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
+const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
+const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
+const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
+
+/// A laptop without a GPU was measured at 15 to 67 seconds for a usual request. The largest one takes about
+/// five minutes at the slowest speed seen.
+const DRAFT_TIMEOUT: Duration = Duration::from_mins(6);
+/// The search reads this many passages. Those that prove nothing are left out before the best go to the model.
+const SEARCHED: u32 = 20;
+
+/// What came of asking for a suggestion, and Final Polish as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestionDraftView {
+    pub polish: FinalPolishView,
+    pub outcome: DraftOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum DraftOutcome {
+    Suggested {
+        suggestion_id: SuggestionId,
+    },
+    /// Nothing was kept. The findings are there when a drafted text failed a check.
+    Gap {
+        reason: &'static str,
+        findings: Vec<DraftFinding>,
+    },
+}
+
+/// One thing that a discarded text got wrong, in the words it used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DraftFinding {
+    pub kind: &'static str,
+    pub words: Option<String>,
+}
+
+impl From<GapReason> for DraftOutcome {
+    fn from(reason: GapReason) -> Self {
+        let (reason, findings) = match reason {
+            GapReason::NoProvenContent => ("no_matching_files", Vec::new()),
+            GapReason::NoAnswerInSources => ("no_answer_in_files", Vec::new()),
+            GapReason::ReplyRejected | GapReason::NoSourceCited | GapReason::CitedUnknownSource => {
+                ("unusable_reply", Vec::new())
+            }
+            GapReason::FailedChecks(verdict) => {
+                ("failed_checks", verdict.findings.into_iter().map(DraftFinding::from).collect())
+            }
+        };
+        Self::Gap { reason, findings }
+    }
+}
+
+impl From<Finding> for DraftFinding {
+    fn from(finding: Finding) -> Self {
+        let (kind, words) = match finding {
+            Finding::NotInSource { fact } => ("not_in_source", Some(fact)),
+            Finding::ConflictsWithDraft { fact } => ("conflicts_with_draft", Some(fact)),
+            Finding::NamesOtherClient { name } => ("names_other_client", Some(name)),
+            Finding::PersonalData => ("personal_data", None),
+            Finding::Stale { fact, kind: DatedFact::Prices } => ("old_price", Some(fact)),
+            Finding::Stale { fact, kind: DatedFact::Headcount } => ("old_headcount", Some(fact)),
+            Finding::Stale { fact, kind: DatedFact::Certificates } => ("old_certificate", Some(fact)),
+            Finding::Stale { fact, kind: DatedFact::ProjectValues } => ("old_project_value", Some(fact)),
+            Finding::Ended { until } => ("source_ended", Some(until)),
+            Finding::NoSource => ("no_source", None),
+        };
+        Self { kind, words }
+    }
+}
+
+/// Suggestions are asked for, decided on and taken back until the bid is released. A decision made later would
+/// say that a text is in a bid pack that does not hold it.
+pub(crate) fn require_before_release(state: &TenderState) -> Result<(), CommandError> {
+    match state.tender.as_ref().ok_or(NOT_FOUND)?.status {
+        TenderStatus::Draft | TenderStatus::Open | TenderStatus::WithAuthority => Ok(()),
+        TenderStatus::Approved | TenderStatus::Submitted | TenderStatus::Closed | TenderStatus::Shredded => {
+            Err(REFUSED)
+        }
+    }
+}
+
+/// Whether a requirement has a suggestion that is accepted or can be. Another one would put two texts in the bid.
+fn has_a_usable_one(stored: &[StoredSuggestion], req_id: ReqId) -> bool {
+    stored.iter().filter(|s| s.req_id == req_id).any(|s| match s.decision {
+        SuggestionDecision::Accepted => true,
+        SuggestionDecision::Proposed => s.checks.all_passed() && !s.sources.is_empty(),
+        SuggestionDecision::Rejected => false,
+    })
+}
+
+fn anchor_of(requirement: &Requirement) -> Result<NonEmptyText, CommandError> {
+    let place = match &requirement.clause_ref {
+        Some(clause) => format!("Clause {clause}"),
+        None => format!("Page {}", requirement.page.get()),
+    };
+    NonEmptyText::new(&place).map_err(|_| INVALID)
+}
+
+impl App {
+    /// Asks the local model for one suggestion. It runs for a minute or more on a PC without a GPU.
+    pub fn draft_suggestion(&self, tender_id: WorkpackId, req_id: ReqId) -> Result<SuggestionDraftView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let model = self.generator_client(DRAFT_TIMEOUT).ok_or(UNAVAILABLE)?;
+        let (state, requirement) = self.wants_a_suggestion(tender_id, req_id)?;
+        let elsewhere = self.known_tenders(tender_id, &state)?;
+        let passages = self.own_passages(requirement.quote.as_str(), &elsewhere.documents)?;
+        let candidates = passages.iter().map(candidate).collect::<Result<Vec<_>, _>>()?;
+        let request = PolishRequest {
+            req_id,
+            round: polish_round(&state),
+            requirement: requirement.quote.as_str(),
+            anchor: &anchor_of(&requirement)?,
+            candidates: &candidates,
+            draft: &self.draft_texts(tender_id, &state)?.texts.join("\n"),
+            other_clients: &elsewhere.other_buyers,
+            policy: &self.store.org_policy()?,
+            today: state.today(self.clock.now()),
+        };
+        let measured = TelemetryGenerator::new(&model, self);
+        let outcome = match polish(&request, &measured, self.ids.as_ref()) {
+            // Minutes have passed. The index may be wiped by now, and a suggestion keeps passages of it.
+            Ok(Polished::Suggested(_)) if !self.still_indexed(&passages)? => GapReason::NoProvenContent.into(),
+            Ok(Polished::Suggested(suggestion)) => {
+                let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
+                // The bid may be released by now, or the same press came twice.
+                self.wants_a_suggestion(tender_id, req_id)?;
+                self.save_suggestion(tender_id, &suggestion)?;
+                self.audit_suggestion("SuggestionDrafted", suggestion.suggestion_id)?;
+                DraftOutcome::Suggested { suggestion_id: suggestion.suggestion_id }
+            }
+            Ok(Polished::Gap(gap)) => gap.reason.into(),
+            // Whatever the model server answered, its refusal is no refusal of this PC, such as the lock.
+            Err(PolishError::Generator(_)) => return Err(UNAVAILABLE),
+            Err(PolishError::Domain(_)) => return Err(INVALID),
+        };
+        Ok(SuggestionDraftView { polish: self.final_polish(tender_id)?, outcome })
+    }
+
+    /// Takes back what the Authority decided on a suggestion, which then waits for a decision again.
+    pub fn take_back_suggestion(
+        &self,
+        tender_id: WorkpackId,
+        suggestion_id: SuggestionId,
+    ) -> Result<FinalPolishView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, state) = self.tender(tender_id)?;
+        require_before_release(&state)?;
+        let stored = self.store.suggestions_for_tender(tender_id)?;
+        let item = stored.iter().find(|s| s.suggestion_id == suggestion_id).ok_or(NOT_FOUND)?;
+        if !clause_stands(&state, item.req_id) {
+            return Err(REFUSED);
+        }
+        // A rejected text may have been replaced since, and the bid takes one text for a requirement.
+        if item.decision == SuggestionDecision::Rejected && has_a_usable_one(&stored, item.req_id) {
+            return Err(REFUSED);
+        }
+        if !self.store.take_back_suggestion_decision(suggestion_id)? {
+            return Err(REFUSED);
+        }
+        self.audit_suggestion("SuggestionDecisionTakenBack", suggestion_id)?;
+        self.final_polish(tender_id)
+    }
+
+    pub(crate) fn audit_suggestion(&self, event_type: &str, suggestion_id: SuggestionId) -> Result<(), CommandError> {
+        let object_id = suggestion_id.to_string();
+        let payload_hash = Sha256Hex::parse(&hex::encode(Sha256::digest(object_id.as_bytes()))).map_err(|_| INVALID)?;
+        let _ = self.store.append(AuditEntry {
+            ts: self.clock.now(),
+            actor_key_id: self.actor()?.key_id,
+            event_type: NonEmptyText::new(event_type).map_err(|_| INVALID)?,
+            object_id: Some(object_id),
+            payload_hash,
+        });
+        Ok(())
+    }
+
+    fn wants_a_suggestion(
+        &self,
+        tender_id: WorkpackId,
+        req_id: ReqId,
+    ) -> Result<(TenderState, Requirement), CommandError> {
+        let (_, state) = self.tender(tender_id)?;
+        require_before_release(&state)?;
+        let requirement = state.requirements.get(&req_id).filter(|r| r.is_live()).cloned().ok_or(NOT_FOUND)?;
+        if has_a_usable_one(&self.store.suggestions_for_tender(tender_id)?, req_id) {
+            return Err(REFUSED);
+        }
+        Ok((state, requirement))
+    }
+
+    fn known_tenders(&self, tender_id: WorkpackId, state: &TenderState) -> Result<KnownTenders, CommandError> {
+        let mut known = KnownTenders { documents: document_hashes(state), other_buyers: Vec::new() };
+        let buyer = state.tender.as_ref().and_then(|t| t.buyer.as_deref());
+        for other in self.workpacks()?.into_iter().filter(|id| *id != tender_id) {
+            // One tender that cannot be read stops the work on no other.
+            let Ok(view) = self.service.view(other) else { continue };
+            known.documents.extend(document_hashes(&view.state));
+            let name = view.state.tender.and_then(|t| t.buyer).filter(|name| !name.trim().is_empty());
+            known.other_buyers.extend(name.filter(|name| buyer.is_none_or(|ours| !same_name(ours, name))));
+        }
+        Ok(known)
+    }
+
+    /// The best passages of the organisation's own files on this PC. A tender says what a bidder must hold, which
+    /// proves nothing about this one, so the documents of every tender that this PC knows are left out. Nothing
+    /// says whose document another file is, so the screen asks the Authority to look (G-31).
+    fn own_passages(&self, query: &str, tenders: &BTreeSet<Sha256Hex>) -> Result<Vec<IndexedChunk>, CommandError> {
+        let embedder = self.embedder_client();
+        let by_meaning = embedder
+            .as_ref()
+            .and_then(|client| hybrid_search(self.store.as_ref(), Some(client as &dyn Embedder), query, SEARCHED).ok());
+        let hits = match by_meaning {
+            Some(hits) => hits,
+            None => hybrid_search(self.store.as_ref(), None, query, SEARCHED)?,
+        };
+        let rowids: Vec<i64> = hits.iter().map(|hit| hit.chunk_rowid).collect();
+        let mut chunks = self.store.load_chunks(&rowids)?;
+        let own = rowids.iter().filter_map(|rowid| chunks.remove(rowid));
+        Ok(own.filter(|chunk| !tenders.contains(&chunk.sha256)).take(MAX_CANDIDATES).collect())
+    }
+
+    fn still_indexed(&self, passages: &[IndexedChunk]) -> Result<bool, CommandError> {
+        let rowids: Vec<i64> = passages.iter().map(|passage| passage.chunk_rowid).collect();
+        let now = self.store.load_chunks(&rowids)?;
+        Ok(passages.iter().all(|passage| now.get(&passage.chunk_rowid) == Some(passage)))
+    }
+}
+
+fn candidate(passage: &IndexedChunk) -> Result<Candidate, CommandError> {
+    Ok(Candidate {
+        source_ref: NonEmptyText::new(&passage.file_id.to_string()).map_err(|_| INVALID)?,
+        title: NonEmptyText::new(&passage.file_name).map_err(|_| INVALID)?,
+        text: passage.text.clone(),
+        page: passage.page,
+        doc_date: passage.doc_date,
+        origin: Origin::OwnRecord,
+    })
+}
+
+/// What the tenders on this PC say that a suggestion must not repeat.
+struct KnownTenders {
+    documents: BTreeSet<Sha256Hex>,
+    /// The confidentiality check looks for these. It knows no client that never had a tender on this PC.
+    other_buyers: Vec<String>,
+}
+
+fn document_hashes(state: &TenderState) -> BTreeSet<Sha256Hex> {
+    state.documents.values().map(|doc| doc.sha256.clone()).collect()
+}

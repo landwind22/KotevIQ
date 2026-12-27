@@ -4,6 +4,7 @@
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::time::Duration;
 
 use kotev_app::ports::{DocumentParser, ParsedDocument, ParsedPage};
 use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, RequirementOverridden};
@@ -511,10 +512,8 @@ impl App {
         } else {
             DocKind::Main
         };
-        let generator = self.generator_client();
-        let telemetry = generator
-            .as_ref()
-            .map(|g| TelemetryGenerator::new(g, self.store.as_ref(), "Qwen3-8B-Q4_K_M.gguf", self.clock.now()));
+        let generator = self.generator_client(Duration::from_secs(60));
+        let telemetry = generator.as_ref().map(|g| TelemetryGenerator::new(g, self));
         let (doc_id, added, superseded) = self.ingest_tender_document(
             tender_id,
             name.clone(),

@@ -83,6 +83,8 @@ const ARGUMENTS = {
   readiness_detail: { tenderId: isSha256Hex },
   final_polish: { tenderId: isSha256Hex },
   decide_suggestion: { tenderId: isSha256Hex, suggestionId: isId, accepted: isBool },
+  draft_suggestion: { tenderId: isSha256Hex, reqId: isId },
+  take_back_suggestion: { tenderId: isSha256Hex, suggestionId: isId },
   release_bid: { tenderId: isSha256Hex },
   review_release: { tenderId: isSha256Hex, sectionId: isId, approvalId: isId, accepted: isBool },
   save_bid_pack: { tenderId: isSha256Hex },

@@ -66,20 +66,19 @@ impl Store {
             None => ("proposed", None),
         };
         // Deduplicate by (source_ref, page) to match the primary key and reject path separators (C-19).
-        let mut unique_sources: BTreeMap<SourceKey<'_>, SourceMeta> = BTreeMap::new();
+        let mut unique_sources: BTreeMap<SourceKey<'_>, SourceMeta<'_>> = BTreeMap::new();
         for source in &suggestion.sources {
             let src_ref = source.source_ref.as_str();
             if src_ref.contains('/') || src_ref.contains('\\') {
                 return Err(PortError::new(PortErrorKind::Invalid, "a source reference cannot hold a path"));
             }
             let key = (src_ref, source.page.map(PageNo::get));
-            unique_sources
-                .entry(key)
-                .and_modify(|(date, stale)| {
-                    *date = (*date).or(source.doc_date);
-                    *stale |= source.stale;
-                })
-                .or_insert((source.doc_date, source.stale));
+            let meta = unique_sources.entry(key).or_default();
+            meta.title = meta.title.or(source.title.as_ref().map(NonEmptyText::as_str));
+            meta.doc_date = meta.doc_date.or(source.doc_date);
+            meta.stale |= source.stale;
+            let passage = source.passage.as_ref().map(NonEmptyText::as_str);
+            meta.passages.extend(passage.filter(|text| !meta.passages.contains(text)));
         }
         let id = suggestion.suggestion_id.to_string();
         self.with_conn(|conn| {
@@ -105,11 +104,12 @@ impl Store {
                 ],
             )
             .map_err(db("save a suggestion"))?;
-            for ((src_ref, page), (doc_date, stale)) in unique_sources {
+            for ((src_ref, page), SourceMeta { title, doc_date, stale, passages }) in unique_sources {
+                let passage = (!passages.is_empty()).then(|| passages.join("\n\n"));
                 tx.execute(
-                    "INSERT INTO suggestion_source (suggestion_id, source_ref, page, doc_date, stale)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, src_ref, page, doc_date.map(|d| d.to_string()), i64::from(stale)],
+                    "INSERT INTO suggestion_source (suggestion_id, source_ref, page, doc_date, stale, title, passage)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, src_ref, page, doc_date.map(|d| d.to_string()), i64::from(stale), title, passage],
                 )
                 .map_err(db("save a suggestion source"))?;
             }
@@ -151,7 +151,7 @@ impl Store {
             }
             let mut src_stmt = conn
                 .prepare_cached(
-                    "SELECT ss.suggestion_id, ss.source_ref, ss.page, ss.doc_date, ss.stale
+                    "SELECT ss.suggestion_id, ss.source_ref, ss.page, ss.doc_date, ss.stale, ss.title, ss.passage
                      FROM suggestion_source ss
                      JOIN suggestion s ON s.suggestion_id = ss.suggestion_id
                      WHERE s.tender_id = ?1
@@ -167,16 +167,21 @@ impl Store {
                         row.get::<_, Option<u32>>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, i64>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
                     ))
                 })
                 .map_err(db("list suggestion sources"))?;
             for src_row in src_rows {
-                let (sid, source_ref, page, doc_date, stale) = src_row.map_err(db("read a suggestion source"))?;
+                let (sid, source_ref, page, doc_date, stale, title, passage) =
+                    src_row.map_err(db("read a suggestion source"))?;
                 sources_by_id.entry(sid).or_default().push(SuggestionSource {
                     source_ref: NonEmptyText::new(&source_ref).map_err(|_| corrupt())?,
+                    title: title.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
                     page: page.and_then(PageNo::new),
                     doc_date: doc_date.as_deref().map(str::parse::<PlainDate>).transpose().map_err(|_| corrupt())?,
                     stale: stale != 0,
+                    passage: passage.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
                 });
             }
             let mut out = Vec::with_capacity(rows.len());
@@ -223,10 +228,32 @@ impl Store {
             Ok(changed == 1)
         })
     }
+
+    /// Takes the Authority's decision back, so the suggestion waits for one again. False when none was made.
+    pub fn take_back_suggestion_decision(&self, suggestion_id: SuggestionId) -> PortResult<bool> {
+        self.with_conn(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE suggestion SET decision = 'proposed', decided_at = NULL
+                     WHERE suggestion_id = ?1 AND decision <> 'proposed'",
+                    [suggestion_id.to_string()],
+                )
+                .map_err(db("take back a suggestion decision"))?;
+            Ok(changed == 1)
+        })
+    }
 }
 
 type SourceKey<'a> = (&'a str, Option<u32>);
-type SourceMeta = (Option<PlainDate>, bool);
+
+/// What the passages from one page of one file have in common, and the passages.
+#[derive(Default)]
+struct SourceMeta<'a> {
+    title: Option<&'a str>,
+    doc_date: Option<PlainDate>,
+    stale: bool,
+    passages: Vec<&'a str>,
+}
 
 struct SuggestionRow {
     sid: String,

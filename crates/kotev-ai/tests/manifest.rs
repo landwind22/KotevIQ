@@ -103,7 +103,7 @@ fn the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_mod
         .map(OsString::from)
         .chain([file.path().as_os_str().to_owned()])
         .chain(
-            ["--no-webui", "-np", "1", "-c", "2048", "-fa", "on", "-t", "8", "-tb", "10", "--reasoning", "off"]
+            ["--no-webui", "-np", "1", "-c", "4096", "-fa", "on", "-t", "8", "-tb", "10", "--reasoning", "off"]
                 .into_iter()
                 .map(OsString::from),
         )

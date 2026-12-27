@@ -646,7 +646,12 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
   };
 }
 
-export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFinalPolish {
+export function sampleFinalPolish(
+  ids: SampleIds,
+  tenderTitle: string,
+  requirements: { req_id: string; quote: string }[],
+): WireFinalPolish {
+  const quoteOf = (reqId: string) => requirements.find((q) => q.req_id === reqId)?.quote ?? tenderTitle;
   const { req: r, suggestion: sg } = ids;
   return {
     tender_id: ids.tender,
@@ -667,7 +672,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         department: "core_technical",
         round: 1,
         anchor: "Section 7.1 — Route Survey & Geotechnical Investigation",
-        original_excerpt: "The contractor will carry out a geotechnical survey along the pipeline corridor.",
+        original_excerpt: quoteOf(r.routeSurvey),
         text: "The contractor will execute an RTK-GNSS corridor survey paired with cone penetration test (CPT) boreholes at 500 m intervals and dedicated HDD crossing soil profiling, matching the methodology completed on the Obiafu-Obrikom 2025 loop.",
         origin: "own_record",
         external_meta: null,
@@ -679,6 +684,8 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
             page: 11,
             doc_date: "2025-11-05",
             stale: false,
+            passage:
+              "The corridor was surveyed with RTK-GNSS. Cone penetration tests were run in boreholes at 500 m intervals, and a soil profile was drawn for each HDD crossing.",
           },
         ],
         checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
@@ -695,7 +702,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         department: "qa_qc",
         round: 1,
         anchor: "Section 5.1 — Mainline Welding Inspection and Test Plan",
-        original_excerpt: "Welding inspection follows standard pipeline quality procedures.",
+        original_excerpt: quoteOf(r.weldingItp),
         text: "All mainline girth welds will be inspected to API 1104 (22nd Edition) acceptance criteria with 100% automated ultrasonic testing (AUT) and mandatory witness hold points prior to field joint coating and lowering-in.",
         origin: "external",
         external_meta: {
@@ -711,6 +718,8 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
             page: 18,
             doc_date: "2021-07-01",
             stale: false,
+            passage:
+              "Girth welds are examined to the acceptance criteria of API 1104 (22nd Edition). Automated ultrasonic testing (AUT) covers 100% of mainline welds, with a witness hold point before field joint coating.",
           },
         ],
         checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
@@ -727,7 +736,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         department: "hse",
         round: 1,
         anchor: "Section 6.2 — Occupational Health and Safety Certification",
-        original_excerpt: "Our ISO 45001:2018 certification is maintained in good standing.",
+        original_excerpt: quoteOf(r.iso45001),
         text: "Our company holds ISO 45001:2018 certificate valid through 31 January 2027 covering all onshore gas pipeline construction activities.",
         origin: "own_record",
         external_meta: null,
@@ -739,6 +748,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
             page: 1,
             doc_date: "2024-02-01",
             stale: true,
+            passage: "ISO 45001:2018. Scope: construction of onshore gas pipelines. Valid through 31 January 2027.",
           },
         ],
         checks: { freshness: false, confidentiality: true, consistency: true, coverage: true },
@@ -756,7 +766,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         department: "legal_hr_national_content",
         round: 1,
         anchor: "Section 8.2 — Nigerian Content Execution Plan",
-        original_excerpt: "A project-specific Nigerian Content Plan will be submitted.",
+        original_excerpt: quoteOf(r.ncdmbPlan),
         text: "As committed on our 2025 Northern Corridor Gas contract for Trans-Sahel Energy, we allocate 78% Nigerian engineering hours to local sub-vendors.",
         origin: "own_record",
         external_meta: null,
@@ -768,6 +778,8 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
             page: 5,
             doc_date: "2025-07-19",
             stale: false,
+            passage:
+              "Northern Corridor Gas, for Trans-Sahel Energy: 78% of engineering hours were placed with Nigerian sub-vendors.",
           },
         ],
         checks: { freshness: true, confidentiality: false, consistency: true, coverage: true },
@@ -785,7 +797,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         department: "hse",
         round: 1,
         anchor: "Section 6.3 — Five-Year Lost-Time Injury Record",
-        original_excerpt: "LTI statistics for 2022-2026 are being compiled.",
+        original_excerpt: quoteOf(r.ltiStats),
         text: "The company recorded zero lost-time injuries across 5.4 million pipeline work-hours over the past five calendar years.",
         origin: "own_record",
         external_meta: null,
@@ -805,7 +817,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
         department: "qa_qc",
         round: 1,
         anchor: "Section 5.1 — Qualified WPS and PQR Register",
-        original_excerpt: "Qualified WPS and PQR records are enclosed.",
+        original_excerpt: quoteOf(r.wpsPqr),
         text: "Eighteen API 1104-qualified Welding Procedure Specifications (WPS-PL-001 through WPS-PL-018) and their witnessing PQRs for X65 24-inch pipe are attached in Appendix Q-2.",
         origin: "own_record",
         external_meta: null,
@@ -817,6 +829,8 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
             page: 2,
             doc_date: "2026-06-01",
             stale: false,
+            passage:
+              "Eighteen procedures (WPS-PL-001 to WPS-PL-018) are qualified to API 1104 for X65 24-inch pipe. Each has a witnessed PQR.",
           },
         ],
         checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
@@ -836,6 +850,8 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
       high_override_warning: false,
     },
     bid_pack: null,
+    local_ai: true,
+    unread_drafts: [],
   };
 }
 

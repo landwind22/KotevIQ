@@ -77,6 +77,7 @@ import {
   type SmsRouteKind,
   SourcePage,
   StandbyPc,
+  SuggestionDraft,
   type SuggestionId,
   SyncStatus,
   TakeOverProposal,
@@ -125,6 +126,9 @@ export interface Api {
   readinessDetail(args: { tenderId: TenderId }): Promise<ReadinessDetail>;
   finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
   decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
+  /** Asks the local model for one suggestion. The reply can take minutes on a PC without a GPU. */
+  draftSuggestion(args: { tenderId: TenderId; reqId: ReqId }): Promise<SuggestionDraft>;
+  takeBackSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId }): Promise<FinalPolish>;
   releaseBid(args: { tenderId: TenderId }): Promise<FinalPolish>;
   /** The owner's answer to the release they looked at. `accepted: false` sends it back and opens the tender again. */
   reviewRelease(args: {
@@ -431,6 +435,8 @@ export function createApi(raw: Transport): Api {
     readinessDetail: (args) => call(transport, ReadinessDetail, "readiness_detail", args),
     finalPolish: (args) => call(transport, FinalPolish, "final_polish", args),
     decideSuggestion: (args) => call(transport, FinalPolish, "decide_suggestion", args),
+    draftSuggestion: (args) => call(transport, SuggestionDraft, "draft_suggestion", args),
+    takeBackSuggestion: (args) => call(transport, FinalPolish, "take_back_suggestion", args),
     releaseBid: (args) => call(transport, FinalPolish, "release_bid", args),
     reviewRelease: (args) => call(transport, SectionWorkspace, "review_release", args),
     saveBidPack: (args) => call(transport, BidPackSaved.nullable(), "save_bid_pack", args),

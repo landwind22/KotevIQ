@@ -22,9 +22,13 @@ pub enum Origin {
 pub struct SuggestionSource {
     /// A local file ID or a Reference Library item ID. Never a path.
     pub source_ref: NonEmptyText,
+    /// The name a person knows it by. Never a path.
+    pub title: Option<NonEmptyText>,
     pub page: Option<PageNo>,
     pub doc_date: Option<PlainDate>,
     pub stale: bool,
+    /// The text the suggestion was checked against. It is kept because the file may change later.
+    pub passage: Option<NonEmptyText>,
 }
 
 /// The four checks every suggestion must pass before it can be inserted (FR-34).
@@ -188,6 +192,8 @@ mod tests {
             page: Some(PageNo::MIN),
             doc_date: None,
             stale: false,
+            title: None,
+            passage: None,
         };
         Suggestion::propose(
             Uuid7::from_parts(2, &[2; 10]).into(),

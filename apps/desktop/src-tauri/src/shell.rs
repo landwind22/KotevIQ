@@ -70,22 +70,25 @@ async fn on_core<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
-    run_on_core(core, App::ensure_unlocked, command).await
+    run_on_core(core, App::ensure_unlocked, App::check_unlocked, command).await
 }
 
-/// Asks `gate` first, then runs the command, and notes a failure in the diagnostic log.
+/// Asks `before`, runs the command, and notes a failure in the diagnostic log. A command can run for minutes, so
+/// `after` holds back the reply of one that outlived the lock (FR-74).
 async fn run_on_core<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
-    gate: fn(&App) -> Result<(), CommandError>,
+    before: fn(&App) -> Result<(), CommandError>,
+    after: fn(&App) -> Result<(), CommandError>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
     let app = core.0.clone();
     let name = command_name(&command);
     let ran = tauri::async_runtime::spawn_blocking(move || {
-        gate(&app)?;
-        command(&app).inspect_err(|failure| {
+        before(&app)?;
+        let reply = command(&app).inspect_err(|failure| {
             app.diagnostics().record(Event::CommandFailed { command: name, code: failure.code });
-        })
+        })?;
+        after(&app).map(|()| reply)
     });
     serde_json::to_value(ran.await.map_err(|_| UNAVAILABLE)??).map(WireReply).map_err(|_| INVALID)
 }
@@ -96,7 +99,7 @@ async fn on_core_passive<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
-    run_on_core(core, App::check_unlocked, command).await
+    run_on_core(core, App::check_unlocked, App::check_unlocked, command).await
 }
 
 /// Runs a passcode-lock command even when the application is currently locked (FR-74).
@@ -104,7 +107,7 @@ async fn on_core_allow_locked<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
-    run_on_core(core, |_| Ok(()), command).await
+    run_on_core(core, |_| Ok(()), |_| Ok(()), command).await
 }
 
 /// An ID from the web view is text until it parses here.
@@ -207,6 +210,24 @@ async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<Wi
 async fn final_polish(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.final_polish(tender_id)).await
+}
+
+#[tauri::command]
+async fn draft_suggestion(core: State<'_, Core>, tender_id: String, req_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    on_core(core, move |app| app.draft_suggestion(tender_id, req_id)).await
+}
+
+#[tauri::command]
+async fn take_back_suggestion(
+    core: State<'_, Core>,
+    tender_id: String,
+    suggestion_id: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let suggestion_id: SuggestionId = parse(&suggestion_id)?;
+    on_core(core, move |app| app.take_back_suggestion(tender_id, suggestion_id)).await
 }
 
 #[tauri::command]
@@ -1382,6 +1403,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         readiness_detail,
         final_polish,
         decide_suggestion,
+        draft_suggestion,
+        take_back_suggestion,
         release_bid,
         review_release,
         save_bid_pack,
@@ -1618,9 +1641,15 @@ mod tests {
         assert!(ts.contains("operations_overview"));
         assert!(ts.contains("confirm_or_change_deadline"));
         assert!(ts.contains("release_bid"));
-        for command in
-            ["review_release", "request_missing_item", "waive_missing_item", "move_requirement", "set_milestone"]
-        {
+        for command in [
+            "review_release",
+            "request_missing_item",
+            "waive_missing_item",
+            "move_requirement",
+            "set_milestone",
+            "draft_suggestion",
+            "take_back_suggestion",
+        ] {
             assert!(ts.contains(command), "{command}");
         }
         assert!(ts.contains("rate_heritage_match"));
@@ -1745,6 +1774,28 @@ mod tests {
         .unwrap();
         app.extract_requirements(workpack_id, doc_id, &pages).unwrap();
         (root, app, doc_id.to_string())
+    }
+
+    #[test]
+    fn fr_74_a_reply_that_outlives_the_lock_does_not_reach_the_window() {
+        let (_root, app, _) = enrolled_authority_with_a_tender_page();
+        app.configure_app_lock("correct horse battery", 15).unwrap();
+        let tauri_app = tauri::test::mock_builder().manage(Core(app)).build(tauri::generate_context!()).unwrap();
+        let core = || tauri_app.state::<Core>();
+        let ask = |lock_meanwhile: bool| {
+            let slow = move |app: &App| {
+                if lock_meanwhile {
+                    app.lock_app_now()?;
+                }
+                Ok("tender text")
+            };
+            [
+                tauri::async_runtime::block_on(on_core(core(), slow)).map(|WireReply(reply)| reply),
+                tauri::async_runtime::block_on(on_core_passive(core(), slow)).map(|WireReply(reply)| reply),
+            ]
+        };
+        assert!(ask(false).iter().all(|reply| reply.as_ref().is_ok_and(|text| text == "tender text")));
+        assert!(ask(true).iter().all(|reply| reply.as_ref().is_err_and(|refusal| refusal.code == ErrorCode::Denied)));
     }
 
     #[test]

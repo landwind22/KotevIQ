@@ -1,0 +1,67 @@
+[
+  {
+    "result": "suggested",
+    "suggestion_id": "01a0c450-6f8e-738e-8000-00000000038e"
+  },
+  {
+    "result": "gap",
+    "reason": "no_matching_files",
+    "findings": []
+  },
+  {
+    "result": "gap",
+    "reason": "no_answer_in_files",
+    "findings": []
+  },
+  {
+    "result": "gap",
+    "reason": "unusable_reply",
+    "findings": []
+  },
+  {
+    "result": "gap",
+    "reason": "failed_checks",
+    "findings": [
+      {
+        "kind": "not_in_source",
+        "words": "250 staff"
+      },
+      {
+        "kind": "conflicts_with_draft",
+        "words": "250 staff"
+      },
+      {
+        "kind": "names_other_client",
+        "words": "Harbour Authority"
+      },
+      {
+        "kind": "personal_data",
+        "words": null
+      },
+      {
+        "kind": "source_ended",
+        "words": "31 December 2025"
+      },
+      {
+        "kind": "no_source",
+        "words": null
+      },
+      {
+        "kind": "old_price",
+        "words": "250 staff"
+      },
+      {
+        "kind": "old_headcount",
+        "words": "250 staff"
+      },
+      {
+        "kind": "old_certificate",
+        "words": "250 staff"
+      },
+      {
+        "kind": "old_project_value",
+        "words": "250 staff"
+      }
+    ]
+  }
+]

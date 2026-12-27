@@ -269,12 +269,13 @@ fn ranked(rowids: Vec<i64>) -> Vec<IndexHit> {
 }
 
 impl Store {
-    /// Deletes this PC's heritage index. Tender events stay. A departing key holder uses this
-    /// so a later search on this PC finds nothing (threat model, index wipe).
+    /// Deletes this PC's heritage index, and the passages of it that suggestions keep. Tender events stay. A
+    /// departing key holder uses this so a later search on this PC finds nothing (threat model, index wipe).
     pub fn wipe_heritage_index(&self) -> PortResult<()> {
         self.with_conn(|conn| {
             conn.execute_batch(
-                "DELETE FROM match;
+                "UPDATE suggestion_source SET title = NULL, passage = NULL;
+                 DELETE FROM match;
                  DELETE FROM match_rating;
                  DELETE FROM source_file;",
             )

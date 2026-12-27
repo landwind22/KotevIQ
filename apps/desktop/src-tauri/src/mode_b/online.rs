@@ -620,6 +620,8 @@ impl App {
                 page: Some(PageNo::MIN),
                 doc_date: Some(now.utc_date()),
                 stale: false,
+                title: None,
+                passage: None,
             }],
         );
         suggestion

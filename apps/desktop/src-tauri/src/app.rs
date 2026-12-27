@@ -47,7 +47,6 @@ use kotev_domain::time::{TzName, UtcMillis};
 use kotev_licensing::{
     ActivationChallenge, LicenceError, LicenceStanding, VerifiedLicence, verify as verify_licence_doc,
 };
-use kotev_polish::{PolishError, PolishRequest, Polished};
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{
     AddendumScope, Answer, Extraction, Question, answer as answer_question, diff_addendum, draft_tender_record,
@@ -382,6 +381,12 @@ pub struct App {
     embedder_url: Mutex<Option<String>>,
     generator_url: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
+    /// The generation server answers one request at a time. A request that waited there would use up its own
+    /// time limit, so it waits here.
+    pub(crate) model_turn: Mutex<()>,
+    /// The release reads the accepted suggestions, and the bid is ready a while later. What the Authority decides
+    /// meanwhile, in the other window, waits here and then finds the bid released.
+    pub(crate) bid_text: Mutex<()>,
     worker_command: Option<WorkerCommand>,
     files_without_text: FilesWithoutText,
     require_disk_encryption: bool,
@@ -513,6 +518,8 @@ impl App {
             embedder_url: Mutex::new(embedder_url),
             generator_url: Mutex::new(generator_url),
             mode_a_key: Mutex::new(None),
+            model_turn: Mutex::new(()),
+            bid_text: Mutex::new(()),
             worker_command,
             files_without_text: FilesWithoutText::default(),
             require_disk_encryption,
@@ -1224,23 +1231,6 @@ impl App {
         self.store.save_suggestion_at(workpack_id, suggestion, Some(self.clock.now()))
     }
 
-    /// Runs Final Polish (generate + 4-check verification) for one requirement and persists any
-    /// suggestion that passes into this PC's local store.
-    pub fn polish_requirement(
-        &self,
-        workpack_id: WorkpackId,
-        request: &PolishRequest<'_>,
-        model: &dyn TextGenerator,
-    ) -> Result<Polished, PolishError> {
-        let outcome = kotev_polish::polish(request, model, self.ids.as_ref())?;
-        if let Polished::Suggested(suggestion) = &outcome {
-            self.store
-                .save_suggestion_at(workpack_id, suggestion, Some(self.clock.now()))
-                .map_err(PolishError::Generator)?;
-        }
-        Ok(outcome)
-    }
-
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -1839,10 +1829,11 @@ impl App {
         LlamaClient::new(&url, key, Duration::from_secs(60)).ok()
     }
 
-    pub(crate) fn generator_client(&self) -> Option<LlamaClient> {
+    /// None while no local model runs. `timeout` bounds each whole request.
+    pub(crate) fn generator_client(&self, timeout: Duration) -> Option<LlamaClient> {
         let url = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
         let key = ApiKey::new(self.mode_a_secret()?).ok()?;
-        LlamaClient::new(&url, key, Duration::from_secs(60)).ok()
+        LlamaClient::new(&url, key, timeout).ok()
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {

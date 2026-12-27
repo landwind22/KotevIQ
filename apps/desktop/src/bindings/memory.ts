@@ -33,6 +33,7 @@ import type {
   Session,
   SmsHealth,
   SmsRouteKind,
+  SuggestionDraft,
   SyncStatus,
   TenderOutcome,
   ThisPc,
@@ -47,6 +48,7 @@ type WireDesk = z.input<typeof AuthorityDesk>;
 type WireSection = z.input<typeof SectionWorkspace>;
 type WireReadinessDetail = z.input<typeof ReadinessDetail>;
 type WireFinalPolish = z.input<typeof FinalPolish>;
+type WireDraftGap = Extract<z.input<typeof SuggestionDraft>["outcome"], { result: "gap" }>;
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireOperations = z.input<typeof OperationsOverview>;
@@ -587,7 +589,7 @@ export function sampleWorld(): MemoryWorld {
     desk,
     sections,
     readinessDetail: sampleReadinessDetail(ids, created),
-    finalPolish: sampleFinalPolish(ids, theTender.title),
+    finalPolish: sampleFinalPolish(ids, theTender.title, requirements()),
     alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
     notificationSettings: {
       email: null,
@@ -725,6 +727,8 @@ const NEEDS_ENROLMENT = new Set([
   "readiness_detail",
   "final_polish",
   "decide_suggestion",
+  "draft_suggestion",
+  "take_back_suggestion",
   "release_bid",
   "review_release",
   "save_bid_pack",
@@ -1045,8 +1049,83 @@ function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | un
   return buildSourcePage(doc, page, world.desk.requirements);
 }
 
-function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+const BEFORE_RELEASE = new Set<string>(["draft", "open", "with_authority"]);
+
+function requireAuthorityBeforeRelease(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
+  if (!BEFORE_RELEASE.has(world.finalPolish.tender_status)) throw refusal("refused");
+}
+
+/** Whether a requirement has a suggestion that is accepted or can be. */
+const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
+  world.finalPolish.suggestions.some(
+    (item) => item.req_id === reqId && (item.state === "accepted" || item.state === "passed_checks"),
+  );
+
+/** The sample model repeats the title of a record that a department holds for the requirement. */
+function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  requireAuthorityBeforeRelease(world);
+  const polish = world.finalPolish;
+  if (!polish.local_ai) throw refusal("unavailable");
+  const target = world.desk.requirements.find((q) => q.req_id === args?.reqId && q.superseded === null);
+  if (!target) throw refusal("not_found");
+  if (hasUsableSuggestion(world, target.req_id)) throw refusal("refused");
+  const gap = (reason: WireDraftGap["reason"], findings: WireDraftGap["findings"] = []) => ({
+    polish,
+    outcome: { result: "gap" as const, reason, findings },
+  });
+  const record = Object.values(world.sections)
+    .flatMap((ws) => ws.material)
+    .find((m) => m.req_id === target.req_id && m.origin === "own_record");
+  if (record?.origin !== "own_record") return gap("no_matching_files");
+  if (record.stale) return gap("failed_checks", [{ kind: "old_certificate", words: record.title }]);
+  const suggestionId = id(200 + nextSeq());
+  polish.suggestions.push({
+    suggestion_id: suggestionId,
+    req_id: target.req_id,
+    clause_ref: target.clause_ref,
+    doc_id: target.doc_id,
+    page: target.page,
+    department: world.desk.sections.find((sec) => sec.section_id === target.section_id)?.department ?? "core_technical",
+    round: polish.round,
+    anchor: `Clause ${target.clause_ref ?? "unnumbered"}`,
+    original_excerpt: target.quote,
+    text: `We meet this requirement as recorded in ${record.title}.`,
+    origin: "own_record",
+    external_meta: null,
+    sources: [
+      {
+        source_ref: suggestionId,
+        title: `${record.title}.pdf`,
+        doc_id: null,
+        page: record.page,
+        doc_date: record.doc_date,
+        stale: false,
+        passage: `${record.title}. Approved for use in bids.`,
+      },
+    ],
+    checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
+    state: "passed_checks",
+    decided: null,
+    refusal_reason: null,
+  });
+  return { polish, outcome: { result: "suggested" as const, suggestion_id: suggestionId } };
+}
+
+function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  requireAuthorityBeforeRelease(world);
+  const item = world.finalPolish.suggestions.find((sg) => sg.suggestion_id === args?.suggestionId);
+  if (!item) throw refusal("not_found");
+  if (item.decided === null) throw refusal("refused");
+  if (item.state === "rejected" && hasUsableSuggestion(world, item.req_id)) throw refusal("refused");
+  const { freshness, confidentiality, consistency, coverage } = item.checks ?? {};
+  item.decided = null;
+  item.state = freshness && confidentiality && consistency && coverage ? "passed_checks" : "failed_checks";
+  return world.finalPolish;
+}
+
+function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  requireAuthorityBeforeRelease(world);
   const suggestionId = String(args?.suggestionId ?? "");
   const accepted = Boolean(args?.accepted);
   const item = world.finalPolish.suggestions.find((sg) => sg.suggestion_id === suggestionId);
@@ -1964,6 +2043,7 @@ function handleGenerateOnlineDraft(
           page: 1,
           doc_date: world.today,
           stale: false,
+          passage: null,
         },
       ],
       checks: { freshness: true, confidentiality: true, consistency: true, coverage: false },
@@ -2355,6 +2435,14 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       checkTenderId(world, args);
       return handleDecideSuggestion(world, args);
     },
+    draft_suggestion: (args) => {
+      checkTenderId(world, args);
+      return handleDraftSuggestion(world, args, nextSeq);
+    },
+    take_back_suggestion: (args) => {
+      checkTenderId(world, args);
+      return handleTakeBackSuggestion(world, args);
+    },
     release_bid: (args) => {
       checkTenderId(world, args);
       return handleReleaseBid(world);
@@ -2714,6 +2802,9 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     },
     wipe_heritage_index: () => {
       world.heritageWiped = true;
+      for (const item of world.finalPolish.suggestions) {
+        item.sources = item.sources.map((source) => ({ ...source, title: source.source_ref, passage: null }));
+      }
       return true;
     },
     pinned_authority_code: () => directoryOf(world).authority_code,

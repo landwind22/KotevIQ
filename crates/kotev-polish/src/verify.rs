@@ -18,13 +18,15 @@
 //!   phone number or a home address without an e-mail, is not caught here.
 //! - Freshness: a price, project value, headcount or certificate stated in the suggestion rests on
 //!   at least one covering source that is fresh under `OrgPolicy::freshness_days` (FR-92). A
-//!   source with no date is never fresh.
+//!   source with no date is never fresh. A certificate that states its last day is held to that day. A source
+//!   that states a past last day proves nothing, whatever the suggestion says, because a tax clearance or an
+//!   insurance holds no fact that these checks read.
 
 use kotev_domain::policy::{DatedFact, OrgPolicy};
 use kotev_domain::suggestion::Checks;
 use kotev_domain::time::PlainDate;
 
-use crate::facts::{Fact, FactKey, Sentence, facts, sentences};
+use crate::facts::{Fact, FactKey, Sentence, StatedDates, facts, sentences, stated_dates};
 use crate::prose::{Vocabulary, mentions, name_key, name_words, read};
 
 /// One cited source: its text as the model was given it, and the date of its document.
@@ -37,11 +39,24 @@ pub struct Cited<'a> {
 /// Why a check failed. Each finding names the fact as the suggestion wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
-    NotInSource { fact: String },
-    ConflictsWithDraft { fact: String },
-    NamesOtherClient { name: String },
+    NotInSource {
+        fact: String,
+    },
+    ConflictsWithDraft {
+        fact: String,
+    },
+    NamesOtherClient {
+        name: String,
+    },
     PersonalData,
-    Stale { fact: String, kind: DatedFact },
+    Stale {
+        fact: String,
+        kind: DatedFact,
+    },
+    /// A source states a last day that is past, or that cannot be read. It proves nothing about today.
+    Ended {
+        until: String,
+    },
     NoSource,
 }
 
@@ -70,6 +85,8 @@ fn dated_kind(fact: &Fact) -> Option<DatedFact> {
 }
 
 struct SourceFacts {
+    doc_date: Option<PlainDate>,
+    dates: StatedDates,
     facts: Vec<FactKey>,
     sentences: Vec<Sentence>,
     vocabulary: Vocabulary,
@@ -77,13 +94,22 @@ struct SourceFacts {
 }
 
 impl SourceFacts {
-    fn of(text: &str) -> Self {
+    fn of(cited: &Cited<'_>, today: PlainDate) -> Self {
+        let text = cited.text;
         Self {
+            doc_date: cited.doc_date,
+            dates: stated_dates(text, today),
             facts: facts(text).into_iter().map(|f| f.key).collect(),
             sentences: sentences(text),
             vocabulary: Vocabulary::of(text),
             text: text.to_owned(),
         }
+    }
+
+    /// Everything goes by the age of its document, except a certificate that says it still holds.
+    fn is_stale(&self, fact: &Fact, kind: DatedFact, policy: &OrgPolicy, today: PlainDate) -> bool {
+        let holds = self.dates.current.iter().any(|have| supports(have, &fact.key));
+        !holds && policy.freshness_days.is_stale(kind, self.doc_date, today)
     }
 
     fn covers(&self, want: &Fact) -> bool {
@@ -157,10 +183,11 @@ pub fn verify(
     policy: &OrgPolicy,
     today: PlainDate,
 ) -> Verdict {
-    let sources: Vec<SourceFacts> = cited.iter().map(|c| SourceFacts::of(c.text)).collect();
+    let sources: Vec<SourceFacts> = cited.iter().map(|c| SourceFacts::of(c, today)).collect();
     let draft_facts = facts(draft);
     let mut findings = Vec::new();
-    let mut stale_sources = vec![false; cited.len()];
+    let mut stale_sources: Vec<bool> = sources.iter().map(|s| s.dates.ended.is_some()).collect();
+    findings.extend(sources.iter().filter_map(|s| s.dates.ended.clone()).map(|until| Finding::Ended { until }));
     // With no source at all, `NoSource` stands for every unsupported fact.
     if cited.is_empty() {
         findings.push(Finding::NoSource);
@@ -174,8 +201,7 @@ pub fn verify(
             findings.push(Finding::ConflictsWithDraft { fact: fact.text.clone() });
         }
         if let Some(kind) = dated_kind(&fact) {
-            let stale: Vec<bool> =
-                covering.iter().map(|i| policy.freshness_days.is_stale(kind, cited[*i].doc_date, today)).collect();
+            let stale: Vec<bool> = covering.iter().map(|i| sources[*i].is_stale(&fact, kind, policy, today)).collect();
             for (i, is_old) in covering.iter().zip(&stale) {
                 stale_sources[*i] |= *is_old;
             }
@@ -206,7 +232,7 @@ pub fn verify(
         coverage: !fails(|f| matches!(f, Finding::NotInSource { .. } | Finding::NoSource)),
         consistency: !fails(|f| matches!(f, Finding::ConflictsWithDraft { .. })),
         confidentiality: !fails(|f| matches!(f, Finding::NamesOtherClient { .. } | Finding::PersonalData)),
-        freshness: !fails(|f| matches!(f, Finding::Stale { .. })),
+        freshness: !fails(|f| matches!(f, Finding::Stale { .. } | Finding::Ended { .. })),
     };
     Verdict { checks, findings, stale_sources }
 }

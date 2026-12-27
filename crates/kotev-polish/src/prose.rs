@@ -215,6 +215,11 @@ pub(crate) fn name_key(name: &str) -> Vec<String> {
     key
 }
 
+/// Whether two names stand for the same organisation, by the rule that [`mentions`] matches names on.
+pub fn same_name(a: &str, b: &str) -> bool {
+    name_key(a).concat() == name_key(b).concat()
+}
+
 /// Whether `key` appears in `words` as whole consecutive words, however the words are spaced or
 /// joined: "petro nova" and "petronova" both hold the key "petronova", and the key "petro nova"
 /// is held by both. "acme" does not hold "acme oil", and "acmeco" does not hold "acme".
@@ -233,9 +238,11 @@ pub(crate) fn mentions(words: &[String], key: &[String]) -> bool {
         })
 }
 
-/// A word reduced for comparison: folded, without a plural "s", cut to six letters.
+/// A word reduced for comparison: folded, without a plural "s", cut to six letters. "Valid" is too short to share
+/// six letters with "validity", which the local model likes to write for it.
 fn root(word: &str) -> String {
-    stem(&fold(word)).chars().take(6).collect()
+    let root: String = stem(&fold(word)).chars().take(6).collect();
+    if root == "validi" { "valid".to_owned() } else { root }
 }
 
 /// What a cited source offers the name and claim rules.

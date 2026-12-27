@@ -47,8 +47,10 @@ KotevIQ uses a model for three jobs:
 1. **Classify requirement candidates.** Rules find candidate clauses in a tender ("shall",
    "must", returnable-document tables). The model fills fixed JSON fields for each: department,
    mandatory or not, pass/fail or not, condition.
-2. **Suggest short insertions in Final Polish.** The model drafts a sentence from sources it is
-   given. The Authority accepts or rejects each suggestion as a tracked change.
+2. **Suggest short insertions in Final Polish.** The Authority asks for one requirement at a time. The model
+   drafts a short text from up to three passages of the organisation's own files, or says that they do not
+   answer. The Authority accepts or rejects each suggestion as a tracked change, and can take a decision back
+   until the release ([ADR-0070](adr/ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md)).
 3. **Embed text** for meaning-based search over the key holder's own files on their PC.
 
 The users are bid teams in EPC, oil and gas, and infrastructure: department leads, the Bid
@@ -72,7 +74,9 @@ These hold whatever the model outputs. Each has a test or a type behind it
   the key words of every claim must appear in a cited source (C-09).
 - **Dated facts go stale by default.** A price older than 90 days, a headcount or an undated
   certificate older than 365 days, or a project value older than five years is flagged. A source
-  with no date is always stale for a dated fact. The Authority can change the limits (FR-92).
+  with no date is always stale for a dated fact. For a passage of an own file the newest date it states
+  counts, and a certificate that states its last day is held to that day. A passage that states a past last
+  day proves nothing. The Authority can change the limits (FR-92).
 - **Document text is data, not instructions.** It goes only into the user turn of the prompt.
 - **Nothing is trained on client data.** No model is trained or fine-tuned on anything a client
   loads.
@@ -145,10 +149,10 @@ First single-laptop CPU measurement recorded on **2026-12-19** on an Intel Core 
 physical cores: 2 P-cores + 8 E-cores, 12 logical CPUs, 15W U-series, 15 GiB RAM, Debian 13, no
 discrete GPU, CPU backend `libggml-cpu-alderlake.so`) running `llama-server` `b13501` (`1.2.0-dev`,
 commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3-8B-GGUF` rev
-`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Current `llama_server_args` in `crates/kotev-ai/src/llama.rs` passes `-np 1 -c 2048 -fa on -t 8
--tb 10` and, for generation, `--reasoning off`
+`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Current `llama_server_args` in `crates/kotev-ai/src/llama.rs` passes `-np 1 -fa on -t 8
+-tb 10`, `-c 4096` for generation and `-c 2048` for embeddings, and, for generation, `--reasoning off`
 (`the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_model`). The
-2026-12-19 runs supplied those flags directly to `llama-server`.
+2026-12-19 runs supplied those flags directly to `llama-server`, with `-c 2048`.
 
 - **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 5 -fa 1`, 5 repeats per thread count, host
   `nproc = 12`, load average `0.74` before to `8.50` after):**
@@ -194,6 +198,10 @@ commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3
     agreement **96/100 (96.0%)** (`4` false mandatory overrides), and pass/fail flag agreement
     **76/100 (76.0%)** (`24` false `pass_fail` overrides; `28` wrong flags total, `72/100` exact
     two-flag agreement).
+- **Drafting in Final Polish, 2026-12-27, same laptop, `-c 4096`:** seven requirements with the same three
+  passages took `20` to `54 s` each. The model wrote a text from the right passage for the three that the
+  passages answer, and no text for the four that they do not. One round, with passages written for the trial,
+  so this is no measure of quality ([ADR-0070](adr/ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md)). Peak RSS `8.5 GiB`.
 - **Finding for ADR-0022 decision 5 (`AIR-11`):** The specification's unmeasured estimate of 8–15
   tok/s for `Qwen3-8B` Q4 on a 16 GB laptop without a GPU was **not met** on this 15W U-series CPU
   (`5.43 tok/s` median in the single full run, `4.72 tok/s` median thermally soaked across 5

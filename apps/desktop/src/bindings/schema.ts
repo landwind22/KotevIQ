@@ -584,7 +584,15 @@ export const ReadinessDetail = z.strictObject({
 });
 
 const SuggestionOrigin = z.enum(["own_record", "external"]);
-const SuggestionState = z.enum(["proposed", "passed_checks", "failed_checks", "accepted", "rejected", "released"]);
+const SuggestionState = z.enum([
+  "proposed",
+  "passed_checks",
+  "failed_checks",
+  "accepted",
+  "rejected",
+  "released",
+  "clause_replaced",
+]);
 
 const SuggestionChecks = z.strictObject({
   freshness: z.boolean(),
@@ -600,6 +608,8 @@ const SuggestionSource = z.strictObject({
   page: PageNo.nullable(),
   doc_date: PlainDate.nullable(),
   stale: z.boolean(),
+  /** The text the suggestion was checked against. Null for one that was saved before this was kept. */
+  passage: NonEmptyText.nullable(),
 });
 
 const ExternalMeta = z.strictObject({
@@ -679,6 +689,10 @@ export const FinalPolish = z
     suggestions: z.array(SuggestionView),
     automation_hygiene: AutomationHygiene,
     bid_pack: BidPack.nullable(),
+    /** Whether the local model runs now, so the Authority can ask for a suggestion. */
+    local_ai: z.boolean(),
+    /** The sections whose latest draft is a file that the consistency check cannot read. */
+    unread_drafts: z.array(Department),
   })
   .superRefine((view, ctx) => {
     if (view.blocked !== view.open_gates > 0) {
@@ -688,6 +702,35 @@ export const FinalPolish = z
       ctx.addIssue({ code: "custom", message: "overall_basis_points and overall_band must both be present or null" });
     }
   });
+
+const DraftFinding = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.enum([
+      "not_in_source",
+      "conflicts_with_draft",
+      "names_other_client",
+      "old_price",
+      "old_headcount",
+      "old_certificate",
+      "old_project_value",
+      "source_ended",
+    ]),
+    words: NonEmptyText,
+  }),
+  z.strictObject({ kind: z.enum(["personal_data", "no_source"]), words: z.null() }),
+]);
+
+export const DraftOutcome = z.discriminatedUnion("result", [
+  z.strictObject({ result: z.literal("suggested"), suggestion_id: SuggestionId }),
+  z.strictObject({
+    result: z.literal("gap"),
+    reason: z.enum(["no_matching_files", "no_answer_in_files", "unusable_reply", "failed_checks"]),
+    findings: z.array(DraftFinding),
+  }),
+]);
+
+/** What came of asking the local model for a suggestion, and Final Polish as it is now. */
+export const SuggestionDraft = z.strictObject({ polish: FinalPolish, outcome: DraftOutcome });
 
 const AlertCode = z.enum(["N-01", "N-03", "N-04", "N-17", "N-19"]);
 const AlertChannel = z.enum(["in_app", "os", "ics", "email", "push", "sms"]);
@@ -1348,6 +1391,7 @@ export type Sha256Hex = z.infer<typeof Sha256Hex>;
 export type SourcePage = z.infer<typeof SourcePage>;
 export type ReadinessDetail = z.infer<typeof ReadinessDetail>;
 export type FinalPolish = z.infer<typeof FinalPolish>;
+export type SuggestionDraft = z.infer<typeof SuggestionDraft>;
 export type BidPackSaved = z.infer<typeof BidPackSaved>;
 export type Suggestion = FinalPolish["suggestions"][number];
 export type AlertsDelivery = z.infer<typeof AlertsDelivery>;

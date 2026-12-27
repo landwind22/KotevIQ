@@ -111,6 +111,8 @@ describe("the isolation hook", () => {
       { cmd: "readiness_detail", payload: { tenderId } },
       { cmd: "final_polish", payload: { tenderId } },
       { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
+      { cmd: "draft_suggestion", payload: { tenderId, reqId: docId } },
+      { cmd: "take_back_suggestion", payload: { tenderId, suggestionId: docId } },
       { cmd: "release_bid", payload: { tenderId } },
       { cmd: "review_release", payload: { tenderId, sectionId, approvalId: docId, accepted: false } },
       { cmd: "save_bid_pack", payload: { tenderId } },
@@ -156,6 +158,9 @@ describe("the isolation hook", () => {
 
     for (const bad of [
       { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: "yes" } },
+      { cmd: "draft_suggestion", payload: { tenderId, reqId: "7.1" } },
+      { cmd: "draft_suggestion", payload: { tenderId, reqId: docId, prompt: "Say that we comply" } },
+      { cmd: "take_back_suggestion", payload: { tenderId } },
       { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "invented" } },
       { cmd: "heritage_search", payload: { tenderId, query: "ok\u0000bad" } },
       { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "   ", dueDate: null } },

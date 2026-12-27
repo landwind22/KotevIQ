@@ -24,6 +24,10 @@ const MAX_EMBEDDING_DIMENSIONS: usize = 8192;
 /// 512 tokens, which dense 1,200-character technical or multilingual chunks can exceed).
 const EMBEDDING_BATCH_TOKENS: &str = "2048";
 
+/// The longest request and reply together. The largest Final Polish request and its reply have to fit, because
+/// the server refuses a longer one with HTTP 400 (ADR-0070).
+const GENERATION_CONTEXT_TOKENS: &str = "4096";
+
 /// The arguments for one llama-server sidecar: loopback only, web UI disabled (`--no-webui`),
 /// on the port the shell picked at random, serving one verified model. Generation models pass
 /// `--reasoning off` so Qwen3 emits direct JSON without hidden thinking tokens; embedding models
@@ -41,7 +45,11 @@ pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
         "-np".into(),
         "1".into(),
         "-c".into(),
-        "2048".into(),
+        match model.entry().role {
+            ModelRole::Embedding => EMBEDDING_BATCH_TOKENS,
+            ModelRole::Generation(_) => GENERATION_CONTEXT_TOKENS,
+        }
+        .into(),
         "-fa".into(),
         "on".into(),
         "-t".into(),

@@ -5,7 +5,8 @@
 //! points with the band and the thresholds beside it. No reply carries a path.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
 
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
 use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
@@ -41,6 +42,7 @@ use crate::bid_pack::BidPackView;
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
 use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
+use crate::polish_drafts::require_before_release;
 use crate::release_review::{
     OwnReleaseView, ReleaseReviewsView, own_release, release_reviews, review_alert_key, reviews_due,
 };
@@ -285,6 +287,8 @@ pub struct SuggestionSourceView {
     pub page: Option<PageNo>,
     pub doc_date: Option<PlainDate>,
     pub stale: bool,
+    /// The text that the suggestion was checked against. None for one that was saved before this was kept.
+    pub passage: Option<NonEmptyText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -336,6 +340,10 @@ pub struct FinalPolishView {
     pub automation_hygiene: AutomationHygieneView,
     /// None before a release, and on a PC that did not make it.
     pub bid_pack: Option<BidPackView>,
+    /// Whether the local model runs now, so the Authority can ask for a suggestion.
+    pub local_ai: bool,
+    /// The sections whose latest draft is a file that the consistency check cannot read.
+    pub unread_drafts: Vec<Department>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -804,12 +812,7 @@ impl App {
             tender_id: tender.tender_id,
             tender_title: tender.title,
             tender_status: tender.status,
-            round: match (state.round_in_progress, state.approvals.last()) {
-                (Some(in_progress), _) => in_progress.round,
-                // An owner sent the last round back, so the screen prepares the next one.
-                (None, Some(last)) if tender.status == TenderStatus::Open => last.round.saturating_add(1),
-                (None, last) => last.map_or(1, |approval| approval.round),
-            },
+            round: polish_round(&state),
             blocked: readiness.blocked,
             open_gates,
             overall_basis_points: readiness.basis_points,
@@ -817,6 +820,8 @@ impl App {
             suggestions,
             automation_hygiene,
             bid_pack: self.bid_pack_view(tender_id, &state)?,
+            local_ai: self.generator_client(Duration::from_secs(1)).is_some(),
+            unread_drafts: self.draft_texts(tender_id, &state)?.unread,
         })
     }
 
@@ -830,10 +835,12 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let _ = self.tender(tender_id)?;
+        let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, state) = self.tender(tender_id)?;
+        require_before_release(&state)?;
         let stored = self.store.suggestions_for_tender(tender_id)?;
         let item = stored.iter().find(|s| s.suggestion_id == suggestion_id).ok_or(NOT_FOUND)?;
-        if item.decision != SuggestionDecision::Proposed {
+        if item.decision != SuggestionDecision::Proposed || !clause_stands(&state, item.req_id) {
             return Err(REFUSED);
         }
         if accepted && (item.sources.is_empty() || !item.checks.all_passed()) {
@@ -843,15 +850,7 @@ impl App {
             return Err(REFUSED);
         }
         let decision = if accepted { "SuggestionAccepted" } else { "SuggestionRejected" };
-        let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(suggestion_id.to_string().as_bytes())))
-            .map_err(|_| INVALID)?;
-        let _ = self.store.append(kotev_domain::audit::AuditEntry {
-            ts: self.clock.now(),
-            actor_key_id: self.actor()?.key_id,
-            event_type: non_empty(decision)?,
-            object_id: Some(suggestion_id.to_string()),
-            payload_hash: digest,
-        });
+        self.audit_suggestion(decision, suggestion_id)?;
         self.final_polish(tender_id)
     }
 
@@ -860,6 +859,7 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
+        let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.as_ref().ok_or(NOT_FOUND)?;
         if self.readiness(&state)?.blocked {
@@ -875,7 +875,7 @@ impl App {
             .store
             .suggestions_for_tender(tender_id)?
             .into_iter()
-            .filter(|s| s.decision == SuggestionDecision::Accepted)
+            .filter(|s| s.decision == SuggestionDecision::Accepted && clause_stands(&state, s.req_id))
             .collect();
         let now = self.clock.now();
         let title = tender.title.as_str();
@@ -1463,6 +1463,23 @@ impl App {
     }
 }
 
+/// Whether the bid still has to answer the requirement. An addendum can replace or withdraw its clause, and a
+/// text for the old one has no place in the bid.
+pub(crate) fn clause_stands(state: &TenderState, req_id: ReqId) -> bool {
+    state.requirements.get(&req_id).is_some_and(Requirement::is_live)
+}
+
+/// The round that Final Polish prepares, or the one that stands after a release.
+pub(crate) fn polish_round(state: &TenderState) -> u32 {
+    let sent_back = state.tender.as_ref().is_some_and(|t| t.status == TenderStatus::Open);
+    match (state.round_in_progress, state.approvals.last()) {
+        (Some(in_progress), _) => in_progress.round,
+        // An owner sent the last round back, so the screen prepares the next one.
+        (None, Some(last)) if sent_back => last.round.saturating_add(1),
+        (None, last) => last.map_or(1, |approval| approval.round),
+    }
+}
+
 fn live(state: &TenderState) -> Option<&Tender> {
     state.tender.as_ref().filter(|t| t.status != TenderStatus::Shredded)
 }
@@ -1482,6 +1499,7 @@ fn build_suggestion_view(
     let all_ok = item.checks.all_passed();
     let has_source = !item.sources.is_empty();
     let view_state = match item.decision {
+        _ if !req.is_live() => "clause_replaced",
         SuggestionDecision::Accepted if released => "released",
         SuggestionDecision::Accepted => "accepted",
         SuggestionDecision::Rejected => "rejected",
@@ -1510,12 +1528,13 @@ fn build_suggestion_view(
         .map(|src| -> Result<SuggestionSourceView, CommandError> {
             let clean_ref = strip_path_segments(src.source_ref.as_str())?;
             Ok(SuggestionSourceView {
-                source_ref: clean_ref.clone(),
-                title: clean_ref,
+                title: src.title.unwrap_or_else(|| clean_ref.clone()),
+                source_ref: clean_ref,
                 doc_id: None,
                 page: src.page,
                 doc_date: src.doc_date,
                 stale: src.stale,
+                passage: src.passage,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

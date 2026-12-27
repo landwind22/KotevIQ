@@ -493,6 +493,8 @@ function WipeHeritageIndex() {
       setErrorMsg(null);
       setNotice(t("workspace.wipeNotice"));
       void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
+      // It shows passages of the indexed files.
+      void queryClient.resetQueries({ queryKey: ["final-polish"] });
     },
     onError: () => {
       setNotice(null);

@@ -3,6 +3,7 @@
 //! and Ed25519-signed C-19-clean analytics bundle exports.
 
 use std::fmt::Write as _;
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use kotev_app::ports::{AuditLog as _, GenerationRequest, PortResult, TextGenerator};
@@ -13,9 +14,7 @@ use kotev_domain::org::Department;
 use kotev_domain::readiness::Band;
 use kotev_domain::tender::{NonEmptyText, Sha256Hex};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use kotev_store::{
-    AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, Store, StoredEvalRun, StoredEvaluatorScorecard,
-};
+use kotev_store::{AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StoredEvalRun, StoredEvaluatorScorecard};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -218,19 +217,18 @@ struct EvalReportInput {
 /// estimates into `ai_telemetry_ring`.
 pub(crate) struct TelemetryGenerator<'a, G: ?Sized> {
     inner: &'a G,
-    store: &'a Store,
-    model_name: &'static str,
-    now: UtcMillis,
+    app: &'a App,
 }
 
 impl<'a, G: ?Sized> TelemetryGenerator<'a, G> {
-    pub(crate) const fn new(inner: &'a G, store: &'a Store, model_name: &'static str, now: UtcMillis) -> Self {
-        Self { inner, store, model_name, now }
+    pub(crate) const fn new(inner: &'a G, app: &'a App) -> Self {
+        Self { inner, app }
     }
 }
 
 impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
     fn generate_json(&self, request: &GenerationRequest) -> PortResult<String> {
+        let _turn = self.app.model_turn.lock().unwrap_or_else(PoisonError::into_inner);
         let started = Instant::now();
         let in_tokens = approx_tokens(&request.system) + approx_tokens(&request.user);
         let result = self.inner.generate_json(request);
@@ -239,10 +237,10 @@ impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
             Ok(out) => (approx_tokens(out), None),
             Err(err) => (0, Some(format!("{:?}", err.kind))),
         };
-        let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
-            ts: self.now,
+        let _ = self.app.store.record_ai_telemetry(&AiTelemetryEvent {
+            ts: self.app.clock.now(),
             operation_name: "generate_json".to_owned(),
-            model_name: self.model_name.to_owned(),
+            model_name: "Qwen3-8B-Q4_K_M.gguf".to_owned(),
             input_tokens: in_tokens,
             output_tokens: out_tokens,
             duration_ms,

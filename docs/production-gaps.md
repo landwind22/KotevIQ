@@ -5,7 +5,7 @@ what is missing, how each gap was found, who can close it, and what closes it.
 
 It describes 27 December 2026: `main` with the pull requests
 [#17](https://github.com/mpairwe7/kotevIQ/pull/17) to
-[#28](https://github.com/mpairwe7/kotevIQ/pull/28). The end of this page names the closed gaps.
+[#29](https://github.com/mpairwe7/kotevIQ/pull/29). The end of this page names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
 
@@ -13,12 +13,8 @@ It describes 27 December 2026: `main` with the pull requests
 
 ### The product does not finish the job yet
 
-Most of G-02 is written and tested in the core. No part of the app starts it, and the sample data in
-the interface hides that.
-
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
-| G-02 | **Final Polish is always empty.** Nothing asks the local model for suggestions. The only other source is online drafting, and standard builds leave it out | Nothing calls `App::polish_requirement`, not even a test | Engineering | A suggestion made from the team's own files appears in a build without sample data, and the Authority can take back one they accepted. It needs G-09 |
 | G-05 | **Answers miss the 90% target.** The app gets 17 of 26 right (65.4%) on the one tender it was not developed on. Expect two right answers in three on a new tender | `cargo run -p kotev-eval -- --set full` ends with exit code 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on tenders the engine has not seen |
 | G-06 | **No real tender has been tried.** The three test tenders are synthetic and have one author. The specification asks for 10 or more real ones, some scanned and some lost | [Model card](MODEL_CARD.md#evaluation-data) | Owner | 10 real tenders with reference lists are in a protected folder, and the evaluation has run on them |
 
@@ -56,6 +52,8 @@ the interface hides that.
 | G-25 | **The slow tests never run.** Mutation tests and fuzzing start only by hand, and have 0 runs on GitHub | `.github/workflows/nightly.yml` | Owner pays for minutes or a runner | They run on a schedule, and someone reads the result |
 | G-26 | **One accepted vulnerability lacks approval.** The founders have not approved the statement on `pillow` | [VEX statements](security/vex/README.md) | Owner | Both founders have approved it |
 | G-29 | **Search by meaning is slow in a very large archive.** At 200,000 passages a search takes 3.3 to 3.9 seconds, and the target is one second. The app records each search, and SQLite then empties the reader's page cache, so the next search decrypts every vector again. Search by words is not affected. A build without local AI (G-09) has no search by meaning | Measured on one Linux PC, 8 searches with an audit entry written before each. The speed test writes nothing between its searches, takes 0.4 seconds and passes | Engineering | A speed test that writes between its searches stays under one second |
+| G-30 | **The Authority cannot list other clients.** The check that keeps their names out of a suggestion knows only the buyers of tenders in KotevIQ. The screen asks the Authority to look for other names | `known_tenders` in `apps/desktop/src-tauri/src/polish_drafts.rs` reads buyers and nothing else | Engineering | The Authority keeps a list of names, and a suggestion that holds one of them is discarded |
+| G-31 | **KotevIQ does not know whose document a file is.** Heritage Search labels every file "Ours", and a suggestion can present the certificate of a partner as the organisation's own. Final Polish asks the Authority to check; Heritage Search does not (FR-106) | The rule `ownership` in `crates/kotev-heritage/src/privacy.rs` has no caller, and nothing writes the column `ours` | Engineering | The organisation enters its own names. A file that holds none of them is labelled "Not ours", and no suggestion uses it as proof |
 
 ## Left out on purpose
 
@@ -83,15 +81,14 @@ request on Linux and Windows before its merge.
 | Hosted Work Pack API and client | 116 passed, 0 failed |
 | Accuracy evaluation | **Fails**: G-05 |
 
-These tests did not show G-02. The requirements report counts a requirement as covered when a test
-names it, and those tests call the core directly.
+These tests did not show that Final Polish was always empty (G-02, closed since). The requirements report
+counts a requirement as covered when a test names it, and those tests call the core directly.
 
 ## The order that saves the most time
 
 1. Build one installer and use it on Windows (G-07, G-08), and decide on local AI (G-09).
-2. Connect Final Polish to the local AI (G-02).
-3. Collect real tenders (G-06), then work on accuracy (G-05).
-4. Start the reviews and decisions now, beside this work (G-11 to G-13). They wait for people, not for
+2. Collect real tenders (G-06), then work on accuracy (G-05).
+3. Start the reviews and decisions now, beside this work (G-11 to G-13). They wait for people, not for
    code.
 
 ## Check the state again
@@ -101,12 +98,13 @@ gh run list --workflow release.yml
 gh api repos/mpairwe7/kotevIQ/environments --jq .total_count
 gh api repos/mpairwe7/kotevIQ/branches/main/protection
 cargo run -p kotev-eval -- --set full
-grep -rn "polish_requirement" apps/desktop/src-tauri/src
 ```
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
-G-28 (four acts had no screen) is closed by
+G-02 (Final Polish was always empty) is closed by
+[ADR-0070](adr/ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md),
+G-28 (four acts had no screen) by
 [ADR-0069](adr/ADR-0069-the-people-who-run-the-bid-steer-its-open-work-from-the-screens-that-show-it.md),
 G-27 (a released bid could not be corrected) by
 [ADR-0068](adr/ADR-0068-each-owner-answers-a-release-and-one-section-sent-back-opens-the-bid-again.md),

@@ -225,6 +225,190 @@ describe("Final Polish screen", () => {
     await waitFor(() => expect(screen.getByText("Decided 1 of 7")).toBeTruthy());
   });
 
+  const askFor = async (user: ReturnType<typeof userEvent.setup>, reqId: string) => {
+    const panel = within(await screen.findByRole("region", { name: "Ask for a suggestion" }));
+    await user.selectOptions(panel.getByLabelText("Requirement"), reqId);
+    await user.click(panel.getByRole("button", { name: "Draft a suggestion" }));
+    return panel;
+  };
+
+  it("uc_08_the_authority_asks_for_a_suggestion_reads_its_passage_and_takes_a_decision_back", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: POLISH });
+    const panel = await askFor(user, ids.req.hsePlan);
+    expect(await panel.findByText(/a suggestion is ready\. Check its source/)).toBeTruthy();
+    expect(panel.queryByRole("option", { name: /6\.2\.3/ })).toBeNull();
+
+    await user.click(panel.getByRole("button", { name: "Show the suggestion" }));
+    expect(panel.queryByRole("button", { name: "Show the suggestion" })).toBeNull();
+    expect(document.querySelector("main")?.contains(document.activeElement)).toBe(true);
+    const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("HSE plan, Escravos spur line 2025.pdf")).toBeTruthy();
+    expect(inspector.getByText(/Approved for use in bids/)).toBeTruthy();
+    expect(inspector.getByText(/Look for the names of other clients yourself/)).toBeTruthy();
+    expect(inspector.queryByRole("button", { name: "Take back the decision" })).toBeNull();
+
+    await user.click(inspector.getByRole("button", { name: "Accept insertion" }));
+    await user.click(await inspector.findByRole("button", { name: "Take back the decision" }));
+    await waitFor(() =>
+      expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", false),
+    );
+    expect(inspector.queryByRole("button", { name: "Take back the decision" })).toBeNull();
+    expect(document.querySelector("main")?.contains(document.activeElement)).toBe(true);
+    await expectNoAxeViolations();
+  });
+
+  it("c_10_a_draft_that_arrives_does_not_take_the_place_of_the_suggestion_on_show", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const onShow = world.finalPolish.suggestions[0]?.suggestion_id;
+    const { core } = await renderApp({ path: POLISH, world });
+    const panel = await askFor(user, ids.req.hsePlan);
+    expect(await panel.findByRole("button", { name: "Show the suggestion" })).toBeTruthy();
+    const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText(/^Section 7\.1/)).toBeTruthy();
+    fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() => expect(screen.getByText("Decided 2 of 7")).toBeTruthy());
+    const decided = core.calls.filter((call) => call.command === "decide_suggestion");
+    expect(decided.map((call) => call.args?.suggestionId)).toEqual([onShow]);
+  });
+
+  it("uc_08_nothing_is_decided_while_the_bid_is_released", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const { core } = await renderApp({
+      path: POLISH,
+      world,
+      now,
+      around: (transport) => (command, args) =>
+        command === "release_bid" ? new Promise(() => undefined) : transport(command, args),
+    });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    await user.click(screen.getByRole("button", { name: "Approve & Release bid" }));
+    await answer(user, "Release the bid");
+    const buttons = () =>
+      ["Accept insertion", "Reject insertion", "Take back the decision"].flatMap((name) =>
+        inspector.queryAllByRole("button", { name }),
+      );
+    await waitFor(() => expect(buttons().every((button) => button.hasAttribute("disabled"))).toBe(true));
+    expect(buttons().length).toBeGreaterThan(1);
+    fireEvent.keyDown(window, { key: "r" });
+    expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
+  });
+
+  it("uc_08_a_text_for_a_replaced_clause_is_marked_and_leaves_nothing_to_decide", async () => {
+    const world = sampleWorld();
+    const [first] = world.finalPolish.suggestions;
+    if (first) first.state = "clause_replaced";
+    await renderApp({ path: POLISH, world });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Clause replaced")).toBeTruthy();
+    expect(inspector.getByText(/nothing is left to decide/)).toBeTruthy();
+    expect(inspector.queryByRole("button", { name: "Accept insertion" })).toBeNull();
+    expect(screen.getByText("Decided 1 of 5")).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
+  it("uc_08_a_wipe_of_the_index_takes_the_passages_off_the_screen", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: POLISH });
+    const panel = await askFor(user, ids.req.hsePlan);
+    await user.click(await panel.findByRole("button", { name: "Show the suggestion" }));
+    expect(screen.getByText(/Approved for use in bids/)).toBeTruthy();
+    expect(screen.getByText(/KotevIQ cannot tell whose document this is/)).toBeTruthy();
+    await user.click(screen.getByText("Wipe this PC's index of past bids"));
+    await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's index of past bids" }));
+    expect((await screen.findAllByText("KotevIQ no longer has the text of this source.")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Approved for use in bids/)).toBeNull();
+  });
+
+  it("uc_08_says_why_nothing_was_drafted_and_what_the_discarded_text_got_wrong", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.finalPolish.suggestions = [];
+    await renderApp({ path: POLISH, world });
+    expect(await screen.findByText("There are no suggestions yet.")).toBeTruthy();
+    const panel = await askFor(user, ids.req.ltiStats);
+    expect(await panel.findByText(/the text failed a check and was discarded/)).toBeTruthy();
+    expect(panel.getByText(/“Annual HSE statistics 2021” has expired/)).toBeTruthy();
+    await askFor(user, ids.req.wpsPqr);
+    expect(await panel.findByText(/nothing in your files fits\. Under Operations/)).toBeTruthy();
+    expect(panel.queryByText(/Annual HSE statistics/)).toBeNull();
+    await expectNoAxeViolations();
+  });
+
+  it("uc_08_a_draft_goes_on_while_the_authority_works_on_another_screen", async () => {
+    const user = userEvent.setup();
+    let finish: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { core } = await renderApp({
+      path: POLISH,
+      around: (transport) => async (command, args) => {
+        if (command === "draft_suggestion") await held;
+        return transport(command, args);
+      },
+    });
+    await askFor(user, ids.req.hsePlan);
+    await user.click(screen.getByRole("link", { name: "Operations" }));
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
+    await user.click(screen.getByRole("link", { name: "Final Polish" }));
+    const panel = within(await screen.findByRole("region", { name: "Ask for a suggestion" }));
+    expect(panel.getByText(/the AI is drafting/)).toBeTruthy();
+    expect(panel.getByRole("button", { name: "Draft a suggestion" })).toHaveProperty("disabled", true);
+    finish();
+    expect(await panel.findByText(/a suggestion is ready/)).toBeTruthy();
+    expect(screen.getByText("Decided 1 of 7")).toBeTruthy();
+    expect(core.calls.filter((call) => call.command === "draft_suggestion")).toHaveLength(1);
+  });
+
+  it("uc_08_says_that_the_ai_on_this_pc_is_not_running_and_looks_again", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.finalPolish.local_ai = false;
+    world.finalPolish.unread_drafts = ["hse", "finance"];
+    await renderApp({ path: POLISH, world });
+    const panel = within(await screen.findByRole("region", { name: "Ask for a suggestion" }));
+    expect(panel.getByText(/The AI on this PC is not running/)).toBeTruthy();
+    expect(panel.queryByRole("button", { name: "Draft a suggestion" })).toBeNull();
+    expect(screen.getByText(/cannot read the drafts of HSE and Finance/)).toBeTruthy();
+    world.finalPolish.local_ai = true;
+    await user.click(panel.getByRole("button", { name: "Check again" }));
+    expect(await panel.findByRole("button", { name: "Draft a suggestion" })).toBeTruthy();
+  });
+
+  it("uc_08_a_released_bid_offers_no_decision_that_it_would_not_hold", async () => {
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    world.finalPolish.tender_status = "approved";
+    const { core } = await renderApp({ world, now, path: POLISH });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText(/its suggestions can no longer change/)).toBeTruthy();
+    for (const name of ["Accept insertion", "Reject insertion", "Take back the decision"]) {
+      expect(inspector.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.queryByRole("region", { name: "Ask for a suggestion" })).toBeNull();
+    fireEvent.keyDown(window, { key: "r" });
+    expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
+  });
+
+  it("uc_08_says_that_a_decision_was_not_saved", async () => {
+    const user = userEvent.setup();
+    await renderApp({
+      path: POLISH,
+      around: (transport) => async (command, args) => {
+        if (command === "decide_suggestion") throw { code: "unavailable" };
+        return transport(command, args);
+      },
+    });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    await user.click(inspector.getByRole("button", { name: "Accept insertion" }));
+    expect(await inspector.findByText("Your decision was not saved. Try again.")).toBeTruthy();
+    await user.keyboard("j");
+    expect(inspector.queryByText("Your decision was not saved. Try again.")).toBeNull();
+  });
+
   it("shows_a_long_queue_a_part_at_a_time_and_follows_the_keyboard_past_it", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();

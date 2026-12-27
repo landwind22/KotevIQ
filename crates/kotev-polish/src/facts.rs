@@ -12,6 +12,8 @@
 
 use std::collections::BTreeSet;
 
+use kotev_domain::time::PlainDate;
+
 /// Bodies whose name, followed by an identifier with a digit, cites a standard.
 pub const STANDARD_BODIES: &[&str] =
     &["ISO", "IEC", "API", "ASME", "ASTM", "OHSAS", "NFPA", "IEEE", "NACE", "AWS", "DIN", "BS", "EN"];
@@ -494,6 +496,231 @@ pub(crate) fn scan(text: &str, tokens: &[Token<'_>]) -> Vec<(Fact, usize, usize)
 /// Every fact in `text`, in order.
 pub fn facts(text: &str) -> Vec<Fact> {
     scan(text, &tokenize(text)).into_iter().map(|(fact, ..)| fact).collect()
+}
+
+/// The dates a passage states about itself. Only these count for freshness, because the person who decides sees
+/// the passage. The date of the file says nothing: an old certificate downloaded today is still old.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StatedDates {
+    /// The newest date that is not in the future and that belongs to no validity.
+    pub written: Option<PlainDate>,
+    /// The end of a validity that is past, or that has the look of a date and cannot be read. In the words of
+    /// the passage.
+    pub ended: Option<String>,
+    /// The standards of the certificates that the passage says still hold.
+    pub current: Vec<FactKey>,
+}
+
+const EXPIRY_WORDS: &[&str] = &["expire", "expires", "expired", "expiry", "expiration", "expiring", "lapse", "lapses"];
+const VALIDITY_WORDS: &[&str] = &["valid", "validity"];
+/// They end a validity only in a sentence about something that runs out: "works ran through March 2020" does not.
+const UNTIL_WORDS: &[&str] = &["until", "till", "through", "thru"];
+/// They need a word such as "valid" too: "issued after the handover in March 2020" ends nothing.
+const END_WORDS: &[&str] = &["after", "including", "inclusive", "end", "ends", "ending"];
+const BEGIN_WORDS: &[&str] = &[
+    "from",
+    "since",
+    "issue",
+    "issued",
+    "dated",
+    "granted",
+    "awarded",
+    "renewed",
+    "effective",
+    "start",
+    "starts",
+    "quoted",
+];
+const CERTIFICATE_WORDS: &[&str] = &[
+    "certificate",
+    "certificates",
+    "certification",
+    "certified",
+    "registration",
+    "registered",
+    "accreditation",
+    "accredited",
+    "approval",
+];
+/// What runs out besides certificates.
+const OTHER_PROOFS: &[&str] = &[
+    "insurance",
+    "insured",
+    "indemnity",
+    "policy",
+    "clearance",
+    "licence",
+    "license",
+    "permit",
+    "warranty",
+    "guarantee",
+    "bond",
+    "offer",
+    "quotation",
+    "quote",
+    "price",
+    "prices",
+    "rate",
+    "rates",
+];
+/// Their end is no end of a proof, and their dates are not those of a certificate either.
+const PAST_WORK: &[&str] = &["contract", "agreement", "lease", "works", "project"];
+/// Besides the words above, how a sentence can begin that goes on about the same certificate.
+const DATE_LINE_WORDS: &[&str] = &["date", "current", "original", "first", "latest", "scope", "number", "standard"];
+/// How far before a date a word such as "expires" may stand: "expiry date (day and month): 3 May 2027".
+const CUE_REACH: usize = 6;
+
+/// What a date in a passage says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Written,
+    Ends,
+    /// It may be the end of something, so it is no proof that the passage is new.
+    Unclear,
+}
+
+/// The tokens of a passage with the bounds of its sentences.
+struct Passage<'t, 'a> {
+    text: &'a str,
+    tokens: &'t [Token<'a>],
+}
+
+impl Passage<'_, '_> {
+    /// Whether token `i` ends a sentence. The point of "No. 4" does not.
+    fn is_break(&self, i: usize) -> bool {
+        let abbreviated = || i.checked_sub(1).is_some_and(|p| lower(&self.tokens[p]) == "no");
+        match self.tokens[i].kind {
+            Kind::Sym('.') => !abbreviated(),
+            Kind::Sym(';' | '!' | '?') => true,
+            _ => false,
+        }
+    }
+
+    fn sentence_of(&self, at: usize) -> std::ops::Range<usize> {
+        let start = (0..at).rev().find(|i| self.is_break(*i)).map_or(0, |i| i + 1);
+        let end = (at..self.tokens.len()).find(|i| self.is_break(*i)).unwrap_or(self.tokens.len());
+        start..end
+    }
+
+    fn words(&self, range: std::ops::Range<usize>) -> impl DoubleEndedIterator<Item = String> + '_ {
+        self.tokens[range].iter().filter(|t| t.kind == Kind::Word).map(lower)
+    }
+
+    fn has(&self, range: std::ops::Range<usize>, lists: &[&[&str]]) -> bool {
+        self.words(range).any(|word| lists.iter().any(|list| list.contains(&word.as_str())))
+    }
+
+    /// The role of the date that starts at `at`. `previous` is the end of the date before it.
+    fn role(&self, at: usize, previous: Option<usize>) -> Role {
+        let sentence = self.sentence_of(at);
+        let from = previous.map_or(sentence.start, |p| sentence.start.max(p + 1));
+        let before: Vec<String> = self.words(from..at).rev().take(CUE_REACH).collect();
+        let near = |list: &[&str]| before.iter().position(|word| list.contains(&word.as_str()));
+        let begins = near(BEGIN_WORDS).unwrap_or(usize::MAX);
+        let leads = |list: &[&str]| near(list).is_some_and(|cue| cue < begins);
+        let validity = self.has(sentence.clone(), &[EXPIRY_WORDS, VALIDITY_WORDS]);
+        let proof = validity || self.has(sentence.clone(), &[OTHER_PROOFS]);
+        let certificate = self.has(sentence, &[CERTIFICATE_WORDS]);
+        let after_a_dash = |p: usize| p + 2 == at && matches!(self.tokens[p + 1].kind, Kind::Sym('-' | '–' | '—'));
+        let closes_a_range = before.first().is_some_and(|word| word == "to") || previous.is_some_and(after_a_dash);
+        if leads(EXPIRY_WORDS) || (leads(END_WORDS) && validity) {
+            Role::Ends
+        } else if leads(UNTIL_WORDS) {
+            if proof || certificate { Role::Ends } else { Role::Unclear }
+        } else if closes_a_range && (proof || certificate) {
+            // The certificate can be one of completion, for work that took so long.
+            if proof { Role::Ends } else { Role::Unclear }
+        } else if begins == usize::MAX && validity {
+            Role::Unclear
+        } else {
+            Role::Written
+        }
+    }
+
+    /// The last token of what looks like a date at `at`, in a form that no reader takes: "30-06-2026",
+    /// "30.06.2026", "30 Jun 26".
+    fn date_like(&self, at: usize) -> Option<usize> {
+        let number = |i: usize| self.tokens.get(i).is_some_and(|t| matches!(t.kind, Kind::Num(_)));
+        if !number(at) {
+            return None;
+        }
+        if self.tokens[at].text.matches('.').count() == 2 {
+            return Some(at);
+        }
+        let next = self.tokens.get(at + 1)?;
+        let month = next.kind == Kind::Word
+            && next.text.chars().count() >= 3
+            && MONTHS.iter().any(|month| month.starts_with(&lower(next)));
+        let parted = matches!(next.kind, Kind::Sym('-' | '/' | '.')) && number(at + 2);
+        let has_third = parted && matches!(self.tokens.get(at + 3).map(|t| t.kind), Some(Kind::Sym('-' | '/' | '.')));
+        match (month, parted) {
+            (true, _) => Some(if number(at + 2) { at + 2 } else { at + 1 }),
+            (_, true) => Some(if has_third && number(at + 4) { at + 4 } else { at + 2 }),
+            _ => None,
+        }
+    }
+
+    /// Whether an end of a validity at `end` is the one of the certificate that names its standard at `named`.
+    fn is_of(&self, end: usize, named: (usize, usize)) -> bool {
+        let (sentence, other) = (self.sentence_of(end), self.sentence_of(named.0));
+        let between = if named.1 < end { named.1 + 1..end } else { end..named.0 };
+        if self.has(between.clone(), &[OTHER_PROOFS, PAST_WORK]) || (end < named.0 && sentence != other) {
+            return false;
+        }
+        between.filter(|i| self.is_break(*i)).all(|i| {
+            let first = self.tokens[i + 1..].iter().find(|t| is_content(t)).map_or_default(lower);
+            let known = [CERTIFICATE_WORDS, DATE_LINE_WORDS, VALIDITY_WORDS, EXPIRY_WORDS, BEGIN_WORDS, &["not"]];
+            known.iter().any(|list| list.contains(&first.as_str()))
+        })
+    }
+}
+
+/// Reads the dates of a passage. A month without a day counts from its first day, and a year from its first
+/// month: the older reading.
+pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
+    let tokens = tokenize(text);
+    let passage = Passage { text, tokens: &tokens };
+    let mut stated = StatedDates::default();
+    let mut standards = Vec::new();
+    let mut ends = Vec::new();
+    let mut previous = None;
+    let mut unreadable_to = None;
+    for (fact, first, last) in scan(text, &tokens) {
+        if unreadable_to.is_some_and(|end| first <= end) {
+            continue;
+        }
+        let readable = match fact.key {
+            FactKey::Standard { .. } => {
+                standards.push((fact.key, first, last));
+                continue;
+            }
+            FactKey::Date { year, month, day } => PlainDate::new(year, month, day.unwrap_or(1)).ok(),
+            _ => match (year_of(&tokens[first]), passage.date_like(first)) {
+                (_, Some(end)) => {
+                    unreadable_to = Some(end);
+                    None
+                }
+                (Some(year), None) => PlainDate::new(year, 1, 1).ok(),
+                (None, None) => continue,
+            },
+        };
+        let is_date = matches!(fact.key, FactKey::Date { .. });
+        let end = unreadable_to.unwrap_or(last);
+        match (passage.role(first, previous), readable) {
+            (Role::Ends, Some(day)) if day >= today => ends.push(first),
+            (Role::Ends, _) => {
+                let words = passage.text[tokens[first].start..tokens[end].end].to_owned();
+                stated.ended = stated.ended.or(Some(words));
+            }
+            (Role::Written, Some(day)) if is_date && day <= today => stated.written = stated.written.max(Some(day)),
+            (Role::Written | Role::Unclear, _) => {}
+        }
+        previous = Some(end);
+    }
+    let holds = |first: usize, last: usize| ends.iter().any(|end| passage.is_of(*end, (first, last)));
+    stated.current =
+        standards.into_iter().filter(|(_, first, last)| holds(*first, *last)).map(|(key, ..)| key).collect();
+    stated
 }
 
 /// One sentence of a source: the numbers it states, each with its multiplier applied, wherever

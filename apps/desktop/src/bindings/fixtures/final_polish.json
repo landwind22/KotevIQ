@@ -24,11 +24,12 @@
       "sources": [
         {
           "source_ref": "OWN-ISO-45001-2027",
-          "title": "OWN-ISO-45001-2027",
+          "title": "ISO-45001-2027-Certificate.pdf",
           "doc_id": null,
           "page": 1,
           "doc_date": "2027-02-01",
-          "stale": false
+          "stale": false,
+          "passage": "Valid ISO 45001 occupational health and safety certificate for pipeline construction."
         }
       ],
       "checks": {
@@ -52,5 +53,7 @@
     "rapid_accept_warning": false,
     "high_override_warning": false
   },
-  "bid_pack": null
+  "bid_pack": null,
+  "local_ai": false,
+  "unread_drafts": []
 }

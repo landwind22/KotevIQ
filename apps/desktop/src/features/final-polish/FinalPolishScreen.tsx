@@ -36,6 +36,10 @@ import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
+import { DraftSuggestionPanel } from "./DraftSuggestionPanel";
+
+/** Suggestions are asked for, decided on and taken back until the bid is released. */
+const BEFORE_RELEASE = new Set<FinalPolish["tender_status"]>(["draft", "open", "with_authority"]);
 
 type QueueFilter = "all" | "passed_checks" | "failed_checks" | "accepted" | "rejected" | "released";
 
@@ -46,6 +50,7 @@ const STATE_LOOK: Record<Suggestion["state"], ChipLook> = {
   accepted: { icon: GoIcon, className: "text-go bg-go-wash border-go" },
   rejected: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
   released: { icon: LockIcon, className: "text-go bg-go-wash border-go border-2" },
+  clause_replaced: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
 };
 
 function canAccept(item: Suggestion): boolean {
@@ -55,7 +60,7 @@ function canAccept(item: Suggestion): boolean {
 }
 
 function canReject(item: Suggestion): boolean {
-  return item.decided === null && item.state !== "released";
+  return item.decided === null && item.state !== "released" && item.state !== "clause_replaced";
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -104,8 +109,9 @@ function handlePolishShortcut(
   }
 }
 
-function ChecksMatrix({ item }: { item: Suggestion }) {
-  const { t } = useTranslation();
+function ChecksMatrix({ item, unreadDrafts }: { item: Suggestion; unreadDrafts: FinalPolish["unread_drafts"] }) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
   const keys = ["freshness", "confidentiality", "consistency", "coverage"] as const;
   return (
     <div className="flex flex-col gap-2">
@@ -129,6 +135,17 @@ function ChecksMatrix({ item }: { item: Suggestion }) {
           );
         })}
       </dl>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{t("polish.checksClients")}</p>
+      {unreadDrafts.length > 0 && (
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">
+          {t("polish.checksUnread", {
+            sections: formatNames(
+              unreadDrafts.map((department) => t(`department.${department}`)),
+              lng,
+            ),
+          })}
+        </p>
+      )}
     </div>
   );
 }
@@ -159,11 +176,13 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
               key={`${src.source_ref}:${src.page ?? ""}`}
               className="flex flex-wrap items-center justify-between gap-2 border border-rule bg-paper px-3 py-2 text-sm"
             >
-              <div className="flex flex-col gap-0.5">
-                <p className="font-medium">{src.title}</p>
+              <div className="flex min-w-0 flex-col gap-1">
+                <p className="break-words font-medium">
+                  {item.origin === "own_record" && src.passage === null ? t("polish.passageGone") : src.title}
+                </p>
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-2 text-xs">
-                  <span className="font-mono">{src.source_ref}</span>
-                  {src.doc_date && <span>· {formatPlainDate(src.doc_date, lng)}</span>}
+                  {src.page !== null && <span>{t("material.page", { page: formatCount(src.page, lng) })}</span>}
+                  {src.doc_date && <span>{t("explain.dated", { date: formatPlainDate(src.doc_date, lng) })}</span>}
                   {src.stale && (
                     <span className="inline-flex items-center gap-1 font-semibold text-mid">
                       <AlertIcon />
@@ -171,6 +190,11 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
                     </span>
                   )}
                 </p>
+                {src.passage !== null && (
+                  <blockquote className="max-w-[var(--prose-measure)] whitespace-pre-line break-words border-rule-strong border-l-2 pl-3">
+                    {src.passage}
+                  </blockquote>
+                )}
               </div>
               {src.doc_id !== null && src.page !== null && (
                 <SourceClauseButton
@@ -186,20 +210,31 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
           ))}
         </ul>
       )}
+      {item.origin === "own_record" && item.sources.length > 0 && (
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{t("polish.whoseDocument")}</p>
+      )}
     </div>
   );
 }
 
 function SuggestionInspector({
   item,
+  unreadDrafts,
+  released,
   busy,
+  failure,
   onDecide,
+  onTakeBack,
   sourceContainerRef,
   lng,
 }: {
   item: Suggestion;
+  unreadDrafts: FinalPolish["unread_drafts"];
+  released: boolean;
   busy: boolean;
+  failure: string | null;
   onDecide: (accepted: boolean) => void;
+  onTakeBack: () => void;
   sourceContainerRef: React.RefObject<HTMLDivElement | null>;
   lng: Language;
 }) {
@@ -207,7 +242,8 @@ function SuggestionInspector({
   const session = useSession();
   const acceptable = canAccept(item);
   const rejectable = canReject(item);
-  const locked = item.decided !== null || item.state === "released";
+  const replaced = item.state === "clause_replaced";
+  const locked = item.decided !== null || item.state === "released" || replaced;
 
   return (
     <div className="flex flex-col gap-4">
@@ -240,7 +276,7 @@ function SuggestionInspector({
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="flex flex-col gap-1 border border-rule bg-paper p-3">
           <p className="font-semibold text-ink-2 text-xs">{t("polish.beforeLabel")}</p>
-          <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm line-through">{item.original_excerpt}</p>
+          <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{item.original_excerpt}</p>
         </div>
         <div className="flex flex-col gap-1 border-2 border-ink bg-sheet p-3">
           <p className="font-semibold text-ink text-xs">{t("polish.afterLabel")}</p>
@@ -248,14 +284,15 @@ function SuggestionInspector({
         </div>
       </div>
 
-      <ChecksMatrix item={item} />
+      <ChecksMatrix item={item} unreadDrafts={unreadDrafts} />
       <ProvenancePanel item={item} lng={lng} />
 
       <InlineAlert
         message={
-          !acceptable && !locked
+          failure ??
+          (!acceptable && !locked && !released
             ? t("polish.blockedNotice", { reason: item.refusal_reason ?? t("polish.noSources") })
-            : null
+            : null)
         }
       />
 
@@ -269,16 +306,27 @@ function SuggestionInspector({
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-3 border-rule border-t pt-3">
-        <Button disabled={!acceptable || busy || locked} onClick={() => onDecide(true)}>
-          <GoIcon />
-          {t("polish.accept")}
-        </Button>
-        <Button disabled={!rejectable || busy} onClick={() => onDecide(false)}>
-          <NoGoIcon />
-          {t("polish.reject")}
-        </Button>
-      </div>
+      {released || replaced ? (
+        <p className="max-w-[var(--prose-measure)] border-rule border-t pt-3 text-ink-2 text-sm">
+          {t(replaced ? "polish.clauseReplaced" : "polish.decisionsStand")}
+        </p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3 border-rule border-t pt-3">
+          <Button disabled={!acceptable || busy || locked} onClick={() => onDecide(true)}>
+            <GoIcon />
+            {t("polish.accept")}
+          </Button>
+          <Button disabled={!rejectable || busy} onClick={() => onDecide(false)}>
+            <NoGoIcon />
+            {t("polish.reject")}
+          </Button>
+          {item.decided !== null && (
+            <Button disabled={busy} onClick={onTakeBack}>
+              {t("polish.takeBack")}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -410,7 +458,9 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const [shortcutsOn, setShortcutsOn] = useState(true);
   const [announcement, setAnnouncement] = useState("");
 
-  const [{ data: polish }, { data: desk }] = useSuspenseQueries({
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
+
+  const [{ data: polish, refetch: readPolish, isFetching }, { data: desk }] = useSuspenseQueries({
     queries: [
       { queryKey: ["final-polish", tenderId], queryFn: () => api.finalPolish({ tenderId }) },
       // The desk may be read by itself: the core does not count it as activity, which would hold off the lock (FR-74).
@@ -441,10 +491,27 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         }),
       );
     },
-    onError: () => {
-      setAnnouncement(t("polish.announced.refused"));
+  });
+
+  const takeBackMutation = useMutation({
+    mutationFn: (suggestion: Suggestion) =>
+      api.takeBackSuggestion({ tenderId, suggestionId: suggestion.suggestion_id }),
+    onSuccess: (updated, suggestion) => {
+      queryClient.setQueryData(["final-polish", tenderId], updated);
+      setAnnouncement(t("polish.announced.takenBack", { clause: suggestion.clause_ref ?? "?" }));
+      // Its button is gone, and the focus would go with it.
+      inspectorRef.current?.focus();
     },
   });
+  const released = !BEFORE_RELEASE.has(polish.tender_status);
+  /** The last press that the core refused, as long as the suggestion it was about is on show. */
+  const failureFor = (suggestionId: string): string | null => {
+    if (decideMutation.isError && decideMutation.variables.suggestion.suggestion_id === suggestionId) {
+      return t("polish.decideFailed");
+    }
+    const takenBack = takeBackMutation.isError && takeBackMutation.variables.suggestion_id === suggestionId;
+    return takenBack ? t("polish.takeBackFailed") : null;
+  };
 
   const releaseMutation = useMutation({
     mutationFn: () => api.releaseBid({ tenderId }),
@@ -457,9 +524,12 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
     },
   });
 
+  // The bid holds what was accepted when the release began.
+  const deciding = decideMutation.isPending || takeBackMutation.isPending || releaseMutation.isPending;
+
   const decideActive = useCallback(
     (accepted: boolean) => {
-      if (!active || decideMutation.isPending || active.decided !== null || active.state === "released") return;
+      if (!active || deciding || released || active.decided !== null || active.state === "released") return;
       if (accepted) {
         if (!canAccept(active)) {
           setAnnouncement(t("polish.announced.refused"));
@@ -470,7 +540,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       }
       decideMutation.mutate({ suggestion: active, accepted });
     },
-    [active, decideMutation, t],
+    [active, deciding, released, decideMutation, t],
   );
 
   useEffect(() => {
@@ -493,7 +563,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
 
   // The keyboard walks the whole queue, so the row it stands on stays on show.
   const queue = useFirstRows(visible, { filter, atLeast: activeIndex + 1 });
-  const decidedCount = polish.suggestions.filter((s) => s.decided !== null || s.state === "released").length;
+  const toDecide = polish.suggestions.filter((s) => s.state !== "clause_replaced");
+  const decidedCount = toDecide.filter((s) => s.decided !== null || s.state === "released").length;
   const overallScore =
     polish.overall_basis_points !== null && polish.overall_band !== null
       ? { basis_points: polish.overall_basis_points, band: polish.overall_band }
@@ -551,6 +622,22 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         </section>
       )}
 
+      {!released && (
+        <DraftSuggestionPanel
+          tenderId={tenderId}
+          polish={polish}
+          requirements={liveRequirements}
+          checking={isFetching}
+          onCheckAgain={() => void readPolish()}
+          shownId={active?.suggestion_id ?? null}
+          onShow={(suggestionId) => {
+            setFilter("all");
+            setSelectedId(suggestionId);
+            inspectorRef.current?.focus();
+          }}
+        />
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 border border-rule-strong bg-sheet px-4 py-2.5 text-sm">
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex items-center gap-2">
@@ -569,7 +656,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
           <span className="font-semibold">
             {t("polish.progress", {
               decided: formatCount(decidedCount, lng),
-              total: formatCount(polish.suggestions.length, lng),
+              total: formatCount(toDecide.length, lng),
             })}
           </span>
         </div>
@@ -588,7 +675,9 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[2fr_3fr]">
         <Panel title={t("polish.queueTitle")}>
           {visible.length === 0 ? (
-            <p className="text-ink-2 text-sm">{t("polish.queueEmpty")}</p>
+            <p className="text-ink-2 text-sm">
+              {t(polish.suggestions.length === 0 ? "polish.queueNone" : "polish.queueEmpty")}
+            </p>
           ) : (
             <ul className="flex flex-col gap-2">
               {queue.rows.map((item) => {
@@ -632,17 +721,23 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         </Panel>
 
         <Panel title={t("polish.inspectorTitle")}>
-          {active ? (
-            <SuggestionInspector
-              item={active}
-              busy={decideMutation.isPending}
-              onDecide={decideActive}
-              sourceContainerRef={sourceContainerRef}
-              lng={lng}
-            />
-          ) : (
-            <p className="text-ink-2 text-sm">{t("polish.selectPrompt")}</p>
-          )}
+          <div ref={inspectorRef} tabIndex={-1}>
+            {active ? (
+              <SuggestionInspector
+                item={active}
+                unreadDrafts={polish.unread_drafts}
+                released={released}
+                busy={deciding}
+                failure={failureFor(active.suggestion_id)}
+                onDecide={decideActive}
+                onTakeBack={() => takeBackMutation.mutate(active)}
+                sourceContainerRef={sourceContainerRef}
+                lng={lng}
+              />
+            ) : (
+              <p className="text-ink-2 text-sm">{t("polish.selectPrompt")}</p>
+            )}
+          </div>
         </Panel>
       </div>
 

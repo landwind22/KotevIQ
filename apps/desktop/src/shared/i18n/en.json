@@ -448,6 +448,39 @@
     },
     "oversightTitle": "You decide on every suggestion",
     "oversightBody": "AI drafted each insertion below. Check its source before you accept it. Nothing enters the bid until you do, and a suggestion with a failed check or no source cannot be accepted.",
+    "draft": {
+      "title": "Ask for a suggestion",
+      "body": "The AI on this PC looks for the passages of your own files that fit a requirement and drafts one insertion from them. The documents of the tenders in KotevIQ are never used as proof.",
+      "requirement": "Requirement",
+      "button": "Draft a suggestion",
+      "running": "{{place}}: the AI is drafting. This can take a few minutes, and you can go on working.",
+      "ready": "{{place}}: a suggestion is ready. Check its source before you accept it.",
+      "noneLeft": "Every requirement has a suggestion that is accepted or ready to decide.",
+      "notRunning": "The AI on this PC is not running, so it cannot draft. If its model files are installed, it starts with KotevIQ and is ready after about a minute.",
+      "checkAgain": "Check again",
+      "gap": {
+        "no_matching_files": "{{place}}: nothing in your files fits. Under Operations, add the folder of past bids that holds the proof, then try again.",
+        "no_answer_in_files": "{{place}}: your files do not answer this requirement, so nothing was drafted.",
+        "unusable_reply": "{{place}}: the AI gave no usable answer. Try again.",
+        "failed_checks": "{{place}}: the text failed a check and was discarded."
+      },
+      "finding": {
+        "not_in_source": "“{{words}}” is not in the file it cites.",
+        "conflicts_with_draft": "“{{words}}” differs from a section draft.",
+        "names_other_client": "It names another client: {{words}}.",
+        "personal_data": "It holds an email address.",
+        "no_source": "It cites no file.",
+        "old_price": "The price “{{words}}” comes from a file that is too old or has no date.",
+        "old_headcount": "The number of people “{{words}}” comes from a file that is too old or has no date.",
+        "old_certificate": "The certificate “{{words}}” has expired, or its file is too old or has no date.",
+        "old_project_value": "The project value “{{words}}” comes from a file that is too old or has no date.",
+        "source_ended": "A source gives “{{words}}” as its last day. That day is past, or its date is unclear."
+      },
+      "unavailable": "The AI on this PC did not answer in time or has stopped. Try again, or restart KotevIQ.",
+      "refused": "Nothing was drafted. The requirement has a suggestion by now, or the bid was released.",
+      "failed": "Nothing was drafted. Try again.",
+      "show": "Show the suggestion"
+    },
     "aiBadge": "AI-drafted suggestion",
     "filterLabel": "Queue filter",
     "filterAll": "All suggestions",
@@ -461,9 +494,10 @@
     "shortcutsHint": "J/K next or previous · A accept · R reject · S open source",
     "queueTitle": "Suggestions to decide",
     "queueEmpty": "No suggestions match this filter.",
+    "queueNone": "There are no suggestions yet.",
     "inspectorTitle": "Review this suggestion",
     "selectPrompt": "Select a suggestion from the queue to inspect its checks and cited sources.",
-    "beforeLabel": "Current draft excerpt",
+    "beforeLabel": "What the tender asks",
     "afterLabel": "Proposed insertion",
     "checksTitle": "Checks",
     "checks": {
@@ -472,6 +506,10 @@
       "consistency": "Consistency",
       "coverage": "Source coverage"
     },
+    "checksClients": "The confidentiality check knows email addresses and the buyers of the other tenders in KotevIQ. Look for the names of other clients yourself.",
+    "whoseDocument": "KotevIQ cannot tell whose document this is. Check that it is about your organisation and not a partner, a supplier or a client.",
+    "passageGone": "KotevIQ no longer has the text of this source.",
+    "checksUnread": "The consistency check cannot read the drafts of {{sections}}, because they are files. Compare the text with them yourself.",
     "checkPass": "Passed",
     "checkFail": "Failed",
     "sourcesTitle": "Sources",
@@ -479,6 +517,11 @@
     "blockedNotice": "Cannot be accepted: {{reason}}",
     "accept": "Accept insertion",
     "reject": "Reject insertion",
+    "takeBack": "Take back the decision",
+    "decisionsStand": "The bid is released, so its suggestions can no longer change.",
+    "clauseReplaced": "The tender replaced or withdrew this clause. The bid does not hold this text, and nothing is left to decide.",
+    "decideFailed": "Your decision was not saved. Try again.",
+    "takeBackFailed": "The decision was not taken back. The requirement may have another suggestion by now.",
     "decidedBy": "{{decision}} by {{person}} at {{time}}",
     "decisionWord": {
       "accepted": "Accepted",
@@ -490,13 +533,15 @@
       "failed_checks": "Blocked (failed checks)",
       "accepted": "Accepted",
       "rejected": "Rejected",
-      "released": "Released"
+      "released": "Released",
+      "clause_replaced": "Clause replaced"
     },
     "announced": {
       "accepted": "Accepted suggestion for clause {{clause}}.",
       "rejected": "Rejected suggestion for clause {{clause}}.",
       "refused": "This suggestion cannot be accepted. All four checks must pass, and at least one source must be cited.",
-      "released": "Bid approved and released by the Authority."
+      "released": "Bid approved and released by the Authority.",
+      "takenBack": "Took back the decision on clause {{clause}}. It waits for a decision again."
     },
     "releaseSection": "Release the bid",
     "releaseBlocked": "Open mandatory gates: {{n}}. Close them all before you release the bid.",

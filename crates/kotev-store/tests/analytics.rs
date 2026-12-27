@@ -13,6 +13,7 @@ use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{Outcome, PageNo};
 use kotev_store::{
     AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, Store, StoredEvalRun, StoredEvaluatorScorecard,
+    SuggestionDecision,
 };
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{date, id, sha, text, ts};
@@ -191,6 +192,8 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
             page: Some(PageNo::MIN),
             doc_date: Some(date("2027-01-01")),
             stale: false,
+            title: None,
+            passage: None,
         }],
     );
     s1.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();
@@ -287,4 +290,51 @@ fn reminder_sla_excludes_failed_attempts_from_delivered_and_on_time() {
     assert_eq!(sla.failed_attempts, 2);
     assert_eq!(sla.channels[0].delivered, 1);
     assert_eq!(sla.channels[0].failed, 2);
+}
+
+/// The primary key of a source is its file and page, and two passages of the index can share both.
+#[test]
+fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decision_can_be_taken_back() {
+    let world = common::scripted_tender();
+    let t = temp_store();
+    let pc = service(t.store.clone(), ts("2027-02-01T12:00:00Z"));
+    pc.receive(world.workpack_id, world.events.clone()).unwrap();
+    let source = |file: &str, passage: &str| SuggestionSource {
+        source_ref: text(file),
+        page: Some(PageNo::MIN),
+        doc_date: Some(date("2027-01-01")),
+        stale: false,
+        title: Some(text("welding.pdf")),
+        passage: Some(text(passage)),
+    };
+    let mut suggestion = Suggestion::propose(
+        id(210),
+        *world.fold().state.requirements.keys().next().unwrap(),
+        1,
+        text("We employ 48 coded welders."),
+        text("Clause 5.1"),
+        Origin::OwnRecord,
+        vec![source("a", "First passage."), source("a", "Second passage."), source("b", "Other file.")],
+    );
+    suggestion
+        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+        .unwrap();
+    t.store.save_suggestion_at(world.workpack_id, &suggestion, Some(ts("2027-02-03T10:00:00Z"))).unwrap();
+    let stored = || t.store.suggestions_for_tender(world.workpack_id).unwrap().remove(0);
+    let passages: Vec<_> = stored().sources.into_iter().map(|s| (s.title.unwrap(), s.passage.unwrap())).collect();
+    let title = || text("welding.pdf");
+    assert_eq!(passages, [(title(), text("First passage.\n\nSecond passage.")), (title(), text("Other file."))]);
+
+    assert!(!t.store.take_back_suggestion_decision(id(210)).unwrap(), "no decision was made");
+    for accepted in [true, false] {
+        assert!(t.store.decide_suggestion(id(210), accepted, ts("2027-02-03T11:00:00Z")).unwrap());
+        assert!(t.store.take_back_suggestion_decision(id(210)).unwrap());
+        let now = stored();
+        assert_eq!((now.decision, now.decided_at), (SuggestionDecision::Proposed, None));
+    }
+
+    t.store.wipe_heritage_index().unwrap();
+    let left: Vec<_> = stored().sources.into_iter().map(|s| (s.title, s.passage)).collect();
+    assert_eq!(left, [(None, None), (None, None)], "a wipe leaves no words of an indexed file");
+    assert!(t.store.decide_suggestion(id(210), true, ts("2027-02-03T12:00:00Z")).unwrap(), "the suggestion stays");
 }

@@ -3,7 +3,7 @@
 
 use kotev_domain::policy::{DatedFact, FreshnessLimits, OrgPolicy};
 use kotev_domain::suggestion::Checks;
-use kotev_polish::{Cited, FactKey, Finding, Verdict, facts, verify};
+use kotev_polish::{Cited, FactKey, Finding, Verdict, facts, stated_dates, verify};
 use kotev_testkit::fixtures::date;
 
 const TODAY: &str = "2027-01-10";
@@ -305,4 +305,151 @@ fn fr_92_by_default_a_dated_fact_from_an_old_or_undated_source_is_stale() {
         assert!(verdict.findings.contains(&Finding::Stale { fact: "ISO 9001".into(), kind: DatedFact::Certificates }));
     }
     assert_eq!(check(suggestion, &[cited(text, "2026-12-20")], "", &OrgPolicy::default()).checks, PASSED);
+}
+
+/// As the pipeline does it: a file of the index has no date of its own, so the passage's dates count.
+fn from_the_index(text: &str) -> Cited<'_> {
+    Cited { text, doc_date: stated_dates(text, date(TODAY)).written }
+}
+
+#[test]
+fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
+    for held in [
+        "Certificate for ISO 9001, issued on 4 February 2024 and valid until 3 February 2027.",
+        "Certificate for ISO 9001, issued on 4 February 2024 and valid until 10 January 2027.",
+        "ISO 9001:2015 certificate. Issue date: 12 March 2024. Expiry date: 11 March 2027.",
+        "Certificate No. QMS-1 for ISO 9001. Issued by Bureau Veritas on 4 February 2024, valid until 3 February 2027.",
+        "The certificate, valid until 3 February 2027, covers ISO 9001.",
+        "Certificate for ISO 9001\nValid up to and including 3 February 2027",
+        "Certificate for ISO 9001. Validity: 4 February 2024 - 3 February 2027.",
+        "ISO 9001 certificate issued on 4 February 2026. The works for the port ran through March 2020.",
+        "ISO 9001 certificate issued on 4 February 2026. The company has served the port for 30 years.",
+    ] {
+        let verdict = check("We hold ISO 9001 certification.", &[from_the_index(held)], "", &OrgPolicy::default());
+        assert_eq!(verdict.checks, PASSED, "{held}: {:?}", verdict.findings);
+    }
+    for past in [
+        "Certificate for ISO 9001, issued on 4 February 2023 and valid until 3 February 2026.",
+        "ISO 9001 certificate issued 4 August 2023. Not valid after 3 August 2026.",
+        "ISO 9001 certificate. Valid up to and including 3 August 2026.",
+        "ISO 9001 certificate. Validity ends on 3 August 2026.",
+        "ISO 9001 certificate. Validity: 4 August 2023 - 3 August 2026.",
+        "ISO 9001 certificate issued 4 August 2023, 3 August 2026 expiry.",
+        "ISO 9001 certificate. Issue date: 12 March 2026. Expiry date: 30-06-2026.",
+        "ISO 9001 certificate. Issue date: 12 March 2026. Expiry date: 05/06/2026.",
+        "ISO 9001 certificate. Issue date: 12 March 2026. Expiry date: 30 Jun 26.",
+        "ISO 9001 certificate. Issue date: 12 March 2026. Expiry date: 30 june 2026.",
+        "ISO 9001 certificate. Issue date: 12 March 2026. Valid until 30.06.2026.",
+        "ISO 9001 certificate issued on 12 March 2026, valid until 2026.",
+        "We hold ISO 9001 until 3 August 2026.",
+    ] {
+        let verdict = check("We hold ISO 9001 certification.", &[from_the_index(past)], "", &OrgPolicy::default());
+        assert_eq!(verdict.checks, Checks { freshness: false, ..PASSED }, "{past}");
+        assert_eq!(verdict.stale_sources, [true], "{past}");
+    }
+}
+
+/// What bids say about past work. An end of a contract is no end of a proof.
+#[test]
+fn fr_92_the_end_of_past_work_is_no_last_day() {
+    for past_work in [
+        "The contract ran until March 2021 and was completed on time.",
+        "The contract ran from 4 May 2019 through March 2021.",
+        "Completion certificate for the works from 1 March 2021 to 30 June 2023.",
+        "The completion certificate was issued after the handover in March 2021.",
+        "The taking-over certificate was issued at the end of March 2021.",
+        "Several pipelines, including the one finished in March 2021, needed a permit.",
+        "Period of the contract: 1 March 2019 - 30 June 2021.",
+    ] {
+        assert_eq!(stated_dates(past_work, date(TODAY)).ended, None, "{past_work}");
+    }
+}
+
+/// A tax clearance or an insurance has no number that the checks read, and it runs out all the same.
+#[test]
+fn fr_92_a_source_past_its_last_day_proves_nothing_whatever_the_text_says() {
+    for (text, source, until) in [
+        (
+            "We hold a tax clearance certificate issued by the Revenue Service.",
+            "Tax clearance certificate issued by the Revenue Service on 4 January 2025, valid until 31 December 2025.",
+            "31 December 2025",
+        ),
+        (
+            "We hold professional indemnity insurance.",
+            "We hold professional indemnity insurance. The insurance runs until 31 December 2024.",
+            "31 December 2024",
+        ),
+        ("We hold professional indemnity insurance.", "Professional indemnity insurance, expiry 30-06-26.", "30-06-26"),
+    ] {
+        let verdict = check(text, &[from_the_index(source)], "", &OrgPolicy::default());
+        assert_eq!(verdict.findings, [Finding::Ended { until: until.into() }], "{source}");
+        assert!(!verdict.checks.freshness);
+    }
+}
+
+#[test]
+fn fr_92_the_last_day_of_something_else_does_not_keep_an_old_certificate_current() {
+    let certificate = "We were certified to ISO 9001:2015 on 4 May 2016.";
+    for other in [
+        "",
+        " Our professional indemnity insurance is valid until 30 June 2027.",
+        " The certificate of insurance is valid until 30 June 2027.",
+        " The maintenance contract with the port runs through December 2028.",
+        " Certified to ISO 45001 on 4 May 2026. Our offer is valid until 30 June 2027.",
+    ] {
+        let source = format!("{certificate}{other}");
+        let verdict = check("We hold ISO 9001 certification.", &[from_the_index(&source)], "", &OrgPolicy::default());
+        let written = stated_dates(&source, date(TODAY)).written;
+        assert_eq!(verdict.checks.freshness, written == Some(date("2026-05-04")), "{source}");
+    }
+}
+
+#[test]
+fn fr_92_the_dates_of_a_passage_are_the_ones_it_states() {
+    let day = |text: &str| Some(date(text));
+    for (passage, written, ended) in [
+        ("Issued on 4 February 2026 and valid until 3 February 2029.", day("2026-02-04"), None),
+        ("Valid from 4 February 2024 to 3 February 2027.", day("2024-02-04"), None),
+        ("Expiry date: 2025-02-03. Issued 2022-02-04.", day("2022-02-04"), Some("2025-02-03")),
+        ("Certificate A expires on 1 May 2028. Certificate B expires on 1 May 2026.", None, Some("1 May 2026")),
+        ("Built from 1 March 2021 to 30 June 2023 for USD 5 million.", day("2023-06-30"), None),
+        ("We worked for the port until March 2020.", None, None),
+        ("Audited in March 2026. The next audit is on 9 March 2031.", day("2026-03-01"), None),
+        ("The company employs 250 staff.", None, None),
+        ("Signed on 03/04/2026.", None, None),
+    ] {
+        let stated = stated_dates(passage, date(TODAY));
+        assert_eq!((stated.written, stated.ended.as_deref()), (written, ended), "{passage}");
+    }
+}
+
+#[test]
+fn fr_92_a_price_past_its_last_day_is_stale_however_new_its_document_is() {
+    let quote = cited("Day rate USD 1,200, valid until 5 January 2027.", "2027-01-02");
+    let verdict = check("Our day rate is USD 1,200.", &[quote], "", &OrgPolicy::default());
+    assert_eq!(verdict.findings, [Finding::Ended { until: "5 January 2027".into() }]);
+}
+
+/// What the local model wrote, three times in five, from a certificate that says "valid until".
+#[test]
+fn fr_34_a_validity_is_covered_by_a_source_that_says_valid() {
+    let source = "ISO 45001 certificate. Issued by Bureau Veritas on 4 August 2026, valid until 3 August 2029.";
+    let text = "We hold an ISO 45001 certificate issued by Bureau Veritas, with validity until 3 August 2029.";
+    assert_eq!(check(text, &[from_the_index(source)], "", &OrgPolicy::default()).findings, []);
+    let silent = "ISO 45001 certificate. Issued by Bureau Veritas on 4 August 2026. Next audit on 3 August 2029.";
+    assert!(!check(text, &[from_the_index(silent)], "", &OrgPolicy::default()).checks.coverage);
+}
+
+/// What the local model wrote for a requirement that none of these passages answers.
+#[test]
+fn c_09_an_answer_made_up_from_the_words_of_the_requirement_is_no_covered_claim() {
+    let passages = [
+        "Quality management. The company has held ISO 9001:2015 certification since 2014. Certificate QMS-20817, issued by Bureau Veritas on 4 February 2026, covers engineering, procurement and construction of pipelines and process plants. The certificate is valid until 3 February 2029. Internal audits run twice a year, and the last external surveillance audit in January 2026 closed with no major nonconformity.",
+        "HSE performance. In 2025 the company worked 3.2 million man-hours with 1 lost time injury, a lost time injury frequency of 0.31 per million hours. The HSE management system is certified to ISO 45001:2018 by DNV. Toolbox talks take place before every shift, and a full-time HSE adviser is assigned to each site with more than 50 people.",
+        "Welding. All procedures are qualified to ASME IX and API 1104. The company employs 48 coded welders. Radiographic testing covers 100 per cent of tie-in welds and 10 per cent of line welds. Repair rates in the last project were 1.8 per cent.",
+    ];
+    let sources = passages.map(|text| cited(text, "2026-06-01"));
+    let made_up = "We hold audited financial statements for the last three years.";
+    let verdict = check(made_up, &sources, "", &OrgPolicy::default());
+    assert!(!verdict.checks.coverage, "{verdict:?}");
 }

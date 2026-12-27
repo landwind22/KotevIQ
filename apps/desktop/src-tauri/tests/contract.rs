@@ -11,14 +11,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Pc, Team, answer, finance_section, gate, hse_section, open_tender, tender_id, unblock_all_gates};
+use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::views::SyncStatusView;
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
 use kotev_domain::ids::ReqId;
+use kotev_domain::policy::DatedFact;
 use kotev_domain::readiness::ScoreReason;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{PageNo, RequirementStatus};
+use kotev_polish::{Finding, GapReason, Verdict};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
 use serde::Serialize;
@@ -145,6 +148,10 @@ fn scripted_views() -> Vec<(&'static str, String)> {
             page: Some(PageNo::MIN),
             doc_date: Some(date("2027-02-01")),
             stale: false,
+            title: Some(text("ISO-45001-2027-Certificate.pdf")),
+            passage: Some(text(
+                "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
+            )),
         }],
     );
     suggestion
@@ -158,6 +165,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("source_page", pretty(&lead.source_page(hse_req.doc_id, hse_req.page).unwrap())),
         ("readiness_detail", pretty(&authority.readiness_detail(tender_id()).unwrap())),
         ("final_polish", pretty(&authority.final_polish(tender_id()).unwrap())),
+        ("draft_outcomes", pretty(&every_draft_outcome())),
         ("alerts_delivery", pretty(&authority.alerts_delivery(tender_id()).unwrap())),
         ("pilot_metrics", pretty(&authority.pilot_metrics(tender_id()).unwrap())),
         ("heritage_search", pretty(&lead.heritage_search(tender_id(), "ISO 45001").unwrap())),
@@ -173,6 +181,27 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("authority_desk_released", pretty(&authority.authority_desk(tender_id()).unwrap())),
     ]);
     views
+}
+
+/// Every answer that the interface can get when it asks for a suggestion, and every finding.
+fn every_draft_outcome() -> Vec<DraftOutcome> {
+    let fact = || "250 staff".to_owned();
+    let stale = [DatedFact::Prices, DatedFact::Headcount, DatedFact::Certificates, DatedFact::ProjectValues];
+    let mut findings = vec![
+        Finding::NotInSource { fact: fact() },
+        Finding::ConflictsWithDraft { fact: fact() },
+        Finding::NamesOtherClient { name: "Harbour Authority".to_owned() },
+        Finding::PersonalData,
+        Finding::Ended { until: "31 December 2025".to_owned() },
+        Finding::NoSource,
+    ];
+    findings.extend(stale.map(|kind| Finding::Stale { fact: fact(), kind }));
+    let checks = Checks { freshness: false, confidentiality: false, consistency: false, coverage: false };
+    let failed = GapReason::FailedChecks(Verdict { checks, findings, stale_sources: Vec::new() });
+    let gaps = [GapReason::NoProvenContent, GapReason::NoAnswerInSources, GapReason::ReplyRejected, failed];
+    let mut outcomes = vec![DraftOutcome::Suggested { suggestion_id: id(910) }];
+    outcomes.extend(gaps.map(DraftOutcome::from));
+    outcomes
 }
 
 #[test]
@@ -374,12 +403,16 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
                 page: Some(PageNo::MIN),
                 doc_date: None,
                 stale: false,
+                title: None,
+                passage: None,
             },
             SuggestionSource {
                 source_ref: text("OWN-ISO-45001"),
                 page: Some(PageNo::MIN),
                 doc_date: None,
                 stale: false,
+                title: None,
+                passage: None,
             },
         ],
     );

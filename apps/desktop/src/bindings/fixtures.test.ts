@@ -3,6 +3,7 @@ import { z } from "zod";
 import alertsDelivery from "./fixtures/alerts_delivery.json";
 import authorityDesk from "./fixtures/authority_desk.json";
 import authorityDeskReleased from "./fixtures/authority_desk_released.json";
+import draftOutcomes from "./fixtures/draft_outcomes.json";
 import errors from "./fixtures/errors.json";
 import finalPolish from "./fixtures/final_polish.json";
 import heritageSearch from "./fixtures/heritage_search.json";
@@ -19,6 +20,7 @@ import {
   AlertsDelivery,
   AuthorityDesk,
   CommandError,
+  DraftOutcome,
   FinalPolish,
   HandedOver,
   HeritageSearch,
@@ -45,6 +47,7 @@ const replies: [string, z.ZodType, unknown][] = [
   ["source_page", SourcePage, sourcePage],
   ["readiness_detail", ReadinessDetail, readinessDetail],
   ["final_polish", FinalPolish, finalPolish],
+  ["draft_outcomes", z.array(DraftOutcome), draftOutcomes],
   ["alerts_delivery", AlertsDelivery, alertsDelivery],
   ["pilot_metrics", PilotMetrics, pilotMetrics],
   ["heritage_search", HeritageSearch, heritageSearch],
