@@ -112,6 +112,7 @@ describe("the isolation hook", () => {
       { cmd: "final_polish", payload: { tenderId } },
       { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
       { cmd: "release_bid", payload: { tenderId } },
+      { cmd: "review_release", payload: { tenderId, sectionId, approvalId: docId, accepted: false } },
       { cmd: "save_bid_pack", payload: { tenderId } },
       { cmd: "alerts_delivery", payload: { tenderId } },
       { cmd: "notification_settings", payload: {} },

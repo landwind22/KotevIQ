@@ -34,6 +34,7 @@ import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { fileToBase64, SectionVersionsTable } from "../../shared/ui/workpack-drafts";
+import { ReleaseReviewPanel } from "./ReleaseReviewPanel";
 
 const EDITABLE_STATUSES: readonly RequirementStatus[] = ["in_progress", "met", "partly_met", "not_met", "not_found"];
 
@@ -738,6 +739,9 @@ function WorkpackDraftsPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // While a release stands the core takes no new draft (UC-10).
+  const released = workspace.tender.status === "approved";
+  const open = isPublished && !released;
 
   const publishDraftMutation = useMutation({
     mutationFn: async (chosen: File) => {
@@ -784,15 +788,19 @@ function WorkpackDraftsPanel({
         <Field label={t("workpack.uploadFileLabel")}>
           <FileInput
             ref={inputRef}
-            disabled={!isPublished || publishDraftMutation.isPending}
+            disabled={!open || publishDraftMutation.isPending}
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
           />
         </Field>
-        <Button type="submit" disabled={!isPublished || file === null || publishDraftMutation.isPending}>
+        <Button type="submit" disabled={!open || file === null || publishDraftMutation.isPending}>
           {publishDraftMutation.isPending ? t("workpack.publishing") : t("workpack.publishDraftButton")}
         </Button>
       </form>
-      {!isPublished && <p className="text-ink-2 text-xs">{t("workpack.draftPrivateBlocked")}</p>}
+      {!open && (
+        <p className="text-ink-2 text-xs">
+          {t(released ? "releaseReview.draftsLocked" : "workpack.draftPrivateBlocked")}
+        </p>
+      )}
       <StatusRegion tone="go" message={notice} />
       <InlineAlert message={errorMsg} />
       <div className="flex flex-col gap-2 border-rule border-t pt-3">
@@ -1025,6 +1033,7 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
       )}
       {/* Nothing typed for one section may stay on show for the next. */}
       <Fragment key={sectionId}>
+        <ReleaseReviewPanel tenderId={tenderId} sectionKey={sectionKey} workspace={workspace} />
         <RequirementsPanel
           tenderId={tenderId}
           sectionKey={sectionKey}

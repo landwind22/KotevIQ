@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   AlertsDelivery,
   AppLockStatus,
+  type ApprovalId,
   AuditLogJson,
   AuthorityDesk,
   AuthorityStatus,
@@ -121,6 +122,13 @@ export interface Api {
   finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
   decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
   releaseBid(args: { tenderId: TenderId }): Promise<FinalPolish>;
+  /** The owner's answer to the release they looked at. `accepted: false` sends it back and opens the tender again. */
+  reviewRelease(args: {
+    tenderId: TenderId;
+    sectionId: SectionId;
+    approvalId: ApprovalId;
+    accepted: boolean;
+  }): Promise<SectionWorkspace>;
   /** Asks where to save the released bid. Null when the person closed the dialog. */
   saveBidPack(args: { tenderId: TenderId }): Promise<BidPackSaved | null>;
   alertsDelivery(args: { tenderId: TenderId }): Promise<AlertsDelivery>;
@@ -407,6 +415,7 @@ export function createApi(raw: Transport): Api {
     finalPolish: (args) => call(transport, FinalPolish, "final_polish", args),
     decideSuggestion: (args) => call(transport, FinalPolish, "decide_suggestion", args),
     releaseBid: (args) => call(transport, FinalPolish, "release_bid", args),
+    reviewRelease: (args) => call(transport, SectionWorkspace, "review_release", args),
     saveBidPack: (args) => call(transport, BidPackSaved.nullable(), "save_bid_pack", args),
     alertsDelivery: (args) => call(transport, AlertsDelivery, "alerts_delivery", args),
     notificationSettings: () => call(transport, NotificationSettings, "notification_settings"),

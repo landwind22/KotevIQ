@@ -179,6 +179,10 @@ The status is a result of the fold, not a stored field. A take-over that cuts ev
 the tender to the status it had at the kept event. So a withdrawal that a thief wrote after that
 event stands on no PC, and the tender has the status it had before.
 
+After a release, each section owner accepts it or sends it back for their own section. One section sent
+back moves the tender to `Open`. Every owner can then publish a draft again, and the next release is the
+next round. Missing answers do not stop the Authority from saving the bid pack.
+
 A closed tender is shredded in one of two ways.
 
 | Way | Who asks | What makes it final |
@@ -191,11 +195,14 @@ content keys and section files in one transaction and leaves a tombstone. A tomb
 takes no event, key or file again.
 
 - **Code:** `TenderState::apply` in `crates/kotev-domain/src/state.rs`, `Fold::of`,
+  `App::review_release` in `apps/desktop/src-tauri/src/release_review.rs`,
   `confirm_retention_shred` in `crates/kotev-app/src/service.rs`, `WorkPackSync::shred`.
 - **Decisions:** [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
   [ADR-0035](../adr/ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md),
-  [ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md).
+  [ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md),
+  [ADR-0068](../adr/ADR-0068-each-owner-answers-a-release-and-one-section-sent-back-opens-the-bid-again.md).
 - **Held by:** `uc_10_a_rejected_review_reopens_the_tender_for_a_new_round`,
+  `uc_10_a_mistake_found_after_the_release_goes_back_and_the_next_round_carries_the_correction`,
   `fr_88_an_early_shred_with_two_shares_purges_on_every_pc_and_one_without_them_purges_nowhere`,
   `s1_a_pc_that_did_not_create_the_tender_is_told_only_its_creator_confirms_the_deletion`,
   `a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_close`,

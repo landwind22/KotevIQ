@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, TenderId } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatPercent, formatRecent } from "../../shared/i18n/format";
+import { SentBackNotice } from "../../shared/release-reviews";
 import { VerdictChip } from "../../shared/ui/band";
 import { Countdown } from "../../shared/ui/Countdown";
 import { BlockedIcon } from "../../shared/ui/icons";
@@ -184,6 +185,7 @@ export function DeskScreen({ tenderId }: { tenderId: TenderId }) {
         </div>
       </header>
       <Countdown deadline={tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
+      <SentBackNotice desk={desk} />
       {desk.readiness.blocked && <BlockedBanner desk={desk} />}
       <Tiles desk={desk} />
       <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[3fr_2fr]">

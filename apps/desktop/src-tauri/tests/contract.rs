@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Pc, Team, answer, finance_section, gate, hse_section, open_tender, tender_id};
+use common::{Pc, Team, answer, finance_section, gate, hse_section, open_tender, tender_id, unblock_all_gates};
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::views::SyncStatusView;
 use kotev_desktop::{CommandError, ErrorCode};
@@ -161,6 +161,16 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("alerts_delivery", pretty(&authority.alerts_delivery(tender_id()).unwrap())),
         ("pilot_metrics", pretty(&authority.pilot_metrics(tender_id()).unwrap())),
         ("heritage_search", pretty(&lead.heritage_search(tender_id(), "ISO 45001").unwrap())),
+    ]);
+    unblock_all_gates(&team, workpack_id);
+    authority.release_bid(tender_id()).unwrap();
+    team.sync_all();
+    let release = lead.my_section(tender_id(), None).unwrap().release.unwrap();
+    let mine = lead.review_release(tender_id(), hse_section(), release.approval_id, false).unwrap();
+    team.sync_all();
+    views.extend([
+        ("my_section_released", pretty(&mine)),
+        ("authority_desk_released", pretty(&authority.authority_desk(tender_id()).unwrap())),
     ]);
     views
 }

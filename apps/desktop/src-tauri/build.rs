@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "final_polish",
     "decide_suggestion",
     "release_bid",
+    "review_release",
     "save_bid_pack",
     "alerts_delivery",
     "notification_settings",

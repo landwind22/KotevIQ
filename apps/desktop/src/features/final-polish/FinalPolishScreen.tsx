@@ -2,7 +2,7 @@ import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
-import type { Department, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
+import type { AuthorityDesk, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import {
   asLanguage,
@@ -14,6 +14,7 @@ import {
   formatRatio,
   type Language,
 } from "../../shared/i18n/format";
+import { isSentBack, ReleaseAnswers, SentBackNotice } from "../../shared/release-reviews";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Chip, type ChipLook } from "../../shared/ui/chip";
@@ -316,28 +317,32 @@ function BidPackSave({ polish }: { polish: FinalPolish }) {
 
 function ReleaseBar({
   polish,
-  withoutDraft,
+  desk,
   busy,
   error,
   onRelease,
 }: {
   polish: FinalPolish;
-  /** Sections with no published draft, which the bid pack will not hold. */
-  withoutDraft: Department[];
+  desk: AuthorityDesk;
   busy: boolean;
   error: Error | null;
   onRelease: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
+  // The desk is read more often, so it can know first that this round came back.
+  const sentBack = isSentBack(desk) && desk.release?.round === polish.round;
   const approved =
-    polish.tender_status === "approved" || polish.tender_status === "submitted" || polish.bid_pack !== null;
+    !sentBack &&
+    (polish.tender_status === "approved" || polish.tender_status === "submitted" || polish.bid_pack !== null);
   const failureMessage =
     error === null
       ? null
       : error instanceof CoreRefusal && error.code === "unavailable"
         ? t("polish.releaseUnavailable")
         : t("polish.releaseFailed");
+  /** The bid pack will not hold these. */
+  const withoutDraft = desk.sections.filter((s) => s.versions.length === 0).map((s) => s.department);
 
   return (
     <Panel
@@ -357,6 +362,7 @@ function ReleaseBar({
         </ConfirmButton>
       }
     >
+      {!approved && <SentBackNotice desk={desk} />}
       {approved ? (
         <>
           <p className="inline-flex items-center gap-2 font-semibold text-go text-sm">
@@ -364,6 +370,7 @@ function ReleaseBar({
             {t("polish.releasedBanner")}
           </p>
           <BidPackSave polish={polish} />
+          <ReleaseAnswers desk={desk} />
         </>
       ) : polish.open_gates > 0 ? (
         <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
@@ -406,7 +413,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const [{ data: polish }, { data: desk }] = useSuspenseQueries({
     queries: [
       { queryKey: ["final-polish", tenderId], queryFn: () => api.finalPolish({ tenderId }) },
-      { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }) },
+      // The desk may be read by itself: the core does not count it as activity, which would hold off the lock (FR-74).
+      { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }), refetchInterval: 30_000 },
     ],
   });
   const liveRequirements = useMemo(() => desk.requirements.filter((r) => r.superseded === null), [desk.requirements]);
@@ -647,7 +655,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
 
       <ReleaseBar
         polish={polish}
-        withoutDraft={desk.sections.filter((s) => s.versions.length === 0).map((s) => s.department)}
+        desk={desk}
         busy={releaseMutation.isPending}
         error={releaseMutation.error}
         onRelease={() => releaseMutation.mutate()}

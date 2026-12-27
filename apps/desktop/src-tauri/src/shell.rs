@@ -3,7 +3,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kotev_domain::ids::{DeviceId, DocId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId};
+use kotev_domain::ids::{ApprovalId, DeviceId, DocId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
@@ -223,6 +223,20 @@ async fn decide_suggestion(
 async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.release_bid(tender_id)).await
+}
+
+#[tauri::command]
+async fn review_release(
+    core: State<'_, Core>,
+    tender_id: String,
+    section_id: String,
+    approval_id: String,
+    accepted: bool,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let section_id: SectionId = parse(&section_id)?;
+    let approval_id: ApprovalId = parse(&approval_id)?;
+    on_core(core, move |app| app.review_release(tender_id, section_id, approval_id, accepted)).await
 }
 
 /// The bytes and the path stay in Rust: the window learns only the name of the saved file (C-19).
@@ -1315,6 +1329,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         final_polish,
         decide_suggestion,
         release_bid,
+        review_release,
         save_bid_pack,
         alerts_delivery,
         notification_settings,
@@ -1545,6 +1560,7 @@ mod tests {
         assert!(ts.contains("operations_overview"));
         assert!(ts.contains("confirm_or_change_deadline"));
         assert!(ts.contains("release_bid"));
+        assert!(ts.contains("review_release"));
         assert!(ts.contains("rate_heritage_match"));
         assert!(ts.contains("import_evaluator_scorecards"));
         assert!(ts.contains("import_eval_report"));

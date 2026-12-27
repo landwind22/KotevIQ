@@ -555,6 +555,7 @@ export function sampleWorld(): MemoryWorld {
       keyHolder(k.core, "Emeka Obi", "department_lead", "core_technical"),
       keyHolder(k.legal, "Zainab Musa", "department_lead", "legal_hr_national_content"),
     ],
+    release: null,
   };
 
   const sections: Record<string, WireSection> = {};
@@ -568,6 +569,7 @@ export function sampleWorld(): MemoryWorld {
       requirements: reqs.filter((q) => q.section_id === sec.section_id),
       documents: docs,
       material: materialByDept[sec.department],
+      release: null,
     };
   }
 
@@ -723,6 +725,7 @@ const NEEDS_ENROLMENT = new Set([
   "final_polish",
   "decide_suggestion",
   "release_bid",
+  "review_release",
   "save_bid_pack",
   "alerts_delivery",
   "notification_settings",
@@ -1052,11 +1055,59 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
   return world.finalPolish;
 }
 
+const sampleApproval = (round: number) => id(900 + round);
+
+/** Puts out the next round on every PC of the sample world. */
+export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
+  const { round, suggestions } = world.finalPolish;
+  const release = { round, released_at: releasedAt };
+  world.desk.tender.status = "approved";
+  world.desk.release = {
+    ...release,
+    sections: world.desk.sections.map(({ section_id, department }) => ({
+      section_id,
+      department,
+      review: null,
+      new_draft: false,
+    })),
+  };
+  for (const ws of Object.values(world.sections)) {
+    ws.tender.status = "approved";
+    ws.release = {
+      ...release,
+      approval_id: sampleApproval(round),
+      change_count: suggestions.filter((s) => s.state === "accepted" || s.state === "released").length,
+      review: null,
+    };
+  }
+  world.finalPolish.tender_status = "approved";
+}
+
+function handleReviewRelease(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const ws = ownWorkspace(world, args?.sectionId);
+  const answer = world.desk.release?.sections.find((s) => s.section_id === ws.section.section_id);
+  if (!ws.release || !answer || ws.release.approval_id !== args?.approvalId) throw refusal("not_found");
+  if (world.desk.tender.status !== "approved") throw refusal("refused");
+  const review = args?.accepted === true ? "accepted" : "corrected";
+  ws.release.review = review;
+  answer.review = review;
+  if (review === "accepted") {
+    ws.section.status = "reviewed";
+    return ws;
+  }
+  for (const other of Object.values(world.sections)) other.tender.status = "open";
+  world.desk.tender.status = "open";
+  world.finalPolish.tender_status = "open";
+  world.finalPolish.round += 1;
+  world.finalPolish.bid_pack = null;
+  for (const item of world.finalPolish.suggestions) if (item.state === "released") item.state = "accepted";
+  return ws;
+}
+
 function handleReleaseBid(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
   if (world.finalPolish.open_gates > 0 || world.finalPolish.blocked) throw refusal("refused");
-  world.desk.tender.status = "approved";
-  world.finalPolish.tender_status = "approved";
+  releaseSampleBid(world);
   world.finalPolish.bid_pack = {
     file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,
     size_bytes: 1_843_200,
@@ -1977,6 +2028,7 @@ function handlePublishSectionVersion(
   const isPublished =
     ws.section.status === "published" || ws.section.status === "with_authority" || ws.section.status === "reviewed";
   if (!isPublished) throw refusal("not_allowed");
+  if (world.desk.tender.status === "approved") throw refusal("refused");
   const contentBase64 = String(args?.contentBase64 ?? "");
   const sizeBytes = decodeBase64Length(contentBase64);
   const prev = ws.section.versions.at(-1);
@@ -1993,6 +2045,8 @@ function handlePublishSectionVersion(
   ws.section.versions = [...ws.section.versions, nextVersion];
   const deskSec = world.desk.sections.find((sec) => sec.section_id === ws.section.section_id);
   if (deskSec) deskSec.versions = [...ws.section.versions];
+  const answer = world.desk.release?.sections.find((s) => s.section_id === ws.section.section_id);
+  if (answer) answer.new_draft = true;
   world.drafts ??= {};
   world.drafts[versionId] = {
     content_base64: contentBase64.trim(),
@@ -2164,7 +2218,8 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     my_in_app_alerts: (args) => {
       checkTenderId(world, args);
       if (world.sectionAlerts) return world.sectionAlerts;
-      return world.session.role === "department_lead"
+      const answered = ownSections(world).every((sec) => world.sections[sec.section_id]?.release?.review);
+      return world.session.role === "department_lead" && !answered
         ? [{ code: "N-11", summary: "Review the approved release for this tender", created_at: 1_801_476_000_000 }]
         : [];
     },
@@ -2229,6 +2284,10 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     release_bid: (args) => {
       checkTenderId(world, args);
       return handleReleaseBid(world);
+    },
+    review_release: (args) => {
+      checkTenderId(world, args);
+      return handleReviewRelease(world, args);
     },
     save_bid_pack: (args) => {
       checkTenderId(world, args);

@@ -41,6 +41,9 @@ use crate::bid_pack::BidPackView;
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
 use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
+use crate::release_review::{
+    OwnReleaseView, ReleaseReviewsView, own_release, release_reviews, review_alert_key, reviews_due,
+};
 
 /// Who is signed in on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,6 +165,8 @@ pub struct AuthorityDeskView {
     pub requirements: Vec<Requirement>,
     pub missing_items: Vec<MissingItem>,
     pub key_holders: Vec<KeyHolder>,
+    /// None before the first release.
+    pub release: Option<ReleaseReviewsView>,
 }
 
 /// Past bids and Reference Library items offered for a requirement. No source of material
@@ -182,6 +187,8 @@ pub struct SectionWorkspaceView {
     pub requirements: Vec<Requirement>,
     pub documents: Vec<TenderDocument>,
     pub material: Vec<Material>,
+    /// None before the first release.
+    pub release: Option<OwnReleaseView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -527,6 +534,7 @@ impl App {
             requirements: state.requirements.values().cloned().collect(),
             missing_items: state.missing_items.values().cloned().collect(),
             key_holders: self.key_holders(&state)?,
+            release: release_reviews(&state),
         })
     }
 
@@ -569,6 +577,7 @@ impl App {
         let ReadinessView { sections, thresholds, .. } = self.readiness(&state)?;
         let readiness = sections.into_iter().find(|s| s.section_id == section.section_id).ok_or(NOT_FOUND)?;
         Ok(SectionWorkspaceView {
+            release: own_release(&state, section.section_id),
             tender,
             section,
             my_sections,
@@ -789,11 +798,12 @@ impl App {
             tender_id: tender.tender_id,
             tender_title: tender.title,
             tender_status: tender.status,
-            round: state
-                .round_in_progress
-                .map(|r| r.round)
-                .or_else(|| state.approvals.last().map(|a| a.round))
-                .unwrap_or(1),
+            round: match (state.round_in_progress, state.approvals.last()) {
+                (Some(in_progress), _) => in_progress.round,
+                // An owner sent the last round back, so the screen prepares the next one.
+                (None, Some(last)) if tender.status == TenderStatus::Open => last.round.saturating_add(1),
+                (None, last) => last.map_or(1, |approval| approval.round),
+            },
             blocked: readiness.blocked,
             open_gates,
             overall_basis_points: readiness.basis_points,
@@ -899,7 +909,7 @@ impl App {
                 summary: format!("Review the approved release for {}", tender.title),
                 created_at: now,
                 acknowledged_at: None,
-                dedupe_key: format!("N-11/{tender_id}/{round}/{}", section.section_id),
+                dedupe_key: review_alert_key(tender_id, round, section.section_id),
             };
             let _ = self.store.record_in_app_alert(&review);
         }
@@ -1122,13 +1132,15 @@ impl App {
     /// In-app alerts this key may see for one tender. A department lead has no Operations screen.
     pub fn my_in_app_alerts(&self, tender_id: WorkpackId) -> Result<Vec<InAppAlertView>, CommandError> {
         let key_id = self.actor()?.key_id;
-        let _ = self.tender(tender_id)?;
+        let (_, state) = self.tender(tender_id)?;
         let _ = self.evaluate_in_app_alerts(tender_id, self.clock.now());
+        let due = reviews_due(&state, tender_id, key_id);
         Ok(self
             .store
             .in_app_alerts(Some(tender_id))?
             .into_iter()
             .filter(|alert| alert.recipient_key.is_none() || alert.recipient_key == Some(key_id))
+            .filter(|alert| alert.code != "N-11" || due.contains(&alert.dedupe_key))
             .map(|alert| InAppAlertView { code: alert.code, summary: alert.summary, created_at: alert.created_at })
             .collect())
     }

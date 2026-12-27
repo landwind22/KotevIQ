@@ -1,13 +1,94 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids, leadWorld } from "../../bindings/memory";
-import { addRequirements, expectNoAxeViolations, renderApp } from "../../test/render";
+import { ids, leadWorld, releaseSampleBid, SAMPLE_NOW } from "../../bindings/memory";
+import { addRequirements, answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
 describe("Section workspace", () => {
   it("n_11_a_department_lead_sees_the_review_alert_on_their_section", async () => {
     await renderApp({ world: leadWorld() });
     expect(await screen.findByText("Review the approved release for this tender")).toBeTruthy();
+  });
+
+  /** The HSE lead has published draft 1, and the Authority has released the bid. */
+  function releasedWorld() {
+    const world = leadWorld();
+    const hse = world.sections[ids.section.hse];
+    if (!hse) throw new Error("fixture changed");
+    hse.section.status = "published";
+    hse.section.versions = [
+      {
+        version_id: "ab".repeat(32),
+        seq: 1,
+        author_key_id: ids.key.hse,
+        parent_version_id: null,
+        created_at: SAMPLE_NOW - 86_400_000,
+      },
+    ];
+    releaseSampleBid(world, SAMPLE_NOW - 3_600_000);
+    return world;
+  }
+
+  it("uc_10_an_owner_accepts_the_release_and_can_still_send_it_back", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: releasedWorld() });
+    const release = within(await screen.findByRole("region", { name: "Release of round 1" }));
+    expect(release.getByText(/The bid pack holds draft v1 of your section/)).toBeTruthy();
+    const drafts = within(screen.getByRole("region", { name: /Drafts of this section/ }));
+    expect(drafts.getByLabelText(/Draft file/)).toHaveProperty("disabled", true);
+    expect(drafts.getByText(/send the release back first/)).toBeTruthy();
+
+    await user.click(release.getByRole("button", { name: "Accept the release" }));
+    expect(await release.findByText(/^You accepted this release\./)).toBeTruthy();
+    expect(release.queryByRole("button", { name: "Accept the release" })).toBeNull();
+    expect(document.activeElement?.textContent).toContain("You accepted this release.");
+
+    await user.click(release.getByRole("button", { name: "Send the release back…" }));
+    await answer(user, "Cancel");
+    expect(core.calls.filter((call) => call.command === "review_release")).toHaveLength(1);
+    await user.click(release.getByRole("button", { name: "Send the release back…" }));
+    await answer(user, "Send it back");
+    expect(await release.findByText(/You sent round 1 back\. Publish your corrected draft below/)).toBeTruthy();
+    expect(release.queryAllByRole("button")).toEqual([]);
+
+    await user.upload(drafts.getByLabelText(/Draft file/), new File(["corrected"], "HSE-v2.txt"));
+    await user.click(drafts.getByRole("button", { name: "Publish this draft" }));
+    expect(await release.findByText(/You sent round 1 back and published draft v2/)).toBeTruthy();
+    expect(core.calls.filter((call) => call.command === "review_release").map((call) => call.args)).toEqual([
+      expect.objectContaining({ sectionId: ids.section.hse, accepted: true }),
+      expect.objectContaining({ sectionId: ids.section.hse, accepted: false }),
+    ]);
+  });
+
+  it("uc_10_an_answer_to_a_release_that_changed_is_refused_in_words", async () => {
+    const user = userEvent.setup();
+    const world = releasedWorld();
+    await renderApp({ world });
+    const release = within(await screen.findByRole("region", { name: "Release of round 1" }));
+    // Another owner sent it back, and this screen has not heard of it yet.
+    world.desk.tender.status = "open";
+    await user.click(release.getByRole("button", { name: "Accept the release" }));
+    expect(await release.findByText(/Your answer was not saved/)).toBeTruthy();
+    expect(await release.findByText(/Round 1 was sent back, so the bid is open again/)).toBeTruthy();
+  });
+
+  it.each([
+    ["en", null],
+    ["en", "accepted"],
+    ["en", "corrected"],
+    ["fr", null],
+    ["fr", "accepted"],
+    ["fr", "corrected"],
+  ] as const)("uc_10_the_release_panel_passes_axe_in_%s_with_the_answer_%s", async (language, review) => {
+    const world = releasedWorld();
+    const own = world.sections[ids.section.hse]?.release;
+    if (!own) throw new Error("fixture changed");
+    own.review = review;
+    if (review === "corrected") world.desk.tender.status = "open";
+    const { missingKeys } = await renderApp({ world, language });
+    expect(screen.getByRole("heading", { name: /^(Release of round|Diffusion du tour) 1$/ })).toBeTruthy();
+    await expectNoAxeViolations();
+    expect(missingKeys).toEqual([]);
   });
 
   it("wipes_this_pcs_heritage_index_from_the_window_header", async () => {

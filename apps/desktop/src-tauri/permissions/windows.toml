@@ -21,6 +21,7 @@ permissions = [
   "allow-final-polish",
   "allow-decide-suggestion",
   "allow-release-bid",
+  "allow-review-release",
   "allow-save-bid-pack",
   "allow-alerts-delivery",
   "allow-notification-settings",

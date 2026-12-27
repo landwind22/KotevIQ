@@ -467,7 +467,7 @@
     "hygieneRapidAccept": "{{streak}} suggestions de suite ont été acceptées en moins de 2 secondes chacune. Vérifiez leurs sources.",
     "hygieneHighOverride": "L’Autorité a fixé à la main le statut de {{pct}} des exigences ({{overrides}} sur {{total}}). Vérifiez les preuves avant de diffuser l’offre.",
     "releaseConfirmTitle": "Approuver et diffuser {{tender}} ?",
-    "releaseConfirmBody": "Les insertions acceptées ({{accepted}}) sont scellées dans le dossier d’offre et la diffusion est inscrite au journal d’audit sous votre clé. Vous ne pouvez pas l’annuler ici.",
+    "releaseConfirmBody": "Les insertions acceptées ({{accepted}}) sont scellées dans le dossier d’offre et la diffusion est inscrite au journal d’audit sous votre clé. Ensuite, seul le responsable d’une section peut la renvoyer.",
     "releaseConfirmButton": "Diffuser l’offre",
     "releaseWithoutDraft": "Aucun brouillon n’est publié pour {{sections}}. Il manquera dans le dossier d’offre.",
     "pack": {
@@ -1408,5 +1408,33 @@
     "someone": "Un collègue",
     "failed": "La liste n’a pas changé. Tapez seulement le nom du fichier, sans son dossier, puis réessayez.",
     "handOverFailed": "La liste n’a pas été transmise. Vérifiez que l’emplacement des Work Packs est accessible, puis réessayez."
+  },
+  "releaseReview": {
+    "title": "Diffusion du tour {{n}}",
+    "releasedAt": "L’Autorité a diffusé l’offre le {{time}}.",
+    "ask": "Acceptez la diffusion, ou renvoyez-la si quelque chose doit changer dans votre section.",
+    "draft": "Le dossier d’offre contient le brouillon v{{seq}} de votre section. Vous pouvez le télécharger plus bas, sous Brouillons publiés.",
+    "noDraft": "Le dossier d’offre ne contient aucun brouillon de votre section.",
+    "insertions_one": "La finition a ajouté {{n}} insertion à l’offre. Demandez à l’Autorité si elle concerne votre section.",
+    "insertions_other": "La finition a ajouté {{n}} insertions à l’offre. Demandez à l’Autorité si certaines concernent votre section.",
+    "accept": "Accepter la diffusion",
+    "accepted": "Vous avez accepté cette diffusion. Si vous trouvez une erreur plus tard, renvoyez-la.",
+    "sendBack": "Renvoyer la diffusion…",
+    "confirmTitle": "Renvoyer le tour {{n}} ?",
+    "confirmBody": "L’offre est rouverte pour toutes les sections et le dossier d’offre de ce tour ne compte plus. L’Autorité doit diffuser l’offre de nouveau. Ne le faites que si l’offre n’a pas encore été envoyée à l’acheteur.",
+    "confirmButton": "Renvoyer",
+    "sentBack": "Vous avez renvoyé le tour {{n}}. Publiez votre brouillon corrigé plus bas. L’Autorité diffuse ensuite l’offre de nouveau.",
+    "sentBackWithDraft": "Vous avez renvoyé le tour {{n}} et publié le brouillon v{{seq}}. L’Autorité diffuse maintenant l’offre de nouveau.",
+    "reopened": "Le tour {{n}} a été renvoyé, l’offre est donc rouverte. Votre réponse sera de nouveau demandée après la prochaine diffusion.",
+    "failed": "Votre réponse n’a pas été enregistrée. La diffusion a peut-être changé. Synchronisez, puis regardez-la de nouveau.",
+    "draftsLocked": "L’offre est diffusée, aucun nouveau brouillon ne peut donc être publié. Pour modifier votre section, renvoyez d’abord la diffusion.",
+    "sentBackBy": "Le tour {{n}} a été renvoyé par {{sections}}. Son dossier d’offre ne compte plus et l’offre est rouverte.",
+    "noNewDraft": "Pas encore de nouveau brouillon de {{sections}}. Demandez ce qui doit changer avant de diffuser l’offre de nouveau.",
+    "newDrafts": "Les nouveaux brouillons sont là. Vérifiez-les, puis diffusez l’offre de nouveau.",
+    "answersTitle": "Réponses des responsables de section",
+    "answerAccepted": "Acceptée",
+    "answerNone": "Pas encore de réponse",
+    "answersOpen": "Attendez toutes les réponses avant d’envoyer l’offre à l’acheteur. Un responsable qui trouve une erreur renvoie la diffusion depuis sa section.",
+    "answersComplete": "Tous les responsables ont accepté cette diffusion."
   }
 }

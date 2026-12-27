@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids, type MemoryWorld, sampleWorld } from "../../bindings/memory";
+import { ids, type MemoryWorld, releaseSampleBid, sampleWorld } from "../../bindings/memory";
 import { addRequirements, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const DESK = `/tenders/${ids.tender}/desk`;
@@ -161,6 +161,40 @@ describe("Authority Desk home", () => {
     await renderApp({ path: DESK, language: "fr" });
     const flag = screen.getByText("Aucune exigence affectée");
     expect(flag.closest("tr")?.querySelector("th")?.textContent).toMatch(/^Finances/);
+  });
+
+  /** HSE and Finance sent round 1 back, and only Finance has published again. */
+  function sentBackWorld() {
+    const world = sampleWorld();
+    releaseSampleBid(world);
+    world.desk.tender.status = "open";
+    const answers = new Map(world.desk.release?.sections.map((s) => [s.department, s]));
+    const [hse, finance] = [answers.get("hse"), answers.get("finance")];
+    if (!hse || !finance) throw new Error("fixture changed");
+    hse.review = "corrected";
+    Object.assign(finance, { review: "corrected", new_draft: true });
+    return world;
+  }
+
+  it.each([
+    ["en", /^Round 1 was sent back by .*HSE/, /^No new draft yet from HSE\./],
+    ["fr", /^Le tour 1 a été renvoyé par .*HSE/, /^Pas encore de nouveau brouillon de HSE\./],
+  ] as const)(
+    "uc_10_the_desk_says_who_sent_a_release_back_and_whose_new_draft_is_missing_in_%s",
+    async (language, sentBack, waiting) => {
+      const { missingKeys } = await renderApp({ world: sentBackWorld(), path: DESK, language });
+      expect(screen.getByText(sentBack)).toBeTruthy();
+      expect(screen.getByText(waiting)).toBeTruthy();
+      await expectNoAxeViolations();
+      expect(missingKeys).toEqual([]);
+    },
+  );
+
+  it("uc_10_the_desk_says_nothing_while_the_release_stands", async () => {
+    const world = sampleWorld();
+    releaseSampleBid(world);
+    await renderApp({ world, path: DESK });
+    expect(screen.queryByText(/was sent back/)).toBeNull();
   });
 
   it("fr_42_a_percentage_opens_the_requirements_behind_it_unmet_gates_first", async () => {

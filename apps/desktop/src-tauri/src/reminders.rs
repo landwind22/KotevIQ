@@ -50,6 +50,7 @@ use kotev_store::{
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::diagnostics::Event;
 use crate::error::CommandError;
+use crate::release_review::review_alert_key;
 use crate::views::PassView;
 
 /// The argument the scheduled task passes.
@@ -596,7 +597,7 @@ impl App {
                 summary: format!("Review the approved release for {}", tender.title),
                 created_at: now,
                 acknowledged_at: None,
-                dedupe_key: format!("N-11/{workpack_id}/{round}/{}", section.section_id),
+                dedupe_key: review_alert_key(workpack_id, round, section.section_id),
             };
             added += self.raise_alert(&review)?;
         }

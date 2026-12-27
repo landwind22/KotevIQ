@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ids, sampleWorld } from "../../bindings/memory";
 import { buildScenarioWorld } from "../../bindings/sample-scenarios";
 import { answer, expectNoAxeViolations, renderApp } from "../../test/render";
@@ -121,6 +121,60 @@ describe("Final Polish screen", () => {
     await renderApp({ world, now, path: POLISH });
     const release = await screen.findByRole("region", { name: "Release the bid" });
     expect(within(release).getByText(/No draft is published for .*HSE.*The bid pack will not hold it\./)).toBeTruthy();
+  });
+
+  it("uc_10_the_authority_sees_who_has_answered_and_releases_again_after_a_section_came_back", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const { core } = await renderApp({ world, now, path: POLISH });
+    const release = within(await screen.findByRole("region", { name: "Release the bid" }));
+    expect(release.queryByText("Answers of the section owners")).toBeNull();
+    await user.click(release.getByRole("button", { name: "Approve & Release bid" }));
+    await answer(user, "Release the bid");
+    expect(await release.findByText("Answers of the section owners")).toBeTruthy();
+    expect(release.getAllByText("No answer yet")).toHaveLength(world.desk.sections.length);
+    expect(release.getByText("HSE, Tunde Bakare")).toBeTruthy();
+    expect(release.getByText(/Wait for every answer/)).toBeTruthy();
+    await expectNoAxeViolations();
+
+    // The HSE lead sends it back on their own PC.
+    world.session = { ...world.session, key_id: ids.key.hse, role: "department_lead" };
+    const approvalId = world.sections[ids.section.hse]?.release?.approval_id;
+    await core.transport("review_release", { sectionId: ids.section.hse, approvalId, accepted: false });
+    world.session = { ...world.session, key_id: ids.key.authority, role: "authority" };
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+
+    expect(await release.findByText(/Round 1 was sent back by HSE/)).toBeTruthy();
+    expect(release.getByText(/No new draft yet from HSE/)).toBeTruthy();
+    expect(release.queryByRole("button", { name: "Save the bid pack…" })).toBeNull();
+    expect(screen.getByText(/Round 2 · Open/)).toBeTruthy();
+    await user.click(release.getByRole("button", { name: "Approve & Release bid" }));
+    await answer(user, "Release the bid");
+    expect(await release.findByText(/round 2\.zip/)).toBeTruthy();
+    expect(release.queryByText(/was sent back/)).toBeNull();
+  });
+
+  it("uc_10_a_release_sent_back_while_the_screen_is_open_takes_the_bid_pack_away", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { world, now } = buildScenarioWorld("ready_go", "authority");
+      const { core } = await renderApp({ world, now, path: POLISH });
+      await core.transport("release_bid", { tenderId: ids.tender });
+      await userEvent
+        .setup({ advanceTimers: vi.advanceTimersByTime })
+        .click(screen.getByRole("button", { name: "Sync Work Pack" }));
+      expect(await screen.findByRole("button", { name: "Save the bid pack…" })).toBeTruthy();
+
+      world.desk.tender.status = "open";
+      const answer = world.desk.release?.sections.find((s) => s.department === "hse");
+      if (!answer) throw new Error("fixture changed");
+      answer.review = "corrected";
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(await screen.findByText(/Round 1 was sent back by HSE/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Save the bid pack…" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an_16_displays_advisory_automation_hygiene_banner_for_rapid_accepts_and_high_overrides", async () => {

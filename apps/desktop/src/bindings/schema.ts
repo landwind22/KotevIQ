@@ -19,6 +19,7 @@ const MissingItemId = uuid7.brand<"MissingItemId">();
 const EvidenceId = uuid7.brand<"EvidenceId">();
 const DeviceId = uuid7.brand<"DeviceId">();
 export const SuggestionId = uuid7.brand<"SuggestionId">();
+const ApprovalId = uuid7.brand<"ApprovalId">();
 const MilestoneId = uuid7.brand<"MilestoneId">();
 const AlertId = uuid7.brand<"AlertId">();
 const AttemptId = uuid7.brand<"AttemptId">();
@@ -310,6 +311,28 @@ export const Session = z.strictObject({
   current_tender_id: TenderId.nullable(),
 });
 
+const ReviewDecision = z.enum(["accepted", "rejected", "corrected"]);
+const releaseBase = { round: z.int().min(1), released_at: UtcMillis };
+/** The latest release and what the owner of each section says about it. */
+const ReleaseReviews = z.strictObject({
+  ...releaseBase,
+  sections: z.array(
+    z.strictObject({
+      section_id: SectionId,
+      department: Department,
+      review: ReviewDecision.nullable(),
+      new_draft: z.boolean(),
+    }),
+  ),
+});
+/** The latest release as one owner sees it, without the answers of the others (C-11). */
+const OwnRelease = z.strictObject({
+  ...releaseBase,
+  approval_id: ApprovalId,
+  change_count: z.int().min(0),
+  review: ReviewDecision.nullable(),
+});
+
 export const AuthorityDesk = z.strictObject({
   tender: Tender,
   readiness: TenderReadiness,
@@ -317,6 +340,7 @@ export const AuthorityDesk = z.strictObject({
   requirements: z.array(Requirement),
   missing_items: z.array(MissingItem),
   key_holders: z.array(KeyHolder),
+  release: ReleaseReviews.nullable(),
 });
 
 export const SectionWorkspace = z
@@ -330,6 +354,7 @@ export const SectionWorkspace = z
     requirements: z.array(Requirement),
     documents: z.array(TenderDocument),
     material: z.array(Material),
+    release: OwnRelease.nullable(),
   })
   .transform((raw, ctx) => {
     const checked = checkedSection(raw.readiness, raw.thresholds);
@@ -342,6 +367,7 @@ export const SectionWorkspace = z
 
 export type TenderId = z.infer<typeof TenderId>;
 export type SectionId = z.infer<typeof SectionId>;
+export type ApprovalId = z.infer<typeof ApprovalId>;
 export type KeyId = z.infer<typeof KeyId>;
 export type PageNo = z.infer<typeof PageNo>;
 export type DocId = z.infer<typeof DocId>;

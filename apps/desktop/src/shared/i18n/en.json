@@ -467,7 +467,7 @@
     "hygieneRapidAccept": "{{streak}} suggestions in a row were accepted in under 2 seconds each. Check their sources.",
     "hygieneHighOverride": "The Authority set the status of {{pct}} of the requirements by hand ({{overrides}} of {{total}}). Check the evidence before release.",
     "releaseConfirmTitle": "Approve and release {{tender}}?",
-    "releaseConfirmBody": "The {{accepted}} accepted insertion(s) are sealed in the bid pack, and the release is recorded in the audit log under your key. You cannot take it back here.",
+    "releaseConfirmBody": "The {{accepted}} accepted insertion(s) are sealed in the bid pack, and the release is recorded in the audit log under your key. Afterwards only the owner of a section can send it back.",
     "releaseConfirmButton": "Release the bid",
     "releaseWithoutDraft": "No draft is published for {{sections}}. The bid pack will not hold it.",
     "pack": {
@@ -1408,5 +1408,33 @@
     "someone": "A colleague",
     "failed": "The list was not changed. Type only the name of the file, without its folder, then try again.",
     "handOverFailed": "The list was not handed over. Check that the place where Work Packs are kept can be reached, then try again."
+  },
+  "releaseReview": {
+    "title": "Release of round {{n}}",
+    "releasedAt": "The Authority released the bid on {{time}}.",
+    "ask": "Accept the release, or send it back if something in your section has to change.",
+    "draft": "The bid pack holds draft v{{seq}} of your section. You can download it below, under Published drafts.",
+    "noDraft": "The bid pack holds no draft of your section.",
+    "insertions_one": "Final Polish added {{n}} insertion to the bid. Ask the Authority whether it concerns your section.",
+    "insertions_other": "Final Polish added {{n}} insertions to the bid. Ask the Authority whether any concern your section.",
+    "accept": "Accept the release",
+    "accepted": "You accepted this release. If you find a mistake later, send it back.",
+    "sendBack": "Send the release back…",
+    "confirmTitle": "Send round {{n}} back?",
+    "confirmBody": "The bid opens again for every section, and the bid pack of this round no longer counts. The Authority has to release the bid again. Do this only if the bid has not gone to the buyer yet.",
+    "confirmButton": "Send it back",
+    "sentBack": "You sent round {{n}} back. Publish your corrected draft below. The Authority then releases the bid again.",
+    "sentBackWithDraft": "You sent round {{n}} back and published draft v{{seq}}. The Authority now releases the bid again.",
+    "reopened": "Round {{n}} was sent back, so the bid is open again. You will be asked again after the next release.",
+    "failed": "Your answer was not saved. The release may have changed. Sync, then look at it again.",
+    "draftsLocked": "The bid is released, so no new draft can be published. To change your section, send the release back first.",
+    "sentBackBy": "Round {{n}} was sent back by {{sections}}. Its bid pack no longer counts, and the bid is open again.",
+    "noNewDraft": "No new draft yet from {{sections}}. Ask what has to change before you release the bid again.",
+    "newDrafts": "The new drafts are here. Check them, then release the bid again.",
+    "answersTitle": "Answers of the section owners",
+    "answerAccepted": "Accepted",
+    "answerNone": "No answer yet",
+    "answersOpen": "Wait for every answer before you send the bid to the buyer. An owner who finds a mistake sends the release back from their section.",
+    "answersComplete": "Every owner has accepted this release."
   }
 }
