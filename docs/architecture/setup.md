@@ -109,6 +109,7 @@ built from identifiers, never from user text (C-19).
 | `directory/{serial}.json` | One serial of the signed device directory | The Authority's PC. Any PC that holds it puts it back |
 | `key-ring.json` | The signed organisation key ring | The Authority's PC |
 | `revoked-keys.json` | The signed revoked key IDs | The Authority's PC |
+| `organisation-names.json`, beside the Work Packs and not in one | The names of the organisation, signed, and sealed to each active PC ([ADR-0071](../adr/ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md)) | The Authority's PC |
 | `standby-pc.json` | The signed second PC the Authority named as the standby sender | The Authority's PC |
 | `standby-delivery.json` | The Authority routes and collected alert addresses, sealed to the named standby PC | The Authority's PC |
 | `reminder-attempts-{device_id}.json` | The signed external send attempts of one PC, with no message and no address | The PC that made the attempts |

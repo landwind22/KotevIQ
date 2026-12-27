@@ -70,6 +70,7 @@ fn uc_04_hybrid_search_runs_over_the_real_1024_dim_cosine_store_and_fuses_keywor
         sha256: &sha(7),
         size: 4_096,
         modified_at: ts("2026-12-19T09:00:00Z"),
+        margins: "",
     };
     let rowids = store.index_file(&file, &chunks).unwrap();
 
@@ -175,6 +176,7 @@ fn live_bge_m3_end_to_end_semantic_and_multilingual_hybrid_search() {
         sha256: &sha(8),
         size: 8_192,
         modified_at: ts("2026-12-19T11:00:00Z"),
+        margins: "",
     };
     let rowids = store.index_file(&file, &chunks).unwrap();
 

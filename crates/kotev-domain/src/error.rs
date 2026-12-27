@@ -16,6 +16,8 @@ pub enum DomainError {
     MalformedSalt,
     #[error("a required text field is empty")]
     EmptyText,
+    #[error("a name of the organisation is too common, too long or one too many (FR-106)")]
+    UnusableName,
     #[error("a weight must be greater than zero (C-05)")]
     WeightNotPositive,
     #[error("the readiness bands are out of order (FR-95)")]

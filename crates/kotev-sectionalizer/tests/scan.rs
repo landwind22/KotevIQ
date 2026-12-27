@@ -11,7 +11,7 @@ fn page(n: u32, text: &str) -> ParsedPage {
 }
 
 fn scanned(pages: Vec<ParsedPage>) -> Scan {
-    scan(&ParsedDocument { sha256: sha(1), pages })
+    scan(&ParsedDocument { sha256: sha(1), pages, margins: String::new() })
 }
 
 type Row<'a> = (u32, Option<&'a str>, &'a str, Strength, RequirementKind);
@@ -697,6 +697,7 @@ fn fr_06_an_addendum_withdraws_only_what_an_instruction_names_by_clause() {
              2.2 Item 4 of the Bill of Quantities in Volume 3 is deleted.\n\n\
              2.3 Clause 6.2 is withdrawn.",
         )],
+        margins: String::new(),
     });
     let deleted: Vec<&str> = found.deletions.iter().map(|d| d.clause_ref.as_str()).collect();
     assert_eq!(deleted, ["6.2"]);
@@ -723,7 +724,8 @@ Clause 4.2.1 is amended to read: The Contractor shall hold ISO 14001:2015.
 Clause 4.2.3 is deleted in its entirety.
 
 Clauses 7.1 and 7.2 are withdrawn.";
-    let found = scan_addendum(&ParsedDocument { sha256: sha(1), pages: vec![page(1, addendum)] });
+    let found =
+        scan_addendum(&ParsedDocument { sha256: sha(1), pages: vec![page(1, addendum)], margins: String::new() });
     assert_eq!(
         rows(&found),
         [(

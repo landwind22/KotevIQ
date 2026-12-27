@@ -23,10 +23,18 @@ import { ProvenSetPanel } from "../../shared/proven-set";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
-import { Chip } from "../../shared/ui/chip";
+import { Chip, type ChipLook } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
 import { Field, FileInput, SelectInput, TextInput } from "../../shared/ui/field";
-import { AlertIcon, BlockedIcon, ExternalIcon, GoIcon, LockIcon, SearchIcon } from "../../shared/ui/icons";
+import {
+  AlertIcon,
+  BlockedIcon,
+  ExternalIcon,
+  GoIcon,
+  LockIcon,
+  SearchIcon,
+  UnscoredIcon,
+} from "../../shared/ui/icons";
 import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { MaterialItem } from "../../shared/ui/material";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
@@ -434,6 +442,12 @@ function RequirementRow({
   );
 }
 
+const OWNERSHIP_LOOK: Record<HeritageHit["ownership"], ChipLook> = {
+  ours: { icon: GoIcon, className: "border-go bg-go-wash text-go" },
+  not_ours: { icon: AlertIcon, className: "border-mid bg-mid-wash text-mid" },
+  unknown: { icon: UnscoredIcon, className: "border-rule-strong border-dashed text-ink-2" },
+};
+
 function HeritageHitRow({
   hit,
   targetReqId,
@@ -451,6 +465,7 @@ function HeritageHitRow({
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
+  const OwnershipIcon = OWNERSHIP_LOOK[hit.ownership].icon;
   return (
     <li className="flex flex-col gap-1.5 border border-rule bg-paper p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -466,11 +481,9 @@ function HeritageHitRow({
             </span>
           )}
           <span
-            className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-semibold text-xs ${
-              hit.ownership === "ours" ? "border-go bg-go-wash text-go" : "border-mid bg-mid-wash text-mid"
-            }`}
+            className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-semibold text-xs ${OWNERSHIP_LOOK[hit.ownership].className}`}
           >
-            {hit.ownership === "ours" ? <GoIcon /> : <AlertIcon />}
+            <OwnershipIcon />
             {t(`workspace.ownership.${hit.ownership}`)}
           </span>
           {hit.stale && (
@@ -736,6 +749,9 @@ function HeritageSearchPanel({
       </form>
       <StatusRegion tone="go" message={notice} />
       <InlineAlert message={attachError ?? (searchFailed ? t("workspace.heritageError") : null)} />
+      {searchResult?.hits.some((hit) => hit.ownership === "unknown") && (
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{t("workspace.ownershipUnknown")}</p>
+      )}
       {searchResult &&
         (searchResult.hits.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("workspace.heritageEmpty")}</p>

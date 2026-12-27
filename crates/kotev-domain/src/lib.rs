@@ -14,6 +14,7 @@ pub mod error;
 pub mod event;
 pub mod fold;
 pub mod ids;
+pub mod names;
 pub mod notification;
 pub mod org;
 pub mod policy;

@@ -364,6 +364,9 @@ pub struct ParsedPage {
 pub struct ParsedDocument {
     pub sha256: Sha256Hex,
     pub pages: Vec<ParsedPage>,
+    /// The words of the page headers and footers, each line once. They say whose document it is (FR-106), and
+    /// no page holds them.
+    pub margins: String,
 }
 
 /// The Python parsing worker, reached over stdio. Files are untrusted input.

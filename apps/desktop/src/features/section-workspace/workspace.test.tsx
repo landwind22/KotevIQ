@@ -387,6 +387,24 @@ describe("Section workspace", () => {
     expect(JSON.stringify(attachCall?.args)).not.toContain("ISO45001-2027.pdf");
   });
 
+  it("fr_106_a_search_claims_no_file_as_ours_before_the_organisation_is_named", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    world.organisationNames = [];
+    await renderApp({ world });
+    const heritage = within(await screen.findByRole("region", { name: "Search past bids" }));
+    const search = async () => {
+      await user.click(heritage.getByRole("button", { name: "Search" }));
+      await heritage.findAllByText(/^Match /);
+    };
+    await user.type(heritage.getByLabelText(/Search past bids/), "ISO");
+    await search();
+    expect(heritage.getAllByText("Owner not known").length).toBeGreaterThan(0);
+    expect(heritage.queryByText("Our record")).toBeNull();
+    expect(heritage.getByText(/this PC does not have the names of your organisation yet/)).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
   it("fr_105_rates_heritage_matches_useful_forgotten_useful_known_and_not_useful", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });

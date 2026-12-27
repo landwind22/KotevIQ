@@ -4,15 +4,18 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use kotev_domain::names::OrganisationNames;
 use kotev_heritage::{
     DocType, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason, decide, ownership,
     privacy_flags,
 };
 
-const ORG: &[&str] = &["Delta Pipeline Services", "DPS Ltd"];
+fn org() -> OrganisationNames {
+    OrganisationNames::new(["Delta Pipeline Services", "DPS Ltd"]).unwrap()
+}
 
 fn flags(text: &str, doc_type: DocType) -> Vec<PrivacyFlag> {
-    privacy_flags(text, doc_type, ORG).into_iter().collect()
+    privacy_flags(text, doc_type, &org()).into_iter().collect()
 }
 
 #[test]
@@ -53,13 +56,13 @@ fn fr_16_past_client_material_is_flagged_by_type_and_by_a_notice_that_is_not_our
 
 #[test]
 fn fr_106_a_document_naming_the_organisation_is_ours() {
-    assert_eq!(ownership("Prepared by DPS Ltd for NNPC", ORG), Ownership::Ours);
-    assert_eq!(ownership("delta pipeline services - method statement", ORG), Ownership::Ours);
-    assert_eq!(ownership("Saipem method statement", ORG), Ownership::NotOurs);
+    assert_eq!(ownership("Prepared by DPS Ltd for NNPC", &org()), Ownership::Ours);
+    assert_eq!(ownership("delta pipeline services - method statement", &org()), Ownership::Ours);
+    assert_eq!(ownership("Saipem method statement", &org()), Ownership::NotOurs);
     assert_eq!(
-        ownership("Prepared by DPS Ltd", &[]),
-        Ownership::NotOurs,
-        "no names configured, nothing is shown to be ours"
+        ownership("Prepared by DPS Ltd", &OrganisationNames::default()),
+        Ownership::Unknown,
+        "nobody entered a name, so nobody can tell"
     );
 }
 
@@ -180,7 +183,7 @@ fn c_19_folder_choices_never_print_a_path() {
 
 #[test]
 fn fr_16_flags_combine() {
-    let all = privacy_flags("NDA. Directors: date of birth 1970. Passport number 1", DocType::Contract, ORG);
+    let all = privacy_flags("NDA. Directors: date of birth 1970. Passport number 1", DocType::Contract, &org());
     assert_eq!(
         all,
         BTreeSet::from([

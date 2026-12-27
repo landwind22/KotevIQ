@@ -12,10 +12,13 @@ use kotev_app::ports::{
 };
 use kotev_domain::audit::{AuditEntry, ChainBreak, verify_chain};
 use kotev_domain::ids::Uuid7;
+use kotev_domain::names::OrganisationNames;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::PageNo;
-use kotev_store::{EMBEDDING_DIM, NewChunk, ProvenSetHandover, ProvenSetItem, SourceFile, StatusSwitch, Store};
+use kotev_store::{
+    EMBEDDING_DIM, NewChunk, ProvenSetHandover, ProvenSetItem, SignedNames, SourceFile, StatusSwitch, Store,
+};
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{id, sha, text, ts, uuid7};
 
@@ -58,6 +61,7 @@ fn index(store: &Store, file_id: Uuid7, path: &str, texts: &[&str]) -> Vec<i64> 
         sha256: &sha(1),
         size: 2_048,
         modified_at: ts("2026-11-01T09:00:00Z"),
+        margins: "",
     };
     store.index_file(&file, &chunks).unwrap()
 }
@@ -219,6 +223,7 @@ fn an_embedding_of_the_wrong_width_or_not_finite_is_refused() {
         sha256: &sha(1),
         size: 1,
         modified_at: ts("2026-11-01T09:00:00Z"),
+        margins: "",
     };
     let chunk = NewChunk { page: None, heading_path: &[], text: "a", embedding: Some(&short) };
     assert_eq!(
@@ -265,6 +270,7 @@ fn vector_search_uses_cosine_distance_invariant_to_vector_magnitude() {
         sha256: &sha(2),
         size: 1_024,
         modified_at: ts("2026-12-19T09:00:00Z"),
+        margins: "",
     };
     let ids = t.store.index_file(&file, &chunks).unwrap();
     assert_eq!(rowids(&t.store.vector_search(&axis(0), 2).unwrap()), [ids[0], ids[1]]);
@@ -363,6 +369,7 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
                         sha256: &digest,
                         size: 64,
                         modified_at,
+                        margins: "",
                     },
                     chunk.as_slice(),
                 )
@@ -407,6 +414,7 @@ fn index_200_000_vector_chunks(store: &Store) {
                         sha256: &digest,
                         size: 64,
                         modified_at,
+                        margins: "",
                     },
                     chunk.as_slice(),
                 )
@@ -499,6 +507,222 @@ fn fr_87_an_older_switch_from_the_same_signer_is_not_accepted_again() {
     t.store.accept_status_switch(&switch(5, 1, true)).unwrap();
     assert_eq!(t.store.status_switch(id(5)).unwrap(), Some(switch(5, 1, true)));
     assert_eq!(t.store.status_switch(id(1)).unwrap(), None);
+}
+
+#[test]
+fn fr_106_older_names_from_the_same_signer_are_not_accepted_again() {
+    let t = temp_store();
+    let signed = |signer: u64, serial, name: &str| SignedNames {
+        signer: id(signer),
+        serial,
+        names: OrganisationNames::new([name]).unwrap(),
+    };
+    assert_eq!(t.store.organisation_names().unwrap(), None);
+    for offered in [signed(1, 2, "Kestrel Marine"), signed(1, 1, "Saipem"), signed(1, 2, "Saipem")] {
+        t.store.accept_organisation_names(&offered).unwrap();
+        assert_eq!(t.store.organisation_names().unwrap(), Some(signed(1, 2, "Kestrel Marine")));
+    }
+    // Names that were entered here stand until the shared folder holds them, whatever number it has.
+    let entered = signed(1, 3, "Kestrel Marine Ltd");
+    t.store.enter_organisation_names(&entered, entry(1)).unwrap();
+    t.store.organisation_names_arrived(&signed(1, 3, "Saipem")).unwrap();
+    t.store.accept_organisation_names(&signed(1, 7, "Saipem")).unwrap();
+    assert_eq!(t.store.organisation_names().unwrap(), Some(entered));
+    t.store.number_waiting_names_above(7).unwrap();
+    t.store.number_waiting_names_above(2).unwrap();
+    let numbered = signed(1, 8, "Kestrel Marine Ltd");
+    assert_eq!(t.store.organisation_names().unwrap(), Some(numbered.clone()));
+    t.store.organisation_names_arrived(&numbered).unwrap();
+    t.store.number_waiting_names_above(20).unwrap();
+    assert_eq!(t.store.organisation_names().unwrap(), Some(numbered.clone()));
+    t.store.accept_organisation_names(&signed(1, 9, "Saipem")).unwrap();
+    assert_eq!(t.store.organisation_names().unwrap(), Some(signed(1, 9, "Saipem")));
+    // Two saves at one moment offer the same number, and no number is given twice.
+    for (name, given) in [("Kestrel Marine", 30), ("Kestrel Marine Ltd", 31)] {
+        t.store.enter_organisation_names(&signed(1, 30, name), entry(2)).unwrap();
+        assert_eq!(t.store.organisation_names().unwrap(), Some(signed(1, given, name)));
+    }
+    // The next Authority's PC starts its own count, and names that still wait on the old one give way.
+    t.store.accept_organisation_names(&signed(5, 1, "Kestrel Offshore")).unwrap();
+    assert_eq!(t.store.organisation_names().unwrap(), Some(signed(5, 1, "Kestrel Offshore")));
+    t.store.enter_organisation_names(&signed(6, 1, "Kestrel Yards"), entry(4)).unwrap();
+    assert_eq!(t.store.organisation_names().unwrap(), Some(signed(6, 1, "Kestrel Yards")));
+}
+
+#[test]
+fn fr_106_entered_names_and_their_audit_entry_are_saved_together_or_not_at_all() {
+    let t = temp_store();
+    let signed =
+        |serial, name: &str| SignedNames { signer: id(1), serial, names: OrganisationNames::new([name]).unwrap() };
+    let last = signed(u32::MAX, "Kestrel Marine");
+    t.store.enter_organisation_names(&last, entry(1)).unwrap();
+    assert_eq!(t.store.records().unwrap().len(), 1);
+    let refused = t.store.enter_organisation_names(&signed(1, "Saipem"), entry(2)).unwrap_err();
+    assert_eq!(refused.kind, PortErrorKind::Invalid, "no number is left");
+    assert_eq!(t.store.number_waiting_names_above(u32::MAX), Err(refused));
+    assert_eq!(t.store.organisation_names().unwrap(), Some(last));
+    assert_eq!(t.store.records().unwrap().len(), 1);
+
+    let t = temp_store();
+    raw(&t.path)
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    t.store.enter_organisation_names(&signed(1, "Kestrel Marine"), entry(1)).unwrap_err();
+    assert_eq!(t.store.organisation_names().unwrap(), None);
+}
+
+#[test]
+fn fr_106_a_file_is_found_by_its_page_headers_passages_and_headings_and_by_no_other_file() {
+    let t = temp_store();
+    let index = |n: u8, margins: &str, passages: &[(&str, &str)]| {
+        let digest = sha(n);
+        let path = format!("/records/{n}.md");
+        let file = SourceFile {
+            file_id: uuid7(n.into()),
+            folder_id: uuid7(99),
+            path: Path::new(&path),
+            sha256: &digest,
+            size: 1,
+            modified_at: ts("2027-02-01T10:00:00Z"),
+            margins,
+        };
+        let headings: Vec<Vec<String>> = passages.iter().map(|(heading, _)| vec![(*heading).to_owned()]).collect();
+        let chunks: Vec<NewChunk<'_>> = passages
+            .iter()
+            .zip(&headings)
+            .map(|((_, text), heading_path)| NewChunk { page: Some(PageNo::MIN), heading_path, text, embedding: None })
+            .collect();
+        t.store.index_file(&file, &chunks).unwrap();
+    };
+    index(1, "", &[("Scope", "Welding of the spur line"), ("Scope", "Prepared by Kestrel Marine")]);
+    index(2, "", &[("Kestrel Marine: HSE plan", "Toolbox talks take place before every shift")]);
+    index(3, "Page 1", &[("Scope", "Prepared by Saipem")]);
+    index(4, "", &[("Scope", "Kestrel Marine again, in a file that nobody asked about")]);
+    index(5, "Kestrel Marine Ltd", &[("Scope", "Toolbox talks take place before every shift")]);
+    index(6, "Page 1\n\nKestrel\nMarine", &[("Scope", "Prepared by Saipem")]);
+    // A header that ends with one word, and a footer that starts with the other.
+    index(7, "Kestrel\n\nMarine", &[("Scope", "Prepared by Saipem")]);
+    let asked = [1, 2, 3, 5, 6, 7, 9].map(uuid7).into();
+    let names = OrganisationNames::new(["Kestrel Marine"]).unwrap();
+    let found = t.store.files_where(&asked, |text| names.named_in(text)).unwrap();
+    let ours = [(1, true), (2, true), (3, false), (5, true), (6, true), (7, false)];
+    assert_eq!(found, ours.map(|(n, held)| (uuid7(n), held)).into());
+}
+
+/// The first heading of a passage in a ZIP file is the path of its document.
+#[test]
+fn fr_106_a_zip_file_is_found_only_when_each_document_in_it_is() {
+    let t = temp_store();
+    let index = |n: u8, passages: &[(&[&str], &str)]| {
+        let digest = sha(n);
+        let path = format!("/records/{n}.ZIP");
+        let file = SourceFile {
+            file_id: uuid7(n.into()),
+            folder_id: uuid7(99),
+            path: Path::new(&path),
+            sha256: &digest,
+            size: 1,
+            modified_at: ts("2027-02-01T10:00:00Z"),
+            margins: "",
+        };
+        let headings: Vec<Vec<String>> =
+            passages.iter().map(|(headings, _)| headings.iter().map(|h| (*h).to_owned()).collect()).collect();
+        let chunks: Vec<NewChunk<'_>> = passages
+            .iter()
+            .zip(&headings)
+            .map(|((_, text), heading_path)| NewChunk { page: Some(PageNo::MIN), heading_path, text, embedding: None })
+            .collect();
+        t.store.index_file(&file, &chunks).unwrap();
+    };
+    let (plan, iso) = ("Toolbox talks take place", "Issued to Saipem");
+    index(
+        1,
+        &[(&["plan.md"], plan), (&["plan.md", "Kestrel Marine"], plan), (&["iso.txt"], "Kestrel Marine holds it")],
+    );
+    index(2, &[(&["plan.md", "Kestrel Marine"], plan), (&["iso.txt"], iso)]);
+    index(3, &[(&["Kestrel Marine/iso.txt"], iso)]);
+    index(4, &[]);
+    let found = t.store.files_where(&(1..=4).map(uuid7).collect(), |text| text.contains("Kestrel Marine")).unwrap();
+    assert_eq!(found.into_values().collect::<Vec<_>>(), [true, false, false, false]);
+}
+
+/// A name of two words may stand across the cut between two passages of a paragraph.
+#[test]
+fn fr_106_a_name_is_found_across_two_passages_of_a_page_and_nowhere_else() {
+    let t = temp_store();
+    let index = |n: u8, extension: &str, passages: &[(&[&str], u32, &str)]| {
+        let digest = sha(n);
+        let path = format!("/records/{n}.{extension}");
+        let file = SourceFile {
+            file_id: uuid7(n.into()),
+            folder_id: uuid7(99),
+            path: Path::new(&path),
+            sha256: &digest,
+            size: 1,
+            modified_at: ts("2027-02-01T10:00:00Z"),
+            margins: "",
+        };
+        let headings: Vec<Vec<String>> =
+            passages.iter().map(|(headings, ..)| headings.iter().map(|h| (*h).to_owned()).collect()).collect();
+        let chunks: Vec<NewChunk<'_>> = passages
+            .iter()
+            .zip(&headings)
+            .map(|((_, page, text), heading_path)| NewChunk {
+                page: PageNo::new(*page),
+                heading_path,
+                text,
+                embedding: None,
+            })
+            .collect();
+        t.store.index_file(&file, &chunks).unwrap();
+    };
+    let long = "é".repeat(2_000);
+    let before = format!("{long} issued to Kestrel");
+    index(1, "txt", &[(&[], 1, &before), (&[], 1, "Marine for 2027")]);
+    let own = format!("Kestrel Marine {before}");
+    index(2, "zip", &[(&["a.txt"], 1, &own), (&["b.txt"], 2, "Marine for 2027")]);
+    index(3, "txt", &[(&["Kestrel", "Marine"], 1, "Toolbox talks")]);
+    index(4, "docx", &[(&["Temporary\nPower"], 1, "Toolbox talks")]);
+    // Exactly the text that is kept for the next passage starts within a word.
+    let kept = 4 * OrganisationNames::MOST_CHARS;
+    let within = format!("SaiKestrel Marine {}", "x".repeat(kept - "Kestrel Marine ".len()));
+    index(5, "txt", &[(&[], 1, &within), (&[], 1, "Toolbox talks")]);
+    // The page between the two may be one that could not be read.
+    index(6, "txt", &[(&[], 1, &before), (&[], 3, "Marine for 2027")]);
+    let names = OrganisationNames::new(["Kestrel Marine", "Npower"]).unwrap();
+    let found = t.store.files_where(&(1..=6).map(uuid7).collect(), |text| names.named_in(text)).unwrap();
+    assert_eq!(found.into_values().collect::<Vec<_>>(), [true, false, false, false, false, false]);
+}
+
+#[test]
+fn fr_106_a_file_that_is_read_again_unchanged_keeps_its_id_and_a_changed_one_does_not() {
+    let t = temp_store();
+    let index = |id: u8, path: &str, content: u8| {
+        let digest = sha(content);
+        let file = SourceFile {
+            file_id: uuid7(id.into()),
+            folder_id: uuid7(99),
+            path: Path::new(path),
+            sha256: &digest,
+            size: 1,
+            modified_at: ts("2027-02-01T10:00:00Z"),
+            margins: "",
+        };
+        let chunk = NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "Kestrel Marine", embedding: None };
+        t.store.index_file(&file, &[chunk]).unwrap();
+    };
+    let ids = || {
+        let found = t.store.files_where(&(1..=5).map(uuid7).collect(), |_| true).unwrap();
+        found.into_keys().collect::<Vec<_>>()
+    };
+    index(1, "/records/iso.pdf", 1);
+    index(2, "/records/iso.pdf", 1);
+    assert_eq!(ids(), [uuid7(1)]);
+    assert_eq!(t.store.keyword_search("Kestrel", 9).unwrap().len(), 1, "its passages are not kept twice");
+    index(3, "/records/copy of iso.pdf", 1);
+    assert_eq!(ids(), [uuid7(1), uuid7(3)], "a copy is a file of its own");
+    index(4, "/records/iso.pdf", 2);
+    assert_eq!(ids(), [uuid7(3), uuid7(4)]);
 }
 
 #[test]

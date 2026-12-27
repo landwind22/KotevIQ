@@ -275,8 +275,10 @@
     "heritageRanks": "By words #{{lex}} · by meaning #{{sem}}",
     "ownership": {
       "ours": "Our record",
-      "not_ours": "Not ours"
+      "not_ours": "Not ours",
+      "unknown": "Owner not known"
     },
+    "ownershipUnknown": "KotevIQ cannot tell whose documents these are, because this PC does not have the names of your organisation yet. The Authority enters them on the Organisation screen, and a PC gets them when it uses the same shared Work Pack folder.",
     "targetRequirement": "Target requirement",
     "supersededCount": "Superseded clauses kept for audit: {{n}}",
     "rateUsefulForgotten": "Useful & forgotten",
@@ -458,8 +460,11 @@
       "noneLeft": "Every requirement has a suggestion that is accepted or ready to decide.",
       "notRunning": "The AI on this PC is not running, so it cannot draft. If its model files are installed, it starts with KotevIQ and is ready after about a minute.",
       "checkAgain": "Check again",
+      "notNamed": "KotevIQ does not know the names of your organisation, so it may draft from the file of a partner or a client.",
+      "enterNames": "Enter the names of your organisation",
       "gap": {
         "no_matching_files": "{{place}}: nothing in your files fits. Under Operations, add the folder of past bids that holds the proof, then try again.",
+        "only_files_of_others": "{{place}}: the files that fit do not name your organisation, so nothing was drafted. If one is yours, add the name that it uses on the Organisation screen.",
         "no_answer_in_files": "{{place}}: your files do not answer this requirement, so nothing was drafted.",
         "unusable_reply": "{{place}}: the AI gave no usable answer. Try again.",
         "failed_checks": "{{place}}: the text failed a check and was discarded."
@@ -479,7 +484,8 @@
       "unavailable": "The AI on this PC did not answer in time or has stopped. Try again, or restart KotevIQ.",
       "refused": "Nothing was drafted. The requirement has a suggestion by now, or the bid was released.",
       "failed": "Nothing was drafted. Try again.",
-      "show": "Show the suggestion"
+      "show": "Show the suggestion",
+      "leftOut": "Left out, because they do not name your organisation:"
     },
     "aiBadge": "AI-drafted suggestion",
     "filterLabel": "Queue filter",
@@ -508,6 +514,9 @@
     },
     "checksClients": "The confidentiality check knows email addresses and the buyers of the other tenders in KotevIQ. Look for the names of other clients yourself.",
     "whoseDocument": "KotevIQ cannot tell whose document this is. Check that it is about your organisation and not a partner, a supplier or a client.",
+    "ownDocument": "This document names your organisation. Check that the passage is about you and not about a partner that it names too.",
+    "sourceNotOurs": "its source does not name your organisation. Reject it and ask for another one, or add the name that the source uses on the Organisation screen.",
+    "sourceGone": "its source was changed or removed after the draft, so KotevIQ cannot tell whose document it was. Reject it and ask for another one.",
     "passageGone": "KotevIQ no longer has the text of this source.",
     "checksUnread": "The consistency check cannot read the drafts of {{sections}}, because they are files. Compare the text with them yourself.",
     "checkPass": "Passed",
@@ -534,7 +543,9 @@
       "accepted": "Accepted",
       "rejected": "Rejected",
       "released": "Released",
-      "clause_replaced": "Clause replaced"
+      "clause_replaced": "Clause replaced",
+      "source_not_ours": "Source not ours",
+      "source_gone": "Source changed or removed"
     },
     "announced": {
       "accepted": "Accepted suggestion for clause {{clause}}.",
@@ -1316,6 +1327,20 @@
       "bid_manager": "The tenders on this PC, and where the files are kept.",
       "department_lead": "The tenders on this PC."
     }
+  },
+  "organisationNames": {
+    "title": "Names of your organisation",
+    "body": "KotevIQ looks for these names in the text of each file, and in its page headers and footers. A file that holds one of them counts as yours. A ZIP file counts as yours only when each document in it that has text holds one. Once a name is entered, any other file is labelled “Not ours”, and no suggestion uses it as proof.",
+    "missing": "Not entered",
+    "label": "Names, one on each line",
+    "hint": "Enter the full name as it stands on your certificates, its short form, and your subsidiaries. Capitals, accents and endings such as “Ltd” make no difference. Leave out a short form that is also a common word or a place, because files of others that hold it would count as yours.",
+    "save": "Save the names",
+    "saved": "The names are saved. PCs that use the same shared Work Pack folder get them as soon as this PC and they can reach it.",
+    "removed": "The names are removed. KotevIQ cannot tell your files from those of others until you enter one.",
+    "invalid": "Nothing was saved. Each name needs at least two letters and at most 120 characters, and an ending such as “Ltd” alone is not a name. You can enter up to 20 names.",
+    "failed": "The names were not saved. Try again.",
+    "askAuthority": "This PC has no names yet, so KotevIQ cannot tell your files from those of others. The Authority enters them, and a PC gets them when it uses the same shared Work Pack folder.",
+    "unread": "The names could not be read."
   },
   "place": {
     "title": "Where Work Packs are kept",

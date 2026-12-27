@@ -25,6 +25,7 @@ fn document(text: &str) -> ParsedDocument {
             heading_path: Vec::new(),
             ocr_used: false,
         }],
+        margins: String::new(),
     }
 }
 

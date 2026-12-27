@@ -82,6 +82,9 @@ Do all the steps in one sitting.
    the team again only as a new PC, after a wipe. Wipe it as
    [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
+10. On the new PC, enter the names of the organisation on the Organisation screen again. Do this after
+    step 9: while the old PC runs, it writes its own names back to the shared folder, and the team PCs
+    refuse those.
 
 If the old PC stops working before step 5, continue with the next section.
 
@@ -292,6 +295,8 @@ wrote an event after the backup and that the event is lost.
 
 ## Check that it worked
 
+- The Organisation screen of the new PC lists the names of the organisation. A new PC starts without them,
+  so enter them there once the old PC is shut out.
 - On a team PC, each tender shows the new PC as its sequencer.
 - The sync report on each team PC lists no object as refused. If the old PC writes after the
   take-over, its events change nothing. That is the take-over working.

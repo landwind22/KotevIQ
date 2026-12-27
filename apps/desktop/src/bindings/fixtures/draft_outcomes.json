@@ -63,5 +63,10 @@
         "words": "250 staff"
       }
     ]
+  },
+  {
+    "result": "gap",
+    "reason": "only_files_of_others",
+    "findings": []
   }
 ]

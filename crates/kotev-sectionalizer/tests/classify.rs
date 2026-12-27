@@ -38,7 +38,7 @@ fn replying(json: &'static str) -> ScriptedModel<impl Fn(&GenerationRequest) -> 
 
 fn candidate_from(text: &str, ocr_used: bool) -> Candidate {
     let page = ParsedPage { number: PageNo::MIN, text: text.to_owned(), heading_path: Vec::new(), ocr_used };
-    let found = scan(&ParsedDocument { sha256: sha(1), pages: vec![page] });
+    let found = scan(&ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new() });
     assert_eq!(found.candidates.len(), 1, "{text}");
     found.candidates.into_iter().next().unwrap()
 }

@@ -49,7 +49,9 @@ KotevIQ uses a model for three jobs:
    mandatory or not, pass/fail or not, condition.
 2. **Suggest short insertions in Final Polish.** The Authority asks for one requirement at a time. The model
    drafts a short text from up to three passages of the organisation's own files, or says that they do not
-   answer. The Authority accepts or rejects each suggestion as a tracked change, and can take a decision back
+   answer. Once the Authority entered the names of the organisation, a file that holds none of them never
+   reaches the model
+   ([ADR-0071](adr/ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md)). The Authority accepts or rejects each suggestion as a tracked change, and can take a decision back
    until the release ([ADR-0070](adr/ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md)).
 3. **Embed text** for meaning-based search over the key holder's own files on their PC.
 

@@ -22,12 +22,13 @@
 //!   that states a past last day proves nothing, whatever the suggestion says, because a tax clearance or an
 //!   insurance holds no fact that these checks read.
 
+use kotev_domain::names::{mentions, name_key, name_words};
 use kotev_domain::policy::{DatedFact, OrgPolicy};
 use kotev_domain::suggestion::Checks;
 use kotev_domain::time::PlainDate;
 
 use crate::facts::{Fact, FactKey, Sentence, StatedDates, facts, sentences, stated_dates};
-use crate::prose::{Vocabulary, mentions, name_key, name_words, read};
+use crate::prose::{Vocabulary, read};
 
 /// One cited source: its text as the model was given it, and the date of its document.
 #[derive(Debug, Clone, Copy)]

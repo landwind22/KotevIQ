@@ -13,7 +13,16 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from support import W_NS, deflate_spaces, one_entry_zip, parse_pages, preflight, word_document, zip_bytes
+from support import (
+    W_NS,
+    deflate_spaces,
+    margin_reference,
+    one_entry_zip,
+    parse_pages,
+    preflight,
+    word_document,
+    zip_bytes,
+)
 
 from kotev_worker import builtin, docling_backend, parse
 from kotev_worker.parse import Document, Page, Refusal
@@ -95,6 +104,140 @@ def test_docx_text_headings_and_explicit_page_breaks(tmp_path: Path) -> None:
 
 
 REVISION = 'w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"'
+
+
+def test_fr_106_the_letterhead_of_a_docx_is_no_part_of_a_page(tmp_path: Path) -> None:
+    def line(text: str) -> str:
+        return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+    margins = {
+        "header1": line("KESTREL  MARINE LTD") + line("HSE plan"),
+        "header2": line("HSE plan"),
+        "footer1": line("Page 1"),
+        "footer2": "<w:p><w:r></w:p>",  # damaged
+        "comments": line("not in a margin"),
+    }
+    file = word_document(line("The yard issues hot work permits."), margins)
+    parsed = parse_pages(write(tmp_path, "plan.docx", file))
+    assert parsed["margins"] == "KESTREL MARINE LTD\nHSE plan\n\nHSE plan\n\nPage 1"
+    assert [page["text"] for page in parsed["pages"]] == ["The yard issues hot work permits."]
+    pack = parse_pages(write(tmp_path, "pack.zip", zip_bytes({"a/plan.docx": file, "b/plan.docx": file})))
+    assert pack["margins"] == ""
+
+
+def repacked(data: bytes, name: str, method: int) -> bytes:
+    """The same archive with the part `name` packed in another way."""
+    file = io.BytesIO()
+    old = zipfile.ZipFile(io.BytesIO(data))
+    with old, zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as new:
+        for entry in old.namelist():
+            new.writestr(entry, old.read(entry), method if entry == name else None)
+    return file.getvalue()
+
+
+def test_headers_past_the_limit_are_left_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    text = "<w:p><w:r><w:t>Kestrel Marine</w:t></w:r></w:p>"
+    long = f"<w:p><w:r><w:t>Saipem</w:t></w:r></w:p><!--{'x' * 1000}-->"
+    file = word_document(text, {"header1": long, "header2": text})
+    monkeypatch.setattr(builtin, "MAX_MARGIN_XML_BYTES", 1000)
+    assert parse_pages(write(tmp_path, "plan.docx", file))["margins"] == "Kestrel Marine"
+    # A header that is never read takes no room from the next one.
+    two = word_document(text, {"header1": f"<!--{'x' * 650}-->", "header2": text})
+    unread = repacked(two, "word/header1.xml", zipfile.ZIP_BZIP2)
+    assert parse_pages(write(tmp_path, "plan.docx", two))["margins"] == ""
+    assert parse_pages(write(tmp_path, "plan.docx", unread))["margins"] == "Kestrel Marine"
+    # One that would make too many pages does not cost the document.
+    monkeypatch.setattr(parse, "MAX_PAGES", 2)
+    breaks = '<w:p><w:r><w:t>x</w:t><w:br w:type="page"/></w:r></w:p>' * 3
+    file = word_document(text, {"header1": breaks, "header2": text})
+    assert parse_pages(write(tmp_path, "plan.docx", file))["margins"] == "Kestrel Marine"
+    settings = f"<w:evenAndOddHeaders/><!--{'x' * 1000}-->"
+    even = f"<w:sectPr>{margin_reference('header1', 'even')}</w:sectPr>"
+    file = word_document(text, {"header1": text, "settings": settings}, even)
+    assert parse_pages(write(tmp_path, "plan.docx", file))["margins"] == ""
+
+
+def test_fr_106_the_margins_never_end_within_a_word() -> None:
+    # "AcmeX" cut after four letters would read as the name "Acme".
+    most = parse.MAX_MARGIN_CHARS
+    fits = "x" * (most - 5) + " Acme"
+    assert parse.margin_lines([fits]) == fits
+    assert parse.margin_lines([f"{fits} Oil"]) == fits
+    assert parse.margin_lines([f"{fits}\nOil"]) == fits
+    assert parse.margin_lines([fits, "Oil"]) == fits
+    assert parse.margin_lines([fits[1:], "Oil"]) == fits[1:]
+    assert parse.margin_lines([f"{fits}X"]) == "x" * (most - 5)
+    assert parse.margin_lines(["x" * (most + 1)]) == ""
+
+
+def test_fr_106_only_a_header_that_word_shows_says_whose_document_it_is(tmp_path: Path) -> None:
+    def margins_of(sections: str, settings: str = "") -> list[str]:
+        names = ("header1", "header2", "footer1")
+        parts = {name: f"<w:p><w:r><w:t>{name}</w:t></w:r></w:p>" for name in names}
+        file = word_document("<w:p/>", {**parts, "settings": settings}, sections)
+        return str(parse_pages(write(tmp_path, "plan.docx", file))["margins"]).split("\n\n")
+
+    def section(*content: str) -> str:
+        return f"<w:sectPr>{''.join(content)}</w:sectPr>"
+
+    every, first = margin_reference("header1"), margin_reference("header2", "first")
+    even = margin_reference("footer1", "even")
+    assert margins_of(section(every, first, even)) == ["header1"]
+    assert margins_of(section(every, first, '<w:titlePg w:val="0"/>')) == ["header1"]
+    assert margins_of(section(every, first, "<w:titlePg/>")) == ["header1", "header2"]
+    assert margins_of(section(every, even), "<w:evenAndOddHeaders/>") == ["header1", "footer1"]
+    assert margins_of(section(every, even), '<w:evenAndOddHeaders w:val="false"/>') == ["header1"]
+    # A later section takes over what it does not set itself.
+    assert margins_of(section(first) + section("<w:titlePg/>")) == ["header2"]
+    assert margins_of(section(first, "<w:titlePg/>") + section(every)) == ["header1", "header2"]
+    # What the section was before a tracked change.
+    former = f"<w:sectPrChange>{section(first, '<w:titlePg/>')}</w:sectPrChange>"
+    assert margins_of(section(every, former)) == ["header1"]
+    assert margins_of("") == [""]
+
+
+def test_a_header_that_inflates_past_its_declared_size_does_not_fill_memory() -> None:
+    text = "<w:p><w:r><w:t>The yard issues hot work permits.</w:t></w:r></w:p>"
+    file = bytearray(word_document(text, {"header1": " " * (64 << 20)}))
+    declared = file.rfind(b"PK\x01\x02") + 24
+    file[declared : declared + 4] = (100).to_bytes(4, "little")
+    assert len(file) < 200_000
+    tracemalloc.start()
+    try:
+        read = builtin.read_docx(bytes(file))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert (read.margins, len(read.pages)) == ("", 1)
+    assert peak < 8 << 20, peak
+
+
+@pytest.mark.filterwarnings("ignore:Duplicate name")
+@pytest.mark.parametrize(
+    "names",
+    [("a/b.txt", "a/b.txt"), ("a/b.txt", "a//b.txt"), ("d" * 1000 + "/own.txt", "d" * 1000 + "/other.txt")],
+)
+def test_fr_106_a_pack_that_gives_two_documents_one_name_is_refused(names: tuple[str, str]) -> None:
+    # The name is all that tells which document a passage is from, and so whose it is.
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w") as archive:
+        for name, text in zip(names, ("Kestrel Marine", "Issued to Saipem"), strict=True):
+            archive.writestr(name, text)
+    assert builtin.read_zip(file.getvalue()) == Document.unreadable()
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_part_packed_in_a_way_that_zipfile_may_inflate_whole_is_not_read(method: int) -> None:
+    text = "<w:p><w:r><w:t>Kestrel Marine</w:t></w:r></w:p>"
+    file = word_document(text, {"header1": text})
+    assert builtin.read_docx(repacked(file, "word/document.xml", method)) == Document.unreadable()
+    without_header = builtin.read_docx(repacked(file, "word/header1.xml", method))
+    assert (without_header.margins, len(without_header.pages)) == ("", 1)
+    pack = zip_bytes({"a.txt": b"Kestrel Marine", "b.png": b"not read"})
+    assert builtin.read_zip(repacked(pack, "a.txt", method)) == Document.unreadable()
+    assert (
+        builtin.read_zip(repacked(pack, "b.png", method)) == builtin.read_zip(pack) != Document.unreadable()
+    )
 
 
 def test_docx_deleted_and_moved_away_text_is_not_read(tmp_path: Path) -> None:
@@ -381,6 +524,16 @@ def test_nested_docx_inside_zip_shares_cumulative_pack_budget(monkeypatch: pytes
     with pytest.raises(Refusal) as refused:
         builtin.read_zip(outer_zip)
     assert refused.value.reason == "too_large"
+
+
+def test_the_headers_of_a_docx_in_a_zip_take_nothing_from_the_pack_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "<w:p><w:r><w:t>Kestrel Marine</w:t></w:r></w:p>"
+    monkeypatch.setattr(builtin, "MAX_ZIP_PACK_BYTES", 4096)
+    pack = zip_bytes({"plan.docx": word_document(text, {"header1": f"{text}<!--{'x' * 5000}-->"})})
+    read = builtin.read_zip(pack)
+    assert ([page.text for page in read.pages], read.margins) == (["Kestrel Marine"], "")
 
 
 def test_zip64_oversized_directory_is_refused_before_zipfile_opens() -> None:

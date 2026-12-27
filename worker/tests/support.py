@@ -73,9 +73,29 @@ def one_entry_zip(name: str, deflated: bytes, declared_size: int, crc: int = 0) 
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+RELATIONSHIPS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
-def word_document(body: str) -> bytes:
-    """A .docx whose document.xml body is the given markup, with the `w` prefix bound."""
-    xml = f'<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>'
-    return zip_bytes({"[Content_Types].xml": b"<Types/>", "word/document.xml": xml.encode("utf-8")})
+def margin_reference(name: str, page: str = "default") -> str:
+    """How a section refers to the header or footer part `name`."""
+    return f'<w:{name.rstrip("0123456789")}Reference w:type="{page}" r:id="{name}"/>'
+
+
+def word_document(body: str, margins: dict[str, str] | None = None, sections: str | None = None) -> bytes:
+    """A .docx whose document.xml body is the given markup, with the `w` prefix bound.
+
+    `margins` holds the markup of other parts by name, such as `header1` or `footer2`. Each header and footer
+    is on every page of a section, unless `sections` says otherwise.
+    """
+    names = [name for name in margins or {} if name.startswith(("header", "footer"))]
+    if sections is None:
+        sections = "".join(f"<w:sectPr>{margin_reference(name)}</w:sectPr>" for name in names)
+    parts = {"document": f"<w:body>{body}{sections}</w:body>", **(margins or {})}
+    root = f'<?xml version="1.0"?><w:part xmlns:w="{W_NS}" xmlns:r="{R_NS}">'
+    members = {f"word/{name}.xml": f"{root}{markup}</w:part>".encode() for name, markup in parts.items()}
+    targets = "".join(f'<Relationship Id="{name}" Target="{name}.xml"/>' for name in names)
+    relationships = f'<Relationships xmlns="{RELATIONSHIPS_NS}">{targets}</Relationships>'.encode()
+    return zip_bytes(
+        {"[Content_Types].xml": b"<Types/>", "word/_rels/document.xml.rels": relationships, **members}
+    )

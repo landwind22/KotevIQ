@@ -21,6 +21,8 @@
 
 use std::collections::BTreeSet;
 
+use kotev_domain::names::{fold, mentions, name_key, name_words};
+
 use crate::facts::{Kind, Token, scan, stem, tokenize};
 
 /// Words that carry no claim. Words shorter than three letters are skipped anyway.
@@ -140,103 +142,7 @@ const FUNCTION_WORDS: &[&str] = &[
 /// Words that join the parts of one name, as in "Bank of Industry".
 const NAME_JOINERS: &[&str] = &["of", "de"];
 
-/// Words left out when names are compared.
-const IGNORED_IN_NAMES: &[&str] = &["and", "of", "the"];
-
-/// Legal suffixes left out at the end of a name, so "Kestrel Marine Ltd" also matches "Kestrel
-/// Marine Limited" and "Kestrel Marine".
-const LEGAL_SUFFIXES: &[&str] = &[
-    "ltd",
-    "limited",
-    "plc",
-    "inc",
-    "incorporated",
-    "llc",
-    "llp",
-    "lp",
-    "corp",
-    "corporation",
-    "co",
-    "company",
-    "gmbh",
-    "ag",
-    "sa",
-    "nv",
-    "bv",
-    "spa",
-    "srl",
-    "sarl",
-    "sas",
-    "pty",
-    "pte",
-    "bhd",
-    "nig",
-];
-
 const CLAUSE_WORDS: &[&str] = &["and", "but", "while", "whereas"];
-
-/// Lowercase with accents removed, so "Société", "SOCIÉTÉ" and "Socie\u{301}te\u{301}" compare
-/// equal.
-// shortcut: maps Latin-1 and Latin Extended-A letters and drops combining marks; letters such as
-// "ß" and "æ" stay as they are. Add a Unicode decomposition table if client names in other
-// scripts need it.
-pub(crate) fn fold(text: &str) -> String {
-    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľńņňōŏőŕŗřśŝşšţťũūŭůűųŵŷźżžøđħıŀłŧ";
-    const TO: &str = "aaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijklllnnnooorrrssssttuuuuuuwyzzzodhillt";
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
-        .map(|c| {
-            if c.is_ascii() {
-                return c;
-            }
-            FROM.chars().position(|from| from == c).and_then(|at| TO.chars().nth(at)).unwrap_or(c)
-        })
-        .collect()
-}
-
-/// The words of `text` as names are compared: folded, split at anything but a letter or digit,
-/// without "and", "of" and "the".
-pub(crate) fn name_words(text: &str) -> Vec<String> {
-    fold(text)
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty() && !IGNORED_IN_NAMES.contains(w))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The words a name is matched on: [`name_words`] without trailing legal suffixes. A name made of
-/// nothing else keeps them.
-pub(crate) fn name_key(name: &str) -> Vec<String> {
-    let mut key = name_words(name);
-    while key.len() > 1 && key.last().is_some_and(|w| LEGAL_SUFFIXES.contains(&w.as_str())) {
-        key.pop();
-    }
-    key
-}
-
-/// Whether two names stand for the same organisation, by the rule that [`mentions`] matches names on.
-pub fn same_name(a: &str, b: &str) -> bool {
-    name_key(a).concat() == name_key(b).concat()
-}
-
-/// Whether `key` appears in `words` as whole consecutive words, however the words are spaced or
-/// joined: "petro nova" and "petronova" both hold the key "petronova", and the key "petro nova"
-/// is held by both. "acme" does not hold "acme oil", and "acmeco" does not hold "acme".
-pub(crate) fn mentions(words: &[String], key: &[String]) -> bool {
-    let target = key.concat();
-    !target.is_empty()
-        && (0..words.len()).any(|start| {
-            let mut joined = String::new();
-            for word in &words[start..] {
-                joined.push_str(word);
-                if joined.len() >= target.len() {
-                    return joined == target;
-                }
-            }
-            false
-        })
-}
 
 /// A word reduced for comparison: folded, without a plural "s", cut to six letters. "Valid" is too short to share
 /// six letters with "validity", which the local model likes to write for it.
@@ -436,18 +342,4 @@ fn in_email(text: &str, token: &Token<'_>) -> bool {
     let before = text[..token.start].rsplit(char::is_whitespace).next().unwrap_or_default();
     let after = text[token.end..].split(char::is_whitespace).next().unwrap_or_default();
     before.contains('@') || after.contains('@') || token.text.contains('@')
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fold_tables_line_up() {
-        let from = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľńņňōŏőŕŗřśŝşšţťũūŭůűųŵŷźżžøđħıŀłŧ";
-        let to = "aaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijklllnnnooorrrssssttuuuuuuwyzzzodhillt";
-        assert_eq!(from.chars().count(), to.chars().count());
-        assert_eq!(fold("Société GÉNÉRALE Łódź İzmir"), "societe generale lodz izmir");
-        assert_eq!(fold("Socie\u{301}te\u{301}"), "societe");
-    }
 }

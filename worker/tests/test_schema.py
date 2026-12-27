@@ -46,6 +46,7 @@ def test_result_bounds_match_the_schemas() -> None:
     parse_schema = load_schema("parse.result.json")
     page = parse_schema["$defs"]["page"]["properties"]
     assert parse_schema["properties"]["pages"]["maxItems"] == parse.MAX_PAGES
+    assert parse_schema["properties"]["margins"]["maxLength"] == parse.MAX_MARGIN_CHARS
     assert page["number"]["maximum"] == parse.MAX_PAGES
     assert page["text"]["maxLength"] == parse.MAX_PAGE_CHARS
     assert page["heading_path"]["maxItems"] == parse.MAX_HEADING_DEPTH

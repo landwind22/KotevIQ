@@ -309,18 +309,104 @@ describe("Final Polish screen", () => {
     await expectNoAxeViolations();
   });
 
+  it("fr_106_a_suggestion_from_a_file_of_others_cannot_be_accepted", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const [first] = world.finalPolish.suggestions;
+    if (first) first.state = "source_not_ours";
+    for (const source of first?.sources ?? []) source.ownership = "not_ours";
+    const { core } = await renderApp({ path: POLISH, world });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Source not ours")).toBeTruthy();
+    expect(inspector.getByText("Not ours")).toBeTruthy();
+    expect(inspector.getByText(/its source does not name your organisation/)).toBeTruthy();
+    expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(window, { key: "a" });
+    expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
+    await expectNoAxeViolations();
+
+    await user.selectOptions(screen.getByLabelText("Queue filter"), "Failed checks / blocked");
+    expect(inspector.getByText("Source not ours")).toBeTruthy();
+    await user.click(inspector.getByRole("button", { name: "Reject insertion" }));
+    await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
+  });
+
+  it("fr_106_a_suggestion_whose_source_is_gone_can_only_be_rejected", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const [first] = world.finalPolish.suggestions;
+    if (first) first.state = "source_gone";
+    for (const source of first?.sources ?? []) source.ownership = "unknown";
+    await renderApp({ path: POLISH, world });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Source changed or removed")).toBeTruthy();
+    expect(inspector.getByText(/cannot tell whose document it was/)).toBeTruthy();
+    expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", true);
+    await expectNoAxeViolations();
+    await user.selectOptions(screen.getByLabelText("Queue filter"), "Failed checks / blocked");
+    await user.click(inspector.getByRole("button", { name: "Reject insertion" }));
+    await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
+  });
+
+  it("fr_106_asks_for_the_names_of_the_organisation_and_says_which_file_was_left_out", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.finalPolish.organisation_named = false;
+    await renderApp({
+      path: POLISH,
+      world,
+      around: (transport) => async (command, args) =>
+        command === "draft_suggestion"
+          ? {
+              polish: world.finalPolish,
+              outcome: {
+                result: "gap",
+                reason: "only_files_of_others",
+                findings: [],
+              },
+              left_out: ["partner-iso.pdf"],
+            }
+          : transport(command, args),
+    });
+    const panel = await askFor(user, ids.req.hsePlan);
+    expect(panel.getByText(/it may draft from the file of a partner or a client/)).toBeTruthy();
+    expect(await panel.findByText(/the files that fit do not name your organisation/)).toBeTruthy();
+    expect(panel.getByText("Left out, because they do not name your organisation:")).toBeTruthy();
+    expect(panel.getByText("partner-iso.pdf")).toBeTruthy();
+    await user.click(panel.getByRole("link", { name: "Enter the names of your organisation" }));
+    expect(await screen.findByRole("region", { name: "Names of your organisation" })).toBeTruthy();
+  });
+
+  it("fr_106_says_which_file_was_left_out_beside_a_suggestion_too", async () => {
+    const user = userEvent.setup();
+    await renderApp({
+      path: POLISH,
+      around: (transport) => async (command, args) => {
+        const reply = await transport(command, args);
+        return command === "draft_suggestion" ? { ...(reply as object), left_out: ["letterless-iso.pdf"] } : reply;
+      },
+    });
+    const panel = await askFor(user, ids.req.hsePlan);
+    expect(await panel.findByRole("button", { name: "Show the suggestion" })).toBeTruthy();
+    expect(panel.getByText("letterless-iso.pdf")).toBeTruthy();
+  });
+
   it("uc_08_a_wipe_of_the_index_takes_the_passages_off_the_screen", async () => {
     const user = userEvent.setup();
     await renderApp({ path: POLISH });
     const panel = await askFor(user, ids.req.hsePlan);
     await user.click(await panel.findByRole("button", { name: "Show the suggestion" }));
     expect(screen.getByText(/Approved for use in bids/)).toBeTruthy();
-    expect(screen.getByText(/KotevIQ cannot tell whose document this is/)).toBeTruthy();
+    expect(screen.getByText(/This document names your organisation/)).toBeTruthy();
     await user.click(screen.getByText("Wipe this PC's index of past bids"));
     await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
     await user.click(screen.getByRole("button", { name: "Wipe this PC's index of past bids" }));
     expect((await screen.findAllByText("KotevIQ no longer has the text of this source.")).length).toBeGreaterThan(0);
+    expect(screen.getByText(/KotevIQ cannot tell whose document this is/)).toBeTruthy();
     expect(screen.queryByText(/Approved for use in bids/)).toBeNull();
+    const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Source changed or removed")).toBeTruthy();
+    expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", true);
   });
 
   it("uc_08_says_why_nothing_was_drafted_and_what_the_discarded_text_got_wrong", async () => {

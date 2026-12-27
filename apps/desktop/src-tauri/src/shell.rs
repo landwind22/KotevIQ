@@ -621,6 +621,16 @@ async fn set_with_authority_visible(core: State<'_, Core>, visible: bool) -> Res
 }
 
 #[tauri::command]
+async fn organisation_names(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::organisation_names_view).await
+}
+
+#[tauri::command]
+async fn set_organisation_names(core: State<'_, Core>, names: Vec<String>) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.set_organisation_names_view(names)).await
+}
+
+#[tauri::command]
 async fn draft_win_themes(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.draft_win_themes_view(tender_id)).await
@@ -1434,6 +1444,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         ingest_tender_file,
         with_authority_visible,
         set_with_authority_visible,
+        organisation_names,
+        set_organisation_names,
         draft_win_themes,
         layout_check,
         installed_library,
@@ -1758,6 +1770,7 @@ mod tests {
                 heading_path: vec!["6 Health, Safety and Environment".to_owned()],
                 ocr_used: false,
             }],
+            margins: String::new(),
         };
         let doc_id = id(11);
         app.execute(

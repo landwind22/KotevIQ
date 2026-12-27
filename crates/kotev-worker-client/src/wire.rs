@@ -38,6 +38,7 @@ const MAX_PAGES: usize = 20_000;
 const MAX_PAGE_CHARS: usize = 2_000_000;
 const MAX_HEADING_DEPTH: usize = 32;
 const MAX_HEADING_CHARS: usize = 1_000;
+const MAX_MARGIN_CHARS: usize = 20_000;
 const MAX_DOCX_PARAGRAPHS: usize = 5_000;
 
 static REPLY: LazyLock<Option<Validator>> = LazyLock::new(|| compile(REPLY_SCHEMA));
@@ -207,6 +208,7 @@ pub(crate) struct WirePreflight {
 pub(crate) struct WireParse {
     sha256: String,
     pages: Vec<WirePage>,
+    margins: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,6 +244,9 @@ pub(crate) fn document(result: Value) -> Result<ParsedDocument, PortError> {
     if wire.pages.len() > MAX_PAGES {
         return Err(corrupt("worker returned too many pages"));
     }
+    if wire.margins.chars().count() > MAX_MARGIN_CHARS {
+        return Err(corrupt("worker page headers are out of bounds"));
+    }
     let mut previous = 0;
     let mut pages = Vec::with_capacity(wire.pages.len());
     for page in wire.pages {
@@ -264,7 +269,7 @@ pub(crate) fn document(result: Value) -> Result<ParsedDocument, PortError> {
             ocr_used: page.ocr_used,
         });
     }
-    Ok(ParsedDocument { sha256, pages })
+    Ok(ParsedDocument { sha256, pages, margins: wire.margins })
 }
 
 #[derive(Debug, Deserialize)]
@@ -374,6 +379,7 @@ mod tests {
         assert_eq!(request["properties"]["id"]["maximum"].as_u64(), Some(MAX_ID));
         assert_eq!(reply["properties"]["id"]["maximum"].as_u64(), Some(MAX_ID));
         assert_eq!(as_usize(&parse["properties"]["pages"]["maxItems"]), MAX_PAGES);
+        assert_eq!(as_usize(&parse["properties"]["margins"]["maxLength"]), MAX_MARGIN_CHARS);
         assert_eq!(as_usize(&page["number"]["maximum"]), MAX_PAGES);
         assert_eq!(as_usize(&page["text"]["maxLength"]), MAX_PAGE_CHARS);
         assert_eq!(as_usize(&page["heading_path"]["maxItems"]), MAX_HEADING_DEPTH);
@@ -417,6 +423,7 @@ mod tests {
         let full = WireParse {
             sha256: "a".repeat(64),
             pages: vec![page(1, "x", vec!["4 Scope".into()]), page(2, "", vec![])],
+            margins: "Kestrel Marine Ltd\nPage 1".into(),
         };
         let full = serde_json::to_value(full).unwrap();
         assert!(conforms(PARSE_SCHEMA, &full));
@@ -436,6 +443,7 @@ mod tests {
             serde_json::to_value(WireParse {
                 sha256: "0".repeat(64),
                 pages: vec![page(number, &"t".repeat(text_chars), vec!["h".repeat(heading_chars); headings])],
+                margins: "m".repeat(MAX_MARGIN_CHARS),
             })
             .unwrap()
         };
@@ -451,6 +459,10 @@ mod tests {
             assert!(!conforms(PARSE_SCHEMA, &over));
             assert_eq!(document(over), Err(corrupt("worker page is out of bounds")));
         }
+        let mut long_margins = at_bound(1, 1, 1, 1);
+        long_margins["margins"] = "m".repeat(MAX_MARGIN_CHARS + 1).into();
+        assert!(!conforms(PARSE_SCHEMA, &long_margins));
+        assert_eq!(document(long_margins), Err(corrupt("worker page headers are out of bounds")));
         let over_confidence =
             json!({"pages_scanned": 0, "pages_unreadable": 0, "password_protected": false, "ocr_confidence": 101});
         assert!(!conforms(PREFLIGHT_SCHEMA, &over_confidence));
@@ -459,14 +471,18 @@ mod tests {
 
     #[test]
     fn c_03_a_page_numbered_zero_is_refused() {
-        let zero = json!({"sha256": "0".repeat(64), "pages": [{"number": 0, "text": "", "heading_path": [], "ocr_used": false}]});
+        let zero = json!({"sha256": "0".repeat(64), "pages": [{"number": 0, "text": "", "heading_path": [], "ocr_used": false}], "margins": ""});
         assert!(document(zero).is_err());
     }
 
     #[test]
     fn page_numbers_that_repeat_or_fall_are_refused() {
         for numbers in [[2, 1], [1, 1]] {
-            let wire = WireParse { sha256: "0".repeat(64), pages: numbers.map(|n| page(n, "", vec![])).into() };
+            let wire = WireParse {
+                sha256: "0".repeat(64),
+                pages: numbers.map(|n| page(n, "", vec![])).into(),
+                margins: String::new(),
+            };
             assert_eq!(document(serde_json::to_value(wire).unwrap()), Err(corrupt("worker page numbers do not rise")));
         }
     }

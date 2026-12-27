@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Team, answer, gate, hse_section, open_tender, tender_id};
+use common::{Team, answer, gate, hse_section, indexed_certificate, open_tender, tender_id};
 use kotev_crypto::{Framed, Signature};
 use kotev_desktop::ErrorCode;
 use kotev_domain::ids::ReqId;
@@ -29,6 +29,7 @@ fn an_01_to_an_20_full_analytics_and_decision_support_pipeline() {
         sha256: &hash_hex,
         size: 2048,
         modified_at: ts("2027-02-01T08:00:00Z"),
+        margins: "",
     };
     lead.index_local_file(
         &local,
@@ -104,6 +105,7 @@ fn an_03_to_an_20_hygiene_signed_export_no_bid_and_overrun_delta() {
     let lead = team.hse_lead.app();
 
     let hse_gate = gate(&team.hse_lead, hse_section());
+    let certificate = indexed_certificate(&team.authority);
     for (idx, sec_offset) in [(960u64, 0i64), (961, 1), (962, 2)] {
         team.set_clocks(&format!("2027-02-02T10:00:0{sec_offset}Z"));
         let mut s = Suggestion::propose(
@@ -114,7 +116,7 @@ fn an_03_to_an_20_hygiene_signed_export_no_bid_and_overrun_delta() {
             text("Section 6.2"),
             Origin::OwnRecord,
             vec![SuggestionSource {
-                source_ref: text("OWN-ISO-45001"),
+                source_ref: certificate.clone(),
                 page: Some(PageNo::MIN),
                 doc_date: Some(date("2027-02-01")),
                 stale: false,

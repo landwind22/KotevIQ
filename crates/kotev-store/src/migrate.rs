@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0019_signed_team_files.sql"),
     include_str!("../migrations/0020_bid_pack.sql"),
     include_str!("../migrations/0021_suggestion_passages.sql"),
+    include_str!("../migrations/0022_organisation_names.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -185,6 +186,23 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk_fts WHERE chunk_fts MATCH '\"legacy\"'", [], |row| row.get(0))
             .unwrap();
         assert_eq!((remaining_chunks, remaining_fts), (0, 0));
+    }
+
+    #[test]
+    fn migration_0022_has_every_file_read_again_whatever_its_time() {
+        let mut conn = connection();
+        to_version(&mut conn, 21).unwrap();
+        for (id, modified_at) in [("f1", 0), ("f2", 1_700_000_000_000_i64)] {
+            conn.execute(
+                "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+                 VALUES (?1, 'd1', '/docs/' || ?1, '00', 10, ?2)",
+                rusqlite::params![id, modified_at],
+            )
+            .unwrap();
+        }
+        to_latest(&mut conn).unwrap();
+        let count = "SELECT count(*) FROM source_file WHERE modified_at < 0 AND margins = ''";
+        assert_eq!(conn.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 2);
     }
 
     #[test]

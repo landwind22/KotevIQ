@@ -11,7 +11,7 @@ import hashlib
 import os
 import stat
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Final, Literal, Protocol, TypedDict
@@ -24,6 +24,7 @@ READ_SECONDS: Final = 25 * 60
 MAX_PAGE_CHARS: Final = 2_000_000
 MAX_HEADING_DEPTH: Final = 32
 MAX_HEADING_CHARS: Final = 1_000
+MAX_MARGIN_CHARS: Final = 20_000
 
 Reason = Literal["unsupported_format", "unreadable", "password_protected", "too_large", "file_not_found"]
 
@@ -50,6 +51,8 @@ class Document:
     pages: tuple[Page, ...]
     password_protected: bool = False
     ocr_confidence: int | None = None
+    # The words of the page headers and footers. They say whose document it is, and no page holds them.
+    margins: str = ""
 
     @classmethod
     def unreadable(cls) -> Document:
@@ -59,6 +62,22 @@ class Document:
     @classmethod
     def locked(cls) -> Document:
         return cls(pages=(), password_protected=True)
+
+
+def margin_lines(parts: Iterable[str]) -> str:
+    """Each page header or footer once, as far as the schema has room.
+
+    An empty line stands between two of them, so that no name is read out of the end of one and the start of
+    the next.
+    """
+    lines = ([" ".join(line.split()) for line in part.splitlines()] for part in parts)
+    texts = ("\n".join(line for line in part if line) for part in lines)
+    text = "\n\n".join(dict.fromkeys(text for text in texts if text))
+    if len(text) <= MAX_MARGIN_CHARS:
+        return text
+    # A part of a word could read as a name, so the last word is there as a whole or not at all.
+    kept = text[: MAX_MARGIN_CHARS + 1]
+    return kept[: max(kept.rfind(" "), kept.rfind("\n"), 0)].rstrip()
 
 
 class Backend(Protocol):
@@ -150,6 +169,7 @@ class PageResult(TypedDict):
 class ParseResult(TypedDict):
     sha256: str
     pages: list[PageResult]
+    margins: str
 
 
 def preflight_file(path: str, backends: Sequence[Backend]) -> PreflightResult:
@@ -172,6 +192,7 @@ def parse_file(path: str, backends: Sequence[Backend]) -> ParseResult:
     return {
         "sha256": hashlib.sha256(data).hexdigest(),
         "pages": [_page_result(page, text) for page, text in readable],
+        "margins": document.margins,
     }
 
 

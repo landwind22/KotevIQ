@@ -51,6 +51,8 @@ permissions = [
   "allow-ingest-tender-file",
   "allow-with-authority-visible",
   "allow-set-with-authority-visible",
+  "allow-organisation-names",
+  "allow-set-organisation-names",
   "allow-draft-win-themes",
   "allow-layout-check",
   "allow-installed-library",

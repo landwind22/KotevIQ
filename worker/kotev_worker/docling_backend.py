@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from kotev_worker import ocr
-from kotev_worker.parse import MAX_PAGES, Document, PageBuilder, Refusal
+from kotev_worker.parse import MAX_PAGES, Document, PageBuilder, Refusal, margin_lines
 
 OFFICE_SUFFIXES: Final = frozenset({".pptx", ".xlsx", ".html", ".htm"})
 IMAGE_SUFFIXES: Final = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff"})
@@ -216,11 +216,13 @@ class _Pages:
     def __init__(self) -> None:
         self._builder = PageBuilder()
         self._scores: dict[int, float] = {}
+        self._margins: list[str] = []
         self._next = 1
 
     def add(self, result: Any, last: int, *, read: set[int] | None, blank: Callable[[int], bool]) -> None:
         """Adds the pages up to `last`. `read` names those Docling got through; None means all."""
         self._scores |= _ocr_scores(result)
+        self._margins.extend(_margin_texts(result))
         words = False
 
         def end_page() -> None:
@@ -251,7 +253,11 @@ class _Pages:
             self._next += 1
 
     def document(self) -> Document:
-        return Document(self._builder.pages(), ocr_confidence=ocr.confidence_percent(self._scores.values()))
+        return Document(
+            self._builder.pages(),
+            ocr_confidence=ocr.confidence_percent(self._scores.values()),
+            margins=margin_lines(self._margins),
+        )
 
 
 def _ocr_scores(result: Any) -> dict[int, float]:
@@ -259,6 +265,20 @@ def _ocr_scores(result: Any) -> dict[int, float]:
     pages = getattr(getattr(result, "confidence", None), "pages", None) or {}
     scores = {int(number): float(getattr(page, "ocr_score", math.nan)) for number, page in pages.items()}
     return {number: score for number, score in scores.items() if not math.isnan(score)}
+
+
+def _margin_texts(result: Any) -> list[str]:
+    """The words of each page header and of each page footer, which Docling gives in pieces."""
+    if result is None:
+        return []
+    layers = {_item_types().ContentLayer.FURNITURE}
+    items = result.document.iterate_items(traverse_pictures=True, included_content_layers=layers)
+    texts: dict[tuple[int, str], list[str]] = {}
+    for item, _depth in items:
+        provenance = getattr(item, "prov", None)
+        place = (int(provenance[0].page_no) if provenance else 0, str(getattr(item, "label", "")))
+        texts.setdefault(place, []).append(str(getattr(item, "text", "")))
+    return ["\n".join(pieces) for pieces in texts.values()]
 
 
 @cache

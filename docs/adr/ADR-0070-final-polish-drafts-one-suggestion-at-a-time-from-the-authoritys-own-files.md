@@ -74,7 +74,9 @@ asked it to. The sample data hid that. The settings would not have worked either
 - Bad: a tender that this PC cannot open is skipped, so its buyer is not looked for and its documents can be
   cited.
 - Bad: KotevIQ does not know whose document a file is. A certificate of a partner in a searched folder can
-  become "We hold". The screen asks the Authority to check that (G-31).
+  become "We hold". The screen asks the Authority to check that.
+  [ADR-0071](ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md)
+  changes this once the Authority entered the names of the organisation.
 - Bad: the consistency check reads text drafts only. The screen names the sections whose draft is a file.
 - Bad: an old tender document in a searched folder can still be cited when KotevIQ does not know that tender.
 - Bad: a reason for "no suggestion" is shown once and not stored.

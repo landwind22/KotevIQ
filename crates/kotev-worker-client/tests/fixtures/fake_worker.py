@@ -11,7 +11,7 @@ import time
 MODE = sys.argv[1]
 RECORD = sys.argv[2] if len(sys.argv) > 2 else None
 PAGE = {"number": 1, "text": "ok", "heading_path": [], "ocr_used": False}
-PARSED = {"sha256": "0" * 64, "pages": [PAGE]}
+PARSED = {"sha256": "0" * 64, "pages": [PAGE], "margins": ""}
 PREFLIGHT = {"pages_scanned": 0, "pages_unreadable": 0, "password_protected": False, "ocr_confidence": None}
 
 

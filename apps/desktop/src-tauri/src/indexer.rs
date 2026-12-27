@@ -120,6 +120,7 @@ struct PendingFile {
     sha256: Sha256Hex,
     size: u64,
     modified_at: UtcMillis,
+    margins: String,
     chunks: Vec<OwnedChunk>,
 }
 
@@ -241,6 +242,7 @@ impl FolderIndexer<'_> {
                         sha256: &pf.sha256,
                         size: pf.size,
                         modified_at: pf.modified_at,
+                        margins: &pf.margins,
                     },
                     chunks.as_slice(),
                 )
@@ -349,6 +351,7 @@ impl FolderIndexer<'_> {
             sha256: parsed.sha256,
             size: meta.len(),
             modified_at,
+            margins: parsed.margins,
             chunks: owned_chunks,
         });
         if self.pending.len() >= SQLITE_BATCH_FILES {
@@ -515,7 +518,7 @@ fn parse_local_file(path: &Path, ext: &str, parser: Option<&dyn DocumentParser>)
             Some(ParsedPage { number: num, text: page.to_owned(), heading_path: Vec::new(), ocr_used: false })
         })
         .collect();
-    ParseOutcome::Parsed(ParsedDocument { sha256, pages })
+    ParseOutcome::Parsed(ParsedDocument { sha256, pages, margins: String::new() })
 }
 
 #[cfg(test)]
@@ -646,7 +649,11 @@ mod tests {
 
         fn parse(&self, _: &Path) -> PortResult<ParsedDocument> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(ParsedDocument { sha256: Sha256Hex::parse(&"0".repeat(64)).unwrap(), pages: Vec::new() })
+            Ok(ParsedDocument {
+                sha256: Sha256Hex::parse(&"0".repeat(64)).unwrap(),
+                pages: Vec::new(),
+                margins: String::new(),
+            })
         }
     }
 

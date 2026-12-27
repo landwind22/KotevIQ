@@ -4,7 +4,7 @@
   "description": "Page text comes from the file or from OCR, never from a model. Unreadable pages are left out, so numbers may skip but always rise.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["sha256", "pages"],
+  "required": ["sha256", "pages", "margins"],
   "properties": {
     "sha256": {
       "description": "SHA-256 of the exact bytes the worker parsed.",
@@ -15,6 +15,11 @@
       "type": "array",
       "maxItems": 20000,
       "items": { "$ref": "#/$defs/page" }
+    },
+    "margins": {
+      "description": "The words of the page headers and footers, each header or footer once, with an empty line between two of them. They say whose document it is, and no page holds them.",
+      "type": "string",
+      "maxLength": 20000
     }
   },
   "$defs": {

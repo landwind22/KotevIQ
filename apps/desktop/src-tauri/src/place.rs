@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::app::App;
 use crate::ceremonies::{KEY_RING_FILE, REVOKED_KEYS_FILE};
 use crate::error::{CommandError, ErrorCode};
+use crate::organisation_names::ORGANISATION_NAMES_FILE;
 use crate::reminders::{ALERT_ADDRESS_PREFIX, REMINDER_ATTEMPTS_PREFIX, STANDBY_DELIVERY_FILE, STANDBY_PC_FILE};
 use crate::team_files::{HANDOVER_PREFIX, STATUS_SWITCH_FILE};
 
@@ -164,7 +165,15 @@ fn is_signed_file(name: &str) -> bool {
         let id = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(".json"));
         id.is_some_and(|id| id.parse::<DeviceId>().is_ok_and(|parsed| parsed.to_string() == id))
     };
-    [KEY_RING_FILE, REVOKED_KEYS_FILE, STANDBY_PC_FILE, STANDBY_DELIVERY_FILE, STATUS_SWITCH_FILE].contains(&name)
+    [
+        KEY_RING_FILE,
+        REVOKED_KEYS_FILE,
+        STANDBY_PC_FILE,
+        STANDBY_DELIVERY_FILE,
+        STATUS_SWITCH_FILE,
+        ORGANISATION_NAMES_FILE,
+    ]
+    .contains(&name)
         || is_of(HANDOVER_PREFIX)
         || is_of(ALERT_ADDRESS_PREFIX)
         || is_of(REMINDER_ATTEMPTS_PREFIX)

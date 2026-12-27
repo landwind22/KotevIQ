@@ -1,0 +1,343 @@
+//! How the names of organisations are compared, and the names that the own organisation goes by (FR-106).
+//!
+//! One rule serves two checks: whether a document names this organisation, and whether a suggestion
+//! names another client (FR-34). Case, accents, spacing, hyphens, the words "and", "et", "of" and "the", and a
+//! trailing legal suffix ("Ltd", "S.A.R.L.") do not count.
+
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use serde::{Deserialize, Serialize};
+
+use crate::DomainError;
+
+/// Words left out when names are compared.
+const IGNORED: &[&str] = &["and", "et", "of", "the"];
+
+/// What a French word leaves before an apostrophe.
+const ELIDED: &[&str] = &["c", "d", "j", "l", "m", "n", "qu", "s", "t"];
+
+/// Legal suffixes left out at the end of a name, so "Kestrel Marine Ltd" also matches "Kestrel
+/// Marine Limited" and "Kestrel Marine". One that names also end in by chance, such as the Swedish "AB", is not
+/// among them: "Groupe AB" would match every "groupe".
+const LEGAL_SUFFIXES: &[&str] = &[
+    "ltd",
+    "limited",
+    "plc",
+    "inc",
+    "incorporated",
+    "llc",
+    "llp",
+    "lp",
+    "corp",
+    "corporation",
+    "co",
+    "company",
+    "gmbh",
+    "ag",
+    "sa",
+    "nv",
+    "bv",
+    "spa",
+    "srl",
+    "sarl",
+    "sas",
+    "pty",
+    "pte",
+    "bhd",
+    "sdn",
+    "nig",
+    "eurl",
+    "sasu",
+    "snc",
+    "cie",
+];
+
+/// Lowercase without accents, so "Société", "SOCIÉTÉ" and "Socie\u{301}te\u{301}" compare equal. A letter that
+/// stands for two, such as "œ" or the ligature "ﬁ", becomes those two.
+pub fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        // Nearly every letter of a file is plain, and a whole file is read to find out whose it is.
+        if c.is_ascii() {
+            out.push(c.to_ascii_lowercase());
+            continue;
+        }
+        // Taken apart, these would add "TM" and "SM" to the word before them.
+        if matches!(c, '™' | '℠') {
+            out.push(' ');
+            continue;
+        }
+        let parts = DecomposingNormalizerBorrowed::new_nfkd().normalize_iter(std::iter::once(c));
+        for part in parts.flat_map(char::to_lowercase) {
+            match part {
+                '\u{300}'..='\u{36f}' => {}
+                // Letters that Unicode does not take apart.
+                'ø' => out.push('o'),
+                'đ' | 'ð' => out.push('d'),
+                'ħ' => out.push('h'),
+                'ı' => out.push('i'),
+                'ł' => out.push('l'),
+                'ŧ' => out.push('t'),
+                'æ' => out.push_str("ae"),
+                'œ' => out.push_str("oe"),
+                'ß' => out.push_str("ss"),
+                '\u{2018}' | '\u{2019}' | '\u{2bc}' => out.push('\''),
+                other => out.push(other),
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Word<'a> {
+    text: &'a str,
+    /// Whether it is the "d" of "d'avis".
+    is_elided: bool,
+}
+
+/// Splits at anything but a letter or digit, without the ignored words.
+fn split_folded(folded: &str) -> impl Iterator<Item = Word<'_>> {
+    let mut rest = folded;
+    std::iter::from_fn(move || {
+        let word = &rest[rest.find(char::is_alphanumeric)?..];
+        let (text, after) = word.split_at(word.find(|c: char| !c.is_alphanumeric()).unwrap_or(word.len()));
+        rest = after;
+        let before_a_word = after.strip_prefix('\'').is_some_and(|next| next.starts_with(char::is_alphanumeric));
+        Some(Word { text, is_elided: before_a_word && ELIDED.contains(&text) })
+    })
+    .filter(|word| !IGNORED.contains(&word.text))
+}
+
+/// The words of `text` as names are compared: folded, split at anything but a letter or digit,
+/// without "and", "et", "of" and "the".
+pub fn name_words(text: &str) -> Vec<String> {
+    split_folded(&fold(text)).map(|word| word.text.to_owned()).collect()
+}
+
+/// The words a name is matched on: [`name_words`] without trailing legal suffixes. A name made of
+/// nothing else keeps them.
+pub fn name_key(name: &str) -> Vec<String> {
+    let mut key: Vec<String> = split_folded(&join_initials(&fold(name))).map(|word| word.text.to_owned()).collect();
+    while key.len() > 1 && key.last().is_some_and(|word| is_legal_suffix(word)) {
+        key.pop();
+    }
+    key
+}
+
+fn is_legal_suffix(word: &str) -> bool {
+    LEGAL_SUFFIXES.contains(&word)
+}
+
+/// Makes one word of letters with dots between them, so "S.A.R.L." is a suffix, and "S.O.C.O." is a name and not
+/// "S.O." with the suffix "Co".
+fn join_initials(folded: &str) -> String {
+    let mut out = String::with_capacity(folded.len());
+    let mut letters = 0;
+    let mut chars = folded.chars().peekable();
+    while let Some(c) = chars.next() {
+        let joins = c == '.' && letters == 1 && chars.peek().is_some_and(|next| next.is_alphanumeric());
+        letters = if c.is_alphanumeric() { letters + 1 } else { 0 };
+        if !joins {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether two names stand for the same organisation, by the rule that [`mentions`] matches names on.
+pub fn same_name(a: &str, b: &str) -> bool {
+    name_key(a).concat() == name_key(b).concat()
+}
+
+/// Whether `key` appears in `words` as whole consecutive words, however the words are spaced or
+/// joined: "petro nova" and "petronova" both hold the key "petronova", and the key "petro nova"
+/// is held by both. "acme" does not hold "acme oil", and "acmeco" does not hold "acme".
+pub fn mentions(words: &[String], key: &[String]) -> bool {
+    let words: Vec<Word<'_>> = words.iter().map(|text| Word { text, is_elided: false }).collect();
+    found_in(&words, &key.concat()).next().is_some()
+}
+
+/// Each run of whole `words` that makes up `joined_key`.
+fn found_in<'a>(words: &'a [Word<'a>], joined_key: &'a str) -> impl Iterator<Item = &'a [Word<'a>]> {
+    (0..words.len()).filter_map(move |start| {
+        let mut left = joined_key;
+        for (end, word) in words.iter().enumerate().skip(start) {
+            left = left.strip_prefix(word.text)?;
+            if left.is_empty() {
+                return words.get(start..=end);
+            }
+        }
+        None
+    })
+}
+
+/// What a text is searched for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Key {
+    /// The [`name_key`] as one word.
+    joined: String,
+    has_apostrophe: bool,
+}
+
+impl Key {
+    /// Whether these words, which make up the name, stand for it. "d'avis" makes up "Davis" and is not that name,
+    /// so an elision before one word counts only for a name that is written with an apostrophe itself.
+    const fn is_meant_by(&self, words: &[Word<'_>]) -> bool {
+        self.has_apostrophe || !matches!(words, [Word { is_elided: true, .. }, _])
+    }
+}
+
+/// The names that the own organisation goes by, as the Authority entered them: its full name, its short
+/// form, and those of its subsidiaries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<String>", into = "Vec<String>")]
+pub struct OrganisationNames {
+    names: Vec<String>,
+    keys: Vec<Key>,
+}
+
+impl OrganisationNames {
+    pub const MOST: usize = 20;
+    pub const MOST_CHARS: usize = 120;
+
+    /// Keeps each name once. A name that says nothing about one organisation is refused: one letter, a
+    /// number, or a legal suffix alone would be found in almost every document.
+    pub fn new<'a>(entered: impl IntoIterator<Item = &'a str>) -> Result<Self, DomainError> {
+        let mut kept = Self::default();
+        for name in entered.into_iter().map(str::trim).filter(|name| !name.is_empty()) {
+            let key = name_key(name);
+            let letters = key.iter().flat_map(|word| word.chars()).filter(|c| c.is_alphabetic()).count();
+            let only_a_suffix = key.iter().all(|word| is_legal_suffix(word));
+            if letters < 2 || only_a_suffix || name.chars().count() > Self::MOST_CHARS {
+                return Err(DomainError::UnusableName);
+            }
+            let key = Key { joined: key.concat(), has_apostrophe: fold(name).contains('\'') };
+            if !kept.keys.contains(&key) {
+                kept.names.push(name.split_whitespace().collect::<Vec<_>>().join(" "));
+                kept.keys.push(key);
+            }
+        }
+        if kept.names.len() > Self::MOST { Err(DomainError::UnusableName) } else { Ok(kept) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Whether `text` holds one of the names.
+    pub fn named_in(&self, text: &str) -> bool {
+        let folded = fold(text);
+        let words: Vec<Word<'_>> = split_folded(&folded).collect();
+        self.keys.iter().any(|key| found_in(&words, &key.joined).any(|run| key.is_meant_by(run)))
+    }
+}
+
+impl TryFrom<Vec<String>> for OrganisationNames {
+    type Error = DomainError;
+
+    fn try_from(names: Vec<String>) -> Result<Self, DomainError> {
+        Self::new(names.iter().map(String::as_str))
+    }
+}
+
+impl From<OrganisationNames> for Vec<String> {
+    fn from(names: OrganisationNames) -> Self {
+        names.names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+
+    use super::*;
+
+    #[test]
+    fn accents_ligatures_and_letters_that_stand_for_two_compare_equal() {
+        assert_eq!(fold("Société GÉNÉRALE Łódź İzmir"), "societe generale lodz izmir");
+        assert_eq!(fold("Socie\u{301}te\u{301}"), "societe");
+        assert_eq!(fold("Ọlá Știință Đặng Møller Þór ħ ŧ ı"), "ola stiinta dang moller þor h t i");
+        assert_eq!(fold("Cœur Æther Straße Pa\u{fb01}c d\u{2019}Avis"), "coeur aether strasse pafic d'avis");
+        let from = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľńņňōŏőŕŗřśŝşšţťũūŭůűųŵŷźżž";
+        let to = "aaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijklllnnnooorrrssssttuuuuuuwyzzz";
+        assert_eq!(fold(from), to);
+        assert_eq!(fold("\u{1d40a}estrel\u{2122}"), "kestrel ", "a letter in a mathematical alphabet is that letter");
+    }
+
+    #[test]
+    fn fr_106_an_ordinary_way_to_write_a_name_is_found() {
+        for (name, text) in [
+            ("Kestrel Marine S.A.R.L.", "Attestation délivrée à Kestrel Marine"),
+            ("Kestrel Marine P.L.C.", "Kestrel Marine"),
+            ("Kestrel Marine Sdn. Bhd.", "KESTREL MARINE"),
+            ("Kestrel Marine EURL", "Kestrel Marine"),
+            ("Dupont & Martin", "Dupont et Martin"),
+            ("Ọlá Energy", "OLA ENERGY"),
+            ("Ọlá Energy", "O\u{323}la\u{301} Energy"),
+            ("Transports Cœur Vert", "TRANSPORTS COEUR VERT"),
+            ("Pacific Lines", "Paci\u{fb01}c Lines"),
+            ("Eiffage", "selon le plan d\u{2019}Eiffage"),
+            ("L'Oréal", "la société L\u{2019}OREAL"),
+            ("L'Oréal", "LOREAL SA"),
+            ("N'Djamena Logistique", "NDJAMENA LOGISTIQUE"),
+            ("Ndjamena Logistique", "la société N\u{2019}Djamena Logistique"),
+            ("Côte d'Ivoire Logistique", "COTE D IVOIRE LOGISTIQUE"),
+            ("Kestrel Marine", "Kestrel\u{2122} Marine Ltd"),
+            ("Kestrel Marine", "KESTREL MARINE\u{2120}, Warri"),
+            ("Groupe AB", "le Groupe A.B. et ses filiales"),
+            ("S.O.N.A.B.", "Sonab, Niamey"),
+        ] {
+            assert!(OrganisationNames::new([name]).unwrap().named_in(text), "{name} in {text}");
+        }
+        for (name, text) in [
+            ("Davis SARL", "en cas d'avis contraire"),
+            ("Dune SARL", "le soumissionnaire dispose d\u{2019}une certification"),
+            ("Groupe AB", "le groupe Saipem"),
+            ("Cabinet A&B", "le cabinet Saipem"),
+            ("Cabinet S&A", "le cabinet Saipem"),
+            ("S.O.C.O.", "Saipem, so far"),
+            ("S.O.N.A.B.", "Saipem et son personnel"),
+        ] {
+            assert!(!OrganisationNames::new([name]).unwrap().named_in(text), "{name} in {text}");
+        }
+    }
+
+    #[test]
+    fn fr_106_a_text_names_the_organisation_however_the_name_is_written() {
+        let names = OrganisationNames::new(["Delta Pipeline Services Ltd", "DPS"]).unwrap();
+        for text in [
+            "Certificate issued to DELTA PIPELINE SERVICES LIMITED, Warri",
+            "delta pipe-line services (Nig) Ltd",
+            "Prepared by D.P.S. for the Bonny terminal",
+        ] {
+            assert!(names.named_in(text), "{text}");
+        }
+        for text in ["Delta Marine Services Ltd", "Pipeline services for the delta", "The DPSX valve", "Saipem", ""] {
+            assert!(!names.named_in(text), "{text}");
+        }
+        assert!(!OrganisationNames::default().named_in("Delta Pipeline Services"));
+    }
+
+    #[test]
+    fn fr_106_a_name_found_in_almost_every_document_is_refused() {
+        for name in ["Ltd", "S.A.", "Company Limited", "Co. S.A.", "A", "2027", "The", "-", &"long ".repeat(40)] {
+            assert_eq!(OrganisationNames::new([name]), Err(DomainError::UnusableName), "{name}");
+        }
+        let many: Vec<String> = (0..=OrganisationNames::MOST).map(|i| format!("Kestrel Marine {i}")).collect();
+        assert_eq!(OrganisationNames::try_from(many), Err(DomainError::UnusableName));
+    }
+
+    #[test]
+    fn fr_106_a_name_is_kept_once_and_as_it_was_entered() {
+        let names = OrganisationNames::new(["  Société  Kestrel SARL ", "", "SOCIETE KESTREL", "BP"]).unwrap();
+        assert_eq!(names.as_slice(), ["Société Kestrel SARL", "BP"]);
+        assert!(OrganisationNames::new(["", "  "]).unwrap().is_empty());
+        let saved = serde_json::to_string(&names).unwrap();
+        assert_eq!(serde_json::from_str::<OrganisationNames>(&saved).unwrap(), names);
+        assert!(serde_json::from_str::<OrganisationNames>(r#"["Ltd"]"#).is_err());
+    }
+}

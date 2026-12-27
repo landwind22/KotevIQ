@@ -81,21 +81,21 @@ fn handover_message(
     Framed::new(HANDOVER_SIGNATURE, &parts)
 }
 
-fn id_bytes(id: Uuid7) -> [u8; 16] {
+pub(crate) fn id_bytes(id: Uuid7) -> [u8; 16] {
     id.get().into_bytes()
 }
 
-fn active_entry(directory: &VerifiedDirectory, device_id: DeviceId) -> Option<&DirectoryEntry> {
+pub(crate) fn active_entry(directory: &VerifiedDirectory, device_id: DeviceId) -> Option<&DirectoryEntry> {
     let listed = |entry: &&DirectoryEntry| entry.device.device_id == device_id && entry.status == DeviceStatus::Active;
     directory.entries().iter().find(listed)
 }
 
-fn read_small_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_small_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     let small = fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_FILE_BYTES);
     small.then(|| fs::read(path).ok()).flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> PortResult<()> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> PortResult<()> {
     let bytes = serde_json::to_vec(value).map_err(|_| DATA_DIR_UNAVAILABLE)?;
     write_atomically(path, &bytes).map_err(|_| DATA_DIR_UNAVAILABLE)
 }

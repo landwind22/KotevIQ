@@ -592,6 +592,8 @@ const SuggestionState = z.enum([
   "rejected",
   "released",
   "clause_replaced",
+  "source_not_ours",
+  "source_gone",
 ]);
 
 const SuggestionChecks = z.strictObject({
@@ -601,6 +603,9 @@ const SuggestionChecks = z.strictObject({
   coverage: z.boolean(),
 });
 
+/** Whose document a file is. Nobody can tell before the Authority enters the organisation's names. */
+const Ownership = z.enum(["ours", "not_ours", "unknown"]);
+
 const SuggestionSource = z.strictObject({
   source_ref: DisplayName,
   title: DisplayName,
@@ -608,6 +613,8 @@ const SuggestionSource = z.strictObject({
   page: PageNo.nullable(),
   doc_date: PlainDate.nullable(),
   stale: z.boolean(),
+  /** Null for a text that is no file of this PC. */
+  ownership: Ownership.nullable(),
   /** The text the suggestion was checked against. Null for one that was saved before this was kept. */
   passage: NonEmptyText.nullable(),
 });
@@ -693,6 +700,8 @@ export const FinalPolish = z
     local_ai: z.boolean(),
     /** The sections whose latest draft is a file that the consistency check cannot read. */
     unread_drafts: z.array(Department),
+    /** Whether anyone entered the organisation's names, so that its own files can be told from others. */
+    organisation_named: z.boolean(),
   })
   .superRefine((view, ctx) => {
     if (view.blocked !== view.open_gates > 0) {
@@ -724,13 +733,24 @@ export const DraftOutcome = z.discriminatedUnion("result", [
   z.strictObject({ result: z.literal("suggested"), suggestion_id: SuggestionId }),
   z.strictObject({
     result: z.literal("gap"),
-    reason: z.enum(["no_matching_files", "no_answer_in_files", "unusable_reply", "failed_checks"]),
+    reason: z.enum([
+      "no_matching_files",
+      "only_files_of_others",
+      "no_answer_in_files",
+      "unusable_reply",
+      "failed_checks",
+    ]),
     findings: z.array(DraftFinding),
   }),
 ]);
 
 /** What came of asking the local model for a suggestion, and Final Polish as it is now. */
-export const SuggestionDraft = z.strictObject({ polish: FinalPolish, outcome: DraftOutcome });
+export const SuggestionDraft = z.strictObject({
+  polish: FinalPolish,
+  outcome: DraftOutcome,
+  /** The files that fit and were not used, because they do not name the organisation. */
+  left_out: z.array(NonEmptyText),
+});
 
 const AlertCode = z.enum(["N-01", "N-03", "N-04", "N-17", "N-19"]);
 const AlertChannel = z.enum(["in_app", "os", "ics", "email", "push", "sms"]);
@@ -952,7 +972,7 @@ const HeritageHit = z
     title: DisplayName,
     excerpt: NonEmptyText,
     origin: SuggestionOrigin,
-    ownership: z.enum(["ours", "not_ours"]),
+    ownership: Ownership,
     source: NonEmptyText.nullable(),
     jurisdiction: z.string().nullable(),
     effective_date: PlainDate.nullable(),
@@ -1314,6 +1334,7 @@ export const CalendarIcs = NonEmptyText;
 export const AuditLogJson = NonEmptyText;
 
 export const AuthorityStatus = z.strictObject({ visible: z.boolean() });
+export const OrganisationNames = z.strictObject({ names: z.array(NonEmptyText) });
 export const WinDraft = z.strictObject({
   summary: z.string(),
   themes: z.array(z.string()),
@@ -1366,6 +1387,7 @@ export const HandedOver = z.strictObject({
   items: z.array(ProvenSetItem),
 });
 export type AuthorityStatus = z.infer<typeof AuthorityStatus>;
+export type OrganisationNames = z.infer<typeof OrganisationNames>;
 export type WinDraft = z.infer<typeof WinDraft>;
 export type LayoutCheck = z.infer<typeof LayoutCheck>;
 export type LibraryInstall = z.infer<typeof LibraryInstall>;

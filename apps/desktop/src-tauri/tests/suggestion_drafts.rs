@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -280,6 +281,141 @@ fn uc_08_a_suggestion_that_comes_after_the_release_is_not_kept() {
     assert_eq!(authority.final_polish(wp).unwrap().suggestions, []);
 }
 
+/// A certificate in the folder of past bids may belong to a partner of a joint bid.
+#[test]
+fn fr_106_a_file_that_does_not_name_the_organisation_is_no_proof() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let partner = format!("Issued to Saipem Contracting. {CERTIFICATE}");
+    own_files(&team, &[("partner-iso.txt", &partner)]);
+    let authority = team.authority.app();
+    authority.set_organisation_names_view(vec!["Kestrel Marine Ltd".to_owned()]).unwrap();
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+
+    let left_out = BTreeSet::from(["partner-iso.txt".to_owned()]);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert_eq!((gap(drafted.outcome), &drafted.left_out), (("only_files_of_others", Vec::new()), &left_out));
+    assert_eq!(model.asked().len(), 0, "the model never reads it");
+
+    let own = format!("Issued to KESTREL MARINE LIMITED. {CERTIFICATE}");
+    own_files(&team, &[("partner-iso.txt", &partner), ("own-iso.txt", &own)]);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);
+    assert!(!model.asked()[0].contains("Saipem"));
+    assert_eq!(drafted.left_out, left_out, "it may be an own file with a better proof");
+    let source = &drafted.polish.suggestions[0].sources[0];
+    assert_eq!((source.title.as_str(), source.ownership), ("own-iso.txt", Some("ours")));
+}
+
+#[test]
+fn fr_106_a_file_left_out_is_named_when_the_own_files_give_no_answer() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let plan = "Kestrel Marine: the ISO 45001 certificate register is kept by the HSE manager.";
+    own_files(&team, &[("iso.txt", CERTIFICATE), ("register.txt", plan)]);
+    let authority = team.authority.app();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    let nothing = json!({ "answered": false, "text": "", "sources": [] }).to_string();
+    let _model = ScriptedModel::start(move || nothing.clone()).runs_on(&team.authority);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert_eq!(gap(drafted.outcome), ("no_answer_in_files", Vec::new()));
+    assert_eq!(drafted.left_out, ["iso.txt".to_owned()].into());
+}
+
+/// A suggestion can be older than the names.
+#[test]
+fn fr_106_a_suggestion_from_a_file_of_others_cannot_be_accepted_once_the_names_are_known() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let (wp, req_id) = tender_with_the_certificate(&team);
+    let authority = team.authority.app();
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap().polish;
+    let [suggestion] = drafted.suggestions.as_slice() else { panic!("one suggestion") };
+    let id = suggestion.suggestion_id;
+    assert_eq!((suggestion.state, suggestion.sources[0].ownership), ("passed_checks", Some("unknown")));
+    assert!(!drafted.organisation_named);
+
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    let shown = authority.final_polish(wp).unwrap();
+    assert!(shown.organisation_named);
+    assert_eq!(shown.suggestions[0].state, "source_not_ours");
+    assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(authority.decide_suggestion(wp, id, false).unwrap().suggestions[0].state, "rejected");
+}
+
+/// A file that changed or left the index since the draft cannot be told from one of a partner, whose removal from
+/// the folder is what a person tries after the refusal.
+#[test]
+fn fr_106_a_suggestion_whose_file_left_the_index_cannot_be_accepted_once_the_names_are_known() {
+    if !loopback_is_up() {
+        return;
+    }
+    for (client, while_known) in
+        [("Saipem", ("source_not_ours", Some("not_ours"))), ("Kestrel Marine", ("passed_checks", Some("ours")))]
+    {
+        let content = format!("Issued to {client}. {CERTIFICATE}");
+        let team = Team::enrolled();
+        let wp = open_tender(&team);
+        let req_id = gate(&team.hse_lead, hse_section());
+        own_files(&team, &[("iso.txt", &content)]);
+        let authority = team.authority.app();
+        let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+        let drafted = authority.draft_suggestion(wp, req_id).unwrap().polish;
+        let id = drafted.suggestions[0].suggestion_id;
+        let shown = || {
+            let polish = authority.final_polish(wp).unwrap();
+            let [suggestion] = polish.suggestions.as_slice() else { panic!("one suggestion") };
+            (suggestion.state, suggestion.sources[0].ownership)
+        };
+        assert_eq!(shown(), ("passed_checks", Some("unknown")), "nobody entered a name yet");
+        authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+        own_files(&team, &[("iso.txt", &content)]);
+        assert_eq!(shown(), while_known, "a file that was saved again unchanged is the same file");
+
+        own_files(&team, &[("iso.txt", &format!("{content} Copy for the bid."))]);
+        assert_eq!(shown(), ("source_gone", Some("unknown")));
+        assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
+        authority.set_organisation_names_view(Vec::new()).unwrap();
+        assert_eq!(shown(), ("source_gone", Some("unknown")), "taking the names back proves nothing");
+        assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
+        authority.wipe_heritage_index().unwrap();
+        assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
+        assert_eq!(authority.decide_suggestion(wp, id, false).unwrap().suggestions[0].state, "rejected");
+    }
+}
+
+/// A manual of a partner has more matching pages than a search lists, and so can the old tenders.
+#[test]
+fn fr_106_an_own_file_is_found_behind_a_thick_file_of_others() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let manual = vec![format!("Saipem holds a valid ISO 45001 certificate. {CERTIFICATE}"); 150].join("\u{c}");
+    let own = format!("Issued to Kestrel Marine. {CERTIFICATE}");
+    own_files(&team, &[("saipem-manual.txt", &manual), ("own-iso.txt", &own)]);
+    let authority = team.authority.app();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);
+    assert!(!model.asked()[0].contains("Saipem"));
+    assert_eq!(drafted.polish.suggestions[0].sources[0].title.as_str(), "own-iso.txt");
+}
+
 /// A departing key holder wipes the index, and a draft that is still running must not put a part of it back.
 #[test]
 fn uc_08_a_suggestion_from_an_index_that_was_wiped_meanwhile_is_not_kept() {
@@ -298,6 +434,32 @@ fn uc_08_a_suggestion_from_an_index_that_was_wiped_meanwhile_is_not_kept() {
     let drafted = team.authority.app().draft_suggestion(wp, req_id).unwrap();
     assert_eq!(gap(drafted.outcome), ("no_matching_files", Vec::new()));
     assert_eq!(drafted.polish.suggestions, []);
+}
+
+/// The index run that takes place while the PC is idle may read the file again during a draft of some minutes.
+#[test]
+fn uc_08_a_file_that_is_read_again_unchanged_meanwhile_does_not_cost_the_draft() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let (wp, req_id) = tender_with_the_certificate(&team);
+    let file = team.root.path().join("our-files/iso-45001.txt");
+    let app = team.authority.app_arc();
+    let reply = json!({ "answered": true, "text": ANSWER, "sources": ["S1"] }).to_string();
+    let _model = ScriptedModel::start(move || {
+        std::fs::File::options()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_hours(1))
+            .unwrap();
+        assert_eq!(app.run_heritage_index_view().unwrap().files_indexed, 1);
+        reply.clone()
+    })
+    .runs_on(&team.authority);
+    let drafted = team.authority.app().draft_suggestion(wp, req_id).unwrap();
+    assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);
 }
 
 /// An addendum replaces a clause, and the bid takes one text for each clause that stands.

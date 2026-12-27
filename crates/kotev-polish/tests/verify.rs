@@ -266,7 +266,12 @@ fn fr_34_a_faithful_quote_or_close_paraphrase_still_passes() {
 
 #[test]
 fn fr_34_another_clients_name_is_caught_whatever_its_spacing_hyphens_accents_or_legal_suffix() {
-    let clients = ["PetroNova".to_owned(), "Groupe Électrique Lyonnais".to_owned(), "Kestrel Marine Ltd".to_owned()];
+    let clients = [
+        "PetroNova".to_owned(),
+        "Groupe Électrique Lyonnais".to_owned(),
+        "Kestrel Marine Ltd".to_owned(),
+        "Port Autonome d'Abidjan".to_owned(),
+    ];
     let source = cited("We laid 42 km of pipeline.", "2026-06-01");
     let named = |text: &str| {
         verify(text, &[source], "", &clients, &OrgPolicy::default(), date(TODAY))
@@ -286,6 +291,7 @@ fn fr_34_another_clients_name_is_caught_whatever_its_spacing_hyphens_accents_or_
         ("We laid 42 km of pipeline for GROUPE ÉLECTRIQUE-LYONNAIS.", "Groupe Électrique Lyonnais"),
         ("We laid 42 km of pipeline for Kestrel Marine Limited.", "Kestrel Marine Ltd"),
         ("We laid 42 km of pipeline for Kestrel Marine.", "Kestrel Marine Ltd"),
+        ("We laid 42 km of pipeline for PORT AUTONOME D ABIDJAN.", "Port Autonome d'Abidjan"),
     ] {
         assert_eq!(named(text), [client], "{text}");
     }

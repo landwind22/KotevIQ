@@ -37,8 +37,9 @@ const INTERNAL_ALLOWED = {
   service: ['kotev-domain', 'kotev-crypto'],
 };
 
-// The domain depends on nothing that performs I/O, so it gets an allow-list.
-const DOMAIN_EXTERNAL_ALLOWED = new Set(['serde', 'uuid', 'jiff', 'thiserror']);
+// The domain depends on nothing that performs I/O, so it gets an allow-list. `icu_normalizer` holds Unicode's
+// tables, which names in other languages need (ADR-0071).
+const DOMAIN_EXTERNAL_ALLOWED = new Set(['serde', 'uuid', 'jiff', 'thiserror', 'icu_normalizer']);
 
 // Frameworks and I/O crates the application layer and the features must never see.
 const INNER_EXTERNAL_FORBIDDEN = new Set([

@@ -56,6 +56,7 @@ import {
   type OnlineDraftReason,
   OnlineDraftResult,
   OperationsOverview,
+  OrganisationNames,
   type PageNo,
   PilotMetrics,
   type PlainDate,
@@ -364,6 +365,8 @@ export interface Api {
   checkSmsHealth(): Promise<SmsHealth>;
   withAuthorityVisible(): Promise<AuthorityStatus>;
   setWithAuthorityVisible(args: { visible: boolean }): Promise<AuthorityStatus>;
+  organisationNames(): Promise<OrganisationNames>;
+  setOrganisationNames(args: { names: string[] }): Promise<OrganisationNames>;
   draftWinThemes(args: { tenderId: TenderId }): Promise<WinDraft>;
   layoutCheck(args: { tenderId: TenderId }): Promise<LayoutCheck>;
   installedLibrary(): Promise<LibraryInstall>;
@@ -546,6 +549,8 @@ export function createApi(raw: Transport): Api {
     checkSmsHealth: () => call(transport, SmsHealth, "check_sms_health"),
     withAuthorityVisible: () => call(transport, AuthorityStatus, "with_authority_visible"),
     setWithAuthorityVisible: (args) => call(transport, AuthorityStatus, "set_with_authority_visible", args),
+    organisationNames: () => call(transport, OrganisationNames, "organisation_names"),
+    setOrganisationNames: (args) => call(transport, OrganisationNames, "set_organisation_names", args),
     draftWinThemes: (args) => call(transport, WinDraft, "draft_win_themes", args),
     layoutCheck: (args) => call(transport, LayoutCheck, "layout_check", args),
     installedLibrary: () => call(transport, LibraryInstall, "installed_library"),

@@ -5,7 +5,7 @@ what is missing, how each gap was found, who can close it, and what closes it.
 
 It describes 27 December 2026: `main` with the pull requests
 [#17](https://github.com/mpairwe7/kotevIQ/pull/17) to
-[#29](https://github.com/mpairwe7/kotevIQ/pull/29). The end of this page names the closed gaps.
+[#30](https://github.com/mpairwe7/kotevIQ/pull/30). The end of this page names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
 
@@ -53,7 +53,9 @@ It describes 27 December 2026: `main` with the pull requests
 | G-26 | **One accepted vulnerability lacks approval.** The founders have not approved the statement on `pillow` | [VEX statements](security/vex/README.md) | Owner | Both founders have approved it |
 | G-29 | **Search by meaning is slow in a very large archive.** At 200,000 passages a search takes 3.3 to 3.9 seconds, and the target is one second. The app records each search, and SQLite then empties the reader's page cache, so the next search decrypts every vector again. Search by words is not affected. A build without local AI (G-09) has no search by meaning | Measured on one Linux PC, 8 searches with an audit entry written before each. The speed test writes nothing between its searches, takes 0.4 seconds and passes | Engineering | A speed test that writes between its searches stays under one second |
 | G-30 | **The Authority cannot list other clients.** The check that keeps their names out of a suggestion knows only the buyers of tenders in KotevIQ. The screen asks the Authority to look for other names | `known_tenders` in `apps/desktop/src-tauri/src/polish_drafts.rs` reads buyers and nothing else | Engineering | The Authority keeps a list of names, and a suggestion that holds one of them is discarded |
-| G-31 | **KotevIQ does not know whose document a file is.** Heritage Search labels every file "Ours", and a suggestion can present the certificate of a partner as the organisation's own. Final Polish asks the Authority to check; Heritage Search does not (FR-106) | The rule `ownership` in `crates/kotev-heritage/src/privacy.rs` has no caller, and nothing writes the column `ours` | Engineering | The organisation enters its own names. A file that holds none of them is labelled "Not ours", and no suggestion uses it as proof |
+| G-32 | **Heritage Search does not warn about a file.** Identity documents, non-disclosure terms and material of past clients carry no flag, and no result says that a document expired (FR-16) | Only tests call `privacy_flags` and `rank`, which applies `validity_flags`, in `crates/kotev-heritage`, and `heritage_search` in `apps/desktop/src-tauri/src/views.rs` answers "not expired" for every file | Engineering | A search flags such files and expired ones, from the rules to the screen |
+| G-33 | **The index keeps the old text of a file that can no longer be read.** When a file is replaced by one that is damaged, too large or without text, its old passages stay. Heritage Search shows them, and Final Polish can draft from them, although the file does not hold them any more | `index_one_file` in `apps/desktop/src-tauri/src/indexer.rs` returns early when the parser refuses a file or finds no text | Engineering | Such a file leaves the index, and a file that could not be read for a passing reason, such as a stopped worker, stays |
+| G-34 | **A suggestion can be saved without its audit entry.** When the entry cannot be written, asking for a suggestion or taking one back still succeeds, and nothing says that the entry is missing. A search in the archive does the same | `audit_suggestion` in `apps/desktop/src-tauri/src/polish_drafts.rs` ignores the error, and it writes the entry after the change | Engineering | The change and its entry are saved together, as the names of the organisation are, and a test that blocks the entry proves it |
 
 ## Left out on purpose
 
@@ -102,6 +104,8 @@ cargo run -p kotev-eval -- --set full
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
+G-31 (every file was labelled "Ours") is closed by
+[ADR-0071](adr/ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md),
 G-02 (Final Polish was always empty) is closed by
 [ADR-0070](adr/ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md),
 G-28 (four acts had no screen) by

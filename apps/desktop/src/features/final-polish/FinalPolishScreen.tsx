@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
@@ -51,7 +52,19 @@ const STATE_LOOK: Record<Suggestion["state"], ChipLook> = {
   rejected: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
   released: { icon: LockIcon, className: "text-go bg-go-wash border-go border-2" },
   clause_replaced: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
+  source_not_ours: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
+  source_gone: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
 };
+
+function blockedReason(t: TFunction, item: Suggestion): string {
+  if (item.state === "source_not_ours") return t("polish.sourceNotOurs");
+  if (item.state === "source_gone") return t("polish.sourceGone");
+  return item.refusal_reason ?? t("polish.noSources");
+}
+
+/** The queue filter that shows a suggestion. One whose source is no proof is blocked too. */
+const filterOf = (item: Suggestion) =>
+  item.state === "source_not_ours" || item.state === "source_gone" ? "failed_checks" : item.state;
 
 function canAccept(item: Suggestion): boolean {
   if (item.state !== "passed_checks" || item.decided !== null) return false;
@@ -189,6 +202,12 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
                       {t("material.stale")}
                     </span>
                   )}
+                  {src.ownership === "not_ours" && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-mid">
+                      <AlertIcon />
+                      {t("workspace.ownership.not_ours")}
+                    </span>
+                  )}
                 </p>
                 {src.passage !== null && (
                   <blockquote className="max-w-[var(--prose-measure)] whitespace-pre-line break-words border-rule-strong border-l-2 pl-3">
@@ -211,7 +230,9 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
         </ul>
       )}
       {item.origin === "own_record" && item.sources.length > 0 && (
-        <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{t("polish.whoseDocument")}</p>
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">
+          {t(item.sources.every((src) => src.ownership === "ours") ? "polish.ownDocument" : "polish.whoseDocument")}
+        </p>
       )}
     </div>
   );
@@ -290,9 +311,7 @@ function SuggestionInspector({
       <InlineAlert
         message={
           failure ??
-          (!acceptable && !locked && !released
-            ? t("polish.blockedNotice", { reason: item.refusal_reason ?? t("polish.noSources") })
-            : null)
+          (!acceptable && !locked && !released ? t("polish.blockedNotice", { reason: blockedReason(t, item) }) : null)
         }
       />
 
@@ -470,7 +489,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const liveRequirements = useMemo(() => desk.requirements.filter((r) => r.superseded === null), [desk.requirements]);
 
   const visible = useMemo(
-    () => (filter === "all" ? polish.suggestions : polish.suggestions.filter((s) => s.state === filter)),
+    () => polish.suggestions.filter((s) => filter === "all" || filterOf(s) === filter),
     [polish.suggestions, filter],
   );
 

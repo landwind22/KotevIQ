@@ -51,6 +51,8 @@ const COMMANDS: &[&str] = &[
     "ingest_tender_file",
     "with_authority_visible",
     "set_with_authority_visible",
+    "organisation_names",
+    "set_organisation_names",
     "draft_win_themes",
     "layout_check",
     "installed_library",

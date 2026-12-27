@@ -33,6 +33,9 @@ const isOptApiKey = (value) =>
   value === null ||
   (typeof value === "string" && value.length <= MAX_MEDIUM_TEXT_LENGTH && /^[\x21-\x7e]*$/.test(value));
 const isNonEmptyShortText = (value) => isShortText(value) && value.trim().length > 0;
+/** The core says how many names it takes, in words the Authority can act on. This only bounds what is sent. */
+const isNameLine = (value) => typeof value === "string" && value.length <= 2_000 && !/[\p{Cc}]/u.test(value);
+const isNameList = (value) => Array.isArray(value) && value.length <= 200 && value.every(isNameLine);
 const isLongText = (value) => typeof value === "string" && value.length <= 250_000;
 const isOptLongText = (value) => value === null || isLongText(value);
 const isOnlineDraftReason = (value) => typeof value === "string" && ONLINE_DRAFT_REASON.has(value);
@@ -141,6 +144,8 @@ const ARGUMENTS = {
   ingest_tender_file: { tenderId: isSha256Hex, amends: isOptId },
   with_authority_visible: {},
   set_with_authority_visible: { visible: isBool },
+  organisation_names: {},
+  set_organisation_names: { names: isNameList },
   draft_win_themes: { tenderId: isSha256Hex },
   layout_check: { tenderId: isSha256Hex },
   installed_library: {},

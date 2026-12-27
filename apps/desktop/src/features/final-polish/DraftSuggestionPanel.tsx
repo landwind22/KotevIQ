@@ -1,4 +1,5 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,8 +18,12 @@ type SuggestionId = FinalPolish["suggestions"][number]["suggestion_id"];
 type Finding = Extract<SuggestionDraft["outcome"], { result: "gap" }>["findings"][number];
 
 /** A requirement that has one of these gets no second text, because both would go into the bid. */
-const isUsable = (item: FinalPolish["suggestions"][number]) =>
-  item.state === "accepted" || item.state === "passed_checks";
+const USABLE = new Set<FinalPolish["suggestions"][number]["state"]>([
+  "accepted",
+  "passed_checks",
+  "source_not_ours",
+  "source_gone",
+]);
 
 function failureText(t: TFunction, error: Error): string {
   const code = error instanceof CoreRefusal ? error.code : null;
@@ -80,6 +85,7 @@ export function DraftSuggestionPanel({
       status: state.status,
       error: state.error,
       outcome: (state.data as SuggestionDraft | undefined)?.outcome,
+      leftOut: (state.data as SuggestionDraft | undefined)?.left_out ?? [],
       wanted: state.variables as Requirement | undefined,
     }),
   }).at(-1);
@@ -90,7 +96,7 @@ export function DraftSuggestionPanel({
       : t("explain.clause", { clause: r.clause_ref, page: formatCount(r.page, lng) });
   const place = last?.wanted ? placeOf(last.wanted) : "";
 
-  const covered = new Set(polish.suggestions.filter(isUsable).map((item) => item.req_id));
+  const covered = new Set(polish.suggestions.filter((item) => USABLE.has(item.state)).map((item) => item.req_id));
   const open = requirements.filter((r) => !covered.has(r.req_id));
   const chosen = open.find((r) => r.req_id === chosenId) ?? open[0];
   const running = last?.status === "pending";
@@ -110,6 +116,17 @@ export function DraftSuggestionPanel({
   return (
     <Panel title={t("polish.draft.title")}>
       <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("polish.draft.body")}</p>
+      {!polish.organisation_named && (
+        <div className="flex flex-col">
+          <p className="max-w-[var(--prose-measure)] text-sm">{t("polish.draft.notNamed")}</p>
+          <Link
+            to="/organisation"
+            className="inline-flex min-h-[var(--control-min-h)] w-fit items-center font-medium text-sm underline underline-offset-2"
+          >
+            {t("polish.draft.enterNames")}
+          </Link>
+        </div>
+      )}
       {!polish.local_ai && (
         <>
           <p className="max-w-[var(--prose-measure)] text-sm">{t("polish.draft.notRunning")}</p>
@@ -150,6 +167,18 @@ export function DraftSuggestionPanel({
         <Button onClick={() => onShow(ready.suggestion_id)}>{t("polish.draft.show")}</Button>
       )}
       {!running && last?.outcome?.result === "gap" && <Findings findings={last.outcome.findings} />}
+      {!running && last !== undefined && last.leftOut.length > 0 && (
+        <div className="max-w-[var(--prose-measure)] text-sm">
+          <p>{t("polish.draft.leftOut")}</p>
+          <ul className="list-disc pl-5">
+            {last.leftOut.map((name) => (
+              <li key={name} className="break-words">
+                {name}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <InlineAlert message={last?.error ? failureText(t, last.error) : null} />
     </Panel>
   );

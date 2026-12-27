@@ -19,10 +19,13 @@ use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, RequirementOverridden, SectionSeed,
     TenderCreated,
 };
-use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Package, Role};
-use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Requirement, RequirementStatus};
+use kotev_domain::tender::{
+    DocKind, NonEmptyText, PageNo, ReadabilityReport, Requirement, RequirementStatus, Sha256Hex,
+};
 use kotev_domain::time::{Deadline, UtcMillis};
+use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fakes::{ManualClock, SeqIds};
 use kotev_testkit::fixtures::{evidence, id, sha, text, ts, tz};
 use tempfile::TempDir;
@@ -261,6 +264,7 @@ pub fn itt_pages() -> ParsedDocument {
                  8.2 The bidder shall quote all prices in Nigerian naira.",
             ),
         ],
+        margins: String::new(),
     }
 }
 
@@ -412,4 +416,20 @@ pub fn unblock_all_gates(team: &Team, wp: WorkpackId) {
         };
         authority.execute(wp, EventBody::RequirementOverridden(body)).unwrap();
     }
+}
+
+/// The certificate in this PC's index, as a suggestion cites it.
+pub fn indexed_certificate(pc: &Pc) -> NonEmptyText {
+    let file = SourceFile {
+        file_id: id(990),
+        folder_id: id(991),
+        path: Path::new("/past-bids/ISO-45001-2027-Certificate.pdf"),
+        sha256: &Sha256Hex::parse(&"45".repeat(32)).unwrap(),
+        size: 1,
+        modified_at: ts("2027-02-01T08:00:00Z"),
+        margins: "",
+    };
+    let passage = NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "ISO 45001", embedding: None };
+    pc.app().index_local_file(&file, &[passage]).unwrap();
+    NonEmptyText::new(&id::<Uuid7>(990).to_string()).unwrap()
 }

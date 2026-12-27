@@ -95,6 +95,7 @@ fn document(pages: &[&str]) -> ParsedDocument {
                 ocr_used: false,
             })
             .collect(),
+        margins: String::new(),
     }
 }
 

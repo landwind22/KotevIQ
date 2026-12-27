@@ -13,18 +13,19 @@ use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _, ReadinessCalcu
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_deadline::plan::{Reminder, deadline_reminder_times};
 use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish, MissingItemOpened, MissingItemResolved};
-use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionId, WorkpackId};
+use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
+use kotev_domain::policy::OwnershipRule;
 use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
-use kotev_domain::suggestion::Origin;
+use kotev_domain::suggestion::{Origin, SuggestionSource};
 use kotev_domain::tender::{
     Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, PageNo, ReadabilityReport, Requirement,
     RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
-use kotev_heritage::{RRF_K, hybrid_search};
+use kotev_heritage::{Ownership, RRF_K};
 use kotev_readiness::{
     BidAdvisory, ExpiringEvidenceAlert, HistoricalOutcomeSample, Rail, ReadinessForecast, SnapshotSample, bid_advisory,
     expiring_evidence, forecast_readiness,
@@ -41,7 +42,9 @@ use crate::app::{App, SyncReport};
 use crate::bid_pack::BidPackView;
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
+use crate::organisation_names::{FileOwnership, ownership_code};
 use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
+use crate::passages::Passages;
 use crate::polish_drafts::require_before_release;
 use crate::release_review::{
     OwnReleaseView, ReleaseReviewsView, own_release, release_reviews, review_alert_key, reviews_due,
@@ -287,6 +290,8 @@ pub struct SuggestionSourceView {
     pub page: Option<PageNo>,
     pub doc_date: Option<PlainDate>,
     pub stale: bool,
+    /// Whose document it is, by the names the Authority entered. None for a text that is no file of this PC.
+    pub ownership: Option<&'static str>,
     /// The text that the suggestion was checked against. None for one that was saved before this was kept.
     pub passage: Option<NonEmptyText>,
 }
@@ -344,6 +349,8 @@ pub struct FinalPolishView {
     pub local_ai: bool,
     /// The sections whose latest draft is a file that the consistency check cannot read.
     pub unread_drafts: Vec<Department>,
+    /// Whether anyone entered the organisation's names, so that its own files can be told from others.
+    pub organisation_named: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -801,9 +808,10 @@ impl App {
         let authority_person = self.authority_display()?;
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
         let stored = self.store.suggestions_for_tender(tender_id)?;
+        let whose = self.whose_files(&stored.iter().flat_map(own_files).collect())?;
         let mut suggestions = Vec::with_capacity(stored.len());
         for item in stored {
-            if let Some(view) = build_suggestion_view(&state, item, &authority_person, released)? {
+            if let Some(view) = build_suggestion_view(&state, item, &authority_person, released, &whose)? {
                 suggestions.push(view);
             }
         }
@@ -822,6 +830,7 @@ impl App {
             bid_pack: self.bid_pack_view(tender_id, &state)?,
             local_ai: self.generator_client(Duration::from_secs(1)).is_some(),
             unread_drafts: self.draft_texts(tender_id, &state)?.unread,
+            organisation_named: !self.organisation_names()?.is_empty(),
         })
     }
 
@@ -844,6 +853,9 @@ impl App {
             return Err(REFUSED);
         }
         if accepted && (item.sources.is_empty() || !item.checks.all_passed()) {
+            return Err(REFUSED);
+        }
+        if accepted && no_proof(item, &self.whose_files(&own_files(item).collect())?).is_some() {
             return Err(REFUSED);
         }
         if !self.store.decide_suggestion(suggestion_id, accepted, self.clock.now())? {
@@ -1160,12 +1172,13 @@ impl App {
         let saved_ratings = self.ratings_for_search(&state, key_id, tender_id)?;
         let trimmed = query.trim();
         let embedder = self.embedder_client();
-        let (fused, used_vector) = if trimmed.is_empty() {
-            (Vec::new(), false)
+        let no_tender = BTreeSet::new();
+        let (passages, used_vector) = if trimmed.is_empty() {
+            (Passages::default(), false)
         } else if let Some(client) = embedder.as_ref() {
             let started = Instant::now();
-            match hybrid_search(self.store.as_ref(), Some(client as &dyn Embedder), trimmed, 20) {
-                Ok(hits) => {
+            match self.find_passages(Some(client as &dyn Embedder), trimmed, &no_tender) {
+                Ok(passages) => {
                     let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
                         ts: self.clock.now(),
                         operation_name: "embeddings".to_owned(),
@@ -1177,7 +1190,7 @@ impl App {
                         error_type: None,
                         rss_mib: None,
                     });
-                    (hits, true)
+                    (passages, true)
                 }
                 Err(err) => {
                     let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
@@ -1191,18 +1204,16 @@ impl App {
                         error_type: Some(format!("{:?}", err.kind)),
                         rss_mib: None,
                     });
-                    (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false)
+                    (self.find_passages(None, trimmed, &no_tender)?, false)
                 }
             }
         } else {
-            (hybrid_search(self.store.as_ref(), None, trimmed, 20)?, false)
+            (self.find_passages(None, trimmed, &no_tender)?, false)
         };
-        let rowids: Vec<i64> = fused.iter().map(|f| f.chunk_rowid).collect();
-        let chunks = self.store.load_chunks(&rowids)?;
+        let Passages { found, whose } = passages;
         let max_score = (if used_vector { 2.0 } else { 1.0 }) / f64::from(RRF_K + 1);
-        let mut hits = Vec::with_capacity(fused.len());
-        for entry in fused {
-            let Some(chunk) = chunks.get(&entry.chunk_rowid) else { continue };
+        let mut hits = Vec::with_capacity(found.len());
+        for (entry, chunk) in found {
             let scaled = ((entry.score / max_score) * 10_000.0).round().clamp(0.0, 10_000.0);
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0.0..=10000.0")]
             let rrf_score_bp = scaled as u16;
@@ -1214,7 +1225,7 @@ impl App {
                 title,
                 excerpt: non_empty(excerpt_raw.trim()).unwrap_or(non_empty("Indexed passage")?),
                 origin: Origin::OwnRecord,
-                ownership: if chunk.ours == Some(false) { "not_ours" } else { "ours" },
+                ownership: ownership_code(whose.of(chunk.file_id)),
                 source: None,
                 jurisdiction: None,
                 effective_date: None,
@@ -1229,6 +1240,10 @@ impl App {
                 rated_useful: rated.map(|(u, _)| u),
                 rated_forgotten: rated.map(|(_, f)| f),
             });
+        }
+        if self.store.org_policy()?.ownership_rule == OwnershipRule::OursFirst {
+            // A stable sort: within each group the best match stays first.
+            hits.sort_by_key(|hit| hit.ownership == ownership_code(Ownership::NotOurs));
         }
         let engine = if used_vector {
             "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF"
@@ -1488,22 +1503,48 @@ fn non_empty(text: &str) -> Result<NonEmptyText, CommandError> {
     NonEmptyText::new(text).map_err(|_| INVALID)
 }
 
+/// The files of this PC that a suggestion cites.
+fn own_files(item: &kotev_store::StoredSuggestion) -> impl Iterator<Item = Uuid7> {
+    let own = item.origin == Origin::OwnRecord;
+    item.sources.iter().filter(move |_| own).filter_map(|source| source.source_ref.as_str().parse().ok())
+}
+
+fn source_ownership(source: &SuggestionSource, whose: &FileOwnership) -> Ownership {
+    source.source_ref.as_str().parse().map_or(Ownership::Unknown, |file| whose.of(file))
+}
+
+/// Why the sources of a suggestion prove nothing about this organisation. Once it has a name, each of them has to
+/// be a file that names it. One that changed or left the index since the draft cannot be told from a file of
+/// others, so it is no proof either, and taking the names back does not make it one.
+fn no_proof(item: &kotev_store::StoredSuggestion, whose: &FileOwnership) -> Option<&'static str> {
+    if item.origin != Origin::OwnRecord {
+        return None;
+    }
+    if item.sources.iter().any(|source| source_ownership(source, whose) == Ownership::NotOurs) {
+        return Some("source_not_ours");
+    }
+    let is_there = |source: &SuggestionSource| source.source_ref.as_str().parse().is_ok_and(|id| whose.may_prove(id));
+    (!item.sources.iter().all(is_there)).then_some("source_gone")
+}
+
 fn build_suggestion_view(
     state: &TenderState,
     item: kotev_store::StoredSuggestion,
     authority_person: &NonEmptyText,
     released: bool,
+    whose: &FileOwnership,
 ) -> Result<Option<SuggestionView>, CommandError> {
     let Some(req) = state.requirements.get(&item.req_id) else { return Ok(None) };
     let Some(sec) = state.sections.get(&req.section_id) else { return Ok(None) };
     let all_ok = item.checks.all_passed();
     let has_source = !item.sources.is_empty();
+    let no_proof = no_proof(&item, whose);
     let view_state = match item.decision {
         _ if !req.is_live() => "clause_replaced",
         SuggestionDecision::Accepted if released => "released",
         SuggestionDecision::Accepted => "accepted",
         SuggestionDecision::Rejected => "rejected",
-        SuggestionDecision::Proposed if all_ok && has_source => "passed_checks",
+        SuggestionDecision::Proposed if all_ok && has_source => no_proof.unwrap_or("passed_checks"),
         SuggestionDecision::Proposed => "failed_checks",
     };
     let decided = match (item.decision, item.decided_at) {
@@ -1528,6 +1569,7 @@ fn build_suggestion_view(
         .map(|src| -> Result<SuggestionSourceView, CommandError> {
             let clean_ref = strip_path_segments(src.source_ref.as_str())?;
             Ok(SuggestionSourceView {
+                ownership: (item.origin == Origin::OwnRecord).then(|| ownership_code(source_ownership(&src, whose))),
                 title: src.title.unwrap_or_else(|| clean_ref.clone()),
                 source_ref: clean_ref,
                 doc_id: None,

@@ -83,7 +83,7 @@ pub fn run_tender(golden: &GoldenTender, model: Option<&dyn TextGenerator>) -> R
             }),
         )?;
         doc_ids.push(doc_id);
-        parsed.push(ParsedDocument { sha256: fingerprint(n), pages: document.pages.clone() });
+        parsed.push(ParsedDocument { sha256: fingerprint(n), pages: document.pages.clone(), margins: String::new() });
     }
 
     for (n, ((document, doc), doc_id)) in (0_u64..).zip(golden.documents.iter().zip(&parsed).zip(&doc_ids)) {

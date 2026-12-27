@@ -27,6 +27,7 @@ fn a_chunk_keeps_its_page_and_heading_path_and_never_crosses_a_page() {
             page(2, "   \n", &[]),
             page(3, "Third page text.", &["Annex A"]),
         ],
+        margins: String::new(),
     };
     let chunks = chunk_document(&doc);
     let summary: Vec<(u32, Vec<String>, &str)> =
@@ -45,7 +46,7 @@ fn long_text_is_split_into_chunks_no_longer_than_the_limit_and_loses_no_word() {
     let paragraph = (0..600).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
     let one_word = "x".repeat(MAX_CHUNK_CHARS * 2 + 5);
     let text = format!("{paragraph}\n\n{one_word}");
-    let doc = ParsedDocument { sha256: sha(1), pages: vec![page(1, &text, &[])] };
+    let doc = ParsedDocument { sha256: sha(1), pages: vec![page(1, &text, &[])], margins: String::new() };
     let chunks = chunk_document(&doc);
     assert!(chunks.len() >= 4);
     assert!(chunks.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));

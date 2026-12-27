@@ -83,6 +83,27 @@ def test_fr_01_a_typed_pdf_keeps_its_clauses_and_pages(backend: parse.Backend, t
     assert "5.1 Bids close at 16:00 on 10 March 2027." in pages[1]
 
 
+def test_fr_106_the_letterhead_of_a_pdf_is_kept_apart_from_its_pages(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    letterhead: list[pdf_samples.Line] = [
+        (72, 815, 8, "Kestrel Marine Ltd - HSE plan"),
+        (72, 25, 8, "Kestrel Marine Ltd, 4 Harbour Road, Warri"),
+    ]
+    body: list[pdf_samples.Line] = [
+        (72, 720 - 30 * n, 11, f"{n}. The yard issues hot work permits for shift number {n} of the works.")
+        for n in range(1, 18)
+    ]
+    path = tmp_path / "plan.pdf"
+    path.write_bytes(pdf_samples.typed([[*letterhead, *body]] * 2))
+    parsed = parse.parse_file(str(path), [backend])
+    margins = parsed["margins"].split("\n\n")
+    assert any("HSE plan" in margin for margin in margins), parsed
+    assert any("Kestrel Marine Ltd" in margin and "Harbour Road" in margin for margin in margins), parsed
+    assert not any("HSE plan" in margin and "Harbour Road" in margin for margin in margins), parsed
+    assert all("hot work permits" in page["text"] for page in parsed["pages"])
+
+
 def test_fr_01_a_table_keeps_each_figure_in_its_row(backend: parse.Backend, tmp_path: Path) -> None:
     rows = [
         ("Item", "Description", "Quantity"),

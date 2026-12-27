@@ -184,6 +184,7 @@ fn c_19_only_signed_files_move_to_a_new_work_pack_folder() {
     start_organisation(pc.app(), "Ngozi Eze");
     pc.app().save_notification_settings_view(Some("ngozi@example.com"), None, None, "Africa/Lagos", false).unwrap();
     pc.app().set_with_authority_visible_view(true).unwrap();
+    pc.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
     for (name, text) in [("payroll.json", "{}"), ("alert-address-notes.json", "{}"), ("proven-set-notes.json", "{}")] {
         std::fs::write(pc.workpack_dir.join(name), text).unwrap();
     }
@@ -194,8 +195,11 @@ fn c_19_only_signed_files_move_to_a_new_work_pack_folder() {
         std::fs::read_dir(&shared).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     moved.sort();
     let address = format!("alert-address-{}.json", pc.app().session().unwrap().key_id);
-    assert_eq!(moved, [address.as_str(), "key-ring.json", "kotev-status.json", "revoked-keys.json"]);
+    let signed =
+        [address.as_str(), "key-ring.json", "kotev-status.json", "organisation-names.json", "revoked-keys.json"];
+    assert_eq!(moved, signed);
     assert!(pc.app().with_authority_visible_view().unwrap().visible);
+    assert_eq!(pc.app().organisation_names_view().unwrap().names, ["Kestrel Marine"]);
 }
 
 #[test]

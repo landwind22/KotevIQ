@@ -56,6 +56,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 19 | `0019_signed_team_files.sql` | The signed status switch, and hand-overs keyed by holder and ID |
 | 20 | `0020_bid_pack.sql` | `release_file` accepts a zip, the bid pack |
 | 21 | `0021_suggestion_passages.sql` | `suggestion_source` keeps the name of the file and the passage that a suggestion was checked against (ADR-0070) |
+| 22 | `0022_organisation_names.sql` | `organisation_names`, the newest names that the Authority signed; drops `source_file.ours`, which nothing wrote; adds `source_file.margins`, the words of the page headers and footers, and has every file read once more to fill it (ADR-0071) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -141,11 +142,12 @@ Nothing in these tables is synced.
 | `audit_checkpoint` | `id` = 1 | Incremental `O(Δ)` audit chain verification checkpoint (`last_seq`, `last_hash`, `verified_at`) |
 | `dept_roi_rollup` | (`quarter`, `department`) | Shred-surviving numeric quarterly ROI counters (`useful_forgotten`, `useful_known`, `not_useful`, `tender_count`); surfaced only when `tender_count >= 5` (NIST SP 800-226) |
 | `org_policy` | `id` = 1 | The organisation policy as JSON, including the standby PC the Authority named |
+| `organisation_names` | `id` = 1 | The newest names of the organisation that this PC took in, with the PC that signed them and their number (ADR-0071) |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
 | `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |
 | `pinned_directory` | `id` = 1 | The one Authority key this PC trusts, the organisation ID, the highest directory serial accepted and that signed directory (ADR-0015, ADR-0016). `Store` implements `kotev_crypto::enrolment::PinStore` over it. |
 | `job` | `job_id` | The resumable job queue |
-| `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. |
+| `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. A file read again with the same path and bytes keeps its `file_id`, because suggestions cite it. |
 | `chunk_fts` | rowid = `chunk_rowid` | FTS5 over `chunk.text` and `chunk.heading_path`, external content |
 | `chunk_vec` | rowid = `chunk_rowid` | sqlite-vec `vec0`, `float[1024] distance_metric=cosine` (migration 0013, ADR-0057) |
 | `match` | `match_id` | Requirement matches and their ratings |

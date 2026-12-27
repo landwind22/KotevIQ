@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import math
+import posixpath
 import re
 import struct
 import zipfile
@@ -19,7 +20,16 @@ from dataclasses import dataclass, field
 from typing import Final, NoReturn
 from xml.parsers import expat
 
-from kotev_worker.parse import MAX_PAGES, Backend, Document, Page, PageBuilder, Refusal
+from kotev_worker.parse import (
+    MAX_HEADING_CHARS,
+    MAX_PAGES,
+    Backend,
+    Document,
+    Page,
+    PageBuilder,
+    Refusal,
+    margin_lines,
+)
 
 TEXT_SUFFIXES: Final = frozenset({".txt", ".text"})
 MARKDOWN_SUFFIXES: Final = frozenset({".md", ".markdown"})
@@ -30,10 +40,15 @@ MAX_ZIP_ENTRIES: Final = 10_000
 MAX_CENTRAL_DIRECTORY_BYTES: Final = 4 << 20
 MAX_ZIP_PACK_BYTES: Final = 64 << 20
 MAX_XML_BYTES: Final = 64 << 20
+# A header or footer holds a few lines and perhaps a drawing. Each section of a file can have six.
+MAX_MARGIN_XML_BYTES: Final = 4 << 20
 # Word nests a few dozen elements at most, even with tables in tables and text boxes. Each open
 # element holds parser state, so a small file of unclosed elements would otherwise fill memory.
 MAX_XML_DEPTH: Final = 256
 _CHUNK: Final = 1 << 16
+# The two methods that Word and the usual zip tools write. Many Python versions inflate a part that was packed
+# with another one whole, however little of it is read.
+_ZIP_METHODS: Final = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _CFB_MAGIC: Final = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ENCRYPTED_PACKAGE: Final = "EncryptedPackage".encode("utf-16-le")
 _END_OF_CENTRAL_DIRECTORY: Final = b"PK\x05\x06"
@@ -42,6 +57,19 @@ _ZIP64_EOCD: Final = b"PK\x06\x06"
 _ZIP64_ENTRIES_SENTINEL: Final = 0xFFFF
 _ZIP64_SIZE_SENTINEL: Final = 0xFFFFFFFF
 _END_RECORD_SEARCH: Final = 22 + 0xFFFF
+
+# What zipfile raises for an archive that is damaged or uses a feature it does not know.
+_DAMAGE: Final = (
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    zlib.error,
+    struct.error,
+    EOFError,
+    OSError,
+    ValueError,
+    NotImplementedError,
+    RuntimeError,
+)
 
 _ATX_HEADING: Final = re.compile(r" {0,3}(#{1,6})[ \t]+")
 _CODE_FENCE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
@@ -135,17 +163,7 @@ def read_zip(data: bytes, *, extra_backends: Sequence[Backend] = (), until: floa
             return _read_pack_archive(archive, extra_backends, until)
     except Refusal:
         raise
-    except (
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        zlib.error,
-        struct.error,
-        EOFError,
-        OSError,
-        ValueError,
-        NotImplementedError,
-        RuntimeError,
-    ):
+    except _DAMAGE:
         return Document.unreadable()
 
 
@@ -175,7 +193,11 @@ def _read_pack_archive(archive: zipfile.ZipFile, extra_backends: Sequence[Backen
         suffix = clean[dot:].lower() if dot > clean.rfind("/") else ""
         if suffix in supported:
             selected.append((clean, suffix, entry))
-    if not selected:
+    if not selected or any(entry.compress_type not in _ZIP_METHODS for _, _, entry in selected):
+        return Document.unreadable()
+    # A page is known by the name of its document, as far as the schema has room for it. Two documents with
+    # one name would pass as one, and an organisation named in the first would seem to be named in both.
+    if len({clean[:MAX_HEADING_CHARS] for clean, _, _ in selected}) < len(selected):
         return Document.unreadable()
     selected.sort(key=lambda item: item[0])
     return _collect_pack_pages(archive, selected, extra_backends, until)
@@ -212,6 +234,7 @@ def _collect_pack_pages(
                     ocr_used=page.ocr_used,
                 )
             )
+    # Without margins, because nothing would tell which document of the pack each line belongs to.
     return Document(tuple(pages)) if pages else Document.unreadable()
 
 
@@ -243,19 +266,7 @@ def read_docx(data: bytes, *, budget: _ByteBudget | None = None) -> Document:
             return _read_archive(archive, budget=budget)
     except Refusal:
         raise
-    except (
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        zlib.error,
-        struct.error,
-        EOFError,
-        OSError,
-        ValueError,
-        NotImplementedError,
-        RuntimeError,
-        expat.ExpatError,
-        _HostileXml,
-    ):
+    except (*_DAMAGE, expat.ExpatError, _HostileXml):
         return Document.unreadable()
 
 
@@ -293,7 +304,7 @@ def _read_archive(archive: zipfile.ZipFile, *, budget: _ByteBudget | None = None
     # shortcut: the main part is found by its usual name, not through _rels/.rels.
     # Follow the relationship when a real tender file names it differently.
     main = next((entry for entry in entries if entry.filename == "word/document.xml"), None)
-    if main is None or main.file_size > MAX_XML_BYTES:
+    if main is None or main.compress_type not in _ZIP_METHODS or main.file_size > MAX_XML_BYTES:
         return Document.unreadable()
     if budget is not None and main.file_size > budget.remaining:
         raise Refusal("too_large")
@@ -305,7 +316,49 @@ def _read_archive(archive: zipfile.ZipFile, *, budget: _ByteBudget | None = None
             if budget is not None:
                 budget.consume(len(chunk))
             reader.feed(chunk)
-    return Document(reader.finish())
+    reader.end()
+    # A pack keeps no margins, so its documents spend nothing of the budget on them.
+    margins = _read_margins(archive, entries, reader.sections) if budget is None else ""
+    return Document(reader.pages.pages(), margins=margins)
+
+
+def _read_margins(
+    archive: zipfile.ZipFile,
+    entries: Sequence[zipfile.ZipInfo],
+    sections: _Sections,
+) -> str:
+    """The words of the headers and footers that Word shows. A damaged one is left out, not the document."""
+    by_name = {entry.filename: entry for entry in entries}
+    settings, relationships = _Settings(), _Relationships()
+    _read_small_part(archive, by_name.get("word/settings.xml"), settings)
+    _read_small_part(archive, by_name.get("word/_rels/document.xml.rels"), relationships)
+    shown = sections.shown | (sections.on_even_pages if settings.even_pages_differ else set())
+    names = {relationships.parts.get(part) for part in shown}
+    texts: list[str] = []
+    room = MAX_MARGIN_XML_BYTES
+    for entry in entries:
+        if entry.filename not in names or entry.compress_type not in _ZIP_METHODS or entry.file_size > room:
+            continue
+        room -= entry.file_size
+        reader = _WordText()
+        if _read_small_part(archive, entry, reader):
+            texts.append("\n".join(page.text or "" for page in reader.pages.pages()))
+    return margin_lines(texts)
+
+
+def _read_small_part(archive: zipfile.ZipFile, entry: zipfile.ZipInfo | None, reader: _Part) -> bool:
+    """Whether there is such a part and it could be read to its end."""
+    if entry is None or entry.compress_type not in _ZIP_METHODS or entry.file_size > MAX_MARGIN_XML_BYTES:
+        return False
+    try:
+        with archive.open(entry) as stream:
+            # In pieces, because one read inflates a part whole even when it declares a small size.
+            while chunk := stream.read(_CHUNK):
+                reader.feed(chunk)
+        reader.end()
+    except (*_DAMAGE, expat.ExpatError, _HostileXml, Refusal):
+        return False
+    return True
 
 
 _W: Final = "http://schemas.openxmlformats.org/wordprocessingml/2006/main "
@@ -322,6 +375,15 @@ _OUTLINE_LEVEL: Final = _W + "outlineLvl"
 _PAGE_BREAK_BEFORE: Final = _W + "pageBreakBefore"
 _VAL: Final = _W + "val"
 _TYPE: Final = _W + "type"
+_SECTION: Final = _W + "sectPr"
+# What the section was before a tracked change.
+_FORMER_SECTION: Final = _W + "sectPrChange"
+_MARGIN_REFERENCES: Final = frozenset({_W + "headerReference", _W + "footerReference"})
+_PAGE_KINDS: Final = frozenset({"default", "first", "even"})
+_FIRST_PAGE_DIFFERS: Final = _W + "titlePg"
+_EVEN_PAGES_DIFFER: Final = _W + "evenAndOddHeaders"
+_REFERENCE_ID: Final = "http://schemas.openxmlformats.org/officeDocument/2006/relationships id"
+_RELATIONSHIP: Final = "http://schemas.openxmlformats.org/package/2006/relationships Relationship"
 # Deleted and moved-away text is not part of the document a reader sees.
 _HIDING: Final = frozenset({_W + "del", _W + "moveFrom"})
 _OFF: Final = frozenset({"0", "false", "off"})
@@ -353,18 +415,10 @@ class _Row:
     cells: list[list[tuple[int | None, str]]] = field(default_factory=list)
 
 
-class _WordText:
-    """Streams `word/document.xml` into pages.
-
-    shortcut: pages follow explicit page breaks only. Word's own layout breaks need a layout engine
-    (Docling or LibreOffice) to count.
-    """
+class _Part:
+    """Streams one XML part of a Word file, element by element."""
 
     def __init__(self) -> None:
-        self.pages = PageBuilder()
-        self._stack: list[_Paragraph] = []
-        self._rows: list[_Row] = []
-        self._hidden = 0
         self._depth = 0
         parser = expat.ParserCreate(namespace_separator=" ")
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
@@ -374,22 +428,113 @@ class _WordText:
         parser.ExternalEntityRefHandler = _refuse
         parser.StartElementHandler = self._start
         parser.EndElementHandler = self._end
-        parser.CharacterDataHandler = self._characters
-        parser.buffer_text = True
         self._parser = parser
 
     def feed(self, chunk: bytes) -> None:
         self._parser.Parse(chunk, False)
 
-    def finish(self) -> tuple[Page, ...]:
+    def end(self) -> None:
         self._parser.Parse(b"", True)
-        self.pages.end_page()
-        return self.pages.pages()
 
     def _start(self, name: str, attrs: dict[str, str]) -> None:
         self._depth += 1
         if self._depth > MAX_XML_DEPTH:
             raise _HostileXml
+        self._open(name, attrs)
+
+    def _end(self, name: str) -> None:
+        self._depth -= 1
+        self._close(name)
+
+    def _open(self, name: str, attrs: dict[str, str]) -> None:
+        raise NotImplementedError
+
+    def _close(self, name: str) -> None:
+        """Most parts say all they have to say when an element opens."""
+
+
+class _Settings(_Part):
+    even_pages_differ = False
+
+    def _open(self, name: str, attrs: dict[str, str]) -> None:
+        if name == _EVEN_PAGES_DIFFER:
+            self.even_pages_differ = attrs.get(_VAL, "true") not in _OFF
+
+
+class _Relationships(_Part):
+    """The name in the archive of each part that `word/document.xml` refers to by an ID."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: dict[str, str] = {}
+
+    def _open(self, name: str, attrs: dict[str, str]) -> None:
+        if name == _RELATIONSHIP:
+            target = posixpath.join("word", attrs.get("Target", ""))
+            self.parts[attrs.get("Id", "")] = posixpath.normpath(target).lstrip("/")
+
+
+class _Sections:
+    """The IDs of the headers and footers that Word shows. A file also keeps others: those of a first page
+    that no longer differs, and those that nothing refers to."""
+
+    def __init__(self) -> None:
+        self.shown: set[str] = set()
+        self.on_even_pages: set[str] = set()
+        # A section without a reference of its own takes the one of the section before it.
+        self._in_effect: dict[tuple[str, str], str] = {}
+        self._first_page_differs = False
+        self._former = 0
+
+    def open(self, name: str, attrs: dict[str, str]) -> None:
+        if name == _FORMER_SECTION:
+            self._former += 1
+        elif self._former:
+            return
+        elif name == _SECTION:
+            self._first_page_differs = False
+        elif name == _FIRST_PAGE_DIFFERS:
+            self._first_page_differs = attrs.get(_VAL, "true") not in _OFF
+        elif name in _MARGIN_REFERENCES and (page := attrs.get(_TYPE, "default")) in _PAGE_KINDS:
+            self._in_effect[name, page] = attrs.get(_REFERENCE_ID, "")
+
+    def close(self, name: str) -> None:
+        if name == _FORMER_SECTION:
+            self._former -= 1
+        elif name == _SECTION and not self._former:
+            for (_, page), part in self._in_effect.items():
+                if page == "even":
+                    self.on_even_pages.add(part)
+                elif page == "default" or self._first_page_differs:
+                    self.shown.add(part)
+            # Each one is a part of the archive, and the number of those is limited.
+            if len(self.shown) + len(self.on_even_pages) > MAX_ZIP_ENTRIES:
+                raise _HostileXml
+
+
+class _WordText(_Part):
+    """Streams `word/document.xml`, or a page header or footer, into pages.
+
+    shortcut: pages follow explicit page breaks only. Word's own layout breaks need a layout engine
+    (Docling or LibreOffice) to count.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pages = PageBuilder()
+        self.sections = _Sections()
+        self._stack: list[_Paragraph] = []
+        self._rows: list[_Row] = []
+        self._hidden = 0
+        self._parser.CharacterDataHandler = self._characters
+        self._parser.buffer_text = True
+
+    def end(self) -> None:
+        super().end()
+        self.pages.end_page()
+
+    def _open(self, name: str, attrs: dict[str, str]) -> None:
+        self.sections.open(name, attrs)
         if name == _P:
             self._stack.append(_Paragraph())
         elif name == _TR:
@@ -407,8 +552,8 @@ class _WordText:
         else:
             self._paragraph_property(self._stack[-1], name, attrs)
 
-    def _end(self, name: str) -> None:
-        self._depth -= 1
+    def _close(self, name: str) -> None:
+        self.sections.close(name)
         if name == _P and self._stack:
             paragraph = self._stack.pop()
             self._deliver(paragraph.level, "".join(paragraph.parts))

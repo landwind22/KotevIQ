@@ -408,7 +408,7 @@ impl App {
                 Some(ParsedPage { number: num, text: p.to_owned(), heading_path: Vec::new(), ocr_used: false })
             })
             .collect();
-        let parsed = ParsedDocument { sha256, pages };
+        let parsed = ParsedDocument { sha256, pages, margins: String::new() };
         self.finish_ingest(tender_id, &name, amends, &parsed, ReadabilityReport::default())
     }
 
@@ -483,7 +483,7 @@ impl App {
                 Some(ParsedPage { number: num, text: page.to_owned(), heading_path: Vec::new(), ocr_used: false })
             })
             .collect();
-        Ok((ParsedDocument { sha256, pages }, ReadabilityReport::default()))
+        Ok((ParsedDocument { sha256, pages, margins: String::new() }, ReadabilityReport::default()))
     }
 
     fn finish_ingest(

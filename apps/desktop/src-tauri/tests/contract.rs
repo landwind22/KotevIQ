@@ -10,7 +10,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Pc, Team, answer, finance_section, gate, hse_section, open_tender, tender_id, unblock_all_gates};
+use common::{
+    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, open_tender, tender_id,
+    unblock_all_gates,
+};
 use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::views::SyncStatusView;
@@ -20,7 +23,7 @@ use kotev_domain::ids::ReqId;
 use kotev_domain::policy::DatedFact;
 use kotev_domain::readiness::ScoreReason;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{PageNo, RequirementStatus};
+use kotev_domain::tender::{NonEmptyText, PageNo, RequirementStatus};
 use kotev_polish::{Finding, GapReason, Verdict};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
@@ -125,6 +128,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         sha256: &source_hash,
         size: 4096,
         modified_at: ts("2027-02-01T08:00:00Z"),
+        margins: "",
     };
     lead.index_local_file(
         &local_file,
@@ -136,28 +140,9 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         }],
     )
     .unwrap();
-    let mut suggestion = Suggestion::propose(
-        id(910),
-        hse_gate,
-        1,
-        text("Our ISO 45001 occupational health and safety certificate is valid through 2030."),
-        text("Section 6.2 — Safety Certification"),
-        Origin::OwnRecord,
-        vec![SuggestionSource {
-            source_ref: text("OWN-ISO-45001-2027"),
-            page: Some(PageNo::MIN),
-            doc_date: Some(date("2027-02-01")),
-            stale: false,
-            title: Some(text("ISO-45001-2027-Certificate.pdf")),
-            passage: Some(text(
-                "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
-            )),
-        }],
-    );
-    suggestion
-        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+    authority
+        .save_suggestion(tender_id(), &checked_suggestion(hse_gate, indexed_certificate(&team.authority)))
         .unwrap();
-    authority.save_suggestion(tender_id(), &suggestion).unwrap();
     lead.save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
     lead.hand_over_proven_set_view().unwrap();
     views.extend([
@@ -169,6 +154,10 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("alerts_delivery", pretty(&authority.alerts_delivery(tender_id()).unwrap())),
         ("pilot_metrics", pretty(&authority.pilot_metrics(tender_id()).unwrap())),
         ("heritage_search", pretty(&lead.heritage_search(tender_id(), "ISO 45001").unwrap())),
+        (
+            "organisation_names",
+            pretty(&authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap()),
+        ),
     ]);
     unblock_all_gates(&team, workpack_id);
     authority.release_bid(tender_id()).unwrap();
@@ -181,6 +170,32 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("authority_desk_released", pretty(&authority.authority_desk(tender_id()).unwrap())),
     ]);
     views
+}
+
+/// A suggestion from the certificate that the HSE lead holds, past every check.
+fn checked_suggestion(req_id: ReqId, source_ref: NonEmptyText) -> Suggestion {
+    let mut suggestion = Suggestion::propose(
+        id(910),
+        req_id,
+        1,
+        text("Our ISO 45001 occupational health and safety certificate is valid through 2030."),
+        text("Section 6.2 — Safety Certification"),
+        Origin::OwnRecord,
+        vec![SuggestionSource {
+            source_ref,
+            page: Some(PageNo::MIN),
+            doc_date: Some(date("2027-02-01")),
+            stale: false,
+            title: Some(text("ISO-45001-2027-Certificate.pdf")),
+            passage: Some(text(
+                "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
+            )),
+        }],
+    );
+    suggestion
+        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+        .unwrap();
+    suggestion
 }
 
 /// Every answer that the interface can get when it asks for a suggestion, and every finding.
@@ -201,6 +216,7 @@ fn every_draft_outcome() -> Vec<DraftOutcome> {
     let gaps = [GapReason::NoProvenContent, GapReason::NoAnswerInSources, GapReason::ReplyRejected, failed];
     let mut outcomes = vec![DraftOutcome::Suggested { suggestion_id: id(910) }];
     outcomes.extend(gaps.map(DraftOutcome::from));
+    outcomes.push(DraftOutcome::Gap { reason: "only_files_of_others", findings: Vec::new() });
     outcomes
 }
 
@@ -366,6 +382,7 @@ fn c_19_heritage_search_strips_paths_and_returns_fts_hits() {
         sha256: &hash,
         size: 2048,
         modified_at: ts("2027-02-10T08:00:00Z"),
+        margins: "",
     };
     lead.index_local_file(
         &file,
@@ -390,6 +407,7 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
     let authority = team.authority.app();
     let hse_gate = gate(&team.hse_lead, hse_section());
 
+    let certificate = indexed_certificate(&team.authority);
     let mut good = Suggestion::propose(
         id(930),
         hse_gate,
@@ -399,7 +417,7 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
         Origin::OwnRecord,
         vec![
             SuggestionSource {
-                source_ref: text("OWN-ISO-45001"),
+                source_ref: certificate.clone(),
                 page: Some(PageNo::MIN),
                 doc_date: None,
                 stale: false,
@@ -407,7 +425,7 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
                 passage: None,
             },
             SuggestionSource {
-                source_ref: text("OWN-ISO-45001"),
+                source_ref: certificate,
                 page: Some(PageNo::MIN),
                 doc_date: None,
                 stale: false,

@@ -92,6 +92,8 @@ export interface MemoryWorld {
   /** The PCs a take-over proposal lists as first seen after the loss. */
   takeOverReview?: string[];
   heritageCorpus: Record<Department, WireHeritageHit[]>;
+  /** Empty until the Authority enters them, and then nobody can tell whose a file is. */
+  organisationNames: string[];
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
   today: string;
   enrolment?: { refusal: ErrorCode | null };
@@ -669,6 +671,7 @@ export function sampleWorld(): MemoryWorld {
       external_send_count: 0,
     },
     heritageCorpus: sampleHeritageCorpus(),
+    organisationNames: ["Kestrel Marine Ltd"],
     today: "2027-02-26",
     drafts: {
       [SAMPLE_QAQC_V1_ID]: {
@@ -757,6 +760,8 @@ const NEEDS_ENROLMENT = new Set([
   "ingest_tender_file",
   "with_authority_visible",
   "set_with_authority_visible",
+  "organisation_names",
+  "set_organisation_names",
   "draft_win_themes",
   "layout_check",
   "installed_library",
@@ -1059,7 +1064,8 @@ function requireAuthorityBeforeRelease(world: MemoryWorld) {
 /** Whether a requirement has a suggestion that is accepted or can be. */
 const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
   world.finalPolish.suggestions.some(
-    (item) => item.req_id === reqId && (item.state === "accepted" || item.state === "passed_checks"),
+    (item) =>
+      item.req_id === reqId && ["accepted", "passed_checks", "source_not_ours", "source_gone"].includes(item.state),
   );
 
 /** The sample model repeats the title of a record that a department holds for the requirement. */
@@ -1073,6 +1079,7 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
   const gap = (reason: WireDraftGap["reason"], findings: WireDraftGap["findings"] = []) => ({
     polish,
     outcome: { result: "gap" as const, reason, findings },
+    left_out: [],
   });
   const record = Object.values(world.sections)
     .flatMap((ws) => ws.material)
@@ -1101,6 +1108,7 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
         page: record.page,
         doc_date: record.doc_date,
         stale: false,
+        ownership: polish.organisation_named ? "ours" : "unknown",
         passage: `${record.title}. Approved for use in bids.`,
       },
     ],
@@ -1109,7 +1117,30 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     decided: null,
     refusal_reason: null,
   });
-  return { polish, outcome: { result: "suggested" as const, suggestion_id: suggestionId } };
+  return { polish, outcome: { result: "suggested" as const, suggestion_id: suggestionId }, left_out: [] };
+}
+
+type WireSuggestion = MemoryWorld["finalPolish"]["suggestions"][number];
+
+/** What the core says of a suggestion that nobody decided on. */
+function undecidedState(world: MemoryWorld, item: WireSuggestion): WireSuggestion["state"] {
+  const { freshness, confidentiality, consistency, coverage } = item.checks ?? {};
+  if (!(freshness && confidentiality && consistency && coverage) || item.sources.length === 0) return "failed_checks";
+  const comesFrom = (ownership: string) => item.sources.some((source) => source.ownership === ownership);
+  if (comesFrom("not_ours")) return "source_not_ours";
+  const isGone = world.finalPolish.organisation_named || world.heritageWiped;
+  return isGone && comesFrom("unknown") ? "source_gone" : "passed_checks";
+}
+
+/** Says anew whose documents the sources are. `toldFrom` gives the label of a source that has one. */
+function relabelSources(world: MemoryWorld, toldFrom: (ownership: string) => "ours" | "not_ours" | "unknown") {
+  for (const item of world.finalPolish.suggestions) {
+    item.sources = item.sources.map((source) => ({
+      ...source,
+      ownership: source.ownership && toldFrom(source.ownership),
+    }));
+    if (item.decided === null && item.state !== "clause_replaced") item.state = undecidedState(world, item);
+  }
 }
 
 function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
@@ -1118,9 +1149,8 @@ function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unkno
   if (!item) throw refusal("not_found");
   if (item.decided === null) throw refusal("refused");
   if (item.state === "rejected" && hasUsableSuggestion(world, item.req_id)) throw refusal("refused");
-  const { freshness, confidentiality, consistency, coverage } = item.checks ?? {};
   item.decided = null;
-  item.state = freshness && confidentiality && consistency && coverage ? "passed_checks" : "failed_checks";
+  item.state = undecidedState(world, item);
   return world.finalPolish;
 }
 
@@ -1132,9 +1162,7 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
   if (!item) throw refusal("not_found");
   if (item.decided !== null || item.state === "released") throw refusal("refused");
   if (accepted) {
-    const checksOk =
-      item.checks?.freshness && item.checks.confidentiality && item.checks.consistency && item.checks.coverage;
-    if (item.sources.length === 0 || !checksOk) throw refusal("refused");
+    if (undecidedState(world, item) !== "passed_checks") throw refusal("refused");
   }
   item.state = accepted ? "accepted" : "rejected";
   item.decided = { accepted, by_person: world.session.person, at: SAMPLE_NOW };
@@ -1142,6 +1170,47 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
 }
 
 const sampleApproval = (round: number) => id(900 + round);
+
+/** The endings that `kotev_domain::names` leaves out of a name. */
+const LEGAL_ENDINGS = new Set(
+  (
+    "ltd limited plc inc incorporated llc llp lp corp corporation co company gmbh ag sa nv bv spa srl sarl sas pty pte " +
+    "bhd sdn nig eurl sasu snc cie"
+  ).split(" "),
+);
+
+/** What the core matches a name on: no accents, no "and", no legal ending. Null when that says nothing. */
+function nameKey(name: string): string | null {
+  const plain = name.replace(/[™℠]/g, " ").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+  const words = plain.replace(/(?<=(?<!\p{L})\p{L})\.(?=\p{L})/gu, "").match(/[\p{L}\d]+/gu) ?? [];
+  const key = words.filter((word) => !["and", "et", "of", "the"].includes(word));
+  while (key.length > 1 && LEGAL_ENDINGS.has(key.at(-1) ?? "")) key.pop();
+  const joined = key.join("");
+  const letters = joined.match(/\p{L}/gu)?.length ?? 0;
+  if (letters < 2 || [...name].length > 120 || key.every((word) => LEGAL_ENDINGS.has(word))) return null;
+  // "Davis" and "D'Avis" are two names.
+  return /['\u2018\u2019\u02bc]/.test(plain) ? `${joined}'` : joined;
+}
+
+function handleSetOrganisationNames(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const entered = Array.isArray(args?.names) ? args.names.map((name) => String(name).trim()) : [];
+  const byKey = new Map<string, string>();
+  for (const name of entered.filter((name) => name !== "")) {
+    const key = nameKey(name);
+    if (key === null) throw refusal("invalid");
+    if (!byKey.has(key)) byKey.set(key, name);
+  }
+  const names = [...byKey.values()];
+  if (names.length > 20) throw refusal("invalid");
+  const wasNamed = world.organisationNames.length > 0;
+  world.organisationNames = names;
+  world.finalPolish.organisation_named = names.length > 0;
+  if (names.length === 0) relabelSources(world, () => "unknown");
+  // The files of the sample world are the organisation's own.
+  else if (!(wasNamed || world.heritageWiped)) relabelSources(world, () => "ours");
+  return { names };
+}
 
 /** Puts out the next round on every PC of the sample world. */
 export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
@@ -1215,13 +1284,15 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
     .toLowerCase()
     .split(/\s+/)
     .filter((t) => t.length > 0);
-  const hits =
+  const found =
     terms.length === 0
       ? corpus
       : corpus.filter((hit) => {
           const hay = `${hit.title} ${hit.excerpt} ${hit.source ?? ""} ${hit.jurisdiction ?? ""}`.toLowerCase();
           return terms.some((term) => hay.includes(term));
         });
+  const named = world.organisationNames.length > 0;
+  const hits = named ? found : found.map((hit) => ({ ...hit, ownership: "unknown" as const }));
   return { engine: "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF", query: rawQuery, hits };
 }
 
@@ -2043,6 +2114,7 @@ function handleGenerateOnlineDraft(
           page: 1,
           doc_date: world.today,
           stale: false,
+          ownership: null,
           passage: null,
         },
       ],
@@ -2803,8 +2875,13 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     wipe_heritage_index: () => {
       world.heritageWiped = true;
       for (const item of world.finalPolish.suggestions) {
-        item.sources = item.sources.map((source) => ({ ...source, title: source.source_ref, passage: null }));
+        item.sources = item.sources.map((source) => ({
+          ...source,
+          title: source.source_ref,
+          passage: null,
+        }));
       }
+      relabelSources(world, () => "unknown");
       return true;
     },
     pinned_authority_code: () => directoryOf(world).authority_code,
@@ -2986,6 +3063,8 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       };
       return { visible: world.gaps.withAuthorityVisible };
     },
+    organisation_names: () => ({ names: world.organisationNames }),
+    set_organisation_names: (args) => handleSetOrganisationNames(world, args),
     draft_win_themes: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");

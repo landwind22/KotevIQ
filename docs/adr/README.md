@@ -81,6 +81,7 @@ it.
 | [ADR-0068](ADR-0068-each-owner-answers-a-release-and-one-section-sent-back-opens-the-bid-again.md) | Each owner answers a release, and one section sent back opens the bid again | accepted | lead, not reviewed |
 | [ADR-0069](ADR-0069-the-people-who-run-the-bid-steer-its-open-work-from-the-screens-that-show-it.md) | The people who run the bid steer its open work from the screens that show it | accepted | lead, not reviewed |
 | [ADR-0070](ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md) | Final Polish drafts one suggestion at a time, from the Authority's own files | accepted | lead, not reviewed |
+| [ADR-0071](ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md) | The Authority enters the names of the organisation, and a file that holds none of them is no proof | accepted | lead, not reviewed |
 
 ## Write a new record
 

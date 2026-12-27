@@ -232,9 +232,11 @@ impl App {
         self.collect_standby_pc();
         // A PC that cannot reach the folder now tries again on the next pass.
         let _ = self.collect_handovers();
+        let _ = self.collect_organisation_names();
         if self.actor().is_ok_and(|actor| actor.role == Role::Authority) {
             let _ = self.publish_standby_delivery();
             let _ = self.repair_status_switch();
+            let _ = self.repair_organisation_names();
         }
         self.collect_standby_delivery();
         let directory = self.org.current()?;

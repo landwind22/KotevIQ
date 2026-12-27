@@ -31,7 +31,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use crate::text::fold;
+use kotev_domain::names::fold;
 
 /// The user's folder choices.
 #[derive(Clone, Default, PartialEq, Eq)]

@@ -37,6 +37,8 @@ pub enum DocType {
 pub enum Ownership {
     Ours,
     NotOurs,
+    /// Nobody entered the organisation's names yet. Such a document is neither held back nor moved down.
+    Unknown,
 }
 
 /// What the local store knows about one indexed file.

@@ -243,6 +243,168 @@ describe("the organisation", () => {
     expect(sent?.owners).toContainEqual({ department: "hse", keyId: ids.key.finance });
     expect(sent?.owners).toContainEqual({ department: "qa_qc", keyId: ids.key.qaqc });
   });
+
+  it("fr_106_the_authority_enters_the_names_that_tell_the_own_files_from_others", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.organisationNames = [];
+    await renderApp({ path: ORG, world });
+    const panel = within(await screen.findByRole("region", { name: "Names of your organisation" }));
+    expect(panel.getByText("Not entered")).toBeTruthy();
+    const field = panel.getByRole("textbox", { name: "Names, one on each line" });
+    await user.type(field, "Kestrel Marine Ltd{Enter}KML{Enter}");
+    await user.click(panel.getByRole("button", { name: "Save the names" }));
+    expect(await panel.findByText(/The names are saved/)).toBeTruthy();
+    expect(field).toHaveProperty("value", "Kestrel Marine Ltd\nKML");
+    expect(panel.queryByText("Not entered")).toBeNull();
+
+    await user.type(field, "{Enter}S.A.R.L.");
+    expect(panel.queryByText(/The names are saved/)).toBeNull();
+    await user.click(panel.getByRole("button", { name: "Save the names" }));
+    const alert = await panel.findByText(/an ending such as “Ltd” alone is not a name/);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")).toContain(alert.closest('[role="alert"]')?.id);
+    expect(field).toHaveProperty("value", "Kestrel Marine Ltd\nKML\nS.A.R.L.");
+    expect(world.organisationNames).toEqual(["Kestrel Marine Ltd", "KML"]);
+    await expectNoAxeViolations();
+
+    await user.clear(field);
+    await user.click(panel.getByRole("button", { name: "Save the names" }));
+    expect(await panel.findByText(/The names are removed/)).toBeTruthy();
+    expect(panel.getByText("Not entered")).toBeTruthy();
+  });
+
+  it("fr_106_what_is_typed_while_the_names_are_saved_stays_and_a_pasted_table_row_is_several_names", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.organisationNames = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await renderApp({
+      path: ORG,
+      world,
+      around: (transport) => async (command, args) => {
+        if (command === "set_organisation_names") await held;
+        return transport(command, args);
+      },
+    });
+    const panel = within(await screen.findByRole("region", { name: "Names of your organisation" }));
+    const field = panel.getByRole("textbox", { name: "Names, one on each line" });
+    await user.click(field);
+    await user.paste("Kestrel Marine Ltd\tKML");
+    await user.click(panel.getByRole("button", { name: "Save the names" }));
+    await user.type(field, "{Enter}Kestrel Offshore");
+    const button = panel.getByRole("button", { name: "Save the names" });
+    expect(button, "a second save could overtake the first one").toHaveProperty("disabled", true);
+    release();
+    await waitFor(() => expect(world.organisationNames).toEqual(["Kestrel Marine Ltd", "KML"]));
+    await waitFor(() => expect(panel.queryByText("Not entered")).toBeNull());
+    expect(field).toHaveProperty("value", "Kestrel Marine Ltd\tKML\nKestrel Offshore");
+    expect(panel.queryByText(/The names are saved/), "one of them is not").toBeNull();
+    await user.click(button);
+    expect(await panel.findByText(/The names are saved/)).toBeTruthy();
+    expect(world.organisationNames).toEqual(["Kestrel Marine Ltd", "KML", "Kestrel Offshore"]);
+  });
+
+  it("fr_106_a_save_that_still_runs_holds_back_another_one_after_a_visit_to_another_screen", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await renderApp({
+      path: ORG,
+      world,
+      around: (transport) => async (command, args) => {
+        if (command === "set_organisation_names") await held;
+        return transport(command, args);
+      },
+    });
+    const form = async () => within(await screen.findByRole("region", { name: "Names of your organisation" }));
+    await user.type((await form()).getByRole("textbox"), "{Enter}KML");
+    await user.click((await form()).getByRole("button", { name: "Save the names" }));
+    await user.click(screen.getByRole("link", { name: "Operations" }));
+    await screen.findByRole("heading", { level: 1, name: "Operations" }, COLD);
+    await user.click(screen.getByRole("link", { name: "Organisation" }));
+    const button = (await form()).getByRole("button", { name: "Save the names" });
+    expect(button).toHaveProperty("disabled", true);
+    release();
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+    expect((await form()).getByRole("textbox")).toHaveProperty("value", "Kestrel Marine Ltd\nKML");
+  });
+
+  it("fr_106_a_read_that_began_before_the_save_does_not_put_the_old_names_back", async () => {
+    const user = userEvent.setup();
+    const releases: Record<string, () => void> = {};
+    const until = (what: string) =>
+      new Promise<void>((resolve) => {
+        releases[what] = resolve;
+      });
+    let reads = 0;
+    let now = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { core } = await renderApp({
+      path: ORG,
+      around: (transport) => async (command, args) => {
+        const answer = await transport(command, args);
+        if (command === "organisation_names") {
+          reads += 1;
+          if (reads === 2) await until("read");
+        }
+        return answer;
+      },
+    });
+    const form = async () => within(await screen.findByRole("region", { name: "Names of your organisation" }));
+    const field = async () => (await form()).getByRole("textbox");
+    await field();
+    await user.click(screen.getByRole("link", { name: "Operations" }));
+    await screen.findByRole("heading", { level: 1, name: "Operations" }, COLD);
+    now += 11_000;
+    await user.click(screen.getByRole("link", { name: "Organisation" }));
+    await waitFor(() => expect(reads).toBe(2));
+    await user.type(await field(), "{Enter}KML");
+    await user.click((await form()).getByRole("button", { name: "Save the names" }));
+    await (await form()).findByText(/The names are saved/);
+    releases.read?.();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await field()).toHaveProperty("value", "Kestrel Marine Ltd\nKML");
+    expect(core.calls.filter((call) => call.command === "set_organisation_names")).toHaveLength(1);
+    clock.mockRestore();
+  });
+
+  it("fr_106_names_that_cannot_be_read_say_so_and_can_be_read_again", async () => {
+    const user = userEvent.setup();
+    let isDown = true;
+    await renderApp({
+      path: ORG,
+      around: (transport) => async (command, args) => {
+        if (command === "organisation_names" && isDown) throw { code: "unavailable" };
+        return transport(command, args);
+      },
+    });
+    const panel = within(await screen.findByRole("region", { name: "Names of your organisation" }));
+    expect(panel.getByRole("alert").textContent).toBe("The names could not be read.");
+    expect(panel.queryByRole("textbox")).toBeNull();
+    isDown = false;
+    await user.click(panel.getByRole("button", { name: "Try again" }));
+    expect(await panel.findByRole("textbox")).toHaveProperty("value", "Kestrel Marine Ltd");
+  });
+
+  it("fr_106_the_others_read_the_names_and_cannot_change_them", async () => {
+    const world = sampleWorld();
+    world.session = { ...world.session, role: "bid_manager", person: "Ibrahim Sule" };
+    const { unmount } = await renderApp({ path: ORG, world });
+    const shown = within(await screen.findByRole("region", { name: "Names of your organisation" }));
+    expect(shown.getByText("Kestrel Marine Ltd")).toBeTruthy();
+    expect(shown.queryByRole("textbox")).toBeNull();
+    unmount();
+    world.organisationNames = [];
+    await renderApp({ path: ORG, world });
+    expect(await screen.findByText(/This PC has no names yet/)).toBeTruthy();
+  });
 });
 
 describe("the licence of this PC", () => {

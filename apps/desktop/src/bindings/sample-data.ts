@@ -684,6 +684,7 @@ export function sampleFinalPolish(
             page: 11,
             doc_date: "2025-11-05",
             stale: false,
+            ownership: "ours",
             passage:
               "The corridor was surveyed with RTK-GNSS. Cone penetration tests were run in boreholes at 500 m intervals, and a soil profile was drawn for each HDD crossing.",
           },
@@ -718,6 +719,7 @@ export function sampleFinalPolish(
             page: 18,
             doc_date: "2021-07-01",
             stale: false,
+            ownership: null,
             passage:
               "Girth welds are examined to the acceptance criteria of API 1104 (22nd Edition). Automated ultrasonic testing (AUT) covers 100% of mainline welds, with a witness hold point before field joint coating.",
           },
@@ -748,6 +750,7 @@ export function sampleFinalPolish(
             page: 1,
             doc_date: "2024-02-01",
             stale: true,
+            ownership: "ours",
             passage: "ISO 45001:2018. Scope: construction of onshore gas pipelines. Valid through 31 January 2027.",
           },
         ],
@@ -778,6 +781,7 @@ export function sampleFinalPolish(
             page: 5,
             doc_date: "2025-07-19",
             stale: false,
+            ownership: "ours",
             passage:
               "Northern Corridor Gas, for Trans-Sahel Energy: 78% of engineering hours were placed with Nigerian sub-vendors.",
           },
@@ -829,6 +833,7 @@ export function sampleFinalPolish(
             page: 2,
             doc_date: "2026-06-01",
             stale: false,
+            ownership: "ours",
             passage:
               "Eighteen procedures (WPS-PL-001 to WPS-PL-018) are qualified to API 1104 for X65 24-inch pipe. Each has a witnessed PQR.",
           },
@@ -852,6 +857,7 @@ export function sampleFinalPolish(
     bid_pack: null,
     local_ai: true,
     unread_drafts: [],
+    organisation_named: true,
   };
 }
 

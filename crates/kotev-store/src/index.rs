@@ -6,9 +6,10 @@ use std::path::Path;
 
 use kotev_app::ports::{ChunkIndex, IndexHit, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::Uuid7;
+use kotev_domain::names::OrganisationNames;
 use kotev_domain::tender::{PageNo, Sha256Hex};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, Rows, Transaction, TransactionBehavior};
 
 use crate::{Store, db, encoding_error};
 
@@ -23,6 +24,7 @@ const MAX_KEYWORD_TERMS: usize = 32;
 /// One file of this PC's own records, as the indexer found it.
 #[derive(Debug, Clone, Copy)]
 pub struct SourceFile<'a> {
+    /// A file that is read again with the same path and bytes keeps the ID it had, because suggestions cite it.
     pub file_id: Uuid7,
     pub folder_id: Uuid7,
     /// Stays in this file. It is never logged and never synced.
@@ -30,6 +32,8 @@ pub struct SourceFile<'a> {
     pub sha256: &'a Sha256Hex,
     pub size: u64,
     pub modified_at: UtcMillis,
+    /// The words of its page headers and footers, with an empty line between two of them. No search finds them.
+    pub margins: &'a str,
 }
 
 /// Safe display view of one indexed chunk. Never carries a file path (C-19).
@@ -43,7 +47,6 @@ pub struct IndexedChunk {
     pub page: Option<PageNo>,
     pub text: String,
     pub doc_date: Option<PlainDate>,
-    pub ours: Option<bool>,
 }
 
 /// One searchable piece of a file.
@@ -146,7 +149,7 @@ impl Store {
             for slice in rowids.chunks(BATCH) {
                 let placeholders = vec!["?"; slice.len()].join(", ");
                 let sql = format!(
-                    "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date, f.ours
+                    "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date
                      FROM chunk c
                      JOIN source_file f ON f.file_id = c.file_id
                      WHERE c.chunk_rowid IN ({placeholders})"
@@ -162,12 +165,11 @@ impl Store {
                             r.get::<_, Option<u32>>(4)?,
                             r.get::<_, String>(5)?,
                             r.get::<_, Option<String>>(6)?,
-                            r.get::<_, Option<bool>>(7)?,
                         ))
                     })
                     .map_err(db("load indexed chunks"))?;
                 for row in rows {
-                    let (chunk_rowid, file_id, raw_path, sha256, page, text, doc_date, ours) =
+                    let (chunk_rowid, file_id, raw_path, sha256, page, text, doc_date) =
                         row.map_err(db("read an indexed chunk"))?;
                     let file_id =
                         file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk file_id"))?;
@@ -183,22 +185,97 @@ impl Store {
                         raw_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned();
                     out.insert(
                         chunk_rowid,
-                        IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date, ours },
+                        IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date },
                     );
                 }
             }
             Ok(out)
         })
     }
+
+    /// Whether each of `files` holds something that `holds` accepts, in a page header or footer, a passage or a
+    /// heading above one. A ZIP file is several documents, so each of them has to hold it: one name in the pack
+    /// says nothing about the certificate of a partner beside it. A file that is not in the index is left out.
+    pub fn files_where(
+        &self,
+        files: &BTreeSet<Uuid7>,
+        holds: impl Fn(&str) -> bool,
+    ) -> PortResult<BTreeMap<Uuid7, bool>> {
+        self.with_read_conn(|conn| {
+            let read = || db("read an indexed file");
+            let mut found = BTreeMap::new();
+            let mut about = conn
+                .prepare_cached("SELECT margins, lower(path) LIKE '%.zip' FROM source_file WHERE file_id = ?1")
+                .map_err(read())?;
+            let mut passages = conn
+                .prepare_cached("SELECT text, heading_path, page FROM chunk WHERE file_id = ?1 ORDER BY chunk_rowid")
+                .map_err(read())?;
+            for file_id in files {
+                let id = file_id.to_string();
+                let about = about.query_row([&id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)));
+                let Some((margins, is_pack)) = about.optional().map_err(read())? else { continue };
+                let rows = passages.query([&id]).map_err(read())?;
+                let held = !is_pack && margins.split("\n\n").any(&holds) || each_document_holds(rows, is_pack, &holds)?;
+                found.insert(*file_id, held);
+            }
+            Ok(found)
+        })
+    }
+}
+
+/// The first heading of a passage in a ZIP file is the path of its document, and a folder in it may bear any name.
+/// Any other file is one document. A document without a passage has no text, so nobody ever reads it as proof.
+fn each_document_holds(mut rows: Rows<'_>, is_pack: bool, holds: impl Fn(&str) -> bool) -> PortResult<bool> {
+    let read = || db("read an indexed file");
+    let mut documents: BTreeMap<String, bool> = BTreeMap::new();
+    let (mut document, mut page, mut text) = (String::new(), None, String::new());
+    while let Some(row) = rows.next().map_err(read())? {
+        let headings: Option<String> = row.get(1).map_err(read())?;
+        let headings: Vec<String> = headings.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        let mut headings = headings.into_iter().peekable();
+        document = headings.next_if(|_| is_pack).unwrap_or(document);
+        // Each document in a ZIP file has pages of its own.
+        let page_before: Option<u32> = std::mem::replace(&mut page, row.get(2).map_err(read())?);
+        if page != page_before {
+            text.clear();
+        }
+        let held = documents.entry(document.clone()).or_default();
+        if *held {
+            continue;
+        }
+        // A long paragraph is cut into passages of one page, and a name may stand across the cut.
+        text = format!("{} {}", last_words(&text), row.get_ref(0).and_then(|v| Ok(v.as_str()?)).map_err(read())?);
+        *held = holds(&text) || headings.any(|heading| holds(&heading));
+        if *held && !is_pack {
+            return Ok(true);
+        }
+    }
+    Ok(!documents.is_empty() && documents.into_values().all(|held| held))
+}
+
+/// The whole words at the end of `text`, with room for the longest name.
+fn last_words(text: &str) -> &str {
+    let start = text.floor_char_boundary(text.len().saturating_sub(4 * OrganisationNames::MOST_CHARS));
+    let (_, end) = text.split_at(start);
+    if start == 0 { text } else { end.split_once(char::is_whitespace).map_or("", |(_, words)| words) }
 }
 
 fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChunk<'_>]) -> PortResult<Vec<i64>> {
     let path = file.path.to_str().ok_or(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"))?;
-    let file_id = file.file_id.to_string();
+    let known: Option<String> = tx
+        .query_row(
+            "SELECT file_id FROM source_file WHERE path = ?1 AND sha256 = ?2",
+            [path, file.sha256.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db("look for an indexed file"))?;
+    let file_id = known.unwrap_or_else(|| file.file_id.to_string());
     tx.execute("DELETE FROM source_file WHERE file_id = ?1 OR path = ?2", [&file_id, path])
         .map_err(db("replace an indexed file"))?;
     tx.execute(
-        "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at, margins)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
             file_id,
             file.folder_id.to_string(),
@@ -206,6 +283,7 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
             file.sha256.as_str(),
             i64::try_from(file.size).map_err(|_| encoding_error())?,
             file.modified_at.get(),
+            file.margins,
         ],
     )
     .map_err(db("record an indexed file"))?;

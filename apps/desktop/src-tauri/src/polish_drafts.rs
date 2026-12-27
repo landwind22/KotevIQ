@@ -8,13 +8,14 @@ use std::time::Duration;
 use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::{ReqId, SuggestionId, WorkpackId};
+use kotev_domain::names::same_name;
 use kotev_domain::policy::DatedFact;
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Origin;
 use kotev_domain::tender::{NonEmptyText, Requirement, Sha256Hex, TenderStatus};
-use kotev_heritage::hybrid_search;
+use kotev_heritage::Ownership;
 use kotev_polish::pipeline::MAX_CANDIDATES;
-use kotev_polish::{Candidate, Finding, GapReason, PolishError, PolishRequest, Polished, polish, same_name};
+use kotev_polish::{Candidate, Finding, GapReason, PolishError, PolishRequest, Polished, polish};
 use kotev_store::{IndexedChunk, StoredSuggestion, SuggestionDecision};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -22,6 +23,7 @@ use sha2::{Digest as _, Sha256};
 use crate::analytics::TelemetryGenerator;
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
+use crate::passages::Passages;
 use crate::views::{FinalPolishView, clause_stands, polish_round};
 
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -33,14 +35,15 @@ const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
 /// A laptop without a GPU was measured at 15 to 67 seconds for a usual request. The largest one takes about
 /// five minutes at the slowest speed seen.
 const DRAFT_TIMEOUT: Duration = Duration::from_mins(6);
-/// The search reads this many passages. Those that prove nothing are left out before the best go to the model.
-const SEARCHED: u32 = 20;
 
 /// What came of asking for a suggestion, and Final Polish as it is now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SuggestionDraftView {
     pub polish: FinalPolishView,
     pub outcome: DraftOutcome,
+    /// The files that would have been used if they named the organisation. One of them may be an own file with a
+    /// better proof, whatever came of the draft.
+    pub left_out: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -49,7 +52,7 @@ pub enum DraftOutcome {
     Suggested {
         suggestion_id: SuggestionId,
     },
-    /// Nothing was kept. The findings are there when a drafted text failed a check.
+    /// Nothing was kept. The findings say what a drafted text got wrong.
     Gap {
         reason: &'static str,
         findings: Vec<DraftFinding>,
@@ -134,7 +137,7 @@ impl App {
         let model = self.generator_client(DRAFT_TIMEOUT).ok_or(UNAVAILABLE)?;
         let (state, requirement) = self.wants_a_suggestion(tender_id, req_id)?;
         let elsewhere = self.known_tenders(tender_id, &state)?;
-        let passages = self.own_passages(requirement.quote.as_str(), &elsewhere.documents)?;
+        let (passages, left_out) = self.own_passages(requirement.quote.as_str(), &elsewhere.documents)?;
         let candidates = passages.iter().map(candidate).collect::<Result<Vec<_>, _>>()?;
         let request = PolishRequest {
             req_id,
@@ -159,12 +162,15 @@ impl App {
                 self.audit_suggestion("SuggestionDrafted", suggestion.suggestion_id)?;
                 DraftOutcome::Suggested { suggestion_id: suggestion.suggestion_id }
             }
+            Ok(Polished::Gap(gap)) if gap.reason == GapReason::NoProvenContent && !left_out.is_empty() => {
+                DraftOutcome::Gap { reason: "only_files_of_others", findings: Vec::new() }
+            }
             Ok(Polished::Gap(gap)) => gap.reason.into(),
             // Whatever the model server answered, its refusal is no refusal of this PC, such as the lock.
             Err(PolishError::Generator(_)) => return Err(UNAVAILABLE),
             Err(PolishError::Domain(_)) => return Err(INVALID),
         };
-        Ok(SuggestionDraftView { polish: self.final_polish(tender_id)?, outcome })
+        Ok(SuggestionDraftView { polish: self.final_polish(tender_id)?, outcome, left_out })
     }
 
     /// Takes back what the Authority decided on a suggestion, which then waits for a decision again.
@@ -196,16 +202,19 @@ impl App {
     }
 
     pub(crate) fn audit_suggestion(&self, event_type: &str, suggestion_id: SuggestionId) -> Result<(), CommandError> {
-        let object_id = suggestion_id.to_string();
-        let payload_hash = Sha256Hex::parse(&hex::encode(Sha256::digest(object_id.as_bytes()))).map_err(|_| INVALID)?;
-        let _ = self.store.append(AuditEntry {
+        let _ = self.store.append(self.change_entry(event_type, &suggestion_id.to_string())?);
+        Ok(())
+    }
+
+    /// The audit entry of a change that the person at this PC makes to `object_id`.
+    pub(crate) fn change_entry(&self, event_type: &str, object_id: &str) -> Result<AuditEntry, CommandError> {
+        Ok(AuditEntry {
             ts: self.clock.now(),
             actor_key_id: self.actor()?.key_id,
             event_type: NonEmptyText::new(event_type).map_err(|_| INVALID)?,
-            object_id: Some(object_id),
-            payload_hash,
-        });
-        Ok(())
+            object_id: Some(object_id.to_owned()),
+            payload_hash: Sha256Hex::parse(&hex::encode(Sha256::digest(object_id.as_bytes()))).map_err(|_| INVALID)?,
+        })
     }
 
     fn wants_a_suggestion(
@@ -235,28 +244,40 @@ impl App {
         Ok(known)
     }
 
-    /// The best passages of the organisation's own files on this PC. A tender says what a bidder must hold, which
-    /// proves nothing about this one, so the documents of every tender that this PC knows are left out. Nothing
-    /// says whose document another file is, so the screen asks the Authority to look (G-31).
-    fn own_passages(&self, query: &str, tenders: &BTreeSet<Sha256Hex>) -> Result<Vec<IndexedChunk>, CommandError> {
+    /// The best passages of the organisation's own files on this PC, and the names of the files that would have
+    /// given one but do not name the organisation (FR-106). A tender says what a bidder must hold, which proves
+    /// nothing about this one, so the documents of every tender that this PC knows are left out too.
+    fn own_passages(
+        &self,
+        query: &str,
+        tenders: &BTreeSet<Sha256Hex>,
+    ) -> Result<(Vec<IndexedChunk>, BTreeSet<String>), CommandError> {
         let embedder = self.embedder_client();
-        let by_meaning = embedder
-            .as_ref()
-            .and_then(|client| hybrid_search(self.store.as_ref(), Some(client as &dyn Embedder), query, SEARCHED).ok());
-        let hits = match by_meaning {
-            Some(hits) => hits,
-            None => hybrid_search(self.store.as_ref(), None, query, SEARCHED)?,
+        let by_meaning =
+            embedder.as_ref().and_then(|client| self.find_passages(Some(client as &dyn Embedder), query, tenders).ok());
+        let Passages { found, whose } = match by_meaning {
+            Some(passages) => passages,
+            None => self.find_passages(None, query, tenders)?,
         };
-        let rowids: Vec<i64> = hits.iter().map(|hit| hit.chunk_rowid).collect();
-        let mut chunks = self.store.load_chunks(&rowids)?;
-        let own = rowids.iter().filter_map(|rowid| chunks.remove(rowid));
-        Ok(own.filter(|chunk| !tenders.contains(&chunk.sha256)).take(MAX_CANDIDATES).collect())
+        let (mut own, mut left_out) = (Vec::new(), BTreeSet::new());
+        for (_, chunk) in found.into_iter().filter(|(_, chunk)| !tenders.contains(&chunk.sha256)) {
+            if own.len() == MAX_CANDIDATES {
+                break;
+            }
+            if whose.may_prove(chunk.file_id) {
+                own.push(chunk);
+            } else if whose.of(chunk.file_id) == Ownership::NotOurs {
+                left_out.insert(chunk.file_name);
+            }
+        }
+        Ok((own, left_out))
     }
 
+    /// Whether the files of these passages are in the index as they were. A file that was read again unchanged
+    /// has new passages and its old ID.
     fn still_indexed(&self, passages: &[IndexedChunk]) -> Result<bool, CommandError> {
-        let rowids: Vec<i64> = passages.iter().map(|passage| passage.chunk_rowid).collect();
-        let now = self.store.load_chunks(&rowids)?;
-        Ok(passages.iter().all(|passage| now.get(&passage.chunk_rowid) == Some(passage)))
+        let files = passages.iter().map(|passage| passage.file_id).collect();
+        Ok(self.store.files_where(&files, |_| true)?.len() == files.len())
     }
 }
 
