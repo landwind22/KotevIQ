@@ -18,8 +18,12 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 hex.workspace = true
+# For the vendor's tool, `src/bin/kotev-licence.rs`.
+jiff.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
 proptest.workspace = true
+tempfile.workspace = true

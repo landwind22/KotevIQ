@@ -9,10 +9,11 @@ use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
+use kotev_desktop::licence::LicenceState;
 use kotev_domain::event::{EventBody, OutcomeRecorded};
 use kotev_domain::org::{Package, Role};
 use kotev_domain::tender::Outcome;
-use kotev_licensing::{DeviceHash, Licence, issue};
+use kotev_licensing::{ActivationChallenge, DeviceHash, Licence, issue};
 use kotev_testkit::fixtures::{id, ts};
 
 fn successor_after_loss(team: &mut Team) -> Pc {
@@ -863,6 +864,57 @@ fn c_01_an_extended_licence_lets_the_directory_list_a_sixth_key() {
     }
     let listed = team.authority.app().directory_view().unwrap();
     assert_eq!(listed.devices.iter().filter(|row| row.status == "active").count(), 6);
+}
+
+#[test]
+fn fr_70_the_licence_panel_says_where_the_licence_stands_and_why_a_file_was_refused() {
+    let team = Team::enrolled();
+    let authority = team.authority.app();
+    let vendor = SigningKey::from_seed(&[70; 32]);
+    let vendor_key = vendor.verifying_key();
+    let code = ActivationChallenge::parse(&authority.activation_challenge().unwrap()).unwrap();
+    let file = |licence: Licence, key: &SigningKey| {
+        let path = team.root.path().join("from-the-vendor.licence");
+        std::fs::write(&path, issue(&licence, key).unwrap()).unwrap();
+        authority.install_licence_file_view(&path, &vendor_key)
+    };
+    let good = Licence {
+        licence_id: id::<kotev_domain::ids::Uuid7>(501).into(),
+        org_id: id(5),
+        key_id: code.key_id,
+        device_hash: code.device_hash,
+        package: Package::Extended,
+        expires_at: ts("2028-02-20T00:00:00Z"),
+    };
+    let standing = || {
+        let view = authority.licence_from(Some(&vendor_key)).unwrap();
+        (view.state, view.package)
+    };
+    assert_eq!(authority.licence_from(None).unwrap().state, LicenceState::NoVendorKey);
+    assert_eq!(standing(), (LicenceState::NotInstalled, None));
+
+    let refused = |licence: Licence, key: &SigningKey| file(licence, key).unwrap_err().code;
+    let elsewhere = Licence { device_hash: DeviceHash::of(team.finance_lead.app().device_id()), ..good };
+    let ended = Licence { expires_at: ts("2026-02-20T00:00:00Z"), ..good };
+    assert_eq!(refused(good, &SigningKey::from_seed(&[71; 32])), ErrorCode::LicenceNotGenuine);
+    assert_eq!(refused(elsewhere, &vendor), ErrorCode::LicenceForAnotherPc);
+    assert_eq!(refused(ended, &vendor), ErrorCode::LicenceExpired);
+    let photo = team.root.path().join("photo.jpg");
+    for bytes in [b"not a licence".to_vec(), vec![b' '; 1_000_000]] {
+        std::fs::write(&photo, bytes).unwrap();
+        let error = authority.install_licence_file_view(&photo, &vendor_key).unwrap_err();
+        assert_eq!(error.code, ErrorCode::LicenceUnreadable);
+    }
+    assert_eq!(standing(), (LicenceState::NotInstalled, None), "a refused file changes nothing");
+
+    assert_eq!(file(good, &vendor).unwrap().state, LicenceState::Current);
+    assert_eq!(standing(), (LicenceState::Current, Some(Package::Extended)));
+    let another_vendor = SigningKey::from_seed(&[71; 32]).verifying_key();
+    assert_eq!(authority.licence_from(Some(&another_vendor)).unwrap().state, LicenceState::Refused);
+    team.set_clocks("2028-02-01T00:00:00Z");
+    assert_eq!(standing().0, LicenceState::ExpiresSoon);
+    team.set_clocks("2028-02-20T00:00:00Z");
+    assert_eq!(standing().0, LicenceState::Expired);
 }
 
 #[test]

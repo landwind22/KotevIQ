@@ -7,10 +7,11 @@ import { CodeSymbols, type ErrorCode } from "../../bindings/schema";
 import { useArrival } from "../../shared/arrival";
 import { copyText } from "../../shared/clipboard";
 import { useApi } from "../../shared/core";
+import { LicenceFileButton } from "../../shared/licence-file";
 import { Button } from "../../shared/ui/button";
 import { CodeInput, Field, FileInput, LABEL_TEXT_CLASS, TextArea, TextInput } from "../../shared/ui/field";
 import { BlockedIcon } from "../../shared/ui/icons";
-import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
+import { InlineAlert } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 import { StartOrganisation } from "./StartOrganisation";
 
@@ -254,7 +255,7 @@ export function EnrolScreen() {
       {path === "replace" && (
         <Panel title={t("enrol.replace.title")}>
           <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.replace.body")}</p>
-          <LicenceInstall />
+          <LicenceFileButton />
           <ReplaceForm />
         </Panel>
       )}
@@ -278,36 +279,6 @@ function JoinOrganisation() {
         <PinForm />
       </Panel>
     </>
-  );
-}
-
-function LicenceInstall() {
-  const { t } = useTranslation();
-  const api = useApi();
-  const [notice, setNotice] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  return (
-    <div className="flex flex-col gap-2">
-      <Button
-        type="button"
-        onClick={() => {
-          void api
-            .installLicenceFile()
-            .then((next) => {
-              setProblem(null);
-              if (next) setNotice(next);
-            })
-            .catch(() => {
-              setNotice(null);
-              setProblem(t("enrol.replace.failed"));
-            });
-        }}
-      >
-        {t("operations.gaps.licenceButton")}
-      </Button>
-      <StatusRegion message={notice} />
-      <InlineAlert message={problem} />
-    </div>
   );
 }
 

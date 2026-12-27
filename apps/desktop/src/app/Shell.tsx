@@ -23,6 +23,7 @@ import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/u
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../shared/ui/notice";
 import { RUNS_THE_BID, SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
+import { DiagnosticLog, UpdateNotice, Updates } from "./ThisPcTools";
 
 const STALE_AFTER = 24 * 3_600_000;
 
@@ -414,6 +415,7 @@ export function Shell() {
           <ThemeToggle />
         </header>
         <SyncIntegrityBanner />
+        <UpdateNotice />
         <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 focus:outline-none md:px-6">
           <div className="mx-auto w-full max-w-[var(--shell-max-w)]">
             <Suspense fallback={<ScreenLoading />}>
@@ -444,6 +446,12 @@ function ThisPc() {
       <h2 id={headingId} className="font-medium text-ink-2 text-xs">
         {t("header.thisPc")}
       </h2>
+      <Maintenance title={t("update.title")}>
+        <Updates />
+      </Maintenance>
+      <Maintenance title={t("diagnostics.title")}>
+        <DiagnosticLog />
+      </Maintenance>
       <RepinForm />
       <WipeHeritageIndex />
       <DestroyLocalData />

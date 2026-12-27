@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use hex;
 use kotev_app::ports::LocalPolicy as _;
 use kotev_crypto::VerifyingKey;
 use kotev_domain::ids::WorkpackId;
@@ -18,6 +17,7 @@ use sha2::Digest as _;
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
 use crate::library::{LibraryError, install_signed_bundle};
+use crate::licence::{NO_VENDOR_KEY, vendor_key};
 
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -215,9 +215,9 @@ impl App {
         self.install_library_bundle_view(&bytes, trusted)
     }
 
-    /// FR-94: install a picked bundle under the vendor key named by the environment.
+    /// FR-94: install a picked bundle, which this build's vendor must have signed.
     pub fn install_library_picked_view(&self, path: &Path) -> Result<LibraryInstallView, CommandError> {
-        self.install_library_file_view(path, &vendor_library_key()?)
+        self.install_library_file_view(path, &vendor_key().ok_or(NO_VENDOR_KEY)?)
     }
 
     /// FR-17: search a local mailbox file. The path stays in Rust.
@@ -394,13 +394,6 @@ fn write_handover_file(dir: &Path, handover: &ProvenSetHandover) -> Result<(), C
 fn read_handover_file(dir: &Path) -> Option<ProvenSetView> {
     let bytes = fs::read(dir.join("proven-set-handover.json")).ok()?;
     serde_json::from_slice(&bytes).ok()
-}
-
-fn vendor_library_key() -> Result<VerifyingKey, CommandError> {
-    let raw = std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
-    let bytes = hex::decode(raw.trim()).map_err(|_| INVALID)?;
-    let arr = <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| INVALID)?;
-    VerifyingKey::from_bytes(&arr).map_err(|_| INVALID)
 }
 
 fn library_error(error: LibraryError) -> CommandError {

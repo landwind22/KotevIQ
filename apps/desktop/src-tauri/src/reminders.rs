@@ -46,6 +46,7 @@ use kotev_store::{
 };
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
+use crate::diagnostics::Event;
 use crate::error::CommandError;
 use crate::views::PassView;
 
@@ -158,6 +159,7 @@ impl App {
         );
         let delivered = self.deliver_due(routes, addresses, self.clock.now());
         let found = PassView::of(at, &synced, &delivered);
+        self.diagnostics().record(Event::Pass(found.failure.map(|failure| failure.code)));
         if !self.store_is_sealed() {
             *self.lock_last_clock_offset() = clock_offset;
             *self.lock_last_sync_offline() = offline;
@@ -1959,9 +1961,11 @@ pub(crate) fn run_headless() -> ExitCode {
         .and_then(|config| App::start_headless(&config));
     let app = match started {
         Ok(app) => app,
+        // The window is open and runs the same pass, so this is no failure to note.
         Err(StartError::DataFolderInUse) => return ExitCode::from(DATA_FOLDER_IN_USE),
         Err(_) => return ExitCode::FAILURE,
     };
+    app.diagnostics().record(Event::ReminderRunStarted);
     let routes = app.configured_notification_routes();
     let route_refs: Vec<(Route, &dyn NotificationRoute)> =
         routes.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();

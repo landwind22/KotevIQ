@@ -17,6 +17,7 @@ pub mod analytics;
 pub mod app;
 pub mod app_lock;
 pub mod ceremonies;
+pub mod diagnostics;
 pub mod disk_encryption;
 pub mod enrolment;
 pub mod error;
@@ -24,6 +25,7 @@ pub mod files;
 pub mod gaps;
 pub mod indexer;
 pub mod library;
+pub mod licence;
 pub mod mode_a;
 pub mod mode_b;
 pub mod navigation;
@@ -35,6 +37,7 @@ pub mod reminders;
 pub mod secrets;
 #[cfg(feature = "shell")]
 pub mod shell;
+pub mod updates;
 pub mod views;
 pub mod watch;
 pub mod workpacks;
@@ -47,6 +50,9 @@ pub use error::{CommandError, ErrorCode};
 /// The program: `--deliver-due` runs the headless reminder delivery and exits, anything else
 /// opens the window. Without the `shell` feature there is no window, so that fails.
 pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> ExitCode {
+    if let Some(dir) = reminders::default_data_dir() {
+        diagnostics::record_panics(&dir);
+    }
     if args.into_iter().skip(1).any(|arg| arg == reminders::DELIVER_DUE_FLAG) {
         return reminders::run_headless();
     }

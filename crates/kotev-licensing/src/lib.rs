@@ -8,7 +8,8 @@
 //! [`challenge::ActivationChallenge`]: the key ID and a hash of the device ID (FR-70).
 //!
 //! The vendor's private key is never in this repository. [`licence::issue`] takes it as an
-//! argument, the vendor tool supplies it, and the tests make their own throwaway key.
+//! argument, the vendor's tool `kotev-licence` reads it from a file on the vendor's machine, and
+//! the tests make their own throwaway key.
 
 pub mod challenge;
 pub mod licence;
@@ -16,6 +17,7 @@ pub mod roster;
 
 pub use challenge::{ActivationChallenge, ChallengeError};
 pub use licence::{
-    DeviceHash, Licence, LicenceError, LicenceId, LicenceStanding, MAX_LICENCE_BYTES, VerifiedLicence, issue, verify,
+    DeviceHash, Licence, LicenceError, LicenceId, LicenceStanding, MAX_LICENCE_BYTES, VerifiedLicence, issue,
+    read_accepted, verify,
 };
 pub use roster::KeyRingRoster;

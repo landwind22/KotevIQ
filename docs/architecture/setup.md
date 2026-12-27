@@ -66,7 +66,7 @@ A failed start says why on stderr and in a native message box
 | `key-ring.json` | The organisation key ring on the Authority PC. The same ring is also written, signed, into the shared Work Pack folder so a replacement Authority PC can read revoked keys | `App` |
 | `revoked-keys.json` | The revoked key IDs, signed by the Authority PC. A copy stays in the shared Work Pack folder so a rebuild can keep those keys revoked after both ring files are gone | `App` |
 | `key-ring.accepted` | A local mark that this Authority PC has already read the key ring. After that mark, a shared ring signed by an inactive Authority PC is ignored | `App` |
-| `licence-package` | The licence package last installed on this PC, `core` or `extended`. Directory signing uses it | `App` |
+| `diagnostics.log`, `diagnostics.1.log` | What the app did and what failed, as event names, error codes and versions, with no tender text, file names or people. At 256 KiB the first becomes the second, and the older second is dropped | `diagnostics` |
 | `notification-routes.json` | Reminder route hosts, names, the Android SMS gateway, the USB modem port, and the SMS route order on the Authority PC; a named standby PC also stores a sealed copy without `modem_port`. Passwords stay in the secret store | `App` |
 | `sms-health.json` | Latest SMS gateway and USB modem health check result on the Authority PC (status, check time, and CSQ signal only) | `App` |
 | `calendars/<tender>.ics` | The RFC 5545 calendar file for that tender's deadline and milestones, rewritten after each reminder tick | `App` |

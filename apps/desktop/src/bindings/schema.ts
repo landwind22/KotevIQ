@@ -383,6 +383,12 @@ export const ErrorCode = z.enum([
   "key_not_committed",
   "creation_does_not_open",
   "recovery_pull_failed",
+  "no_vendor_key",
+  "licence_unreadable",
+  "licence_not_genuine",
+  "licence_for_another_pc",
+  "licence_expired",
+  "update_not_genuine",
 ]);
 export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
 
@@ -1064,7 +1070,6 @@ export const OperationsOverview = z.strictObject({
   deadline_confirmed: z.boolean(),
   disk_encryption: DiskEncryptionStatus,
   app_lock: AppLockStatus,
-  activation_challenge: NonEmptyText,
   audit_chain_valid: z.boolean(),
   audit_records_verified: z.int().min(0),
   external_send_count: z.int().min(0),
@@ -1228,6 +1233,27 @@ const LibrarySource = z.strictObject({
   licence: NonEmptyText,
   redistribution: NonEmptyText,
 });
+export const Licence = z.strictObject({
+  state: z.enum(["no_vendor_key", "not_installed", "current", "expires_soon", "expired", "refused"]),
+  package: z.enum(["core", "extended"]).nullable(),
+  expires_at: UtcMillis.nullable(),
+  activation_code: NonEmptyText.nullable(),
+});
+export type Licence = z.infer<typeof Licence>;
+
+export const UpdateOffer = z.strictObject({
+  state: z.enum(["no_server", "up_to_date", "available", "installed"]),
+  current_version: NonEmptyText,
+  version: NonEmptyText.nullable(),
+});
+export type UpdateOffer = z.infer<typeof UpdateOffer>;
+
+export const DiagnosticLog = z.strictObject({
+  app_version: NonEmptyText,
+  os: NonEmptyText,
+  lines: z.array(z.string()),
+});
+
 export const LibraryInstall = z.strictObject({
   version: z.int().min(0),
   sources: z.array(LibrarySource),

@@ -25,6 +25,7 @@ const MAX_FILES_PER_PASS: u32 = 10_000;
 const SQLITE_BATCH_FILES: usize = 25;
 const EMBED_MAX_CHUNKS: usize = 8;
 const EMBED_MAX_CHARS: usize = 6_000;
+const FILL_MAX_CHUNKS: u32 = 256;
 const SUPPORTED_EXTENSIONS: &[&str] = &["txt", "text", "md", "markdown", "docx", "pdf", "xlsx", "pptx", "zip"];
 
 /// True when a Linux battery reports Discharging, so background indexing can pause (UC-03).
@@ -280,7 +281,8 @@ impl FolderIndexer<'_> {
         if chunks.is_empty() {
             return Ok(());
         }
-        let embeddings = embed_sub_batched(self.embedder, &chunks);
+        let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
+        let embeddings = embed_sub_batched(self.embedder, &texts);
         let owned_chunks: Vec<OwnedChunk> = chunks
             .into_iter()
             .zip(embeddings)
@@ -319,7 +321,7 @@ fn resolve_folder_id(rule: &HeritageFolderRule) -> Uuid7 {
     Uuid7::from_parts(ts_ms, &rand)
 }
 
-fn embed_sub_batched(embedder: Option<&dyn Embedder>, chunks: &[kotev_heritage::Chunk]) -> Vec<Option<Vec<f32>>> {
+fn embed_sub_batched(embedder: Option<&dyn Embedder>, chunks: &[&str]) -> Vec<Option<Vec<f32>>> {
     let Some(client) = embedder else {
         return vec![None; chunks.len()];
     };
@@ -329,16 +331,16 @@ fn embed_sub_batched(embedder: Option<&dyn Embedder>, chunks: &[kotev_heritage::
         let mut end = start;
         let mut chars = 0usize;
         while end < chunks.len() && end - start < EMBED_MAX_CHUNKS {
-            let len = chunks[end].text.len();
+            let len = chunks[end].len();
             if end > start && chars.saturating_add(len) > EMBED_MAX_CHARS {
                 break;
             }
             chars = chars.saturating_add(len);
             end += 1;
         }
-        let refs: Vec<&str> = chunks[start..end].iter().map(|c| c.text.as_str()).collect();
-        if let Ok(vecs) = client.embed(&refs)
-            && vecs.len() == refs.len()
+        let batch = &chunks[start..end];
+        if let Ok(vecs) = client.embed(batch)
+            && vecs.len() == batch.len()
         {
             for (offset, vec) in vecs.into_iter().enumerate() {
                 out[start + offset] = Some(vec);
@@ -369,7 +371,28 @@ pub fn index_selected_folders(
         summary: IndexSummary::default(),
     };
     indexer.walk(rules);
-    Ok(indexer.summary)
+    let summary = indexer.summary;
+    if let Some(embedder) = embedder {
+        fill_missing_vectors(store, embedder)?;
+    }
+    Ok(summary)
+}
+
+/// Gives vectors to chunks that were indexed while the local model was not ready, a part on each
+/// pass, because reminders wait for the pass to end. Stops at the first batch with no answer.
+fn fill_missing_vectors(store: &Store, embedder: &dyn Embedder) -> PortResult<()> {
+    let waiting = store.chunks_without_vectors(FILL_MAX_CHUNKS)?;
+    for batch in waiting.chunks(EMBED_MAX_CHUNKS) {
+        let texts: Vec<&str> = batch.iter().map(|(_, text)| text.as_str()).collect();
+        let vectors = embed_sub_batched(Some(embedder), &texts);
+        let answered: Vec<(i64, Vec<f32>)> =
+            batch.iter().zip(vectors).filter_map(|((rowid, _), vector)| Some((*rowid, vector?))).collect();
+        store.add_chunk_vectors(&answered)?;
+        if answered.is_empty() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Re-indexes one changed file when it sits in an allowed folder (E-08).
@@ -495,6 +518,64 @@ mod tests {
         assert_eq!(third.files_indexed, 0);
         let canon_cert = fs::canonicalize(&allowed).unwrap().join("iso_9001.md");
         assert!(store.indexed_file_stamp(&canon_cert.to_string_lossy()).unwrap().is_none());
+    }
+
+    struct Model {
+        answers: bool,
+        asked: std::sync::atomic::AtomicU32,
+    }
+
+    impl Embedder for Model {
+        fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self.answers {
+                Ok(vec![vec![0.5; kotev_store::EMBEDDING_DIM]; texts.len()])
+            } else {
+                Err(kotev_app::ports::PortError::new(kotev_app::ports::PortErrorKind::Unavailable, "model"))
+            }
+        }
+    }
+
+    #[test]
+    fn fr_11_text_read_before_the_local_model_was_ready_gets_its_vectors_on_a_later_pass() {
+        let model = |answers| Model { answers, asked: 0.into() };
+        let asked = |model: &Model| model.asked.load(std::sync::atomic::Ordering::Relaxed);
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..20 {
+            fs::write(root.path().join(format!("iso_{n}.md")), "Valid quality and safety certificate.").unwrap();
+        }
+        let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
+        let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let ids = SeqIds::from(1);
+        let rules = vec![HeritageFolderRule {
+            folder_id: Some(ids.next().to_string()),
+            folder_path: fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned(),
+            rule: FolderRuleKind::Allow,
+            updated_at: now,
+        }];
+        let pass = |embedder: Option<&dyn Embedder>| {
+            index_selected_folders(&store, &rules, None, embedder, &ids, now).unwrap()
+        };
+        let waiting = || store.chunks_without_vectors(100).unwrap();
+
+        assert_eq!(pass(None).files_indexed, 20);
+        let before = waiting();
+        assert_eq!(before.len(), 20);
+        let rated = before[0].0;
+        store.replace_requirement_matches("req", &[(rated, 0.9)]).unwrap();
+
+        let silent = model(false);
+        pass(Some(&silent));
+        assert_eq!(asked(&silent), 1, "a model that does not answer is asked once a pass");
+        assert_eq!(waiting().len(), 20);
+
+        let ready = model(true);
+        assert_eq!(pass(Some(&ready)).files_indexed, 0, "no file is read again");
+        assert_eq!(waiting(), []);
+        assert_eq!(store.requirement_match_count("req").unwrap(), 1, "a match found earlier stays");
+        let calls = asked(&ready);
+        pass(Some(&ready));
+        assert_eq!(asked(&ready), calls, "nothing is left to ask for");
     }
 
     #[cfg(unix)]

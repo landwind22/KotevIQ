@@ -94,6 +94,10 @@ const COMMANDS: &[&str] = &[
     "rename_key",
     "destroy_local_data",
     "install_licence_file",
+    "licence",
+    "diagnostic_log",
+    "check_for_update",
+    "install_update",
     "replace_authority_pc",
     "sms_enabled",
     "set_sms_enabled",
@@ -162,7 +166,21 @@ fn validate_release_updater(
     Ok(())
 }
 
+/// Without the vendor's key an installed app refuses every licence, and nothing on that PC can
+/// put it right.
+#[cfg(feature = "shell")]
+fn validate_release_vendor_key() -> Result<(), Box<dyn std::error::Error>> {
+    let key = std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").unwrap_or_default();
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("release build requires KOTEV_LICENCE_VENDOR_PUBKEY, the 64 hexadecimal characters \
+                    that `kotev-licence public-key` prints"
+            .into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-env-changed=KOTEV_LICENCE_VENDOR_PUBKEY");
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
     let config_raw = std::fs::read_to_string("tauri.conf.json")?;
@@ -181,6 +199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         if std::env::var("PROFILE").as_deref() == Ok("release") {
             validate_release_updater(&base, override_val.as_ref())?;
+            validate_release_vendor_key()?;
         }
         let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;

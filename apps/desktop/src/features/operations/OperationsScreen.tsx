@@ -135,11 +135,6 @@ function SecurityPostureSection({
             {t("operations.externalSends", { n: formatCount(overview.external_send_count, lng) })}
           </dd>
         </div>
-
-        <div className="flex flex-col gap-1 border border-rule bg-paper p-3">
-          <dt className="font-medium text-ink-2 text-xs">{t("operations.challengeLabel")}</dt>
-          <dd className="break-all font-mono text-ink text-xs">{overview.activation_challenge}</dd>
-        </div>
       </dl>
 
       <div className="flex flex-col gap-3 border-rule border-t pt-3">
@@ -791,7 +786,6 @@ function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAut
   const [draft, setDraft] = useState<WinDraft | null>(null);
   const [layout, setLayout] = useState<LayoutCheck | null>(null);
   const [library, setLibrary] = useState<LibraryInstall | null>(null);
-  const [licenceNotice, setLicenceNotice] = useState<string | null>(null);
   const [mailQuery, setMailQuery] = useState("");
   const [mailHits, setMailHits] = useState<MailHit[] | null>(null);
   const [learned, setLearned] = useState<Learning | null>(null);
@@ -876,23 +870,6 @@ function GapsSection({ tenderId, isAuthority, lng }: { tenderId: TenderId; isAut
             {t("operations.gaps.libraryButton")}
           </Button>
         )}
-        {isAuthority && (
-          <Button
-            type="button"
-            onClick={() => {
-              void api
-                .installLicenceFile()
-                .then((next) => {
-                  setErrorMsg(null);
-                  if (next) setLicenceNotice(next);
-                })
-                .catch(fail);
-            }}
-          >
-            {t("operations.gaps.licenceButton")}
-          </Button>
-        )}
-        {licenceNotice !== null && <p className="text-sm">{licenceNotice}</p>}
         {library && (
           <p className="text-sm">
             {t("operations.gaps.libraryInstalled", { version: formatCount(library.version, lng) })}{" "}

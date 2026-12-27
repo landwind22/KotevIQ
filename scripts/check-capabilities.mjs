@@ -22,6 +22,11 @@ const MAIN_ONLY = [
   'save_notification_routes',
   'test_notification_route',
   'check_sms_health',
+  'install_licence_file',
+  'licence',
+  'diagnostic_log',
+  'check_for_update',
+  'install_update',
 ];
 
 function kebab(command) {

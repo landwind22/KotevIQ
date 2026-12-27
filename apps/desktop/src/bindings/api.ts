@@ -15,6 +15,7 @@ import {
   CommandError,
   type DatasetKind,
   type Department,
+  DiagnosticLog,
   DirectoryView,
   type DocId,
   type ErrorCode,
@@ -37,6 +38,7 @@ import {
   LayoutCheck,
   Learning,
   LibraryInstall,
+  Licence,
   type LockAction,
   MailHit,
   MatchRatingAck,
@@ -75,6 +77,7 @@ import {
   type TenderId,
   type TenderOutcome,
   ThisPc,
+  UpdateOffer,
   type VersionId,
   WinDraft,
   WorkPackPlace,
@@ -294,7 +297,11 @@ export interface Api {
   reassignKey(args: { keyId: string; successor: string }): Promise<KeyChange>;
   renameKey(args: { keyId: string; person: string }): Promise<KeyRing>;
   destroyLocalData(args: { confirm: string }): Promise<boolean>;
-  installLicenceFile(): Promise<string | null>;
+  installLicenceFile(): Promise<Licence | null>;
+  licence(): Promise<Licence>;
+  checkForUpdate(): Promise<UpdateOffer>;
+  installUpdate(args: { version: string }): Promise<UpdateOffer>;
+  diagnosticLog(): Promise<z.infer<typeof DiagnosticLog>>;
   replaceAuthorityPc(args: {
     oldDirectory: ArrayBuffer;
     oldCode: string;
@@ -470,7 +477,11 @@ export function createApi(raw: Transport): Api {
     reassignKey: (args) => call(transport, KeyChange, "reassign_key", args),
     renameKey: (args) => call(transport, KeyRing, "rename_key", args),
     destroyLocalData: (args) => call(transport, z.boolean(), "destroy_local_data", args),
-    installLicenceFile: () => call(transport, z.string().nullable(), "install_licence_file"),
+    installLicenceFile: () => call(transport, Licence.nullable(), "install_licence_file"),
+    licence: () => call(transport, Licence, "licence"),
+    checkForUpdate: () => call(transport, UpdateOffer, "check_for_update"),
+    installUpdate: (args) => call(transport, UpdateOffer, "install_update", args),
+    diagnosticLog: () => call(transport, DiagnosticLog, "diagnostic_log"),
     replaceAuthorityPc: (args) =>
       call(transport, SignedDirectory, "replace_authority_pc", {
         oldDirectory: Array.from(new Uint8Array(args.oldDirectory)),

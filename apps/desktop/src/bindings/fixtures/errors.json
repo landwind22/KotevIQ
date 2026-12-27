@@ -78,5 +78,29 @@
   {
     "code": "recovery_pull_failed",
     "message": "The recovery could not read the tender. The keys it took back are kept: run it again."
+  },
+  {
+    "code": "no_vendor_key",
+    "message": "This build of KotevIQ cannot check a licence."
+  },
+  {
+    "code": "licence_unreadable",
+    "message": "This file is not a KotevIQ licence."
+  },
+  {
+    "code": "licence_not_genuine",
+    "message": "KotevIQ's vendor did not sign this licence."
+  },
+  {
+    "code": "licence_for_another_pc",
+    "message": "This licence was issued for another PC."
+  },
+  {
+    "code": "licence_expired",
+    "message": "This licence has expired."
+  },
+  {
+    "code": "update_not_genuine",
+    "message": "This update is not signed by KotevIQ's vendor, so it was not installed."
   }
 ]

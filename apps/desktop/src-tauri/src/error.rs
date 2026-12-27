@@ -49,6 +49,18 @@ pub enum ErrorCode {
     CreationDoesNotOpen,
     /// Recovery: the Work Pack could not be pulled after the keys were taken back.
     RecoveryPullFailed,
+    /// Licence: this build names no vendor, so it can check no licence and no library.
+    NoVendorKey,
+    /// Licence: the file is not a licence this version reads.
+    LicenceUnreadable,
+    /// Licence: the vendor of this build did not sign the file, or it changed after signing.
+    LicenceNotGenuine,
+    /// Licence: genuine, and issued for another PC.
+    LicenceForAnotherPc,
+    /// Licence: genuine, for this PC, and past its last day.
+    LicenceExpired,
+    /// Update: the download does not carry the release signature for the version on offer.
+    UpdateNotGenuine,
 }
 
 /// A failed command, as the interface receives it.
@@ -97,6 +109,12 @@ impl CommandError {
             ErrorCode::RecoveryPullFailed => {
                 "The recovery could not read the tender. The keys it took back are kept: run it again."
             }
+            ErrorCode::NoVendorKey => "This build of KotevIQ cannot check a licence.",
+            ErrorCode::LicenceUnreadable => "This file is not a KotevIQ licence.",
+            ErrorCode::LicenceNotGenuine => "KotevIQ's vendor did not sign this licence.",
+            ErrorCode::LicenceForAnotherPc => "This licence was issued for another PC.",
+            ErrorCode::LicenceExpired => "This licence has expired.",
+            ErrorCode::UpdateNotGenuine => "This update is not signed by KotevIQ's vendor, so it was not installed.",
         };
         Self { code, message }
     }

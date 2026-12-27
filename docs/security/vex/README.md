@@ -5,7 +5,7 @@ does not affect the product.
 
 | Advisory | Component | Why it does not affect the product |
 |---|---|---|
-| [GHSA-rr9w-vmjp-9cg9](GHSA-rr9w-vmjp-9cg9.cdx.json) | `pillow` 13.0.0 | Locked only under optional `docling` and `ocr` extras; no fixed PyPI release exists yet beyond 13.0.0. The worker never imports `PIL` or calls `ImageMath`. |
+| [GHSA-rr9w-vmjp-9cg9](GHSA-rr9w-vmjp-9cg9.cdx.json) | `pillow` 13.0.0 | The installer ships it with the `docling` and `ocr` extras, and `worker/kotev-worker.spec` leaves out `ImageMath`, the affected module. No fixed PyPI release exists yet beyond 13.0.0. |
 
 The four Rust advisories previously accepted on 2026-11-27
 ([ADR-0026](../../adr/ADR-0026-ci-on-github-hosted-runners-for-now.md)) were removed once upgrading

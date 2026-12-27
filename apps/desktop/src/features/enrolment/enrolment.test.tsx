@@ -82,7 +82,7 @@ describe("enrolling a new PC", () => {
     const { core } = await renderApp({ world: unenrolledWorld() });
     await screen.findByRole("heading", { level: 1, name: "Set up this PC" });
     await user.click(screen.getByRole("button", { name: "Replace a lost Authority PC" }));
-    await user.click(screen.getByRole("button", { name: "Choose and install a signed licence" }));
+    await user.click(screen.getByRole("button", { name: "Choose a licence file" }));
     expect(await screen.findByText("Licence installed.")).toBeTruthy();
     expect(core.calls.some((call) => call.command === "install_licence_file")).toBe(true);
   });

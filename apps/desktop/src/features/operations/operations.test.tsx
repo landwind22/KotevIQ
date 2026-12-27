@@ -777,7 +777,6 @@ describe("Operations and governance screen", () => {
       leadApi.reanchor({ tenderId, firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" }),
     ).rejects.toThrow(/not_allowed/);
     await expect(api.wipeHeritageIndex()).resolves.toBe(true);
-    await expect(api.installLicenceFile()).resolves.toBe("Licence installed.");
   });
 
   it("shows a refusal when a remaining gap command fails", async () => {

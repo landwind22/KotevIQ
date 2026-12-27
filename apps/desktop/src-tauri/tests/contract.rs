@@ -27,7 +27,7 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/fixtures").join(format!("{name}.json"))
 }
 
-const ERROR_CODES: [ErrorCode; 20] = [
+const ERROR_CODES: [ErrorCode; 26] = [
     ErrorCode::NotEnrolled,
     ErrorCode::NotAllowed,
     ErrorCode::NotFound,
@@ -48,6 +48,12 @@ const ERROR_CODES: [ErrorCode; 20] = [
     ErrorCode::KeyNotCommitted,
     ErrorCode::CreationDoesNotOpen,
     ErrorCode::RecoveryPullFailed,
+    ErrorCode::NoVendorKey,
+    ErrorCode::LicenceUnreadable,
+    ErrorCode::LicenceNotGenuine,
+    ErrorCode::LicenceForAnotherPc,
+    ErrorCode::LicenceExpired,
+    ErrorCode::UpdateNotGenuine,
 ];
 
 fn pretty(view: &impl Serialize) -> String {

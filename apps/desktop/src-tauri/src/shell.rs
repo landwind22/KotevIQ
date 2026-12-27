@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use kotev_domain::ids::{DeviceId, DocId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
@@ -12,13 +13,17 @@ use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager as _, RunEvent, Runtime, State};
 use tauri_plugin_shell::ShellExt as _;
 use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt as _};
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
+use crate::diagnostics::{Diagnostics, Event, command_name};
 use crate::error::{CommandError, ErrorCode};
+use crate::mode_a::ModelServers;
 use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftReason};
 use crate::navigation::is_app_url;
 use crate::owners::SectionOwnerInput;
 use crate::reminders::{Addresses, NotificationRoutesInput, Routes, WINDOW_TICK, WindowTick, default_data_dir};
+use crate::updates::{UpdateState, UpdateView, names_a_server};
 use crate::views::AttachEvidenceInput;
 
 /// The core every command reaches.
@@ -63,14 +68,24 @@ async fn on_core<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
+    run_on_core(core, App::ensure_unlocked, command).await
+}
+
+/// Asks `gate` first, then runs the command, and notes a failure in the diagnostic log.
+async fn run_on_core<T: Serialize + Send + 'static>(
+    core: State<'_, Core>,
+    gate: fn(&App) -> Result<(), CommandError>,
+    command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
+) -> Result<WireReply, CommandError> {
     let app = core.0.clone();
-    let reply = tauri::async_runtime::spawn_blocking(move || {
-        app.ensure_unlocked()?;
-        command(&app)
-    })
-    .await
-    .map_err(|_| UNAVAILABLE)??;
-    serde_json::to_value(reply).map(WireReply).map_err(|_| INVALID)
+    let name = command_name(&command);
+    let ran = tauri::async_runtime::spawn_blocking(move || {
+        gate(&app)?;
+        command(&app).inspect_err(|failure| {
+            app.diagnostics().record(Event::CommandFailed { command: name, code: failure.code });
+        })
+    });
+    serde_json::to_value(ran.await.map_err(|_| UNAVAILABLE)??).map(WireReply).map_err(|_| INVALID)
 }
 
 /// Runs a passive background-polled command (such as `sync_status`): refuses while locked
@@ -79,14 +94,7 @@ async fn on_core_passive<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
-    let app = core.0.clone();
-    let reply = tauri::async_runtime::spawn_blocking(move || {
-        app.check_unlocked()?;
-        command(&app)
-    })
-    .await
-    .map_err(|_| UNAVAILABLE)??;
-    serde_json::to_value(reply).map(WireReply).map_err(|_| INVALID)
+    run_on_core(core, App::check_unlocked, command).await
 }
 
 /// Runs a passcode-lock command even when the application is currently locked (FR-74).
@@ -94,9 +102,7 @@ async fn on_core_allow_locked<T: Serialize + Send + 'static>(
     core: State<'_, Core>,
     command: impl FnOnce(&App) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<WireReply, CommandError> {
-    let app = core.0.clone();
-    let reply = tauri::async_runtime::spawn_blocking(move || command(&app)).await.map_err(|_| UNAVAILABLE)??;
-    serde_json::to_value(reply).map(WireReply).map_err(|_| INVALID)
+    run_on_core(core, |_| Ok(()), command).await
 }
 
 /// An ID from the web view is text until it parses here.
@@ -1006,6 +1012,106 @@ async fn install_licence_file(window: tauri::WebviewWindow, core: State<'_, Core
 }
 
 #[tauri::command]
+async fn licence(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core_passive(core, App::licence_view).await
+}
+
+#[tauri::command]
+async fn diagnostic_log(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::diagnostic_log_view).await
+}
+
+/// The update the window offered, kept until the person asks for it.
+#[derive(Default)]
+struct OfferedUpdate(Mutex<Option<Update>>);
+
+const UPDATE_CHECK_LIMIT: Duration = Duration::from_secs(20);
+const UPDATE_DOWNLOAD_LIMIT: Duration = Duration::from_mins(20);
+
+/// Asks the update server of this build for a newer version. The request names this version, the
+/// operating system and the processor, and nothing about the organisation.
+#[tauri::command]
+async fn check_for_update(
+    handle: AppHandle,
+    core: State<'_, Core>,
+    offered: State<'_, OfferedUpdate>,
+) -> Result<WireReply, CommandError> {
+    core.0.check_unlocked()?;
+    let found = if names_a_server(handle.config().plugins.0.get("updater")) {
+        newer_version(&handle).await.map_err(|error| update_failure(&core.0, &error))?
+    } else {
+        return reply(&UpdateView::without_an_offer(UpdateState::NoServer));
+    };
+    let view = found.as_ref().map_or_else(
+        || UpdateView::without_an_offer(UpdateState::UpToDate),
+        |update| UpdateView::with(UpdateState::Available, update.version.clone()),
+    );
+    *offered.0.lock().unwrap_or_else(PoisonError::into_inner) = found;
+    reply(&view)
+}
+
+/// Downloads, checks and installs the version the person agreed to. On Windows the installer
+/// takes over: it closes KotevIQ and opens the new version, so this does not return there.
+#[tauri::command]
+async fn install_update(
+    core: State<'_, Core>,
+    offered: State<'_, OfferedUpdate>,
+    version: String,
+) -> Result<WireReply, CommandError> {
+    core.0.ensure_unlocked()?;
+    let agreed = offered.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let update = agreed.filter(|update| update.version == version).ok_or(CommandError::new(ErrorCode::NotFound))?;
+    let installer = update.download(|_, _| {}, || {}).await.map_err(|error| update_failure(&core.0, &error))?;
+    let app = core.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Noted first, because on Windows the next line ends the process.
+        app.diagnostics().record(Event::UpdateInstalled);
+        update.install(installer).map_err(|error| update_failure(&app, &error))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    reply(&UpdateView::with(UpdateState::Installed, version))
+}
+
+async fn newer_version<R: Runtime>(handle: &AppHandle<R>) -> Result<Option<Update>, UpdaterError> {
+    let ending = handle.clone();
+    let updater = handle
+        .updater_builder()
+        .timeout(UPDATE_CHECK_LIMIT)
+        .on_before_exit(move || {
+            end_background(&ending);
+            ending.cleanup_before_exit();
+        })
+        .build()?;
+    let Some(mut update) = updater.check().await? else { return Ok(None) };
+    if update.download_url.scheme() != "https" {
+        return Err(UpdaterError::Network("the installer's address is not HTTPS".to_owned()));
+    }
+    update.timeout = Some(UPDATE_DOWNLOAD_LIMIT);
+    Ok(Some(update))
+}
+
+fn update_failure(app: &App, error: &UpdaterError) -> CommandError {
+    let (why, code) = match error {
+        UpdaterError::Minisign(_)
+        | UpdaterError::Base64(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::MissingSignedVersion
+        | UpdaterError::SignedVersionMismatch { .. } => ("the signature is not valid", ErrorCode::UpdateNotGenuine),
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) | UpdaterError::ReleaseNotFound => {
+            ("the update server did not answer", ErrorCode::Unavailable)
+        }
+        _ => ("the update could not be read or installed", ErrorCode::Unavailable),
+    };
+    app.diagnostics().record(Event::UpdateFailed(why));
+    CommandError::new(code)
+}
+
+fn reply(view: &impl Serialize) -> Result<WireReply, CommandError> {
+    serde_json::to_value(view).map(WireReply).map_err(|_| INVALID)
+}
+
+#[tauri::command]
 async fn replace_authority_pc(
     core: State<'_, Core>,
     old_directory: Vec<u8>,
@@ -1154,6 +1260,7 @@ fn say(message: &str) {
     eprintln!("{message}");
 }
 
+#[expect(clippy::too_many_lines, reason = "a list with one line for each command")]
 fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
         session,
@@ -1244,6 +1351,10 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         rename_key,
         destroy_local_data,
         install_licence_file,
+        licence,
+        diagnostic_log,
+        check_for_update,
+        install_update,
         replace_authority_pc,
         sms_enabled,
         set_sms_enabled,
@@ -1256,32 +1367,62 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
     ])
 }
 
+/// What works beside the window and must end with it.
 struct ShellBackground {
     window_tick: Option<WindowTick>,
     heritage_watch: Option<crate::watch::HeritageWatch>,
+    models: Arc<ModelServers>,
 }
 
 fn start_background(core: &Arc<App>, every: std::time::Duration) -> std::io::Result<ShellBackground> {
     let window_tick = WindowTick::start(core.clone(), every, Routes::new(), Addresses::new())?;
     let heritage_watch = crate::watch::HeritageWatch::start(core.clone()).ok();
-    Ok(ShellBackground { window_tick: Some(window_tick), heritage_watch })
+    Ok(ShellBackground { window_tick: Some(window_tick), heritage_watch, models: Arc::default() })
 }
 
-fn handle_run_event<R: Runtime>(handle: &AppHandle<R>, event: &RunEvent, background: &mut ShellBackground) {
-    if let RunEvent::Exit = event {
-        handle.state::<Sidecars>().stop_all();
-        let mode_a = handle.state::<Mutex<Option<crate::mode_a::ModeAStart>>>();
-        let mut slot = mode_a.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(mut started) = slot.take() {
-            started.stop();
+/// Checks and loads the local models on a thread of their own, because that can take minutes and
+/// the window must not wait for it.
+fn start_local_models(core: Arc<App>, models: Arc<ModelServers>) -> std::io::Result<()> {
+    let load = move || {
+        if let Some(started) = models.start_if_ready(core.data_dir()) {
+            core.diagnostics().record(Event::LocalModels {
+                generator: started.generator_url.is_some(),
+                embedder: started.embedder_url.is_some(),
+            });
+            core.attach_mode_a(started.generator_url, started.embedder_url, started.session_key);
         }
-        if let Some(tick) = background.window_tick.take() {
-            tick.stop();
-        }
-        if let Some(watch) = background.heritage_watch.take() {
-            watch.stop();
-        }
+    };
+    std::thread::Builder::new().name("kotev-local-models".into()).spawn(load).map(drop)
+}
+
+/// Runs before the process ends: when the window closes, and before an update takes over.
+fn end_background<R: Runtime>(handle: &AppHandle<R>) {
+    handle.state::<Sidecars>().stop_all();
+    let background = handle.state::<Mutex<ShellBackground>>();
+    let mut background = background.lock().unwrap_or_else(PoisonError::into_inner);
+    background.models.stop();
+    if let Some(tick) = background.window_tick.take() {
+        tick.stop();
     }
+    if let Some(watch) = background.heritage_watch.take() {
+        watch.stop();
+    }
+}
+
+fn handle_run_event<R: Runtime>(handle: &AppHandle<R>, event: &RunEvent) {
+    if let RunEvent::Exit = event {
+        end_background(handle);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn export_bindings_when_asked(commands: &tauri_specta::Builder<tauri::Wry>) -> Result<(), String> {
+    const BINDINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings/commands.ts");
+    if std::env::var("KOTEV_EXPORT_SPECTA").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let exported = commands.export(specta_typescript::Typescript::default(), BINDINGS);
+    exported.map_err(|error| format!("KotevIQ could not write {BINDINGS}: {error}"))
 }
 
 /// Opens the window. Exits with failure, and says why on stderr and in a message box, when the
@@ -1289,20 +1430,14 @@ fn handle_run_event<R: Runtime>(handle: &AppHandle<R>, event: &RunEvent, backgro
 pub fn run() -> ExitCode {
     let commands = build_commands();
     #[cfg(debug_assertions)]
-    if std::env::var("KOTEV_EXPORT_SPECTA").as_deref() == Ok("1") {
-        const BINDINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings/commands.ts");
-        if let Err(error) = commands.export(specta_typescript::Typescript::default(), BINDINGS) {
-            return refuse(&format!("KotevIQ could not write {BINDINGS}: {error}"));
-        }
+    if let Err(problem) = export_bindings_when_asked(&commands) {
+        return refuse(&problem);
     }
     let core = match start() {
         Ok(core) => core,
         Err(error) => return refuse(&start_failure(&error)),
     };
-    let mode_a = crate::mode_a::start_if_ready(core.data_dir());
-    if let Some(started) = mode_a.as_ref() {
-        core.attach_mode_a(started.generator_url.clone(), started.embedder_url.clone(), started.session_key.clone());
-    }
+    core.diagnostics().record(Event::Started);
     let core = Arc::new(core);
     let built = tauri::Builder::default()
         .plugin(navigation_lock())
@@ -1310,18 +1445,21 @@ pub fn run() -> ExitCode {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Core(core.clone()))
         .manage(Sidecars::default())
+        .manage(OfferedUpdate::default())
         .invoke_handler(commands.invoke_handler())
         .build(tauri::generate_context!());
     let app = match built {
         Ok(app) => app,
         Err(error) => return refuse(&format!("KotevIQ could not open its window: {error}")),
     };
-    let mut background = match start_background(&core, WINDOW_TICK) {
+    let background = match start_background(&core, WINDOW_TICK) {
         Ok(background) => background,
         Err(error) => return refuse(&format!("KotevIQ could not start its sync and reminders: {error}")),
     };
-    app.manage(Mutex::new(mode_a));
-    app.run(move |handle, event| handle_run_event(handle, &event, &mut background));
+    // Without its thread the app keeps its search by words, as on a PC with no local model.
+    let _ = start_local_models(core, background.models.clone());
+    app.manage(Mutex::new(background));
+    app.run(|handle, event| handle_run_event(handle, &event));
     ExitCode::SUCCESS
 }
 
@@ -1329,6 +1467,13 @@ const IN_USE: &str = "KotevIQ is already open on this PC. Use the window that is
                       a reminder run is using KotevIQ's data folder: try again in a minute.";
 
 fn start_failure(error: &StartError) -> String {
+    if let Some(dir) = default_data_dir() {
+        Diagnostics::in_folder(&dir).record(Event::StartRefused(match error {
+            StartError::NoSecretStore => "no secret store",
+            StartError::DataFolderInUse => "the data folder is in use",
+            StartError::Port(refusal) => refusal.context,
+        }));
+    }
     match error {
         StartError::DataFolderInUse => IN_USE.to_owned(),
         _ => format!("KotevIQ did not start: {error}"),
@@ -1559,10 +1704,9 @@ mod tests {
         let tauri_app = tauri::test::mock_builder()
             .manage(Core(app.clone()))
             .manage(Sidecars::default())
-            .manage(Mutex::new(None::<crate::mode_a::ModeAStart>))
             .build(tauri::generate_context!())
             .unwrap();
-        let mut background = start_background(&app, std::time::Duration::from_millis(20)).unwrap();
+        tauri_app.manage(Mutex::new(start_background(&app, std::time::Duration::from_millis(20)).unwrap()));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
             if app.sync_status().unwrap().last_pass.is_some() {
@@ -1571,11 +1715,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(app.sync_status().unwrap().last_pass.is_some(), "WindowTick must run a pass on the shell core");
-        handle_run_event(tauri_app.handle(), &RunEvent::Exit, &mut background);
-        assert!(background.window_tick.is_none());
-        assert!(background.heritage_watch.is_none());
-        handle_run_event(tauri_app.handle(), &RunEvent::Exit, &mut background);
-        assert!(background.window_tick.is_none());
-        assert!(background.heritage_watch.is_none());
+        for _ in 0..2 {
+            handle_run_event(tauri_app.handle(), &RunEvent::Exit);
+            let background = tauri_app.state::<Mutex<ShellBackground>>();
+            let background = background.lock().unwrap();
+            assert!(background.window_tick.is_none());
+            assert!(background.heritage_watch.is_none());
+        }
     }
 }

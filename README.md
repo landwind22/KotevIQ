@@ -206,7 +206,7 @@ What works today, and what does not:
   Authority's PC stops the standby PC from sending. Evidence with no expiry date counts as
   valid for as long as it is attached. The Final Polish check cannot read meaning.
 - **Every specification requirement ID has a test.** `node scripts/requirements-report.mjs`
-  reported 138 of 138 IDs with a test, and 660 tests that carry an ID.
+  reported 138 of 138 IDs with a test, and 712 tests that carry an ID.
 - **The hosted Work Pack API** stores no tender content in the clear and passes its tests, including the real
   client against the real server and the scripted team's PCs syncing through it. It stores a key
   grant only from a device that may grant its epoch, so no member can lock a PC out of a tender

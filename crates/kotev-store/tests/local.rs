@@ -311,6 +311,23 @@ fn fr_86_a_section_is_private_until_its_owner_marks_it_publishable() {
     assert!(!t.store.section_publishable(id(61)).unwrap());
 }
 
+/// Of 100 searches, 95 take less than a second. The first one fills the page cache and is always slow, so
+/// among only 20 searches a single pause of the computer would decide the result.
+#[allow(clippy::print_stderr, reason = "a measurement, shown with --nocapture")]
+fn assert_p95_under_one_second(name: &str, search: impl Fn() -> usize) {
+    let mut samples: Vec<_> = (0..100)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            assert_ne!(search(), 0);
+            started.elapsed()
+        })
+        .collect();
+    samples.sort();
+    let (p95, slowest) = (samples[94], &samples[95..]);
+    eprintln!("{name} search p95 over 200000 chunks: {p95:?}, median {:?}, slowest {slowest:?}", samples[49]);
+    assert!(p95 < std::time::Duration::from_secs(1), "p95 {p95:?}, median {:?}, slowest {slowest:?}", samples[49]);
+}
+
 #[test]
 fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
     let t = temp_store();
@@ -353,17 +370,7 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
             .collect();
         t.store.index_files_batch(&files).unwrap();
     }
-    let mut samples = Vec::with_capacity(20);
-    for _ in 0..20 {
-        let started = std::time::Instant::now();
-        let hits = t.store.keyword_search("ISO 9001 yard", 20).unwrap();
-        samples.push(started.elapsed());
-        assert_ne!(hits.len(), 0);
-    }
-    samples.sort();
-    let p95 = samples[18];
-    eprintln!("keyword search p95 over 200000 chunks: {p95:?}");
-    assert!(p95 < std::time::Duration::from_secs(1), "p95 {p95:?}");
+    assert_p95_under_one_second("keyword", || t.store.keyword_search("ISO 9001 yard", 20).unwrap().len());
 }
 
 fn index_200_000_vector_chunks(store: &Store) {
@@ -414,17 +421,7 @@ fn search_p95_over_200_000_vector_chunks_stays_under_one_second() {
     let t = temp_store();
     index_200_000_vector_chunks(&t.store);
     let query = axis(0);
-    let mut samples = Vec::with_capacity(20);
-    for _ in 0..20 {
-        let started = std::time::Instant::now();
-        let hits = t.store.vector_search(&query, 20).unwrap();
-        samples.push(started.elapsed());
-        assert_ne!(hits.len(), 0);
-    }
-    samples.sort();
-    let p95 = samples[18];
-    eprintln!("vector search p95 over 200000 chunks: {p95:?}");
-    assert!(p95 < std::time::Duration::from_secs(1), "p95 {p95:?}");
+    assert_p95_under_one_second("vector", || t.store.vector_search(&query, 20).unwrap().len());
 }
 
 #[test]

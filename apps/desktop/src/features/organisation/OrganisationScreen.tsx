@@ -11,6 +11,7 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { LicencePanel } from "./LicencePanel";
 import { PeoplePanel } from "./PeoplePanel";
 import { CreateTenderForm, JoinTenderForm } from "./TenderForms";
 import { WorkPackPlacePanel } from "./WorkPackPlacePanel";
@@ -118,6 +119,7 @@ export function OrganisationScreen({ home }: { home: string }) {
       </div>
       {session.role === "authority" && <PeoplePanel />}
       <WorkPackPlacePanel />
+      <LicencePanel />
     </div>
   );
 }

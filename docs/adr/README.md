@@ -73,6 +73,7 @@ it.
 | [ADR-0060](ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md) | The first Authority starts the organisation in the app, and the Work Pack folder is chosen in the window | accepted | lead, not reviewed |
 | [ADR-0061](ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md) | Match a question to its clause by concept and word root, and leave embeddings out | accepted | lead, not reviewed |
 | [ADR-0062](ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md) | A person chooses who owns each section, and a section moves with its work | accepted | lead, not reviewed |
+| [ADR-0063](ADR-0063-a-release-can-be-licensed-updated-and-diagnosed.md) | A release can be licensed, updated and diagnosed | accepted | lead, not reviewed |
 
 ## Write a new record
 

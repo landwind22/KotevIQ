@@ -243,6 +243,13 @@ pub fn verify(
     Ok(VerifiedLicence(licence))
 }
 
+/// What a licence file says, with nothing checked: for a file that [`verify`] accepted when it was
+/// installed and that only the encrypted store has held since. The package an organisation bought
+/// still counts after the licence ends.
+pub fn read_accepted(bytes: &[u8]) -> Result<Licence, LicenceError> {
+    serde_json::from_slice::<LicenceFile>(bytes).map(|file| file.licence).map_err(|_| LicenceError::Malformed)
+}
+
 /// Signs a licence. Only the vendor's tool and the tests call this.
 ///
 /// The vendor's private key is an argument and lives outside this repository. The error

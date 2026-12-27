@@ -22,7 +22,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "unittest", "pytest"],
+    # Pillow ships with Docling and OCR. Its ImageMath has a known crash, and nothing here uses it
+    # (docs/security/vex/GHSA-rr9w-vmjp-9cg9.cdx.json), so the bundle leaves it out.
+    excludes=["tkinter", "unittest", "pytest", "PIL.ImageMath", "PIL._imagingmath"],
     noarchive=False,
 )
 

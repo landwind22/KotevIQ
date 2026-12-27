@@ -62,7 +62,8 @@ Work Pack, its epoch, the device it is sealed to and the device that granted it.
 | Fingerprints | SHA-256 | Section-file fingerprints cover the ciphertext, so they reveal nothing about the draft |
 | The local store | SQLCipher 4.20 on SQLite 3.54.1, AES-256, with a 32-byte random key | See the [data model](../architecture/data-model.md) |
 | The audit log | A SHA-256 hash chain over every entry (C-14) | Any edit breaks the chain |
-| Licences | Ed25519 signature by KotevIQ, bound to one key ID and one device hash | Checked offline |
+| Licences | Ed25519 signature by KotevIQ, bound to one key ID and one device hash | Checked offline, with the public key built into the release |
+| Updates | Ed25519 (minisign) signature by the release key over the installer and its version | An update whose signature does not name the announced version is refused |
 | Recovery kit | Shamir secret sharing, two of three shares | Printed, held by people the client chooses |
 
 The Rust implementations are the RustCrypto crates `chacha20poly1305` 0.11, `x25519-dalek` 3.0
@@ -79,7 +80,7 @@ status of each: no open RustSec advisories on 2026-11-26, and the audit coverage
 | Tender content key | On the PC of the key holder who creates the tender, or on the Authority's PC when it rotates the epoch | Granted to each active device and to the recovery slot. The creator's PC or the Authority's PC grants the key of epoch 1. The Authority's PC grants a later epoch's key to every slot. Any other active PC grants a later key to one slot only, the Authority's PC's own, so a new Authority PC gets the key when its recovery grant is gone ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)). A PC refuses a key from anyone else and reports it. The hosted Work Pack stores a later key's grant from the Authority's device only, and takes the creator's grant of epoch 1 only until the creation event is stored ([ADR-0046](../adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md)). Each PC keeps its copy in the `content_key` table of its encrypted local store. | Devices that were active in the signed directory when that epoch's key was granted |
 | Local store key | On the PC | The OS keystore | That OS user on that PC |
 | Organisation recovery key | On the Authority's PC during set-up | Split into three printed shares. Not stored whole anywhere. Its public half is listed in the signed directory, so any PC can grant a tender key to it. | Any two share holders together |
-| Licence signing key | By KotevIQ | KotevIQ's signing service | KotevIQ. It signs licences, and it cannot decrypt anything. |
+| Licence signing key | By KotevIQ, with `kotev-licence new-key` | A file on an offline KotevIQ machine ([runbook](../runbooks/issue-a-licence.md)) | KotevIQ. It signs licences, and it cannot decrypt anything. |
 | Update signing key and release signing key | By KotevIQ | A CI secret or a key service, separate from the Authenticode certificate | KotevIQ's release process |
 
 KotevIQ never generates, receives or stores an organisation's device keys, content keys, store
@@ -250,6 +251,11 @@ listed in the client's copy of this document.
 Logs carry identifiers, never tender content, file names or paths. Errors carry a kind and a
 fixed message. The repository enforces this with workspace lints and Opengrep rules
 (`.opengrep/rules/logging.yaml`).
+
+The app keeps a diagnostic log in its data folder, in two files of at most 256 KiB each. A line holds
+a time and words fixed when the app was built: an event, a command name, an error code, a version. It
+stays on the PC until the person copies it from **This PC** at the foot of the window
+([ADR-0063](../adr/ADR-0063-a-release-can-be-licensed-updated-and-diagnosed.md)).
 
 ## Standards
 

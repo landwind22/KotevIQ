@@ -100,6 +100,16 @@ export function sameCalendarDay(at: UtcMillis, a: TzName, b: TzName): boolean {
 }
 
 /** A calendar date from a document. It has no zone, so it is laid out at UTC midnight and read back at UTC. */
+/** The last day a licence holds. It ends with that day in UTC, so the instant itself is already the next one. */
+export function formatLastDay(endsAt: UtcMillis, lng: Language): string {
+  return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(endsAt - 1);
+}
+
 export function formatPlainDate(date: PlainDate, lng: Language): string {
   return new Intl.DateTimeFormat(INTL_LOCALE[lng], {
     timeZone: "UTC",

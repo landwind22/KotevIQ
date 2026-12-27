@@ -58,18 +58,19 @@ You need:
 The packages hold a debug build: an optimised build is refused while the updater key in
 `tauri.conf.json` is a placeholder. They are for your own machine; do not hand them out.
 
-1. Install the Tauri CLI that matches the Tauri crates in `Cargo.lock`, once:
+1. Install the interface's dependencies, from the repository root. They include the Tauri CLI:
 
    ```
-   cargo install tauri-cli --version 2.12.6 --locked
+   pnpm install
    ```
 
 2. Build both packages, from `apps/desktop`. The CLI builds the interface first with
-   `pnpm run build`. `--no-sign` skips the updater signature, which needs the release key. The
-   first AppImage build downloads its tools from GitHub, with no checksum check.
+   `pnpm run build`, and `tauri.conf.json` turns on the `shell` feature. `--no-sign` skips the
+   updater signature, which needs the release key. The first AppImage build downloads its tools from
+   GitHub, with no checksum check.
 
    ```
-   cargo tauri build --debug --features shell --bundles deb,appimage --no-sign
+   pnpm exec tauri build --debug --bundles deb,appimage --no-sign
    ```
 
    The packages are in `target/debug/bundle/deb/` and `target/debug/bundle/appimage/` under

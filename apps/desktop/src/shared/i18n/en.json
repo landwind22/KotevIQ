@@ -584,7 +584,6 @@
     "auditValid": "Hash chain verified",
     "auditBroken": "Chain integrity error",
     "externalSends": "External Mode B sends logged: {{n}}",
-    "challengeLabel": "Offline licence activation challenge (FR-70)",
     "lock": {
       "title": "Local application passcode lock (FR-74)",
       "stateReady": "Active ({{min}} min idle timeout)",
@@ -667,7 +666,6 @@
       "draftButton": "Draft win themes from this record",
       "layoutButton": "Check layout against the tender",
       "libraryButton": "Choose and install a signed library bundle",
-      "licenceButton": "Choose and install a signed licence",
       "libraryInstalled": "Library version {{version}} is installed.",
       "mailLabel": "Mailbox search",
       "mailButton": "Choose a mailbox and search",
@@ -1153,5 +1151,63 @@
       "add": "The PC was not added. Check that you pasted the whole text of the keys, then try again."
     },
     "unnamed": "Unnamed {{role}} (…{{id}})"
+  },
+  "licence": {
+    "title": "Licence of this PC",
+    "state": {
+      "no_vendor_key": "Cannot be checked",
+      "not_installed": "No licence yet",
+      "current": "Valid",
+      "expires_soon": "Ends soon",
+      "expired": "Ended",
+      "refused": "Not accepted"
+    },
+    "body": {
+      "no_vendor_key": "This is a test build of KotevIQ. It cannot check a licence, and it allows five people.",
+      "not_installed": "KotevIQ works without a licence for up to five people. For more, or to register this PC, send the vendor the code below and install the file you receive.",
+      "current": "This licence allows {{people}} people. Its last day is {{day}}.",
+      "expires_soon": "This licence allows {{people}} people. Its last day is {{day}}. Send the vendor the code below to renew it.",
+      "expired": "This licence has ended. Your tenders and files stay open. Send the vendor the code below to renew it.",
+      "refused": "The licence on this PC was issued for another PC, or it was changed after the vendor signed it. Send the vendor the code below for a new one."
+    },
+    "choose": "Choose a licence file",
+    "installed": "Licence installed.",
+    "refused": {
+      "no_vendor_key": "This build of KotevIQ cannot check a licence. Install a release version.",
+      "licence_unreadable": "This file is not a KotevIQ licence. Choose the file the vendor sent.",
+      "licence_not_genuine": "The vendor did not sign this licence, or it was changed on the way. Ask the vendor to send it again.",
+      "licence_for_another_pc": "This licence was issued for another PC. Send the vendor the code of this PC.",
+      "licence_expired": "This licence has already ended. Ask the vendor for a new one.",
+      "failed": "KotevIQ could not install the licence. Try again."
+    },
+    "codeTitle": "Code for the vendor",
+    "codeHint": "It holds an ID of your key and a scrambled ID of this PC, and nothing about your work.",
+    "copyCode": "Copy the code",
+    "codeCopied": "Code copied.",
+    "codeCopyFailed": "The code was not copied. Select it and copy it by hand."
+  },
+  "update": {
+    "title": "KotevIQ updates",
+    "available": "KotevIQ {{version}} is ready to install.",
+    "install": "Install {{version}} and restart",
+    "installing": "Installing {{version}}. KotevIQ closes when it is ready…",
+    "state": {
+      "no_server": "This is version {{current}}. It has no update server, so your IT team installs new versions.",
+      "up_to_date": "This is version {{current}}, the newest one.",
+      "available": "This is version {{current}}. Version {{version}} is ready: install it from the top of the window.",
+      "installed": "Version {{version}} is installed. Close KotevIQ and open it again to use it."
+    },
+    "check": "Check for a new version",
+    "checking": "Checking…",
+    "checkFailed": "The update server did not answer. Check the connection and try again.",
+    "installFailed": "The update was not installed. This version still works. Try again later.",
+    "notGenuine": "The update was not installed, because its signature is not the vendor's. Tell your IT team."
+  },
+  "diagnostics": {
+    "title": "Diagnostic log",
+    "body": "What KotevIQ did on this PC and what failed. It holds times, version numbers and error names, and no tender text, file names or people. It stays on this PC unless you copy it.",
+    "copy": "Copy the log",
+    "copied": "Log copied.",
+    "copyFailed": "The log was not copied. Select it and copy it by hand."
   }
 }

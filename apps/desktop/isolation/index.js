@@ -274,6 +274,10 @@ const ARGUMENTS = {
   rename_key: { keyId: isId, person: isNonEmptyShortText },
   destroy_local_data: { confirm: isShortText },
   install_licence_file: {},
+  licence: {},
+  diagnostic_log: {},
+  check_for_update: {},
+  install_update: { version: isNonEmptyShortText },
   replace_authority_pc: {
     oldDirectory: isDirectory,
     oldCode: isShare,

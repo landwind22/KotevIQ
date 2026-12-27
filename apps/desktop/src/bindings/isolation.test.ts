@@ -369,6 +369,10 @@ describe("the isolation hook", () => {
       { cmd: "rename_key", payload: { keyId: docId, person: "Amina HSE" } },
       { cmd: "destroy_local_data", payload: { confirm: "DESTROY" } },
       { cmd: "install_licence_file", payload: {} },
+      { cmd: "licence", payload: {} },
+      { cmd: "diagnostic_log", payload: {} },
+      { cmd: "check_for_update", payload: {} },
+      { cmd: "install_update", payload: { version: "1.2.0" } },
       {
         cmd: "replace_authority_pc",
         payload: {
@@ -546,6 +550,12 @@ describe("the isolation hook", () => {
       { cmd: "revoke_key", payload: { keyId: docId, path: "/home/lead/key" } },
       { cmd: "destroy_local_data", payload: { confirm: "DESTROY", path: "/home/lead/kotev.db" } },
       { cmd: "install_licence_file", payload: { path: "/home/lead/licence.json" } },
+      { cmd: "licence", payload: { path: "/home/lead/licence.json" } },
+      { cmd: "diagnostic_log", payload: { path: "/home/lead/diagnostics.log" } },
+      { cmd: "check_for_update", payload: { endpoint: "https://updates.example" } },
+      { cmd: "install_update", payload: {} },
+      { cmd: "install_update", payload: { version: "" } },
+      { cmd: "install_update", payload: { version: "1.2.0", url: "https://updates.example" } },
       { cmd: "check_sms_health", payload: { path: "/tmp/x" } },
       {
         cmd: "save_notification_routes",

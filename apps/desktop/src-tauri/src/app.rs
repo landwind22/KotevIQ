@@ -61,6 +61,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_passcode};
+use crate::diagnostics::Diagnostics;
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::files::write_atomically;
 use crate::indexer::{IndexSummary, index_selected_folders};
@@ -143,6 +144,13 @@ struct Settings {
     worker_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     require_disk_encryption: Option<bool>,
+}
+
+impl Settings {
+    fn worker(&self) -> Option<WorkerCommand> {
+        let program = self.worker_program.clone()?;
+        Some(WorkerCommand { program, args: self.worker_args.iter().map(Into::into).collect() })
+    }
 }
 
 impl Settings {
@@ -364,6 +372,7 @@ const _: fn() = || {
 /// One PC's KotevIQ.
 #[expect(missing_debug_implementations, reason = "most fields are trait objects with nothing useful to print")]
 pub struct App {
+    diagnostics: Diagnostics,
     data_dir: PathBuf,
     pub(crate) place: Arc<WorkPackPlace>,
     embedder_url: Mutex<Option<String>>,
@@ -468,15 +477,7 @@ impl App {
             .as_ref()
             .and_then(|s| s.generator_url.clone())
             .or_else(|| std::env::var("KOTEV_LLAMA_URL").ok().filter(|v| !v.trim().is_empty()));
-        let worker_command = settings
-            .as_ref()
-            .and_then(|s| {
-                s.worker_program.as_ref().map(|program| WorkerCommand {
-                    program: program.clone(),
-                    args: s.worker_args.iter().map(Into::into).collect(),
-                })
-            })
-            .or_else(discover_bundled_worker);
+        let worker_command = settings.as_ref().and_then(Settings::worker).or_else(discover_bundled_worker);
         let require_disk_encryption = settings.and_then(|s| s.require_disk_encryption).unwrap_or(false);
         if require_disk_encryption && !check_disk_encryption(&config.data_dir, true).encrypted {
             return Err(StartError::Port(PortError::new(
@@ -501,6 +502,7 @@ impl App {
             store.seal_connection()?;
         }
         let app = Self {
+            diagnostics: Diagnostics::in_folder(&config.data_dir),
             data_dir: config.data_dir.clone(),
             place,
             embedder_url: Mutex::new(embedder_url),
@@ -531,19 +533,21 @@ impl App {
             pending_mode_b_preview: Mutex::default(),
             _data_dir_lock_released_after_the_store: data_dir_lock,
         };
-        app.check_env_licence();
+        app.check_licence();
         Ok(app)
     }
 
-    fn check_env_licence(&self) {
+    /// Raises N-14 when this PC's licence is about to run out or has.
+    fn check_licence(&self) {
         if !self.store_is_sealed()
-            && let Some(raw_vendor_key) = std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").ok().filter(|v| !v.is_empty())
-            && let Ok(key_bytes) = hex::decode(raw_vendor_key.trim())
-            && let Ok(arr) = <[u8; 32]>::try_from(key_bytes.as_slice())
-            && let Ok(vendor_key) = VerifyingKey::from_bytes(&arr)
+            && let Some(vendor_key) = crate::licence::vendor_key()
         {
             let _ = self.check_stored_licence(&vendor_key);
         }
+    }
+
+    pub(crate) const fn diagnostics(&self) -> &Diagnostics {
+        &self.diagnostics
     }
 
     /// This PC's public keys, for the Authority to list in the device directory.
@@ -1287,7 +1291,8 @@ impl App {
                 summary: format!("Licence expires in {days_left} days"),
                 created_at: now,
                 acknowledged_at: None,
-                dedupe_key: format!("N-14/{}/{}", verified.licence().licence_id, days_left),
+                // Once at 30 days and once at 7, not once a day.
+                dedupe_key: format!("N-14/{}/{standing:?}", verified.licence().licence_id),
             };
             let _ = self.store.record_in_app_alert(&alert);
         }
@@ -1303,12 +1308,6 @@ impl App {
         match self.verify_licence(bytes, vendor_key) {
             Ok(verified) => {
                 self.store.save_local_licence(bytes, self.clock.now())?;
-                let package = match verified.0.licence().package {
-                    Package::Extended => "extended\n",
-                    Package::Core => "core\n",
-                };
-                crate::files::write_atomically(&self.data_dir.join("licence-package"), package.as_bytes())
-                    .map_err(|_| DATA_DIR_UNAVAILABLE)?;
                 Ok(Ok(verified))
             }
             Err(err) => Ok(Err(err)),
@@ -1323,7 +1322,20 @@ impl App {
         let Some(bytes) = self.store.local_licence()? else {
             return Ok(None);
         };
-        Ok(Some(self.verify_licence(&bytes, vendor_key)))
+        let checked = self.verify_licence(&bytes, vendor_key);
+        if checked == Err(LicenceError::Expired) {
+            let _ = self.store.record_in_app_alert(&InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: None,
+                code: "N-14".to_owned(),
+                recipient_key: self.actor().ok().map(|actor| actor.key_id),
+                summary: "Licence has expired".to_owned(),
+                created_at: self.clock.now(),
+                acknowledged_at: None,
+                dedupe_key: format!("N-14/expired/{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes))),
+            });
+        }
+        Ok(Some(checked))
     }
 
     /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
@@ -1488,7 +1500,7 @@ impl App {
             self.store.reopen_connection(&db_key)?;
             lock.unlock(self.clock.now());
         }
-        self.check_env_licence();
+        self.check_licence();
         Ok(true)
     }
 

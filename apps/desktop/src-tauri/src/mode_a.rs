@@ -2,11 +2,15 @@
 //!
 //! Each server listens on 127.0.0.1, on a port picked for this run, and takes the session key from
 //! the environment. The key never goes on the command line.
+//!
+//! Checking and loading the models takes a minute or more, so the window opens first and the
+//! servers start behind it. Until they answer, drafting and search work without a model.
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use kotev_ai::{API_KEY_ENV, ModelRole, Tier, llama_server_args, model_for, verify_model};
@@ -14,12 +18,11 @@ use kotev_crypto::{Entropy, OsEntropy};
 
 const READY_WAIT: Duration = Duration::from_secs(180);
 
-/// The servers this run started, and the loopback URLs the core should call.
+/// Where the servers of this run answer, and the key they ask for.
 pub struct ModeAStart {
     pub generator_url: Option<String>,
     pub embedder_url: Option<String>,
     pub session_key: String,
-    children: Vec<Child>,
 }
 
 impl std::fmt::Debug for ModeAStart {
@@ -28,85 +31,115 @@ impl std::fmt::Debug for ModeAStart {
             .field("generator_url", &self.generator_url)
             .field("embedder_url", &self.embedder_url)
             .field("session_key", &"redacted")
-            .field("children", &self.children.len())
             .finish()
     }
 }
 
-impl ModeAStart {
-    pub fn stop(&mut self) {
-        for child in &mut self.children {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        self.children.clear();
+/// The model servers of this run. One thread starts them while another may stop them, so a
+/// server is started and noted in one step, and none starts after [`Self::stop`].
+#[derive(Debug, Default)]
+pub struct ModelServers(Mutex<Running>);
+
+#[derive(Debug, Default)]
+struct Running {
+    children: Vec<Child>,
+    stopped: bool,
+}
+
+impl Running {
+    fn stop_where(&mut self, chosen: impl Fn(&Child) -> bool) {
+        self.children.retain_mut(|child| {
+            if chosen(child) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            true
+        });
     }
 }
 
-impl Drop for ModeAStart {
+impl Drop for ModelServers {
     fn drop(&mut self) {
         self.stop();
     }
 }
 
-/// Starts Mode A when `llama-server` and the pinned model files are present. A missing piece leaves
-/// Mode A off, and the core keeps its keyword path.
-pub fn start_if_ready(data_dir: &Path) -> Option<ModeAStart> {
-    let binary = find_llama_server()?;
-    let models = data_dir.join("models");
-    let generation = verified(&models, ModelRole::Generation(Tier::Ram16Gb));
-    let embedding = verified(&models, ModelRole::Embedding);
-    if generation.is_none() && embedding.is_none() {
-        return None;
+impl ModelServers {
+    fn running(&self) -> MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    let session_key = session_key()?;
-    let mut children = Vec::new();
-    let generator_url = generation.and_then(|model| spawn(&binary, &model, &session_key, &mut children));
-    let embedder_url = embedding.and_then(|model| spawn(&binary, &model, &session_key, &mut children));
-    if generator_url.is_none() && embedder_url.is_none() {
-        return None;
+
+    /// Ends every server, and any start under way.
+    pub fn stop(&self) {
+        let mut running = self.running();
+        running.stopped = true;
+        running.stop_where(|_| true);
     }
-    Some(ModeAStart { generator_url, embedder_url, session_key, children })
+
+    /// Starts Mode A when `llama-server` and the pinned model files are present, and returns once
+    /// the servers answer. A missing piece leaves Mode A off, and the core keeps its keyword path.
+    pub fn start_if_ready(&self, data_dir: &Path) -> Option<ModeAStart> {
+        let binary = find_llama_server()?;
+        let models = data_dir.join("models");
+        let generation = verified(&models, ModelRole::Generation(Tier::Ram16Gb));
+        let embedding = verified(&models, ModelRole::Embedding);
+        if generation.is_none() && embedding.is_none() {
+            return None;
+        }
+        let session_key = session_key()?;
+        let generator_url = generation.and_then(|model| self.spawn(&binary, &model, &session_key));
+        let embedder_url = embedding.and_then(|model| self.spawn(&binary, &model, &session_key));
+        if generator_url.is_none() && embedder_url.is_none() {
+            return None;
+        }
+        Some(ModeAStart { generator_url, embedder_url, session_key })
+    }
+
+    fn spawn(&self, binary: &Path, model: &kotev_ai::VerifiedModel, key: &str) -> Option<String> {
+        let port = free_port()?;
+        let mut command = Command::new(binary);
+        command
+            .args(llama_server_args(model, port))
+            .env(API_KEY_ENV, key)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let id = self.start_child(&mut command)?;
+        if self.wait_ready(port, key) {
+            return Some(format!("http://127.0.0.1:{port}/"));
+        }
+        self.running().stop_where(|child| child.id() == id);
+        None
+    }
+
+    fn start_child(&self, command: &mut Command) -> Option<u32> {
+        let mut running = self.running();
+        if running.stopped {
+            return None;
+        }
+        let child = command.spawn().ok()?;
+        let id = child.id();
+        running.children.push(child);
+        Some(id)
+    }
+
+    fn wait_ready(&self, port: u16, key: &str) -> bool {
+        let deadline = Instant::now() + READY_WAIT;
+        while Instant::now() < deadline && !self.running().stopped {
+            if health_ok(port, key) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
+    }
 }
 
 fn verified(models: &Path, role: ModelRole) -> Option<kotev_ai::VerifiedModel> {
     let entry = model_for(role)?;
     let path = models.join(entry.file_name);
     verify_model(entry, &path).ok()
-}
-
-fn spawn(binary: &Path, model: &kotev_ai::VerifiedModel, key: &str, children: &mut Vec<Child>) -> Option<String> {
-    let port = free_port()?;
-    let args = llama_server_args(model, port);
-    let child = Command::new(binary)
-        .args(&args)
-        .env(API_KEY_ENV, key)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    children.push(child);
-    if wait_ready(port, key) {
-        Some(format!("http://127.0.0.1:{port}/"))
-    } else {
-        if let Some(mut failed) = children.pop() {
-            let _ = failed.kill();
-            let _ = failed.wait();
-        }
-        None
-    }
-}
-
-fn wait_ready(port: u16, key: &str) -> bool {
-    let deadline = Instant::now() + READY_WAIT;
-    while Instant::now() < deadline {
-        if health_ok(port, key) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    false
 }
 
 fn health_ok(port: u16, key: &str) -> bool {
@@ -162,7 +195,25 @@ mod tests {
     #[test]
     fn mode_a_stays_off_when_the_model_folder_is_empty() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(start_if_ready(dir.path()).is_none());
+        assert!(ModelServers::default().start_if_ready(dir.path()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mode_a_closing_the_window_ends_a_server_that_is_still_loading_and_lets_no_other_start() {
+        let servers = ModelServers::default();
+        let mut slow = Command::new("sleep");
+        slow.arg("600");
+        std::thread::scope(|scope| {
+            let loading = scope.spawn(|| servers.start_child(&mut slow).is_some() && servers.wait_ready(1, "key"));
+            while servers.running().children.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            servers.stop();
+            assert!(!loading.join().unwrap(), "the wait for the server ends with it");
+        });
+        assert!(servers.running().children.is_empty());
+        assert_eq!(servers.start_child(&mut Command::new("sleep")), None);
     }
 
     #[test]
@@ -175,7 +226,8 @@ mod tests {
         if find_llama_server().is_none() {
             return;
         }
-        let mut started = start_if_ready(&data).expect("models and llama-server are present");
+        let servers = ModelServers::default();
+        let started = servers.start_if_ready(&data).expect("models and llama-server are present");
         let url = started.embedder_url.clone().or(started.generator_url.clone()).expect("a sidecar URL");
         assert!(url.starts_with("http://127.0.0.1:"), "{url}");
         let port: u16 = url.trim_start_matches("http://127.0.0.1:").trim_end_matches('/').parse().unwrap();
@@ -186,7 +238,7 @@ mod tests {
         let mut buf = [0_u8; 32];
         let n = stream.read(&mut buf).unwrap();
         let reply = String::from_utf8_lossy(&buf[..n]);
-        started.stop();
+        servers.stop();
         assert!(
             reply.starts_with("HTTP/1.1 401") || reply.starts_with("HTTP/1.0 401"),
             "llama-server must refuse a request with no key, got {reply}"

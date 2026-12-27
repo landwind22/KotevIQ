@@ -21,6 +21,7 @@ import type {
   EvidenceForm,
   FinalPolish,
   HeritageSearch,
+  Licence,
   ModeBStatus,
   OnlineDraftReason,
   OperationsOverview,
@@ -35,6 +36,7 @@ import type {
   SyncStatus,
   TenderOutcome,
   ThisPc,
+  UpdateOffer,
   WorkPackPlace,
   WorkpackSummary,
 } from "./schema";
@@ -119,6 +121,12 @@ export interface MemoryWorld {
   place?: z.input<typeof WorkPackPlace>;
   /** What the folder picker answers: a folder's name, or null when the person cancels. */
   pickedFolder?: string | null;
+  /** This PC's licence, what choosing a file leads to, and what the update server offers. */
+  licence?: z.input<typeof Licence>;
+  pickedLicence?: z.input<typeof Licence> | ErrorCode | null;
+  update?: z.input<typeof UpdateOffer> | ErrorCode;
+  updateRefusal?: ErrorCode;
+  diagnosticLines?: string[];
   heritageWiped?: boolean;
   destroyed?: boolean;
   keyRing?: {
@@ -593,7 +601,6 @@ export function sampleWorld(): MemoryWorld {
       deadline_confirmed: theTender.confirmed !== null,
       disk_encryption: { encrypted: true, method: "LUKS/dm-crypt", enforced: false },
       app_lock: { configured: false, locked: false, timeout_minutes: 15 },
-      activation_challenge: "KOTEV-7H29-8P4M-9X1Q-4T8N-2B6R-5C3W-1D9J-6F4K-3L7P-8M2S-9V5Z",
       audit_chain_valid: true,
       audit_records_verified: 42,
       external_send_count: 0,
@@ -795,6 +802,17 @@ const NEEDS_ENROLMENT = new Set([
   "test_notification_route",
   "check_sms_health",
 ]);
+/** This PC's licence in the sample world, in each state the core can report. */
+export function sampleLicence(state: z.input<typeof Licence>["state"]): z.input<typeof Licence> {
+  const holds = state === "current" || state === "expires_soon" || state === "expired";
+  return {
+    state,
+    package: holds ? "core" : null,
+    expires_at: holds ? Date.UTC(2028, 0, 1) : null,
+    activation_code: "KOTEV-7H29-8P4M-9X1Q-4T8N-2B6R-5C3W-1D9J-6F4K-3L7P-8M2S-9V5Z",
+  };
+}
+
 const refusal = (code: ErrorCode) => ({ code, message: `The core refused: ${code}` });
 
 const SAMPLE_KIT = [
@@ -2560,9 +2578,28 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     },
     rename_key: (args) => handleRenameKey(world, args),
     install_licence_file: () => {
-      if (!world.enrolment && world.session.role !== "authority") throw refusal("not_allowed");
-      return "Licence installed.";
+      const picked = world.pickedLicence === undefined ? sampleLicence("current") : world.pickedLicence;
+      if (typeof picked === "string") throw refusal(picked);
+      if (picked !== null) world.licence = picked;
+      return picked;
     },
+    licence: () => world.licence ?? sampleLicence("not_installed"),
+    check_for_update: () => {
+      const offer = world.update ?? { state: "no_server", current_version: "0.1.0", version: null };
+      if (typeof offer === "string") throw refusal(offer);
+      return offer;
+    },
+    install_update: (args) => {
+      if (world.updateRefusal) throw refusal(world.updateRefusal);
+      const version = String(args?.version);
+      world.update = { state: "installed", current_version: "0.1.0", version };
+      return world.update;
+    },
+    diagnostic_log: () => ({
+      app_version: "0.1.0",
+      os: "windows",
+      lines: world.diagnosticLines ?? ["2027-02-01T08:00:00Z started 0.1.0 on windows"],
+    }),
     replace_authority_pc: (args) => {
       const first = String(args?.firstShare ?? "");
       const second = String(args?.secondShare ?? "");

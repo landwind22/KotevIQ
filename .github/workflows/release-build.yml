@@ -34,6 +34,7 @@ jobs:
         env:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
           TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
+          KOTEV_LICENCE_VENDOR_PUBKEY: ${{ secrets.KOTEV_LICENCE_VENDOR_PUBKEY }}
         run: |
           missing=0
           need() { [ -e "$1" ] || { echo "::error::Missing $1: $2"; missing=1; }; }
@@ -45,6 +46,11 @@ jobs:
             || { echo "::error::Missing TAURI_UPDATER_PUBKEY secret in release environment"; missing=1; }
           [[ "$TAURI_UPDATER_ENDPOINT" == https://* ]] \
             || { echo "::error::Missing or non-HTTPS TAURI_UPDATER_ENDPOINT secret"; missing=1; }
+          [[ "$KOTEV_LICENCE_VENDOR_PUBKEY" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error::KOTEV_LICENCE_VENDOR_PUBKEY is not the output of kotev-licence public-key"; missing=1; }
+          version="$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
+          [ "v$version" = "$GITHUB_REF_NAME" ] \
+            || { echo "::error::The tag is $GITHUB_REF_NAME and tauri.conf.json says $version"; missing=1; }
           exit "$missing"
       - name: Set deterministic SOURCE_DATE_EPOCH
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
@@ -88,6 +94,7 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
           TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
           WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+          KOTEV_LICENCE_VENDOR_PUBKEY: ${{ secrets.KOTEV_LICENCE_VENDOR_PUBKEY }}
         run: |
           node -e '
             const cfg = {

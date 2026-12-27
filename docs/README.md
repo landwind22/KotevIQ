@@ -45,6 +45,8 @@ product cannot be installed and run end to end.
 - [How to respond when a laptop is lost or a key holder leaves](runbooks/lost-or-departed-laptop.md).
 - [How to replace the Authority's PC](runbooks/replace-the-authority-pc.md).
 - [How to recover with the recovery kit](runbooks/recover-with-the-recovery-kit.md).
+- [How to issue a licence](runbooks/issue-a-licence.md), for the vendor.
+- [How to publish a release](runbooks/publish-a-release.md), for the vendor.
 - [How to pin a model](runbooks/pin-a-model.md) so the app will load it.
 - [How to change a key holder's role](runbooks/change-a-key-holders-role.md).
 - [How to delete a tender early](runbooks/delete-a-tender-early.md), with two shares of the

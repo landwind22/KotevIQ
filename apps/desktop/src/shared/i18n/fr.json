@@ -584,7 +584,6 @@
     "auditValid": "Chaîne d’empreintes vérifiée",
     "auditBroken": "Erreur d’intégrité de chaîne",
     "externalSends": "Envois externes Mode B journalisés : {{n}}",
-    "challengeLabel": "Défi d’activation de licence hors ligne (FR-70)",
     "lock": {
       "title": "Verrouillage local par code secret (FR-74)",
       "stateReady": "Actif (délai d’inactivité {{min}} min)",
@@ -667,7 +666,6 @@
       "draftButton": "Rédiger les thèmes de gain à partir de ce dossier",
       "layoutButton": "Vérifier la mise en page selon l’appel d’offres",
       "libraryButton": "Choisir et installer un lot de bibliothèque signé",
-      "licenceButton": "Choisir et installer une licence signée",
       "libraryInstalled": "La bibliothèque version {{version}} est installée.",
       "mailLabel": "Recherche dans la boîte aux lettres",
       "mailButton": "Choisir une boîte et rechercher",
@@ -1153,5 +1151,63 @@
       "add": "Le PC n’a pas été ajouté. Vérifiez que vous avez collé tout le texte des clés, puis réessayez."
     },
     "unnamed": "{{role}} sans nom (…{{id}})"
+  },
+  "licence": {
+    "title": "Licence de ce PC",
+    "state": {
+      "no_vendor_key": "Vérification impossible",
+      "not_installed": "Pas encore de licence",
+      "current": "Valide",
+      "expires_soon": "Se termine bientôt",
+      "expired": "Terminée",
+      "refused": "Non acceptée"
+    },
+    "body": {
+      "no_vendor_key": "Cette version de KotevIQ sert aux essais. Elle ne peut pas vérifier de licence et permet cinq personnes.",
+      "not_installed": "KotevIQ fonctionne sans licence jusqu’à cinq personnes. Au-delà, ou pour enregistrer ce PC, envoyez le code ci-dessous à l’éditeur et installez le fichier reçu.",
+      "current": "Cette licence permet {{people}} personnes. Son dernier jour est le {{day}}.",
+      "expires_soon": "Cette licence permet {{people}} personnes. Son dernier jour est le {{day}}. Envoyez le code ci-dessous à l’éditeur pour la renouveler.",
+      "expired": "Cette licence est terminée. Vos appels d’offres et vos fichiers restent ouverts. Envoyez le code ci-dessous à l’éditeur pour la renouveler.",
+      "refused": "La licence de ce PC a été émise pour un autre PC, ou modifiée après sa signature par l’éditeur. Envoyez le code ci-dessous à l’éditeur pour en obtenir une nouvelle."
+    },
+    "choose": "Choisir un fichier de licence",
+    "installed": "Licence installée.",
+    "refused": {
+      "no_vendor_key": "Cette version de KotevIQ ne peut pas vérifier de licence. Installez une version publiée.",
+      "licence_unreadable": "Ce fichier n’est pas une licence KotevIQ. Choisissez le fichier envoyé par l’éditeur.",
+      "licence_not_genuine": "L’éditeur n’a pas signé cette licence, ou elle a été modifiée en chemin. Demandez-lui de l’envoyer de nouveau.",
+      "licence_for_another_pc": "Cette licence a été émise pour un autre PC. Envoyez à l’éditeur le code de ce PC.",
+      "licence_expired": "Cette licence est déjà terminée. Demandez-en une nouvelle à l’éditeur.",
+      "failed": "KotevIQ n’a pas pu installer la licence. Réessayez."
+    },
+    "codeTitle": "Code pour l’éditeur",
+    "codeHint": "Il contient un identifiant de votre clé et un identifiant brouillé de ce PC, et rien sur votre travail.",
+    "copyCode": "Copier le code",
+    "codeCopied": "Code copié.",
+    "codeCopyFailed": "Le code n’a pas été copié. Sélectionnez-le et copiez-le à la main."
+  },
+  "update": {
+    "title": "Mises à jour de KotevIQ",
+    "available": "KotevIQ {{version}} est prêt à être installé.",
+    "install": "Installer {{version}} et redémarrer",
+    "installing": "Installation de {{version}}. KotevIQ se ferme quand tout est prêt…",
+    "state": {
+      "no_server": "Version {{current}}. Elle n’a pas de serveur de mise à jour : votre équipe informatique installe les nouvelles versions.",
+      "up_to_date": "Version {{current}}, la plus récente.",
+      "available": "Version {{current}}. La version {{version}} est prête : installez-la depuis le haut de la fenêtre.",
+      "installed": "La version {{version}} est installée. Fermez KotevIQ et rouvrez-le pour l’utiliser."
+    },
+    "check": "Chercher une nouvelle version",
+    "checking": "Recherche…",
+    "checkFailed": "Le serveur de mise à jour n’a pas répondu. Vérifiez la connexion et réessayez.",
+    "installFailed": "La mise à jour n’a pas été installée. Cette version fonctionne toujours. Réessayez plus tard.",
+    "notGenuine": "La mise à jour n’a pas été installée, car sa signature n’est pas celle de l’éditeur. Prévenez votre équipe informatique."
+  },
+  "diagnostics": {
+    "title": "Journal de diagnostic",
+    "body": "Ce que KotevIQ a fait sur ce PC et ce qui a échoué. Il contient des heures, des numéros de version et des noms d’erreur, sans texte d’appel d’offres, nom de fichier ni nom de personne. Il reste sur ce PC, sauf si vous le copiez.",
+    "copy": "Copier le journal",
+    "copied": "Journal copié.",
+    "copyFailed": "Le journal n’a pas été copié. Sélectionnez-le et copiez-le à la main."
   }
 }

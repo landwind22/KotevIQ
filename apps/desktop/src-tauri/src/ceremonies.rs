@@ -22,7 +22,6 @@ const KEY_RING_PURPOSE: &str = "KotevIQ/key-ring/v1";
 const KEY_RING_ACCEPTED: &str = "key-ring.accepted";
 pub(crate) const REVOKED_KEYS_FILE: &str = "revoked-keys.json";
 const REVOKED_KEYS_PURPOSE: &str = "KotevIQ/revoked-keys/v1";
-const LICENCE_PACKAGE_FILE: &str = "licence-package";
 
 use crate::app::{App, keep_code, keep_from_code};
 use crate::error::{CommandError, ErrorCode};
@@ -473,14 +472,8 @@ impl App {
     }
 
     pub(crate) fn package_for_signing(&self) -> Result<Package, CommandError> {
-        let path = self.data_dir().join(LICENCE_PACKAGE_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(text) if text.trim() == "extended" => Ok(Package::Extended),
-            Ok(text) if text.trim() == "core" => Ok(Package::Core),
-            Ok(_) => Err(INVALID),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Package::Core),
-            Err(_) => Err(CommandError::from(crate::app::DATA_DIR_UNAVAILABLE)),
-        }
+        let Some(accepted) = self.store.local_licence()? else { return Ok(Package::Core) };
+        kotev_licensing::read_accepted(&accepted).map(|licence| licence.package).map_err(|_| INVALID)
     }
 
     fn require_shared_folder(&self) -> Result<(), CommandError> {
@@ -588,20 +581,6 @@ impl App {
         self.read_shared_key_ring(self.bootstrap_allowed()).ok().flatten()
     }
 
-    /// Installs a signed licence chosen on this PC. The window never sees the path.
-    pub fn install_licence_picked_view(&self, path: &Path) -> Result<String, CommandError> {
-        let bytes = std::fs::read(path).map_err(|_| INVALID)?;
-        let raw =
-            std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
-        let key_bytes = hex::decode(raw.trim()).map_err(|_| INVALID)?;
-        let arr = <[u8; 32]>::try_from(key_bytes.as_slice()).map_err(|_| INVALID)?;
-        let vendor = kotev_crypto::VerifyingKey::from_bytes(&arr).map_err(|_| INVALID)?;
-        match self.install_licence(&bytes, &vendor).map_err(CommandError::from)? {
-            Ok(_) => Ok("Licence installed.".to_owned()),
-            Err(_) => Err(INVALID),
-        }
-    }
-
     /// Destroys this PC's local data by deleting the store key and the store file.
     pub fn destroy_local_data_view(&self, confirm: &str) -> Result<bool, CommandError> {
         if confirm != "DESTROY" {
@@ -628,7 +607,6 @@ impl App {
             KEY_RING_ACCEPTED,
             REVOKED_KEYS_FILE,
             "notification-routes.json",
-            LICENCE_PACKAGE_FILE,
         ] {
             let path = self.data_dir().join(file);
             match std::fs::remove_file(&path) {
@@ -637,6 +615,7 @@ impl App {
                 Err(_) => return Err(CommandError::from(crate::app::DATA_DIR_UNAVAILABLE)),
             }
         }
+        self.diagnostics().destroy().map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
         Ok(true)
     }
 

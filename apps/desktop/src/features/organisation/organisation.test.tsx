@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import { ids, leadWorld, type MemoryWorld, sampleWorld } from "../../bindings/memory";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ids, leadWorld, type MemoryWorld, sampleLicence, sampleWorld } from "../../bindings/memory";
+import { type ErrorCode, Licence } from "../../bindings/schema";
 import type { Language } from "../../shared/i18n/format";
 import { answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
@@ -38,6 +39,8 @@ function firstDay(): MemoryWorld {
   };
   return world;
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("the organisation", () => {
   it("uc_13_the_first_day_leads_from_an_empty_home_to_the_screen_that_takes_the_documents", async () => {
@@ -239,5 +242,64 @@ describe("the organisation", () => {
     const sent = core.calls.find((call) => call.command === "create_workpack")?.args;
     expect(sent?.owners).toContainEqual({ department: "hse", keyId: ids.key.finance });
     expect(sent?.owners).toContainEqual({ department: "qa_qc", keyId: ids.key.qaqc });
+  });
+});
+
+describe("the licence of this PC", () => {
+  const licencePanel = (name = "Licence of this PC") => screen.findByRole("region", { name });
+
+  it("fr_70_the_authority_sends_the_code_and_installs_the_licence_that_comes_back", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: ORG });
+    const panel = await licencePanel();
+    expect(within(panel).getByText("No licence yet")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Copy the code" }));
+    expect(await within(panel).findByText("Code copied.")).toBeTruthy();
+    expect(await navigator.clipboard.readText()).toBe(sampleLicence("not_installed").activation_code);
+
+    await user.click(within(panel).getByRole("button", { name: "Choose a licence file" }));
+    expect(await within(panel).findByText("Licence installed.")).toBeTruthy();
+    expect(within(panel).getByText("Valid")).toBeTruthy();
+    // It ends as 1 January begins in UTC, so the last day is the one before.
+    expect(within(panel).getByText("This licence allows 5 people. Its last day is 31 December 2027.")).toBeTruthy();
+  });
+
+  it("fr_70_a_refused_licence_file_says_why_and_leaves_the_licence_as_it_was", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.licence = sampleLicence("expires_soon");
+    await renderApp({ world, path: ORG });
+    const panel = await licencePanel();
+    const refusals: [ErrorCode, RegExp][] = [
+      ["licence_unreadable", /This file is not a KotevIQ licence/],
+      ["licence_not_genuine", /The vendor did not sign this licence/],
+      ["licence_for_another_pc", /This licence was issued for another PC/],
+      ["licence_expired", /This licence has already ended/],
+      ["unavailable", /KotevIQ could not install the licence/],
+    ];
+    for (const [code, reason] of refusals) {
+      world.pickedLicence = code;
+      await user.click(within(panel).getByRole("button", { name: "Choose a licence file" }));
+      expect(await within(panel).findByText(reason)).toBeTruthy();
+      expect(within(panel).getByText("Ends soon")).toBeTruthy();
+    }
+    world.pickedLicence = null;
+    await user.click(within(panel).getByRole("button", { name: "Choose a licence file" }));
+    await waitFor(() => expect(within(panel).queryByText(/KotevIQ could not install the licence/)).toBeNull());
+  });
+
+  it("every_state_of_the_licence_passes_axe_and_is_translated", async () => {
+    for (const state of Licence.shape.state.options) {
+      for (const language of ["en", "fr"] as const) {
+        const world = sampleWorld();
+        world.licence = sampleLicence(state);
+        const { missingKeys, unmount } = await renderApp({ world, path: ORG, language });
+        const panel = await licencePanel(language === "en" ? undefined : "Licence de ce PC");
+        expect(within(panel).queryAllByRole("button")).toHaveLength(state === "no_vendor_key" ? 0 : 2);
+        await expectNoAxeViolations();
+        expect(missingKeys).toEqual([]);
+        unmount();
+      }
+    }
   });
 });

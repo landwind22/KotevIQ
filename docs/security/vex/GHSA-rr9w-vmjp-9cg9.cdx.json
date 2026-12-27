@@ -3,7 +3,7 @@
   "specVersion": "1.7",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-25T00:00:00Z"
+    "timestamp": "2026-12-26T00:00:00Z"
   },
   "vulnerabilities": [
     {
@@ -15,8 +15,8 @@
       "description": "Pillow ImageMath integer division and modulo (DIV_I and MOD_I) can trigger a SIGFPE hardware exception on INT32_MIN with -1 (CVE-2026-137940). No fixed PyPI release exists yet beyond 13.0.0.",
       "analysis": {
         "state": "not_affected",
-        "justification": "code_not_reachable",
-        "detail": "pillow 13.0.0 is in worker/uv.lock only under optional docling and ocr extras, never installed in the base standard-library worker. KotevIQ's worker never imports PIL or calls ImageMath integer division or modulo. Review and delete when pillow ships a fixed release on PyPI."
+        "justification": "code_not_present",
+        "detail": "The Windows installer ships pillow 13.0.0, because its worker is built with the docling and ocr extras. worker/kotev-worker.spec leaves out PIL.ImageMath and PIL._imagingmath, the only modules with the affected operations. On 2026-12-26 a search of the 157 locked packages that have a Windows or pure-Python wheel found no use of ImageMath outside Pillow itself. Review and delete when pillow ships a fixed release on PyPI."
       },
       "affects": [
         {

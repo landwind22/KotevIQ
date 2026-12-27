@@ -300,6 +300,45 @@ impl Store {
         })
     }
 
+    /// Chunks that only a word search finds, because no local model ran when their file was read.
+    pub fn chunks_without_vectors(&self, limit: u32) -> PortResult<Vec<(i64, String)>> {
+        self.with_read_conn(|conn| {
+            // sqlite-vec keeps its row IDs in this ordinary table. Asking `chunk_vec` itself
+            // would load every stored vector.
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT chunk_rowid, text FROM chunk
+                     WHERE chunk_rowid NOT IN (SELECT rowid FROM chunk_vec_rowids) ORDER BY chunk_rowid LIMIT ?1",
+                )
+                .map_err(db("find chunks without vectors"))?;
+            let rows = stmt
+                .query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(db("find chunks without vectors"))?;
+            rows.collect::<Result<_, _>>().map_err(db("find chunks without vectors"))
+        })
+    }
+
+    /// Gives indexed chunks their vectors. The chunks keep their rows, so the matches found in
+    /// them and the ratings people gave stay. A chunk that has gone since is passed over.
+    pub fn add_chunk_vectors(&self, vectors: &[(i64, Vec<f32>)]) -> PortResult<()> {
+        for (_, embedding) in vectors {
+            check_embedding(embedding)?;
+        }
+        self.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("add chunk vectors"))?;
+            for (chunk_rowid, embedding) in vectors {
+                tx.execute(
+                    "INSERT INTO chunk_vec (rowid, embedding)
+                     SELECT chunk_rowid, ?2 FROM chunk WHERE chunk_rowid = ?1
+                       AND chunk_rowid NOT IN (SELECT rowid FROM chunk_vec_rowids)",
+                    rusqlite::params![chunk_rowid, vector_blob(embedding)],
+                )
+                .map_err(db("add chunk vectors"))?;
+            }
+            tx.commit().map_err(db("add chunk vectors"))
+        })
+    }
+
     /// How many match rows one requirement holds.
     pub fn requirement_match_count(&self, req_id: &str) -> PortResult<u32> {
         self.with_read_conn(|conn| {
