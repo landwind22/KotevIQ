@@ -9,10 +9,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kotev_app::ports::{
     LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult, ReadinessCalculator as _,
@@ -115,6 +116,9 @@ pub type Routes = Vec<(Route, Arc<dyn NotificationRoute>)>;
 /// How often the window runs a pass: the deadline engine's own one-minute tick.
 pub const WINDOW_TICK: Duration = Duration::from_secs(60);
 
+/// How long the end of the window waits for the indexer.
+const INDEXING_GRACE: Duration = Duration::from_secs(2);
+
 const _: () = assert!(WINDOW_TICK.as_secs() * 1000 < LATE_AFTER_MS.unsigned_abs());
 
 /// Reminder layer 3 while the window is open (ADR-0047): one pass when it starts and one every
@@ -129,19 +133,30 @@ impl WindowTick {
     pub fn start(app: Arc<App>, every: Duration, routes: Routes, addresses: Addresses) -> io::Result<Self> {
         let (stop_when_dropped, stopped) = mpsc::channel::<()>();
         let thread = thread::Builder::new().name("kotev-window-tick".into()).spawn(move || {
+            let closing = Arc::new(AtomicBool::new(false));
+            let mut indexing: Option<JoinHandle<()>> = None;
             loop {
                 if app.check_unlocked().is_ok() {
                     let owned = if routes.is_empty() { app.configured_notification_routes() } else { routes.clone() };
                     let live: Vec<(Route, &dyn NotificationRoute)> =
                         owned.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
                     app.pass(&live, &addresses);
-                    if !crate::indexer::indexing_paused_on_battery() && !app.user_recently_active() {
-                        let _ = app.index_heritage_folders();
+                    // On a thread of its own, because one long PDF takes minutes and a reminder must not wait.
+                    if indexing.as_ref().is_none_or(JoinHandle::is_finished) {
+                        let (app, closing) = (Arc::clone(&app), Arc::clone(&closing));
+                        let index = move || drop(app.index_heritage_folders_while_idle(&closing));
+                        indexing = thread::Builder::new().name("kotev-indexing".into()).spawn(index).ok();
                     }
                 }
                 if stopped.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
                     break;
                 }
+            }
+            // The run ends after the file it reads. The end of the process cuts a longer one off.
+            closing.store(true, Ordering::Relaxed);
+            let give_up = Instant::now() + INDEXING_GRACE;
+            while indexing.as_ref().is_some_and(|run| !run.is_finished()) && Instant::now() < give_up {
+                thread::sleep(Duration::from_millis(5));
             }
         })?;
         Ok(Self { stop_when_dropped, thread })

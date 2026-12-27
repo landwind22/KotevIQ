@@ -1354,7 +1354,7 @@ function handleIngestDocument(world: MemoryWorld, args: Record<string, unknown> 
     });
   }
   recomputeWorldReadiness(world);
-  return { doc_id: docId, file_name: fileName, requirements_added: added, superseded_count: 0 };
+  return { doc_id: docId, file_name: fileName, requirements_added: added, superseded_count: 0, pages_unreadable: 0 };
 }
 
 function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> | undefined) {

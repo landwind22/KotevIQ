@@ -63,6 +63,7 @@ COPY apps/desktop ./apps/desktop
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "${WORKER_EXTRAS}" = "1" ]; then \
+      uv run --directory worker --frozen --no-dev --all-extras --group packaging python fetch_models.py && \
       uv run --directory worker --frozen --no-dev --all-extras --group packaging \
         pyinstaller --clean --noconfirm kotev-worker.spec; \
     else \

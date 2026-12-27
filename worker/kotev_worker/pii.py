@@ -6,6 +6,7 @@ names; `presidio_detector` is its seam and supports English (`en`) and French (`
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import re
 from collections.abc import Callable
@@ -97,7 +98,8 @@ class _PresidioCache:
         cached = self._detectors.get(lang)
         if cached is not None:
             return cached
-        if importlib.util.find_spec("presidio_analyzer") is None:
+        # Presidio downloads a model that is not installed. The worker downloads nothing, so it does not ask.
+        if importlib.util.find_spec("presidio_analyzer") is None or not _is_installed(_SPACY_MODELS[lang]):
             return None
         try:
             from presidio_analyzer import AnalyzerEngine  # noqa: PLC0415 - optional, heavy import
@@ -113,9 +115,15 @@ class _PresidioCache:
         self._detectors.clear()
 
 
+def _is_installed(package: str) -> bool:
+    try:
+        importlib.metadata.distribution(package)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
 def _build_presidio_engine(analyzer_cls: Any, language: str) -> Any:
-    if language == "en":
-        return analyzer_cls()
     from presidio_analyzer.nlp_engine import NlpEngineProvider  # noqa: PLC0415
 
     provider = NlpEngineProvider(

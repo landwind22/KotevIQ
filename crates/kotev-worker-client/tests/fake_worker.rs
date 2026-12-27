@@ -71,6 +71,16 @@ fn a_hung_worker_times_out_and_is_killed() {
 }
 
 #[test]
+fn a_file_has_a_time_limit_of_its_own() {
+    let Some(client) = fake("hang", None, Duration::from_secs(60)) else { return };
+    let client = client.with_document_timeout(Duration::from_millis(300));
+    let started = Instant::now();
+    assert!(client.preflight(Path::new(FILE)).is_err());
+    assert!(client.parse(Path::new(FILE)).is_err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn a_reply_to_another_request_is_refused() {
     let Some(client) = fake("wrong-id", None, Duration::from_secs(10)) else { return };
     assert_eq!(client.parse(Path::new(FILE)), Err(corrupt("worker reply answers another request")));

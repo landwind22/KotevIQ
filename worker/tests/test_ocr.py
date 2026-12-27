@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import shutil
 
 import pytest
 
@@ -22,12 +21,11 @@ def test_fr_80_ocr_confidence_is_a_whole_percent_of_usable_scores(
     assert ocr.confidence_percent(scores) == percent
 
 
-def test_rapidocr_is_preferred_then_tesseract_then_none(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ocr_needs_the_recogniser_and_its_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     installed: set[str] = set()
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name in installed else None)
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/x" if name in installed else None)
-    assert ocr.available_engine() is None
-    installed.add("tesseract")
-    assert ocr.available_engine() == "tesseract"
+    assert not ocr.available()
     installed.add("rapidocr")
-    assert ocr.available_engine() == "rapidocr"
+    assert not ocr.available()
+    installed.add("onnxruntime")
+    assert ocr.available()

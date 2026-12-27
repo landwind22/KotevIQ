@@ -72,8 +72,9 @@ def test_presidio_init_failure_falls_back_cleanly(monkeypatch: pytest.MonkeyPatc
             self.entity_type = entity_type
 
     class FlakyAnalyzer:
-        def __init__(self) -> None:
+        def __init__(self, nlp_engine: object, supported_languages: list[str]) -> None:
             nonlocal attempts
+            assert (nlp_engine, supported_languages) == ("en_core_web_sm", ["en"])
             attempts += 1
             if attempts == 1:
                 raise OSError("transient missing spacy model")
@@ -82,9 +83,22 @@ def test_presidio_init_failure_falls_back_cleanly(monkeypatch: pytest.MonkeyPatc
             assert language == "en"
             return [FakeResult(0, 4, "PERSON")] if text.startswith("Jane") else []
 
+    class FakeProvider:
+        def __init__(self, nlp_configuration: dict[str, list[dict[str, str]]]) -> None:
+            self.model = nlp_configuration["models"][0]["model_name"]
+
+        def create_engine(self) -> str:
+            return self.model
+
+    fake_nlp = types.ModuleType("presidio_analyzer.nlp_engine")
     monkeypatch.setattr(fake_mod, "AnalyzerEngine", FlakyAnalyzer, raising=False)
+    monkeypatch.setattr(fake_nlp, "NlpEngineProvider", FakeProvider, raising=False)
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     monkeypatch.setitem(sys.modules, "presidio_analyzer", fake_mod)
+    monkeypatch.setitem(sys.modules, "presidio_analyzer.nlp_engine", fake_nlp)
+    assert pii.presidio_detector("en") is None
+    assert attempts == 0, "Presidio downloads a model that is not installed, so it must not start"
+    monkeypatch.setattr(pii, "_is_installed", lambda package: package == "en_core_web_sm")
     assert pii.presidio_detector("en") is None
     recovered = pii.presidio_detector("en")
     assert recovered is not None, "transient Presidio failure must not be pinned in cache"

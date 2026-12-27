@@ -1,30 +1,18 @@
 """OCR seam for scanned pages.
 
-Docling runs the OCR engine itself. This module only finds which engine is installed and turns
+Docling runs the OCR engine itself. This module only finds whether it is installed and turns
 per-page scores into the percentage the pre-flight report carries (FR-80).
-
-UNVERIFIED: neither RapidOCR (`uv sync --extra ocr`) nor Tesseract is installed in the development
-environment, so no OCR engine has run against this code.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import math
-import shutil
 from collections.abc import Iterable
-from typing import Literal
-
-Engine = Literal["rapidocr", "tesseract"]
 
 
-def available_engine() -> Engine | None:
-    """RapidOCR first: it ships as a wheel. Tesseract needs its own binary on PATH."""
-    if importlib.util.find_spec("rapidocr") is not None:
-        return "rapidocr"
-    if shutil.which("tesseract") is not None:
-        return "tesseract"
-    return None
+def available() -> bool:
+    return all(importlib.util.find_spec(name) is not None for name in ("rapidocr", "onnxruntime"))
 
 
 def confidence_percent(scores: Iterable[float]) -> int | None:

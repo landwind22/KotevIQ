@@ -293,6 +293,31 @@ describe("Operations and governance screen", () => {
     expect(await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ })).toBeTruthy();
   });
 
+  it("fr_80_says_that_a_long_file_takes_time_and_then_how_many_pages_nobody_could_read", async () => {
+    const user = userEvent.setup();
+    let finish = () => {};
+    const read = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await renderApp({
+      path: OPS,
+      around: (transport) => async (command, args) => {
+        const reply = await transport(command, args);
+        if (command !== "ingest_tender_file") return reply;
+        await read;
+        return { ...(reply as object), file_name: "ITT.pdf", requirements_added: 12, pages_unreadable: 2 };
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: "Choose a file and read it" }));
+    expect(await screen.findByText(/A long PDF can take several minutes/)).toBeTruthy();
+    finish();
+    expect(await screen.findByText(/ITT.pdf was read. Requirements found: 12/)).toBeTruthy();
+    expect(
+      screen.getByText("2 pages could not be read, so their requirements are missing. Check them by hand."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/several minutes/)).toBeNull();
+  });
+
   it("fr_23_says_before_and_after_the_close_that_only_recovery_shares_can_delete_the_tender", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();

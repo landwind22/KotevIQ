@@ -76,17 +76,14 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build and smoke-test the worker sidecar bundle
         run: |
+          uv run --directory worker --frozen --no-dev --all-extras --group packaging python fetch_models.py
           uv run --directory worker --frozen --no-dev --all-extras --group packaging \
             pyinstaller --clean --noconfirm kotev-worker.spec
           rm -rf apps/desktop/src-tauri/resources/kotev-worker
           mkdir -p apps/desktop/src-tauri/resources
           cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker
-          printf '{"jsonrpc":"2.0","id":1,"method":"redact_pii","params":{"text":"Contact ada@example.com"}}\n' \
-            | apps/desktop/src-tauri/resources/kotev-worker/kotev-worker.exe \
-            | grep -q '\[EMAIL\]'
-          printf '{"jsonrpc":"2.0","id":2,"method":"build_docx","params":{"paragraphs":[{"runs":[{"text":"Smoke"}]}]}}\n' \
-            | apps/desktop/src-tauri/resources/kotev-worker/kotev-worker.exe \
-            | grep -q '"sha256"'
+          uv run --directory worker --frozen --no-dev --all-extras --group packaging python \
+            tests/smoke_packaged.py ../apps/desktop/src-tauri/resources/kotev-worker/kotev-worker.exe
       - name: Build the NSIS and MSI installers
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

@@ -6,14 +6,16 @@ import hashlib
 import io
 import os
 import struct
+import time
 import tracemalloc
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from support import W_NS, deflate_spaces, one_entry_zip, parse_pages, preflight, word_document, zip_bytes
 
-from kotev_worker import builtin, parse
+from kotev_worker import builtin, docling_backend, parse
 from kotev_worker.parse import Document, Page, Refusal
 
 
@@ -338,7 +340,7 @@ class FakeBackend:
     def suffixes(self) -> frozenset[str]:
         return frozenset({".fake"})
 
-    def read(self, data: bytes, suffix: str) -> Document:
+    def read(self, data: bytes, suffix: str, until: float) -> Document:
         return self.document
 
 
@@ -463,3 +465,58 @@ def test_commentless_zip64_with_eocd_magic_in_offset_cd_is_refused_end_to_end(
     assert not builtin._central_directory_fits(archive)
     assert builtin.read_docx(archive) == Document.unreadable()
     assert builtin.read_zip(archive) == Document.unreadable()
+
+
+def test_a_file_asked_for_twice_is_read_once_and_a_changed_one_again() -> None:
+    class Slow:
+        suffixes = frozenset({".pdf"})
+        reads = 0
+
+        def read(self, data: bytes, suffix: str, until: float) -> parse.Document:
+            self.reads += 1
+            return parse.Document(pages=(parse.Page(1, data.decode()),))
+
+    slow = Slow()
+    backend = parse.Remembering(slow)
+    assert backend.suffixes == slow.suffixes
+    first = backend.read(b"first", ".pdf", 0)
+    assert (backend.read(b"first", ".pdf", 0), slow.reads) == (first, 1)
+    assert backend.read(b"changed", ".pdf", 0).pages[0].text == "changed"
+    assert slow.reads == 2
+
+
+def test_pages_are_read_in_runs_of_one_kind_and_no_run_is_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(docling_backend, "PART_PAGES", 2)
+    scans = [False, False, False, True, False]
+    parts = [(part.first, part.last, part.scan) for part in docling_backend._parts(scans)]
+    assert parts == [(1, 2, False), (3, 3, False), (4, 4, True), (5, 5, False)]
+    assert list(docling_backend._parts([])) == []
+
+
+def test_the_pages_are_sorted_only_as_far_as_they_are_read() -> None:
+    looked: list[int] = []
+
+    def scans() -> Iterator[bool]:
+        for number in range(1, 1000):
+            looked.append(number)
+            yield False
+
+    next(docling_backend._parts(scans()))
+    assert len(looked) == docling_backend.PART_PAGES + 1
+
+
+def test_the_files_of_a_pack_share_one_time_limit(tmp_path: Path) -> None:
+    deadlines: list[float] = []
+
+    class Slow:
+        suffixes = frozenset({".pdf"})
+
+        def read(self, data: bytes, suffix: str, until: float) -> parse.Document:
+            deadlines.append(until)
+            time.sleep(0.05)  # a deadline of its own would be later for the second file
+            return parse.Document(pages=(parse.Page(1, "text"),))
+
+    pack = write(tmp_path, "pack.zip", zip_bytes({"a.pdf": b"a", "b.pdf": b"b"}))
+    parse.parse_file(str(pack), [builtin.BuiltinBackend(extra_backends=[Slow()])])
+    assert len(deadlines) == 2
+    assert deadlines[0] == deadlines[1] <= time.monotonic() + parse.READ_SECONDS

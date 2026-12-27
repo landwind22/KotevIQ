@@ -229,10 +229,11 @@ What works today, and what does not:
   (`fr_11_local_heritage_indexer_walks_allowed_folders_skips_private_and_emits_n_15`). The app
   lock and disk-encryption posture are covered by
   `fr_74_app_lock_and_fr_101_disk_encryption_posture_work_end_to_end`. The worker loads Docling
-  when that extra is installed, and uses Presidio when `presidio_analyzer` is installed.
+  when that extra is installed, and uses Presidio when it and its language model are installed.
   Nightly cargo-fuzz runs `sync_envelope`, `licence_file`, `worker_reply` and `word_writer`
-  under `fuzz/`. Docling and OCR remain optional extras. Their modules say they have not run
-  in the development environment.
+  under `fuzz/`. Docling and OCR remain optional extras. CI's `read-pdfs` job installs them and reads typed,
+  French, scanned and damaged PDFs
+  ([ADR-0067](docs/adr/ADR-0067-the-worker-carries-the-models-that-read-a-pdf-and-downloads-none.md)).
 - **Search a mailbox** reads a local `.mbox`, `.mbx` or `.pst` file. The path stays in Rust.
   Tests: `fr_17_a_local_mbox_archive_returns_the_matching_subject`,
   `fr_17_a_local_pst_archive_returns_the_matching_subject`,

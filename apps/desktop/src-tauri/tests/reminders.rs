@@ -2,6 +2,7 @@
 //! given. Each run ticks every Work Pack, stores the tick's decisions, claims each due row and
 //! records the attempt.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "a panic in a test is a failed assertion")]
+#![allow(clippy::print_stderr, reason = "a skipped test says why on stderr")]
 
 mod common;
 
@@ -567,6 +568,43 @@ fn adr_0047_the_window_sends_a_reminder_due_when_it_opens_and_stops_at_once_when
     let closing = Instant::now();
     close_window(&mut team.authority, app, window);
     assert!(closing.elapsed() < Duration::from_secs(10), "closing waited {:?} for the next pass", closing.elapsed());
+    assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
+}
+
+/// UC-03: a PDF of a searched folder can take minutes to read. The reminder goes out meanwhile.
+#[test]
+fn adr_0047_a_file_that_takes_long_to_index_holds_up_no_reminder() {
+    let python = std::process::Command::new("python3").arg("--version").output();
+    if !python.is_ok_and(|out| out.status.success()) || kotev_desktop::indexer::indexing_paused_on_battery() {
+        eprintln!("SKIPPED: this test needs python3, and a PC that is not on its battery");
+        return;
+    }
+    let mut team = Team::enrolled();
+    open_tender(&team);
+    let email = Arc::new(FakeRoute::new(Route::Email, Channel::Email));
+    deliver(&team.authority, &[&email], ts(CONFIRMED_AT));
+    let folder = team.root.path().join("Certificates");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("iso-9001.pdf"), "%PDF-1.7").unwrap();
+    let asked = team.root.path().join("asked.jsonl");
+    let worker =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/kotev-worker-client/tests/fixtures");
+    let settings = serde_json::json!({
+        "workpack_dir": team.authority.config().workpack_dir,
+        "worker_program": "python3",
+        "worker_args": [worker.join("fake_worker.py"), "until-told", asked],
+    });
+    std::fs::write(team.authority.data_dir.join("settings.json"), settings.to_string()).unwrap();
+    team.authority.restart();
+    team.authority.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+
+    let (app, window) = open_window(&mut team.authority, Duration::from_millis(20), &email);
+    team.authority.set_clock(plus(CONFIRMED_AT, MINUTE));
+    wait_for("ask the worker for the PDF", || asked.exists());
+    team.authority.set_clock(plus(D7, MINUTE));
+    wait_for("send the reminder while the worker reads", || email.sent().len() == 2);
+    std::fs::write(team.root.path().join("asked.jsonl.go"), "").unwrap();
+    close_window(&mut team.authority, app, window);
     assert_eq!(email.sent(), [email_at_d7(), email_at_d7()], "the due email, then the Authority email");
 }
 

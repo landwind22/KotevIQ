@@ -1,0 +1,224 @@
+"""Reads real PDFs with Docling and the bundled models (FR-01, FR-80, ADR-0067).
+
+These run where Docling and the models are installed, which CI's `read-pdfs` job does. They are
+skipped elsewhere, unless KOTEV_REQUIRE_MODELS is set.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+from collections.abc import Iterator
+from pathlib import Path
+
+import pdf_samples
+import pytest
+from support import assert_conforms
+
+from kotev_worker import docling_backend, parse
+
+BACKENDS = docling_backend.available()
+READS_PDF = any(".pdf" in backend.suffixes for backend in BACKENDS)
+
+pytestmark = pytest.mark.skipif(
+    not READS_PDF and "KOTEV_REQUIRE_MODELS" not in os.environ,
+    reason="Docling or its models are not installed",
+)
+
+INVITATION: list[pdf_samples.Line] = [
+    (72, 770, 20, "Invitation to Tender 2027-014"),
+    (72, 720, 15, "4 Quality and safety"),
+    (72, 690, 11, "4.1 The contractor shall hold a valid ISO 9001 certificate."),
+    (72, 660, 11, "4.2 The contractor shall submit a method statement for the works."),
+]
+FRENCH: list[pdf_samples.Line] = [
+    (72, 770, 20, "Appel d'offres 2027-014"),
+    (72, 720, 15, "4 Qualité et sécurité"),
+    (72, 690, 12, "Le soumissionnaire doit présenter une attestation ISO 9001 en vigueur."),
+    (72, 660, 12, "Le délai d'exécution des travaux est de trente jours."),
+]
+
+
+@pytest.fixture(scope="module")
+def backend() -> parse.Backend:
+    """One backend for all tests, because it loads the models once."""
+    assert READS_PDF, "Docling or its models are missing"
+    return parse.Remembering(BACKENDS[0])
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Fails a test that looks up or calls another machine, also when a library hides the refusal."""
+    asked: list[object] = []
+
+    def refuse(*address: object, **_options: object) -> None:
+        asked.append(address)
+        raise OSError("no internet in this test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    yield
+    assert asked == []
+
+
+def read(
+    backend: parse.Backend, tmp_path: Path, name: str, data: bytes
+) -> tuple[parse.PreflightResult, list[str]]:
+    path = tmp_path / name
+    path.write_bytes(data)
+    report = parse.preflight_file(str(path), [backend])
+    assert_conforms(report, "preflight.result.json")
+    result = parse.parse_file(str(path), [backend])
+    assert_conforms(result, "parse.result.json")
+    return report, [page["text"] for page in result["pages"]]
+
+
+def test_fr_01_a_typed_pdf_keeps_its_clauses_and_pages(backend: parse.Backend, tmp_path: Path) -> None:
+    second: list[pdf_samples.Line] = [(72, 770, 11, "5.1 Bids close at 16:00 on 10 March 2027.")]
+    report, pages = read(backend, tmp_path, "itt.pdf", pdf_samples.typed([INVITATION, second]))
+    assert (report["pages_unreadable"], report["pages_scanned"]) == (0, 0)
+    assert len(pages) == 2
+    assert "4.1 The contractor shall hold a valid ISO 9001 certificate." in pages[0]
+    assert "4.2 The contractor shall submit a method statement for the works." in pages[0]
+    assert "5.1 Bids close at 16:00 on 10 March 2027." in pages[1]
+
+
+def test_fr_01_a_table_keeps_each_figure_in_its_row(backend: parse.Backend, tmp_path: Path) -> None:
+    rows = [
+        ("Item", "Description", "Quantity"),
+        ("1", "Steel pipe, 12 inch", "340"),
+        ("2", "Gate valve", "18"),
+        ("3", "Pressure gauge", "25"),
+    ]
+    xs, ys = [72, 140, 380, 500], [700, 670, 640, 610, 580]
+    lines: list[pdf_samples.Line] = [(72, 770, 11, "The supplier shall deliver the items of this schedule.")]
+    lines += [
+        (x + 6, y - 20, 11, cell)
+        for y, row in zip(ys, rows, strict=False)
+        for x, cell in zip(xs, row, strict=False)
+    ]
+    _, pages = read(backend, tmp_path, "boq.pdf", pdf_samples.typed([lines], pdf_samples.grid(xs, ys)))
+    table = [
+        [cell.strip() for cell in line.split("|")[1:-1]] for line in pages[0].splitlines() if "|" in line
+    ]
+    assert ["1", "Steel pipe, 12 inch", "340"] in table
+    assert ["2", "Gate valve", "18"] in table
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (INVITATION, "The contractor shall hold a valid ISO 9001 certificate."),
+        (FRENCH, "Le soumissionnaire doit présenter une attestation ISO 9001 en vigueur."),
+        (FRENCH, "Le délai d'exécution des travaux est de trente jours."),
+    ],
+    ids=["english", "french", "french-accents"],
+)
+def test_fr_80_a_scan_is_read_and_says_so(
+    backend: parse.Backend, tmp_path: Path, lines: list[pdf_samples.Line], expected: str
+) -> None:
+    report, pages = read(backend, tmp_path, "scan.pdf", pdf_samples.scanned(pdf_samples.typed([lines])))
+    assert (report["pages_unreadable"], report["pages_scanned"]) == (0, 1)
+    assert report["ocr_confidence"] is not None
+    assert report["ocr_confidence"] >= 80
+    assert expected in pages[0].replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+
+
+def test_fr_80_a_photo_among_scans_is_unreadable_and_the_blank_back_of_a_sheet_is_not(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    from PIL import Image, ImageDraw  # noqa: PLC0415 - comes with Docling
+
+    page = pdf_samples.images(pdf_samples.typed([INVITATION]))[0]
+    back = Image.effect_noise(page.size, 6).point(lambda shade: min(shade + 110, 255))
+    photo = Image.effect_noise(page.size, 90)
+    ImageDraw.Draw(photo).ellipse((300, 500, 1300, 1700), fill=40)
+    drawing = Image.new("L", page.size, 255)
+    ImageDraw.Draw(drawing).rectangle((300, 500, 1300, 1700), outline=0, width=9)
+    report, pages = read(backend, tmp_path, "mixed.pdf", pdf_samples.pictures([page, back, photo, drawing]))
+    assert report["pages_unreadable"] == 2
+    assert len(pages) == 2
+    assert pages[1] == ""
+
+
+def test_fr_80_typed_and_scanned_pages_of_one_file_keep_their_numbers_and_headings(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    import pypdfium2  # noqa: PLC0415
+
+    body: list[pdf_samples.Line] = [
+        (72, 770, 11, "The contractor shall insure the works for their full value.")
+    ]
+    joined = pypdfium2.PdfDocument.new()
+    for part in (
+        pdf_samples.typed([INVITATION]),
+        pdf_samples.scanned(pdf_samples.typed([body])),
+        pdf_samples.typed([body]),
+    ):
+        joined.import_pages(pypdfium2.PdfDocument(part))
+    path = tmp_path / "joined.pdf"
+    joined.save(path)
+    pages = parse.parse_file(str(path), [backend])["pages"]
+    assert [(page["number"], page["ocr_used"]) for page in pages] == [(1, False), (2, True), (3, False)]
+    assert all(body[0][3] in page["text"] for page in pages[1:])
+    assert all(any("Quality and safety" in heading for heading in page["heading_path"]) for page in pages[1:])
+
+
+def test_fr_80_a_stamp_on_a_scan_does_not_hide_its_text(backend: parse.Backend, tmp_path: Path) -> None:
+    import pypdfium2  # noqa: PLC0415
+
+    stamped = pypdfium2.PdfDocument(pdf_samples.typed([[(400, 20, 9, "Page 1 of 1")]]))
+    scan = pypdfium2.PdfDocument(pdf_samples.scanned(pdf_samples.typed([INVITATION])))
+    under = scan.page_as_xobject(0, stamped).as_pageobject()
+    page = stamped[0]
+    page.insert_obj(under)
+    page.gen_content()
+    path = tmp_path / "stamped.pdf"
+    stamped.save(path)
+    _, pages = read(backend, tmp_path, "stamped.pdf", path.read_bytes())
+    assert "The contractor shall hold a valid ISO 9001 certificate." in pages[0]
+
+
+def test_fr_80_a_locked_pdf_asks_for_nothing_and_is_refused(backend: parse.Backend, tmp_path: Path) -> None:
+    path = tmp_path / "locked.pdf"
+    path.write_bytes(pdf_samples.locked(pdf_samples.typed([INVITATION])))
+    assert parse.preflight_file(str(path), [backend])["password_protected"]
+    with pytest.raises(parse.Refusal) as refused:
+        parse.parse_file(str(path), [backend])
+    assert refused.value.reason == "password_protected"
+
+
+def test_fr_80_a_blank_page_is_no_unreadable_page(backend: parse.Backend, tmp_path: Path) -> None:
+    report, pages = read(backend, tmp_path, "blank.pdf", pdf_samples.typed([INVITATION, []]))
+    assert report["pages_unreadable"] == 0
+    assert len(pages) == 2
+
+
+def test_fr_80_a_scanned_picture_file_is_read(backend: parse.Backend, tmp_path: Path) -> None:
+    path = tmp_path / "page.png"
+    pdf_samples.images(pdf_samples.typed([INVITATION]))[0].save(path)
+    report, pages = read(backend, tmp_path, "page.png", path.read_bytes())
+    assert (report["pages_unreadable"], report["pages_scanned"]) == (0, 1)
+    assert "The contractor shall hold a valid ISO 9001 certificate." in pages[0]
+
+
+def test_fr_80_pages_left_over_when_the_time_is_up_count_as_unreadable(
+    backend: parse.Backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(docling_backend, "PART_PAGES", 1)
+    monkeypatch.setattr(parse, "READ_SECONDS", 0.001)
+    path = tmp_path / "long.pdf"
+    path.write_bytes(pdf_samples.typed([INVITATION, INVITATION, INVITATION]))
+    assert parse.preflight_file(str(path), [backend])["pages_unreadable"] in {2, 3}
+
+
+def test_fr_80_a_damaged_pdf_is_unreadable_and_the_next_file_is_read(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    path = tmp_path / "damaged.pdf"
+    path.write_bytes(b"%PDF-1.7 and then nothing")
+    assert parse.preflight_file(str(path), [backend])["pages_unreadable"] == 1
+    with pytest.raises(parse.Refusal) as refused:
+        parse.parse_file(str(path), [backend])
+    assert refused.value.reason == "unreadable"
+    read(backend, tmp_path, "itt.pdf", pdf_samples.typed([INVITATION]))

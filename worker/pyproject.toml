@@ -7,15 +7,24 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-# None of these is installed in the development environment, so the code paths that use them are
-# unverified there. Each pulls in a large tree: Docling brings torch, Presidio brings spaCy.
-docling = ["docling>=2.153.0", "docling-core>=2.0"]
+# None of these is installed in the development environment. CI's `read-pdfs` job installs the first two
+# and reads real PDFs. Each pulls in a large tree: Docling brings torch, Presidio brings spaCy.
+# torch and torchvision are named so that `tool.uv.sources` can choose their build, and so that Linux,
+# where CI reads the PDFs, locks the version that ships on Windows.
+docling = [
+    "docling>=2.153.0",
+    "docling-core>=2.0",
+    "pillow>=13.0",
+    "pypdfium2>=5.15",
+    "torch>=2.15,<2.16",
+    "torchvision>=0.29",
+]
 ocr = ["rapidocr>=3.0", "onnxruntime>=1.20"]
 pii = ["presidio-analyzer>=2.2"]
 
 [dependency-groups]
 packaging = [
-    "pyinstaller==6.13.0",
+    "pyinstaller==6.22.3",
 ]
 dev = [
     "bandit>=1.8",
@@ -30,6 +39,17 @@ dev = [
 [tool.uv]
 # The worker ships as a PyInstaller folder, not a wheel, so the project itself is not installed.
 package = false
+
+# The worker runs on the processor. PyPI's Linux build of torch brings gigabytes of CUDA libraries;
+# its Windows build does not.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [tool.ruff]
 line-length = 110
@@ -56,7 +76,7 @@ files = ["kotev_worker", "tests", "main.py"]
 
 [[tool.mypy.overrides]]
 # Optional backends, not installed in the development environment.
-module = ["docling.*", "docling_core.*", "presidio_analyzer.*"]
+module = ["docling.*", "docling_core.*", "pypdfium2.*", "PIL.*", "openpyxl.*", "pptx.*", "presidio_analyzer.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -78,6 +98,9 @@ show_missing = true
 [tool.bandit]
 exclude_dirs = ["tests", ".venv"]
 
+[tool.deptry.package_module_name_map]
+pillow = "PIL"
+
 [tool.deptry.per_rule_ignores]
-# Docling imports the OCR engine itself; the worker only checks that it is installed.
-DEP002 = ["rapidocr", "onnxruntime"]
+# Docling imports the OCR engine and torch itself; the worker only checks that OCR is installed.
+DEP002 = ["rapidocr", "onnxruntime", "torch", "torchvision"]

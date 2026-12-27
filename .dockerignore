@@ -23,6 +23,7 @@ apps/desktop/src-tauri/resources
 worker/.venv
 worker/dist
 worker/build
+worker/models
 .mypy_cache
 .ruff_cache
 __pycache__

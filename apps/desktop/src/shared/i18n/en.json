@@ -666,6 +666,9 @@
       "addendumToggle": "This file is an addendum",
       "submitButton": "Choose a file and read it",
       "ingestedNotice": "{{fileName}} was read. Requirements found: {{added}}. Requirements replaced: {{superseded}}.",
+      "reading": "The file is being read. A long PDF can take several minutes. You can keep working.",
+      "unreadable_one": "{{n}} page could not be read, so its requirements are missing. Check it by hand.",
+      "unreadable_other": "{{n}} pages could not be read, so their requirements are missing. Check them by hand.",
       "failed": "The file was not read. Check that it opens on this PC without a password, then try again."
     },
     "deadline": {

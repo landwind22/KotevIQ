@@ -299,6 +299,48 @@ aibom_inventory:
       licence: Apache-2.0
       version: unpinned
       hash: unset
+    - bom_ref: model-docling-layout-heron
+      type: machine-learning-model
+      name: docling-layout-heron model.safetensors
+      role: page layout of PDFs and images, in the parsing worker (ADR-0067)
+      supplier: Docling Project
+      licence: Apache-2.0
+      version: rev-8f39ad3c0b4c58e9c2d2c84a38465abf757272d8
+      hash: sha256:00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c
+      note: 171,658,996 bytes; worker/models.json also pins its two configuration files.
+    - bom_ref: model-tableformer-accurate
+      type: machine-learning-model
+      name: docling-models tableformer_accurate.safetensors
+      role: rows and columns of tables in PDFs and images, in the parsing worker (ADR-0067)
+      supplier: Docling Project
+      licence: CDLA-Permissive-2.0 AND Apache-2.0
+      version: rev-2199320848bb9a8a519d22e4b528185a4f9a6f64
+      hash: sha256:2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9
+      note: 212,758,388 bytes; worker/models.json also pins its configuration file. Counsel reviews CDLA-Permissive-2.0 before a release (ADR-0011).
+    - bom_ref: model-pp-ocrv6-det-small
+      type: machine-learning-model
+      name: PP-OCRv6_det_small.onnx
+      role: finds lines of text on scanned pages, in the parsing worker (ADR-0067)
+      supplier: PaddlePaddle (ONNX conversion by RapidAI)
+      licence: Apache-2.0
+      version: RapidOCR v3.10.0
+      hash: sha256:090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f
+    - bom_ref: model-pp-ocrv6-rec-small
+      type: machine-learning-model
+      name: PP-OCRv6_rec_small.onnx
+      role: reads lines of text on scanned pages, French and English included, in the parsing worker (ADR-0067)
+      supplier: PaddlePaddle (ONNX conversion by RapidAI)
+      licence: Apache-2.0
+      version: RapidOCR v3.10.0
+      hash: sha256:6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884
+    - bom_ref: model-ppocr-cls-mobile
+      type: machine-learning-model
+      name: ch_ppocr_mobile_v2.0_cls_mobile.onnx
+      role: finds lines of text that are upside down on scanned pages, in the parsing worker (ADR-0067)
+      supplier: PaddlePaddle (ONNX conversion by RapidAI)
+      licence: Apache-2.0
+      version: RapidOCR v3.10.0
+      hash: sha256:e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c
     - bom_ref: app-llama-server
       type: application
       name: llama.cpp llama-server

@@ -23,6 +23,9 @@ come from the specification; measured figures appear in [Quantitative analyses](
 | Generation, 16 GB laptops | Qwen3-8B (`Qwen3-8B-Q4_K_M.gguf`) | `llama-server` on the PC | Apache-2.0 |
 | Generation, the Authority's PC (32 GB or a GPU) | Qwen3-14B (`Qwen3-14B-Q4_K_M.gguf`). The specification also names Gemma 4 12B (Apache-2.0). | `llama-server` on the PC | Apache-2.0 |
 | Embeddings | BAAI/bge-m3 (`bge-m3-q8_0.gguf`, `ggml-org/bge-m3-Q8_0-GGUF`, 1,024-dim dense multilingual, 8,192-token context) | `llama-server` on the PC | MIT |
+| Page layout, PDFs and images | `docling-layout-heron` ([ADR-0067](adr/ADR-0067-the-worker-carries-the-models-that-read-a-pdf-and-downloads-none.md)) | The parsing worker on the PC | Apache-2.0 |
+| Tables, PDFs and images | TableFormer from `docling-models` | The parsing worker on the PC | CDLA-Permissive-2.0 and Apache-2.0 |
+| Scanned pages, French and English | PP-OCRv6 small, in the ONNX build by RapidAI | The parsing worker on the PC | Apache-2.0 |
 | Optional, hard document pages | Granite-Docling-258M | The parsing worker on the PC | Apache-2.0 |
 | Mode B, optional | An open-weight model on the client's own server, or a commercial API the client chooses | Off the PC, only after counsel's opinion | The provider's contract |
 
@@ -32,7 +35,7 @@ come from the specification; measured figures appear in [Quantitative analyses](
 - Each model file is pinned by size and SHA-256 in `crates/kotev-ai/src/manifest.rs`. A file
   whose hash is not pinned refuses to load. Today `Qwen3-8B-Q4_K_M.gguf` (16 GB tier) and
   `bge-m3-q8_0.gguf` (embeddings) are pinned; the remaining two generation entries stay unset until
-  benchmarked and cleared.
+  benchmarked and cleared. The models of the parsing worker are pinned in `worker/models.json`.
 - Licences, suppliers and hashes are recorded in the AI bill of materials,
   [`governance/ai_risk_manifest.yaml`](../governance/ai_risk_manifest.yaml), and the licence
   rule is [ADR-0011](adr/ADR-0011-model-and-data-licences.md).

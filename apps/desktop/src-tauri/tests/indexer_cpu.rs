@@ -8,7 +8,7 @@ use std::fs;
 use std::sync::Arc;
 
 use kotev_app::ports::IdGenerator;
-use kotev_desktop::indexer::index_selected_folders;
+use kotev_desktop::indexer::{FilesWithoutText, RunLimits, index_selected_folders};
 use kotev_domain::time::UtcMillis;
 use kotev_store::{FolderRuleKind, HeritageFolderRule, Store};
 use kotev_testkit::fakes::{FakeDigest, SeqIds};
@@ -32,7 +32,8 @@ fn uc_03_background_indexing_stays_under_twenty_percent_cpu() {
     }];
     let ticks_before = process_cpu_ticks();
     let started = std::time::Instant::now();
-    let summary = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
+    let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
+    let summary = index_selected_folders(&store, &rules, None, None, &ids, now, &limits).unwrap();
     let wall = started.elapsed();
     let ticks_after = process_cpu_ticks();
     assert_eq!(summary.files_indexed, 160);

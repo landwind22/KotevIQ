@@ -9,6 +9,7 @@ laughs") and external entities both need a DTD, and a Word part never has one.
 from __future__ import annotations
 
 import io
+import math
 import re
 import struct
 import zipfile
@@ -69,11 +70,11 @@ class BuiltinBackend:
     def suffixes(self) -> frozenset[str]:
         return TEXT_SUFFIXES | MARKDOWN_SUFFIXES | {DOCX_SUFFIX, ZIP_SUFFIX}
 
-    def read(self, data: bytes, suffix: str) -> Document:
+    def read(self, data: bytes, suffix: str, until: float) -> Document:
         if suffix == DOCX_SUFFIX:
             return read_docx(data)
         if suffix == ZIP_SUFFIX:
-            return read_zip(data, extra_backends=self._extra_backends)
+            return read_zip(data, extra_backends=self._extra_backends, until=until)
         return read_text(data, markdown=suffix in MARKDOWN_SUFFIXES)
 
 
@@ -125,13 +126,13 @@ def _atx_title(rest: str) -> str:
     return title
 
 
-def read_zip(data: bytes, *, extra_backends: Sequence[Backend] = ()) -> Document:
+def read_zip(data: bytes, *, extra_backends: Sequence[Backend] = (), until: float = math.inf) -> Document:
     """Reads a tender ZIP pack containing text, Markdown, .docx, or extra-backend files (FR-01)."""
     if not _central_directory_fits(data):
         return Document.unreadable()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            return _read_pack_archive(archive, extra_backends)
+            return _read_pack_archive(archive, extra_backends, until)
     except Refusal:
         raise
     except (
@@ -157,7 +158,7 @@ def _safe_pack_member(name: str) -> str | None:
     return "/".join(parts)
 
 
-def _read_pack_archive(archive: zipfile.ZipFile, extra_backends: Sequence[Backend]) -> Document:
+def _read_pack_archive(archive: zipfile.ZipFile, extra_backends: Sequence[Backend], until: float) -> Document:
     entries = archive.infolist()
     if len(entries) > MAX_ZIP_ENTRIES:
         return Document.unreadable()
@@ -177,13 +178,14 @@ def _read_pack_archive(archive: zipfile.ZipFile, extra_backends: Sequence[Backen
     if not selected:
         return Document.unreadable()
     selected.sort(key=lambda item: item[0])
-    return _collect_pack_pages(archive, selected, extra_backends)
+    return _collect_pack_pages(archive, selected, extra_backends, until)
 
 
 def _collect_pack_pages(
     archive: zipfile.ZipFile,
     selected: list[tuple[str, str, zipfile.ZipInfo]],
     extra_backends: Sequence[Backend],
+    until: float,
 ) -> Document:
     pages: list[Page] = []
     budget = _ByteBudget(limit=MAX_ZIP_PACK_BYTES)
@@ -195,7 +197,7 @@ def _collect_pack_pages(
         if len(raw) > entry.file_size or len(raw) > budget.remaining:
             raise Refusal("too_large")
         budget.consume(len(raw))
-        doc = _read_pack_member(raw, suffix, budget, extra_backends)
+        doc = _read_pack_member(raw, suffix, budget, extra_backends, until)
         if doc.password_protected:
             return Document.locked()
         for page in doc.pages:
@@ -218,6 +220,7 @@ def _read_pack_member(
     suffix: str,
     budget: _ByteBudget,
     extra_backends: Sequence[Backend],
+    until: float,
 ) -> Document:
     if suffix == DOCX_SUFFIX:
         return read_docx(raw, budget=budget)
@@ -225,7 +228,7 @@ def _read_pack_member(
         return read_text(raw, markdown=suffix in MARKDOWN_SUFFIXES)
     for backend in extra_backends:
         if suffix in backend.suffixes:
-            return backend.read(raw, suffix)
+            return backend.read(raw, suffix, until)
     return Document.unreadable()
 
 

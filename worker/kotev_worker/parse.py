@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
@@ -17,6 +18,9 @@ from typing import Final, Literal, Protocol, TypedDict
 
 MAX_FILE_BYTES: Final = 256 << 20
 MAX_PAGES: Final = 20_000
+# The app waits 30 minutes for a file. A backend starts nothing long after this many seconds, and what is
+# left over counts as unreadable. A ZIP pack has one such limit for all the files in it.
+READ_SECONDS: Final = 25 * 60
 MAX_PAGE_CHARS: Final = 2_000_000
 MAX_HEADING_DEPTH: Final = 32
 MAX_HEADING_CHARS: Final = 1_000
@@ -61,7 +65,33 @@ class Backend(Protocol):
     @property
     def suffixes(self) -> frozenset[str]: ...
 
-    def read(self, data: bytes, suffix: str) -> Document: ...
+    def read(self, data: bytes, suffix: str, until: float) -> Document:
+        """Reads until `time.monotonic()` passes `until`."""
+        ...
+
+
+class Remembering:
+    """Keeps what `backend` made of the last file.
+
+    The app asks for `preflight` and then for `parse` of the same file, and a long PDF takes minutes.
+    """
+
+    def __init__(self, backend: Backend) -> None:
+        self._backend = backend
+        self._last: tuple[bytes, str, Document] | None = None
+
+    @property
+    def suffixes(self) -> frozenset[str]:
+        return self._backend.suffixes
+
+    def read(self, data: bytes, suffix: str, until: float) -> Document:
+        digest = hashlib.sha256(data).digest()
+        if self._last is not None and self._last[:2] == (digest, suffix):
+            return self._last[2]
+        self._last = None
+        document = self._backend.read(data, suffix, until)
+        self._last = (digest, suffix, document)
+        return document
 
 
 class PageBuilder:
@@ -151,7 +181,7 @@ def _read_document(path: str, backends: Sequence[Backend]) -> tuple[bytes, Docum
     if backend is None:
         raise Refusal("unsupported_format")
     data = _read_bounded(path)
-    document = backend.read(data, suffix)
+    document = backend.read(data, suffix, time.monotonic() + READ_SECONDS)
     if len(document.pages) > MAX_PAGES:
         raise Refusal("too_large")
     return data, document

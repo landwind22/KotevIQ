@@ -115,7 +115,8 @@ TAURI_UPDATER_ENDPOINT="https://updates.example.org/desktop/{{target}}/{{arch}}/
 sudo apt install ./dist/installers/KotevIQ_*.deb
 ```
 
-Pass `--all-extras` to bundle optional Docling/OCR/Presidio worker dependencies.
+Pass `--all-extras` to bundle Docling, text recognition and Presidio with the worker. The build then downloads
+about 400 MB of models and checks them. Without it the installed app does not open PDFs.
 
 ### Option C: Windows Native Desktop Installer (NSIS / MSI)
 

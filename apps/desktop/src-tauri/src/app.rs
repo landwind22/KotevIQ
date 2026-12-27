@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -64,11 +65,14 @@ use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_pa
 use crate::diagnostics::Diagnostics;
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::files::write_atomically;
-use crate::indexer::{IndexSummary, index_selected_folders};
+use crate::indexer::{FilesWithoutText, IndexSummary, RunLimits, index_selected_folders, indexing_paused_on_battery};
 use crate::owners::{owned_sections, visible_requirements};
 use crate::place::WorkPackPlace;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
 use crate::views::PassView;
+
+/// How long the worker may take to read one file. PROVISIONAL
+const DOCUMENT_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// The data folder cannot be created, read or written.
 pub const DATA_DIR_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "data folder unavailable");
@@ -379,6 +383,7 @@ pub struct App {
     generator_url: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
     worker_command: Option<WorkerCommand>,
+    files_without_text: FilesWithoutText,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
     pub(crate) secrets: Arc<dyn SecretStore>,
@@ -509,6 +514,7 @@ impl App {
             generator_url: Mutex::new(generator_url),
             mode_a_key: Mutex::new(None),
             worker_command,
+            files_without_text: FilesWithoutText::default(),
             require_disk_encryption,
             store,
             secrets: platform.secrets,
@@ -1268,7 +1274,9 @@ impl App {
 
     /// Creates a `WorkerClient` when a parsing worker executable is configured in `settings.json`.
     pub fn worker_client(&self) -> Option<WorkerClient> {
-        self.worker_command.clone().map(|cmd| WorkerClient::new(cmd, Duration::from_secs(60)))
+        self.worker_command
+            .clone()
+            .map(|cmd| WorkerClient::new(cmd, Duration::from_secs(60)).with_document_timeout(DOCUMENT_TIMEOUT))
     }
 
     /// Offline activation challenge code carrying only `key_id` and `DeviceHash` (FR-70).
@@ -1345,6 +1353,19 @@ impl App {
 
     /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
     pub fn index_heritage_folders(&self) -> PortResult<IndexSummary> {
+        self.files_without_text.forget();
+        self.index_folders_until(&|| false)
+    }
+
+    /// The same walk in the background. It ends before the next file once a person uses the app, the
+    /// PC runs on its battery or the app is `closing`, and the next run goes on from there (UC-03).
+    pub fn index_heritage_folders_while_idle(&self, closing: &AtomicBool) -> PortResult<IndexSummary> {
+        self.index_folders_until(&|| {
+            closing.load(Ordering::Relaxed) || self.user_recently_active() || indexing_paused_on_battery()
+        })
+    }
+
+    fn index_folders_until(&self, stop: &dyn Fn() -> bool) -> PortResult<IndexSummary> {
         let now = self.clock.now();
         let rules = self.store.heritage_folders()?;
         if !rules.iter().any(|rule| rule.rule == kotev_store::FolderRuleKind::Allow) {
@@ -1359,7 +1380,11 @@ impl App {
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
+            &RunLimits { stop, without_text: &self.files_without_text },
         )?;
+        if summary.ended_early {
+            return Ok(summary);
+        }
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: None,
@@ -1570,18 +1595,14 @@ impl App {
         file_name: NonEmptyText,
         kind: DocKind,
         parsed: &ParsedDocument,
+        readability: ReadabilityReport,
         model: Option<&dyn TextGenerator>,
     ) -> Result<(DocId, usize, usize), AppError> {
         let doc_id: DocId = self.ids.next().into();
-        let pages = u32::try_from(parsed.pages.len()).ok();
-        let added_doc = DocumentAdded {
-            doc_id,
-            file_name,
-            sha256: parsed.sha256.clone(),
-            pages,
-            kind,
-            readability: ReadabilityReport::default(),
-        };
+        // `parsed` holds only the pages that could be read.
+        let pages =
+            u32::try_from(parsed.pages.len()).ok().map(|read| read.saturating_add(readability.pages_unreadable));
+        let added_doc = DocumentAdded { doc_id, file_name, sha256: parsed.sha256.clone(), pages, kind, readability };
         self.execute(workpack_id, EventBody::DocumentAdded(added_doc))?;
         self.keep_tender_pages(workpack_id, doc_id, parsed)?;
         let state = self.service.view(workpack_id)?.state;
@@ -2065,12 +2086,7 @@ fn discover_bundled_worker() -> Option<WorkerCommand> {
     }
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let bin = if cfg!(windows) { "kotev-worker.exe" } else { "kotev-worker" };
-    let candidates = [
-        exe_dir.join(bin),
-        exe_dir.join("kotev-worker").join(bin),
-        exe_dir.join("resources").join("kotev-worker").join(bin),
-    ];
-    if let Some(program) = candidates.into_iter().find(|path| path.is_file()) {
+    if let Some(program) = worker_beside(&exe_dir, bin) {
         return Some(WorkerCommand { program, args: Vec::new() });
     }
     if let Some(path) = std::env::var_os("PATH")
@@ -2080,6 +2096,15 @@ fn discover_bundled_worker() -> Option<WorkerCommand> {
         return Some(WorkerCommand { program, args: Vec::new() });
     }
     discover_python_worker()
+}
+
+/// The packaged worker, in each place an installer puts it: beside the app on Windows, under `lib` on
+/// Linux and under `Resources` in a macOS bundle.
+fn worker_beside(exe_dir: &Path, bin: &str) -> Option<PathBuf> {
+    ["", "kotev-worker", "resources/kotev-worker", "../lib/KotevIQ/kotev-worker", "../Resources/kotev-worker"]
+        .into_iter()
+        .map(|folder| exe_dir.join(folder).join(bin))
+        .find(|path| path.is_file())
 }
 
 /// Starts the development worker from `worker/main.py` when no packaged binary is on this PC.
@@ -2234,6 +2259,26 @@ mod tests {
         let slip = format!("{}{}", if code.starts_with('0') { '1' } else { '0' }, &code[1..]);
         assert_eq!(keep_from_code(&slip), Err(readable::CODE_CHECKSUM));
         assert_eq!(keep_from_code("not a code"), Err(readable::CODE_MALFORMED));
+    }
+
+    #[test]
+    fn the_packaged_worker_is_found_where_each_installer_puts_it() {
+        let product: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let linux = format!("usr/lib/{}/kotev-worker/kotev-worker", product["productName"].as_str().unwrap());
+        for (app, worker) in [
+            ("usr/bin", linux.as_str()),
+            ("KotevIQ.app/Contents/MacOS", "KotevIQ.app/Contents/Resources/kotev-worker/kotev-worker"),
+            ("Program Files/KotevIQ", "Program Files/KotevIQ/kotev-worker/kotev-worker"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (app, worker) = (root.path().join(app), root.path().join(worker));
+            fs::create_dir_all(&app).unwrap();
+            assert_eq!(worker_beside(&app, "kotev-worker"), None);
+            fs::create_dir_all(worker.parent().unwrap()).unwrap();
+            fs::write(&worker, "").unwrap();
+            let found = worker_beside(&app, "kotev-worker").unwrap();
+            assert_eq!(found.canonicalize().unwrap(), worker.canonicalize().unwrap());
+        }
     }
 
     #[test]

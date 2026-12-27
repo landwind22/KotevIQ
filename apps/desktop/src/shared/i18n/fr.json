@@ -666,6 +666,9 @@
       "addendumToggle": "Ce fichier est un avenant",
       "submitButton": "Choisir un fichier et le lire",
       "ingestedNotice": "{{fileName}} a été lu. Exigences trouvées : {{added}}. Exigences remplacées : {{superseded}}.",
+      "reading": "Lecture du fichier en cours. Un long PDF peut prendre plusieurs minutes. Vous pouvez continuer à travailler.",
+      "unreadable_one": "{{n}} page n’a pas pu être lue : ses exigences manquent. Vérifiez-la à la main.",
+      "unreadable_other": "{{n}} pages n’ont pas pu être lues : leurs exigences manquent. Vérifiez-les à la main.",
       "failed": "Le fichier n’a pas été lu. Vérifiez qu’il s’ouvre sur ce PC sans mot de passe, puis réessayez."
     },
     "deadline": {

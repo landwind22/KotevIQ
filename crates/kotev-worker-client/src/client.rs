@@ -76,6 +76,7 @@ pub struct WorkerCommand {
 pub struct WorkerClient {
     command: WorkerCommand,
     timeout: Duration,
+    document_timeout: Duration,
     session: Mutex<Session>,
 }
 
@@ -116,25 +117,43 @@ impl WorkerClient {
     /// The worker starts on the first request, not here. `timeout` bounds each request,
     /// including a start: a parse with OCR can take minutes, so size it for the largest file.
     pub fn new(command: WorkerCommand, timeout: Duration) -> Self {
-        Self { command, timeout, session: Mutex::new(Session::default()) }
+        Self { command, timeout, document_timeout: timeout, session: Mutex::new(Session::default()) }
+    }
+
+    /// Gives a request that reads a file its own time, because a long PDF takes minutes.
+    #[must_use]
+    pub const fn with_document_timeout(mut self, timeout: Duration) -> Self {
+        self.document_timeout = timeout;
+        self
     }
 
     fn call<T>(&self, method: Method, file: &Path, decode: fn(Value) -> PortResult<T>) -> PortResult<T> {
         let path = request_path(file)?;
-        self.call_params(method, &serde_json::json!({ "path": path }), decode)
+        self.call_within(self.document_timeout, method, &serde_json::json!({ "path": path }), decode)
     }
 
     fn call_params<T>(&self, method: Method, params: &Value, decode: fn(Value) -> PortResult<T>) -> PortResult<T> {
+        self.call_within(self.timeout, method, params, decode)
+    }
+
+    fn call_within<T>(
+        &self,
+        timeout: Duration,
+        method: Method,
+        params: &Value,
+        decode: fn(Value) -> PortResult<T>,
+    ) -> PortResult<T> {
         let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         let next_id = if session.last_id >= MAX_ID { 1 } else { session.last_id + 1 };
         let request = wire::params_request_line(next_id, method, params)?;
         session.last_id = next_id;
-        let outcome =
-            self.exchange(&mut session, &request).and_then(|line| match wire::read_reply(&line, next_id, method) {
+        let outcome = self.exchange(&mut session, &request, timeout).and_then(|line| {
+            match wire::read_reply(&line, next_id, method) {
                 Ok(result) => decode(result).map(Ok),
                 Err(ReplyError::Declined(error)) => Ok(Err(error)),
                 Err(ReplyError::Broken(error)) => Err(error),
-            });
+            }
+        });
         outcome.unwrap_or_else(|error| {
             tracing::warn!(method = method.name(), reason = error.context, "parsing worker replaced");
             session.worker = None;
@@ -155,7 +174,7 @@ impl WorkerClient {
         self.call_params(Method::RedactPii, &params, wire::redacted_excerpt)
     }
 
-    fn exchange(&self, session: &mut Session, request: &[u8]) -> PortResult<Vec<u8>> {
+    fn exchange(&self, session: &mut Session, request: &[u8], timeout: Duration) -> PortResult<Vec<u8>> {
         drop(session.worker.take_if(|worker| !worker.is_running()));
         let worker = match session.worker.take() {
             Some(worker) => worker,
@@ -167,7 +186,7 @@ impl WorkerClient {
             .write_all(request)
             .and_then(|()| worker.stdin.flush())
             .map_err(|_| unavailable("the worker exited"))?;
-        match worker.lines.recv_timeout(self.timeout) {
+        match worker.lines.recv_timeout(timeout) {
             Ok(Line::Complete(line)) => Ok(line),
             Ok(Line::TooLong) => Err(PortError::new(PortErrorKind::Corrupt, "worker reply is too long")),
             Ok(Line::Closed) | Err(RecvTimeoutError::Disconnected) => Err(unavailable("the worker exited")),
@@ -231,7 +250,8 @@ fn spawn(command: &WorkerCommand) -> PortResult<Worker> {
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW: a console worker started by a desktop app would otherwise open a window.
-        process.creation_flags(0x0800_0000);
+        // BELOW_NORMAL_PRIORITY_CLASS: a long PDF keeps several cores busy, and the person's work goes first.
+        process.creation_flags(0x0800_0000 | 0x0000_4000);
     }
     let mut child = process.spawn().map_err(|_| unavailable("the worker could not start"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {

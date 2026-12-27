@@ -4,7 +4,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import axe from "axe-core";
 import { expect } from "vitest";
 import { App } from "../app/App";
-import { createApi } from "../bindings/api";
+import { createApi, type Transport } from "../bindings/api";
 import {
   ids,
   type MemoryWorld,
@@ -23,18 +23,21 @@ export async function renderApp({
   path = "/",
   language = "en",
   now = SAMPLE_NOW,
+  around = (transport) => transport,
 }: {
   world?: MemoryWorld;
   path?: string;
   language?: Language;
   now?: number;
+  /** Stands between the interface and the core, for a test that holds or changes one answer. */
+  around?: (transport: Transport) => Transport;
 } = {}) {
   const core = memoryCore(world);
   const missingKeys: string[] = [];
   const history = createMemoryHistory({ initialEntries: [path] });
   const utils = render(
     <App
-      api={createApi(core.transport)}
+      api={createApi(around(core.transport))}
       history={history}
       language={language}
       clock={() => now}

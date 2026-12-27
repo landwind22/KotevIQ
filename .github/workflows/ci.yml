@@ -123,6 +123,43 @@ jobs:
           "printf throwaway | gnome-keyring-daemon --unlock --components=secrets > /dev/null &&
           cargo test -p kotev-desktop --features shell --locked --test secret_service -- --ignored"
 
+  # Reads typed, French, scanned and damaged PDFs with the models that ship, and once more through the
+  # packaged worker (ADR-0067).
+  read-pdfs:
+    name: read-pdfs (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - name: Install the worker with Docling and text recognition
+        run: uv sync --frozen --all-extras --group packaging
+      - name: Fetch the pinned models
+        run: uv run --frozen --no-sync python fetch_models.py
+      - name: Read PDFs
+        env:
+          KOTEV_REQUIRE_MODELS: "1"
+        run: uv run --frozen --no-sync pytest -q tests/test_docling.py
+      - name: Package the worker and read PDFs with it
+        run: |
+          uv run --frozen --no-sync pyinstaller --clean --noconfirm kotev-worker.spec
+          uv run --frozen --no-sync python tests/smoke_packaged.py dist/kotev-worker/kotev-worker
+
   coverage:
     runs-on: ubuntu-24.04
     permissions:

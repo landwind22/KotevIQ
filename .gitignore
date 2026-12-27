@@ -41,3 +41,6 @@ cosign.key
 
 # Impeccable design hook cache, rewritten on every scan.
 apps/desktop/.impeccable/hook.cache.json
+
+# The models that read PDFs, from worker/fetch_models.py.
+/worker/models/

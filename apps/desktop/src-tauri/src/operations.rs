@@ -5,10 +5,10 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use kotev_app::ports::{DocumentParser, ParsedDocument, ParsedPage, PortErrorKind};
+use kotev_app::ports::{DocumentParser, ParsedDocument, ParsedPage};
 use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, RequirementOverridden};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
-use kotev_domain::tender::{DocKind, NonEmptyText, RequirementStatus, Sha256Hex};
+use kotev_domain::tender::{DocKind, NonEmptyText, ReadabilityReport, RequirementStatus, Sha256Hex};
 use kotev_domain::time::{Deadline, TzName, UtcMillis};
 use kotev_sectionalizer::AnswerStatus;
 use kotev_store::{FolderRuleKind, InAppAlert, TenderOutcome};
@@ -104,6 +104,7 @@ pub struct IngestResultView {
     pub file_name: String,
     pub requirements_added: u32,
     pub superseded_count: u32,
+    pub pages_unreadable: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -407,7 +408,7 @@ impl App {
             })
             .collect();
         let parsed = ParsedDocument { sha256, pages };
-        self.finish_ingest(tender_id, &name, amends, &parsed)
+        self.finish_ingest(tender_id, &name, amends, &parsed, ReadabilityReport::default())
     }
 
     /// Reads a tender file in Rust, hashes the original bytes, and extracts requirements (FR-01, FR-02, C-19).
@@ -439,31 +440,30 @@ impl App {
             return Err(INVALID);
         }
         let sha256 = Sha256Hex::parse(&hex::encode(Sha256::digest(&bytes))).map_err(|_| INVALID)?;
-        let parsed = self.parse_tender_file(path, &bytes, sha256.clone())?;
+        let (parsed, readability) = self.parse_tender_file(path, &bytes, sha256.clone())?;
         let again = fs::read(path).map_err(|_| CommandError::new(ErrorCode::Denied))?;
         let again_hash = Sha256Hex::parse(&hex::encode(Sha256::digest(&again))).map_err(|_| INVALID)?;
         if again_hash != sha256 {
             return Err(CommandError::new(ErrorCode::Conflict));
         }
-        self.finish_ingest(tender_id, &name, amends, &parsed)
+        self.finish_ingest(tender_id, &name, amends, &parsed, readability)
     }
 
-    fn parse_tender_file(&self, path: &Path, bytes: &[u8], sha256: Sha256Hex) -> Result<ParsedDocument, CommandError> {
+    /// The pages the worker could read, and its count of those it could not (FR-80).
+    fn parse_tender_file(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        sha256: Sha256Hex,
+    ) -> Result<(ParsedDocument, ReadabilityReport), CommandError> {
         if let Some(worker) = self.worker_client() {
-            if let Ok(report) = worker.preflight(path)
-                && report.password_protected
-            {
+            let report = worker.preflight(path)?;
+            if report.password_protected {
                 return Err(CommandError::new(ErrorCode::Denied));
             }
-            let mut parsed = worker.parse(path).map_err(|error| {
-                if error.kind == PortErrorKind::Denied {
-                    CommandError::new(ErrorCode::Denied)
-                } else {
-                    CommandError::from(error)
-                }
-            })?;
+            let mut parsed = worker.parse(path)?;
             parsed.sha256 = sha256;
-            return Ok(parsed);
+            return Ok((parsed, report));
         }
         let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
         if !matches!(ext.as_str(), "txt" | "text" | "md" | "markdown") {
@@ -482,7 +482,7 @@ impl App {
                 Some(ParsedPage { number: num, text: page.to_owned(), heading_path: Vec::new(), ocr_used: false })
             })
             .collect();
-        Ok(ParsedDocument { sha256, pages })
+        Ok((ParsedDocument { sha256, pages }, ReadabilityReport::default()))
     }
 
     fn finish_ingest(
@@ -491,6 +491,7 @@ impl App {
         name: &NonEmptyText,
         amends: Option<DocId>,
         parsed: &ParsedDocument,
+        readability: ReadabilityReport,
     ) -> Result<IngestResultView, CommandError> {
         let kind = if amends.is_some() {
             let next_no = self
@@ -519,6 +520,7 @@ impl App {
             name.clone(),
             kind,
             parsed,
+            readability,
             telemetry.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
         )?;
         Ok(IngestResultView {
@@ -526,6 +528,7 @@ impl App {
             file_name: name.as_str().to_owned(),
             requirements_added: u32::try_from(added).unwrap_or(u32::MAX),
             superseded_count: u32::try_from(superseded).unwrap_or(u32::MAX),
+            pages_unreadable: readability.pages_unreadable,
         })
     }
 

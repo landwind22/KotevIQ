@@ -53,6 +53,13 @@ for line in sys.stdin.buffer:
     elif MODE == "error-with-path":
         error = {"code": -32003, "message": "/home/user/Client X bid.docx"}
         send(json.dumps({"jsonrpc": "2.0", "id": request_id, "error": error}).encode() + b"\n")
+    elif MODE == "until-told":
+        # Not for ever: a failed test must not leave this process behind.
+        for _ in range(3000):
+            if os.path.exists(RECORD + ".go"):
+                break
+            time.sleep(0.02)
+        reply(request_id, result)
     elif MODE == "late-first":
         marker = RECORD + ".late"
         if not os.path.exists(marker):

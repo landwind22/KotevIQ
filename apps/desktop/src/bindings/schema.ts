@@ -1111,6 +1111,7 @@ export const IngestResult = z.strictObject({
   file_name: z.string().min(1),
   requirements_added: z.int().min(0),
   superseded_count: z.int().min(0),
+  pages_unreadable: z.int().min(0),
 });
 
 export const IndexSummary = z.strictObject({

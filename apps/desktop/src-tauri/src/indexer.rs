@@ -5,10 +5,11 @@
 //! files on clean walks, sub-batches embeddings for `bge-m3` token budgets, and writes chunks in
 //! batched SQLCipher transactions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use kotev_app::ports::{DocumentParser, Embedder, IdGenerator, ParsedDocument, ParsedPage, PortErrorKind, PortResult};
@@ -54,6 +55,42 @@ pub struct IndexSummary {
     pub files_locked: u32,
     pub files_failed: u32,
     pub chunks_written: u32,
+    /// The run stopped before the last file, so a later one goes on.
+    pub ended_early: bool,
+}
+
+/// A file's modification time in milliseconds and its size: the file is unchanged while both are.
+type Stamp = (i64, i64);
+
+/// The files that gave no text, such as a scan nobody can read or a damaged PDF. Reading one can take
+/// minutes, so a background run leaves it alone until it changes or the app starts again.
+#[derive(Debug, Default)]
+pub struct FilesWithoutText(Mutex<BTreeMap<PathBuf, Stamp>>);
+
+impl FilesWithoutText {
+    pub fn forget(&self) {
+        self.lock().clear();
+    }
+
+    fn holds(&self, path: &Path, stamp: Stamp) -> bool {
+        self.lock().get(path) == Some(&stamp)
+    }
+
+    fn note(&self, path: &Path, stamp: Stamp) {
+        self.lock().insert(path.to_path_buf(), stamp);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Stamp>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a run obeys besides the folder rules.
+#[expect(missing_debug_implementations, reason = "holds a closure")]
+pub struct RunLimits<'a> {
+    /// Asked before each file. True ends the run.
+    pub stop: &'a dyn Fn() -> bool,
+    pub without_text: &'a FilesWithoutText,
 }
 
 /// Converts persisted local folder rules into canonicalized `kotev_heritage::FolderChoices`.
@@ -93,14 +130,20 @@ struct FolderIndexer<'a> {
     embedder: Option<&'a dyn Embedder>,
     ids: &'a dyn IdGenerator,
     now: UtcMillis,
+    limits: &'a RunLimits<'a>,
     pending: Vec<PendingFile>,
     summary: IndexSummary,
 }
 
 impl FolderIndexer<'_> {
+    fn is_over(&mut self) -> bool {
+        self.summary.ended_early |= self.summary.files_scanned >= MAX_FILES_PER_PASS || (self.limits.stop)();
+        self.summary.ended_early
+    }
+
     fn walk(&mut self, rules: &[HeritageFolderRule]) {
         for rule in rules.iter().filter(|r| r.rule == FolderRuleKind::Allow) {
-            if self.summary.files_scanned >= MAX_FILES_PER_PASS {
+            if self.is_over() {
                 break;
             }
             let folder_id = resolve_folder_id(rule);
@@ -120,7 +163,7 @@ impl FolderIndexer<'_> {
             let mut stack: Vec<(PathBuf, usize)> = vec![(root_canon, 0)];
 
             while let Some((dir, depth)) = stack.pop() {
-                if self.summary.files_scanned >= MAX_FILES_PER_PASS {
+                if self.is_over() {
                     completed_cleanly = false;
                     break;
                 }
@@ -129,7 +172,7 @@ impl FolderIndexer<'_> {
                     continue;
                 };
                 for entry in entries.flatten() {
-                    if self.summary.files_scanned >= MAX_FILES_PER_PASS {
+                    if self.is_over() {
                         completed_cleanly = false;
                         break;
                     }
@@ -254,7 +297,8 @@ impl FolderIndexer<'_> {
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
         let size_i64 = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-        if self.store.indexed_file_stamp(&path_str)? == Some((modified_ms, size_i64)) {
+        let stamp = (modified_ms, size_i64);
+        if self.store.indexed_file_stamp(&path_str)? == Some(stamp) || self.limits.without_text.holds(path, stamp) {
             self.summary.files_skipped_unchanged = self.summary.files_skipped_unchanged.saturating_add(1);
             return Ok(());
         }
@@ -274,11 +318,15 @@ impl FolderIndexer<'_> {
                 self.summary.files_locked = self.summary.files_locked.saturating_add(1);
                 return Ok(());
             }
-            ParseOutcome::Skipped => return Ok(()),
+            ParseOutcome::Skipped => {
+                self.limits.without_text.note(path, stamp);
+                return Ok(());
+            }
         };
 
         let chunks = chunk_document(&parsed);
         if chunks.is_empty() {
+            self.limits.without_text.note(path, stamp);
             return Ok(());
         }
         let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
@@ -359,6 +407,7 @@ pub fn index_selected_folders(
     embedder: Option<&dyn Embedder>,
     ids: &dyn IdGenerator,
     now: UtcMillis,
+    limits: &RunLimits<'_>,
 ) -> PortResult<IndexSummary> {
     let mut indexer = FolderIndexer {
         store,
@@ -367,6 +416,7 @@ pub fn index_selected_folders(
         embedder,
         ids,
         now,
+        limits,
         pending: Vec::with_capacity(SQLITE_BATCH_FILES),
         summary: IndexSummary::default(),
     };
@@ -379,7 +429,7 @@ pub fn index_selected_folders(
 }
 
 /// Gives vectors to chunks that were indexed while the local model was not ready, a part on each
-/// pass, because reminders wait for the pass to end. Stops at the first batch with no answer.
+/// pass. Stops at the first batch with no answer.
 fn fill_missing_vectors(store: &Store, embedder: &dyn Embedder) -> PortResult<()> {
     let waiting = store.chunks_without_vectors(FILL_MAX_CHUNKS)?;
     for batch in waiting.chunks(EMBED_MAX_CHUNKS) {
@@ -405,6 +455,8 @@ pub fn index_changed_file(
     now: UtcMillis,
     path: &Path,
 ) -> PortResult<IndexSummary> {
+    // The file has just changed, so what an earlier version of it gave says nothing.
+    let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
     let mut indexer = FolderIndexer {
         store,
         choices: folder_choices(rules),
@@ -412,6 +464,7 @@ pub fn index_changed_file(
         embedder,
         ids,
         now,
+        limits: &limits,
         pending: Vec::with_capacity(1),
         summary: IndexSummary::default(),
     };
@@ -503,18 +556,20 @@ mod tests {
             rule: FolderRuleKind::Allow,
             updated_at: now,
         }];
-        let first = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
+        let without_text = FilesWithoutText::default();
+        let limits = RunLimits { stop: &|| false, without_text: &without_text };
+        let first = index_selected_folders(&store, &rules, None, None, &ids, now, &limits).unwrap();
         assert_eq!(first.files_indexed, 1);
         assert_eq!(first.files_skipped_private, 1);
         assert_eq!(first.chunks_written, 1);
         assert_eq!(first.files_failed, 0);
 
-        let second = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
+        let second = index_selected_folders(&store, &rules, None, None, &ids, now, &limits).unwrap();
         assert_eq!(second.files_indexed, 0);
         assert_eq!(second.files_skipped_unchanged, 1);
 
         fs::remove_file(&cert_path).unwrap();
-        let third = index_selected_folders(&store, &rules, None, None, &ids, now).unwrap();
+        let third = index_selected_folders(&store, &rules, None, None, &ids, now, &limits).unwrap();
         assert_eq!(third.files_indexed, 0);
         let canon_cert = fs::canonicalize(&allowed).unwrap().join("iso_9001.md");
         assert!(store.indexed_file_stamp(&canon_cert.to_string_lossy()).unwrap().is_none());
@@ -553,8 +608,10 @@ mod tests {
             rule: FolderRuleKind::Allow,
             updated_at: now,
         }];
+        let without_text = FilesWithoutText::default();
+        let limits = RunLimits { stop: &|| false, without_text: &without_text };
         let pass = |embedder: Option<&dyn Embedder>| {
-            index_selected_folders(&store, &rules, None, embedder, &ids, now).unwrap()
+            index_selected_folders(&store, &rules, None, embedder, &ids, now, &limits).unwrap()
         };
         let waiting = || store.chunks_without_vectors(100).unwrap();
 
@@ -578,6 +635,58 @@ mod tests {
         assert_eq!(asked(&ready), calls, "nothing is left to ask for");
     }
 
+    /// Reads nothing from any file, and counts how often it was asked.
+    #[derive(Default)]
+    struct BlankScans(std::sync::atomic::AtomicU32);
+
+    impl DocumentParser for BlankScans {
+        fn preflight(&self, _: &Path) -> PortResult<kotev_domain::tender::ReadabilityReport> {
+            Ok(kotev_domain::tender::ReadabilityReport::default())
+        }
+
+        fn parse(&self, _: &Path) -> PortResult<ParsedDocument> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(ParsedDocument { sha256: Sha256Hex::parse(&"0".repeat(64)).unwrap(), pages: Vec::new() })
+        }
+    }
+
+    #[test]
+    fn uc_03_a_run_ends_before_the_next_file_and_a_scan_without_text_is_read_once_until_it_changes() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..3 {
+            fs::write(root.path().join(format!("scan-{n}.pdf")), "%PDF-1.7").unwrap();
+        }
+        let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
+        let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let ids = SeqIds::from(1);
+        let rules = vec![HeritageFolderRule {
+            folder_id: Some(ids.next().to_string()),
+            folder_path: fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned(),
+            rule: FolderRuleKind::Allow,
+            updated_at: now,
+        }];
+        let parser = BlankScans::default();
+        let read = || parser.0.load(std::sync::atomic::Ordering::Relaxed);
+        let without_text = FilesWithoutText::default();
+        let run = |stop: &dyn Fn() -> bool| {
+            let limits = RunLimits { stop, without_text: &without_text };
+            index_selected_folders(&store, &rules, Some(&parser), None, &ids, now, &limits).unwrap()
+        };
+
+        assert!(run(&|| read() == 1).ended_early, "a person came back while the first file was read");
+        assert_eq!(read(), 1);
+        assert!(!run(&|| false).ended_early);
+        assert_eq!(read(), 3, "the next run goes on with the other two");
+        run(&|| false);
+        assert_eq!(read(), 3, "nothing is read again");
+        fs::write(root.path().join("scan-0.pdf"), "%PDF-1.7 with a text layer").unwrap();
+        run(&|| false);
+        assert_eq!(read(), 4);
+        without_text.forget();
+        run(&|| false);
+        assert_eq!(read(), 7, "a person who asks for a run gets every file");
+    }
+
     #[cfg(unix)]
     #[test]
     fn fr_11_walker_refuses_symlink_roots_and_symlink_files() {
@@ -598,7 +707,8 @@ mod tests {
             rule: FolderRuleKind::Allow,
             updated_at: now,
         }];
-        let summary = index_selected_folders(&store, &rules, None, None, &SeqIds::from(10), now).unwrap();
+        let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
+        let summary = index_selected_folders(&store, &rules, None, None, &SeqIds::from(10), now, &limits).unwrap();
         assert_eq!(summary.files_indexed, 0);
         assert_eq!(summary.files_scanned, 0);
     }

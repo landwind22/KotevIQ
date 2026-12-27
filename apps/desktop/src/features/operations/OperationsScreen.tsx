@@ -608,13 +608,15 @@ function IntakeAndDeadlineSection({
         tenderId,
         amends: isAddendum ? mainDocId : null,
       }),
-    onSuccess: (res) => {
+    onMutate: () => {
       setIngestError(null);
+      setLastIngest(null);
+    },
+    onSuccess: (res) => {
       setLastIngest(res);
       if (res) void onUpdated();
     },
     onError: () => {
-      setLastIngest(null);
       setIngestError(t("operations.intake.failed"));
     },
   });
@@ -647,7 +649,17 @@ function IntakeAndDeadlineSection({
                 : null
             }
           />
-          <InlineAlert message={ingestError} />
+          <StatusRegion message={ingestMutation.isPending ? t("operations.intake.reading") : null} />
+          <InlineAlert
+            message={
+              lastIngest && lastIngest.pages_unreadable > 0
+                ? t("operations.intake.unreadable", {
+                    count: lastIngest.pages_unreadable,
+                    n: formatCount(lastIngest.pages_unreadable, lng),
+                  })
+                : ingestError
+            }
+          />
         </form>
       </Panel>
 

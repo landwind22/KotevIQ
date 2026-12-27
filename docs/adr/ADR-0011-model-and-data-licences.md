@@ -44,9 +44,11 @@ Candidates on 2026-11-26. The first four rows are the entries of `MANIFEST` in
 | Embeddings | EmbeddingGemma-300m, `embeddinggemma-300m-Q8_0.gguf` | Gemma Terms of Use (`LicenseRef-Gemma-Terms-of-Use`), not permissive, with flow-down terms | Blocked until counsel reviews the terms. |
 | Embeddings, alternative | embeddinggemma-2 | Apache-2.0 | Untested in llama.cpp. Needs the evaluation suite before it can replace the first choice. |
 | Document parsing | Docling 2.153.0 | MIT | In `worker/uv.lock` as an optional extra. |
+| Page layout | `docling-layout-heron` | Apache-2.0 | Pinned in `worker/models.json` ([ADR-0067](ADR-0067-the-worker-carries-the-models-that-read-a-pdf-and-downloads-none.md)). |
+| Tables | TableFormer, from `docling-models` | CDLA-Permissive-2.0 and Apache-2.0 | Pinned in `worker/models.json`. Counsel reviews the first licence before a release. |
 | Hard-page document model | Granite-Docling-258M | not yet recorded | Optional. Licence to record before it ships. |
-| OCR | RapidOCR 3.10.0 with ONNX Runtime 1.32.0 | not yet recorded | Optional extra. Licences to record before they ship. |
-| Personal-data detection | presidio-analyzer 2.2.366 with a small spaCy model | not yet recorded | Optional extra. Licences to record before they ship. |
+| OCR | RapidOCR 3.10.0 with ONNX Runtime 1.32.0, and three PaddleOCR models | Apache-2.0, and MIT for ONNX Runtime | Models pinned in `worker/models.json`. |
+| Personal-data detection | presidio-analyzer 2.2.366 with a small spaCy model | not yet recorded | Optional extra. The worker uses it only when the model is installed, and no installer carries the model. Licences to record before one does. |
 | Inference engine | llama.cpp `llama-server` | MIT | Build not pinned yet. |
 
 Datasets follow the same rule. The Reference Library (FR-94) ships public standards and

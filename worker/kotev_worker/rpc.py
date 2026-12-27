@@ -244,5 +244,6 @@ def main() -> None:
     replies = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     extra = docling_backend.available()
-    backends: tuple[parse.Backend, ...] = (BuiltinBackend(extra_backends=extra), *extra)
+    installed: tuple[parse.Backend, ...] = (BuiltinBackend(extra_backends=extra), *extra)
+    backends = [parse.Remembering(backend) for backend in installed]
     serve(sys.stdin.buffer, replies, methods(backends))
