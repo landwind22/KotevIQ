@@ -88,6 +88,41 @@ describe("Final Polish screen", () => {
     expect(await within(releaseSection).findByText(/Accepted insertions are sealed/)).toBeTruthy();
   });
 
+  it("fr_36_after_a_release_the_authority_saves_the_bid_pack_and_hears_where_it_went", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const { core } = await renderApp({ world, now, path: POLISH });
+    const release = await screen.findByRole("region", { name: "Release the bid" });
+    expect(within(release).queryByRole("button", { name: "Save the bid pack…" })).toBeNull();
+    await user.click(within(release).getByRole("button", { name: "Approve & Release bid" }));
+    await answer(user, "Release the bid");
+    await user.click(await within(release).findByRole("button", { name: "Save the bid pack…" }));
+    expect(core.calls.some((call) => call.command === "save_bid_pack")).toBe(true);
+    expect(await within(release).findByText(/^Saved as .* - round 1\.zip\.$/)).toBeTruthy();
+    expect(within(release).getByText(/The saved copy is not encrypted/)).toBeTruthy();
+    expect(within(release).getByText(/The folder Sections holds 2 sections/)).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
+  it("fr_36_says_where_the_bid_pack_is_when_another_pc_released_the_bid", async () => {
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    world.finalPolish.tender_status = "approved";
+    await renderApp({ world, now, path: POLISH });
+    const release = await screen.findByRole("region", { name: "Release the bid" });
+    expect(within(release).getByText(/on the PC that released the bid/)).toBeTruthy();
+    expect(within(release).queryByRole("button", { name: "Save the bid pack…" })).toBeNull();
+  });
+
+  it("fr_36_names_the_sections_that_the_bid_pack_would_leave_out", async () => {
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    for (const section of world.desk.sections) {
+      if (section.department === "hse" || section.department === "finance") section.versions = [];
+    }
+    await renderApp({ world, now, path: POLISH });
+    const release = await screen.findByRole("region", { name: "Release the bid" });
+    expect(within(release).getByText(/No draft is published for .*HSE.*The bid pack will not hold it\./)).toBeTruthy();
+  });
+
   it("an_16_displays_advisory_automation_hygiene_banner_for_rapid_accepts_and_high_overrides", async () => {
     const { world, now } = buildScenarioWorld("ready_go", "authority");
     world.finalPolish.automation_hygiene = {

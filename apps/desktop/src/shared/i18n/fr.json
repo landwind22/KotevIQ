@@ -461,14 +461,25 @@
     "releaseReady": "Toutes les conditions obligatoires sont closes. Vérifiez attentivement les changements acceptés avant de diffuser le dossier final.",
     "releaseButton": "Approuver et diffuser l’offre",
     "releaseFailed": "L’offre n’a pas été diffusée. Vérifiez les conditions ouvertes, puis réessayez.",
-    "releaseUnavailable": "Cette version de KotevIQ ne peut pas encore assembler le dossier d’offre.",
-    "releasedBanner": "Offre approuvée et diffusée. Les insertions acceptées sont scellées dans le dossier de sortie.",
+    "releaseUnavailable": "Le dossier d’offre n’a pas été assemblé et rien n’a été diffusé. Synchronisez pour recevoir chaque brouillon de section, puis réessayez.",
+    "releasedBanner": "Offre approuvée et diffusée. Les insertions acceptées sont scellées dans le dossier d’offre.",
     "hygieneTitle": "Signes d’une revue précipitée",
     "hygieneRapidAccept": "{{streak}} suggestions de suite ont été acceptées en moins de 2 secondes chacune. Vérifiez leurs sources.",
     "hygieneHighOverride": "L’Autorité a fixé à la main le statut de {{pct}} des exigences ({{overrides}} sur {{total}}). Vérifiez les preuves avant de diffuser l’offre.",
     "releaseConfirmTitle": "Approuver et diffuser {{tender}} ?",
-    "releaseConfirmBody": "Les insertions acceptées ({{accepted}}) sont scellées dans le dossier de sortie et la diffusion est inscrite au journal d’audit sous votre clé. Vous ne pouvez pas l’annuler ici.",
-    "releaseConfirmButton": "Diffuser l’offre"
+    "releaseConfirmBody": "Les insertions acceptées ({{accepted}}) sont scellées dans le dossier d’offre et la diffusion est inscrite au journal d’audit sous votre clé. Vous ne pouvez pas l’annuler ici.",
+    "releaseConfirmButton": "Diffuser l’offre",
+    "releaseWithoutDraft": "Aucun brouillon n’est publié pour {{sections}}. Il manquera dans le dossier d’offre.",
+    "pack": {
+      "save": "Enregistrer le dossier d’offre…",
+      "whole": "L’offre est un fichier zip. Il contient Bid.docx, avec les insertions acceptées et toutes les sections.",
+      "contents_one": "L’offre est un fichier zip. Il contient Bid.docx, avec les insertions acceptées et les sections en texte. Le dossier Sections contient {{n}} section publiée en Word, PDF ou autre format.",
+      "contents_other": "L’offre est un fichier zip. Il contient Bid.docx, avec les insertions acceptées et les sections en texte. Le dossier Sections contient {{n}} sections publiées en Word, PDF ou autre format.",
+      "plain": "La copie enregistrée n’est pas chiffrée. Gardez-la là où seule l’équipe de l’offre peut l’ouvrir.",
+      "saved": "Enregistré sous {{file}}.",
+      "failed": "Le dossier d’offre n’a pas été enregistré. Choisissez un autre dossier et réessayez.",
+      "elsewhere": "Le dossier d’offre se trouve sur le PC qui a diffusé l’offre. Ouvrez KotevIQ sur ce PC pour l’enregistrer."
+    }
   },
   "alerts": {
     "title": "Alertes et rappels",
@@ -753,7 +764,8 @@
           "file_naming": "Noms de fichiers",
           "required_form": "Formulaire manquant",
           "library": "Règle de la bibliothèque de référence"
-        }
+        },
+        "unread": "KotevIQ ne peut pas lire le brouillon de {{sections}}, car c’est un fichier Word, PDF ou autre. Vérifiez-le vous-même."
       },
       "library": {
         "title": "Bibliothèque de référence",

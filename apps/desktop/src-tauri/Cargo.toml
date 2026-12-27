@@ -52,6 +52,8 @@ compressed-rtf = "1.0.1"
 base64.workspace = true
 hex.workspace = true
 sha2.workspace = true
+# The bid pack. Stored parts only, so no compression library: Word and PDF files are compressed already.
+zip = { version = "9.10.1", default-features = false }
 argon2.workspace = true
 subtle = "2.6.1"
 serde.workspace = true

@@ -51,6 +51,10 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 14 | `0014_pilot_wiring.sql` | Standby `reminder_log.device_id`, `success_log`, `in_app_alert`, `heritage_folder`, and `match_rating` (ADR-0058) |
 | 15 | `0015_ga_hardening.sql` | `release_file`, `notification_address`, `local_licence`, `heritage_folder.folder_id`, and covering indexes |
 | 16 | `0016_enterprise_analytics.sql` | Rebuilds `tender` (`outcome` adds `'no_bid'`); extends `success_log` (structured EPC win/loss fields and frozen milestone timestamps) and `suggestion` (`proposed_at`); adds `tender_readiness_snapshot`, `tender_analytics_stamp`, `evaluator_scorecard`, `eval_run_ledger`, `ai_telemetry_ring`, `audit_checkpoint`, `dept_roi_rollup`, and four covering analytical indexes |
+| 17 | `0017_readiness_recompute.sql` | Marks the tenders whose readiness must be computed again |
+| 18 | `0018_library_handover_pages.sql` | The installed library, Proven Set hand-overs and the pages of a tender document |
+| 19 | `0019_signed_team_files.sql` | The signed status switch, and hand-overs keyed by holder and ID |
+| 20 | `0020_bid_pack.sql` | `release_file` accepts a zip, the bid pack |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`

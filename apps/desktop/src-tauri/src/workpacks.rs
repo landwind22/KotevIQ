@@ -16,6 +16,7 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::app::App;
+use crate::bid_pack::DraftContent;
 use crate::error::{CommandError, ErrorCode};
 use crate::owners::{SectionOwnerInput, owned_section, owned_sections};
 use crate::views::{PassView, SectionWorkspaceView, SyncStatusView};
@@ -74,6 +75,8 @@ pub struct SectionDraftView {
     pub created_at: UtcMillis,
     pub sha256: Sha256Hex,
     pub size_bytes: u32,
+    /// The extension that opens the draft, read from its content.
+    pub extension: &'static str,
     pub content_base64: String,
 }
 
@@ -229,6 +232,7 @@ impl App {
             created_at: version.created_at,
             sha256,
             size_bytes,
+            extension: DraftContent::of(&bytes).extension(),
             content_base64: BASE64.encode(&bytes),
         })
     }

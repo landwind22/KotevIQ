@@ -87,7 +87,7 @@ pub struct StandbyPcView {
     pub device_id: Option<DeviceId>,
 }
 
-fn department_words(department: Department) -> &'static str {
+pub(crate) fn department_words(department: Department) -> &'static str {
     match department {
         Department::QaQc => "QA/QC",
         Department::Hse => "HSE",

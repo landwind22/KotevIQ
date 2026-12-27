@@ -4,7 +4,8 @@ KotevIQ is not ready for production, and not yet ready for a pilot on a real ten
 what is missing, how each gap was found, who can close it, and what closes it.
 
 It describes 26 December 2026: `main` plus the open pull requests
-[#17](https://github.com/mpairwe7/kotevIQ/pull/17) to [#21](https://github.com/mpairwe7/kotevIQ/pull/21).
+[#17](https://github.com/mpairwe7/kotevIQ/pull/17) to
+[#22](https://github.com/mpairwe7/kotevIQ/pull/22), and the closed gaps named at the end of this page.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
 
@@ -12,14 +13,15 @@ It describes 26 December 2026: `main` plus the open pull requests
 
 ### The product does not finish the job yet
 
-The core of each of the first three is written and tested. No part of the app starts it, and the sample
-data in the interface hides that.
+Most of G-02, G-03, G-27 and G-28 is written and tested in the core. No part of the app starts it, and the
+sample data in the interface hides that.
 
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
-| G-01 | **The finished bid cannot leave the app.** A release builds the final Word file and stores it encrypted. No screen or command hands it to anyone. Only the draft of each section can be saved | Only the layout check and the tests read `App::release_file` in `apps/desktop/src-tauri/src/app.rs` | Engineering | The Authority saves the released file from Final Polish and opens it in Word |
 | G-02 | **Final Polish is always empty.** Nothing asks the local model for suggestions. The only other source is online drafting, and standard builds leave it out | Nothing calls `App::polish_requirement`, not even a test | Engineering | A suggestion made from the team's own files appears in a build without sample data. It needs G-09 |
 | G-03 | **A closed tender is never deleted when its retention ends.** The app warns that the retention period ends soon, and then nothing asks for the deletion. Only an early deletion with two recovery shares removes a tender. By design, a tender that the Authority's own PC created always needs those shares | Only tests call `App::request_retention_shred` | Engineering | The Authority PC asks for it when the date passes, and a test runs the window's own pass across that date |
+| G-27 | **A released bid cannot be corrected.** The rules let a section owner send a release back, and that opens the tender again. No screen does it, so a mistake found after the release stays | No code in the app writes the event `ReviewDecided` | Engineering | An owner accepts or returns a release in the window, and a returned one can be released again |
+| G-28 | **Four acts have no screen**: moving a requirement to the right department, setting a milestone, and asking for or waiving a missing item. The app routes requirements by rules, so some start in the wrong section | No code in the app writes the events `RequirementReassigned`, `MilestoneSet`, `MissingItemRequested` or `MissingItemWaived` | Engineering | Each act has a screen, or the screens stop showing it |
 | G-04 | **No PDF has been read.** Only the Docling part of the parsing worker opens PDF, PowerPoint, Excel, web pages and images. No test and no CI job installs it. Text recognition for scanned pages has not run either. Text, Markdown and Word files are tested | `worker/kotev_worker/docling_backend.py` and `worker/kotev_worker/ocr.py` say "UNVERIFIED". The release build checks the worker's redaction and Word output, and no PDF | Engineering | CI reads a typed PDF, a PDF with tables and a scanned PDF, with no network, through the packaged worker |
 | G-05 | **Answers miss the 90% target.** The app gets 17 of 26 right (65.4%) on the one tender it was not developed on. Expect two right answers in three on a new tender | `cargo run -p kotev-eval -- --set full` ends with exit code 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on tenders the engine has not seen |
 | G-06 | **No real tender has been tried.** The three test tenders are synthetic and have one author. The specification asks for 10 or more real ones, some scanned and some lost | [Model card](MODEL_CARD.md#evaluation-data) | Owner | 10 real tenders with reference lists are in a protected folder, and the evaluation has run on them |
@@ -29,7 +31,7 @@ data in the interface hides that.
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
 | G-07 | **No installer exists.** The release workflows have never run. The `release` environment and its signing keys do not exist | GitHub shows 0 runs, 0 environments and 0 secrets | Owner, then Engineering | A tag builds the installers, and a person checks them with [How to verify a release](runbooks/verify-a-release.md) |
-| G-08 | **No run of the window on Windows is on record.** CI tests the core there, not the window. The folder dialog, printing, notifications, the scheduled reminder and an update are unproven | [README](../README.md#status) | Engineering, with a Windows PC | One person installs the app on a clean Windows PC and takes a tender from setup to a saved bid |
+| G-08 | **No run of the window on Windows is on record.** CI tests the core there, not the window. The folder dialog, printing, notifications, the scheduled reminder and an update are unproven | [README](../README.md#status) | Engineering, with a Windows PC | One person installs the app on a clean Windows PC and takes a tender from setup to a saved bid pack that opens in Word |
 | G-09 | **The installer holds no local AI.** The build leaves out `llama-server` and the model files. Without them the app searches past bids by words only, and sorts requirements by rules. A person has to place the files by hand | `.github/workflows/release-build.yml` bundles only the worker. `apps/desktop/src-tauri/src/mode_a.rs` looks for the server beside the app | Owner decides, Engineering builds | The pilot agreement says that local AI is absent, or a signed pack installs it |
 | G-10 | **CI is stopped and pull requests wait.** GitHub starts no job because of the account's billing | Each job ends with "recent account payments have failed" | Owner | CI passes and the open pull requests are merged |
 
@@ -83,13 +85,13 @@ On 26 December 2026, #17 to #21 were merged together on one Linux PC. CI has not
 | Hosted Work Pack API and client | 116 passed, 0 failed |
 | Accuracy evaluation | **Fails**: G-05 |
 
-These tests did not show G-01 to G-03. The requirements report counts a requirement as covered when a test
+These tests did not show G-02, G-03, G-27 and G-28. The requirements report counts a requirement as covered when a test
 names it, and those tests call the core directly.
 
 ## The order that saves the most time
 
 1. Fix the billing (G-10). Nothing merges without CI.
-2. Connect the three finished parts (G-01 to G-03). G-01 matters most: without it a team cannot submit.
+2. Connect the finished parts (G-02, G-03, G-27, G-28).
 3. Read real PDFs (G-04). Until then, G-05 and G-06 measure typed text and not what customers send.
 4. Build one installer and use it on Windows (G-07, G-08), and decide on local AI (G-09).
 5. Collect real tenders (G-06), then work on accuracy (G-05).
@@ -104,7 +106,9 @@ gh api repos/mpairwe7/kotevIQ/environments --jq .total_count
 gh api repos/mpairwe7/kotevIQ/branches/main/protection
 cargo run -p kotev-eval -- --set full
 grep -rn UNVERIFIED worker/kotev_worker
-grep -rnE "polish_requirement|request_retention_shred|release_file\(" apps/desktop/src-tauri/src
+grep -rnE "polish_requirement|request_retention_shred|ReviewDecided" apps/desktop/src-tauri/src
 ```
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
+G-01 (the finished bid could not leave the app) is closed by
+[ADR-0065](adr/ADR-0065-a-release-is-one-bid-pack-that-the-authority-saves-and-a-file-section-travels-whole.md).

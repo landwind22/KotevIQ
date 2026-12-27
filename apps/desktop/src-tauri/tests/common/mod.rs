@@ -3,7 +3,9 @@
 //! repeatable to the byte.
 #![allow(dead_code, unreachable_pub, reason = "each test file uses a different part of this scaffolding")]
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
@@ -14,7 +16,8 @@ use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_desktop::secrets::{MemorySecretStore, SecretName, SecretStore as _};
 use kotev_desktop::{App, Config, Platform};
 use kotev_domain::event::{
-    DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
+    DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, RequirementOverridden, SectionSeed,
+    TenderCreated,
 };
 use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Package, Role};
@@ -353,4 +356,60 @@ pub fn answer(pc: &Pc, workpack_id: WorkpackId, section: SectionId, draft: &str,
         .collect();
     app.execute(workpack_id, EventBody::ManifestPublished(ManifestPublished { version_id, entries })).unwrap();
     version_id
+}
+
+/// The files inside the bid pack that this PC keeps for a release, in their order.
+pub fn pack_parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..archive.len())
+        .map(|index| {
+            let mut part = archive.by_index(index).unwrap();
+            let mut bytes = Vec::new();
+            part.read_to_end(&mut bytes).unwrap();
+            (part.name().unwrap().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// The markup of a Word document. Python reads it, because the app itself never unpacks one.
+pub fn docx_text(bytes: &[u8]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("release.docx");
+    std::fs::write(&path, bytes).unwrap();
+    let output = ["python3", "python"]
+        .into_iter()
+        .find_map(|candidate| {
+            Command::new(candidate)
+                .args([
+                    "-c",
+                    "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read('word/document.xml'))",
+                    path.to_str().unwrap(),
+                ])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+        })
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The text of the bid document in the first release.
+pub fn released_text(app: &App, wp: WorkpackId) -> String {
+    let stored = app.release_file(wp, 1).unwrap().unwrap();
+    let (name, bytes) = pack_parts(&stored.content).remove(0);
+    if name == "Bid.docx" { docx_text(&bytes) } else { String::from_utf8(bytes).unwrap() }
+}
+
+/// The Authority marks every requirement that blocks a gate as met.
+pub fn unblock_all_gates(team: &Team, wp: WorkpackId) {
+    let authority = team.authority.app();
+    let desk = authority.authority_desk(wp).unwrap();
+    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines).filter(|line| line.blocks_gate) {
+        let body = RequirementOverridden {
+            req_id: line.req_id,
+            status: RequirementStatus::Met,
+            reason: text("Verified against signed original on file"),
+        };
+        authority.execute(wp, EventBody::RequirementOverridden(body)).unwrap();
+    }
 }

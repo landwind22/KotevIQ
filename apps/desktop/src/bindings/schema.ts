@@ -627,6 +627,14 @@ const AutomationHygiene = z.strictObject({
   high_override_warning: z.boolean(),
 });
 
+const BidPack = z.strictObject({
+  file_name: NonEmptyText,
+  size_bytes: z.int().min(1),
+  section_files: z.int().min(0),
+  released_at: UtcMillis,
+});
+export const BidPackSaved = z.strictObject({ file_name: NonEmptyText });
+
 export const FinalPolish = z
   .strictObject({
     tender_id: TenderId,
@@ -639,6 +647,7 @@ export const FinalPolish = z
     overall_band: Band.nullable(),
     suggestions: z.array(SuggestionView),
     automation_hygiene: AutomationHygiene,
+    bid_pack: BidPack.nullable(),
   })
   .superRefine((view, ctx) => {
     if (view.blocked !== view.open_gates > 0) {
@@ -1214,6 +1223,7 @@ export const SectionDraft = z.strictObject({
   created_at: UtcMillis,
   sha256: Sha256Hex,
   size_bytes: z.int().min(1),
+  extension: z.string().regex(/^[a-z]{3,4}$/),
   content_base64: z.string().min(1),
 });
 
@@ -1227,7 +1237,7 @@ export const WinDraft = z.strictObject({
   sources: z.array(z.string()),
 });
 const LayoutFinding = z.strictObject({ rule: NonEmptyText, detail: z.string() });
-export const LayoutCheck = z.strictObject({ findings: z.array(LayoutFinding) });
+export const LayoutCheck = z.strictObject({ findings: z.array(LayoutFinding), unread: z.array(Department) });
 const LibrarySource = z.strictObject({
   name: NonEmptyText,
   licence: NonEmptyText,
@@ -1298,6 +1308,7 @@ export type Sha256Hex = z.infer<typeof Sha256Hex>;
 export type SourcePage = z.infer<typeof SourcePage>;
 export type ReadinessDetail = z.infer<typeof ReadinessDetail>;
 export type FinalPolish = z.infer<typeof FinalPolish>;
+export type BidPackSaved = z.infer<typeof BidPackSaved>;
 export type Suggestion = FinalPolish["suggestions"][number];
 export type AlertsDelivery = z.infer<typeof AlertsDelivery>;
 export type NotificationSettings = z.infer<typeof NotificationSettings>;

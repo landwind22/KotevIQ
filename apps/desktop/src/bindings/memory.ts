@@ -722,6 +722,7 @@ const NEEDS_ENROLMENT = new Set([
   "final_polish",
   "decide_suggestion",
   "release_bid",
+  "save_bid_pack",
   "alerts_delivery",
   "notification_settings",
   "save_notification_settings",
@@ -1055,6 +1056,12 @@ function handleReleaseBid(world: MemoryWorld) {
   if (world.finalPolish.open_gates > 0 || world.finalPolish.blocked) throw refusal("refused");
   world.desk.tender.status = "approved";
   world.finalPolish.tender_status = "approved";
+  world.finalPolish.bid_pack = {
+    file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,
+    size_bytes: 1_843_200,
+    section_files: 2,
+    released_at: SAMPLE_NOW,
+  };
   for (const item of world.finalPolish.suggestions) {
     if (item.state === "accepted") item.state = "released";
   }
@@ -2019,6 +2026,7 @@ function handleDownloadSectionVersion(world: MemoryWorld, args: Record<string, u
     created_at: matchedVersion.created_at,
     sha256: stored.sha256,
     size_bytes: stored.size_bytes,
+    extension: "txt",
     content_base64: stored.content_base64,
   };
 }
@@ -2218,6 +2226,12 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     release_bid: (args) => {
       checkTenderId(world, args);
       return handleReleaseBid(world);
+    },
+    save_bid_pack: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (world.finalPolish.bid_pack === null) throw refusal("not_found");
+      return { file_name: world.finalPolish.bid_pack.file_name };
     },
     alerts_delivery: (args) => {
       checkTenderId(world, args);
@@ -2738,7 +2752,10 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     layout_check: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
-      return { findings: [{ rule: "page_limit", detail: "the release is about 2 pages and the tender allows 1" }] };
+      return {
+        findings: [{ rule: "page_limit", detail: "the release is about 2 pages and the tender allows 1" }],
+        unread: ["finance"],
+      };
     },
     installed_library: () => world.gaps?.library ?? { version: 0, sources: [] },
     install_library_file: () => {

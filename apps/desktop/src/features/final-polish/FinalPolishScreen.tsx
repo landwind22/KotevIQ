@@ -2,12 +2,14 @@ import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
-import type { FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
+import type { Department, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import {
   asLanguage,
   formatCount,
+  formatFileSize,
   formatInstant,
+  formatNames,
   formatPlainDate,
   formatRatio,
   type Language,
@@ -29,7 +31,7 @@ import {
   UnscoredIcon,
 } from "../../shared/ui/icons";
 import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
-import { InlineAlert } from "../../shared/ui/notice";
+import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
@@ -280,20 +282,56 @@ function SuggestionInspector({
   );
 }
 
+/** The one way the finished bid leaves the app. Only the PC that released it holds the file. */
+function BidPackSave({ polish }: { polish: FinalPolish }) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const api = useApi();
+  const zone = useSession().time_zone;
+  const save = useMutation({ mutationFn: () => api.saveBidPack({ tenderId: polish.tender_id }) });
+  const pack = polish.bid_pack;
+  if (pack === null) return <p className="max-w-[var(--prose-measure)] text-sm">{t("polish.pack.elsewhere")}</p>;
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="text-sm">
+        <span className="break-words font-semibold">{pack.file_name}</span>{" "}
+        <span className="text-ink-2">
+          ({formatFileSize(pack.size_bytes, lng)}, {formatInstant(pack.released_at, zone, lng)})
+        </span>
+      </p>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">
+        {pack.section_files === 0
+          ? t("polish.pack.whole")
+          : t("polish.pack.contents", { count: pack.section_files, n: formatCount(pack.section_files, lng) })}
+      </p>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("polish.pack.plain")}</p>
+      <Button onClick={() => save.mutate()} disabled={save.isPending}>
+        {t("polish.pack.save")}
+      </Button>
+      <StatusRegion tone="go" message={save.data ? t("polish.pack.saved", { file: save.data.file_name }) : null} />
+      <InlineAlert message={save.isError ? t("polish.pack.failed") : null} />
+    </div>
+  );
+}
+
 function ReleaseBar({
   polish,
+  withoutDraft,
   busy,
   error,
   onRelease,
 }: {
   polish: FinalPolish;
+  /** Sections with no published draft, which the bid pack will not hold. */
+  withoutDraft: Department[];
   busy: boolean;
   error: Error | null;
   onRelease: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const approved = polish.tender_status === "approved" || polish.tender_status === "submitted";
+  const approved =
+    polish.tender_status === "approved" || polish.tender_status === "submitted" || polish.bid_pack !== null;
   const failureMessage =
     error === null
       ? null
@@ -320,10 +358,13 @@ function ReleaseBar({
       }
     >
       {approved ? (
-        <p className="inline-flex items-center gap-2 font-semibold text-go text-sm">
-          <GoIcon />
-          {t("polish.releasedBanner")}
-        </p>
+        <>
+          <p className="inline-flex items-center gap-2 font-semibold text-go text-sm">
+            <GoIcon />
+            {t("polish.releasedBanner")}
+          </p>
+          <BidPackSave polish={polish} />
+        </>
       ) : polish.open_gates > 0 ? (
         <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
           <BlockedIcon />
@@ -331,6 +372,16 @@ function ReleaseBar({
         </p>
       ) : (
         <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("polish.releaseReady")}</p>
+      )}
+      {!approved && withoutDraft.length > 0 && (
+        <p className="max-w-[var(--prose-measure)] text-sm">
+          {t("polish.releaseWithoutDraft", {
+            sections: formatNames(
+              withoutDraft.map((department) => t(`department.${department}`)),
+              lng,
+            ),
+          })}
+        </p>
       )}
       <InlineAlert message={failureMessage} />
     </Panel>
@@ -596,6 +647,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
 
       <ReleaseBar
         polish={polish}
+        withoutDraft={desk.sections.filter((s) => s.versions.length === 0).map((s) => s.department)}
         busy={releaseMutation.isPending}
         error={releaseMutation.error}
         onRelease={() => releaseMutation.mutate()}

@@ -7,35 +7,16 @@
 
 mod common;
 
-use common::{Team, hse_section, open_tender};
+use common::{Team, hse_section, open_tender, unblock_all_gates};
 use kotev_crypto::SigningKey;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
-use kotev_domain::event::{EventBody, MissingItemOpened, RequirementOverridden};
+use kotev_domain::event::{EventBody, MissingItemOpened};
 use kotev_domain::org::Package;
-use kotev_domain::tender::{NonEmptyText, RequirementStatus, TenderStatus};
+use kotev_domain::tender::{NonEmptyText, TenderStatus};
 use kotev_licensing::{DeviceHash, Licence, LicenceStanding, issue};
 use kotev_store::TenderOutcome;
-use kotev_testkit::fixtures::{date, id, text, ts};
-
-fn unblock_all_gates(team: &Team, wp: kotev_domain::ids::WorkpackId) {
-    let authority = team.authority.app();
-    let desk = authority.authority_desk(wp).unwrap();
-    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines) {
-        if line.blocks_gate {
-            authority
-                .execute(
-                    wp,
-                    EventBody::RequirementOverridden(RequirementOverridden {
-                        req_id: line.req_id,
-                        status: RequirementStatus::Met,
-                        reason: text("Verified against signed original on file"),
-                    }),
-                )
-                .unwrap();
-        }
-    }
-}
+use kotev_testkit::fixtures::{date, id, ts};
 
 #[test]
 fn fr_35_release_bid_seals_approval_writes_changelog_and_purges_release_on_shred() {
@@ -53,8 +34,7 @@ fn fr_35_release_bid_seals_approval_writes_changelog_and_purges_release_on_shred
     assert!(!release_txt.exists(), "release bytes must stay encrypted inside SQLCipher, never plain on disk");
     assert!(!release_docx.exists());
     let stored_release = authority.release_file(wp, 1).unwrap().unwrap();
-    assert_eq!(stored_release.format, "docx");
-    assert_ne!(stored_release.content.len(), 0);
+    assert_eq!(stored_release.format, "zip");
     assert_eq!(&stored_release.content[..2], b"PK");
 
     // Close as NoBid on an Approved tender: must NOT record submitted_at (MED-1).

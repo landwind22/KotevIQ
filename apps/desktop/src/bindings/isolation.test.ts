@@ -112,6 +112,7 @@ describe("the isolation hook", () => {
       { cmd: "final_polish", payload: { tenderId } },
       { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
       { cmd: "release_bid", payload: { tenderId } },
+      { cmd: "save_bid_pack", payload: { tenderId } },
       { cmd: "alerts_delivery", payload: { tenderId } },
       { cmd: "notification_settings", payload: {} },
       { cmd: "sms_enabled", payload: {} },
@@ -495,6 +496,7 @@ describe("the isolation hook", () => {
       },
       { cmd: "publish_section_version", payload: { tenderId, sectionId, contentBase64: "not-base64!" } },
       { cmd: "download_section_version", payload: { tenderId, versionId: "/etc/passwd" } },
+      { cmd: "save_bid_pack", payload: { tenderId, path: "/home/lead/bid.zip" } },
       {
         cmd: "create_workpack",
         payload: { title: "   ", buyer: null, referenceNo: null, jurisdiction: null, owners: [] },

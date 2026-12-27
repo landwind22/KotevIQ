@@ -835,6 +835,7 @@ export function sampleFinalPolish(ids: SampleIds, tenderTitle: string): WireFina
       rapid_accept_warning: false,
       high_override_warning: false,
     },
+    bid_pack: null,
   };
 }
 

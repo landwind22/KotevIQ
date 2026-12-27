@@ -7,16 +7,18 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use common::{Team, answer, finance_section, hse_section, open_tender, requirements_of, sign_next};
+use common::{
+    Team, answer, finance_section, hse_section, open_tender, released_text, requirements_of, sign_next,
+    unblock_all_gates,
+};
 use kotev_crypto::SigningKey;
 use kotev_crypto::directory::DeviceStatus;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
 use kotev_desktop::reminders::Addresses;
 use kotev_desktop::views::AttachEvidenceInput;
-use kotev_domain::event::{EventBody, ImportedForPolish, MilestoneSet, RequirementOverridden};
+use kotev_domain::event::{EventBody, ImportedForPolish, MilestoneSet};
 use kotev_domain::org::Package;
 use kotev_domain::tender::{
     Channel, EvidenceForm, NonEmptyText, RequirementStatus, SectionStatus, Sha256Hex, TenderStatus,
@@ -43,46 +45,6 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 fn alert_codes(team: &Team, wp: kotev_domain::ids::WorkpackId) -> Vec<String> {
     team.authority.app().operations_overview(wp).unwrap().in_app_alerts.into_iter().map(|a| a.code).collect()
-}
-
-fn unblock_all_gates(team: &Team, wp: kotev_domain::ids::WorkpackId) {
-    let authority = team.authority.app();
-    let desk = authority.authority_desk(wp).unwrap();
-    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines) {
-        if line.blocks_gate {
-            authority
-                .execute(
-                    wp,
-                    EventBody::RequirementOverridden(RequirementOverridden {
-                        req_id: line.req_id,
-                        status: RequirementStatus::Met,
-                        reason: text("Verified against signed original on file"),
-                    }),
-                )
-                .unwrap();
-        }
-    }
-}
-
-fn docx_text(bytes: &[u8]) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("release.docx");
-    fs::write(&path, bytes).unwrap();
-    let output = ["python3", "python"]
-        .into_iter()
-        .find_map(|candidate| {
-            Command::new(candidate)
-                .args([
-                    "-c",
-                    "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read('word/document.xml'))",
-                    path.to_str().unwrap(),
-                ])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-        })
-        .unwrap();
-    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
@@ -117,12 +79,7 @@ fn fr_21_release_assembles_the_latest_published_draft_of_each_section() {
     team.sync_all();
     unblock_all_gates(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
-    let stored = team.authority.app().release_file(wp, 1).unwrap().unwrap();
-    let body = if stored.format == "docx" {
-        docx_text(&stored.content)
-    } else {
-        String::from_utf8_lossy(&stored.content).into_owned()
-    };
+    let body = released_text(team.authority.app(), wp);
     assert!(body.contains("HSE-UNIQUE-DRAFT-TEXT"), "release must include the HSE draft: {body}");
     assert!(body.contains("FINANCE-UNIQUE-DRAFT-TEXT"), "release must include the Finance draft: {body}");
 }

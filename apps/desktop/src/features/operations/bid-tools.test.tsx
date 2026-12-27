@@ -46,6 +46,7 @@ describe("Tools for this bid", () => {
     const layout = await openTask(user, "Layout rules of the tender");
     await user.click(layout.getByRole("button", { name: "Check the layout" }));
     expect(await layout.findByText("Page limit")).toBeTruthy();
+    expect(layout.getByText(/cannot read the draft of Finance/)).toBeTruthy();
 
     const mail = await openTask(user, "Search a mailbox");
     await user.type(mail.getByLabelText("Words to find"), "pipeline");

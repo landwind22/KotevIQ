@@ -456,6 +456,19 @@ impl Store {
         })
     }
 
+    /// The name and size of a release file, without reading its content.
+    pub fn release_file_name_and_size(&self, tender_id: WorkpackId, round: u32) -> PortResult<Option<(String, i64)>> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT filename, length(content) FROM release_file WHERE tender_id = ?1 AND round = ?2",
+                params![tender_id.to_string(), i64::from(round)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db("read the name of a release file"))
+        })
+    }
+
     pub fn release_file(&self, tender_id: WorkpackId, round: u32) -> PortResult<Option<StoredReleaseFile>> {
         self.with_conn(|conn| {
             let row = conn

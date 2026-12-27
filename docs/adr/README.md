@@ -75,6 +75,7 @@ it.
 | [ADR-0062](ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md) | A person chooses who owns each section, and a section moves with its work | accepted | lead, not reviewed |
 | [ADR-0063](ADR-0063-a-release-can-be-licensed-updated-and-diagnosed.md) | A release can be licensed, updated and diagnosed | accepted | lead, not reviewed |
 | [ADR-0064](ADR-0064-rare-acts-name-people-and-files-shared-by-the-team-carry-a-signature.md) | Rare acts name people, and files shared by the team carry a signature | accepted | lead, not reviewed |
+| [ADR-0065](ADR-0065-a-release-is-one-bid-pack-that-the-authority-saves-and-a-file-section-travels-whole.md) | A release is one bid pack that the Authority saves, and a file section travels whole | accepted | lead, not reviewed |
 
 ## Write a new record
 

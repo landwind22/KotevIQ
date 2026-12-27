@@ -3,7 +3,7 @@ import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LayoutCheck, MailHit, TenderId, WinDraft } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
-import { asLanguage, formatCount } from "../../shared/i18n/format";
+import { asLanguage, formatCount, formatNames } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { CheckboxField, Field, TextInput } from "../../shared/ui/field";
@@ -98,15 +98,32 @@ function LayoutRules({ tenderId }: { tenderId: TenderId }) {
       <Button onClick={() => check.mutate()} disabled={check.isPending}>
         {t("operations.tools.layout.button")}
       </Button>
-      <div role="status">{check.data && <LayoutFindings findings={check.data.findings} />}</div>
+      <div role="status">{check.data && <LayoutFindings {...check.data} />}</div>
       <InlineAlert message={check.isError ? t("operations.tools.failed") : null} />
     </Disclosure>
   );
 }
 
-function LayoutFindings({ findings }: LayoutCheck) {
+function LayoutFindings({ findings, unread }: LayoutCheck) {
+  const { t, i18n } = useTranslation();
+  const sections = formatNames(
+    unread.map((department) => t(`department.${department}`)),
+    asLanguage(i18n.language),
+  );
+  const notRead = unread.length > 0 && <p className="text-sm">{t("operations.tools.layout.unread", { sections })}</p>;
+  if (findings.length === 0) {
+    return notRead || <p className="text-sm">{t("operations.tools.layout.clean")}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {notRead}
+      <FindingList findings={findings} />
+    </div>
+  );
+}
+
+function FindingList({ findings }: Pick<LayoutCheck, "findings">) {
   const { t } = useTranslation();
-  if (findings.length === 0) return <p className="text-sm">{t("operations.tools.layout.clean")}</p>;
   return (
     <dl className="flex flex-col gap-2 text-sm">
       {findings.map(({ rule, detail }) => {

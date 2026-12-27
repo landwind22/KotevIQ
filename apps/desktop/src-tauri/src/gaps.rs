@@ -10,6 +10,7 @@ use std::path::Path;
 use kotev_app::ports::LocalPolicy as _;
 use kotev_crypto::VerifyingKey;
 use kotev_domain::ids::WorkpackId;
+use kotev_domain::org::Department;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem};
 use serde::Serialize;
@@ -45,10 +46,12 @@ pub struct LayoutFinding {
     pub detail: String,
 }
 
-/// The layout check of the latest release, or of the published drafts when none exists.
+/// The layout check of the latest published drafts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayoutCheckView {
     pub findings: Vec<LayoutFinding>,
+    /// Sections whose draft is a Word, PDF or other file. The check cannot read them.
+    pub unread: Vec<Department>,
 }
 
 /// What an installed library bundle recorded.
@@ -133,15 +136,7 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
-        let mut sources = Vec::new();
-        for section in state.sections.values() {
-            let Some(version) = section.versions.last() else { continue };
-            let Some(bytes) = self.section_draft(tender_id, version.version_id)? else { continue };
-            let text = String::from_utf8_lossy(&bytes).trim().to_owned();
-            if !text.is_empty() {
-                sources.push(text);
-            }
-        }
+        let mut sources = self.draft_texts(tender_id, &state)?.texts;
         for entry in self.store.success_logs()? {
             if !entry.debrief.trim().is_empty() {
                 sources.push(entry.debrief);
@@ -161,11 +156,12 @@ impl App {
         if instructions.trim().is_empty() {
             instructions = state.requirements.values().map(|r| r.quote.as_str()).collect::<Vec<_>>().join("\n");
         }
-        let release = latest_release_text(self, tender_id, &state)?;
+        let drafts = self.draft_texts(tender_id, &state)?;
+        let release = drafts.texts.join("\n");
         let names: Vec<String> = state.documents.values().map(|d| d.file_name.as_str().to_owned()).collect();
         let mut findings = tender_layout_findings(&instructions, &release, &names);
         findings.extend(library_layout_findings(&self.store.library_sources()?, &release));
-        Ok(LayoutCheckView { findings })
+        Ok(LayoutCheckView { findings, unread: drafts.unread })
     }
 
     /// FR-94: install a whole signed library bundle. The bytes never leave this PC.
@@ -377,27 +373,6 @@ fn win_draft(sources: &[String]) -> WinDraftView {
     let summary = sentences.iter().take(3).cloned().collect::<Vec<_>>().join(". ");
     let themes = sentences.iter().take(5).cloned().collect();
     WinDraftView { summary, themes, sources: sources.to_vec() }
-}
-
-fn latest_release_text(
-    app: &App,
-    tender_id: WorkpackId,
-    state: &kotev_domain::state::TenderState,
-) -> Result<String, CommandError> {
-    for round in 1..=16 {
-        if let Some(file) = app.store.release_file(tender_id, round)? {
-            return Ok(String::from_utf8_lossy(&file.content).into_owned());
-        }
-    }
-    let mut text = String::new();
-    for section in state.sections.values() {
-        let Some(version) = section.versions.last() else { continue };
-        if let Some(bytes) = app.section_draft(tender_id, version.version_id)? {
-            text.push_str(&String::from_utf8_lossy(&bytes));
-            text.push('\n');
-        }
-    }
-    Ok(text)
 }
 
 fn tender_layout_findings(instructions: &str, release: &str, names: &[String]) -> Vec<LayoutFinding> {

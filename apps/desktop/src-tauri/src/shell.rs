@@ -225,6 +225,38 @@ async fn release_bid(core: State<'_, Core>, tender_id: String) -> Result<WireRep
     on_core(core, move |app| app.release_bid(tender_id)).await
 }
 
+/// The bytes and the path stay in Rust: the window learns only the name of the saved file (C-19).
+#[tauri::command]
+async fn save_bid_pack(
+    window: tauri::WebviewWindow,
+    core: State<'_, Core>,
+    tender_id: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let suggested = on_core(core.clone(), move |app| app.bid_pack_file_name(tender_id)).await?;
+    let suggested = suggested.0.as_str().ok_or(INVALID)?.to_owned();
+    let Some(path) = pick_save_path(&window, "Save the bid pack", suggested)? else {
+        return Ok(WireReply(serde_json::Value::Null));
+    };
+    on_core(core, move |app| app.save_bid_pack(tender_id, &path)).await
+}
+
+/// Opens the native save dialog on the window thread. The dialog asks before it replaces a file.
+fn pick_save_path(
+    window: &tauri::WebviewWindow,
+    title: &'static str,
+    suggested: String,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let dialog = rfd::FileDialog::new().set_title(title).set_file_name(suggested);
+            let _ = tx.send(dialog.add_filter("Zip", &["zip"]).save_file());
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    rx.recv().map_err(|_| UNAVAILABLE)
+}
+
 #[tauri::command]
 async fn alerts_delivery(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
@@ -1283,6 +1315,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         final_polish,
         decide_suggestion,
         release_bid,
+        save_bid_pack,
         alerts_delivery,
         notification_settings,
         save_notification_settings,

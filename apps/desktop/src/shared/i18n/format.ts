@@ -43,6 +43,16 @@ export function formatDayClock(at: UtcMillis | number, zone: TzName, lng: Langua
   }).format(at);
 }
 
+/** "HSE, Finance and QA/QC", in the language's own way of listing. */
+export const formatNames = (names: string[], lng: Language): string =>
+  new Intl.ListFormat(INTL_LOCALE[lng], { type: "conjunction" }).format(names);
+
+/** "1.8 MB", or "12 kB" below a megabyte. */
+export function formatFileSize(bytes: number, lng: Language): string {
+  const [value, unit] = bytes < 1_000_000 ? [Math.ceil(bytes / 1000), "kilobyte"] : [bytes / 1_000_000, "megabyte"];
+  return new Intl.NumberFormat(INTL_LOCALE[lng], { style: "unit", unit, maximumFractionDigits: 1 }).format(value);
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

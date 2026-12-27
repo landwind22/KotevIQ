@@ -5,7 +5,6 @@
 //! points with the band and the thresholds beside it. No reply carries a path.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::time::Instant;
 
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
@@ -20,8 +19,8 @@ use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Origin;
 use kotev_domain::tender::{
-    Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, OutputFile, OutputKind, PageNo, ReadabilityReport,
-    Requirement, RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
+    Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, PageNo, ReadabilityReport, Requirement,
+    RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
 use kotev_heritage::{RRF_K, hybrid_search};
@@ -30,7 +29,6 @@ use kotev_readiness::{
     expiring_evidence, forecast_readiness,
 };
 use kotev_store::{AiTelemetryEvent, InAppAlert, SuggestionDecision, TenderOutcome};
-use kotev_worker_client::{DocxInsertion, DocxParagraph, DocxRun};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -39,6 +37,7 @@ use crate::analytics::{
     OperationalAnalyticsView, approx_tokens, build_evaluator_summary,
 };
 use crate::app::{App, SyncReport};
+use crate::bid_pack::BidPackView;
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
 use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
@@ -326,6 +325,8 @@ pub struct FinalPolishView {
     pub overall_band: Option<Band>,
     pub suggestions: Vec<SuggestionView>,
     pub automation_hygiene: AutomationHygieneView,
+    /// None before a release, and on a PC that did not make it.
+    pub bid_pack: Option<BidPackView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -788,13 +789,18 @@ impl App {
             tender_id: tender.tender_id,
             tender_title: tender.title,
             tender_status: tender.status,
-            round: state.round_in_progress.map_or(1, |r| r.round),
+            round: state
+                .round_in_progress
+                .map(|r| r.round)
+                .or_else(|| state.approvals.last().map(|a| a.round))
+                .unwrap_or(1),
             blocked: readiness.blocked,
             open_gates,
             overall_basis_points: readiness.basis_points,
             overall_band: readiness.band,
             suggestions,
             automation_hygiene,
+            bid_pack: self.bid_pack_view(tender_id, &state)?,
         })
     }
 
@@ -856,8 +862,11 @@ impl App {
             .filter(|s| s.decision == SuggestionDecision::Accepted)
             .collect();
         let now = self.clock.now();
-        let (release_bytes, sha256, output_kind, ext) =
-            self.assemble_release(tender_id, &state, tender.title.as_str(), round, &accepted, now)?;
+        let title = tender.title.as_str();
+        let pack = self.assemble_bid_pack(tender_id, &state, title, round, &accepted)?;
+        let outputs = pack.outputs.clone();
+        // Stored first: an approval whose bid pack is missing could not be released again.
+        self.store_bid_pack(tender_id, title, round, pack)?;
         let approval_id = self.ids.next().into();
         let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
         self.execute(
@@ -867,18 +876,9 @@ impl App {
                 round,
                 change_count,
                 acknowledged_gaps: BTreeSet::new(),
-                outputs: vec![OutputFile { kind: output_kind, sha256: sha256.clone() }],
+                outputs,
             }),
         )?;
-        self.store.save_release_file(&kotev_store::StoredReleaseFile {
-            tender_id,
-            round,
-            format: ext.to_owned(),
-            filename: format!("{tender_id}-round-{round}.{ext}"),
-            sha256: sha256.as_str().to_owned(),
-            content: release_bytes,
-            created_at: now,
-        })?;
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),
@@ -904,58 +904,6 @@ impl App {
             let _ = self.store.record_in_app_alert(&review);
         }
         self.final_polish(tender_id)
-    }
-
-    fn assemble_release(
-        &self,
-        tender_id: WorkpackId,
-        state: &TenderState,
-        title: &str,
-        round: u32,
-        accepted: &[kotev_store::StoredSuggestion],
-        now: UtcMillis,
-    ) -> Result<(Vec<u8>, Sha256Hex, OutputKind, &'static str), CommandError> {
-        let iso_now = jiff::Timestamp::from_millisecond(now.get())
-            .map_or_else(|_| "2027-01-01T00:00:00Z".to_owned(), |t| t.to_string());
-        let mut paragraphs = vec![DocxParagraph {
-            runs: vec![DocxRun { text: format!("{title} — Final Polish Release (Round {round})"), inserted: None }],
-        }];
-        for item in accepted {
-            paragraphs.push(DocxParagraph {
-                runs: vec![
-                    DocxRun { text: format!("[{}] ", item.anchor), inserted: None },
-                    DocxRun {
-                        text: item.text.to_string(),
-                        inserted: Some(DocxInsertion { author: "Authority".to_owned(), at: iso_now.clone() }),
-                    },
-                ],
-            });
-        }
-        let mut section_drafts = Vec::new();
-        for section in state.sections.values() {
-            let Some(version) = section.versions.last() else { continue };
-            let Some(bytes) = self.section_draft(tender_id, version.version_id)? else { continue };
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            if text.trim().is_empty() {
-                continue;
-            }
-            section_drafts.push(text.clone());
-            paragraphs.push(DocxParagraph { runs: vec![DocxRun { text, inserted: None }] });
-        }
-        if let Some(worker) = self.worker_client() {
-            let built = worker.build_docx(&paragraphs)?;
-            return Ok((built.bytes, built.sha256, OutputKind::TrackedDocx, "docx"));
-        }
-        let mut summary = format!("KotevIQ Final Polish Release\nTender: {title}\nRound: {round}\n");
-        for item in accepted {
-            let _ = writeln!(summary, "- [{}] {}", item.anchor, item.text);
-        }
-        for draft in &section_drafts {
-            let _ = writeln!(summary, "{draft}");
-        }
-        let raw = summary.into_bytes();
-        let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(&raw))).map_err(|_| INVALID)?;
-        Ok((raw, digest, OutputKind::ChangeLog, "txt"))
     }
 
     fn persisted_alerts_and_deliveries(

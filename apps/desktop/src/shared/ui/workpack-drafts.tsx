@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, SectionDraft, TenderId, VersionId } from "../../bindings/schema";
 import { useApi, useSession } from "../core";
+import { download } from "../download";
 import { asLanguage, formatCount, formatInstant } from "../i18n/format";
 import { Button } from "./button";
 import { InlineAlert, StatusRegion } from "./notice";
@@ -27,27 +28,11 @@ export async function fileToBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-function sniffExtension(bytes: Uint8Array): { ext: string; mime: string } {
-  const head = String.fromCharCode(...bytes.subarray(0, 4));
-  if (head === "%PDF") return { ext: "pdf", mime: "application/pdf" };
-  if (head === "PK\x03\x04") {
-    return { ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
-  }
-  return { ext: "txt", mime: "application/octet-stream" };
-}
-
 function triggerDraftDownload(draft: SectionDraft): void {
   const binary = atob(draft.content_base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  const { ext, mime } = sniffExtension(bytes);
-  const blob = new Blob([bytes], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `koteviq-${draft.department}-v${draft.seq}.${ext}`;
-  link.click();
-  URL.revokeObjectURL(url);
+  download(`koteviq-${draft.department}-v${draft.seq}.${draft.extension}`, "application/octet-stream", bytes);
 }
 
 /** Lists published sealed section versions from the Work Pack with verified decryption download. */

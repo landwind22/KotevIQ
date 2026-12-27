@@ -461,14 +461,25 @@
     "releaseReady": "All mandatory gates are closed. Review accepted changes carefully before releasing the final bid pack.",
     "releaseButton": "Approve & Release bid",
     "releaseFailed": "The bid was not released. Check for open gates, then try again.",
-    "releaseUnavailable": "This version of KotevIQ cannot put the bid pack together yet.",
-    "releasedBanner": "Bid approved and released. Accepted insertions are sealed for the output pack.",
+    "releaseUnavailable": "The bid pack was not put together, so nothing was released. Sync to get every section draft, then try again.",
+    "releasedBanner": "Bid approved and released. Accepted insertions are sealed in the bid pack.",
     "hygieneTitle": "Signs of a hurried review",
     "hygieneRapidAccept": "{{streak}} suggestions in a row were accepted in under 2 seconds each. Check their sources.",
     "hygieneHighOverride": "The Authority set the status of {{pct}} of the requirements by hand ({{overrides}} of {{total}}). Check the evidence before release.",
     "releaseConfirmTitle": "Approve and release {{tender}}?",
-    "releaseConfirmBody": "The {{accepted}} accepted insertion(s) are sealed for the output pack, and the release is recorded in the audit log under your key. You cannot take it back here.",
-    "releaseConfirmButton": "Release the bid"
+    "releaseConfirmBody": "The {{accepted}} accepted insertion(s) are sealed in the bid pack, and the release is recorded in the audit log under your key. You cannot take it back here.",
+    "releaseConfirmButton": "Release the bid",
+    "releaseWithoutDraft": "No draft is published for {{sections}}. The bid pack will not hold it.",
+    "pack": {
+      "save": "Save the bid pack…",
+      "whole": "The bid is a zip file. Bid.docx in it holds the accepted insertions and every section.",
+      "contents_one": "The bid is a zip file. Bid.docx in it holds the accepted insertions and the text sections. The folder Sections holds {{n}} section that was published as a Word, PDF or other file.",
+      "contents_other": "The bid is a zip file. Bid.docx in it holds the accepted insertions and the text sections. The folder Sections holds {{n}} sections that were published as Word, PDF or other files.",
+      "plain": "The saved copy is not encrypted. Keep it where only the bid team can open it.",
+      "saved": "Saved as {{file}}.",
+      "failed": "The bid pack was not saved. Choose another folder and try again.",
+      "elsewhere": "The bid pack is on the PC that released the bid. Open KotevIQ on that PC to save it."
+    }
   },
   "alerts": {
     "title": "Alerts and reminders",
@@ -753,7 +764,8 @@
           "file_naming": "File names",
           "required_form": "Form that is missing",
           "library": "Rule from the Reference Library"
-        }
+        },
+        "unread": "KotevIQ cannot read the draft of {{sections}}, because it is a Word, PDF or other file. Check it yourself."
       },
       "library": {
         "title": "Reference Library",

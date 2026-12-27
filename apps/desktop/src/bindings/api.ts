@@ -9,6 +9,7 @@ import {
   AuditLogJson,
   AuthorityDesk,
   AuthorityStatus,
+  BidPackSaved,
   CalendarIcs,
   CeremonyAck,
   type CodeSymbols,
@@ -120,6 +121,8 @@ export interface Api {
   finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
   decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
   releaseBid(args: { tenderId: TenderId }): Promise<FinalPolish>;
+  /** Asks where to save the released bid. Null when the person closed the dialog. */
+  saveBidPack(args: { tenderId: TenderId }): Promise<BidPackSaved | null>;
   alertsDelivery(args: { tenderId: TenderId }): Promise<AlertsDelivery>;
   notificationSettings(): Promise<NotificationSettings>;
   saveNotificationSettings(args: {
@@ -404,6 +407,7 @@ export function createApi(raw: Transport): Api {
     finalPolish: (args) => call(transport, FinalPolish, "final_polish", args),
     decideSuggestion: (args) => call(transport, FinalPolish, "decide_suggestion", args),
     releaseBid: (args) => call(transport, FinalPolish, "release_bid", args),
+    saveBidPack: (args) => call(transport, BidPackSaved.nullable(), "save_bid_pack", args),
     alertsDelivery: (args) => call(transport, AlertsDelivery, "alerts_delivery", args),
     notificationSettings: () => call(transport, NotificationSettings, "notification_settings"),
     saveNotificationSettings: (args) => call(transport, NotificationSettings, "save_notification_settings", args),
