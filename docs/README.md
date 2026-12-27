@@ -20,6 +20,8 @@ product cannot be installed and run end to end.
 
 ## Reference: facts to look up
 
+- [Production gaps](production-gaps.md): what is missing before a pilot and before general sale, who can
+  close each gap, and what closes it.
 - [Setup](architecture/setup.md): the processes, the files in the data folder, the secrets, the
   layout of a Work Pack, the build variants and the CI jobs.
 - [Traceability](architecture/traceability.md): from a requirement, a decision, a threat or an

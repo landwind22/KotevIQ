@@ -25,6 +25,9 @@ run end to end. The work lands in phases, one commit each.
 | 3 | The interface, the desktop shell, the hosted Work Pack API and the evaluation harness | yes |
 | 4 | End-to-end tests, CI workflows and supply-chain tooling | yes. The merge gate runs on GitHub. The release workflows have never run |
 
+[Production gaps](docs/production-gaps.md) lists what is missing before a pilot and before general sale,
+with who can close each gap.
+
 What works today, and what does not:
 
 - **One program, tested end to end with no network.** `apps/desktop/src-tauri` composes the real

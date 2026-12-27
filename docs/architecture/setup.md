@@ -138,7 +138,7 @@ every route, limit and refusal.
 | `KOTEV_DATA_DIR` | The folder that holds the stored objects. Required |
 | `KOTEV_REGISTRY` | The registry file: the devices of each Work Pack, and which one is the Authority's. Required. It is read at start |
 | `KOTEV_LISTEN` | The address to listen on. The default is `127.0.0.1:8080` |
-| `KOTEV_STORE` | Storage backend: `fs` (default) or `sia-sim` (ephemeral in-memory `SiaStore` simulator, [ADR-0056](../adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md)) |
+| `KOTEV_STORE` | Storage backend: `fs`, `sia-s3d`, or `sia-sim`, an in-memory simulator that loses everything when the server stops. The container image sets `fs`. **The program itself uses `sia-sim` when this is not set** ([ADR-0056](../adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md)) |
 
 The server stores a key grant only from a device that may grant its epoch, and lets only the
 device a grant is sealed to set it aside

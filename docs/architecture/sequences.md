@@ -429,6 +429,9 @@ waiting.
 
 ## Delete a tender after retention
 
+The rules below are built and tested. **No part of the app sends the first request yet**
+([production gaps](../production-gaps.md), G-03).
+
 ```mermaid
 sequenceDiagram
     participant apc as Authority's PC

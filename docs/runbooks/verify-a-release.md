@@ -13,9 +13,9 @@ the one KotevIQ built, unchanged, before you deploy it.
    IT teams can verify installers, `SHA256SUMS`, and BOMs without contacting a public
    transparency log.
 
-**Provisioning status.** KotevIQ's release signing public key (`cosign.pub`) and
-Authenticode certificate are provisioned in the protected `release` environment prior to the
-first production tag. The Cosign v3 signing and verification command lines are continuously
+**Not set up yet.** No release exists, so there is nothing to verify. The `release` environment, the
+release signing key (`cosign.pub`) and the Authenticode certificate do not exist yet
+([production gaps](../production-gaps.md), G-07 and G-15). The Cosign v3 signing and verification command lines are continuously
 tested in CI (`static-analysis` / `supply-chain`) using an ephemeral keypair.
 
 ## Before you start

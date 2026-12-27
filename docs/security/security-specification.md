@@ -242,9 +242,12 @@ listed in the client's copy of this document.
 
 - The Work Pack is destroyed a set number of days after the tender closes, by destroying its
   content keys. Each PC then removes the tender and keeps only a tombstone of its identifiers
-  and the shred time. The number of days is an [open item](#open-items).
+  and the shred time. The number of days is an [open item](#open-items). **The app does not start this
+  by itself yet** ([production gaps](../production-gaps.md), G-03). Until it does, a tender goes only by an
+  early deletion with two shares of the recovery kit.
 - The Success Log is kept at least 5 years. The audit log is kept as long as the Success Log.
-- The local index lasts until its folder is removed from the app.
+- The local index lasts until a person wipes it. A single folder cannot be removed yet
+  ([production gaps](../production-gaps.md), G-21).
 
 ## Logging
 
