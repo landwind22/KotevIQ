@@ -185,7 +185,8 @@ impl App {
     pub(crate) fn collect_handovers(&self) -> PortResult<()> {
         let directory = self.org.current()?;
         let shared = |from: KeyId| {
-            let file = read_small_json::<HandoverFile>(&self.handover_path(from))?;
+            // Another holder's file in this place is not this holder's hand-over, although it is signed.
+            let file = read_small_json::<HandoverFile>(&self.handover_path(from)).filter(|f| f.from_key_id == from)?;
             Some((self.open_handover(&directory, &file)?, file))
         };
         for entry in directory.entries() {

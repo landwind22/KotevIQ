@@ -241,7 +241,10 @@ the older shipped args on side A:
   that warm, `search_reopened_vector_index_answers_the_first_query_under_one_second` measured
   reopen at `2.03 s` and the first query at `251 ms` in debug (one run). Keyword p95 over
   200,000 chunks was `243 ms` in debug (one run). These numbers are the store scan only. They
-  do not include query embedding.
+  do not include query embedding. **They hold only while nothing is written between two searches.** The app
+  records each search, which empties the reader's page cache. With one audit entry written before each search,
+  8 vector scans took `3.3` to `3.9 s` in debug, so the app misses the target at this size (G-29 in
+  [the production gaps](production-gaps.md)).
 - **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
   default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
   shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,

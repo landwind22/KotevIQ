@@ -218,6 +218,25 @@ fn fr_96_an_older_handover_put_back_is_replaced_by_the_newest_one() {
     assert_eq!(archive[0].items[0].note, "Use the 2026 yard plan");
 }
 
+/// Another holder signs a file of their own and puts it in the place of the first one's.
+#[test]
+fn fr_96_a_handover_of_another_holder_does_not_stand_in_for_the_one_that_belongs_there() {
+    let team = Team::enrolled();
+    let place = |pc: &Pc| team.workpack_dir.join(format!("proven-set-{}.json", pc.key_id));
+    for (pc, note) in [(&team.finance_lead, "Finance"), (&team.hse_lead, "Use the 2025 yard plan")] {
+        pc.app().save_proven_set_item_view("plan.pdf", note).unwrap();
+        pc.app().hand_over_proven_set_view().unwrap();
+    }
+    let finance = fs::read_to_string(place(&team.finance_lead)).unwrap();
+    team.authority.app().proven_set_archive_view().unwrap();
+    fs::remove_file(place(&team.finance_lead)).unwrap();
+    fs::write(place(&team.hse_lead), &finance).unwrap();
+
+    assert_eq!(team.bid_manager.app().proven_set_archive_view().unwrap(), []);
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    assert_eq!(team.bid_manager.app().proven_set_archive_view().unwrap().len(), 2);
+}
+
 #[test]
 fn fr_96_a_successor_who_joins_later_reads_what_the_holder_before_them_handed_over() {
     let team = Team::enrolled();

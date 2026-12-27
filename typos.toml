@@ -34,6 +34,8 @@ groupe = "groupe"
 # French words in the test that rejects the retired privacy claims in both interface languages.
 copie = "copie"
 transferts = "transferts"
+# "Shs", the plural of "Sh", the shilling, in amounts in East African tenders.
+shs = "shs"
 
 [default.extend-identifiers]
 # India Standard Time, in the list of ambiguous zone abbreviations.

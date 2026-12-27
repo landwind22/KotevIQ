@@ -82,7 +82,8 @@ fn c_13_redaction_strips_paths_emails_phones_amounts_and_flags_never_send() {
         path=/opt/x/c.pdf C:\\Users\\Alice Smith\\bid.pdf contact ops@example.com \
         +234 809 123 4567 08091234567 $ 250,000 USD250,000 usd 12000 250,000 USD 250,000 € 10.0.0.5";
     let (redacted, count) = redact_excerpt(raw);
-    assert_eq!(count, 15);
+    // Six paths, one email, one PC address, and one run that holds both telephone numbers and every amount.
+    assert_eq!(count, 9);
     for leaked in [
         "/home/user/vault",
         "D:/bids/cost.xlsx",
@@ -111,6 +112,210 @@ fn c_13_redaction_strips_paths_emails_phones_amounts_and_flags_never_send() {
     assert!(contains_never_send("Bordereau des prix et carte d’identité avec compte bancaire"));
     assert!(contains_never_send("carte d’identité"));
     assert!(!contains_never_send("HSE management plan per ISO 45001:2018"));
+}
+
+/// The ways French and English tenders write an amount or a number, and what must stay.
+#[test]
+fn c_13_redaction_takes_the_whole_of_an_amount_or_a_number_written_in_groups() {
+    for (raw, redacted) in [
+        ("au prix de 12 000 EUR HT", "au prix de [REDACTED:AMOUNT] HT"),
+        ("soit 1 250 000 FCFA.", "soit [REDACTED:AMOUNT]."),
+        ("1\u{a0}250\u{202f}000,50 € par an", "[REDACTED:AMOUNT] par an"),
+        ("un total de 45 000€ et", "un total de [REDACTED:AMOUNT] et"),
+        ("€ 1 250 000 or then USD 3 400 000.00", "[REDACTED:AMOUNT] or then [REDACTED:AMOUNT]"),
+        ("$5 million, 2.5 millions d’euros", "[REDACTED:AMOUNT]"),
+        ("3 milliards de F CFA", "[REDACTED:AMOUNT]"),
+        ("the sum of 1 250\n000 EUR\nis due", "the sum of [REDACTED:AMOUNT]\nis due"),
+        ("Tel 06 12 34 56 78", "Tel [REDACTED:PHONE]"),
+        ("Tel +33 6 12 34 56 78 (bureau)", "Tel [REDACTED:PHONE] (bureau)"),
+        ("Tel 0803 123 4567 or 01.23.45.67.89", "Tel [REDACTED:PHONE] or [REDACTED:PHONE]"),
+        ("FR76 3000 6000 0112 3456 7890 189", "FR[REDACTED:PHONE]"),
+        (
+            "Clause 4.2.1: pipes of 100, 150, 200, 250 mm\n\n12 bars",
+            "Clause 4.2.1: pipes of 100, 150, 200, 250 mm\n\n12 bars",
+        ),
+        ("ISO 45001:2018, 12 000 m3 in 2027", "ISO 45001:2018, 12 000 m3 in 2027"),
+        ("2 CAD drawings of 50 pounds", "2 CAD drawings of 50 pounds"),
+        ("payable en F CFA (hors taxes)", "payable en F CFA (hors taxes)"),
+        ("See clause 5: 2 pumps, 3 bar, 40 °C", "See clause 5: 2 pumps, 3 bar, 40 °C"),
+        ("de 250-300 EUR, soit 250 000–300 000 €", "de [REDACTED:AMOUNT], soit [REDACTED:AMOUNT]"),
+        ("Lot2:EUR 250 000 et Lot3:1 500 000 F.", "Lot2:[REDACTED:AMOUNT] et Lot3:[REDACTED:AMOUNT]."),
+        ("250,000 €\n300,000 €", "[REDACTED:AMOUNT]"),
+        ("Total EUR ............ 1 500 000 net", "Total [REDACTED:AMOUNT] net"),
+        ("1 500 000 ______ EUR", "[REDACTED:AMOUNT]"),
+        ("Prix (EUR) ……… : 250", "Prix ([REDACTED:AMOUNT]"),
+        ("Total$Lot4x250", "[REDACTED:AMOUNT]"),
+        ("250,000 Canadian dollars", "[REDACTED:AMOUNT]"),
+        ("Clause 4: 250 EUR HT", "Clause 4: [REDACTED:AMOUNT] HT"),
+        ("Pumps\u{ad} EUR 300", "Pumps[REDACTED:AMOUNT]"),
+        ("250 EUR ou\u{ad} EUR 300", "[REDACTED:AMOUNT]"),
+        ("pumps\u{ad} EUR\u{ad} 300 dol\u{ad}\nlars", "pumps[REDACTED:AMOUNT]"),
+        ("see\u{ad} /home/x/y and at\u{ad} 10.0.\u{ad} 0.5", "[REDACTED:PATH] and [REDACTED:IP]"),
+        ("con\u{ad}tin\u{ad}ued", "continued"),
+        ("250 dol‐\nlars or 300 dol-\nlars", "[REDACTED:AMOUNT] or [REDACTED:AMOUNT]"),
+        ("ops@exa\u{ad} mple.com or pumps\u{ad} EUR 300", "[REDACTED:EMAIL] or pumps[REDACTED:AMOUNT]"),
+        ("ops@exa\u{ad}\u{2028}mple.com, sala\u{ad}\nry", "[REDACTED:EMAIL] salary"),
+        ("Montant (en EUR) :\n\n1 500 000", "Montant (en [REDACTED:AMOUNT]"),
+        ("Le 27/12/2026 à 10:00, 10³ m³ pour 12 m²", "Le 27/12/2026 à 10:00, 10³ m³ pour 12 m²"),
+        ("leur 5 pompes, 40F à 20 °F", "leur 5 pompes, [REDACTED:AMOUNT] à 20 °F"),
+        ("Budget: UGX 5,000,000/= or 250 k€", "Budget: [REDACTED:AMOUNT] or [REDACTED:AMOUNT]"),
+    ] {
+        assert_eq!(redact_excerpt(raw).0, redacted, "{raw}");
+        assert_eq!(redact_excerpt(redacted).1, 0, "{redacted}");
+    }
+}
+
+/// Every way to write a number, beside every currency, in one line or broken over two: no digit stays.
+#[test]
+fn c_13_no_digit_of_an_amount_stays_whatever_its_form() {
+    let numbers = [
+        "250000",
+        "250 000",
+        "250,000",
+        "250.000",
+        "1 250 000",
+        "1 250 000,50",
+        "3,400,000.00",
+        "1'250'000",
+        "12.5",
+        "250-300",
+    ];
+    let currencies = [
+        "€",
+        "$",
+        "£",
+        "₦",
+        "EUR",
+        "usd",
+        "NGN",
+        "XOF",
+        "FCFA",
+        "F CFA",
+        "euros",
+        "d’euros",
+        "naira",
+        "US$",
+        "$US",
+        "A$",
+        "US $",
+        "U.S.$",
+        "US dollars",
+        "dollars US",
+    ];
+    for (number, currency) in numbers.iter().flat_map(|n| currencies.iter().map(move |c| (n, c))) {
+        let mut forms = vec![
+            format!("{number} {currency}"),
+            format!("{number}{currency}"),
+            format!("{number} {currency}, puis {number} {currency}."),
+            format!("{number} {currency} {number} {currency}"),
+            format!("{number}{currency} {number}{currency}"),
+            format!("{number} millions {currency}"),
+        ];
+        if !currency.contains('’') {
+            forms.extend([
+                format!("{currency} {number}"),
+                format!("{currency}{number}"),
+                format!("{currency} {number} et {currency} {number}"),
+                format!("{currency} {number} {currency} {number}"),
+                format!("{currency} {number} million"),
+            ]);
+        }
+        for form in forms {
+            let wide: String = form.chars().map(|c| if c == '2' { '\u{ff12}' } else { c }).collect();
+            let broken = (0..form.len())
+                .filter(|&at| form.as_bytes()[at] == b' ')
+                .map(|at| format!("{}\n{}", &form[..at], &form[at + 1..]));
+            let hidden = form.replace("50", "5\u{200b}0").replace(' ', "\u{a0}");
+            let wrapped = ["({})", "« {} »", "«{}»", "“{}”,", "Prix:{}", "prix={}", "**{}**", "[{}]", "~{}", "-{}."]
+                .map(|around| around.replace("{}", &form));
+            for text in broken.chain(wrapped).chain([form.clone(), wide, hidden]) {
+                let (redacted, count) = redact_excerpt(&format!("Le prix : {text} par an"));
+                assert!(count > 0 && !redacted.contains(char::is_numeric), "{text:?} became {redacted:?}");
+                assert_eq!(redact_excerpt(&redacted).1, 0, "{redacted:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn c_13_no_part_of_a_telephone_number_stays_whatever_its_form() {
+    for number in [
+        "06 12 34 56 78",
+        "0612345678",
+        "01.23.45.67.89",
+        "01-23-45-67-89",
+        "01/23/45/67/89",
+        "+33 6 12 34 56 78",
+        "+33 (0)6 12 34 56 78",
+        "0033 6 12 34 56 78",
+        "+33612345678",
+        "+33.6.12.34.56.78",
+        "0803 123 4567",
+        "(0803) 123-4567",
+        "+234-803-123-4567",
+        "+234 (0) 803 123 4567",
+        "555 123 4567",
+    ] {
+        let broken = (0..number.len())
+            .filter(|&at| number.as_bytes()[at] == b' ')
+            .map(|at| format!("{}\n{}", &number[..at], &number[at + 1..]));
+        for text in
+            broken.chain(["{}", "({})", "Tél:{}", "tel:{},", "«{}»."].map(|around| around.replace("{}", number)))
+        {
+            let (redacted, count) = redact_excerpt(&format!("Appeler {text} avant midi"));
+            assert!(count > 0 && !redacted.contains(char::is_numeric), "{text:?} became {redacted:?}");
+        }
+    }
+}
+
+/// A soft hyphen at any two places, with nothing, a space or a line break after it, hides nothing.
+#[test]
+fn c_13_a_soft_hyphen_anywhere_hides_nothing() {
+    let phrases = ["salary", "unit price", "compte bancaire"];
+    for secret in
+        ["ops@example.com", "+33 6 12 34 56 78", "250 000 dollars", "EUR 1 500", "10.20.30.40"].iter().chain(&phrases)
+    {
+        for (first, second) in (0..=secret.len()).flat_map(|a| (a..=secret.len()).map(move |b| (a, b))) {
+            for hyphen in ["\u{ad}", "\u{ad} ", "\u{ad}\n"] {
+                let (start, middle, end) = (&secret[..first], &secret[first..second], &secret[second..]);
+                let text = format!("voir {start}{hyphen}{middle}{hyphen}{end}, merci");
+                if phrases.contains(secret) {
+                    assert!(contains_never_send(&text), "{text:?}");
+                } else {
+                    let redacted = redact_excerpt(&text).0;
+                    assert!(!redacted.contains(|c: char| c.is_numeric() || c == '@'), "{text:?} became {redacted:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn c_13_a_phrase_that_must_not_leave_is_found_however_the_page_breaks_it() {
+    let accents_apart = "pièce\nd’identité".replace('è', "e\u{300}").replace('é', "e\u{301}");
+    for text in [
+        "unit\nprice",
+        "bank\u{a0}account",
+        "conﬁdential  pricing",
+        "sala\u{ad}\nry",
+        "sala\u{ad} ry",
+        "sala\u{ad}\u{a0}\nry",
+        "sala\u{ad}\u{2028}ry",
+        "unit\u{ad} pri\u{ad}\nce",
+        "unit\u{ad} price",
+        "unit\u{ad}\nprice",
+        "sa\u{200b}lary",
+        "sala-\r\nry",
+        "sala‐\nry",
+        "sala‑\nry",
+        "unit-\nprice",
+        "bank‑account",
+        &accents_apart,
+        &accents_apart.to_uppercase(),
+    ] {
+        assert!(contains_never_send(text), "{text:?}");
+    }
+    assert!(!contains_never_send("a unit, and its price, con\u{ad}tin\u{ad}ued"));
 }
 
 fn cfg<'a>(mode_a_lock: bool, base_url: &'a str, api_key: Option<&'a str>) -> ConfigureModeBInput<'a> {

@@ -57,6 +57,7 @@ sample data in the interface hides that.
 | G-24 | **No user guide.** The runbooks cover setup, recovery and incidents, not a key holder's daily work | [Documentation index](README.md) | Engineering | A guide takes a new key holder through their first tender |
 | G-25 | **The slow tests never run.** Mutation tests and fuzzing start only by hand, and have 0 runs on GitHub | `.github/workflows/nightly.yml` | Owner pays for minutes or a runner | They run on a schedule, and someone reads the result |
 | G-26 | **One accepted vulnerability lacks approval.** The founders have not approved the statement on `pillow` | [VEX statements](security/vex/README.md) | Owner | Both founders have approved it |
+| G-29 | **Search by meaning is slow in a very large archive.** At 200,000 passages a search takes 3.3 to 3.9 seconds, and the target is one second. The app records each search, and SQLite then empties the reader's page cache, so the next search decrypts every vector again. Search by words is not affected. A build without local AI (G-09) has no search by meaning | Measured on one Linux PC, 8 searches with an audit entry written before each. The speed test writes nothing between its searches, takes 0.4 seconds and passes | Engineering | A speed test that writes between its searches stays under one second |
 
 ## Left out on purpose
 

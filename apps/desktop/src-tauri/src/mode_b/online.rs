@@ -5,9 +5,10 @@
 //! [`kotev_ai::CloudClient::send`], only the excerpt SHA-256 goes to `external_send_log`, and every
 //! returned draft is labelled `External · Online draft (Mode B)` (FR-60).
 
-use std::sync::PoisonError;
+use std::sync::{LazyLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use kotev_ai::{ApiKey, CloudClient, CloudRequest, excerpt_hash};
 use kotev_app::ports::{AuditLog as _, LocalPolicy as _, PortError, PortErrorKind};
 use kotev_domain::audit::AuditEntry;
@@ -17,6 +18,7 @@ use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{NonEmptyText, PageNo, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_store::AiTelemetryEvent;
+use regex::{Captures, Regex};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
@@ -36,6 +38,8 @@ const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const MAX_PRIOR_DRAFT_CHARS: usize = 4_000;
 const MAX_GUIDANCE_CHARS: usize = 500;
 const MODE_B_TIMEOUT: Duration = Duration::from_secs(45);
+const PATH_TAG: &str = "[REDACTED:PATH]";
+const AMOUNT_TAG: &str = "[REDACTED:AMOUNT]";
 const EXTERNAL_ORIGIN_LABEL: &str = "External · Online draft (Mode B)";
 
 const ONLINE_DRAFT_SYSTEM: &str = "You draft a concise, specification-compliant response paragraph for an EPC or \
@@ -92,62 +96,98 @@ fn non_empty(raw: &str) -> Result<NonEmptyText, CommandError> {
     NonEmptyText::new(raw).map_err(|_| INVALID)
 }
 
-fn contains_word_phrase(lower: &str, phrase: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let needle = phrase.as_bytes();
-    if needle.is_empty() || needle.len() > bytes.len() {
-        return false;
-    }
-    let mut start = 0usize;
-    while let Some(offset) = lower[start..].find(phrase) {
-        let idx = start + offset;
-        let end = idx + needle.len();
-        let left_ok = idx == 0 || !lower[..idx].chars().next_back().is_some_and(char::is_alphanumeric);
-        let right_ok = end == bytes.len() || !lower[end..].chars().next().is_some_and(char::is_alphanumeric);
-        if left_ok && right_ok {
-            return true;
+/// The text without the characters that nobody sees. One of them inside a word would hide it from the
+/// checks. A soft hyphen stays only where a space or a line break came after it, and takes its place: the
+/// patterns read it both as nothing and as a space.
+fn visible(text: &str) -> String {
+    let hidden = |c: char| {
+        matches!(c, '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+    };
+    let text = text.replace(hidden, "");
+    let mut parts = text.split('\u{ad}');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let rest = part.trim_start();
+        if rest.len() < part.len() && !out.ends_with('\u{ad}') {
+            out.push('\u{ad}');
         }
-        start = idx + lower[idx..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(rest);
     }
-    false
+    out
 }
+
+/// A pattern for `word` that also finds it broken at the end of a line.
+fn breakable(word: &str) -> String {
+    let letters: Vec<String> = word.chars().map(String::from).collect();
+    letters.join(r"(?:\x{ad}|[‐‑-]\s+)?")
+}
+
+/// One of the words in `list`, which commas separate.
+fn any_of(list: &str) -> String {
+    let words: Vec<String> = list.split(',').map(breakable).collect();
+    format!("(?:{})", words.join("|"))
+}
+
+/// One spelling for each character: joined letters, accents written apart and wide digits become plain.
+/// A small raised or lowered digit and a fraction stay, because `10³` is not `103`.
+fn plain(text: &str) -> String {
+    let stays = |c: char| matches!(c, '²' | '³' | '¹' | '¼'..='¾' | '\u{2070}'..='\u{209c}' | '\u{2150}'..='\u{215f}');
+    let normalizer = ComposingNormalizerBorrowed::new_nfkc();
+    let mut out = String::with_capacity(text.len());
+    for piece in text.split_inclusive(stays) {
+        let body = piece.trim_end_matches(stays);
+        out.push_str(&normalizer.normalize(body));
+        out.push_str(&piece[body.len()..]);
+    }
+    out.replace('’', "'")
+}
+
+const FORBIDDEN: [&str; 30] = [
+    "curriculum vitae",
+    "cv",
+    "resume",
+    "passport",
+    "passeport",
+    "national id",
+    "pièce d'identité",
+    "carte d'identité",
+    "bank account",
+    "compte bancaire",
+    "account number",
+    "iban",
+    "rib",
+    "swift code",
+    "salary",
+    "salaire",
+    "unit rate",
+    "unit price",
+    "prix unitaire",
+    "price schedule",
+    "bordereau des prix",
+    "bill of quantities",
+    "boq",
+    "confidential pricing",
+    "tarification confidentielle",
+    "never send",
+    "bvn",
+    "nin",
+    "tin",
+    "tax id",
+];
+
+static NEVER_SEND: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let phrases: Vec<String> = FORBIDDEN
+        .iter()
+        .map(|phrase| phrase.split(' ').map(breakable).collect::<Vec<_>>().join(r"[\s\x{ad}‐-]+"))
+        .collect();
+    let edge = r"[^\p{Alphabetic}\p{N}]";
+    Regex::new(&format!(r"(?i)(?:^|{edge})(?:{})(?:$|{edge})", phrases.join("|"))).ok()
+});
 
 /// Detects personal, CV, banking, or pricing content forbidden from leaving the PC under C-13.
 pub fn contains_never_send(text: &str) -> bool {
-    const FORBIDDEN: [&str; 30] = [
-        "curriculum vitae",
-        "cv",
-        "resume",
-        "passport",
-        "passeport",
-        "national id",
-        "pièce d'identité",
-        "carte d'identité",
-        "bank account",
-        "compte bancaire",
-        "account number",
-        "iban",
-        "rib",
-        "swift code",
-        "salary",
-        "salaire",
-        "unit rate",
-        "unit price",
-        "prix unitaire",
-        "price schedule",
-        "bordereau des prix",
-        "bill of quantities",
-        "boq",
-        "confidential pricing",
-        "tarification confidentielle",
-        "never send",
-        "bvn",
-        "nin",
-        "tin",
-        "tax id",
-    ];
-    let lower = text.replace('’', "'").to_lowercase();
-    FORBIDDEN.iter().any(|phrase| contains_word_phrase(&lower, phrase))
+    NEVER_SEND.as_ref().is_none_or(|phrases| phrases.is_match(&plain(&visible(text))))
 }
 
 fn trim_token(token: &str) -> &str {
@@ -204,143 +244,119 @@ fn looks_like_ipv4(token: &str) -> bool {
     count == 4
 }
 
-fn is_currency_symbol(token: &str) -> bool {
-    matches!(trim_token(token), "$" | "€" | "£" | "₦")
+/// The numbers that must not leave the PC. A pattern takes the whole run of numbers around a currency, and
+/// does not look for the right one: a number too many is removed rather than one too few.
+struct PrivateNumbers {
+    amount: Regex,
+    glued: Regex,
+    phone: Regex,
 }
 
-fn is_currency_code(token: &str) -> bool {
-    let letters = token.trim_matches(|c: char| !c.is_ascii_alphabetic());
-    matches!(letters.to_ascii_uppercase().as_str(), "USD" | "EUR" | "GBP" | "NGN" | "XOF" | "XAF")
-}
+static PRIVATE_NUMBERS: LazyLock<Option<PrivateNumbers>> = LazyLock::new(|| {
+    // What stands between the parts of one amount: spaces, line breaks, brackets, marks, a dotted line.
+    // A colon counts only after a currency, because `Clause 4: 250 EUR` is not one amount.
+    let gap = r#"[\s\x{ad}.,;'"()\[\]{}<>«»“”*_|~=+/‐‑–—−-]*"#;
+    let wide_gap = r#"[\s\x{ad}.,;:'"()\[\]{}<>«»“”*_|~=+/‐‑–—−-]*"#;
+    let end = r"(?:\b|_|\d)";
+    let scale = any_of(
+        "thousand,mille,million,millions,mn,billion,billions,bn,milliard,milliards,md,mds,trillion,\
+         trillions,k,m,b",
+    );
+    let scale = format!(r"{scale}(?:[\s\x{{ad}}]?de)?{end}");
+    // After a currency, capitals can stand before the number: `$US 250`, `EUR HT 250`.
+    let number = format!(r"\d+(?:[kmb]{end})?");
+    let next_number = format!(r"(?:(?-i:\p{{Lu}}{{1,4}}){wide_gap})?{number}");
+    let word = any_of(
+        "euro,euros,dollar,dollars,naira,franc,francs,shilling,shillings,sh,shs,ksh,kshs,tsh,tshs,ush,\
+         ushs,ugsh,ugshs,tzsh,tzshs,FCFA,F CFA,F.CFA,CFA,USD,EUR,GBP,NGN,XOF,XAF,GHS,KES,UGX,TZS,RWF,\
+         ZAR,MAD,DZD,TND,EGP,AED,SAR,CHF,CNY",
+    );
+    let word = format!("(?:d')?{word}").replace(' ', r"\s");
+    let currency = format!(r"(?:[kmb]|mds?|bn|mn)?(?:\p{{Sc}}|{word}{end})");
+    // After a number, one word can stand before the currency: `250 US$`, `250 Canadian dollars`. `F` for
+    // francs and `/=` for shillings count only here.
+    let after = format!(
+        r"(?:{currency}|[\p{{L}}.\x{{ad}}]{{1,15}}(?:[\s\x{{ad}}-]*\p{{Sc}}|[\s\x{{ad}}-]+{word}{end})|(?-i:F){end}|/[=-])"
+    );
+    let amount = format!(
+        r"(?i)(?:{number}(?:{gap}(?:{number}|{scale}))*{gap}{after}|(?:\b|_){currency}|\p{{Sc}})(?:{wide_gap}(?:{next_number}|{scale}|{after}))*"
+    );
+    // Words that a PDF ran together: none that still has a digit and a currency sign stays.
+    let glued = r"\S*(?:\d\S*\p{Sc}|\p{Sc}\S*\d)\S*";
+    // Eight digits or more. A date such as 27/12/2026 stays.
+    let date = r"\b(?:0?[1-9]|[12]\d|3[01])[/.](?:0?[1-9]|1[0-2])[/.](?:19|20)\d\d\b";
+    let phone = format!(r"(?P<date>{date})|\+?\d(?:[\s\x{{ad}}./()‐‑–—−-]{{0,3}}\d){{7,}}");
+    Some(PrivateNumbers {
+        amount: Regex::new(&amount).ok()?,
+        glued: Regex::new(glued).ok()?,
+        phone: Regex::new(&phone).ok()?,
+    })
+});
 
-fn token_has_amount_digits(token: &str) -> bool {
-    let trimmed = trim_token(token);
-    !trimmed.is_empty()
-        && !looks_like_ipv4(trimmed)
-        && trimmed.bytes().any(|b| b.is_ascii_digit())
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.' | b'k' | b'K' | b'm' | b'M' | b'b' | b'B'))
-}
-
-fn looks_like_currency_amount(token: &str) -> bool {
-    let t = trim_token(token);
-    if !t.bytes().any(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    if t.starts_with(['$', '€', '£', '₦']) || t.ends_with(['$', '€', '£', '₦']) {
-        return true;
-    }
-    if t.len() > 3 && t.is_char_boundary(3) && is_currency_code(&t[..3]) && token_has_amount_digits(&t[3..]) {
-        return true;
-    }
-    if t.len() > 3
-        && t.is_char_boundary(t.len() - 3)
-        && is_currency_code(&t[t.len() - 3..])
-        && token_has_amount_digits(&t[..t.len() - 3])
-    {
-        return true;
-    }
-    false
-}
-
-fn is_phone_group(token: &str) -> bool {
-    let t = trim_token(token);
-    !t.is_empty()
-        && t.bytes().any(|b| b.is_ascii_digit())
-        && t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'(' | b')'))
-}
-
-fn looks_like_phone(token: &str) -> bool {
-    let t = trim_token(token);
-    let digits = t.bytes().filter(u8::is_ascii_digit).count();
-    let allowed = t.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'(' | b')'));
-    if !allowed {
-        return false;
-    }
-    (digits >= 8 && (t.starts_with('+') || t.contains('-'))) || (10..=15).contains(&digits)
-}
-
-fn match_multi_token_span(tokens: &[&str], idx: usize) -> Option<(&'static str, usize)> {
-    let tok = tokens[idx];
-    if looks_like_path(tok) {
-        let mut span = 1usize;
-        if tok.contains('\\') {
-            while idx + span < tokens.len() && tokens[idx + span].contains('\\') {
-                span += 1;
-            }
+/// The tag for a word that is a path, an address of a person or an address of a PC, or holds one between
+/// its soft hyphens.
+fn private_word(word: &str) -> Option<&'static str> {
+    let tag = |word: &str| {
+        if looks_like_path(word) {
+            Some(PATH_TAG)
+        } else if looks_like_email(word) {
+            Some("[REDACTED:EMAIL]")
+        } else {
+            looks_like_ipv4(word).then_some("[REDACTED:IP]")
         }
-        return Some(("[REDACTED:PATH]", span));
-    }
-    if idx + 1 < tokens.len() {
-        let next = tokens[idx + 1];
-        let prefix_currency = (is_currency_code(tok) || is_currency_symbol(tok)) && token_has_amount_digits(next);
-        let next_starts_prefix_currency =
-            is_currency_symbol(next) && idx + 2 < tokens.len() && token_has_amount_digits(tokens[idx + 2]);
-        let suffix_currency = !looks_like_phone(tok)
-            && token_has_amount_digits(tok)
-            && (is_currency_code(next) || (is_currency_symbol(next) && !next_starts_prefix_currency));
-        if prefix_currency || suffix_currency {
-            return Some(("[REDACTED:AMOUNT]", 2));
-        }
-    }
-    if trim_token(tok).starts_with('+') && is_phone_group(tok) {
-        let mut span = 1usize;
-        let mut digits = tok.bytes().filter(u8::is_ascii_digit).count();
-        while idx + span < tokens.len()
-            && span < 5
-            && is_phone_group(tokens[idx + span])
-            && tokens[idx + span].bytes().filter(u8::is_ascii_digit).count() <= 6
-        {
-            digits += tokens[idx + span].bytes().filter(u8::is_ascii_digit).count();
-            span += 1;
-        }
-        if span > 1 && digits >= 8 {
-            return Some(("[REDACTED:PHONE]", span));
-        }
-    }
-    None
+    };
+    let parts: Vec<&str> = word.split('\u{ad}').collect();
+    (1..=parts.len().min(4)).rev().find_map(|size| parts.windows(size).find_map(|near| tag(&near.concat())))
 }
 
 /// Redacts local file paths, emails, phone numbers, IPv4 addresses, and monetary amounts from an
-/// excerpt before previewing or sending under Mode B (C-13).
+/// excerpt before previewing or sending under Mode B (C-13), and counts the passages it removed.
 pub fn redact_excerpt(raw: &str) -> (String, u32) {
-    let mut out_lines = Vec::new();
+    let Some(numbers) = PRIVATE_NUMBERS.as_ref() else {
+        return ("[REDACTED]".to_owned(), 1);
+    };
+    let text = plain(&visible(raw));
+    let mut out = String::with_capacity(text.len());
     let mut count = 0u32;
-    for line in raw.lines() {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let mut rebuilt = Vec::with_capacity(tokens.len());
-        let mut i = 0usize;
-        while i < tokens.len() {
-            if let Some((tag, span)) = match_multi_token_span(&tokens, i) {
-                rebuilt.push(tag);
-                count = count.saturating_add(1);
-                i += span;
+    let mut in_windows_path = false;
+    for line in text.lines() {
+        let start = out.len();
+        for word in line.split_whitespace() {
+            // A folder with a space in its name goes on in the next word.
+            if in_windows_path && word.contains('\\') {
                 continue;
             }
-            let tok = tokens[i];
-            let replacement = if looks_like_email(tok) {
-                Some("[REDACTED:EMAIL]")
-            } else if looks_like_ipv4(tok) {
-                Some("[REDACTED:IP]")
-            } else if looks_like_currency_amount(tok) {
-                Some("[REDACTED:AMOUNT]")
-            } else if looks_like_phone(tok) {
-                Some("[REDACTED:PHONE]")
-            } else {
-                None
-            };
-            if let Some(tag) = replacement {
-                rebuilt.push(tag);
-                count = count.saturating_add(1);
-            } else {
-                rebuilt.push(tok);
+            let tag = private_word(word);
+            in_windows_path = tag == Some(PATH_TAG) && word.contains('\\');
+            count = count.saturating_add(u32::from(tag.is_some()));
+            if out.len() > start {
+                out.push(' ');
             }
-            i += 1;
+            out.push_str(tag.unwrap_or(word));
         }
-        out_lines.push(rebuilt.join(" "));
+        out.push('\n');
     }
-    (out_lines.join("\n"), count)
+    let out = numbers.amount.replace_all(out.trim_end(), |found: &Captures<'_>| {
+        if found[0].contains(char::is_numeric) {
+            count = count.saturating_add(1);
+            AMOUNT_TAG.to_owned()
+        } else {
+            found[0].to_owned()
+        }
+    });
+    let out = numbers.glued.replace_all(&out, |_: &Captures<'_>| {
+        count = count.saturating_add(1);
+        AMOUNT_TAG
+    });
+    let out = numbers.phone.replace_all(&out, |found: &Captures<'_>| {
+        if found.name("date").is_some() {
+            found[0].to_owned()
+        } else {
+            count = count.saturating_add(1);
+            "[REDACTED:PHONE]".to_owned()
+        }
+    });
+    (out.replace('\u{ad}', ""), count)
 }
 
 fn validate_mode_b_url(raw: &str) -> Result<NonEmptyText, CommandError> {
