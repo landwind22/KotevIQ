@@ -21,6 +21,7 @@ use crate::app_lock::AppLockStatus;
 use crate::disk_encryption::DiskEncryptionStatus;
 use crate::error::{CommandError, ErrorCode};
 use crate::indexer::IndexSummary;
+use crate::retention::RetentionView;
 
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -83,6 +84,7 @@ pub struct OperationsOverviewView {
     pub locked_files: Vec<String>,
     pub in_app_alerts: Vec<InAppAlertView>,
     pub success_log: Vec<SuccessLogView>,
+    pub retention: RetentionView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -199,6 +201,7 @@ impl App {
             locked_files: self.store.locked_file_names()?,
             in_app_alerts,
             success_log,
+            retention: self.retention_view(tender_id, &state)?,
         })
     }
 

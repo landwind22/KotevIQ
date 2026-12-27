@@ -9,7 +9,7 @@ An early deletion cannot be undone. It needs two of the three people who hold a 
 recovery kit, so that no single person and no stolen PC can delete a tender
 ([ADR-0031](../adr/ADR-0031-owner-decisions-recovery-early-deletion-roles-and-names.md),
 [ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md)).
-A deletion after the retention period needs none of this: the Authority's PC requests it, and the
+A deletion after the retention period needs none of this: the Authority's PC requests it by itself, and the
 PC that created the tender confirms it by itself once its own clock says the tender is due. No
 other PC's confirmation counts, so that a PC a thief lists cannot confirm
 ([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
@@ -25,7 +25,7 @@ request, and the PC that created the tender then confirms it once the organisati
 has passed. Do not keep a later event than the one proposed.
 
 **Status.** Built and tested end to end across four PCs. The Operations screen has
-**Delete this tender early** under **Keys and recovery**. The tender must already be closed: until
+**Delete this tender now** under **Keys and recovery**. The tender must already be closed: until
 you record its outcome under **Outcomes of tenders**, the screen says so and shows no form.
 
 ## Before you start
@@ -37,7 +37,7 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
 ## Delete the tender
 
 1. On the Authority's PC, sync the tender.
-2. On the Operations screen, open **Delete this tender early**, type two share holders' shares and
+2. On the Operations screen, open **Delete this tender now**, type two share holders' shares and
    select **Delete this tender**. Check the name of the tender in the question and select **Delete this
    tender** again.
    The rebuilt recovery key attests the request and exists only for that call. Shares of another

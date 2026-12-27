@@ -734,7 +734,10 @@
         "no_bid": "Sans suite / Non déposé"
       },
       "confirmTitle": "Clore {{tender}} ?",
-      "confirmBody": "Résultat : {{outcome}}. L’appel d’offres est clos et sa durée de conservation commence. Le résultat ne peut plus être modifié ensuite.",
+      "confirmBody": "Résultat : {{outcome}}. Vous ne pourrez ni le modifier ni rouvrir l’appel d’offres. Après {{days}} jours, KotevIQ supprime l’appel d’offres sur tous les PC. Le résultat reste dans cette liste.",
+      "confirmBodyByShares": "Résultat : {{outcome}}. Vous ne pourrez ni le modifier ni rouvrir l’appel d’offres. Il est conservé {{days}} jours. Ensuite, supprimez-le avec deux parts de récupération, car KotevIQ ne peut pas supprimer seul cet appel d’offres.",
+      "deletedByItself": "Cet appel d’offres est clos. Il est conservé jusqu’à cette date : {{date}}. Ensuite, KotevIQ le supprime sur tous les PC et personne ne peut le récupérer. Enregistrez avant ce dont vous avez besoin.",
+      "deletedByShares": "Cet appel d’offres est clos. Il est conservé jusqu’à cette date : {{date}}. KotevIQ ne peut pas le supprimer seul, car le PC qui l’a ouvert en a été responsable ou a quitté l’organisation. Utilisez « Supprimer cet appel d’offres maintenant » sous Clés et récupération.",
       "empty": "Aucun résultat enregistré pour le moment."
     },
     "headerFailed": "L’action n’a pas abouti. Réessayez.",
@@ -888,8 +891,8 @@
         "button": "Continuer depuis la sauvegarde"
       },
       "shred": {
-        "title": "Supprimer cet appel d’offres plus tôt",
-        "when": "À utiliser pour supprimer l’appel d’offres sur tous les PC avant la fin de sa conservation.",
+        "title": "Supprimer cet appel d’offres maintenant",
+        "when": "À utiliser pour supprimer l’appel d’offres sur tous les PC avant la fin de sa conservation, ou après quand KotevIQ ne peut pas le supprimer seul.",
         "button": "Supprimer cet appel d’offres",
         "confirmTitle": "Supprimer {{tender}} sur tous les PC ?",
         "confirmBody": "La clé de cet appel d’offres est détruite : personne ne pourra plus le lire, même avec le kit de récupération.",
@@ -1383,7 +1386,7 @@
     "N-14": "La licence prend fin",
     "N-15": "Les dossiers d’offres passées ont été lus",
     "N-17": "Une partie d’une synchronisation a été écartée",
-    "N-18": "Cet appel d’offres sera bientôt supprimé",
+    "N-18": "Fin de la durée de conservation",
     "N-19": "L’horloge d’un PC est fausse",
     "N-20": "Une preuve expire bientôt"
   },

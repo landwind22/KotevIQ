@@ -649,6 +649,7 @@ export function sampleWorld(): MemoryWorld {
           gate_blocks_at_submit: 0,
         },
       ],
+      retention: { days: 90, ends_at: null, by_itself: true },
     },
     appLockPasscode: null,
     modeB: {
@@ -1378,6 +1379,8 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
   world.desk.tender.status = "closed";
   world.desk.tender.outcome = outcome;
   world.desk.tender.closed_at = SAMPLE_NOW;
+  world.desk.tender.retention_until = SAMPLE_NOW + world.operations.retention.days * 86_400_000;
+  world.operations.retention.ends_at = world.desk.tender.retention_until;
   world.operations.success_log.unshift({
     tender_id: world.desk.tender.tender_id,
     title: world.desk.tender.title,

@@ -497,6 +497,24 @@ impl WorkPackService {
             .map_or(ProposedKeep::Nothing, |e| ProposedKeep::Event(e.meta.event_id)))
     }
 
+    /// The PC whose confirmation can make a retention shred final: the one that wrote the tender's
+    /// creation. None when it held the sequencer role in any event this PC holds, because the fold
+    /// then never counts its confirmation (ADR-0044) and only an attested request deletes the tender.
+    pub fn retention_confirming_device(&self, workpack_id: WorkpackId) -> Result<Option<DeviceId>, AppError> {
+        let events = self.deps.store.events(workpack_id)?;
+        let creation = events.iter().find_map(|e| match &e.payload.body {
+            EventBody::TenderCreated(created) => Some((e.meta.device_id, created.sequencer)),
+            _ => None,
+        });
+        let Some((creator, first_sequencer)) = creation else { return Ok(None) };
+        let became_sequencer = events.iter().any(|e| match &e.payload.body {
+            EventBody::HandOver(hand_over) => hand_over.to == creator,
+            EventBody::TakeOver(_) => e.meta.device_id == creator,
+            _ => false,
+        });
+        Ok((creator != first_sequencer && !became_sequencer).then_some(creator))
+    }
+
     /// Writes this PC's confirmation of the tender's retention shred request, when the software
     /// rule allows it (FR-23, C-15): this PC wrote the tender's creation, the only device whose
     /// confirmation the fold counts, the request is Final, another device and another key wrote

@@ -268,11 +268,15 @@ describe("Operations and governance screen", () => {
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     const question = await screen.findByRole("alertdialog", { name: "Close Coastal gas pipeline looping, Lot 3 EPC?" });
     expect(question.textContent).toContain("Outcome: Withdrawn");
+    expect(question.textContent).toContain("After 90 days, KotevIQ deletes the tender on every PC.");
     await answer(user, "Cancel");
     expect(screen.queryByText("Withdrawn after client scope freeze")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     await answer(user, "Record outcome");
     expect(await screen.findByText("Withdrawn after client scope freeze")).toBeTruthy();
+    const kept = await screen.findByText(/^This tender is closed\. It is kept until .+2027/);
+    expect(document.activeElement).toBe(kept);
+    expect(screen.queryByRole("button", { name: "Record outcome" })).toBeNull();
 
     await user.type(screen.getByLabelText("Set passcode (15+ characters)"), "pilot-pass-2026");
     await user.click(screen.getByRole("button", { name: "Save passcode" }));
@@ -287,6 +291,21 @@ describe("Operations and governance screen", () => {
     await user.type(unlockInput, "pilot-pass-2026");
     await user.click(screen.getByRole("button", { name: "Unlock" }));
     expect(await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ })).toBeTruthy();
+  });
+
+  it("fr_23_says_before_and_after_the_close_that_only_recovery_shares_can_delete_the_tender", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.operations.retention.by_itself = false;
+    await renderApp({ path: OPS, world });
+    await user.type(await screen.findByLabelText("Usual hours"), "10");
+    await user.type(screen.getByLabelText("Hours spent"), "5");
+    await user.selectOptions(screen.getByLabelText("Outcome of this tender"), "withdrawn");
+    await user.click(screen.getByRole("button", { name: "Record outcome" }));
+    const question = await screen.findByRole("alertdialog");
+    expect(question.textContent).toContain("delete it with two recovery shares");
+    await answer(user, "Record outcome");
+    expect(await screen.findByText(/KotevIQ cannot delete it by itself/)).toBeTruthy();
   });
 
   it("fr_74_boots_directly_to_lock_screen_when_locked_and_unlocks_cleanly_in_en_and_fr", async () => {

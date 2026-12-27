@@ -429,8 +429,8 @@ waiting.
 
 ## Delete a tender after retention
 
-The rules below are built and tested. **No part of the app sends the first request yet**
-([production gaps](../production-gaps.md), G-03).
+Nobody starts this. The Authority's PC warns for a week (N-18) and then asks, on a pass of the open window
+or of the scheduled run.
 
 ```mermaid
 sequenceDiagram
@@ -439,7 +439,8 @@ sequenceDiagram
     participant creator as PC that created the tender
     participant other as Every PC
 
-    apc->>apc: request_retention_shred, once the retention date has passed
+    apc->>apc: raise N-18, a week before the retention date
+    apc->>apc: request_retention_shred, once the date has passed and N-18 has stood for a week
     apc->>host: put the request
     creator->>host: pull
     creator->>creator: did this PC create the tender, and has retention passed on its clock, counted from when it first held the close?
@@ -456,15 +457,20 @@ sequenceDiagram
 Only the PC that created the tender confirms, because the creation names that device before any
 loss, and a thief cannot add one. The fold counts the confirmation only when that PC never held
 the sequencer role in the tender. So a tender that the Authority's own PC created, and a tender
-whose creating PC is gone, is deleted only by the early deletion with two shares.
+whose creating PC is gone, is deleted only by the early deletion with two shares. The app sends no
+request for such a tender, and says so in the alert and in the outcomes panel.
 
-- **Code:** `App::request_retention_shred` and `confirm_due_shreds` in
+- **Code:** `App::request_due_shreds` in `apps/desktop/src-tauri/src/retention.rs`,
+  `App::request_retention_shred` and `confirm_due_shreds` in
   `apps/desktop/src-tauri/src/app.rs`, `confirm_retention_shred` in
   `crates/kotev-app/src/service.rs`, the shred rule in `crates/kotev-domain/src/fold.rs`.
-- **Decisions:** [ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md),
+- **Decisions:** [ADR-0066](../adr/ADR-0066-the-authoritys-pc-asks-for-a-due-deletion-by-itself-after-a-week-of-warning.md),
+  [ADR-0032](../adr/ADR-0032-fold-a-tender-along-the-sequencers-spine.md),
   [ADR-0035](../adr/ADR-0035-a-confirming-pc-counts-retention-from-its-own-policy.md),
   [ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md).
-- **Held by:** `a_retried_retention_request_is_written_once`,
+- **Held by:** `fr_23_the_window_warns_for_a_week_and_then_deletes_a_closed_tender_on_every_pc`,
+  `fr_23_a_pc_that_was_off_when_the_period_ended_warns_for_a_week_first`,
+  `a_retried_retention_request_is_written_once`,
   `s1_a_pc_that_did_not_create_the_tender_is_told_only_its_creator_confirms_the_deletion`,
   `a_back_dated_close_by_the_sequencer_does_not_get_this_pcs_confirmation`,
   `fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_holds_no_key_event_or_draft_of_it`,

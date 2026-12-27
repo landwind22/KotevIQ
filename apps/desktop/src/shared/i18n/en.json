@@ -734,7 +734,10 @@
         "no_bid": "No bid / No decision"
       },
       "confirmTitle": "Close {{tender}}?",
-      "confirmBody": "Outcome: {{outcome}}. The tender is closed and its retention period starts. The outcome cannot be changed afterwards.",
+      "confirmBody": "Outcome: {{outcome}}. You cannot change this or reopen the tender. After {{days}} days, KotevIQ deletes the tender on every PC. The outcome stays in this list.",
+      "confirmBodyByShares": "Outcome: {{outcome}}. You cannot change this or reopen the tender. It is kept for {{days}} days. After that, delete it with two recovery shares, because KotevIQ cannot delete this tender by itself.",
+      "deletedByItself": "This tender is closed. It is kept until {{date}}. After that, KotevIQ deletes it on every PC and nobody can get it back. Save what you need before then.",
+      "deletedByShares": "This tender is closed. It is kept until {{date}}. KotevIQ cannot delete it by itself, because the PC that opened it has been in charge of it or has left the organisation. Use “Delete this tender now” under Keys and recovery.",
       "empty": "No outcome is recorded yet."
     },
     "headerFailed": "That did not complete. Try again.",
@@ -888,8 +891,8 @@
         "button": "Continue from the backup"
       },
       "shred": {
-        "title": "Delete this tender early",
-        "when": "Use this to delete the tender on every PC before its retention period ends.",
+        "title": "Delete this tender now",
+        "when": "Use this to delete the tender on every PC before its retention period ends, or afterwards when KotevIQ cannot delete it by itself.",
         "button": "Delete this tender",
         "confirmTitle": "Delete {{tender}} on every PC?",
         "confirmBody": "The key of this tender is destroyed, so nobody can read it again, not even with the recovery kit.",
@@ -1383,7 +1386,7 @@
     "N-14": "The licence ends",
     "N-15": "The folders of past bids were read",
     "N-17": "Part of a sync was left out",
-    "N-18": "This tender will be deleted soon",
+    "N-18": "The retention period ends",
     "N-19": "The clock of a PC is wrong",
     "N-20": "Evidence expires soon"
   },

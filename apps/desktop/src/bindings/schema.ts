@@ -1072,6 +1072,13 @@ const SuccessLog = z.strictObject({
   gate_blocks_at_submit: z.int().min(0),
 });
 
+/** What follows the close of a tender. `ends_at` is null while it is open. */
+const Retention = z.strictObject({
+  days: z.int().min(0),
+  ends_at: UtcMillis.nullable(),
+  by_itself: z.boolean(),
+});
+
 export const OperationsOverview = z.strictObject({
   tender_id: TenderId,
   tender_title: NonEmptyText,
@@ -1086,6 +1093,7 @@ export const OperationsOverview = z.strictObject({
   locked_files: z.array(NonEmptyText),
   in_app_alerts: z.array(InAppAlert),
   success_log: z.array(SuccessLog),
+  retention: Retention,
 });
 
 export const InterrogationAnswer = z.strictObject({

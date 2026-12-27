@@ -830,7 +830,8 @@ impl App {
     /// request only when none is pending, so a retry never makes a second final request, and
     /// uploads it. Another PC confirms it once retention has passed on that PC's own clock, and
     /// then this PC and every other remove the tender on their next sync: keys, events, read
-    /// models and section copies. Safe to run again after a failure.
+    /// models and section copies. Safe to run again after a failure. The Authority's PC runs this
+    /// by itself on a pass once the date has come (ADR-0066).
     pub fn request_retention_shred(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
         self.request_shred(workpack_id, |actor| {
             let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached });
@@ -1143,7 +1144,11 @@ impl App {
         Ok(confirmation)
     }
 
-    fn applied_shred_request(&self, workpack_id: WorkpackId, fold: &Fold) -> Result<Option<EventId>, AppError> {
+    pub(crate) fn applied_shred_request(
+        &self,
+        workpack_id: WorkpackId,
+        fold: &Fold,
+    ) -> Result<Option<EventId>, AppError> {
         let applied: BTreeSet<EventId> = fold.applied().collect();
         Ok(self
             .store

@@ -194,7 +194,7 @@ describe("Keys and recovery", () => {
   });
 
   it("fr_88_deletes_a_tender_early_only_after_the_confirmation_names_it", async () => {
-    const running = await open({ title: "Delete this tender early" });
+    const running = await open({ title: "Delete this tender now" });
     expect(running.task.getByText(/First record its outcome under Outcomes of tenders/)).toBeTruthy();
     expect(running.task.queryByRole("button")).toBeNull();
     cleanup();
@@ -202,7 +202,7 @@ describe("Keys and recovery", () => {
     const world = sampleWorld();
     world.desk.tender.status = "closed";
     world.desk.tender.outcome = "lost";
-    const { user, core, task, typeShares } = await open({ world, title: "Delete this tender early" });
+    const { user, core, task, typeShares } = await open({ world, title: "Delete this tender now" });
     await typeShares();
     await user.click(task.getByRole("button", { name: "Delete this tender" }));
     await screen.findByRole("alertdialog", { name: "Delete Coastal gas pipeline looping, Lot 3 EPC on every PC?" });

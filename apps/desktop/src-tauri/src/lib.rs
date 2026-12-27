@@ -35,6 +35,7 @@ pub mod owners;
 pub mod place;
 mod pst;
 pub mod reminders;
+pub mod retention;
 pub mod secrets;
 #[cfg(feature = "shell")]
 pub mod shell;

@@ -13,13 +13,12 @@ It describes 26 December 2026: `main` plus the open pull requests
 
 ### The product does not finish the job yet
 
-Most of G-02, G-03, G-27 and G-28 is written and tested in the core. No part of the app starts it, and the
+Most of G-02, G-27 and G-28 is written and tested in the core. No part of the app starts it, and the
 sample data in the interface hides that.
 
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
 | G-02 | **Final Polish is always empty.** Nothing asks the local model for suggestions. The only other source is online drafting, and standard builds leave it out | Nothing calls `App::polish_requirement`, not even a test | Engineering | A suggestion made from the team's own files appears in a build without sample data. It needs G-09 |
-| G-03 | **A closed tender is never deleted when its retention ends.** The app warns that the retention period ends soon, and then nothing asks for the deletion. Only an early deletion with two recovery shares removes a tender. By design, a tender that the Authority's own PC created always needs those shares | Only tests call `App::request_retention_shred` | Engineering | The Authority PC asks for it when the date passes, and a test runs the window's own pass across that date |
 | G-27 | **A released bid cannot be corrected.** The rules let a section owner send a release back, and that opens the tender again. No screen does it, so a mistake found after the release stays | No code in the app writes the event `ReviewDecided` | Engineering | An owner accepts or returns a release in the window, and a returned one can be released again |
 | G-28 | **Four acts have no screen**: moving a requirement to the right department, setting a milestone, and asking for or waiving a missing item. The app routes requirements by rules, so some start in the wrong section | No code in the app writes the events `RequirementReassigned`, `MilestoneSet`, `MissingItemRequested` or `MissingItemWaived` | Engineering | Each act has a screen, or the screens stop showing it |
 | G-04 | **No PDF has been read.** Only the Docling part of the parsing worker opens PDF, PowerPoint, Excel, web pages and images. No test and no CI job installs it. Text recognition for scanned pages has not run either. Text, Markdown and Word files are tested | `worker/kotev_worker/docling_backend.py` and `worker/kotev_worker/ocr.py` say "UNVERIFIED". The release build checks the worker's redaction and Word output, and no PDF | Engineering | CI reads a typed PDF, a PDF with tables and a scanned PDF, with no network, through the packaged worker |
@@ -40,7 +39,7 @@ sample data in the interface hides that.
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
 | G-11 | **No review of the security design by a person is on record.** An AI agent made most recorded decisions, key handling and recovery included | The "Decided by" column of the [decision records](adr/README.md) | Owner | A security engineer has reviewed key handling, recovery and the event fold |
-| G-12 | **The pilot country and the retention period are open.** They fix the data protection law and when a tender is destroyed. The 90 days in the code is a placeholder | [Security specification](security/security-specification.md#open-items), items 1 and 2 | Owner, with counsel | Both are decided and written in the specification |
+| G-12 | **The pilot country and the retention period are open.** They fix the data protection law and when a tender is destroyed. The 90 days in the code is a placeholder, and the app now deletes by it. A close fixes the date of a tender | [Security specification](security/security-specification.md#open-items), items 1 and 2 | Owner, with counsel | Both are decided and written in the specification |
 | G-13 | **There is no address for vulnerability reports.** The response times and the support period are not set either | [`SECURITY.md`](../SECURITY.md), [disclosure policy](security/disclosure-policy.md) | Owner | The three values are set and the policy is published |
 
 ## Close these before general sale
@@ -85,13 +84,13 @@ On 26 December 2026, #17 to #21 were merged together on one Linux PC. CI has not
 | Hosted Work Pack API and client | 116 passed, 0 failed |
 | Accuracy evaluation | **Fails**: G-05 |
 
-These tests did not show G-02, G-03, G-27 and G-28. The requirements report counts a requirement as covered when a test
+These tests did not show G-02, G-27 and G-28. The requirements report counts a requirement as covered when a test
 names it, and those tests call the core directly.
 
 ## The order that saves the most time
 
 1. Fix the billing (G-10). Nothing merges without CI.
-2. Connect the finished parts (G-02, G-03, G-27, G-28).
+2. Connect the finished parts (G-02, G-27, G-28).
 3. Read real PDFs (G-04). Until then, G-05 and G-06 measure typed text and not what customers send.
 4. Build one installer and use it on Windows (G-07, G-08), and decide on local AI (G-09).
 5. Collect real tenders (G-06), then work on accuracy (G-05).
@@ -106,9 +105,11 @@ gh api repos/mpairwe7/kotevIQ/environments --jq .total_count
 gh api repos/mpairwe7/kotevIQ/branches/main/protection
 cargo run -p kotev-eval -- --set full
 grep -rn UNVERIFIED worker/kotev_worker
-grep -rnE "polish_requirement|request_retention_shred|ReviewDecided" apps/desktop/src-tauri/src
+grep -rnE "polish_requirement|ReviewDecided" apps/desktop/src-tauri/src
 ```
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
-G-01 (the finished bid could not leave the app) is closed by
+G-03 (a closed tender was never deleted) is closed by
+[ADR-0066](adr/ADR-0066-the-authoritys-pc-asks-for-a-due-deletion-by-itself-after-a-week-of-warning.md), and
+G-01 (the finished bid could not leave the app) by
 [ADR-0065](adr/ADR-0065-a-release-is-one-bid-pack-that-the-authority-saves-and-a-file-section-travels-whole.md).

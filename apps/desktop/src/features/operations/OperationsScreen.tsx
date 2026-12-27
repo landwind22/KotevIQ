@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import {
@@ -960,7 +960,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       <ModeBPolicySection modeB={modeB} isAuthority={isAuthority} onUpdated={invalidateAll} />
 
       <Panel title={t("operations.successLog.title")}>
-        {isAuthority && (
+        <RetentionNote retention={overview.retention} lng={lng} />
+        {isAuthority && overview.retention.ends_at === null && (
           <form
             noValidate
             onSubmit={(e) => {
@@ -1021,9 +1022,15 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                 open={closing !== null}
                 onClose={() => setClosing(null)}
                 title={t("operations.successLog.confirmTitle", { tender: overview.tender_title })}
-                body={t("operations.successLog.confirmBody", {
-                  outcome: t(`operations.successLog.outcome.${outcome}`),
-                })}
+                body={t(
+                  overview.retention.by_itself
+                    ? "operations.successLog.confirmBody"
+                    : "operations.successLog.confirmBodyByShares",
+                  {
+                    outcome: t(`operations.successLog.outcome.${outcome}`),
+                    days: formatCount(overview.retention.days, lng),
+                  },
+                )}
                 confirmLabel={t("operations.successLog.saveButton")}
                 onConfirm={() => closing && outcomeMutation.mutate(closing)}
                 disabled={outcomeMutation.isPending}
@@ -1060,10 +1067,10 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                 />
               </Field>
             </div>
-            <StatusRegion tone="go" message={outcomeNotice} />
             <InlineAlert message={outcomeError} />
           </form>
         )}
+        <StatusRegion tone="go" message={outcomeNotice} />
 
         {overview.success_log.length === 0 ? (
           <p className="text-sm">{t("operations.successLog.empty")}</p>
@@ -1099,6 +1106,28 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
 
       <KeysAndRecovery tenderId={tenderId} tender={desk.tender} onUpdated={invalidateAll} />
     </div>
+  );
+}
+
+/** When a closed tender is deleted, and who deletes it. Nothing while the tender is open. */
+function RetentionNote({ retention, lng }: { retention: OperationsOverview["retention"]; lng: Language }) {
+  const { t } = useTranslation();
+  const userZone = useSession().time_zone;
+  const note = useRef<HTMLParagraphElement>(null);
+  const wasOpen = useRef(retention.ends_at === null);
+  useEffect(() => {
+    if (retention.ends_at === null) return;
+    // Closing the tender removes the form, and the focus with it.
+    if (wasOpen.current && document.activeElement === document.body) note.current?.focus();
+    wasOpen.current = false;
+  }, [retention.ends_at]);
+  if (retention.ends_at === null) return null;
+  return (
+    <p ref={note} tabIndex={-1} className="max-w-[var(--prose-measure)] text-sm focus:outline-none">
+      {t(retention.by_itself ? "operations.successLog.deletedByItself" : "operations.successLog.deletedByShares", {
+        date: formatInstant(retention.ends_at, userZone, lng),
+      })}
+    </p>
   );
 }
 

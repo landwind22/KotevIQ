@@ -167,7 +167,7 @@ pub struct Delivery {
 
 impl App {
     /// One pass of reminder layer 3. The sync also writes each retention confirmation that has
-    /// come due (FR-23). What the pass found stays for [`Self::sync_status`] until the next pass.
+    /// come due, and the Authority's PC asks for each deletion that is due (FR-23). What the pass found stays for [`Self::sync_status`] until the next pass.
     pub(crate) fn pass(&self, routes: &[(Route, &dyn NotificationRoute)], addresses: &Addresses) -> PassView {
         let at = self.clock.now();
         let synced = self.sync().map_err(CommandError::from);
@@ -176,7 +176,13 @@ impl App {
             |err| err.code == crate::error::ErrorCode::Unavailable,
             |report| report.offline || report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable),
         );
-        let delivered = self.deliver_due(routes, addresses, self.clock.now());
+        let delivered = self.deliver_due(routes, addresses, self.clock.now()).and_then(|deliveries| {
+            // Only right after a full sync, so this PC knows whether another one took over.
+            if synced.is_ok() && !offline {
+                self.request_due_shreds(self.clock.now())?;
+            }
+            Ok(deliveries)
+        });
         let found = PassView::of(at, &synced, &delivered);
         self.diagnostics().record(Event::Pass(found.failure.map(|failure| failure.code)));
         if !self.store_is_sealed() {
@@ -227,6 +233,8 @@ impl App {
                     first_failure.get_or_insert(failure);
                 }
             }
+            // A tender with no confirmed deadline sends no reminder, and has alerts all the same.
+            let _ = self.evaluate_in_app_alerts(workpack_id, now);
         }
         if self.publishes_reminder_attempts() {
             let _ = self.publish_reminder_attempts();
@@ -311,7 +319,6 @@ impl App {
                 deliveries.push(delivery);
             }
         }
-        let _ = self.evaluate_in_app_alerts(workpack_id, now);
         Ok(deliveries)
     }
 
@@ -388,7 +395,7 @@ impl App {
     }
 
     /// Evaluates overdue missing items (E-09/N-09), expiring evidence within 30 days (N-20),
-    /// and upcoming shred windows within 7 days (N-18), persisting deduplicated in-app alerts.
+    /// and the end of the retention period (N-18), persisting deduplicated in-app alerts.
     pub fn evaluate_in_app_alerts(&self, workpack_id: WorkpackId, now: UtcMillis) -> PortResult<usize> {
         let state = self.service.view(workpack_id).map_err(|_| DATA_DIR_UNAVAILABLE)?.state;
         let today = now.date_in(&self.time_zone);
@@ -439,23 +446,8 @@ impl App {
                 }
             }
         }
-        if let Some(tender) = state.tender.as_ref()
-            && let Some(until) = tender.retention_until
-        {
-            let seven_days = 7 * 86_400_000_i64;
-            if until.get().saturating_sub(now.get()) <= seven_days && until.get() > now.get() {
-                let alert = InAppAlert {
-                    alert_id: self.ids.next(),
-                    tender_id: Some(workpack_id),
-                    code: "N-18".to_owned(),
-                    recipient_key: None,
-                    summary: format!("The retention period of {} ends soon", tender.title),
-                    created_at: now,
-                    acknowledged_at: None,
-                    dedupe_key: format!("N-18/{workpack_id}/{}", until.get()),
-                };
-                added += self.raise_alert(&alert)?;
-            }
+        if let Some(alert) = self.retention_alert(workpack_id, &state, now).map_err(|_| DATA_DIR_UNAVAILABLE)? {
+            added += self.raise_alert(&alert)?;
         }
         added += self.raise_publish_and_status_alerts(workpack_id, &state, now)?;
         Ok(added)

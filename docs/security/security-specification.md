@@ -242,9 +242,10 @@ listed in the client's copy of this document.
 
 - The Work Pack is destroyed a set number of days after the tender closes, by destroying its
   content keys. Each PC then removes the tender and keeps only a tombstone of its identifiers
-  and the shred time. The number of days is an [open item](#open-items). **The app does not start this
-  by itself yet** ([production gaps](../production-gaps.md), G-03). Until it does, a tender goes only by an
-  early deletion with two shares of the recovery kit.
+  and the shred time. The number of days is an [open item](#open-items). The app warns for a week and
+  then does this by itself
+  ([ADR-0066](../adr/ADR-0066-the-authoritys-pc-asks-for-a-due-deletion-by-itself-after-a-week-of-warning.md)).
+  A tender that the Authority's own PC opened goes only with two shares of the recovery kit.
 - The Success Log is kept at least 5 years. The audit log is kept as long as the Success Log.
 - The local index lasts until a person wipes it. A single folder cannot be removed yet
   ([production gaps](../production-gaps.md), G-21).
@@ -271,7 +272,8 @@ stays on the PC until the person copies it from **This PC** at the foot of the w
 
 These are not decided. Each needs the named owner before this document goes into an agreement.
 
-1. **Retention after close.** The code's default of 90 days is a placeholder (ADR-0009, item e).
+1. **Retention after close.** The code's default of 90 days is a placeholder (ADR-0009, item e), and the
+   app deletes by it. A close fixes the date, so decide before the first real tender is closed.
    Owner: the founders.
 2. **Pilot countries and their data protection law.** No country is fixed. The choice is an
    entry condition for Phase 3. Until then this document plans against Nigeria's NDPA 2023 and
