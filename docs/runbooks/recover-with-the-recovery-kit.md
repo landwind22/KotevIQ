@@ -14,7 +14,7 @@ One share alone reveals nothing. Every tender key of every epoch is also granted
 key, so the rebuilt key opens them all.
 
 **Status.** The operations are built and tested end to end. The Operations screen has
-**Recover keys**. Each step below names the screen control that does the work. If a share was
+**Get back the keys of this tender** under **Keys and recovery**. Each step below names the screen control that does the work. If a share was
 exposed or a share holder has left, change the kit as
 [how to replace the Authority's PC](replace-the-authority-pc.md) describes.
 
@@ -39,8 +39,8 @@ this default:
 
 ## Rebuild the recovery key
 
-1. On the Operations screen, open **Recover tender keys with two printed shares**. Choose the
-   last signed directory file.
+1. On the Operations screen, open **Get back the keys of this tender**. Choose the last
+   signed directory of the old PC.
 2. Ask the first share holder to type their share code. A share code is groups of five letters
    and digits ending in a checksum. Case, spaces and dashes do not matter. The letters `I`, `L`,
    `O` and `U` are never used. A typed `O` is read as zero and an `I` or `L` as one.
@@ -52,7 +52,7 @@ this default:
 ## Take the tender keys back
 
 1. For each Work Pack, type the old Authority fingerprint code and the two shares, then select
-   **Recover keys**. The rebuilt key exists only for that call. On a new Authority PC this is
+   **Get the keys back**. The rebuilt key exists only for that call. On a new Authority PC this is
    the same step as
    [how to replace the Authority's PC](replace-the-authority-pc.md).
 2. Read the result. It lists the epochs whose key the PC now holds, and any grant it refused

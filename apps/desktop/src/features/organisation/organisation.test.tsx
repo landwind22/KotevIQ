@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ids, leadWorld, type MemoryWorld, sampleLicence, sampleWorld } from "../../bindings/memory";
 import { type ErrorCode, Licence } from "../../bindings/schema";
 import type { Language } from "../../shared/i18n/format";
-import { answer, expectNoAxeViolations, renderApp } from "../../test/render";
+import { answer, COLD, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const ORG = "/organisation";
 const CODE = "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S";
@@ -54,7 +54,7 @@ describe("the organisation", () => {
     expect(within(place).getByText("Shared folder")).toBeTruthy();
 
     await user.click(screen.getByRole("link", { name: "Add or manage people" }));
-    await screen.findByRole("heading", { level: 1, name: "Organisation" });
+    await screen.findByRole("heading", { level: 1, name: "Organisation" }, COLD);
     const panel = await people();
     await user.type(within(panel).getByLabelText("Name"), "Amina Yusuf");
     await user.type(within(panel).getByLabelText("Keys from their PC"), '{{"device_id":"new"}');

@@ -893,10 +893,14 @@ async fn rotate_key(core: State<'_, Core>, tender_id: String, removed: Vec<Strin
 }
 
 #[tauri::command]
-async fn hand_over(core: State<'_, Core>, tender_id: String, to: String) -> Result<WireReply, CommandError> {
+async fn hand_over(
+    core: State<'_, Core>,
+    tender_id: String,
+    new_directory: Vec<u8>,
+    new_code: String,
+) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    let to: DeviceId = parse(&to)?;
-    on_core(core, move |app| app.hand_over_view(tender_id, to)).await
+    on_core(core, move |app| app.hand_over_view(tender_id, &new_directory, &new_code)).await
 }
 
 #[tauri::command]

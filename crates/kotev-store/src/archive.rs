@@ -156,7 +156,8 @@ impl Store {
         })
     }
 
-    /// Writes a Proven Set handover into the organisation archive.
+    /// Writes a Proven Set handover into the organisation archive. One that the same holder already has
+    /// there under this ID stays as it is.
     pub fn save_proven_set_handover(&self, handover: &ProvenSetHandover) -> PortResult<()> {
         let payload =
             serde_json::to_string(&handover.items.iter().map(|i| (&i.file_name, &i.note)).collect::<Vec<_>>())
@@ -164,7 +165,7 @@ impl Store {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO proven_set_handover (handover_id, from_key_id, payload, handed_at)
-                 VALUES (?1, ?2, ?3, ?4)",
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (from_key_id, handover_id) DO NOTHING",
                 params![handover.handover_id, handover.from_key_id.to_string(), payload, handover.handed_at.get()],
             )
             .map_err(db("save a Proven Set handover"))?;
@@ -172,12 +173,12 @@ impl Store {
         })
     }
 
-    /// Every Proven Set handover in the organisation archive on this PC.
+    /// Every Proven Set handover in the organisation archive on this PC, oldest first.
     pub fn proven_set_handovers(&self) -> PortResult<Vec<ProvenSetHandover>> {
         self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT handover_id, from_key_id, payload, handed_at FROM proven_set_handover ORDER BY handed_at",
+                    "SELECT handover_id, from_key_id, payload, handed_at FROM proven_set_handover ORDER BY handed_at, handover_id",
                 )
                 .map_err(db("read Proven Set handovers"))?;
             let rows = stmt

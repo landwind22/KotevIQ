@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use kotev_app::ports::{LocalPolicy as _, ObjectName, PortResult, Transport};
+use kotev_app::ports::{ObjectName, PortResult, Transport};
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_sync::FolderTransport;
 use serde::Serialize;
@@ -18,8 +18,8 @@ use serde::Serialize;
 use crate::app::App;
 use crate::ceremonies::{KEY_RING_FILE, REVOKED_KEYS_FILE};
 use crate::error::{CommandError, ErrorCode};
-use crate::gaps::{STATUS_FLAG_FILE, write_status_flag};
 use crate::reminders::{ALERT_ADDRESS_PREFIX, REMINDER_ATTEMPTS_PREFIX, STANDBY_DELIVERY_FILE, STANDBY_PC_FILE};
+use crate::team_files::{HANDOVER_PREFIX, STATUS_SWITCH_FILE};
 
 /// What the window shows about the place. It carries the folder's own name, never its path (C-19).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -142,21 +142,10 @@ impl App {
         }
         can_write_to(dir).map_err(|()| CommandError::new(ErrorCode::Denied))?;
         copy_missing_signed_files(&self.place.dir(), dir).map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
-        self.write_missing_status_flag(dir)?;
         crate::app::save_work_pack_folder(self.data_dir(), dir)?;
         self.place.use_folder(dir);
         self.forget_what_the_last_folder_held()?;
         Ok(self.work_pack_place_view())
-    }
-
-    /// The status switch is not signed, so the Authority writes it from its own store instead of
-    /// copying what the old folder says.
-    fn write_missing_status_flag(&self, dir: &Path) -> Result<(), CommandError> {
-        let is_authority = self.actor().is_ok_and(|actor| actor.is_authority());
-        if !is_authority || dir.join(STATUS_FLAG_FILE).exists() {
-            return Ok(());
-        }
-        write_status_flag(dir, self.store.org_policy()?.with_authority_status_visible)
     }
 }
 
@@ -175,7 +164,8 @@ fn is_signed_file(name: &str) -> bool {
         let id = name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(".json"));
         id.is_some_and(|id| id.parse::<DeviceId>().is_ok_and(|parsed| parsed.to_string() == id))
     };
-    [KEY_RING_FILE, REVOKED_KEYS_FILE, STANDBY_PC_FILE, STANDBY_DELIVERY_FILE].contains(&name)
+    [KEY_RING_FILE, REVOKED_KEYS_FILE, STANDBY_PC_FILE, STANDBY_DELIVERY_FILE, STATUS_SWITCH_FILE].contains(&name)
+        || is_of(HANDOVER_PREFIX)
         || is_of(ALERT_ADDRESS_PREFIX)
         || is_of(REMINDER_ATTEMPTS_PREFIX)
 }

@@ -1,9 +1,9 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids } from "../../bindings/memory";
+import { ids, sampleWorld } from "../../bindings/memory";
 import { buildScenarioWorld } from "../../bindings/sample-scenarios";
-import { expectNoAxeViolations, renderApp } from "../../test/render";
+import { addRequirements, expectNoAxeViolations, openTask, renderApp } from "../../test/render";
 
 const READINESS = `/tenders/${ids.tender}/readiness`;
 
@@ -11,7 +11,7 @@ describe("Readiness detail screen", () => {
   it("fr_81_the_authority_sees_the_compliance_matrix_split_by_department", async () => {
     const user = userEvent.setup();
     await renderApp({ path: READINESS });
-    const matrix = await screen.findByRole("region", { name: "Cross-department compliance matrix" });
+    const matrix = await screen.findByRole("region", { name: "Requirements of every department" });
     expect(matrix.textContent).toContain("valid ISO 45001 certificate");
     expect(matrix.textContent).toContain("Nigerian Content Plan");
     await user.selectOptions(screen.getByLabelText("Department"), "hse");
@@ -24,23 +24,23 @@ describe("Readiness detail screen", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Readiness detail" })).toBeTruthy();
     expect(
       screen.getByRole("img", {
-        name: /Historical Compliance Rail readiness percentages with 60% INTERMEDIATE and 99% GO thresholds/,
+        name: /Readiness percentages over time/,
       }),
     ).toBeTruthy();
-    const matrix = screen.getByRole("region", { name: "Cross-department compliance matrix" });
+    const matrix = screen.getByRole("region", { name: "Requirements of every department" });
     expect(matrix.textContent).toContain("ISO 9001 certificate");
     expect(matrix.textContent).toContain("valid ISO 45001 certificate");
     expect(matrix.textContent).toContain("Nigerian Content Plan");
-    const docs = screen.getByRole("region", { name: "Tender pack documents and readability" });
+    const docs = screen.getByRole("region", { name: "Tender documents" });
     expect(docs.textContent).toContain("ITT Volume 1 - Instructions and Requirements.pdf");
-    expect(docs.textContent).toContain("2 unreadable pages require manual verification");
+    expect(docs.textContent).toContain("2 pages could not be read. Check them by hand.");
   });
 
   it("filters by department, open gates, expired evidence, and text search, and opens the source drawer", async () => {
     const user = userEvent.setup();
     await renderApp({ path: READINESS });
     await user.selectOptions(screen.getByLabelText("Filter"), "gates");
-    const matrix = screen.getByRole("region", { name: "Cross-department compliance matrix" });
+    const matrix = screen.getByRole("region", { name: "Requirements of every department" });
     expect(matrix.textContent).toContain("valid ISO 45001 certificate");
     expect(matrix.textContent).toContain("Nigerian Content Plan");
     expect(matrix.textContent).not.toContain("hydrostatic test procedure");
@@ -51,7 +51,7 @@ describe("Readiness detail screen", () => {
 
     await user.click(within(matrix).getByRole("button", { name: /Open clause 6\.2\.1, p\. 21/ }));
     const dialog = await screen.findByRole("dialog", { name: "ITT Volume 1 - Instructions and Requirements.pdf" });
-    expect(dialog.textContent).toContain("Document SHA-256 fingerprint");
+    expect(dialog.textContent).toContain("Fingerprint of the document");
     expect(dialog.textContent).toContain("The bidder shall hold a valid ISO 45001 certificate.");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -64,7 +64,7 @@ describe("Readiness detail screen", () => {
     expect(screen.getByText(/Addendum 1 extended bid closing by four calendar days/)).toBeTruthy();
 
     await user.selectOptions(screen.getByLabelText("Department"), "finance");
-    const matrix = screen.getByRole("region", { name: "Cross-department compliance matrix" });
+    const matrix = screen.getByRole("region", { name: "Requirements of every department" });
     expect(matrix.textContent).toContain("bank-issued bid security equal to 2%");
 
     await user.selectOptions(screen.getByLabelText("Department"), "all");
@@ -76,12 +76,12 @@ describe("Readiness detail screen", () => {
   it("an_15_shows_velocity_forecast_5dim_bid_advisory_counterfactuals_and_expiring_evidence", async () => {
     const world = buildScenarioWorld("ready_go", "authority").world;
     await renderApp({ path: READINESS, world });
-    expect(await screen.findByRole("region", { name: /Readiness velocity and deadline forecast/ })).toBeTruthy();
-    const advisory = screen.getByRole("region", { name: /Bid \/ No-Bid decision advisory/ });
+    expect(await screen.findByRole("region", { name: /Where readiness is heading/ })).toBeTruthy();
+    const advisory = screen.getByRole("region", { name: /Should we bid\?/ });
     expect(advisory.textContent).toContain("Mandatory gates");
     expect(advisory.textContent).toContain("Historical win rate");
-    expect(advisory.textContent).toContain("Win rate suppressed for small cohort");
-    expect(screen.getByRole("heading", { level: 3, name: /Pre-expiry evidence renewal alerts/ })).toBeTruthy();
+    expect(advisory.textContent).toContain("Shown after 5 past tenders.");
+    expect(screen.getByRole("heading", { level: 3, name: /Evidence that expires soon/ })).toBeTruthy();
   });
 
   it("an_15_renders_expiring_evidence_ci_history_and_no_bid_watch_counterfactuals", async () => {
@@ -130,7 +130,7 @@ describe("Readiness detail screen", () => {
     };
     await renderApp({ path: READINESS, world, now });
     expect(await screen.findByText(/No-Bid watch/)).toBeTruthy();
-    expect(screen.getByText(/60% \(95% CI 31%–83%, n = 10\)/)).toBeTruthy();
+    expect(screen.getByText(/60% won, from 10 past tenders \(likely between 31% and 83%\)/)).toBeTruthy();
     expect(screen.getByText(/Expired .*26 d ago/)).toBeTruthy();
     expect(screen.getByText(/Expires .*10 d/)).toBeTruthy();
     expect(screen.getByText("+12%")).toBeTruthy();
@@ -147,7 +147,69 @@ describe("Readiness detail screen", () => {
       risk: "insufficient_data",
     };
     await renderApp({ path: READINESS, world, now });
-    expect(await screen.findByText(/Forecast suppressed until at least 3 historical snapshots/)).toBeTruthy();
+    expect(await screen.findByText(/The forecast starts after 3 readings of the score/)).toBeTruthy();
+  });
+
+  it("c_04_c_10_the_authority_sets_a_status_with_a_reason_and_the_core_records_both", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: READINESS });
+    const task = await openTask(user, "Set a status yourself");
+    // Nothing is chosen beforehand, because a mandatory gate closes on this answer alone.
+    expect(task.getByLabelText("Requirement")).toHaveProperty("value", "");
+    expect(task.getByLabelText("Status")).toHaveProperty("value", "");
+    await user.type(task.getByLabelText("Your reason"), "I saw the signed certificate");
+    await user.click(task.getByRole("button", { name: "Set the status" }));
+    expect(core.calls.some((call) => call.command === "override_requirement")).toBe(false);
+    await user.selectOptions(
+      task.getByLabelText("Requirement"),
+      "Clause 6.2.1, page 21: The bidder shall hold a valid ISO 45001 certificate.",
+    );
+    await user.selectOptions(task.getByLabelText("Status"), "Met");
+    await user.click(task.getByRole("button", { name: "Set the status" }));
+    expect(await task.findByText("The status of clause 6.2.1 is set, with your reason.")).toBeTruthy();
+    expect(core.calls.find((call) => call.command === "override_requirement")?.args).toEqual({
+      tenderId: ids.tender,
+      reqId: ids.req.iso45001,
+      status: "met",
+      reason: "I saw the signed certificate",
+    });
+    await expectNoAxeViolations();
+  });
+
+  it("c_10_nobody_but_the_authority_sets_a_status_and_nobody_after_the_bid_is_submitted", async () => {
+    const world = sampleWorld();
+    world.session = { ...world.session, key_id: ids.key.bidManager, person: "Ibrahim Sule", role: "bid_manager" };
+    const manager = await renderApp({ path: READINESS, world });
+    await screen.findByRole("region", { name: "Requirements of every department" });
+    expect(screen.queryByText("Set a status yourself")).toBeNull();
+    manager.unmount();
+    const submitted = sampleWorld();
+    submitted.desk.tender.status = "submitted";
+    await renderApp({ path: READINESS, world: submitted });
+    await screen.findByRole("region", { name: "Requirements of every department" });
+    expect(screen.queryByText("Set a status yourself")).toBeNull();
+  });
+
+  it("shows_a_long_matrix_a_part_at_a_time_and_starts_again_with_another_filter", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const before = world.desk.requirements.length;
+    addRequirements(world, 90);
+    await renderApp({ path: READINESS, world });
+    const matrix = await screen.findByRole("region", { name: "Requirements of every department" });
+    const rows = () => within(matrix).getAllByRole("rowheader").length;
+    expect(rows()).toBe(25);
+    await user.click(within(matrix).getByRole("button", { name: "Show 25 more" }));
+    expect(rows()).toBe(50);
+    await user.click(within(matrix).getByRole("button", { name: "Show all" }));
+    expect(rows()).toBe(before + 90);
+    // The buttons are gone, so the focus moves to the count and not to the top of the page.
+    expect(document.activeElement?.textContent).toBe(`Showing ${before + 90} of ${before + 90}`);
+    await user.selectOptions(screen.getByLabelText("Department"), "hse");
+    expect(rows()).toBe(25);
+    await user.type(screen.getByLabelText("Search clause or quote"), "record number 60.");
+    expect(rows()).toBe(1);
+    await expectNoAxeViolations();
   });
 
   it("passes axe and asks for no missing translation in English and French", async () => {

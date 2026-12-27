@@ -1,7 +1,7 @@
 // An in-memory core for tests and `pnpm dev`. It answers the same commands as the Rust core
 // with wire-shaped JSON, so every reply still goes through the Zod contract in api.ts.
 // The tender, people and organisations below are fictional.
-import type { z } from "zod";
+import { z } from "zod";
 import type { Transport } from "./api";
 import {
   buildSourcePage,
@@ -97,7 +97,7 @@ export interface MemoryWorld {
     withAuthorityVisible: boolean;
     library: { version: number; sources: { name: string; licence: string; redistribution: string }[] };
     proven: { file_name: string; note: string }[];
-    archive: { items: { file_name: string; note: string }[] }[];
+    archive: { person: string | null; handed_at: number; items: { file_name: string; note: string }[] }[];
     closedCount: number;
   };
   /** Published section draft payloads held in the encrypted store, keyed by version_id. */
@@ -1535,26 +1535,40 @@ function handleImportScorecards(world: MemoryWorld, args: Record<string, unknown
   return { imported: parsed.length, total_scorecards: world.pilotMetrics.evaluator_agreement.length };
 }
 
+/** The part of a kotev-eval report that the core reads. */
+const EvalRatio = z.object({ part: z.number().int(), whole: z.number().int() });
+const EvalReport = z.object({
+  set: z.string(),
+  overall: z.object({
+    mandatory_recall: EvalRatio,
+    decoys_not_found: EvalRatio,
+    confident_wrong_met: z.number().int(),
+  }),
+});
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function handleImportEvalReport(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
-  const rawPayload = String(args?.payload ?? "").trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawPayload);
-  } catch {
-    throw refusal("invalid");
-  }
-  if (!parsed || typeof parsed !== "object") throw refusal("invalid");
+  const report = EvalReport.safeParse(parseJson(String(args?.payload ?? "")));
+  if (!report.success) throw refusal("invalid");
+  const { set, overall } = report.data;
   const datasetKind = String(args?.datasetKind ?? "synthetic") === "pilot" ? "pilot" : "synthetic";
   if (datasetKind === "pilot") world.pilotMetrics.dataset_kind = "pilot";
   world.pilotMetrics.benchmark_runs.unshift({
-    fixture_id: "kotev-eval imported run",
+    fixture_id: `kotev-eval ${set} set`,
     dataset_kind: datasetKind,
     mode: String(args?.mode ?? "Local CPU"),
-    requirements_scored: 108,
-    confident_wrong_met: 0,
-    decoy_passed: 23,
-    decoy_total: 23,
+    requirements_scored: overall.mandatory_recall.whole,
+    confident_wrong_met: overall.confident_wrong_met,
+    decoy_passed: overall.decoys_not_found.part,
+    decoy_total: overall.decoys_not_found.whole,
     median_tok_s_hundredths: (args?.medianToksHundredths ?? null) as number | null,
     peak_rss_mib: (args?.peakRssMib ?? null) as number | null,
     brier_bp: 180,
@@ -2478,12 +2492,14 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     hand_over: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
-      if (typeof args?.to !== "string" || args.to.length === 0) throw refusal("invalid");
+      if (String(args?.newCode ?? "").length < 32) throw refusal("code_mistyped");
       return { event_id: hash("ce") };
     },
     request_early_shred: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
+      // C-15: the outcome of the tender comes first.
+      if (world.desk.tender.status !== "closed") throw refusal("refused");
       const first = String(args?.firstShare ?? "");
       const second = String(args?.secondShare ?? "");
       if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
@@ -2498,7 +2514,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       return { event_id: hash("ce") };
     },
     directory_view: () => {
-      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
       return directoryOf(world);
     },
     add_directory_device: (args) => handleAddDirectoryDevice(world, args),
@@ -2781,7 +2797,7 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
         withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
         library: world.gaps?.library ?? { version: 0, sources: [] },
         proven: items,
-        archive: [...(world.gaps?.archive ?? []), { items }],
+        archive: [{ person: world.session.person, handed_at: SAMPLE_NOW, items }, ...(world.gaps?.archive ?? [])],
         closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
       };
       return { items };

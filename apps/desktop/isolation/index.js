@@ -242,7 +242,8 @@ const ARGUMENTS = {
   },
   hand_over: {
     tenderId: isSha256Hex,
-    to: isId,
+    newDirectory: isDirectory,
+    newCode: isShare,
   },
   request_early_shred: {
     tenderId: isSha256Hex,

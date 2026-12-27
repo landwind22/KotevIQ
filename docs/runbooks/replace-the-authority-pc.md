@@ -21,8 +21,9 @@ event the old PC wrote after it counts for nothing on every PC.
 **Status.** Every step is built and tested end to end across four PCs, through the app's own
 functions ([ADR-0034](../adr/ADR-0034-attest-take-overs-and-early-deletions-with-the-recovery-key.md),
 [ADR-0043](../adr/ADR-0043-the-app-takes-over-from-the-sequencer-it-sees-and-pulls-before-its-first-write.md)).
-The Operations screen has recover, take-over, rotation, hand-over and re-anchor. The Organisation
-screen has the people, their PCs and the signed directory. The new Authority PC reads the signed key ring from
+The Operations screen has each of them as a task under **Keys and recovery**. Each task stays
+closed until you select it, and says when to use it. The Organisation screen has the people,
+their PCs and the signed directory. The new Authority PC reads the signed key ring from
 the shared Work Pack folder, so a revoked key stays revoked
 (`uc_13_a_replacement_authority_pc_reads_the_revoked_key_from_the_shared_ring`).
 The first read accepts a ring signed by the old Authority PC, then the new PC signs the ring
@@ -53,15 +54,36 @@ that does the work.
 Use this when the Authority moves to a new PC and the old one still works and is under your
 control.
 
-1. Enrol the new PC under the Authority key. Follow [how to enrol a PC](enrol-a-pc.md).
-2. On the old PC, select **Sync Work Pack**, then on the Operations screen type the new PC's
-   device ID and select **Hand over**. Check the device ID in the question and select **Hand over**
-   again.
-3. Sync the old PC, then the new PC. The new PC is now each tender's sequencer.
-4. Retire the old PC as [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
+You need two of the three people who hold a share of the recovery kit. A signed directory lists
+one active Authority PC, the PC that signs it, so the new PC first lists itself with two shares.
+Do all the steps in one sitting.
+
+1. On the old PC, select **Sync Work Pack**. Then select **Sign and download the directory** on the
+   Organisation screen, and copy that file to the new PC.
+2. On the new PC, open KotevIQ. On **Set up this PC**, select **Replace a lost Authority PC**. Choose
+   the directory of the old PC, type the code that the old PC shows, type two recovery shares, and
+   select **List this PC as the Authority**.
+3. On the new PC, take back the keys of each tender, as
+   [Take the tender keys back](#take-the-tender-keys-back) describes from step 2 on.
+4. On the new PC, select **Sign and download the directory** on the Organisation screen. Copy that
+   file to the old PC.
+5. On the old PC, open the Operations screen of each open tender. Under **Keys and recovery**, open
+   **Hand over to a new Authority PC**. Choose the file from the new PC, read the code from the screen
+   of the new PC and type it, select **Hand over**, and select **Hand over** again in the question. The
+   app takes the new PC from the signed file, so nobody types a device ID. It refuses a file that
+   another PC signed, and a code that does not belong to the file
+   (`uc_13_an_authority_pc_that_still_works_hands_over_to_the_pc_that_signed_the_new_directory`).
+6. Sync the old PC, then the new PC. The new PC is now the sequencer of each tender you handed over.
+7. Confirm the new Authority key on each team PC, as
+   [Re-pin the new key on each team PC](#re-pin-the-new-key-on-each-team-pc) describes.
+8. On the new PC, open **Shut a PC out of this tender** in each tender, choose the old PC, and select
+   **Change the key of this tender**.
+9. Retire the old PC. It keeps its own directory, so it does not follow the new Authority. It can join
+   the team again only as a new PC, after a wipe. Wipe it as
+   [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
 
-No recovery kit is needed for a hand-over.
+If the old PC stops working before step 5, continue with the next section.
 
 ## If the old PC is lost or stolen
 
@@ -117,7 +139,7 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
    PC and take the keys back again. Each team PC that holds the creation puts it back.
    If the app says that the recovery could not read the tender, the keys it took back are kept:
    run it again. Then select **Sync Work Pack**. On the Operations screen this step is
-   **Recover keys**.
+   **Get back the keys of this tender**.
 3. Check that each tender opens on the new PC with its whole history.
 
 ### Re-pin the new key on each team PC
@@ -167,10 +189,13 @@ from its own clock, which a thief cannot set
 
    A PC that did not see the old PC listed before the loss, such as the new PC, is refused: "This
    PC did not sync the tender before the loss". A team PC that held nothing of a tender before the
-   loss gives no code for it. In both cases, ask on another team PC. On the Operations screen
-   this step is **Propose take-over**. Type the time of the loss as a date and time in the zone of the
-   PC you type it on; the field names that zone. The list to review appears under the button as
-   **PCs to review**.
+   loss gives no code for it. In both cases, ask on another team PC. On the Operations screen of
+   the Bid Manager's PC or an Authority PC, this step is **Report a lost or stolen Authority PC**.
+   Choose the lost PC by the name of its person. The directory of the team PC does not list the new
+   PC yet: choose **A PC that is not in this list** and type its device ID, which the Organisation
+   screen of the new PC shows. Type the time of the loss as a date and time in the zone of the PC you
+   type it on; the field names that zone. Then select **Get the code**. The list to review appears
+   under the code as **PCs to check together**.
 3. The team PC's key holder reads the code aloud on the call, and the person at the new PC types
    it. Never take the code from a message: a code that travels in a message proves nothing. The
    code ends in a checksum, so a typing error is refused, as with a recovery share. Check the
@@ -186,7 +211,8 @@ from its own clock, which a thief cannot set
 5. On the new PC, pull each open tender, so the new PC holds the event to keep. Then write a
    take-over in every open tender at once, with the event typed and the PCs to remove, with two
    share holders typing their shares. The rebuilt recovery key attests each take-over and exists
-   only for that call. On the Operations screen this step is **Take over**.
+   only for that call. On the Operations screen this step is **Take over from the lost PC**. If the
+   directory does not list a PC to remove, type its device ID.
 
    The app takes over from the PC that is the sequencer now, as the new PC sees it. If the thief
    handed the role to another Authority device it listed, or rotated this PC out of the tender,
@@ -228,13 +254,15 @@ from its own clock, which a thief cannot set
    reading anything new. It skips any key epoch the thief used, so the new key is one only the
    team holds. The app pulls the tender before it rotates and uploads the rotation at once.
    On the Organisation screen, select **Sign and download the directory**. On the Operations screen
-   of each tender, select **Rotate tender key**. Check the device IDs in the question and select **Rotate tender key** again.
+   of each tender, open **Shut a PC out of this tender**, choose each PC you removed, and select
+   **Change the key of this tender**. Check the names in the question and select **Change the key of
+   this tender** again.
 7. If a share of the kit was exposed or a share holder has left, change the kit on the
    Authority's PC while that PC still works. Two holders of the current kit type their shares
-   on the Operations screen under **Change the recovery kit with two current shares**. The app
-   prints three new shares once. Give those shares to the holders you choose, and destroy the
-   old shares. Sync every team PC so each adopts the new directory. If the app says the
-   recovery grants were not rewritten, select **Rewrite recovery grants**. After the change,
+   on the Operations screen under **Change the recovery kit** and select **Make a new kit**. The app
+   shows three new shares once. Give those shares to the holders you choose, and destroy the
+   old shares. Sync every team PC so each adopts the new directory. If the app says that
+   some tenders still open with the old kit, select **Finish the change of kit**. After the change,
    the old kit no longer opens a tender key
    (`uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it`). A stolen
    Authority PC cannot swap the kit, because a directory changes the recovery key only when
@@ -256,8 +284,9 @@ wrote an event after the backup and that the event is lost.
 
 1. Make sure no other copy of the PC's last event exists: sync every team PC and check the
    shared folder. If one turns up, sync this PC and stop; it can write again.
-2. On the Authority's PC, open Operations, type the two printed shares, and select
-   **Re-anchor**. The PC stays the sequencer, and its lost event changes nothing if it turns up
+2. On the Authority's PC, open Operations. Under **Keys and recovery**, open **Continue after this PC
+   was restored from a backup**, type the two printed shares, and select **Continue from the
+   backup**. The PC stays the sequencer, and its lost event changes nothing if it turns up
    later. The app uploads the re-anchor at once.
 3. Sync the Authority's PC, then each team PC.
 

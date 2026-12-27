@@ -5,7 +5,14 @@ import axe from "axe-core";
 import { expect } from "vitest";
 import { App } from "../app/App";
 import { createApi } from "../bindings/api";
-import { type MemoryWorld, memoryCore, SAMPLE_NOW, sampleWorld } from "../bindings/memory";
+import {
+  ids,
+  type MemoryWorld,
+  memoryCore,
+  recomputeWorldReadiness,
+  SAMPLE_NOW,
+  sampleWorld,
+} from "../bindings/memory";
 import type { Language } from "../shared/i18n/format";
 
 /** A cold screen (module transforms, the router's first load) can take seconds on a busy machine. */
@@ -44,6 +51,31 @@ export async function answer(user: UserEvent, name: string) {
   const dialog = await screen.findByRole("alertdialog");
   await user.click(within(dialog).getByRole("button", { name }));
   await waitFor(() => expect(document.querySelector("main")?.contains(document.activeElement)).toBe(true));
+}
+
+/** Adds `count` open HSE requirements that are all gates, for a tender as long as a real one. */
+export function addRequirements(world: MemoryWorld, count: number) {
+  const model = world.desk.requirements.find((r) => r.req_id === ids.req.iso45001);
+  if (!model) throw new Error("fixture changed");
+  for (let n = 1; n <= count; n += 1) {
+    world.desk.requirements.push({
+      ...structuredClone(model),
+      req_id: `01900000-0000-7000-8000-ffff${n.toString(16).padStart(8, "0")}`,
+      clause_ref: `90.${n}`,
+      quote: `The bidder shall keep safety record number ${n}.`,
+    });
+  }
+  recomputeWorldReadiness(world);
+}
+
+/** Opens a closed task by its title and gives what is in it. */
+export async function openTask(user: UserEvent, title: string) {
+  const heading = await screen.findByRole("heading", { level: 3, name: title });
+  await user.click(heading);
+  const task = heading.closest("details");
+  if (!task) throw new Error(`${title} is not a task that opens`);
+  await waitFor(() => expect(task.open).toBe(true));
+  return within(task);
 }
 
 /** WCAG 2.2 A and AA rules over the whole document, portals included. */

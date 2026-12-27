@@ -11,8 +11,8 @@ If the lost PC is the Authority's own, follow
 **Status.** The operations are built and tested end to end. On the Organisation screen, each
 person under **People and their PCs** has **Change this person**, which holds **Revoke the key**,
 **Hand over the key** and **Stop using this PC**. The same panel has **Sign and download the
-directory**. The Operations screen of each tender has **Rotate tender key**. Each PC has **Wipe this PC's heritage index**, which asks you to type
-WIPE, and **Destroy local data on this PC**. Each step below names the screen control that
+directory**. The Operations screen of each tender has **Shut a PC out of this tender**. Each PC has
+**Wipe this PC's index of past bids**, which asks you to type WIPE, and **Destroy local data on this PC**. Each step below names the screen control that
 does the work.
 
 ## What removal does and does not do
@@ -63,9 +63,10 @@ does the work.
 4. If the PC is still listed as active, select **Stop using this PC** for that person, check the device
    ID in the question, and select **Stop using this PC** again. Then select **Sign and download the directory**.
    The signing refuses a list with more active devices than your package has keys (C-01).
-5. Rotate every open tender at once and name the PC as removed. On the Operations screen,
-   type the device IDs in **Device IDs to remove for rotation** and select **Rotate tender
-   key**. Check the device IDs in the question and select **Rotate tender key** again. The app pulls
+5. Rotate every open tender at once and name the PC as removed. On the Operations screen, open
+   **Shut a PC out of this tender**, choose the PC by the name of its person, and select **Change the
+   key of this tender**. Check the names in the question and select **Change the key of this tender**
+   again. The list holds only PCs that you stopped using in step 4. The app pulls
    each tender before it rotates and uploads the rotation at once. The app refuses the rotation while
    the directory still lists the PC as active.
 6. If someone else must go on with the person's sections meanwhile, open the Operations screen of each
@@ -79,8 +80,9 @@ does the work.
 
 ## If a key holder leaves
 
-1. Ask the outgoing holder to hand over their Proven Set list and notes to the organisation's
-   archive (UC-16).
+1. On their own screen, the outgoing holder lists the files that matter under **Files for your
+   successor** and selects **Hand the list over** (UC-16). Each PC of the team gets a sealed copy with
+   its next sync.
 2. On the Organisation screen, find the outgoing holder under **People and their PCs** and select
    **Change this person**. Type the successor's name and select **Hand over the key**. Check both
    names in the question and select **Hand over the key** again. The hand-over marks the old PC inactive.
@@ -91,9 +93,10 @@ does the work.
    to the reassigned key
    (`uc_16_a_successor_enrolled_after_reassign_is_bound_and_can_be_revoked`). Rotate every
    open tender at once.
-5. On the successor's PC, import the Proven Set list.
-6. On the old PC, go to **This PC** at the foot of any screen. Open **Wipe this PC's heritage
-   index**, type `WIPE`, and select **Wipe this PC's heritage index**. Then open
+5. On the successor's PC, select **Sync Work Pack**. The list is under **Lists handed over in the
+   team** (`fr_96_a_successor_who_joins_later_reads_what_the_holder_before_them_handed_over`).
+6. On the old PC, go to **This PC** at the foot of any screen. Open **Wipe this PC's index
+   of past bids**, type `WIPE`, and select **Wipe this PC's index of past bids**. Then open
    **Destroy local data on this PC**, type `DESTROY`, and select **Destroy local data**.
    Then uninstall KotevIQ. If the old PC is not available, the organisation's offboarding
    policy must wipe it.

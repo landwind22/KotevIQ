@@ -161,6 +161,54 @@ fn uc_13_a_take_over_from_the_sequencer_this_pc_sees_cuts_a_thiefs_hand_over_to_
 }
 
 #[test]
+fn uc_13_an_authority_pc_that_still_works_hands_over_to_the_pc_that_signed_the_new_directory() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let _ = last_event_before_the_loss(&team, workpack_id);
+    let before = tender_on(&team.bid_manager);
+
+    let old_directory = team.directory.clone();
+    let successor = replace_the_authority(&mut team, &old_directory);
+    let signed = sign_next(successor.app(), &mut team.listed);
+    let code = successor.app().fingerprint_code().unwrap();
+    let old = team.authority.app();
+    let own_code = old.fingerprint_code().unwrap();
+    let code_of = |refused: Result<_, CommandError>| refused.map(|_| ()).map_err(|error| error.code);
+    assert_eq!(
+        code_of(old.hand_over_view(workpack_id, &signed, &own_code)),
+        Err(ErrorCode::CodeMismatch),
+        "a file that another PC signed"
+    );
+    assert_eq!(
+        code_of(old.hand_over_view(workpack_id, &old_directory, &own_code)),
+        Err(ErrorCode::DirectoryRefused),
+        "this PC's own directory names no other PC"
+    );
+    assert_eq!(code_of(old.hand_over_view(workpack_id, b"{}", &code)), Err(ErrorCode::DirectoryRefused));
+    assert_eq!(
+        code_of(team.bid_manager.app().hand_over_view(workpack_id, &signed, &code)),
+        Err(ErrorCode::NotAllowed),
+        "only an Authority hands over"
+    );
+
+    old.hand_over_view(workpack_id, &signed, &code).unwrap();
+    let everyone = [&team.authority, &successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
+    sync_each(&everyone);
+    for pc in everyone {
+        assert_eq!(tender_on(pc), before, "{:?}: a hand-over loses nothing", pc.role);
+    }
+
+    // The old PC keeps its own directory, so it does not follow the new Authority. It is retired next.
+    successor.app().execute(workpack_id, critical(false)).unwrap();
+    successor.app().rotate_key(workpack_id, BTreeSet::from([old.device_id()])).unwrap();
+    let team_pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
+    sync_each(&team_pcs);
+    for pc in team_pcs {
+        assert!(!tender_on(pc).critical, "{:?}: the new PC acts as the sequencer", pc.role);
+    }
+}
+
+#[test]
 fn uc_13_a_thief_that_rotates_the_new_pc_out_first_still_loses_everything_after_the_kept_event() {
     let mut team = Team::enrolled();
     let workpack_id = open_tender(&team);

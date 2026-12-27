@@ -2,22 +2,22 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, leadWorld } from "../../bindings/memory";
-import { expectNoAxeViolations, renderApp } from "../../test/render";
+import { addRequirements, expectNoAxeViolations, renderApp } from "../../test/render";
 
 describe("Section workspace", () => {
   it("n_11_a_department_lead_sees_the_review_alert_on_their_section", async () => {
     await renderApp({ world: leadWorld() });
-    expect(await screen.findByText("N-11: Review the approved release for this tender")).toBeTruthy();
+    expect(await screen.findByText("Review the approved release for this tender")).toBeTruthy();
   });
 
   it("wipes_this_pcs_heritage_index_from_the_window_header", async () => {
     const user = userEvent.setup();
     await renderApp({ world: leadWorld() });
     await screen.findByRole("heading", { level: 1, name: "HSE section" });
-    await user.click(screen.getByText("Wipe this PC's heritage index"));
+    await user.click(screen.getByText("Wipe this PC's index of past bids"));
     await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
-    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
-    expect(await screen.findByText("This PC's heritage index is empty.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's index of past bids" }));
+    expect(await screen.findByText("The index of past bids on this PC is empty.")).toBeTruthy();
   });
 
   it("hides the section alert panel when this key has no alerts", async () => {
@@ -169,22 +169,28 @@ describe("Section workspace", () => {
     await user.click(within(ltiRow).getByRole("button", { name: "Update status" }));
     await user.selectOptions(within(ltiRow).getByLabelText(/Status/), "met");
     await user.click(within(ltiRow).getByRole("button", { name: "Save status" }));
-    await waitFor(() => expect(within(ltiRow).getByRole("alert").textContent).toContain("FR-86"));
+    await waitFor(() =>
+      expect(within(ltiRow).getByRole("alert").textContent).toContain("This section is private on this PC"),
+    );
 
     await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
     expect(await screen.findByText("Published to Work Pack")).toBeTruthy();
     await user.click(within(ltiRow).getByRole("button", { name: "Save status" }));
-    await waitFor(() => expect(within(ltiRow).getByRole("alert").textContent).toContain("Refused (C-04)"));
+    await waitFor(() =>
+      expect(within(ltiRow).getByRole("alert").textContent).toContain(
+        "A requirement is Met only with valid evidence attached",
+      ),
+    );
 
     // Search Hybrid Heritage for ISO 45001 and attach the renewed 2030 certificate -> closes HSE's open gate live!
-    const heritage = screen.getByRole("region", { name: "Hybrid Heritage Search" });
+    const heritage = screen.getByRole("region", { name: "Search past bids" });
     await user.type(within(heritage).getByLabelText(/Search past bids/), "ISO 45001");
     await user.click(within(heritage).getByRole("button", { name: "Search" }));
     const renewed = await within(heritage).findByText(/Renewed ISO 45001:2018 Certificate/);
     const hitItem = renewed.closest("li");
     if (!hitItem) throw new Error("heritage hit missing");
     await user.click(within(hitItem).getByRole("button", { name: "Attach to requirement" }));
-    expect(await within(heritage).findByText(/Evidence attached and section readiness recalculated/)).toBeTruthy();
+    expect(await within(heritage).findByText(/The score of your section is up to date/)).toBeTruthy();
     await waitFor(() => {
       const header = screen.getByRole("heading", { level: 1, name: "HSE section" }).closest("header");
       expect(header?.textContent).toContain("INTERMEDIATE");
@@ -204,7 +210,7 @@ describe("Section workspace", () => {
       "Signed addendum to HSE plan",
     );
     await user.click(within(hsePlanRow).getByRole("button", { name: "Add to Action Bucket" }));
-    expect(await within(hsePlanRow).findByText("Missing item logged in the Action Bucket.")).toBeTruthy();
+    expect(await within(hsePlanRow).findByText("Added to the Action Bucket.")).toBeTruthy();
   });
 
   it("saves a status only on request, and gives the focus back to the button that opened the editor", async () => {
@@ -251,8 +257,8 @@ describe("Section workspace", () => {
     const fileInput = screen.getByLabelText("Evidence file");
     const pdf = new File(["renewed iso 45001 bytes"], "ISO45001-2027.pdf", { type: "application/pdf" });
     await user.upload(fileInput, pdf);
-    await user.click(screen.getByRole("button", { name: "Hash and attach file" }));
-    expect(await screen.findByText(/Evidence attached and section readiness recalculated/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Attach this file" }));
+    expect(await screen.findByText(/The score of your section is up to date/)).toBeTruthy();
 
     const attachCall = [...core.calls].reverse().find((c) => c.command === "attach_evidence");
     expect(attachCall?.args?.contentHash).toMatch(/^[0-9a-f]{64}$/);
@@ -262,7 +268,7 @@ describe("Section workspace", () => {
   it("fr_105_rates_heritage_matches_useful_forgotten_useful_known_and_not_useful", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });
-    const heritage = await screen.findByRole("region", { name: "Hybrid Heritage Search" });
+    const heritage = await screen.findByRole("region", { name: "Search past bids" });
     await user.type(within(heritage).getByLabelText(/Search past bids/), "ISO 45001");
     await user.click(within(heritage).getByRole("button", { name: "Search" }));
     const renewed = await within(heritage).findByText(/Renewed ISO 45001:2018 Certificate/);
@@ -271,7 +277,7 @@ describe("Section workspace", () => {
 
     const forgottenBtn = within(hitItem).getByRole("button", { name: "Useful & forgotten" });
     await user.click(forgottenBtn);
-    expect(await within(heritage).findByText("Heritage usefulness rating saved (FR-105).")).toBeTruthy();
+    expect(await within(heritage).findByText("Your rating was saved.")).toBeTruthy();
     const rateCall = [...core.calls].reverse().find((c) => c.command === "rate_heritage_match");
     expect(rateCall?.args?.useful).toBe(true);
     expect(rateCall?.args?.forgotten).toBe(true);
@@ -298,32 +304,32 @@ describe("Section workspace", () => {
     };
 
     const { core } = await renderApp({ world });
-    const panel = await screen.findByRole("region", { name: /Online Draft Assistant/ });
-    expect(within(panel).getByText("Verified & ready")).toBeTruthy();
+    const panel = await screen.findByRole("region", { name: /Draft online/ });
+    expect(within(panel).getByText("Ready")).toBeTruthy();
 
     await user.selectOptions(within(panel).getByLabelText("Why draft online"), "flawed_local");
-    const priorInput = within(panel).getByLabelText(/Prior local draft/);
+    const priorInput = within(panel).getByLabelText(/Draft to correct or replace/);
     await user.type(priorInput, "Our confidential pricing schedule is USD 2,500,000 from C:\\bids\\draft.docx");
-    await user.click(within(panel).getByRole("button", { name: "Redact & preview before sending" }));
-    expect(await within(panel).findByText(/Blocked by C-13: excerpt contains forbidden/)).toBeTruthy();
-    expect(within(panel).queryByRole("button", { name: "Generate online draft (Mode B)" })).toBeNull();
+    await user.click(within(panel).getByRole("button", { name: "Show what would be sent" }));
+    expect(await within(panel).findByText(/which must not be sent/)).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "Send it and get a draft" })).toBeNull();
 
     await user.clear(priorInput);
     await user.type(priorInput, "Draft from C:\\bids\\hse.docx by lead@example.com for $250,000");
-    await user.click(within(panel).getByRole("button", { name: "Redact & preview before sending" }));
-    expect(await within(panel).findByText(/Redactions applied: 3/)).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Show what would be sent" }));
+    expect(await within(panel).findByText(/Passages removed: 3/)).toBeTruthy();
     expect(within(panel).getByText(/\[REDACTED:PATH\]/)).toBeTruthy();
     expect(within(panel).getByText(/\[REDACTED:EMAIL\]/)).toBeTruthy();
     expect(within(panel).getByText(/\[REDACTED:AMOUNT\]/)).toBeTruthy();
 
-    const generateBtn = within(panel).getByRole("button", { name: "Generate online draft (Mode B)" });
+    const generateBtn = within(panel).getByRole("button", { name: "Send it and get a draft" });
     expect(generateBtn).toHaveProperty("disabled", true);
-    await user.click(within(panel).getByLabelText(/I reviewed the exact redacted excerpt/));
+    await user.click(within(panel).getByLabelText(/I read the text above/));
     expect(generateBtn).toHaveProperty("disabled", false);
 
     await user.click(generateBtn);
-    expect(await within(panel).findByText("External · Online draft (Mode B)")).toBeTruthy();
-    expect(within(panel).getByText(/External online draft \(FR-60\)/)).toBeTruthy();
+    expect(await within(panel).findByText("External draft")).toBeTruthy();
+    expect(within(panel).getByText(/Check every statement against your own records/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "generate_online_draft")).toBe(true);
     await expectNoAxeViolations();
   });
@@ -331,43 +337,43 @@ describe("Section workspace", () => {
   it("fr_86_c_11_publishes_downloads_and_syncs_encrypted_section_drafts_in_workpack", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });
-    const panel = await screen.findByRole("region", { name: /Work Pack section drafts/ });
+    const panel = await screen.findByRole("region", { name: /Drafts of this section/ });
 
-    expect(within(panel).getByRole("button", { name: "Seal & publish draft" })).toHaveProperty("disabled", true);
+    expect(within(panel).getByRole("button", { name: "Publish this draft" })).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
     await screen.findByText("Published to Work Pack");
 
-    const fileInput = within(panel).getByLabelText(/Section draft file/);
+    const fileInput = within(panel).getByLabelText(/Draft file/);
     const draftFile = new File(["HSE Plan Draft v1 for coastal pipeline"], "HSE-Plan-v1.txt", { type: "text/plain" });
     await user.upload(fileInput, draftFile);
-    await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
+    await user.click(within(panel).getByRole("button", { name: "Publish this draft" }));
 
-    expect(await within(panel).findByText(/Encrypted section draft published as v1/)).toBeTruthy();
+    expect(await within(panel).findByText(/Draft 1 is published/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "publish_section_version")).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
-    expect(await screen.findByText(/Work Pack synced/)).toBeTruthy();
+    expect(await screen.findByText(/^Synced:/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "sync_workpack")).toBe(true);
 
     await user.click(within(panel).getByRole("button", { name: "Download draft" }));
-    expect(await within(panel).findByText(/Decrypted draft v1 verified/)).toBeTruthy();
+    expect(await within(panel).findByText(/Draft 1 was downloaded and is unchanged/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "download_section_version")).toBe(true);
 
     const pdfDraft = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37])], "HSE-v2.pdf", {
       type: "application/pdf",
     });
     await user.upload(fileInput, pdfDraft);
-    await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
-    expect(await within(panel).findByText(/Encrypted section draft published as v2/)).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Publish this draft" }));
+    expect(await within(panel).findByText(/Draft 2 is published/)).toBeTruthy();
     const firstDlButton = within(panel).getAllByRole("button", { name: "Download draft" })[0];
     if (!firstDlButton) throw new Error("expected download button");
     await user.click(firstDlButton);
-    expect(await within(panel).findByText(/Decrypted draft v2 verified/)).toBeTruthy();
+    expect(await within(panel).findByText(/Draft 2 was downloaded and is unchanged/)).toBeTruthy();
 
     const emptyDraft = new File([], "empty.txt", { type: "text/plain" });
     await user.upload(fileInput, emptyDraft);
-    await user.click(within(panel).getByRole("button", { name: "Seal & publish draft" }));
-    expect(await within(panel).findByText(/Draft file is empty or exceeds the 4 MB limit/)).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Publish this draft" }));
+    expect(await within(panel).findByText(/The file is empty or larger than 4 MB/)).toBeTruthy();
     await expectNoAxeViolations();
   });
 
@@ -393,12 +399,42 @@ describe("Section workspace", () => {
     const list = screen.getByRole("region", { name: "Your requirements" });
     expect(list.textContent).not.toContain("valid ISO 45001 certificate");
 
-    await user.click(screen.getByRole("button", { name: /^(Publish|Mark|Keep|Make|Stop)/ }));
+    await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
     await waitFor(() =>
       expect(core.calls.find((call) => call.command === "set_section_publishable")?.args).toMatchObject({
         sectionId: ids.section.finance,
       }),
     );
+    await expectNoAxeViolations();
+  });
+
+  it("finds_a_requirement_in_a_long_section_and_keeps_it_on_show_while_it_is_answered", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    addRequirements(world, 60);
+    await renderApp({ world });
+    const list = await screen.findByRole("region", { name: "Your requirements" });
+    const rows = () => within(list).getAllByRole("button", { name: "Update status" }).length;
+    // Every requirement, the open gates included, is in the list until someone narrows it.
+    expect(within(list).getByRole("combobox", { name: "Show" })).toHaveProperty("value", "all");
+    expect(rows()).toBe(25);
+
+    await user.selectOptions(within(list).getByRole("combobox", { name: "Show" }), "met");
+    const met = within(list).queryAllByRole("button", { name: "Update status" }).length;
+    await user.selectOptions(within(list).getByRole("combobox", { name: "Show" }), "open");
+    await user.click(within(list).getByRole("button", { name: "Show all" }));
+    const open = rows();
+    // Marked Met, but its evidence expired, so its gate is open.
+    expect(within(list).getByText("The bidder shall hold a valid ISO 45001 certificate.")).toBeTruthy();
+    await user.selectOptions(within(list).getByRole("combobox", { name: "Show" }), "all");
+    await user.click(within(list).getByRole("button", { name: "Show all" }));
+    expect(rows()).toBe(open + met);
+
+    await user.type(within(list).getByLabelText("Search clause or text"), "record number 33.");
+    expect(rows()).toBe(1);
+    await user.clear(within(list).getByLabelText("Search clause or text"));
+    await user.type(within(list).getByLabelText("Search clause or text"), "nothing like this");
+    expect(within(list).getByText("No requirement matches. Change the filter or the search.")).toBeTruthy();
     await expectNoAxeViolations();
   });
 

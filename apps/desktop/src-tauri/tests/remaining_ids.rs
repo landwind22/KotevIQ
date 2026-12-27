@@ -6,12 +6,17 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{Team, answer, finance_section, hse_section, open_tender};
+use common::{Pc, Team, answer, finance_section, hse_section, open_tender};
+use kotev_app::ports::LocalPolicy as _;
 use kotev_crypto::SigningKey;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::library::{LibraryPayload, LibrarySource, sign_bundle};
+use kotev_desktop::reminders::Addresses;
 use kotev_domain::event::{EventBody, ImportedForPolish};
+use kotev_domain::org::Role;
+use kotev_domain::policy::OrgPolicy;
 use kotev_domain::tender::SectionStatus;
+use kotev_testkit::fixtures::{id, ts};
 use sha2::{Digest as _, Sha256};
 
 #[test]
@@ -38,6 +43,50 @@ fn fr_87_the_authority_can_switch_off_the_with_authority_status_line() {
             .status,
         SectionStatus::WithAuthority
     );
+}
+
+#[test]
+fn fr_87_a_status_switch_that_the_authority_did_not_sign_changes_nothing() {
+    let team = Team::enrolled();
+    let visible = || team.hse_lead.app().with_authority_visible_view().unwrap().visible;
+    team.authority.app().set_with_authority_visible_view(false).unwrap();
+    let path = team.workpack_dir.join("kotev-status.json");
+    let signed = fs::read_to_string(&path).unwrap();
+    let forged = signed.replace("\"visible\":false", "\"visible\":true");
+    let theirs =
+        signed.replace(&team.authority.app().device_id().to_string(), &team.finance_lead.app().device_id().to_string());
+    assert!(forged != signed && theirs != signed);
+    for untrusted in [&forged, &theirs] {
+        fs::write(&path, untrusted).unwrap();
+        assert!(visible(), "a PC that never saw a switch it can trust shows the status");
+    }
+    fs::write(&path, &signed).unwrap();
+    assert!(!visible());
+    for untrusted in [&forged, &theirs] {
+        fs::write(&path, untrusted).unwrap();
+        assert!(!visible(), "a PC keeps the last switch that the Authority signed");
+    }
+    fs::remove_file(&path).unwrap();
+    assert!(!visible());
+}
+
+#[test]
+fn fr_87_an_older_status_switch_put_back_changes_nothing_and_the_authority_replaces_it() {
+    let team = Team::enrolled();
+    let authority = team.authority.app();
+    let visible = |pc: &Pc| pc.app().with_authority_visible_view().unwrap().visible;
+    let path = team.workpack_dir.join("kotev-status.json");
+    authority.set_with_authority_visible_view(true).unwrap();
+    let older = fs::read_to_string(&path).unwrap();
+    authority.set_with_authority_visible_view(false).unwrap();
+    assert!(!visible(&team.hse_lead));
+
+    fs::write(&path, &older).unwrap();
+    assert!(!visible(&team.hse_lead));
+
+    // This lead's PC never saw the newer switch, so the Authority's PC has to put it back.
+    authority.deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    assert!(!visible(&team.finance_lead));
 }
 
 #[test]
@@ -110,8 +159,87 @@ fn fr_96_a_proven_set_handover_lands_in_the_organisation_archive() {
     team.hse_lead.app().save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
     let handed = team.hse_lead.app().hand_over_proven_set_view().unwrap();
     assert_eq!(handed.items[0].file_name, "yard-hse-plan.pdf");
-    let archive = team.authority.app().proven_set_archive_view().unwrap();
-    assert!(archive.iter().any(|row| row.items.iter().any(|item| item.note.contains("2025 yard plan"))));
+    for reader in [&team.authority, &team.finance_lead] {
+        let archive = reader.app().proven_set_archive_view().unwrap();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(archive[0].items, handed.items);
+    }
+}
+
+#[test]
+fn fr_87_a_choice_made_before_the_switch_was_signed_still_hides_the_status() {
+    let team = Team::enrolled();
+    let store = team.authority.store();
+    let policy = OrgPolicy { with_authority_status_visible: false, ..store.org_policy().unwrap() };
+    store.set_org_policy(&policy).unwrap();
+    let visible = || team.hse_lead.app().with_authority_visible_view().unwrap().visible;
+    assert!(visible());
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    assert!(!visible());
+}
+
+#[test]
+fn fr_96_a_handover_is_sealed_in_the_shared_folder_and_a_changed_one_is_refused() {
+    let team = Team::enrolled();
+    let hse = team.hse_lead.app();
+    hse.save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
+    hse.hand_over_proven_set_view().unwrap();
+    let path = team.workpack_dir.join(format!("proven-set-{}.json", team.hse_lead.key_id));
+    let shared = fs::read_to_string(&path).unwrap();
+    assert!(!shared.contains("yard"), "{shared}");
+
+    let from_finance = shared.replace(&hse.device_id().to_string(), &team.finance_lead.app().device_id().to_string());
+    let from_nobody = shared.replace(&team.hse_lead.key_id.to_string(), &team.finance_lead.key_id.to_string());
+    for changed in [from_finance, from_nobody] {
+        assert_ne!(changed, shared);
+        fs::write(&path, changed).unwrap();
+        assert_eq!(team.bid_manager.app().proven_set_archive_view().unwrap(), []);
+    }
+    fs::write(&path, shared).unwrap();
+    assert_eq!(team.bid_manager.app().proven_set_archive_view().unwrap().len(), 1);
+}
+
+#[test]
+fn fr_96_an_older_handover_put_back_is_replaced_by_the_newest_one() {
+    let team = Team::enrolled();
+    let hse = team.hse_lead.app();
+    let path = team.workpack_dir.join(format!("proven-set-{}.json", team.hse_lead.key_id));
+    hse.save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
+    hse.hand_over_proven_set_view().unwrap();
+    let older = fs::read_to_string(&path).unwrap();
+    team.set_clocks("2027-02-01T09:00:00Z");
+    hse.save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2026 yard plan").unwrap();
+    hse.hand_over_proven_set_view().unwrap();
+    team.authority.app().proven_set_archive_view().unwrap();
+
+    fs::write(&path, &older).unwrap();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    let archive = team.bid_manager.app().proven_set_archive_view().unwrap();
+    assert_eq!(archive[0].items[0].note, "Use the 2026 yard plan");
+}
+
+#[test]
+fn fr_96_a_successor_who_joins_later_reads_what_the_holder_before_them_handed_over() {
+    let team = Team::enrolled();
+    let authority = team.authority.app();
+    team.hse_lead.app().save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
+    team.hse_lead.app().hand_over_proven_set_view().unwrap();
+    authority.proven_set_archive_view().unwrap();
+
+    // The holder's PC leaves the directory, and their successor's joins.
+    authority.mark_directory_inactive_view(team.hse_lead.app().device_id()).unwrap();
+    let successor = Pc::new(team.root.path(), "successor", id(9), Role::DepartmentLead, &team.workpack_dir, 9);
+    let shown = successor.app().this_pc().unwrap();
+    let key = id::<kotev_domain::ids::KeyId>(9).to_string();
+    authority
+        .add_directory_device_view(&shown.public_keys, Some(&key), None, "department_lead", &shown.fingerprint_code)
+        .unwrap();
+    let directory = authority.sign_directory_view().unwrap().signed;
+    successor.app().pin_authority(&directory, &authority.fingerprint_code().unwrap()).unwrap();
+    assert_eq!(successor.app().proven_set_archive_view().unwrap(), []);
+    authority.deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    let archive = successor.app().proven_set_archive_view().unwrap();
+    assert_eq!(archive[0].items[0].note, "Use the 2025 yard plan");
 }
 
 #[test]

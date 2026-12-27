@@ -301,6 +301,16 @@ fn f9_reanchor_view_refuses_a_mistyped_share() {
 }
 
 #[test]
+fn uc_13_the_bid_manager_reads_the_pc_list_to_propose_a_take_over_and_a_lead_does_not() {
+    let team = Team::enrolled();
+    let listed = team.authority.app().directory_view().unwrap();
+    let read = team.bid_manager.app().directory_view().unwrap();
+    assert_eq!(read.authority_code, listed.authority_code);
+    assert_eq!(read.devices.len(), listed.devices.len());
+    assert_eq!(team.hse_lead.app().directory_view().unwrap_err().code, ErrorCode::NotAllowed);
+}
+
+#[test]
 fn a_department_lead_cannot_sign_the_directory() {
     let team = Team::enrolled();
     let error = team.hse_lead.app().sign_directory_view().unwrap_err();

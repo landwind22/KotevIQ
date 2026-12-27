@@ -969,7 +969,7 @@ impl App {
             tender_id: Some(workpack_id),
             code: "N-13".to_owned(),
             recipient_key: None,
-            summary: "A tender key was rotated and a PC was removed".to_owned(),
+            summary: "This PC changed the key of the tender".to_owned(),
             created_at: self.clock.now(),
             acknowledged_at: None,
             dedupe_key: format!("N-13/{workpack_id}/{rotation}"),

@@ -309,7 +309,10 @@ describe("the isolation hook", () => {
         },
       },
       { cmd: "rotate_key", payload: { tenderId, removed: [docId] } },
-      { cmd: "hand_over", payload: { tenderId, to: docId } },
+      {
+        cmd: "hand_over",
+        payload: { tenderId, newDirectory: directory, newCode: "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S" },
+      },
       { cmd: "my_in_app_alerts", payload: { tenderId } },
       {
         cmd: "request_early_shred",

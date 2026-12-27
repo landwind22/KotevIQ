@@ -17,8 +17,8 @@ describe("App shell", () => {
   it.each([
     ["readiness", "Readiness detail"],
     ["final-polish", "Final Polish"],
-    ["alerts", "Alerts and delivery"],
-    ["operations", "Operations and governance"],
+    ["alerts", "Alerts and reminders"],
+    ["operations", "Operations"],
     ["pilot-metrics", "Pilot metrics"],
   ])("routes %s to its built screen with its heading and zero axe violations", async (path, heading) => {
     const { missingKeys } = await renderApp({ path: at(path) });
@@ -38,11 +38,10 @@ describe("App shell", () => {
       n_17_objects: ["directory/4.json"],
     };
     await renderApp({ world, path: at("desk") });
-    const alert = await screen.findByRole("alert", { name: "Sync and clock integrity alerts" });
-    expect(alert.textContent).toContain("Clock skew detected (N-19)");
-    expect(alert.textContent).toContain("Sync integrity warning (N-17)");
-    expect(alert.textContent).toContain("directory/4.json");
-    expect(alert.textContent).toContain("Unchecked succession events: 2");
+    const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
+    expect(alert.textContent).toContain("The clock of this PC looks more than 10 minutes wrong");
+    expect(alert.textContent).toContain("The last sync left out directory/4.json, which failed a check");
+    expect(alert.textContent).toContain("Changes of the Authority's PC still to check: 2");
     expect(alert.textContent).toContain("unavailable");
   });
 
@@ -124,10 +123,10 @@ describe("App shell", () => {
     await renderApp({ path: at("desk") });
     await waitFor(() => expect(document.title).toBe("Authority Desk - KotevIQ"));
     expect(document.activeElement).toBe(document.body);
-    await user.click(screen.getByRole("link", { name: "Alerts and delivery" }));
-    const heading = await screen.findByRole("heading", { level: 1, name: "Alerts and delivery" }, COLD);
+    await user.click(screen.getByRole("link", { name: "Alerts and reminders" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Alerts and reminders" }, COLD);
     await waitFor(() => expect(document.activeElement).toBe(heading));
-    expect(document.title).toBe("Alerts and delivery - KotevIQ");
+    expect(document.title).toBe("Alerts and reminders - KotevIQ");
   });
 
   it("keeps the open tender in every link when it is not the newest one", async () => {
@@ -166,7 +165,7 @@ describe("App shell", () => {
       },
     ];
     await renderApp({ world, path: at("desk") });
-    await user.selectOptions(await screen.findByLabelText("Active Work Pack"), other);
+    await user.selectOptions(await screen.findByLabelText("Open tender"), other);
     world.desk.tender.tender_id = other;
     world.desk.tender.title = title;
     await user.click(screen.getByRole("button", { name: "Open" }));
@@ -205,12 +204,12 @@ describe("App shell", () => {
   it("wipes_this_pcs_heritage_index_from_the_shell_for_the_authority", async () => {
     const user = userEvent.setup();
     await renderApp({ path: at("desk") });
-    await user.click(screen.getByText("Wipe this PC's heritage index"));
-    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
-    expect(await screen.findByText("The heritage index was not wiped.")).toBeTruthy();
+    await user.click(screen.getByText("Wipe this PC's index of past bids"));
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's index of past bids" }));
+    expect(await screen.findByText("Nothing was wiped. Type WIPE in capitals to confirm.")).toBeTruthy();
     await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
-    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
-    expect(await screen.findByText("This PC's heritage index is empty.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's index of past bids" }));
+    expect(await screen.findByText("The index of past bids on this PC is empty.")).toBeTruthy();
   });
 
   it("wipes_this_pcs_heritage_index_from_the_shell_for_the_bid_manager", async () => {
@@ -218,10 +217,10 @@ describe("App shell", () => {
     const world = sampleWorld();
     world.session = { ...world.session, role: "bid_manager", person: "Ibrahim Sule" };
     await renderApp({ world, path: at("desk") });
-    await user.click(screen.getByText("Wipe this PC's heritage index"));
+    await user.click(screen.getByText("Wipe this PC's index of past bids"));
     await user.type(screen.getByLabelText("Type WIPE to confirm"), "WIPE");
-    await user.click(screen.getByRole("button", { name: "Wipe this PC's heritage index" }));
-    expect(await screen.findByText("This PC's heritage index is empty.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Wipe this PC's index of past bids" }));
+    expect(await screen.findByText("The index of past bids on this PC is empty.")).toBeTruthy();
   });
 
   it("destroys_local_data_only_after_the_typed_confirm", async () => {
@@ -249,7 +248,7 @@ describe("App shell", () => {
     offlineWorld.sync.online = false;
     const { unmount } = await renderApp({ world: offlineWorld, path: at("desk") });
     await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
-    expect(await screen.findByText(/Work Pack unreachable/)).toBeTruthy();
+    expect(await screen.findByText(/The place where Work Packs are kept cannot be reached/)).toBeTruthy();
     unmount();
 
     const emptyWorld = sampleWorld();

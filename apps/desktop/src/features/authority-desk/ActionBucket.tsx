@@ -10,6 +10,7 @@ import {
   tenderToday,
 } from "../../shared/i18n/format";
 import { BlockedIcon } from "../../shared/ui/icons";
+import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { actionBucket, type OwnerGroup } from "./action-bucket";
 
 type BucketEntry = OwnerGroup["items"][number];
@@ -70,6 +71,21 @@ function BucketEntryRow({ entry, today, lng }: { entry: BucketEntry; today: Plai
   );
 }
 
+/** One owner's items, few enough at a time that the next owner stays in reach. */
+function OwnerItems({ items, today, lng }: { items: OwnerGroup["items"]; today: PlainDate; lng: Language }) {
+  const list = useFirstRows(items, { step: 5 });
+  return (
+    <>
+      <ul>
+        {list.rows.map((entry) => (
+          <BucketEntryRow key={entry.key} entry={entry} today={today} lng={lng} />
+        ))}
+      </ul>
+      <MoreRows list={list} />
+    </>
+  );
+}
+
 /** What is still missing, by owner, blockers first (FR-33). */
 export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
@@ -83,7 +99,7 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
         const who = group.owner?.person ?? t("bucket.unknownOwner");
         const dept = group.owner?.department ? t(`department.${group.owner.department}`) : null;
         return (
-          <li key={group.ownerKeyId} className="flex flex-col gap-1">
+          <li key={group.ownerKeyId} className="flex flex-col gap-2">
             <h3 className="flex items-baseline justify-between gap-2 border-rule-strong border-b pb-1 font-semibold text-sm">
               <span>
                 <span>{who}</span>
@@ -93,11 +109,7 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
                 {t("bucket.count", { n: formatCount(group.items.length, lng) })}
               </span>
             </h3>
-            <ul>
-              {group.items.map((entry) => (
-                <BucketEntryRow key={entry.key} entry={entry} today={today} lng={lng} />
-              ))}
-            </ul>
+            <OwnerItems items={group.items} today={today} lng={lng} />
           </li>
         );
       })}

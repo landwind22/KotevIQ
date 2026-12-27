@@ -8,7 +8,9 @@ use std::path::Path;
 
 use kotev_crypto::DevicePublic;
 use kotev_crypto::Framed;
-use kotev_crypto::directory::{self, DeviceStatus, Directory, DirectoryEntry, MAX_DIRECTORY_BYTES, RecoveryChange};
+use kotev_crypto::directory::{
+    self, DeviceStatus, Directory, DirectoryEntry, MAX_DIRECTORY_BYTES, RecoveryChange, VerifiedDirectory,
+};
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
 use kotev_crypto::signature::Signature;
 use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
@@ -64,6 +66,16 @@ fn parse_share(text: &str) -> Result<RecoveryShare, CommandError> {
 
 fn parse_devices(ids: &[String]) -> Result<BTreeSet<DeviceId>, CommandError> {
     ids.iter().map(|id| id.parse().map_err(|_| INVALID)).collect()
+}
+
+/// A directory file, checked against the code its signer read aloud.
+fn directory_read_aloud(signed: &[u8], code: &str) -> Result<VerifiedDirectory, CommandError> {
+    let refused = |_| CommandError::new(ErrorCode::DirectoryRefused);
+    let authority = directory::claimed_authority(signed).map_err(refused)?;
+    if !authority.has_fingerprint_code(code).map_err(|_| CODE_MISTYPED)? {
+        return Err(CommandError::new(ErrorCode::CodeMismatch));
+    }
+    directory::verify(signed, &authority, 0).map_err(refused)
 }
 
 /// The three printed shares of a new organisation's recovery kit.
@@ -149,14 +161,7 @@ impl App {
         first_share: &str,
         second_share: &str,
     ) -> Result<SignedDirectoryView, CommandError> {
-        if old_directory.len() > MAX_DIRECTORY_BYTES {
-            return Err(INVALID);
-        }
-        let old_authority = directory::claimed_authority(old_directory).map_err(|_| INVALID)?;
-        if !old_authority.has_fingerprint_code(old_code).map_err(|_| CODE_MISTYPED)? {
-            return Err(CommandError::new(ErrorCode::CodeMismatch));
-        }
-        let verified = directory::verify(old_directory, &old_authority, 0).map_err(|_| INVALID)?;
+        let verified = directory_read_aloud(old_directory, old_code)?;
         let first = parse_share(first_share)?;
         let second = parse_share(second_share)?;
         RecoveryKey::recover_listed(&first, &second, &verified.recovery_public()).map_err(|_| CODE_MISTYPED)?;
@@ -312,11 +317,25 @@ impl App {
         Ok(CeremonyAck { event_id: event.to_string() })
     }
 
-    /// A trusted move of the sequencer to another Authority PC.
-    pub fn hand_over_view(&self, tender_id: WorkpackId, to: DeviceId) -> Result<CeremonyAck, CommandError> {
+    /// UC-13: this PC still works and passes the sequencer role to the new Authority PC.
+    ///
+    /// The new PC is the one that signed `new_directory`, checked against the code its holder read
+    /// aloud. This PC trusts only its own directory, which cannot list a second active Authority,
+    /// and a typed device ID with a slip in it would leave the tender with no sequencer at all.
+    pub fn hand_over_view(
+        &self,
+        tender_id: WorkpackId,
+        new_directory: &[u8],
+        new_code: &str,
+    ) -> Result<CeremonyAck, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
+        let listed = directory_read_aloud(new_directory, new_code)?;
+        let to = listed.authority_device().filter(|to| *to != self.device_id());
+        let (Some(to), true) = (to, listed.org_id() == self.org.current()?.org_id()) else {
+            return Err(CommandError::new(ErrorCode::DirectoryRefused));
+        };
         let event = self.hand_over(tender_id, to)?;
         Ok(CeremonyAck { event_id: event.to_string() })
     }
@@ -353,15 +372,16 @@ impl App {
         Ok(CeremonyAck { event_id: event.to_string() })
     }
 
-    /// The directory this Authority PC currently holds, as display rows.
+    /// The directory this PC currently holds, as display rows. The Bid Manager reads it too, to name
+    /// the lost PC and its successor in a take-over proposal (UC-13).
     pub fn directory_view(&self) -> Result<DirectoryView, CommandError> {
-        if !self.actor()?.is_authority() {
+        if self.actor()?.role == Role::DepartmentLead {
             return Err(NOT_ALLOWED);
         }
         let current = self.org.current()?;
         Ok(DirectoryView {
             serial: current.serial(),
-            authority_code: self.fingerprint_code()?,
+            authority_code: self.pinned_authority_code_view()?,
             devices: current
                 .entries()
                 .iter()
@@ -521,7 +541,7 @@ impl App {
         if let Some(device_id) = removed {
             self.mark_directory_inactive_if_active(device_id)?;
         }
-        self.raise_key_change_alert("A key was revoked");
+        self.raise_key_change_alert("A person was removed");
         Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
     }
 
@@ -543,7 +563,7 @@ impl App {
         if let Some(device_id) = removed {
             self.mark_directory_inactive_if_active(device_id)?;
         }
-        self.raise_key_change_alert("A key was reassigned");
+        self.raise_key_change_alert("A key passed to someone else");
         Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
     }
 

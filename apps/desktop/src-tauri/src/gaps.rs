@@ -10,6 +10,7 @@ use std::path::Path;
 use kotev_app::ports::LocalPolicy as _;
 use kotev_crypto::VerifyingKey;
 use kotev_domain::ids::WorkpackId;
+use kotev_domain::time::UtcMillis;
 use kotev_store::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem};
 use serde::Serialize;
 use sha2::Digest as _;
@@ -81,16 +82,31 @@ pub struct LearningView {
 }
 
 /// The Proven Set this key holder will hand over.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProvenSetView {
     pub items: Vec<ProvenSetItemView>,
 }
 
 /// One Proven Set row. The file name has no folder prefix.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProvenSetItemView {
     pub file_name: String,
     pub note: String,
+}
+
+impl From<ProvenSetItem> for ProvenSetItemView {
+    fn from(item: ProvenSetItem) -> Self {
+        Self { file_name: item.file_name, note: item.note }
+    }
+}
+
+/// One Proven Set in the team's archive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HandedOverView {
+    /// Who handed it over, when the Authority has named them.
+    pub person: Option<String>,
+    pub handed_at: UtcMillis,
+    pub items: Vec<ProvenSetItemView>,
 }
 
 impl App {
@@ -102,13 +118,13 @@ impl App {
         let mut policy = self.store.org_policy()?;
         policy.with_authority_status_visible = visible;
         self.store.set_org_policy(&policy)?;
-        write_status_flag(&self.workpack_dir(), visible)?;
+        self.publish_status_switch(visible)?;
         Ok(AuthorityStatusView { visible })
     }
 
-    /// FR-87: the current switch. A flag in the shared folder wins, so team PCs see the Authority's choice.
+    /// FR-87: the current switch, as the Authority's PC last signed it.
     pub fn with_authority_visible_view(&self) -> Result<AuthorityStatusView, CommandError> {
-        Ok(AuthorityStatusView { visible: status_visible(self)? })
+        Ok(AuthorityStatusView { visible: self.status_visible()? })
     }
 
     /// FR-91: draft an executive summary and win themes from this PC's own record.
@@ -303,12 +319,8 @@ impl App {
 
     /// FR-96: the Proven Set this key holder keeps.
     pub fn proven_set_view(&self) -> Result<ProvenSetView, CommandError> {
-        let items = self
-            .store
-            .proven_set_items(self.actor()?.key_id)?
-            .into_iter()
-            .map(|item| ProvenSetItemView { file_name: item.file_name, note: item.note })
-            .collect();
+        let items =
+            self.store.proven_set_items(self.actor()?.key_id)?.into_iter().map(ProvenSetItemView::from).collect();
         Ok(ProvenSetView { items })
     }
 
@@ -326,74 +338,22 @@ impl App {
             handed_at: self.clock.now(),
         };
         self.store.save_proven_set_handover(&handover)?;
-        write_handover_file(&self.workpack_dir(), &handover)?;
-        Ok(ProvenSetView {
-            items: items
-                .into_iter()
-                .map(|item| ProvenSetItemView { file_name: item.file_name, note: item.note })
-                .collect(),
-        })
+        self.publish_handover(&handover)?;
+        Ok(ProvenSetView { items: items.into_iter().map(ProvenSetItemView::from).collect() })
     }
 
-    /// FR-96: Proven Set handovers the successor can read from the archive.
-    pub fn proven_set_archive_view(&self) -> Result<Vec<ProvenSetView>, CommandError> {
-        let mut rows: Vec<ProvenSetView> = self
-            .store
-            .proven_set_handovers()?
-            .into_iter()
-            .map(|handover| ProvenSetView {
-                items: handover
-                    .items
-                    .into_iter()
-                    .map(|item| ProvenSetItemView { file_name: item.file_name, note: item.note })
-                    .collect(),
-            })
-            .collect();
-        if let Some(shared) = read_handover_file(&self.workpack_dir()) {
-            rows.push(shared);
-        }
-        Ok(rows)
+    /// FR-96: every Proven Set that someone handed over to the team, newest first.
+    pub fn proven_set_archive_view(&self) -> Result<Vec<HandedOverView>, CommandError> {
+        // Without the shared folder the archive still shows what this PC already took in.
+        let _ = self.collect_handovers();
+        let handovers = self.store.proven_set_handovers()?.into_iter().rev();
+        let view = |handover: ProvenSetHandover| HandedOverView {
+            person: self.named_person(handover.from_key_id),
+            handed_at: handover.handed_at,
+            items: handover.items.into_iter().map(ProvenSetItemView::from).collect(),
+        };
+        Ok(handovers.map(view).collect())
     }
-}
-
-/// The Authority's status switch, in a plain file any PC of the team may read.
-pub(crate) const STATUS_FLAG_FILE: &str = "kotev-status.json";
-
-pub(crate) fn status_visible(app: &App) -> Result<bool, CommandError> {
-    let path = app.workpack_dir().join(STATUS_FLAG_FILE);
-    if let Ok(bytes) = fs::read(&path)
-        && let Ok(flag) = serde_json::from_slice::<StatusFlag>(&bytes)
-    {
-        return Ok(flag.with_authority_status_visible);
-    }
-    Ok(app.store.org_policy()?.with_authority_status_visible)
-}
-
-pub(crate) fn write_status_flag(dir: &Path, visible: bool) -> Result<(), CommandError> {
-    let bytes = serde_json::to_vec(&StatusFlag { with_authority_status_visible: visible }).map_err(|_| INVALID)?;
-    fs::write(dir.join(STATUS_FLAG_FILE), bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StatusFlag {
-    with_authority_status_visible: bool,
-}
-
-fn write_handover_file(dir: &Path, handover: &ProvenSetHandover) -> Result<(), CommandError> {
-    let view = ProvenSetView {
-        items: handover
-            .items
-            .iter()
-            .map(|item| ProvenSetItemView { file_name: item.file_name.clone(), note: item.note.clone() })
-            .collect(),
-    };
-    let bytes = serde_json::to_vec(&view).map_err(|_| INVALID)?;
-    fs::write(dir.join("proven-set-handover.json"), bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
-}
-
-fn read_handover_file(dir: &Path) -> Option<ProvenSetView> {
-    let bytes = fs::read(dir.join("proven-set-handover.json")).ok()?;
-    serde_json::from_slice(&bytes).ok()
 }
 
 fn library_error(error: LibraryError) -> CommandError {

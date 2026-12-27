@@ -335,7 +335,16 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
   its values first.
 - Cancel takes the focus, so Enter by habit changes nothing. A click outside does nothing. After the
   act the focus stays with the row or group it acted on.
-- An act that already asks for a typed word or two printed shares gets no dialog.
+- An act that asks for a typed word gets no dialog. Two printed shares prove who acts and do not say what
+  follows, so a take-over, a new recovery kit and an early deletion ask as well.
+
+### Tasks that open
+- `Disclosure` (`src/shared/ui/disclosure.tsx`) holds an act that is not part of a day's work: a
+  native `details` with its title as an h3, ruled by Hairline Rule. Closed, it shows only the title. The
+  first line inside says when to use it. Its content stays when it closes, so nothing typed is lost.
+- A PC goes by its person, role and the end of its ID (`usePcName`). A full device ID is typed only for a
+  PC that the directory does not list.
+- A refusal says what to do next. An act that has to wait for another says so in place of its form.
 
 ### Verdict chips (signature)
 - **Style:** 24px tall, 4px radius, 1px border in the state hue, the state wash behind, a 16px
@@ -364,6 +373,9 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 - Head row in Pencil Grey with a Border Rule underline; rows ruled by Hairline Rule; a row that
   blocks the bid is tinted No-Go Wash and flagged with the octagon and a word.
 - A percentage is a button with a dotted underline that opens the explanation drawer.
+- A list that can hold hundreds of rows shows the first 25 with the total, then **Show 25 more** and
+  **Show all** (`useFirstRows` and `MoreRows` in `src/shared/ui/long-list.tsx`). When the last button
+  goes, the focus moves to the count. A new filter starts from the top. No list starts filtered.
 - `DataTable` needs a `caption`, which names the table. Its frame (`ScrollFrame`) takes a place in the
   tab order, under that name, only while part of the table is out of view.
 

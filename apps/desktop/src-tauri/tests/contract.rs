@@ -151,7 +151,10 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
         .unwrap();
     authority.save_suggestion(tender_id(), &suggestion).unwrap();
+    lead.save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
+    lead.hand_over_proven_set_view().unwrap();
     views.extend([
+        ("proven_set_archive", pretty(&authority.proven_set_archive_view().unwrap())),
         ("source_page", pretty(&lead.source_page(hse_req.doc_id, hse_req.page).unwrap())),
         ("readiness_detail", pretty(&authority.readiness_detail(tender_id()).unwrap())),
         ("final_polish", pretty(&authority.final_polish(tender_id()).unwrap())),

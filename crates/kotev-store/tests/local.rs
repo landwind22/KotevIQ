@@ -15,7 +15,7 @@ use kotev_domain::ids::Uuid7;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::PageNo;
-use kotev_store::{EMBEDDING_DIM, NewChunk, SourceFile, Store};
+use kotev_store::{EMBEDDING_DIM, NewChunk, ProvenSetHandover, ProvenSetItem, SourceFile, StatusSwitch, Store};
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{id, sha, text, ts, uuid7};
 
@@ -466,6 +466,39 @@ fn diagnose_vector_search_latency_over_200_000_chunks() {
     let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
     let mmap_size: i64 = conn.query_row("PRAGMA mmap_size", [], |row| row.get(0)).unwrap();
     eprintln!("raw connection pages: cache_size={cache_size} page_count={page_count} mmap_size={mmap_size}");
+}
+
+#[test]
+fn fr_96_one_holder_cannot_keep_out_the_handover_of_another_by_taking_its_id_first() {
+    let t = temp_store();
+    let handover = |from: u64, note: &str| ProvenSetHandover {
+        handover_id: uuid7(7).to_string(),
+        from_key_id: id(from),
+        items: vec![ProvenSetItem { file_name: "plan.pdf".to_owned(), note: note.to_owned() }],
+        handed_at: ts("2027-01-10T09:00:00Z"),
+    };
+    let (taken, genuine) = (handover(2, "not theirs"), handover(1, "genuine"));
+    for saved in [&taken, &genuine, &handover(1, "a changed copy")] {
+        t.store.save_proven_set_handover(saved).unwrap();
+    }
+    let kept = t.store.proven_set_handovers().unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.contains(&taken) && kept.contains(&genuine), "{kept:?}");
+}
+
+#[test]
+fn fr_87_an_older_switch_from_the_same_signer_is_not_accepted_again() {
+    let t = temp_store();
+    let switch = |signer: u64, serial, visible| StatusSwitch { signer: id(signer), serial, visible };
+    for offered in [switch(1, 2, false), switch(1, 1, true), switch(1, 2, true)] {
+        t.store.accept_status_switch(&offered).unwrap();
+    }
+    assert_eq!(t.store.status_switch(id(1)).unwrap(), Some(switch(1, 2, false)));
+
+    // The next Authority's PC starts its own count.
+    t.store.accept_status_switch(&switch(5, 1, true)).unwrap();
+    assert_eq!(t.store.status_switch(id(5)).unwrap(), Some(switch(5, 1, true)));
+    assert_eq!(t.store.status_switch(id(1)).unwrap(), None);
 }
 
 #[test]

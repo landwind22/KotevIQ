@@ -25,7 +25,8 @@ request, and the PC that created the tender then confirms it once the organisati
 has passed. Do not keep a later event than the one proposed.
 
 **Status.** Built and tested end to end across four PCs. The Operations screen has
-**Delete this tender**. The tender must already be closed.
+**Delete this tender early** under **Keys and recovery**. The tender must already be closed: until
+you record its outcome under **Outcomes of tenders**, the screen says so and shows no form.
 
 ## Before you start
 
@@ -36,7 +37,9 @@ has passed. Do not keep a later event than the one proposed.
 ## Delete the tender
 
 1. On the Authority's PC, sync the tender.
-2. On the Operations screen, type two share holders' shares and select **Delete this tender**.
+2. On the Operations screen, open **Delete this tender early**, type two share holders' shares and
+   select **Delete this tender**. Check the name of the tender in the question and select **Delete this
+   tender** again.
    The rebuilt recovery key attests the request and exists only for that call. Shares of another
    organisation's kit are refused before anything is written.
 3. Sync the Authority's PC, then each team PC.

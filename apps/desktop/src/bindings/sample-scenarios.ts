@@ -227,7 +227,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     n_19: true,
     clock_offset_minutes: 14,
     succession_unchecked: 1,
-    workpack_store_mode: "Offline local cache (queued for Sia-sim sync)",
+    workpack_store_mode: "shared_folder",
     last_pass_failure: "unavailable",
     n_17_objects: [],
   };

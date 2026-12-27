@@ -28,6 +28,7 @@ import {
   NoGoIcon,
   UnscoredIcon,
 } from "../../shared/ui/icons";
+import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { InlineAlert } from "../../shared/ui/notice";
 import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
@@ -431,6 +432,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [shortcutsOn, visible, activeIndex, active, decideActive]);
 
+  // The keyboard walks the whole queue, so the row it stands on stays on show.
+  const queue = useFirstRows(visible, { filter, atLeast: activeIndex + 1 });
   const decidedCount = polish.suggestions.filter((s) => s.decided !== null || s.state === "released").length;
   const overallScore =
     polish.overall_basis_points !== null && polish.overall_band !== null
@@ -529,7 +532,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
             <p className="text-ink-2 text-sm">{t("polish.queueEmpty")}</p>
           ) : (
             <ul className="flex flex-col gap-2">
-              {visible.map((item) => {
+              {queue.rows.map((item) => {
                 const selected = active?.suggestion_id === item.suggestion_id;
                 return (
                   <li key={item.suggestion_id}>
@@ -566,6 +569,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
               })}
             </ul>
           )}
+          <MoreRows list={queue} />
         </Panel>
 
         <Panel title={t("polish.inspectorTitle")}>

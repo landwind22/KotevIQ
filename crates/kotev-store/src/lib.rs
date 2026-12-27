@@ -52,6 +52,7 @@ pub use pilot::{
     FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, StoredNotificationAddress,
     StoredReleaseFile, SuccessLogEntry, TenderOutcome,
 };
+pub use policy::StatusSwitch;
 pub use reminders::{
     Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StagedKind, StagedTrigger,
 };

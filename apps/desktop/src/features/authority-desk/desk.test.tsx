@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, type MemoryWorld, sampleWorld } from "../../bindings/memory";
-import { expectNoAxeViolations, renderApp } from "../../test/render";
+import { addRequirements, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const DESK = `/tenders/${ids.tender}/desk`;
 const HOUR = 3_600_000;
@@ -278,6 +278,18 @@ describe("Authority Desk home", () => {
     expect(bucket.textContent).toContain("Unmet requirement");
   });
 
+  it("fr_33_keeps_every_owner_in_reach_when_one_owner_misses_dozens_of_items", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    addRequirements(world, 40);
+    await renderApp({ path: DESK, world });
+    const bucket = await screen.findByRole("region", { name: "Action Bucket" });
+    expect(within(bucket).getAllByText(/safety record number/).length).toBeLessThanOrEqual(5);
+    await user.click(within(bucket).getByRole("button", { name: "Show all" }));
+    expect(within(bucket).getAllByText(/safety record number/)).toHaveLength(40);
+    await expectNoAxeViolations();
+  });
+
   it("renders the countdown in French with French time formats", async () => {
     await renderApp({ path: DESK, language: "fr" });
     expect(screen.getByText("Encore 12 jours 6 h")).toBeTruthy();
@@ -291,9 +303,9 @@ describe("Authority Desk home", () => {
     expect(within(sectionRow("QA/QC")).getByText(/1 draft/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "QA/QC 87%: show the requirements behind this score" }));
     const dialog = screen.getByRole("dialog", { name: "Why QA/QC scored 87%" });
-    expect(within(dialog).getByText("Published Work Pack versions")).toBeTruthy();
+    expect(within(dialog).getByText("Published drafts")).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Download draft" }));
-    expect(await within(dialog).findByText(/Decrypted draft v1 verified/)).toBeTruthy();
+    expect(await within(dialog).findByText(/Draft 1 was downloaded and is unchanged/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "download_section_version")).toBe(true);
     await expectNoAxeViolations();
   });

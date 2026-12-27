@@ -12,14 +12,14 @@ describe("Final Polish screen", () => {
     const user = userEvent.setup();
     await renderApp({ path: POLISH });
     expect(await screen.findByRole("heading", { level: 1, name: "Final Polish" })).toBeTruthy();
-    expect(screen.getByText(/Human-in-the-loop oversight \(EU AI Act Art\. 14 & Art\. 50\)/)).toBeTruthy();
+    expect(screen.getByText(/You decide on every suggestion/)).toBeTruthy();
 
-    const inspector = screen.getByRole("region", { name: "Suggestion review and provenance" });
+    const inspector = screen.getByRole("region", { name: "Review this suggestion" });
     expect(within(inspector).getByText("AI-drafted suggestion")).toBeTruthy();
     expect(within(inspector).getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", false);
 
     // Switch to the external Reference Library suggestion and check FR-60 provenance badge.
-    const queue = screen.getByRole("region", { name: "Tracked-change queue" });
+    const queue = screen.getByRole("region", { name: "Suggestions to decide" });
     await user.click(within(queue).getByRole("button", { name: /Mainline Welding Inspection and Test Plan/ }));
     expect(within(inspector).getByText(/External · Reference Library/)).toBeTruthy();
 
@@ -36,7 +36,7 @@ describe("Final Polish screen", () => {
 
   it("c_10_a_held_key_decides_one_suggestion_and_not_the_ones_after_it", async () => {
     const { core } = await renderApp({ path: POLISH });
-    await screen.findByRole("region", { name: "Suggestion review and provenance" });
+    await screen.findByRole("region", { name: "Review this suggestion" });
     fireEvent.keyDown(window, { key: "a", repeat: true });
     fireEvent.keyDown(window, { key: "r", repeat: true });
     expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
@@ -49,7 +49,7 @@ describe("Final Polish screen", () => {
   it("supports keyboard-first review shortcuts and WCAG 2.1.4 shortcut toggle", async () => {
     const user = userEvent.setup();
     await renderApp({ path: POLISH });
-    const inspector = await screen.findByRole("region", { name: "Suggestion review and provenance" });
+    const inspector = await screen.findByRole("region", { name: "Review this suggestion" });
     expect(inspector.textContent).toContain("Route Survey & Geotechnical Investigation");
 
     // J advances to next suggestion, K goes back, A accepts a passing suggestion.
@@ -72,7 +72,7 @@ describe("Final Polish screen", () => {
     const user = userEvent.setup();
     const { unmount } = await renderApp({ path: POLISH });
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", true);
-    expect(screen.getByText(/Release blocked by 2 open mandatory gate/)).toBeTruthy();
+    expect(screen.getByText(/Open mandatory gates: 2\./)).toBeTruthy();
     unmount();
 
     const { world, now } = buildScenarioWorld("ready_go", "authority");
@@ -84,7 +84,7 @@ describe("Final Polish screen", () => {
     expect(screen.queryByText(/Accepted insertions are sealed/)).toBeNull();
     await user.click(releaseBtn);
     await answer(user, "Release the bid");
-    const releaseSection = screen.getByRole("region", { name: "Authority Approve & Release" });
+    const releaseSection = screen.getByRole("region", { name: "Release the bid" });
     expect(await within(releaseSection).findByText(/Accepted insertions are sealed/)).toBeTruthy();
   });
 
@@ -101,8 +101,8 @@ describe("Final Polish screen", () => {
       high_override_warning: true,
     };
     await renderApp({ world, now, path: POLISH });
-    const hygiene = await screen.findByRole("region", { name: /Human-oversight hygiene advisory/ });
-    expect(hygiene.textContent).toContain("4 consecutive accepts under 2 s");
+    const hygiene = await screen.findByRole("region", { name: /Signs of a hurried review/ });
+    expect(hygiene.textContent).toContain("4 suggestions in a row were accepted in under 2 seconds each");
     expect(hygiene.textContent).toContain("30.0%");
     await expectNoAxeViolations();
   });
@@ -122,20 +122,38 @@ describe("Final Polish screen", () => {
       external_send_count: 0,
     };
     await renderApp({ world, path: POLISH });
-    const assistant = await screen.findByRole("region", { name: /Online Draft Assistant/ });
+    const assistant = await screen.findByRole("region", { name: /Draft online/ });
     await user.selectOptions(within(assistant).getByLabelText("Why draft online"), "outdated_local");
     await user.type(
-      within(assistant).getByLabelText(/Drafting focus/),
+      within(assistant).getByLabelText(/What the draft should cover/),
       "Replace outdated 2022 HSE policy narrative with current structure",
     );
-    await user.click(within(assistant).getByRole("button", { name: "Redact & preview before sending" }));
-    await user.click(await within(assistant).findByLabelText(/I reviewed the exact redacted excerpt/));
-    await user.click(within(assistant).getByRole("button", { name: "Generate online draft (Mode B)" }));
+    await user.click(within(assistant).getByRole("button", { name: "Show what would be sent" }));
+    await user.click(await within(assistant).findByLabelText(/I read the text above/));
+    await user.click(within(assistant).getByRole("button", { name: "Send it and get a draft" }));
 
-    expect(
-      await within(assistant).findByText(/Saved into the Final Polish queue as an External suggestion/),
-    ).toBeTruthy();
+    expect(await within(assistant).findByText(/Added to Final Polish as an external suggestion/)).toBeTruthy();
     await waitFor(() => expect(screen.getByText("Decided 1 of 7")).toBeTruthy());
+  });
+
+  it("shows_a_long_queue_a_part_at_a_time_and_follows_the_keyboard_past_it", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const [model] = world.finalPolish.suggestions;
+    if (!model) throw new Error("fixture changed");
+    for (let n = 1; n <= 40; n += 1) {
+      world.finalPolish.suggestions.push({
+        ...structuredClone(model),
+        suggestion_id: `01900000-0000-7000-8000-ffff${n.toString(16).padStart(8, "0")}`,
+      });
+    }
+    await renderApp({ path: POLISH, world });
+    const queue = await screen.findByRole("region", { name: "Suggestions to decide" });
+    const rows = () => within(queue).getAllByRole("listitem").length;
+    expect(rows()).toBe(25);
+    await user.keyboard("j".repeat(30));
+    expect(rows()).toBeGreaterThan(25);
+    expect(queue.querySelector("[aria-current=true]")).toBeTruthy();
   });
 
   it("passes axe and asks for no missing translation in English and French", async () => {

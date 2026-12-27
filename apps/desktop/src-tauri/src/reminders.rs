@@ -31,7 +31,8 @@ use kotev_deadline::plan::{
 use kotev_deadline::schedule::{LATE_AFTER_MS, Tick, tick};
 use kotev_domain::ids::{DeviceId, KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
-use kotev_domain::org::Role;
+use kotev_domain::org::{Department, Role};
+use kotev_domain::readiness::Band;
 use kotev_domain::tender::{Channel, TenderStatus};
 use kotev_domain::time::{TzName, UtcMillis};
 use kotev_notify::email::{SmtpConfig, SmtpRoute, SmtpSecurity};
@@ -84,6 +85,24 @@ pub struct SmsEnabledView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct StandbyPcView {
     pub device_id: Option<DeviceId>,
+}
+
+fn department_words(department: Department) -> &'static str {
+    match department {
+        Department::QaQc => "QA/QC",
+        Department::Hse => "HSE",
+        Department::Finance => "Finance",
+        Department::CoreTechnical => "Core Technical",
+        Department::LegalHrNationalContent => "Legal, HR and National Content",
+    }
+}
+
+fn band_words(band: Band) -> &'static str {
+    match band {
+        Band::NoGo => "NO-GO",
+        Band::Intermediate => "INTERMEDIATE",
+        Band::Go => "GO",
+    }
 }
 
 fn clean_optional(value: Option<&str>) -> Option<String> {
@@ -189,8 +208,11 @@ impl App {
     ) -> Result<Vec<Delivery>, CommandError> {
         self.collect_shared_alert_addresses();
         self.collect_standby_pc();
+        // A PC that cannot reach the folder now tries again on the next pass.
+        let _ = self.collect_handovers();
         if self.actor().is_ok_and(|actor| actor.role == Role::Authority) {
             let _ = self.publish_standby_delivery();
+            let _ = self.repair_status_switch();
         }
         self.collect_standby_delivery();
         let directory = self.org.current()?;
@@ -427,7 +449,7 @@ impl App {
                     tender_id: Some(workpack_id),
                     code: "N-18".to_owned(),
                     recipient_key: None,
-                    summary: format!("Scheduled retention shred approaches for {}", tender.title),
+                    summary: format!("The retention period of {} ends soon", tender.title),
                     created_at: now,
                     acknowledged_at: None,
                     dedupe_key: format!("N-18/{workpack_id}/{}", until.get()),
@@ -453,7 +475,7 @@ impl App {
                     tender_id: Some(workpack_id),
                     code: "N-05".to_owned(),
                     recipient_key: None,
-                    summary: format!("A new version of the {:?} section was published", section.department),
+                    summary: format!("The {} section has a new version", department_words(section.department)),
                     created_at: now,
                     acknowledged_at: None,
                     dedupe_key: format!("N-05/{workpack_id}/{}", version.version_id),
@@ -473,7 +495,7 @@ impl App {
                     tender_id: Some(workpack_id),
                     code: "N-06".to_owned(),
                     recipient_key: None,
-                    summary: format!("Readiness band changed from {:?} to {:?}", previous.band, latest.band),
+                    summary: format!("From {} to {}", band_words(previous.band), band_words(latest.band)),
                     created_at: now,
                     acknowledged_at: None,
                     dedupe_key: format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),
@@ -487,7 +509,7 @@ impl App {
                 tender_id: Some(workpack_id),
                 code: "N-07".to_owned(),
                 recipient_key: None,
-                summary: "A mandatory pass/fail requirement is unmet".to_owned(),
+                summary: "The bid does not comply until every mandatory gate is met".to_owned(),
                 created_at: now,
                 acknowledged_at: None,
                 dedupe_key: format!("N-07/{workpack_id}"),
@@ -519,7 +541,7 @@ impl App {
                 tender_id: Some(workpack_id),
                 code: "N-13".to_owned(),
                 recipient_key: None,
-                summary: format!("The tender key moved to epoch {epoch}"),
+                summary: format!("This tender now uses key number {epoch}"),
                 created_at: now,
                 acknowledged_at: None,
                 dedupe_key: format!("N-13/{workpack_id}/{epoch}"),

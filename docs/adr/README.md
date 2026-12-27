@@ -74,6 +74,7 @@ it.
 | [ADR-0061](ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md) | Match a question to its clause by concept and word root, and leave embeddings out | accepted | lead, not reviewed |
 | [ADR-0062](ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md) | A person chooses who owns each section, and a section moves with its work | accepted | lead, not reviewed |
 | [ADR-0063](ADR-0063-a-release-can-be-licensed-updated-and-diagnosed.md) | A release can be licensed, updated and diagnosed | accepted | lead, not reviewed |
+| [ADR-0064](ADR-0064-rare-acts-name-people-and-files-shared-by-the-team-carry-a-signature.md) | Rare acts name people, and files shared by the team carry a signature | accepted | lead, not reviewed |
 
 ## Write a new record
 

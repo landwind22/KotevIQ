@@ -1030,7 +1030,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       n_19: false,
       clock_offset_minutes: 0,
       succession_unchecked: 0,
-      workpack_store_mode: "Sia-sim encrypted Work Pack store (127.0.0.1:8080)",
+      workpack_store_mode: "hosted_api",
       last_pass_failure: null,
       n_17_objects: [],
     },

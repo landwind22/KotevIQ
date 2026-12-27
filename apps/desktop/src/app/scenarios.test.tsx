@@ -47,7 +47,7 @@ describe("Simulation scenarios and multi-department persona switching", () => {
     ).toBeTruthy();
     await user.selectOptions(screen.getByLabelText("Scenario"), "final_24h_critical");
     expect(await screen.findByText("Final 24 hours")).toBeTruthy();
-    expect(await screen.findByText(/Clock skew detected \(N-19\)/)).toBeTruthy();
+    expect(await screen.findByText(/The clock of this PC looks more than 10 minutes wrong/)).toBeTruthy();
 
     // Switch to Ready for Release GO scenario -> no NON-CONFORMING banner, overall GO at 100%.
     await user.selectOptions(screen.getByLabelText("Scenario"), "ready_go");

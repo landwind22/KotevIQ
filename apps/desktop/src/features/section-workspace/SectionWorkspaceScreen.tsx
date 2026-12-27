@@ -5,7 +5,6 @@ import { CoreRefusal } from "../../bindings/api";
 import type {
   EvidenceForm,
   HeritageHit,
-  InAppAlert,
   PlainDate,
   ReqId,
   Requirement,
@@ -18,6 +17,8 @@ import type {
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatPlainDate, tenderToday } from "../../shared/i18n/format";
+import { InAppAlerts } from "../../shared/in-app-alerts";
+import { ProvenSetPanel } from "../../shared/proven-set";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
@@ -25,6 +26,7 @@ import { Chip } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
 import { Field, FileInput, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, BlockedIcon, ExternalIcon, GoIcon, LockIcon, SearchIcon } from "../../shared/ui/icons";
+import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { MaterialItem } from "../../shared/ui/material";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
@@ -552,7 +554,7 @@ function LocalEvidenceForm({
     <form onSubmit={submit} className="flex flex-col gap-3 border-rule border-t pt-3 text-xs">
       <h3 className="font-semibold text-ink text-sm">{t("workspace.localFileTitle")}</h3>
       <div className="flex flex-wrap items-end gap-3">
-        <Field label={t("workspace.localFileLabel")}>
+        <Field label={t("workspace.localFileLabel")} hint={t("workspace.localFileHint")}>
           <FileInput ref={fileInputRef} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </Field>
         <Field label={t("workspace.localFileForm")}>
@@ -656,10 +658,7 @@ function HeritageSearchPanel({
   };
 
   return (
-    <Panel
-      title={t("workspace.heritageTitle")}
-      headerAction={searchResult && <span className="font-mono text-ink-2 text-xs">{searchResult.engine}</span>}
-    >
+    <Panel title={t("workspace.heritageTitle")}>
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
         <Field label={t("workspace.heritageLabel")} className="min-w-[min(100%,13rem)] flex-1">
           <TextInput
@@ -804,18 +803,91 @@ function WorkpackDraftsPanel({
   );
 }
 
-function SectionAlerts({ alerts }: { alerts: InAppAlert[] }) {
+type StatusFilter = "all" | "open" | "met";
+
+/** Met with expired evidence still blocks its gate, so the score decides and not the status alone. */
+const isDone = (requirement: Requirement, line: ScoreLine | undefined) =>
+  line ? line.score === "full" : requirement.status === "met";
+
+/** A section this short is read at a glance, without a filter. */
+const SHORT_LIST = 10;
+
+function RequirementsPanel({
+  tenderId,
+  sectionKey,
+  workspace,
+  requirements,
+  today,
+}: {
+  tenderId: TenderId;
+  sectionKey: readonly unknown[];
+  workspace: SectionWorkspace;
+  requirements: Requirement[];
+  today: PlainDate;
+}) {
   const { t } = useTranslation();
-  if (alerts.length === 0) return null;
+  const [search, setSearch] = useState("");
+  // The statuses as they were when the filter was chosen, so that a requirement someone just answered
+  // does not vanish from under them.
+  const [filter, setFilter] = useState<{ show: StatusFilter; met: ReadonlySet<ReqId> }>({
+    show: "all",
+    met: new Set(),
+  });
+  const lines = new Map(workspace.readiness.lines.map((l) => [l.req_id, l]));
+  const needle = search.trim().toLowerCase();
+  const matching = requirements.filter((r) => {
+    if (filter.show !== "all" && filter.met.has(r.req_id) !== (filter.show === "met")) return false;
+    return `${r.clause_ref ?? ""} ${r.quote}`.toLowerCase().includes(needle);
+  });
+  const list = useFirstRows(matching, { filter: `${filter.show}/${needle}` });
+  if (requirements.length === 0) {
+    return (
+      <Panel title={t("workspace.requirements")}>
+        <p className="text-ink-2 text-sm">{t("workspace.none")}</p>
+      </Panel>
+    );
+  }
+  const choose = (show: StatusFilter) =>
+    setFilter({ show, met: new Set(requirements.filter((r) => isDone(r, lines.get(r.req_id))).map((r) => r.req_id)) });
   return (
-    <Panel title={t("workspace.alertsTitle")}>
-      <ul>
-        {alerts.map((alert) => (
-          <li key={`${alert.code}-${alert.created_at}-${alert.summary}`} className="text-sm">
-            {alert.code}: {alert.summary}
-          </li>
-        ))}
-      </ul>
+    <Panel title={t("workspace.requirements")}>
+      {requirements.length > SHORT_LIST && (
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label={t("workspace.filterLabel")}>
+            <SelectInput value={filter.show} onChange={(event) => choose(event.target.value as StatusFilter)}>
+              <option value="all">{t("workspace.filterAll")}</option>
+              <option value="open">{t("workspace.filterOpen")}</option>
+              <option value="met">{t("workspace.filterMet")}</option>
+            </SelectInput>
+          </Field>
+          <Field label={t("workspace.search")} className="min-w-[min(100%,13rem)] flex-1">
+            <TextInput
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              className="w-full"
+            />
+          </Field>
+        </div>
+      )}
+      {matching.length === 0 ? (
+        <p className="text-ink-2 text-sm">{t("workspace.noMatches")}</p>
+      ) : (
+        <ul>
+          {list.rows.map((r) => (
+            <RequirementRow
+              key={r.req_id}
+              tenderId={tenderId}
+              sectionKey={sectionKey}
+              requirement={r}
+              line={lines.get(r.req_id)}
+              workspace={workspace}
+              today={today}
+            />
+          ))}
+        </ul>
+      )}
+      <MoreRows list={list} />
     </Panel>
   );
 }
@@ -877,7 +949,6 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
   const live = workspace.requirements.filter((r) => r.superseded === null);
   const ownedLive = live.filter((r) => r.section_id === sectionId);
   const supersededCount = workspace.requirements.length - live.length;
-  const lines = new Map(workspace.readiness.lines.map((l) => [l.req_id, l]));
   const deadline = workspace.tender.confirmed?.deadline ?? null;
   const today = tenderToday(now, deadline?.tz);
   const isPublished =
@@ -939,7 +1010,11 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
         </div>
       </header>
       <Countdown deadline={deadline} userZone={session.time_zone} />
-      <SectionAlerts alerts={alerts} />
+      {alerts.length > 0 && (
+        <Panel title={t("workspace.alertsTitle")}>
+          <InAppAlerts alerts={alerts} lng={lng} />
+        </Panel>
+      )}
       {!isPublished && (
         <div className="border border-mid bg-mid-wash px-3 py-2 text-ink text-xs">
           <p className="flex max-w-[var(--prose-measure)] items-center gap-2">
@@ -950,25 +1025,13 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
       )}
       {/* Nothing typed for one section may stay on show for the next. */}
       <Fragment key={sectionId}>
-        <Panel title={t("workspace.requirements")}>
-          {live.length === 0 ? (
-            <p className="text-ink-2 text-sm">{t("workspace.none")}</p>
-          ) : (
-            <ul>
-              {live.map((r) => (
-                <RequirementRow
-                  key={r.req_id}
-                  tenderId={tenderId}
-                  sectionKey={sectionKey}
-                  requirement={r}
-                  line={lines.get(r.req_id)}
-                  workspace={workspace}
-                  today={today}
-                />
-              ))}
-            </ul>
-          )}
-        </Panel>
+        <RequirementsPanel
+          tenderId={tenderId}
+          sectionKey={sectionKey}
+          workspace={workspace}
+          requirements={live}
+          today={today}
+        />
         <WorkpackDraftsPanel
           tenderId={tenderId}
           sectionKey={sectionKey}
@@ -983,6 +1046,7 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
         />
         <OnlineDraftPanel tenderId={tenderId} requirements={ownedLive} saveAsSuggestion={false} />
       </Fragment>
+      <ProvenSetPanel />
     </div>
   );
 }

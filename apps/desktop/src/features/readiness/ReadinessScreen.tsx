@@ -29,11 +29,13 @@ import { Chip } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
 import { Field, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, BlockedIcon, GoIcon, NoGoIcon } from "../../shared/ui/icons";
+import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { Panel } from "../../shared/ui/panel";
 import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { ScrollFrame } from "../../shared/ui/scroll";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { OverridePanel } from "./OverridePanel";
 
 type FocusFilter = "all" | "gates" | "expired" | "needs_action" | "met" | "superseded";
 
@@ -548,6 +550,12 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
     });
   }, [allRows, deferredDept, deferredFocus, deferredSearch]);
 
+  const list = useFirstRows(filtered, { filter: `${deferredDept}/${deferredFocus}/${deferredSearch}` });
+  // The core takes no other status once the bid is submitted.
+  const mayOverride =
+    session.role === "authority" && ["draft", "open", "with_authority", "approved"].includes(desk.tender.status);
+  const live = filtered.map((row) => row.requirement).filter((requirement) => requirement.superseded === null);
+
   const today = tenderToday(now, desk.tender.confirmed?.deadline.tz);
   const overall = desk.readiness.score === null ? "–" : formatPercent(desk.readiness.score.basis_points, lng);
 
@@ -635,12 +643,14 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((row) => (
+              {list.rows.map((row) => (
                 <MatrixTableRow key={row.requirement.req_id} row={row} today={today} lng={lng} />
               ))}
             </tbody>
           </DataTable>
         )}
+        <MoreRows list={list} />
+        {mayOverride && <OverridePanel tenderId={tenderId} requirements={live} />}
       </Panel>
 
       <DocumentsAndMilestones detail={detail} lng={lng} />

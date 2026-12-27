@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { createApi } from "../../bindings/api";
@@ -12,18 +12,18 @@ describe("Alerts and delivery screen", () => {
   it("c_12_shows_reminder_schedule_quiet_hours_deferral_and_privacy_safe_delivery_log", async () => {
     const user = userEvent.setup();
     await renderApp({ path: ALERTS });
-    expect(await screen.findByRole("heading", { level: 1, name: "Alerts and delivery" })).toBeTruthy();
-    expect(screen.getByText(/Quiet hours: 21:00–07:00/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Alerts and reminders" })).toBeTruthy();
+    expect(screen.getByText(/Quiet hours are 21:00 to 07:00/)).toBeTruthy();
 
-    const schedule = screen.getByRole("region", { name: "Deadline and milestone reminder schedule" });
+    const schedule = screen.getByRole("region", { name: "Planned reminders" });
     expect(schedule.textContent).toContain("D-14 submission deadline reminder");
-    expect(schedule.textContent).toContain("Quiet-hours deferred to");
+    expect(schedule.textContent).toMatch(/Waits until .* \(quiet hours\)/);
 
     await user.selectOptions(screen.getByLabelText("Channel"), "sms");
     expect(schedule.textContent).toContain("D-14 critical SMS reminder");
     expect(schedule.textContent).not.toContain("D-7 submission deadline reminder");
 
-    const log = screen.getByRole("region", { name: "Privacy-safe delivery audit log (C-12)" });
+    const log = screen.getByRole("region", { name: "What was sent" });
     expect(log.textContent).toContain("SMTP_TIMEOUT");
     expect(log.textContent).toContain("Escalated to Authority Desk");
     // C-12: never exposes email addresses or phone numbers in logs.
@@ -33,9 +33,9 @@ describe("Alerts and delivery screen", () => {
   it("surfaces N-19 clock skew and N-17 sync alerts in final_24h_critical scenario", async () => {
     const { world, now } = buildScenarioWorld("final_24h_critical", "authority");
     await renderApp({ world, now, path: ALERTS });
-    const integrity = await screen.findByRole("region", { name: "Sync and clock integrity (N-17, N-19)" });
-    expect(integrity.textContent).toContain("Skew alert (+14 min exceeds threshold)");
-    expect(integrity.textContent).toContain("Contested or failed pull");
+    const integrity = await screen.findByRole("region", { name: "Sync and clock" });
+    expect(integrity.textContent).toContain("Wrong by +14 min.");
+    expect(integrity.textContent).toContain("Part of it was left out");
     expect(screen.getByText("Final 24 hours")).toBeTruthy();
   });
 
@@ -60,6 +60,7 @@ describe("Alerts and delivery screen", () => {
     await renderApp({ path: ALERTS });
     const select = await screen.findByLabelText("Second PC that may send an external reminder");
     expect(select).toHaveProperty("value", "");
+    expect(within(select).getByRole("option", { name: /^Tunde Bakare/ })).toBeTruthy();
     await user.selectOptions(select, "01900000-0000-7000-8000-00000000005c");
     await user.click(screen.getByRole("button", { name: "Save the standby PC" }));
     expect(await screen.findByText("The standby PC is saved.")).toBeTruthy();
@@ -100,7 +101,7 @@ describe("Alerts and delivery screen", () => {
     await user.click(screen.getByRole("button", { name: "Run SMS health check" }));
     expect(await screen.findByText("SMS health check completed.")).toBeTruthy();
     expect(screen.getByText("Android gateway health: OK")).toBeTruthy();
-    expect(screen.getByText("USB modem health: OK (CSQ 18)")).toBeTruthy();
+    expect(screen.getByText("USB modem health: OK (signal 18 of 31)")).toBeTruthy();
   });
 
   it("route_b_a_test_sms_succeeds_when_only_the_modem_port_is_saved", async () => {
@@ -115,7 +116,7 @@ describe("Alerts and delivery screen", () => {
     await user.click(screen.getByRole("button", { name: "Run SMS health check" }));
     expect(await screen.findByText("SMS health check completed.")).toBeTruthy();
     expect(screen.getByText("Android gateway health: Not configured")).toBeTruthy();
-    expect(screen.getByText("USB modem health: OK (CSQ 18)")).toBeTruthy();
+    expect(screen.getByText("USB modem health: OK (signal 18 of 31)")).toBeTruthy();
     const leadApi = createApi(memoryCore(leadWorld()).transport);
     await expect(leadApi.checkSmsHealth()).rejects.toThrow(/not_allowed/);
   });
@@ -164,7 +165,7 @@ describe("Alerts and delivery screen", () => {
   it("n_01_saves_local_alert_addresses_on_this_pc", async () => {
     const user = userEvent.setup();
     await renderApp({ path: ALERTS });
-    await screen.findByRole("heading", { level: 1, name: "Alerts and delivery" });
+    await screen.findByRole("heading", { level: 1, name: "Alerts and reminders" });
     await user.type(screen.getByLabelText("Email address"), "authority@example.test");
     await user.type(screen.getByLabelText("SMS number"), "+2348005550101");
     await user.click(screen.getByRole("button", { name: "Save alert addresses" }));
@@ -176,7 +177,7 @@ describe("Alerts and delivery screen", () => {
     const user = userEvent.setup();
     const world = sampleWorld();
     await renderApp({ world, path: ALERTS });
-    const zone = await screen.findByLabelText("Your IANA time zone");
+    const zone = await screen.findByLabelText("Your time zone");
     await user.clear(zone);
     await user.type(zone, " ");
     await user.click(screen.getByRole("button", { name: "Save alert addresses" }));

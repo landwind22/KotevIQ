@@ -17,17 +17,21 @@ describe("Operations and governance screen", () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
     await renderApp({ path: OPS });
-    expect(await screen.findByRole("heading", { level: 1, name: "Operations and governance" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Operations" })).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Critical flag: ON (full-window SMS)" }));
-    expect(await screen.findByText("Critical flag disabled.")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Critical flag: OFF" }));
-    expect(await screen.findByText("Critical flag enabled for full-window SMS escalation.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Critical tender: on" }));
+    expect(
+      await screen.findByText("This tender is no longer critical. SMS reminders run in the last 72 hours only."),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Critical tender: off" }));
+    expect(
+      await screen.findByText("This tender is critical. SMS reminders run for the whole time before the deadline."),
+    ).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Download calendar (.ics)" }));
-    expect(await screen.findByText("Calendar reminder file (.ics) exported.")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Export signed audit log" }));
-    expect(await screen.findByText("Signed hash-chained audit log exported.")).toBeTruthy();
+    expect(await screen.findByText("The calendar file was downloaded.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Download the signed audit log" }));
+    expect(await screen.findByText("The signed audit log was downloaded.")).toBeTruthy();
     expect(createUrl).toHaveBeenCalledTimes(2);
     expect(revokeUrl).toHaveBeenCalledTimes(2);
 
@@ -39,36 +43,40 @@ describe("Operations and governance screen", () => {
   it("fr_97_fr_06_c_06_answers_qa_ingests_addendum_and_updates_deadline", async () => {
     const user = userEvent.setup();
     await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
 
-    const qaInput = screen.getByLabelText("Compliance question");
+    const qaInput = screen.getByLabelText("Question");
     await user.type(qaInput, "ISO 45001");
     await user.click(screen.getByRole("button", { name: "Ask" }));
     expect(await screen.findByText(/Clause 6\.2\.1, page 21/)).toBeTruthy();
     await user.clear(qaInput);
     await user.type(qaInput, "quantum propulsion subsystem");
     await user.click(screen.getByRole("button", { name: "Ask" }));
-    expect(await screen.findByText("No matching requirement found in this tender.")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "No requirement in this tender matches the question. Try the words that the tender uses.",
+      ),
+    ).toBeTruthy();
 
     expect(screen.queryByLabelText("Document or addendum text")).toBeNull();
-    await user.click(screen.getByLabelText("Treat as addendum"));
-    await user.click(screen.getByRole("button", { name: "Choose file and ingest" }));
-    expect(await screen.findAllByText(/Extracted 1 requirement\(s\) from Addendum_1.md/)).toBeTruthy();
+    await user.click(screen.getByLabelText("This file is an addendum"));
+    await user.click(screen.getByRole("button", { name: "Choose a file and read it" }));
+    expect(await screen.findAllByText(/Addendum_1\.md was read\. Requirements found: 1\./)).toBeTruthy();
 
-    const tzInput = screen.getByLabelText("Tender IANA time zone");
+    const tzInput = screen.getByLabelText("Time zone of the tender");
     await user.clear(tzInput);
     await user.type(tzInput, "Europe/London");
     await user.click(screen.getByRole("button", { name: "Update deadline" }));
-    expect(await screen.findByText("Submission deadline updated and logged (N-02).")).toBeTruthy();
+    expect(await screen.findByText("The deadline was saved and logged.")).toBeTruthy();
   });
 
   it("c_06_shows_the_confirmed_deadline_and_reads_a_new_one_on_the_tenders_own_clock", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ path: OPS });
-    const instant = await screen.findByLabelText<HTMLInputElement>("Submission deadline");
+    const instant = await screen.findByLabelText<HTMLInputElement>("Date and time");
     // 15:00 UTC is 16:00 in Lagos, which is what the tender prints.
     expect(instant.value).toBe("2027-03-10T16:00");
-    expect(screen.getByLabelText<HTMLInputElement>("Tender IANA time zone").value).toBe("Africa/Lagos");
+    expect(screen.getByLabelText<HTMLInputElement>("Time zone of the tender").value).toBe("Africa/Lagos");
     expect(screen.getByLabelText<HTMLInputElement>("Submission method").readOnly).toBe(true);
 
     fireEvent.change(instant, { target: { value: "2027-03-12T09:30" } });
@@ -77,7 +85,7 @@ describe("Operations and governance screen", () => {
     expect(within(form).getByText(/12 Mar 2027, 09:30 GMT\+1 in Lagos/)).toBeTruthy();
     expect(within(form).getByText(/08:30.*London/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Update deadline" }));
-    await screen.findByText("Submission deadline updated and logged (N-02).");
+    await screen.findByText("The deadline was saved and logged.");
     const sent = core.calls.find((call) => call.command === "confirm_or_change_deadline");
     expect(sent?.args).toMatchObject({ deadlineMs: Date.parse("2027-03-12T08:30:00Z"), tz: "Africa/Lagos" });
     await waitFor(() => expect(instant.value).toBe("2027-03-12T09:30"));
@@ -85,11 +93,11 @@ describe("Operations and governance screen", () => {
 
   it("c_06_survives_a_deadline_typed_one_digit_at_a_time", async () => {
     await renderApp({ path: OPS });
-    const instant = await screen.findByLabelText<HTMLInputElement>("Submission deadline");
+    const instant = await screen.findByLabelText<HTMLInputElement>("Date and time");
     // What a browser reports while someone types the year 2028.
     for (const year of ["0002", "0020", "0202", "2028"]) {
       fireEvent.change(instant, { target: { value: `${year}-03-10T16:00` } });
-      expect(screen.getByRole("heading", { level: 1, name: "Operations and governance" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 1, name: "Operations" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Update deadline" })).toHaveProperty("disabled", year !== "2028");
     }
   });
@@ -98,13 +106,13 @@ describe("Operations and governance screen", () => {
     const user = userEvent.setup();
     const world = sampleWorld();
     await renderApp({ world, path: OPS });
-    const instant = await screen.findByLabelText<HTMLInputElement>("Submission deadline");
+    const instant = await screen.findByLabelText<HTMLInputElement>("Date and time");
     const save = screen.getByRole("button", { name: "Update deadline" });
     expect(save).toHaveProperty("disabled", true);
     fireEvent.change(instant, { target: { value: "2027-03-12T09:30" } });
     fireEvent.click(save);
     fireEvent.change(instant, { target: { value: "2027-03-12T10:30" } });
-    await screen.findByText("Submission deadline updated and logged (N-02).");
+    await screen.findByText("The deadline was saved and logged.");
     await waitFor(() => expect(save).toHaveProperty("disabled", false));
     expect(instant.value).toBe("2027-03-12T10:30");
     expect(world.desk.tender.confirmed?.deadline.at).toBe(Date.parse("2027-03-12T08:30:00Z"));
@@ -114,28 +122,22 @@ describe("Operations and governance screen", () => {
     if (!confirmed) throw new Error("fixture changed");
     confirmed.deadline.at = Date.parse("2027-03-12T09:30:00Z");
     await user.click(save);
-    expect(await screen.findByText("Could not update submission deadline.")).toBeTruthy();
-    expect(screen.queryByText("Submission deadline updated and logged (N-02).")).toBeNull();
+    expect(await screen.findByText("The deadline was not saved. Try again.")).toBeTruthy();
+    expect(screen.queryByText("The deadline was saved and logged.")).toBeNull();
   });
 
   it("starts every form afresh when another tender opens on the same screen", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();
     const { history } = await renderApp({ world, path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.type(screen.getByLabelText("Device IDs to remove for rotation, separated by commas"), "0192a3b4");
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
+    await user.type(screen.getByLabelText("Question"), "ISO 45001");
     const other = "0b".repeat(32);
     world.desk.tender.tender_id = other;
     world.operations.tender_id = other;
     act(() => history.push(`/tenders/${other}/operations`));
-    await waitFor(
-      () =>
-        expect(
-          screen.getByLabelText<HTMLInputElement>("Device IDs to remove for rotation, separated by commas").value,
-        ).toBe(""),
-      COLD,
-    );
-    expect(document.activeElement?.textContent).toBe("Operations and governance");
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Question").value).toBe(""), COLD);
+    expect(document.activeElement?.textContent).toBe("Operations");
   });
 
   it("fr_74_leaves_nothing_read_or_sent_before_the_lock_in_memory", async () => {
@@ -144,10 +146,10 @@ describe("Operations and governance screen", () => {
     await renderApp({ path: OPS });
     const client = mounted.mock.contexts[0] as QueryClient;
     mounted.mockRestore();
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
     await user.type(screen.getByLabelText("Set passcode (15+ characters)"), "pilot-pass-2026");
     await user.click(screen.getByRole("button", { name: "Save passcode" }));
-    await screen.findByText(/Passcode lock configured/);
+    await screen.findByText(/The passcode is set/);
     expect(
       JSON.stringify(
         client
@@ -166,9 +168,9 @@ describe("Operations and governance screen", () => {
     const world = sampleWorld();
     world.desk.tender.confirmed = null;
     await renderApp({ world, path: OPS });
-    const instant = await screen.findByLabelText<HTMLInputElement>("Submission deadline");
+    const instant = await screen.findByLabelText<HTMLInputElement>("Date and time");
     expect(instant.value).toBe("");
-    expect(screen.getByLabelText<HTMLInputElement>("Tender IANA time zone").value).toBe("");
+    expect(screen.getByLabelText<HTMLInputElement>("Time zone of the tender").value).toBe("");
     expect(screen.getByLabelText<HTMLInputElement>("Submission method").readOnly).toBe(false);
     expect(screen.getByRole("button", { name: "Confirm deadline" })).toHaveProperty("disabled", true);
   });
@@ -176,12 +178,12 @@ describe("Operations and governance screen", () => {
   it("c_06_refuses_a_time_the_clocks_skip_and_a_zone_that_does_not_exist", async () => {
     const user = userEvent.setup();
     await renderApp({ path: OPS });
-    const instant = await screen.findByLabelText("Submission deadline");
-    const zone = screen.getByLabelText("Tender IANA time zone");
+    const instant = await screen.findByLabelText("Date and time");
+    const zone = screen.getByLabelText("Time zone of the tender");
     const save = screen.getByRole("button", { name: "Update deadline" });
     await user.clear(zone);
     await user.type(zone, "Lagos time");
-    expect(await screen.findByText(/not a named IANA time zone/)).toBeTruthy();
+    expect(await screen.findByText(/does not know this time zone/)).toBeTruthy();
     expect(save).toHaveProperty("disabled", true);
 
     await user.clear(zone);
@@ -193,118 +195,6 @@ describe("Operations and governance screen", () => {
     fireEvent.change(instant, { target: { value: "2027-10-31T01:30" } });
     expect(await screen.findByText(/this time comes twice/)).toBeTruthy();
     expect(save).toHaveProperty("disabled", false);
-  });
-
-  it("uc_13_sends_the_time_of_loss_from_the_users_own_clock", async () => {
-    const user = userEvent.setup();
-    const { core } = await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.type(screen.getByLabelText("Lost PC device ID"), "0192a3b4-0000-7000-8000-000000000001");
-    await user.type(screen.getByLabelText("New Authority PC device ID"), "0192a3b4-0000-7000-8000-000000000002");
-    fireEvent.change(screen.getByLabelText("Time of loss"), { target: { value: "2026-07-20T18:15" } });
-    await user.click(screen.getByRole("button", { name: "Propose take-over" }));
-    await waitFor(() =>
-      expect(core.calls.find((call) => call.command === "take_over_proposal")?.args).toMatchObject({
-        lostAt: Date.parse("2026-07-20T17:15:00Z"),
-      }),
-    );
-    expect(await screen.findByText("This PC saw no other PC listed after the loss.")).toBeTruthy();
-  });
-
-  it("uc_13_lists_the_pcs_first_seen_after_the_loss_and_warns_about_a_clock_change", async () => {
-    const user = userEvent.setup();
-    const world = sampleWorld();
-    world.takeOverReview = ["0192a3b4-0000-7000-8000-00000000000f"];
-    await renderApp({ world, path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.type(screen.getByLabelText("Lost PC device ID"), "0192a3b4-0000-7000-8000-000000000001");
-    const lostAt = screen.getByLabelText("Time of loss");
-    const propose = screen.getByRole("button", { name: "Propose take-over" });
-    fireEvent.change(lostAt, { target: { value: "2026-03-29T01:30" } });
-    expect(await screen.findByText(/This time does not exist in London/)).toBeTruthy();
-    expect(propose).toHaveProperty("disabled", true);
-    fireEvent.change(lostAt, { target: { value: "2026-10-25T01:30" } });
-    expect(await screen.findByText(/this time comes twice/)).toBeTruthy();
-    await user.click(propose);
-    const review = await screen.findByRole("region", { name: "PCs to review" });
-    expect(review.textContent).toContain("0192a3b4-0000-7000-8000-00000000000f");
-    await expectNoAxeViolations();
-  });
-
-  it("uc_13_hands_over_only_after_the_confirmation_names_the_pc", async () => {
-    const user = userEvent.setup();
-    const { core } = await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    const device = "0192a3b4-0000-7000-8000-000000000002";
-    await user.type(screen.getByLabelText("Successor Authority PC device ID"), device);
-    const handOver = () => screen.getByRole("button", { name: "Hand over" });
-    await user.click(handOver());
-    const dialog = await screen.findByRole("alertdialog", { name: "Hand over this tender?" });
-    expect(dialog.textContent).toContain(device);
-    // The safe answer takes the focus, so Enter by habit changes nothing.
-    expect(document.activeElement?.textContent).toBe("Cancel");
-    await expectNoAxeViolations();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(core.calls.some((call) => call.command === "hand_over")).toBe(false);
-    expect(document.activeElement).toBe(handOver());
-
-    await user.click(handOver());
-    await answer(user, "Hand over");
-    await waitFor(() => expect(core.calls.some((call) => call.command === "hand_over")).toBe(true));
-  });
-
-  it("uc_13_rotates_the_tender_key_and_recovers_with_two_printed_shares", async () => {
-    const user = userEvent.setup();
-    const { core } = await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-
-    await user.type(
-      screen.getByLabelText("Device IDs to remove for rotation, separated by commas"),
-      "0192a3b4-0000-7000-8000-000000000001",
-    );
-    await user.click(screen.getByRole("button", { name: "Rotate tender key" }));
-    const question = await screen.findByRole("alertdialog", { name: "Rotate the key of this tender?" });
-    expect(question.textContent).toContain("0192a3b4-0000-7000-8000-000000000001");
-    await answer(user, "Rotate tender key");
-    expect(await screen.findByText(/Ceremony wrote event/)).toBeTruthy();
-    expect(core.calls).toContainEqual({
-      command: "rotate_key",
-      args: { tenderId: ids.tender, removed: ["0192a3b4-0000-7000-8000-000000000001"] },
-    });
-
-    const directory = new File([new Uint8Array([123, 34, 118, 34, 58, 49, 125])], "directory.json");
-    await user.upload(screen.getByLabelText("Last signed directory file"), directory);
-    await user.type(screen.getByLabelText("Old Authority fingerprint code"), "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
-    await user.type(screen.getByLabelText("First printed share"), "AAAAA-BBBBB-CCCCC-DDDDD");
-    await user.type(screen.getByLabelText("Second printed share"), "EEEEE-FFFFF-GGGGG-HHHHH");
-    await user.click(screen.getByRole("button", { name: "Recover keys" }));
-    expect(await screen.findByText("Recovered 1 key epoch(s).")).toBeTruthy();
-
-    await user.type(screen.getByLabelText("First printed share for kit change"), "AAAAA-BBBBB-CCCCC-DDDDD");
-    await user.type(screen.getByLabelText("Second printed share for kit change"), "EEEEE-FFFFF-GGGGG-HHHHH");
-    await user.click(screen.getByRole("button", { name: "Change the recovery kit" }));
-    expect(await screen.findByText("The recovery kit was changed. Print the three new shares now.")).toBeTruthy();
-    expect(screen.getByText("New share 1: AAAAA-BBBBB-CCCCC-DDDDD-EEEEE")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Rewrite recovery grants" }));
-    expect(await screen.findByText("The recovery grants were rewritten to the current kit.")).toBeTruthy();
-
-    await user.type(screen.getByLabelText("First printed share for early deletion"), "AAAAA-BBBBB-CCCCC-DDDDD");
-    await user.type(screen.getByLabelText("Second printed share for early deletion"), "EEEEE-FFFFF-GGGGG-HHHHH");
-    await user.click(screen.getByRole("button", { name: "Delete this tender" }));
-    expect(await screen.findByText("The early deletion was requested.")).toBeTruthy();
-  });
-
-  it("uc_13_grants_keys_and_reanchors", async () => {
-    const user = userEvent.setup();
-    await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.click(screen.getByRole("button", { name: "Grant the keys in use to every active PC" }));
-    expect(await screen.findByText("The keys in use were granted.")).toBeTruthy();
-    await user.type(screen.getByLabelText("First printed share for re-anchor"), "AAAAA-BBBBB-CCCCC-DDDDD");
-    await user.type(screen.getByLabelText("Second printed share for re-anchor"), "EEEEE-FFFFF-GGGGG-HHHHH");
-    await user.click(screen.getByRole("button", { name: "Re-anchor" }));
-    expect(await screen.findByText(/Ceremony wrote event/)).toBeTruthy();
   });
 
   it("refuses a lead key-ring read and an Authority key revoke", async () => {
@@ -319,15 +209,7 @@ describe("Operations and governance screen", () => {
     await expect(api.destroyLocalData({ confirm: "no" })).rejects.toThrow(/invalid/);
   });
 
-  it("refuses a directory add, a re-anchor, and a lead directory read", async () => {
-    const user = userEvent.setup();
-    await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.type(screen.getByLabelText("First printed share for re-anchor"), "short");
-    await user.type(screen.getByLabelText("Second printed share for re-anchor"), "also");
-    await user.click(screen.getByRole("button", { name: "Re-anchor" }));
-    expect(await screen.findByText("The ceremony was refused.")).toBeTruthy();
-
+  it("refuses a directory add and a lead directory read", async () => {
     const api = createApi(memoryCore(sampleWorld()).transport);
     const leadApi = createApi(memoryCore(leadWorld()).transport);
     const code = CodeSymbols.parse("4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S");
@@ -363,46 +245,26 @@ describe("Operations and governance screen", () => {
     await expect(api.markDirectoryInactive({ deviceId: ids.key.authority })).rejects.toThrow(/invalid|not_allowed/);
   });
 
-  it("uc_13_shows_a_refusal_when_a_kit_change_share_is_mistyped", async () => {
-    const user = userEvent.setup();
-    await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.type(screen.getByLabelText("First printed share for kit change"), "short");
-    await user.type(screen.getByLabelText("Second printed share for kit change"), "also");
-    await user.click(screen.getByRole("button", { name: "Change the recovery kit" }));
-    expect(await screen.findByText("The ceremony was refused.")).toBeTruthy();
-  });
-
-  it("fr_88_shows_a_refusal_when_an_early_deletion_share_is_mistyped", async () => {
-    const user = userEvent.setup();
-    await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.type(screen.getByLabelText("First printed share for early deletion"), "short");
-    await user.type(screen.getByLabelText("Second printed share for early deletion"), "also");
-    await user.click(screen.getByRole("button", { name: "Delete this tender" }));
-    expect(await screen.findByText("The ceremony was refused.")).toBeTruthy();
-  });
-
   it("fr_74_fr_10_fr_50_manages_app_lock_heritage_folders_and_success_log", async () => {
     const user = userEvent.setup();
     await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
 
     await user.click(screen.getByRole("button", { name: "Choose folder and save" }));
     expect(await screen.findByText("Chosen folder")).toBeTruthy();
-    await user.selectOptions(screen.getByLabelText("Rule"), "exclude");
+    await user.selectOptions(screen.getByLabelText("What to do with the folder"), "exclude");
     await user.click(screen.getByRole("button", { name: "Choose folder and save" }));
-    await user.click(screen.getByRole("button", { name: "Run incremental index" }));
-    expect(await screen.findAllByText(/Indexed 2 file\(s\)/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Read new and changed files" }));
+    expect(await screen.findAllByText(/Files read: 2\./)).toBeTruthy();
 
-    await user.type(screen.getByLabelText("Baseline hours"), "140");
-    await user.type(screen.getByLabelText("Actual hours"), "28");
-    await user.selectOptions(screen.getByLabelText("Final outcome"), "won");
+    await user.type(screen.getByLabelText("Usual hours"), "140");
+    await user.type(screen.getByLabelText("Hours spent"), "28");
+    await user.selectOptions(screen.getByLabelText("Outcome of this tender"), "won");
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     await answer(user, "Record outcome");
-    expect(await screen.findByText(/only Withdrawn or No bid is allowed/)).toBeTruthy();
-    await user.selectOptions(screen.getByLabelText("Final outcome"), "withdrawn");
-    await user.type(screen.getByLabelText("Debrief notes"), "Withdrawn after client scope freeze");
+    expect(await screen.findByText(/can only be Withdrawn or No bid/)).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("Outcome of this tender"), "withdrawn");
+    await user.type(screen.getByLabelText("What you learned"), "Withdrawn after client scope freeze");
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     const question = await screen.findByRole("alertdialog", { name: "Close Coastal gas pipeline looping, Lot 3 EPC?" });
     expect(question.textContent).toContain("Outcome: Withdrawn");
@@ -414,7 +276,7 @@ describe("Operations and governance screen", () => {
 
     await user.type(screen.getByLabelText("Set passcode (15+ characters)"), "pilot-pass-2026");
     await user.click(screen.getByRole("button", { name: "Save passcode" }));
-    expect(await screen.findByText(/Passcode lock configured/)).toBeTruthy();
+    expect(await screen.findByText(/The passcode is set/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Lock now" }));
     expect(await screen.findByRole("heading", { level: 1, name: "KotevIQ is locked" })).toBeTruthy();
     const unlockInput = screen.getByLabelText("Enter passcode to unlock");
@@ -453,7 +315,7 @@ describe("Operations and governance screen", () => {
     navWorld.appLockPasscode = "idle-pass-2026x";
     navWorld.operations.app_lock = { configured: true, locked: false, timeout_minutes: 10 };
     const first = await renderApp({ path: OPS, world: navWorld });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
 
     // Simulate idle timeout expiring before the 30s background poll runs, then opening a screen whose data
     // Operations has already read, so nothing but the route gate stands between the lock and the cache.
@@ -473,9 +335,9 @@ describe("Operations and governance screen", () => {
     mutWorld.appLockPasscode = "idle-pass-2026x";
     mutWorld.operations.app_lock = { configured: true, locked: false, timeout_minutes: 10 };
     const second = await renderApp({ path: OPS, world: mutWorld });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
     mutWorld.operations.app_lock.locked = true;
-    await user.click(screen.getByRole("button", { name: "Export signed audit log" }));
+    await user.click(screen.getByRole("button", { name: "Download the signed audit log" }));
     expect(await screen.findByRole("heading", { level: 1, name: "KotevIQ is locked" })).toBeTruthy();
     expect(document.querySelectorAll("main").length).toBe(1);
     expect(screen.queryByRole("navigation")).toBeNull();
@@ -491,10 +353,10 @@ describe("Operations and governance screen", () => {
     world.operations.locked_files = ["Confidential_Pricing.pdf"];
 
     const { core } = await renderApp({ path: OPS, world });
-    expect(await screen.findByText("Unencrypted volume")).toBeTruthy();
-    expect(screen.getByText("Chain integrity error")).toBeTruthy();
-    expect(screen.getByText("No in-app alerts recorded for this tender.")).toBeTruthy();
-    expect(screen.getByText(/Password-protected files skipped/)).toBeTruthy();
+    expect(await screen.findByText("Not encrypted")).toBeTruthy();
+    expect(screen.getByText("Changed or incomplete")).toBeTruthy();
+    expect(screen.getByText("No alert for this tender.")).toBeTruthy();
+    expect(screen.getByText(/because they have a password/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "operations_overview")).toBe(true);
   });
 
@@ -543,11 +405,9 @@ describe("Operations and governance screen", () => {
         tenderId,
         payload: JSON.stringify({
           set: "smoke",
-          tenders: [],
           overall: {
-            answers: { ok: 10, total: 10 },
-            mandatory_recall: { ok: 10, total: 10 },
-            decoys: { ok: 3, total: 3 },
+            mandatory_recall: { part: 10, whole: 10 },
+            decoys_not_found: { part: 3, whole: 3 },
             confident_wrong_met: 0,
           },
         }),
@@ -614,23 +474,23 @@ describe("Operations and governance screen", () => {
   it("an_03_an_09_an_19_validates_hours_renders_negative_overrun_and_records_no_bid_with_epc_metadata", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
 
-    const actualInput = screen.getByLabelText("Actual hours");
+    const actualInput = screen.getByLabelText("Hours spent");
     await user.clear(actualInput);
-    await user.selectOptions(screen.getByLabelText("Final outcome"), "no_bid");
+    await user.selectOptions(screen.getByLabelText("Outcome of this tender"), "no_bid");
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
-    expect(await screen.findByText(/Enter non-negative whole numbers/)).toBeTruthy();
+    expect(await screen.findByText(/Type whole numbers of hours/)).toBeTruthy();
     expect(core.calls.some((c) => c.command === "record_outcome_and_archive")).toBe(false);
 
-    const baselineInput = screen.getByLabelText("Baseline hours");
+    const baselineInput = screen.getByLabelText("Usual hours");
     await user.clear(baselineInput);
     await user.type(baselineInput, "40");
     await user.type(actualInput, "52");
     await user.type(screen.getByLabelText("Contract value band (optional)"), "$25M-$50M");
     await user.type(screen.getByLabelText("Currency (optional)"), "USD");
-    await user.type(screen.getByLabelText("Loss / No-Bid reason code (optional)"), "capacity");
-    await user.type(screen.getByLabelText("Debrief notes"), "Declined due to EPC vessel conflict");
+    await user.type(screen.getByLabelText("Reason, if lost or not bid (optional)"), "capacity");
+    await user.type(screen.getByLabelText("What you learned"), "Declined due to EPC vessel conflict");
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     await answer(user, "Record outcome");
 
@@ -641,12 +501,12 @@ describe("Operations and governance screen", () => {
 
   it("c_13_a_standard_build_shows_nothing_of_online_drafting_and_its_core_refuses_it", async () => {
     await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    expect(screen.queryByRole("region", { name: /Online drafting policy/ })).toBeNull();
+    await screen.findByRole("heading", { level: 1, name: "Operations" });
+    expect(screen.queryByRole("region", { name: /^Online drafting/ })).toBeNull();
     cleanup();
     await renderApp({ world: leadWorld() });
     await screen.findByRole("heading", { level: 1, name: "HSE section" });
-    expect(screen.queryByRole("region", { name: /Online Draft Assistant/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: /Draft online/ })).toBeNull();
 
     const api = createApi(memoryCore(sampleWorld()).transport);
     const verified = {
@@ -665,93 +525,42 @@ describe("Operations and governance screen", () => {
     const world = sampleWorld();
     world.modeB.readiness = "unconfigured";
     await renderApp({ path: OPS, world });
-    const panel = await screen.findByRole("region", { name: /Online drafting policy/ });
-    expect(within(panel).getByText("Not configured")).toBeTruthy();
+    const panel = await screen.findByRole("region", { name: /^Online drafting/ });
+    expect(within(panel).getByText("Not set up")).toBeTruthy();
 
-    const providerInput = within(panel).getByLabelText("Provider display name");
-    const urlInput = within(panel).getByLabelText(/Verified HTTPS endpoint/);
-    const modelInput = within(panel).getByLabelText("Model identifier");
-    const keyInput = within(panel).getByLabelText(/Provider API key/);
+    const providerInput = within(panel).getByLabelText("Name of the provider");
+    const urlInput = within(panel).getByLabelText(/Address of the service/);
+    const modelInput = within(panel).getByLabelText("Model name");
+    const keyInput = within(panel).getByLabelText(/Key from the provider/);
 
     await user.type(providerInput, "Insecure HTTP");
     await user.type(urlInput, "http://public.example.com/v1");
     await user.type(modelInput, "gpt-4o-mini");
     await user.type(keyInput, "sk-test-secret");
-    await user.click(within(panel).getByLabelText(/No-retention & no-training contract verified/));
-    await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
-    expect(await within(panel).findByText(/Could not save Mode B policy/)).toBeTruthy();
+    await user.click(within(panel).getByLabelText(/I checked the contract/));
+    await user.click(within(panel).getByRole("button", { name: "Save online drafting" }));
+    expect(await within(panel).findByText(/Online drafting was not saved/)).toBeTruthy();
 
     await user.clear(providerInput);
     await user.type(providerInput, "Zero-Retention Cloud");
     await user.clear(urlInput);
     await user.type(urlInput, "https://api.zero-retention.example/v1");
-    await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
-    expect(await within(panel).findByText(/Mode B online drafting policy updated/)).toBeTruthy();
-    expect(await within(panel).findByText("Verified & ready")).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Save online drafting" }));
+    expect(await within(panel).findByText(/Online drafting was saved/)).toBeTruthy();
+    expect(await within(panel).findByText("Ready")).toBeTruthy();
 
-    await user.click(within(panel).getByLabelText(/Lock installation to Mode A/));
-    await user.click(within(panel).getByRole("button", { name: "Save Mode B policy" }));
-    expect(await within(panel).findByText("Locked to Mode A (local only)")).toBeTruthy();
+    await user.click(within(panel).getByLabelText(/Never draft online/));
+    await user.click(within(panel).getByRole("button", { name: "Save online drafting" }));
+    expect(await within(panel).findByText("Off for this PC")).toBeTruthy();
     await expectNoAxeViolations();
   });
 
-  it("fr_87_fr_91_fr_93_fr_94_fr_96_the_operations_screen_runs_the_remaining_authority_actions", async () => {
-    const user = userEvent.setup();
-    const { core } = await renderApp({ path: OPS });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-
-    await user.click(screen.getByRole("button", { name: "Hide With authority from team keys" }));
-    expect(await screen.findByText("Team keys see Published")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Draft win themes from this record" }));
-    expect(await screen.findByText("ISO 14001 certificate is on file for this yard.")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Check layout against the tender" }));
-    expect(await screen.findByText(/page_limit/)).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Choose and install a signed library bundle" }));
-    expect(await screen.findByText(/Library version 3 is installed/)).toBeTruthy();
-    expect(screen.getByText(/CC-BY-4.0/)).toBeTruthy();
-
-    await user.type(screen.getByLabelText("Mailbox search"), "pipeline");
-    await user.click(screen.getByRole("button", { name: "Choose a mailbox and search" }));
-    expect(await screen.findByText(/Pipeline IT clarifications/)).toBeTruthy();
-
-    await user.type(screen.getByLabelText("Proven Set file name"), "yard-hse-plan.pdf");
-    await user.type(screen.getByLabelText("Proven Set note"), "Use the 2025 yard plan");
-    await user.click(screen.getByRole("button", { name: "Save Proven Set item" }));
-    expect(await screen.findByText(/yard-hse-plan.pdf: Use the 2025 yard plan/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Hand over the Proven Set" }));
-    expect(core.calls.some((call) => call.command === "hand_over_proven_set")).toBe(true);
-    expect(core.calls.some((call) => call.command === "install_library_file")).toBe(true);
-    expect(core.calls.every((call) => call.args === undefined || !("path" in (call.args ?? {})))).toBe(true);
-
-    await user.click(screen.getByRole("button", { name: "Show With authority to team keys" }));
-    expect(await screen.findByText("Team keys see With authority")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Recurring phrases from closed tenders" }));
-    expect(await screen.findByText("Learning starts after ten closed tenders.")).toBeTruthy();
-  });
-
-  it("fr_51_learning_lists_recurring_phrases_after_ten_closed_tenders", async () => {
-    const user = userEvent.setup();
-    const world = sampleWorld();
-    world.gaps = {
-      withAuthorityVisible: true,
-      library: { version: 0, sources: [] },
-      proven: [],
-      archive: [],
-      closedCount: 10,
-    };
-    await renderApp({ path: OPS, world });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    await user.click(screen.getByRole("button", { name: "Recurring phrases from closed tenders" }));
-    expect(await screen.findByText(/kickoff/)).toBeTruthy();
-  });
-
-  it("refuses remaining gap commands for a lead and an empty proven set", async () => {
+  it("refuses the tools for a lead and the hand-over of an empty list", async () => {
     const api = createApi(memoryCore(sampleWorld()).transport);
     const leadApi = createApi(memoryCore(leadWorld()).transport);
     const tenderId = TenderId.parse(ids.tender);
+    const newDirectory = new Uint8Array([123, 125]).buffer;
+    const newCode = "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S";
     await expect(api.withAuthorityVisible()).resolves.toEqual({ visible: true });
     await expect(api.installedLibrary()).resolves.toEqual({ version: 0, sources: [] });
     await expect(api.provenSet()).resolves.toEqual({ items: [] });
@@ -769,24 +578,14 @@ describe("Operations and governance screen", () => {
     await expect(leadApi.installLibraryFile()).rejects.toThrow(/not_allowed/);
     await expect(api.saveProvenSetItem({ fileName: "", note: "no" })).rejects.toThrow(/invalid/);
     await expect(api.saveProvenSetItem({ fileName: "folder\\secret.pdf", note: "no" })).rejects.toThrow(/invalid/);
-    await expect(leadApi.handOver({ tenderId, to: ids.key.authority })).rejects.toThrow(/not_allowed/);
-    await expect(api.handOver({ tenderId, to: "" })).rejects.toThrow(/invalid/);
+    await expect(leadApi.handOver({ tenderId, newDirectory, newCode })).rejects.toThrow(/not_allowed/);
+    await expect(api.handOver({ tenderId, newDirectory, newCode: "short" })).rejects.toThrow(/code_mistyped/);
     await expect(leadApi.directoryView()).rejects.toThrow(/not_allowed/);
     await expect(leadApi.deliverKeys({ tenderId })).rejects.toThrow(/not_allowed/);
     await expect(
       leadApi.reanchor({ tenderId, firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" }),
     ).rejects.toThrow(/not_allowed/);
     await expect(api.wipeHeritageIndex()).resolves.toBe(true);
-  });
-
-  it("shows a refusal when a remaining gap command fails", async () => {
-    const user = userEvent.setup();
-    const world = sampleWorld();
-    await renderApp({ path: OPS, world });
-    await screen.findByRole("heading", { level: 1, name: "Operations and governance" });
-    world.operations.app_lock.locked = true;
-    await user.click(screen.getByRole("button", { name: "Hide With authority from team keys" }));
-    expect(await screen.findByText("The core refused this action.")).toBeTruthy();
   });
 
   it("passes axe and asks for no missing translation in English and French", async () => {

@@ -561,7 +561,7 @@ impl App {
         }
         if section.status == kotev_domain::tender::SectionStatus::WithAuthority
             && !self.actor()?.is_authority()
-            && !crate::gaps::status_visible(self)?
+            && !self.status_visible()?
         {
             section.status = kotev_domain::tender::SectionStatus::Published;
         }
@@ -1077,8 +1077,7 @@ impl App {
         let last_pass = self.lock_last_pass().clone();
         let clock_offset_minutes = (*self.lock_last_clock_offset())
             .map(|ms| i32::try_from(ms / 60_000).unwrap_or(if ms >= 0 { i32::MAX } else { i32::MIN }));
-        let store_mode =
-            if self.place.is_hosted() { "Hosted encrypted Work Pack API" } else { "Local encrypted Work Pack folder" };
+        let store_mode = if self.place.is_hosted() { "hosted_api" } else { "shared_folder" };
         let sync_integrity = SyncIntegrityView {
             n_17: last_pass.as_ref().is_some_and(|p| p.n_17),
             n_19: last_pass.as_ref().is_some_and(|p| p.n_19),

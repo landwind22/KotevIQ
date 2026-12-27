@@ -184,14 +184,7 @@ fn c_19_only_signed_files_move_to_a_new_work_pack_folder() {
     start_organisation(pc.app(), "Ngozi Eze");
     pc.app().save_notification_settings_view(Some("ngozi@example.com"), None, None, "Africa/Lagos", false).unwrap();
     pc.app().set_with_authority_visible_view(true).unwrap();
-    for (name, text) in [
-        ("payroll.json", "{}"),
-        ("alert-address-notes.json", "{}"),
-        ("proven-set-handover.json", r#"{"items":[]}"#),
-        // Whoever can write to the old folder can write this one, so the new folder gets the
-        // Authority's own setting and not what the file says.
-        ("kotev-status.json", r#"{"with_authority_status_visible":false}"#),
-    ] {
+    for (name, text) in [("payroll.json", "{}"), ("alert-address-notes.json", "{}"), ("proven-set-notes.json", "{}")] {
         std::fs::write(pc.workpack_dir.join(name), text).unwrap();
     }
     let shared = shared_folder(&root);

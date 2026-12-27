@@ -93,6 +93,14 @@ impl Pc {
         self.clock.set(now);
     }
 
+    /// A second connection to this PC's store, for a state that an earlier version left behind.
+    pub fn store(&self) -> kotev_store::Store {
+        let key = self.secrets.load(SecretName::StoreKey).unwrap().unwrap();
+        let key: [u8; 32] = key.as_slice().try_into().unwrap();
+        kotev_store::Store::open(&self.data_dir.join("kotev.db"), &key, Arc::new(kotev_testkit::fakes::FakeDigest))
+            .unwrap()
+    }
+
     /// Makes this PC a copy of `other` under this PC's own identity, as a thief does with a
     /// stolen PC.
     pub fn become_a_copy_of(&mut self, other: &mut Pc) {

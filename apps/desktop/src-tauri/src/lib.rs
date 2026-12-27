@@ -37,6 +37,7 @@ pub mod reminders;
 pub mod secrets;
 #[cfg(feature = "shell")]
 pub mod shell;
+mod team_files;
 pub mod updates;
 pub mod views;
 pub mod watch;

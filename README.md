@@ -230,7 +230,7 @@ What works today, and what does not:
   Nightly cargo-fuzz runs `sync_envelope`, `licence_file`, `worker_reply` and `word_writer`
   under `fuzz/`. Docling and OCR remain optional extras. Their modules say they have not run
   in the development environment.
-- **Mailbox search** reads a local `.mbox`, `.mbx` or `.pst` file. The path stays in Rust.
+- **Search a mailbox** reads a local `.mbox`, `.mbx` or `.pst` file. The path stays in Rust.
   Tests: `fr_17_a_local_mbox_archive_returns_the_matching_subject`,
   `fr_17_a_local_pst_archive_returns_the_matching_subject`,
   `fr_17_a_pst_with_only_a_compressed_rtf_body_returns_the_matching_subject`,

@@ -686,7 +686,7 @@ const SyncIntegrity = z.strictObject({
   n_19: z.boolean(),
   clock_offset_minutes: z.int().nullable(),
   succession_unchecked: z.int().min(0),
-  workpack_store_mode: NonEmptyText,
+  workpack_store_mode: z.enum(["hosted_api", "shared_folder"]),
   last_pass_failure: ErrorCode.nullable(),
   n_17_objects: z.array(z.string()),
 });
@@ -1266,6 +1266,12 @@ export const Learning = z.strictObject({
 });
 const ProvenSetItem = z.strictObject({ file_name: NonEmptyText, note: z.string() });
 export const ProvenSet = z.strictObject({ items: z.array(ProvenSetItem) });
+/** A Proven Set someone handed over. The name is null until the Authority names its holder. */
+export const HandedOver = z.strictObject({
+  person: NonEmptyText.nullable(),
+  handed_at: UtcMillis,
+  items: z.array(ProvenSetItem),
+});
 export type AuthorityStatus = z.infer<typeof AuthorityStatus>;
 export type WinDraft = z.infer<typeof WinDraft>;
 export type LayoutCheck = z.infer<typeof LayoutCheck>;
@@ -1273,6 +1279,7 @@ export type LibraryInstall = z.infer<typeof LibraryInstall>;
 export type MailHit = z.infer<typeof MailHit>;
 export type Learning = z.infer<typeof Learning>;
 export type ProvenSet = z.infer<typeof ProvenSet>;
+export type HandedOver = z.infer<typeof HandedOver>;
 export type ExportFormat = "csv" | "json";
 export type DatasetKind = "synthetic" | "pilot";
 export type MatchRatingAck = z.infer<typeof MatchRatingAck>;

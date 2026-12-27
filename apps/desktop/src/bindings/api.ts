@@ -24,6 +24,7 @@ import {
   FinalPolish,
   FingerprintCode,
   FirstRecoveryKit,
+  HandedOver,
   HeritageScope,
   HeritageSearch,
   ImportScorecardsResult,
@@ -275,7 +276,7 @@ export interface Api {
     secondShare: string;
   }): Promise<CeremonyAck>;
   rotateKey(args: { tenderId: TenderId; removed: string[] }): Promise<CeremonyAck>;
-  handOver(args: { tenderId: TenderId; to: string }): Promise<CeremonyAck>;
+  handOver(args: { tenderId: TenderId; newDirectory: ArrayBuffer; newCode: string }): Promise<CeremonyAck>;
   requestEarlyShred(args: { tenderId: TenderId; firstShare: string; secondShare: string }): Promise<CeremonyAck>;
   reanchor(args: { tenderId: TenderId; firstShare: string; secondShare: string }): Promise<CeremonyAck>;
   directoryView(): Promise<DirectoryView>;
@@ -340,7 +341,8 @@ export interface Api {
   provenSet(): Promise<ProvenSet>;
   saveProvenSetItem(args: { fileName: string; note: string }): Promise<ProvenSet>;
   handOverProvenSet(): Promise<ProvenSet>;
-  provenSetArchive(): Promise<ProvenSet[]>;
+  /** The Proven Sets that others in the team handed over, the newest first. */
+  provenSetArchive(): Promise<HandedOver[]>;
 }
 
 export class ContractError extends Error {
@@ -462,7 +464,12 @@ export function createApi(raw: Transport): Api {
     takeOverProposal: (args) => call(transport, TakeOverProposal, "take_over_proposal", args),
     takeOver: (args) => call(transport, CeremonyAck, "take_over", args),
     rotateKey: (args) => call(transport, CeremonyAck, "rotate_key", args),
-    handOver: (args) => call(transport, CeremonyAck, "hand_over", args),
+    handOver: (args) =>
+      call(transport, CeremonyAck, "hand_over", {
+        tenderId: args.tenderId,
+        newDirectory: Array.from(new Uint8Array(args.newDirectory)),
+        newCode: args.newCode,
+      }),
     requestEarlyShred: (args) => call(transport, CeremonyAck, "request_early_shred", args),
     reanchor: (args) => call(transport, CeremonyAck, "reanchor", args),
     directoryView: () => call(transport, DirectoryView, "directory_view"),
@@ -508,6 +515,6 @@ export function createApi(raw: Transport): Api {
     provenSet: () => call(transport, ProvenSet, "proven_set"),
     saveProvenSetItem: (args) => call(transport, ProvenSet, "save_proven_set_item", args),
     handOverProvenSet: () => call(transport, ProvenSet, "hand_over_proven_set"),
-    provenSetArchive: () => call(transport, z.array(ProvenSet), "proven_set_archive"),
+    provenSetArchive: () => call(transport, z.array(HandedOver), "proven_set_archive"),
   };
 }

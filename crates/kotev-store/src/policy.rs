@@ -2,13 +2,50 @@
 //! setting (FR-86).
 
 use kotev_app::ports::{LocalPolicy, PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::SectionId;
+use kotev_domain::ids::{DeviceId, SectionId};
 use kotev_domain::policy::OrgPolicy;
 use rusqlite::OptionalExtension;
 
 use crate::{Store, db, encoding_error};
 
+/// The Authority's switch for the "With authority" status (FR-87), as one signed file states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusSwitch {
+    pub signer: DeviceId,
+    /// Grows with each change that one signer makes.
+    pub serial: u32,
+    pub visible: bool,
+}
+
 impl Store {
+    /// Remembers `switch`, unless this PC holds a newer one from the same signer.
+    pub fn accept_status_switch(&self, switch: &StatusSwitch) -> PortResult<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO status_switch (id, signer_device_id, serial, visible) VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE
+                 SET signer_device_id = excluded.signer_device_id, serial = excluded.serial, visible = excluded.visible
+                 WHERE signer_device_id <> excluded.signer_device_id OR serial < excluded.serial",
+                rusqlite::params![switch.signer.to_string(), switch.serial, switch.visible],
+            )
+            .map_err(db("save the status switch"))?;
+            Ok(())
+        })
+    }
+
+    /// The newest switch from `signer` that this PC accepted.
+    pub fn status_switch(&self, signer: DeviceId) -> PortResult<Option<StatusSwitch>> {
+        self.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT serial, visible FROM status_switch WHERE signer_device_id = ?1",
+                [signer.to_string()],
+                |row| Ok(StatusSwitch { signer, serial: row.get(0)?, visible: row.get(1)? }),
+            )
+            .optional()
+            .map_err(db("read the status switch"))
+        })
+    }
+
     /// Replaces the organisation policy this PC holds.
     pub fn set_org_policy(&self, policy: &OrgPolicy) -> PortResult<()> {
         let json = serde_json::to_string(policy).map_err(|_| encoding_error())?;

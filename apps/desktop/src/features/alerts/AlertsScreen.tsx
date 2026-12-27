@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   AlertsDelivery,
@@ -11,6 +11,7 @@ import type {
   StandbyPc,
   TenderId,
 } from "../../bindings/schema";
+import { useAlertName } from "../../shared/alert-name";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant, type Language, zoneCity } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
@@ -105,19 +106,20 @@ function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language
         </div>
         <div className="flex flex-col gap-1 border border-rule bg-paper p-3 text-sm">
           <dt className="font-medium text-ink-2 text-xs">{t("alerts.integrityStore")}</dt>
-          <dd className="font-medium text-xs">{si.workpack_store_mode}</dd>
+          <dd className="font-medium text-xs">{t(`alerts.store.${si.workpack_store_mode}`)}</dd>
         </div>
       </dl>
     </Panel>
   );
 }
 
-/** Deadline reminder schedule, quiet-hours deferral, C-12 delivery log, and N-17/N-19 sync alerts. */
+/** What will be sent and what was sent first, then where it goes, then the servers that send it. */
 export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
   const session = useSession();
+  const alertName = useAlertName();
 
   const [channelFilter, setChannelFilter] = useState<ScheduledAlert["channel"] | "all">("all");
   const [statusFilter, setStatusFilter] = useState<ScheduledAlert["status"] | "all">("all");
@@ -150,20 +152,6 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
       </header>
 
       <Countdown deadline={alerts.deadline} userZone={session.time_zone} />
-
-      <NotificationSettingsPanel />
-
-      {session.role === "authority" && <SmsSwitchPanel />}
-      {session.role === "authority" && <StandbyPcPanel />}
-      {session.role === "authority" && <RouteSettingsPanel />}
-
-      <div className="border border-rule-strong bg-sheet px-4 py-2.5 text-ink-2 text-sm">
-        <p className="max-w-[var(--prose-measure)]">
-          {t("alerts.quietPolicy", { start: alerts.quiet_hours_start, end: alerts.quiet_hours_end })}
-        </p>
-      </div>
-
-      <IntegrityPanel alerts={alerts} lng={lng} />
 
       <Panel
         title={t("alerts.scheduleTitle")}
@@ -198,6 +186,9 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
           </div>
         }
       >
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">
+          {t("alerts.quietPolicy", { start: alerts.quiet_hours_start, end: alerts.quiet_hours_end })}
+        </p>
         {filteredSchedule.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("alerts.noSchedule")}</p>
         ) : (
@@ -228,8 +219,10 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
                   className={`border-rule border-b align-top ${slot.status === "failed" ? "bg-nogo-wash" : ""}`}
                 >
                   <th scope="row" className={ROW_TH_CLASS}>
-                    <span className="font-mono font-semibold text-xs">{slot.code}</span>
-                    <p className="font-normal">{slot.label}</p>
+                    <span className="block">{alertName(slot.code)}</span>
+                    <span lang="en" className="block font-normal text-ink-2 text-xs">
+                      {slot.label}
+                    </span>
                   </th>
                   <td className={`${TD_CLASS} text-xs`}>
                     <div className="flex flex-col gap-0.5">
@@ -317,8 +310,8 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
                   <td className={`${TD_CLASS} text-xs`}>
                     {formatInstant(attempt.attempted_at, session.time_zone, lng)}
                   </td>
-                  <th scope="row" className={`${ROW_TH_CLASS} font-mono text-xs`}>
-                    {attempt.code}
+                  <th scope="row" className={ROW_TH_CLASS}>
+                    {alertName(attempt.code)}
                   </th>
                   <td className={`${TD_CLASS} whitespace-nowrap`}>{t(`alerts.channel.${attempt.channel}`)}</td>
                   <td className={TD_CLASS}>{attempt.recipient_person}</td>
@@ -334,6 +327,18 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
           </DataTable>
         )}
       </Panel>
+
+      <IntegrityPanel alerts={alerts} lng={lng} />
+
+      <NotificationSettingsPanel />
+
+      {session.role === "authority" && (
+        <>
+          <SmsSwitchPanel />
+          <StandbyPcPanel />
+          <RouteSettingsPanel />
+        </>
+      )}
     </div>
   );
 }
@@ -388,36 +393,38 @@ function NotificationSettingsPanel() {
         }}
         className="flex flex-col gap-3"
       >
-        <Field label={t("alerts.emailLabel")}>
-          <TextInput
-            type="email"
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.pushLabel")}>
-          <TextInput
-            type="text"
-            spellCheck={false}
-            value={push}
-            onChange={(e) => setPush(e.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.smsLabel")}>
-          <TextInput
-            type="tel"
-            autoComplete="tel"
-            value={sms}
-            onChange={(e) => setSms(e.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.zoneLabel")}>
-          <ZoneInput value={zone} onChange={(e) => setZone(e.target.value)} className="w-full" />
-        </Field>
+        <div className="grid items-end gap-3 sm:grid-cols-2">
+          <Field label={t("alerts.emailLabel")}>
+            <TextInput
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full"
+            />
+          </Field>
+          <Field label={t("alerts.pushLabel")}>
+            <TextInput
+              type="text"
+              spellCheck={false}
+              value={push}
+              onChange={(e) => setPush(e.target.value)}
+              className="w-full"
+            />
+          </Field>
+          <Field label={t("alerts.smsLabel")}>
+            <TextInput
+              type="tel"
+              autoComplete="tel"
+              value={sms}
+              onChange={(e) => setSms(e.target.value)}
+              className="w-full"
+            />
+          </Field>
+          <Field label={t("alerts.zoneLabel")}>
+            <ZoneInput value={zone} onChange={(e) => setZone(e.target.value)} className="w-full" />
+          </Field>
+        </div>
         <CheckboxField label={t("alerts.bidManagerLabel")} checked={bidManager} onChange={setBidManager} />
         <Button type="submit" disabled={save.isPending}>
           {t("alerts.saveSettings")}
@@ -500,7 +507,10 @@ function StandbyPcPanel() {
           <option value="">{t("alerts.standbyNone")}</option>
           {candidates.map((row) => (
             <option key={row.device_id} value={row.device_id}>
-              {t(`role.${row.role}`)} {row.fingerprint_code}
+              {t("alerts.standbyPerson", {
+                person: row.person ?? row.fingerprint_code,
+                role: t(`role.${row.role}`),
+              })}
             </option>
           ))}
         </SelectInput>
@@ -536,6 +546,15 @@ function presetKeyFor(order: readonly SmsRouteKind[]): SmsOrderPresetKey {
 function orderForPreset(key: string): SmsRouteKind[] {
   const preset = SMS_ORDER_PRESETS.find((item) => item.key === key) ?? SMS_ORDER_PRESETS[0];
   return [...preset.order];
+}
+
+function RouteGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-2 font-semibold text-sm">{title}</legend>
+      <div className="grid items-end gap-3 sm:grid-cols-2">{children}</div>
+    </fieldset>
+  );
 }
 
 function RouteSettingsPanel() {
@@ -629,6 +648,7 @@ function RouteSettingsPanel() {
   const health = routes.sms_health;
   return (
     <Panel title={t("alerts.routesTitle")}>
+      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("alerts.routesBody")}</p>
       <form
         className="flex flex-col gap-3"
         onSubmit={(event: FormEvent) => {
@@ -636,80 +656,86 @@ function RouteSettingsPanel() {
           save.mutate();
         }}
       >
-        <Field label={t("alerts.smtpHostLabel")}>
-          <TextInput value={smtpHost} onChange={(event) => setSmtpHost(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.smtpPortLabel")}>
-          <TextInput
-            type="number"
-            min={1}
-            max={65535}
-            value={smtpPort}
-            onChange={(event) => setSmtpPort(event.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.smtpUserLabel")}>
-          <TextInput value={smtpUser} onChange={(event) => setSmtpUser(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.smtpPassLabel")}>
-          <TextInput
-            type="password"
-            autoComplete="off"
-            value={smtpPass}
-            onChange={(event) => setSmtpPass(event.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.smtpFromLabel")}>
-          <TextInput value={smtpFrom} onChange={(event) => setSmtpFrom(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.ntfyUrlLabel")}>
-          <TextInput value={ntfyUrl} onChange={(event) => setNtfyUrl(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.ntfyTokenLabel")}>
-          <TextInput
-            type="password"
-            autoComplete="off"
-            value={ntfyToken}
-            onChange={(event) => setNtfyToken(event.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.smsUrlLabel")}>
-          <TextInput value={smsUrl} onChange={(event) => setSmsUrl(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.smsUserLabel")}>
-          <TextInput value={smsUser} onChange={(event) => setSmsUser(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.smsPassLabel")}>
-          <TextInput
-            type="password"
-            autoComplete="off"
-            value={smsPass}
-            onChange={(event) => setSmsPass(event.target.value)}
-            className="w-full"
-          />
-        </Field>
-        <Field label={t("alerts.modemPortLabel")}>
-          <TextInput value={modemPort} onChange={(event) => setModemPort(event.target.value)} className="w-full" />
-        </Field>
-        <Field label={t("alerts.smsOrderLabel")}>
-          <SelectInput
-            value={smsOrderPreset}
-            onChange={(event) => setSmsOrderPreset(event.target.value)}
-            className="w-full"
-          >
-            {SMS_ORDER_PRESETS.map((preset) => (
-              <option key={preset.key} value={preset.key}>
-                {t(preset.labelKey)}
-              </option>
-            ))}
-          </SelectInput>
-        </Field>
+        <RouteGroup title={t("alerts.routesEmail")}>
+          <Field label={t("alerts.smtpHostLabel")}>
+            <TextInput value={smtpHost} onChange={(event) => setSmtpHost(event.target.value)} className="w-full" />
+          </Field>
+          <Field label={t("alerts.smtpPortLabel")}>
+            <TextInput
+              type="number"
+              min={1}
+              max={65535}
+              value={smtpPort}
+              onChange={(event) => setSmtpPort(event.target.value)}
+              className="w-full"
+            />
+          </Field>
+          <Field label={t("alerts.smtpUserLabel")}>
+            <TextInput value={smtpUser} onChange={(event) => setSmtpUser(event.target.value)} className="w-full" />
+          </Field>
+          <Field label={t("alerts.smtpPassLabel")}>
+            <TextInput
+              type="password"
+              autoComplete="off"
+              value={smtpPass}
+              onChange={(event) => setSmtpPass(event.target.value)}
+              className="w-full"
+            />
+          </Field>
+          <Field label={t("alerts.smtpFromLabel")}>
+            <TextInput value={smtpFrom} onChange={(event) => setSmtpFrom(event.target.value)} className="w-full" />
+          </Field>
+        </RouteGroup>
         <p className="text-ink-2 text-sm">
           {routes.smtp_password_set ? t("alerts.smtpPasswordSet") : t("alerts.smtpPasswordUnset")}
         </p>
+        <RouteGroup title={t("alerts.routesPush")}>
+          <Field label={t("alerts.ntfyUrlLabel")}>
+            <TextInput value={ntfyUrl} onChange={(event) => setNtfyUrl(event.target.value)} className="w-full" />
+          </Field>
+          <Field label={t("alerts.ntfyTokenLabel")}>
+            <TextInput
+              type="password"
+              autoComplete="off"
+              value={ntfyToken}
+              onChange={(event) => setNtfyToken(event.target.value)}
+              className="w-full"
+            />
+          </Field>
+        </RouteGroup>
+        <RouteGroup title={t("alerts.routesSms")}>
+          <Field label={t("alerts.smsUrlLabel")}>
+            <TextInput value={smsUrl} onChange={(event) => setSmsUrl(event.target.value)} className="w-full" />
+          </Field>
+          <Field label={t("alerts.smsUserLabel")}>
+            <TextInput value={smsUser} onChange={(event) => setSmsUser(event.target.value)} className="w-full" />
+          </Field>
+          <Field label={t("alerts.smsPassLabel")}>
+            <TextInput
+              type="password"
+              autoComplete="off"
+              value={smsPass}
+              onChange={(event) => setSmsPass(event.target.value)}
+              className="w-full"
+            />
+          </Field>
+          <Field label={t("alerts.modemPortLabel")}>
+            <TextInput value={modemPort} onChange={(event) => setModemPort(event.target.value)} className="w-full" />
+          </Field>
+          <Field label={t("alerts.smsOrderLabel")}>
+            <SelectInput
+              value={smsOrderPreset}
+              onChange={(event) => setSmsOrderPreset(event.target.value)}
+              className="w-full"
+            >
+              {SMS_ORDER_PRESETS.map((preset) => (
+                <option key={preset.key} value={preset.key}>
+                  {t(preset.labelKey)}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+        </RouteGroup>
         <Button type="submit" disabled={save.isPending}>
           {t("alerts.saveRoutes")}
         </Button>

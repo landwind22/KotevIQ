@@ -2,7 +2,7 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ExportFormat, PilotMetrics, TenderId } from "../../bindings/schema";
-import { useApi } from "../../shared/core";
+import { useApi, useSession } from "../../shared/core";
 import {
   asLanguage,
   formatCount,
@@ -21,6 +21,7 @@ import { AlertIcon, BlockedIcon, GoIcon, LockIcon, NoGoIcon } from "../../shared
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { ImportEvalReport } from "./ImportEvalReport";
 
 function downloadBundle(filename: string, mime: string, content: string) {
   const blob = new Blob([content], { type: mime });
@@ -436,6 +437,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
+  const isAuthority = useSession().role === "authority";
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -581,11 +583,13 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
             </tr>
           </thead>
           <tbody>
-            {metrics.benchmark_runs.map((run) => (
-              <BenchmarkRunRow key={`${run.fixture_id}-${run.measured_on}`} run={run} lng={lng} />
+            {metrics.benchmark_runs.map((run, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: rows hold no state, and one report can be imported twice.
+              <BenchmarkRunRow key={index} run={run} lng={lng} />
             ))}
           </tbody>
         </DataTable>
+        {isAuthority && <ImportEvalReport tenderId={tenderId} />}
       </Panel>
 
       <Panel title={t("pilot.modelsTitle")}>
