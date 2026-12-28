@@ -28,7 +28,7 @@ it.
 | [ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md) | Pin the Authority's key on each PC by a code two people compare | accepted | delegated |
 | [ADR-0016](ADR-0016-distribute-the-device-directory-through-the-work-pack.md) | Send the signed device directory through the Work Pack, one immutable object per serial | accepted; amended by ADR-0046 | delegated |
 | [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted; public-log restriction superseded by ADR-0058 | delegated |
-| [ADR-0018](ADR-0018-code-ownership-until-a-founders-team-exists.md) | Name the repository owner as code owner until a second reviewer's account is added | accepted | delegated |
+| [ADR-0018](ADR-0018-code-ownership-until-a-founders-team-exists.md) | Name the repository owner as code owner until a second reviewer's account is added | superseded by ADR-0079 | delegated |
 | [ADR-0019](ADR-0019-keyword-search-until-a-permissive-embedding-model-is-pinned.md) | Ship keyword search only until a permissively licensed embedding model is benchmarked and pinned | superseded by ADR-0057 | lead, not reviewed |
 | [ADR-0020](ADR-0020-protect-local-secrets-with-the-os-data-protection-apis.md) | Protect the database key and the device identity with the operating system's own APIs | accepted; "no Linux implementation" replaced by ADR-0036 | lead, not reviewed |
 | [ADR-0021](ADR-0021-licence-exceptions-accepted.md) | Accept five licences outside the specification's allow-list, each for a named reason | accepted | lead, not reviewed |
@@ -89,6 +89,7 @@ it.
 | [ADR-0076](ADR-0076-only-the-two-who-run-the-bid-call-the-ais-work-wrong-and-an-open-flag-holds-the-release.md) | Only the two who run the bid call the AI's work wrong, and an open flag holds the release | accepted | the client; details not reviewed |
 | [ADR-0077](ADR-0077-our-own-quality-and-the-buyers-verdict-are-learned-from-apart-by-counting-on-the-pc.md) | Our own quality and the buyer's verdict are learned from apart, by counting on the PC | accepted | the client; details not reviewed |
 | [ADR-0078](ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md) | The Bid Manager can offer a passage from the own files, and a draft rests on it first | accepted | the client; details not reviewed |
+| [ADR-0079](ADR-0079-two-accounts-own-every-path.md) | Name landwind22 and mpairwe7 as code owners of every path | accepted | owner |
 
 ## Write a new record
 
