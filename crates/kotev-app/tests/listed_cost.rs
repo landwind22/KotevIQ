@@ -46,6 +46,7 @@ fn seconds_to_list(k: u32) -> f64 {
         readiness: &readiness,
         audit: &[],
         held_at: world.now,
+        pages: None,
     };
     pc.store.commit(commit).unwrap();
     let listing: BTreeSet<EventId> = events.iter().map(|e| e.meta.event_id).collect();

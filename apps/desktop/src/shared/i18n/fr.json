@@ -761,13 +761,24 @@
     },
     "intake": {
       "title": "Documents de l’appel d’offres",
-      "addendumToggle": "Ce fichier est un avenant",
-      "submitButton": "Choisir un fichier et le lire",
+      "addendumToggle": "Ces fichiers sont des avenants",
+      "addendumHint": "Un avenant modifie le document principal de l’appel d’offres. KotevIQ lit les avenants dans l’ordre de leurs noms de fichier, car un avenant peut en remplacer un plus ancien.",
+      "addendumNeedsMain": "Lisez d’abord le document principal de l’appel d’offres. Un avenant modifie les clauses de ce document.",
+      "submitButton": "Choisir des fichiers et les lire",
+      "outcomes": "Fichiers lus",
       "ingestedNotice": "{{fileName}} a été lu. Exigences trouvées : {{added}}. Exigences remplacées : {{superseded}}.",
-      "reading": "Lecture du fichier en cours. Un long PDF peut prendre plusieurs minutes. Vous pouvez continuer à travailler.",
+      "addendumRead": "{{fileName}} a été lu comme avenant. Exigences trouvées : {{added}}. Exigences remplacées : {{superseded}}.",
+      "reading": "Lecture du fichier {{n}} sur {{total}} : {{fileName}}. Un long PDF peut prendre plusieurs minutes. Vous pouvez continuer à travailler.",
       "unreadable_one": "{{n}} page n’a pas pu être lue : ses exigences manquent. Vérifiez-la à la main.",
       "unreadable_other": "{{n}} pages n’ont pas pu être lues : leurs exigences manquent. Vérifiez-les à la main.",
-      "failed": "Le fichier n’a pas été lu. Vérifiez qu’il s’ouvre sur ce PC sans mot de passe, puis réessayez."
+      "dialogFailed": "La sélection de fichiers ne s’est pas ouverte. Réessayez.",
+      "problem": {
+        "already_added": "{{fileName}} est déjà ajouté à cet appel d’offres. Il n’a pas été relu.",
+        "file_not_opened": "{{fileName}} n’a pas été lu. Il a un mot de passe, ou ce PC ne laisse pas KotevIQ l’ouvrir. Enregistrez une copie sans mot de passe, puis choisissez cette copie.",
+        "file_type_not_read": "{{fileName}} n’a pas été lu. KotevIQ ne peut pas lire ce type de fichier ici. Les fichiers texte et Markdown fonctionnent toujours. Les fichiers PDF et Office demandent l’application installée avec son lecteur de documents.",
+        "refused": "{{fileName}} n’a pas été lu. L’offre a été remise : cet appel d’offres ne prend plus de documents.",
+        "failed": "{{fileName}} n’a pas été lu. Vérifiez qu’il s’ouvre sur ce PC et qu’il n’est pas vide, puis choisissez-le de nouveau."
+      }
     },
     "deadline": {
       "title": "Échéance de dépôt",

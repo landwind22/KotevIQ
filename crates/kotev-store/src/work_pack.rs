@@ -11,7 +11,7 @@ use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::keys::SHREDDED;
-use crate::{Store, audit, db, encoding_error, project, shred};
+use crate::{Store, archive, audit, db, encoding_error, project, shred};
 
 impl WorkPackStore for Store {
     fn events(&self, workpack_id: WorkpackId) -> PortResult<Vec<RecordedEvent>> {
@@ -29,7 +29,8 @@ impl WorkPackStore for Store {
         self.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a commit"))?;
             tx.pragma_update(None, "defer_foreign_keys", true).map_err(db("defer foreign keys"))?;
-            if !commit.new_events.is_empty() && shred::tombstone(&tx, commit.workpack_id)?.is_some() {
+            let writes_content = !commit.new_events.is_empty() || commit.pages.is_some();
+            if writes_content && shred::tombstone(&tx, commit.workpack_id)?.is_some() {
                 return Err(SHREDDED);
             }
             for event in commit.new_events {
@@ -45,6 +46,9 @@ impl WorkPackStore for Store {
                 }
             }
             project::write(&tx, commit.workpack_id, &commit.fold.state, commit.readiness)?;
+            if let Some(pages) = &commit.pages {
+                archive::keep_pages(&tx, commit.workpack_id, pages)?;
+            }
             for entry in commit.audit {
                 audit::append(&tx, self.digest.as_ref(), entry.clone())?;
             }

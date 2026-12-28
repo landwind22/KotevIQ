@@ -48,6 +48,7 @@ const COMMANDS: &[&str] = &[
     "record_outcome",
     "toggle_critical_flag",
     "app_lock_action",
+    "choose_tender_files",
     "ingest_tender_file",
     "with_authority_visible",
     "set_with_authority_visible",

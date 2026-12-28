@@ -4,15 +4,19 @@
 //! models and the audit entry are written together or not at all. Retries are safe because
 //! the store skips an `event_id` it already holds, and an event's name is the hash of its
 //! content, so a name it holds is this very event.
+//!
+//! The read models come from the events that were read before the commit. So one path at a time goes from reading
+//! them to the commit. Otherwise a sync that lands between the two would be missing from every screen until the next
+//! write.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kotev_domain::DomainError;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
-    Draft, EventBody, KeyEpochRotated, RecordedEvent, ShredConfirmed, ShredReason, TakeOver, TenderCreated,
-    TenderShredRequested,
+    DocumentAdded, Draft, EventBody, KeyEpochRotated, RecordedEvent, RequirementsExtracted, ShredConfirmed,
+    ShredReason, TakeOver, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
 use kotev_domain::ids::{Attestation, DeviceId, EventId, KeyCommitment, WorkpackId};
@@ -25,7 +29,7 @@ use thiserror::Error;
 use crate::bus::{Bus, Notice};
 use crate::ports::{
     Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, OwnHistory, PortError, PortErrorKind,
-    ReadinessCalculator, WorkPackStore,
+    ReadinessCalculator, TenderPages, WorkPackStore,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -170,6 +174,7 @@ pub struct ReceiveReport {
 pub struct WorkPackService {
     deps: Deps,
     bus: Bus,
+    writing: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for WorkPackService {
@@ -181,9 +186,25 @@ impl std::fmt::Debug for WorkPackService {
 /// What [`WorkPackService::take_over`] asks of the fold that includes the take-over.
 type Sealable<'a> = &'a dyn Fn(&Fold) -> Result<(), AppError>;
 
+/// What one commit adds to the store.
+#[derive(Clone, Copy)]
+struct Written<'a> {
+    new_events: &'a [RecordedEvent],
+    audit: &'a [AuditEntry],
+    pages: Option<TenderPages<'a>>,
+    /// Written on this PC, so it is uploaded.
+    local: bool,
+}
+
 impl WorkPackService {
     pub fn new(deps: Deps, bus: Bus) -> Self {
-        Self { deps, bus }
+        Self { deps, bus, writing: Arc::default() }
+    }
+
+    /// Hold it from reading the events of a Work Pack to committing what follows from them.
+    fn one_writer(&self) -> MutexGuard<'_, ()> {
+        // It guards no data, so a writer that panicked left nothing half done here.
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The current state of a Work Pack, for queries. A Work Pack this PC has shredded has
@@ -263,6 +284,7 @@ impl WorkPackService {
         {
             return Err(AppError::SectionPrivate);
         }
+        let _writing = self.one_writer();
         if self.deps.store.shredded(workpack_id)?.is_some() {
             return Err(DomainError::Shredded.into());
         }
@@ -316,7 +338,8 @@ impl WorkPackService {
             }
             sealable(&after)?;
         }
-        let written = self.commit_local(events, &before, event)?;
+        let written = event.meta.event_id;
+        self.commit_local(workpack_id, events, &before, vec![event], None)?;
         if reanchor {
             self.deps.own_history.record_listed(workpack_id, None)?;
         }
@@ -664,36 +687,73 @@ impl WorkPackService {
         let event = self.deps.names.name_creation(draft);
         let workpack_id = event.meta.workpack_id;
         before_commit(workpack_id)?;
-        self.commit_local(Vec::new(), &Fold::default(), event)?;
+        self.commit_local(workpack_id, Vec::new(), &Fold::default(), vec![event], None)?;
         Ok(workpack_id)
     }
 
-    /// Commits one event written on this PC after `events`, with its audit entry.
+    /// Adds a tender document with its page texts and the requirements read from it, all or nothing. Its hash is
+    /// known once it is added, so a document that was stored without them could never be added again.
+    pub fn add_document(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        document: DocumentAdded,
+        read: RequirementsExtracted,
+        pages: &[(u32, String)],
+    ) -> Result<(), AppError> {
+        let _writing = self.one_writer();
+        if self.deps.store.shredded(workpack_id)?.is_some() {
+            return Err(DomainError::Shredded.into());
+        }
+        let events = self.deps.store.events(workpack_id)?;
+        let before = Fold::of(&events);
+        self.own_history_holds(workpack_id, actor.device_id, &events, &before, false)?;
+        let named = |fold: &Fold, body| -> Result<RecordedEvent, AppError> {
+            let draft = fold.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
+            Ok(self.deps.names.name(draft))
+        };
+        let pages = TenderPages { doc_id: document.doc_id, pages };
+        let mut new_events = vec![named(&before, EventBody::DocumentAdded(document))?];
+        if !read.requirements.is_empty() || !read.superseded.is_empty() {
+            let with_document = Fold::of(events.iter().chain(&new_events));
+            new_events.push(named(&with_document, EventBody::RequirementsExtracted(read))?);
+        }
+        self.commit_local(workpack_id, events, &before, new_events, Some(pages))
+    }
+
+    /// Commits events written on this PC after `events`, each with its audit entry.
     fn commit_local(
         &self,
+        workpack_id: WorkpackId,
         mut events: Vec<RecordedEvent>,
         before: &Fold,
-        event: RecordedEvent,
-    ) -> Result<EventId, AppError> {
-        let (workpack_id, event_id) = (event.meta.workpack_id, event.meta.event_id);
-        let payload = serde_json::to_vec(&event.payload).map_err(|_| AppError::Encoding)?;
-        let audit = AuditEntry {
-            ts: event.payload.written_at,
-            actor_key_id: event.payload.author_key_id,
-            event_type: NonEmptyText::new(event.payload.body.type_name())?,
-            object_id: Some(event_id.to_string()),
-            payload_hash: self.deps.digest.sha256(&payload),
-        };
-        let take_over = matches!(event.payload.body, EventBody::TakeOver(_));
-        events.push(event);
+        new_events: Vec<RecordedEvent>,
+        pages: Option<TenderPages<'_>>,
+    ) -> Result<(), AppError> {
+        let mut audit = Vec::with_capacity(new_events.len());
+        for event in &new_events {
+            let payload = serde_json::to_vec(&event.payload).map_err(|_| AppError::Encoding)?;
+            audit.push(AuditEntry {
+                ts: event.payload.written_at,
+                actor_key_id: event.payload.author_key_id,
+                event_type: NonEmptyText::new(event.payload.body.type_name())?,
+                object_id: Some(event.meta.event_id.to_string()),
+                payload_hash: self.deps.digest.sha256(&payload),
+            });
+        }
+        let held = events.len();
+        events.extend(new_events);
         let after = Fold::of(&events);
+        let new_events = &events[held..];
         // The ceremony never writes a take-over that changes nothing on any PC.
-        if take_over && after.verdict(event_id).is_none_or(|j| j.verdict.is_err()) {
+        let changes_nothing = |event: &RecordedEvent| {
+            matches!(event.payload.body, EventBody::TakeOver(_))
+                && after.verdict(event.meta.event_id).is_none_or(|judged| judged.verdict.is_err())
+        };
+        if new_events.iter().any(changes_nothing) {
             return Err(DomainError::NotSequencer.into());
         }
-        let new_events = &events[events.len() - 1..];
-        self.commit(workpack_id, new_events, true, before, &after, &[audit])?;
-        Ok(event_id)
+        self.commit(workpack_id, before, &after, Written { new_events, audit: &audit, pages, local: true })
     }
 
     /// Takes in events the sync adapter has already verified and decrypted, and commits the
@@ -704,6 +764,7 @@ impl WorkPackService {
     ///
     /// A Work Pack this PC has shredded takes nothing.
     pub fn receive(&self, workpack_id: WorkpackId, incoming: Vec<RecordedEvent>) -> Result<ReceiveReport, AppError> {
+        let _writing = self.one_writer();
         if self.deps.store.shredded(workpack_id)?.is_some() {
             return Ok(ReceiveReport::default());
         }
@@ -727,7 +788,8 @@ impl WorkPackService {
         let first_new = events.len();
         events.extend(fresh);
         let after = Fold::of(&events);
-        self.commit(workpack_id, &events[first_new..], false, &before, &after, &[])?;
+        let written = Written { new_events: &events[first_new..], audit: &[], pages: None, local: false };
+        self.commit(workpack_id, &before, &after, written)?;
 
         let stored: Vec<EventId> = events[first_new..].iter().map(|e| e.meta.event_id).collect();
         let is_new = |id: &EventId| stored.contains(id);
@@ -758,6 +820,7 @@ impl WorkPackService {
     /// Rewrites the read models from the stored events alone. Any projection can be dropped
     /// and rebuilt this way, and the result must equal the live state.
     pub fn rebuild(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
+        let _writing = self.one_writer();
         let fold = self.view(workpack_id)?;
         let readiness = self.readiness_of(&fold)?;
         self.deps.store.commit(Commit {
@@ -768,6 +831,7 @@ impl WorkPackService {
             readiness: &readiness,
             audit: &[],
             held_at: self.deps.clock.now(),
+            pages: None,
         })?;
         Ok(())
     }
@@ -780,12 +844,11 @@ impl WorkPackService {
     fn commit(
         &self,
         workpack_id: WorkpackId,
-        new_events: &[RecordedEvent],
-        local: bool,
         before: &Fold,
         after: &Fold,
-        audit: &[AuditEntry],
+        written: Written<'_>,
     ) -> Result<(), AppError> {
+        let Written { new_events, audit, pages, local } = written;
         let was = self.readiness_of(before)?;
         let readiness = self.readiness_of(after)?;
         self.deps.store.commit(Commit {
@@ -796,6 +859,7 @@ impl WorkPackService {
             readiness: &readiness,
             audit,
             held_at: self.deps.clock.now(),
+            pages,
         })?;
 
         let event_ids = new_events.iter().map(|e| e.meta.event_id).collect();

@@ -43,6 +43,7 @@ const isOptPasscode = (value) =>
   value === null || (typeof value === "string" && value.length <= 128 && !/[\p{Cc}]/u.test(value));
 const isOptUint = (value) => value === null || (Number.isInteger(value) && value >= 0 && value <= 100_000);
 const isUint = (value) => Number.isInteger(value) && value >= 0 && value <= 100_000;
+const isFileNo = (value) => Number.isInteger(value) && value >= 1 && value <= 0xffff_ffff;
 const isMillis = (value) => Number.isSafeInteger(value);
 const isOptId = (value) => value === null || isId(value);
 const isOptSha256Hex = (value) => value === null || isSha256Hex(value);
@@ -141,7 +142,8 @@ const ARGUMENTS = {
   },
   toggle_critical_flag: { tenderId: isSha256Hex, critical: isBool },
   app_lock_action: { action: isLockAction, passcode: isOptPasscode, timeoutMinutes: isOptUint },
-  ingest_tender_file: { tenderId: isSha256Hex, amends: isOptId },
+  choose_tender_files: {},
+  ingest_tender_file: { tenderId: isSha256Hex, fileNo: isFileNo, amends: isOptId },
   with_authority_visible: {},
   set_with_authority_visible: { visible: isBool },
   organisation_names: {},

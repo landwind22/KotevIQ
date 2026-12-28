@@ -2,20 +2,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
-use kotev_app::ports::{AuditLog, OwnHistory as _, WorkPackStore};
+use kotev_app::ports::{AuditLog, OwnHistory as _, ReadinessCalculator, WorkPackStore};
 use kotev_app::{AppError, Notice, ReceiveReport};
 use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
 use kotev_domain::event::{
-    CriticalFlagSet, DocumentAdded, Draft, EventBody, OutcomeRecorded, RecordedEvent, ShredConfirmed, ShredReason,
-    TakeOver, TenderCreated, TenderShredRequested,
+    CriticalFlagSet, DocumentAdded, Draft, EventBody, OutcomeRecorded, RecordedEvent, RequirementsExtracted,
+    ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::ids::{EventId, KeyId, WorkpackId};
-use kotev_domain::readiness::Band;
+use kotev_domain::readiness::{Band, BandThresholds, TenderReadiness};
 use kotev_domain::state::TenderState;
-use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport, RequirementStatus};
+use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport, RequirementStatus, Supersession};
 use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_testkit::fakes::FakeDigest;
@@ -173,6 +174,56 @@ fn a_failed_commit_leaves_nothing_behind_and_the_retry_succeeds() {
 }
 
 #[test]
+fn fr_06_a_document_and_its_requirements_are_stored_together_or_not_at_all() {
+    let mut world = scripted();
+    let (pcs, wp) = replay(&world);
+    let (pc, actor) = (&pcs[&world.bid_manager], world.actor(world.bid_manager));
+    let document = |n: u8| DocumentAdded {
+        doc_id: id(700 + u64::from(n)),
+        file_name: text("Annex.pdf"),
+        sha256: sha(n),
+        pages: Some(1),
+        kind: DocKind::Annex,
+        readability: ReadabilityReport::default(),
+    };
+    let requirement = world.new_requirement(ReqSpec::pass_fail(world.hse_section));
+    let read = |doc: &DocumentAdded, replaced| RequirementsExtracted {
+        doc_id: doc.doc_id,
+        requirements: vec![requirement.clone()],
+        superseded: replaced,
+    };
+    let addendum = |n: u8| DocumentAdded { kind: DocKind::Addendum { addendum_no: u32::from(n) }, ..document(n) };
+    let withdraw = |doc: &DocumentAdded, req_id| RequirementsExtracted {
+        doc_id: doc.doc_id,
+        requirements: Vec::new(),
+        superseded: vec![Superseded { req_id, by: Supersession::Withdrawn }],
+    };
+    let count = || (pc.store.events(wp).unwrap().len(), pc.store.records().unwrap().len());
+    let (state, _) = pc.store.read_model(wp).unwrap();
+    let gone = state.requirements.values().find(|req| req.is_live()).unwrap().req_id;
+    pc.service.add_document(wp, &actor, addendum(73), withdraw(&addendum(73), gone), &[]).unwrap();
+    let before = count();
+
+    // A clause that no longer counts refuses the requirements, and the document with them.
+    let refused = pc.service.add_document(wp, &actor, addendum(74), withdraw(&addendum(74), gone), &[]);
+    assert_eq!(refused.unwrap_err(), AppError::Domain(DomainError::Superseded));
+    assert_eq!(count(), before);
+    pc.store.fail_next_commit();
+    let failed = pc.service.add_document(wp, &actor, document(71), read(&document(71), Vec::new()), &[]);
+    assert!(matches!(failed, Err(AppError::Port(_))), "{failed:?}");
+    assert_eq!(count(), before);
+
+    pc.service.add_document(wp, &actor, document(71), read(&document(71), Vec::new()), &[]).unwrap();
+    assert_eq!(count(), (before.0 + 2, before.1 + 2), "two events, each with its audit entry");
+    let (state, _) = pc.store.read_model(wp).unwrap();
+    assert!(state.documents.contains_key(&document(71).doc_id) && state.requirements.contains_key(&requirement.req_id));
+    // A cover letter holds no requirement, and that needs no second event.
+    let none = RequirementsExtracted { requirements: Vec::new(), ..read(&document(72), Vec::new()) };
+    pc.service.add_document(wp, &actor, document(72), none, &[]).unwrap();
+    assert_eq!(count(), (before.0 + 3, before.1 + 3));
+}
+
+#[test]
 fn fr_86_nothing_is_published_from_a_section_marked_private() {
     let mut world = scripted();
     let (pcs, wp) = replay(&world);
@@ -270,6 +321,58 @@ fn e_01_a_band_or_gate_change_raises_a_readiness_notice() {
     let changes: Vec<_> = seen.iter().filter(|n| matches!(n, Notice::ReadinessChanged { .. })).collect();
     assert_eq!(changes, [&Notice::ReadinessChanged { workpack_id: wp, band: Some(Band::Go), blocked: false }]);
     assert_eq!(seen.iter().filter(|n| matches!(n, Notice::EventsCommitted { local: true, .. })).count(), 2);
+}
+
+/// The rail, which first runs what a test gave it. A write asks for the score after it read the events and before it
+/// commits.
+#[derive(Default)]
+struct Between(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl ReadinessCalculator for Between {
+    fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness {
+        let run = self.0.lock().unwrap().take();
+        if let Some(run) = run {
+            run();
+        }
+        Rail.compute(state, bands, at)
+    }
+}
+
+/// A sync that comes while the person writes waits for the commit. If it did not, the read models would lack what it
+/// brought until the next write.
+#[test]
+fn a_sync_between_the_read_and_the_commit_of_a_write_is_in_the_read_models() {
+    let (mut world, reqs) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section)]);
+    let wp = world.events[0].meta.workpack_id;
+    let between = Arc::new(Between::default());
+    let pc = Pc::new(world.device(world.authority), world.now, 5_000_000, between.clone());
+    pc.service.receive(wp, world.events.clone()).unwrap();
+    pc.own_history.mark_pulled(wp).unwrap();
+    let held = world.events.len();
+    let not_met = World::entry(reqs[0], RequirementStatus::NotMet, vec![]);
+    world.answer(world.hse_lead, world.hse_section, vec![not_met]).unwrap();
+    let synced = world.events[held..].to_vec();
+
+    let (send, done) = mpsc::channel();
+    let service = pc.service.clone();
+    *between.0.lock().unwrap() = Some(Box::new(move || {
+        let (started, starts) = mpsc::channel();
+        std::thread::spawn(move || {
+            started.send(()).unwrap();
+            send.send(service.receive(wp, synced).map(|report| report.stored.len())).unwrap();
+        });
+        starts.recv().unwrap();
+        // Long enough for a sync that does not wait to commit first.
+        std::thread::sleep(Duration::from_millis(300));
+    }));
+    let critical = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
+    pc.service.execute(wp, &world.actor(world.authority), critical).unwrap();
+    assert_eq!(done.recv_timeout(Duration::from_secs(20)).unwrap().unwrap(), 2);
+
+    let (state, _) = pc.store.read_model(wp).unwrap();
+    assert_eq!(state, pc.service.view(wp).unwrap().state);
+    assert_eq!(state.requirements[&reqs[0]].status, RequirementStatus::NotMet);
+    assert!(state.tender.unwrap().critical);
 }
 
 fn at(millis: i64) -> UtcMillis {

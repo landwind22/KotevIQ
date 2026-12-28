@@ -42,7 +42,7 @@ describe("Operations and governance screen", () => {
 
   it("fr_97_fr_06_c_06_answers_qa_ingests_addendum_and_updates_deadline", async () => {
     const user = userEvent.setup();
-    await renderApp({ path: OPS });
+    await renderApp({ path: OPS, files: [new File(["10.1 Bidder shall provide a schedule."], "Addendum 1.md")] });
     await screen.findByRole("heading", { level: 1, name: "Operations" });
 
     const qaInput = screen.getByLabelText("Question");
@@ -59,9 +59,9 @@ describe("Operations and governance screen", () => {
     ).toBeTruthy();
 
     expect(screen.queryByLabelText("Document or addendum text")).toBeNull();
-    await user.click(screen.getByLabelText("This file is an addendum"));
-    await user.click(screen.getByRole("button", { name: "Choose a file and read it" }));
-    expect(await screen.findAllByText(/Addendum_1\.md was read\. Requirements found: 1\./)).toBeTruthy();
+    await user.click(screen.getByLabelText("These files are addenda"));
+    await user.click(screen.getByRole("button", { name: "Choose files and read them" }));
+    expect(await screen.findByText(/Addendum 1\.md was read as an addendum\. Requirements found: 1\./)).toBeTruthy();
 
     const tzInput = screen.getByLabelText("Time zone of the tender");
     await user.clear(tzInput);
@@ -301,15 +301,19 @@ describe("Operations and governance screen", () => {
     });
     await renderApp({
       path: OPS,
+      files: [new File(["The bidder shall comply."], "ITT.txt")],
       around: (transport) => async (command, args) => {
         const reply = await transport(command, args);
+        if (command === "choose_tender_files") {
+          return (reply as object[]).map((chosen) => ({ ...chosen, file_name: "ITT.pdf" }));
+        }
         if (command !== "ingest_tender_file") return reply;
         await read;
-        return { ...(reply as object), file_name: "ITT.pdf", requirements_added: 12, pages_unreadable: 2 };
+        return { ...(reply as object), requirements_added: 12, pages_unreadable: 2 };
       },
     });
-    await user.click(await screen.findByRole("button", { name: "Choose a file and read it" }));
-    expect(await screen.findByText(/A long PDF can take several minutes/)).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "Choose files and read them" }));
+    expect(await screen.findByText(/Reading file 1 of 1: ITT.pdf\. A long PDF can take several minutes/)).toBeTruthy();
     finish();
     expect(await screen.findByText(/ITT.pdf was read. Requirements found: 12/)).toBeTruthy();
     expect(
@@ -406,16 +410,23 @@ describe("Operations and governance screen", () => {
 
   it("exercises overrideRequirement, appLock status, main intake, and role refusals through createApi", async () => {
     const world = sampleWorld();
-    const api = createApi(memoryCore(world).transport);
+    const itt = new File(["11.1 Contractor shall provide noise monitoring records."], "ITT.md");
+    const api = createApi(memoryCore(world, async () => [itt]).transport);
     const tenderId = TenderId.parse(ids.tender);
     const reqId = ReqId.parse(ids.req.iso45001);
 
     const status = await api.appLockAction({ action: "status", passcode: null, timeoutMinutes: null });
     expect(status.configured).toBe(false);
 
-    const mainDoc = await api.ingestTenderFile({ tenderId, amends: null });
-    expect(mainDoc?.requirements_added).toBe(1);
-    expect(mainDoc?.file_name).toBe("ITT.md");
+    const chooseNo = async () => (await api.chooseTenderFiles())[0]?.file_no ?? 0;
+    const fileNo = await chooseNo();
+    const mainDoc = await api.ingestTenderFile({ tenderId, fileNo, amends: null });
+    expect(mainDoc.requirements_added).toBe(1);
+    expect(mainDoc.file_name).toBe("ITT.md");
+    await expect(api.ingestTenderFile({ tenderId, fileNo, amends: null })).rejects.toThrow(/not_found/);
+    await expect(api.ingestTenderFile({ tenderId, fileNo: await chooseNo(), amends: null })).rejects.toThrow(
+      /already_added/,
+    );
 
     const overridden = await api.overrideRequirement({
       tenderId,
@@ -436,7 +447,9 @@ describe("Operations and governance screen", () => {
     await expect(api.saveHeritageFolder({ allow: true })).resolves.toEqual(
       expect.arrayContaining([expect.objectContaining({ display_name: "Chosen folder" })]),
     );
-    await expect(api.ingestTenderFile({ tenderId, amends: "not-an-id" as never })).rejects.toThrow();
+    await expect(
+      api.ingestTenderFile({ tenderId, fileNo: await chooseNo(), amends: "not-an-id" as never }),
+    ).rejects.toThrow(/invalid/);
 
     const leadApi = createApi(memoryCore(leadWorld()).transport);
     await expect(leadApi.operationsOverview({ tenderId })).rejects.toThrow(/not_allowed/);

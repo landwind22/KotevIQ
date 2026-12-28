@@ -57,7 +57,8 @@ describe("the isolation hook", () => {
       }).cmd,
     ).toBe("refused_by_isolation");
     expect(
-      hook({ cmd: "ingest_tender_file", payload: { tenderId, amends: null, path: "/home/lead/itt.pdf" } }).cmd,
+      hook({ cmd: "ingest_tender_file", payload: { tenderId, fileNo: 1, amends: null, path: "/home/lead/itt.pdf" } })
+        .cmd,
     ).toBe("refused_by_isolation");
     expect(hook({ cmd: "ingest_document_text", payload: { tenderId, amends: null } }).cmd).toBe("refused_by_isolation");
     expect(hook({ cmd: "save_heritage_folder", payload: { folderPath: "/home/lead/PastBids", allow: true } }).cmd).toBe(
@@ -210,10 +211,8 @@ describe("the isolation hook", () => {
       },
       { cmd: "toggle_critical_flag", payload: { tenderId, critical: true } },
       { cmd: "app_lock_action", payload: { action: "configure", passcode: "kotev-pilot-2026", timeoutMinutes: 15 } },
-      {
-        cmd: "ingest_tender_file",
-        payload: { tenderId, amends: docId },
-      },
+      { cmd: "choose_tender_files", payload: {} },
+      { cmd: "ingest_tender_file", payload: { tenderId, fileNo: 2, amends: docId } },
       {
         cmd: "override_requirement",
         payload: { tenderId, reqId: docId, status: "met", reason: "Verified signed original" },

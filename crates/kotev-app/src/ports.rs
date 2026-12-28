@@ -10,7 +10,7 @@ use std::fmt;
 use kotev_domain::audit::{AuditEntry, AuditRecord};
 use kotev_domain::event::{Draft, RecordedEvent};
 use kotev_domain::fold::Fold;
-use kotev_domain::ids::{DeviceId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::{BandThresholds, TenderReadiness};
@@ -116,6 +116,15 @@ pub struct Commit<'a> {
     pub audit: &'a [AuditEntry],
     /// This PC's clock now. A new event keeps it as the moment this PC first held it.
     pub held_at: UtcMillis,
+    /// The page texts of a document that one of these events adds.
+    pub pages: Option<TenderPages<'a>>,
+}
+
+/// The texts of a tender document by page number. They stay on this PC and never sync.
+#[derive(Debug, Clone, Copy)]
+pub struct TenderPages<'a> {
+    pub doc_id: DocId,
+    pub pages: &'a [(u32, String)],
 }
 
 /// What stays of a Work Pack once its tender was shredded on this PC: its ID, which is the

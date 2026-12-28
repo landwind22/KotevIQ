@@ -2,8 +2,8 @@
 //!
 //! The purge runs inside the commit that applies the shred, or the first commit after the
 //! Work Pack's last event has been uploaded. In that one transaction it deletes the Work
-//! Pack's events and outbox rows, its read models, its content keys and its section files,
-//! and writes the tombstone. `secure_delete` zeroes every deleted row in its page, and the
+//! Pack's events and outbox rows, its read models, its content keys, its section files and the
+//! page texts of its documents, and writes the tombstone. `secure_delete` zeroes every deleted row in its page, and the
 //! commit then empties the write-ahead log, which still held the pages as they were. A test
 //! reads every decrypted page back and looks for the tender's title, a requirement quote
 //! and a section draft.
@@ -85,6 +85,7 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
         ("delete a shredded work pack's section files", "DELETE FROM section_file WHERE workpack_id = ?1"),
         ("delete a shredded work pack's release files", "DELETE FROM release_file WHERE tender_id = ?1"),
         ("delete a shredded work pack's envelopes", "DELETE FROM sync_envelope WHERE workpack_id = ?1"),
+        ("delete a shredded work pack's page texts", "DELETE FROM tender_page WHERE tender_id = ?1"),
         ("delete a shredded work pack's in-app alerts", "DELETE FROM in_app_alert WHERE tender_id = ?1"),
         ("delete a shredded work pack's match ratings", "DELETE FROM match_rating WHERE tender_id = ?1"),
     ] {

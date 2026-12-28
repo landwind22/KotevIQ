@@ -125,11 +125,14 @@ export function CheckboxField({
   checked,
   onChange,
   disabled,
+  describedBy,
 }: {
   label: ReactNode;
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  /** The ID of the text that explains the box, or why it is closed. */
+  describedBy?: string;
 }) {
   return (
     <label className="inline-flex min-h-[var(--control-min-h)] cursor-pointer items-center gap-2 text-ink text-sm">
@@ -137,6 +140,7 @@ export function CheckboxField({
         type="checkbox"
         checked={checked}
         disabled={disabled}
+        aria-describedby={describedBy}
         onChange={(e) => onChange(e.target.checked)}
         className="h-5 w-5 shrink-0 accent-ink"
       />

@@ -761,13 +761,24 @@
     },
     "intake": {
       "title": "Tender documents",
-      "addendumToggle": "This file is an addendum",
-      "submitButton": "Choose a file and read it",
+      "addendumToggle": "These files are addenda",
+      "addendumHint": "An addendum changes the main tender document. KotevIQ reads addenda in the order of their file names, because a later one can replace an earlier one.",
+      "addendumNeedsMain": "Read the main tender document first. An addendum changes the clauses of that document.",
+      "submitButton": "Choose files and read them",
+      "outcomes": "Files read",
       "ingestedNotice": "{{fileName}} was read. Requirements found: {{added}}. Requirements replaced: {{superseded}}.",
-      "reading": "The file is being read. A long PDF can take several minutes. You can keep working.",
+      "addendumRead": "{{fileName}} was read as an addendum. Requirements found: {{added}}. Requirements replaced: {{superseded}}.",
+      "reading": "Reading file {{n}} of {{total}}: {{fileName}}. A long PDF can take several minutes. You can keep working.",
       "unreadable_one": "{{n}} page could not be read, so its requirements are missing. Check it by hand.",
       "unreadable_other": "{{n}} pages could not be read, so their requirements are missing. Check them by hand.",
-      "failed": "The file was not read. Check that it opens on this PC without a password, then try again."
+      "dialogFailed": "The file selection did not open. Try again.",
+      "problem": {
+        "already_added": "{{fileName}} was already added to this tender, so it was not read again.",
+        "file_not_opened": "{{fileName}} was not read. It has a password, or this PC does not let KotevIQ open it. Save a copy without a password, then choose that copy.",
+        "file_type_not_read": "{{fileName}} was not read. KotevIQ cannot read this type of file here. Text and Markdown files always work. PDF and Office files need the installed app with its document reader.",
+        "refused": "{{fileName}} was not read. The bid of this tender was submitted, so it takes no more documents.",
+        "failed": "{{fileName}} was not read. Check that it opens on this PC and is not empty, then choose it again."
+      }
     },
     "deadline": {
       "title": "Submission deadline",

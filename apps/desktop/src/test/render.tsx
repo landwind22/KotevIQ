@@ -24,6 +24,7 @@ export async function renderApp({
   language = "en",
   now = SAMPLE_NOW,
   around = (transport) => transport,
+  files = [],
 }: {
   world?: MemoryWorld;
   path?: string;
@@ -31,8 +32,10 @@ export async function renderApp({
   now?: number;
   /** Stands between the interface and the core, for a test that holds or changes one answer. */
   around?: (transport: Transport) => Transport;
+  /** What the user picks each time the file selection opens. None is a cancelled selection. */
+  files?: File[];
 } = {}) {
-  const core = memoryCore(world);
+  const core = memoryCore(world, async () => files);
   const missingKeys: string[] = [];
   const history = createMemoryHistory({ initialEntries: [path] });
   const utils = render(

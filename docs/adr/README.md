@@ -82,6 +82,7 @@ it.
 | [ADR-0069](ADR-0069-the-people-who-run-the-bid-steer-its-open-work-from-the-screens-that-show-it.md) | The people who run the bid steer its open work from the screens that show it | accepted | lead, not reviewed |
 | [ADR-0070](ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md) | Final Polish drafts one suggestion at a time, from the Authority's own files | accepted | lead, not reviewed |
 | [ADR-0071](ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md) | The Authority enters the names of the organisation, and a file that holds none of them is no proof | accepted | lead, not reviewed |
+| [ADR-0072](ADR-0072-the-window-reads-chosen-tender-files-one-by-one-and-knows-each-only-by-a-number-and-a-name.md) | Read chosen tender files one by one, and give the window only a number and a name for each | accepted | delegated |
 
 ## Write a new record
 

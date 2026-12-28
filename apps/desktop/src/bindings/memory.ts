@@ -122,6 +122,8 @@ export interface MemoryWorld {
   };
   /** Set while this PC holds a recovery kit for an organisation it has not started. */
   firstKit?: string[];
+  /** What each tender file that was read here holds, so the same one is not added twice. */
+  ingestedTexts?: string[];
   place?: z.input<typeof WorkPackPlace>;
   /** What the folder picker answers: a folder's name, or null when the person cancels. */
   pickedFolder?: string | null;
@@ -757,6 +759,7 @@ const NEEDS_ENROLMENT = new Set([
   "run_heritage_index",
   "record_outcome",
   "toggle_critical_flag",
+  "choose_tender_files",
   "ingest_tender_file",
   "with_authority_visible",
   "set_with_authority_visible",
@@ -1055,6 +1058,7 @@ function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | un
 }
 
 const BEFORE_RELEASE = new Set<string>(["draft", "open", "with_authority"]);
+const BEFORE_SUBMISSION = new Set<string>([...BEFORE_RELEASE, "approved"]);
 
 function requireAuthorityBeforeRelease(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
@@ -1570,20 +1574,48 @@ function handleAppLockAction(world: MemoryWorld, args: Record<string, unknown> |
   }
 }
 
-function handleIngestDocument(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
-  const fileName = String(args?.fileName ?? "")
-    .split(/[/\\]/)
-    .pop()
-    ?.trim();
-  const text = String(args?.text ?? "").trim();
-  const amends = args?.amends ? String(args.amends) : null;
-  if (!fileName || !text) throw refusal("invalid");
+/** The words that make a line a duty, as far as the sample data goes. The Rust core has the full rules. */
+const DUTY = /\b(shall|must|doit|doivent)\b/i;
+
+/** The lock can come while a file dialog is open or a file is read (FR-74). */
+function refuseWhenLocked(world: MemoryWorld) {
+  if (world.operations.app_lock.locked) throw refusal("denied");
+}
+
+async function handleIngestFile(
+  world: MemoryWorld,
+  file: File | undefined,
+  amends: string | null,
+  nextSeq: () => number,
+) {
+  if (!file) throw refusal("not_found");
+  if (world.session.role === "department_lead") throw refusal("not_allowed");
+  if (!BEFORE_SUBMISSION.has(world.desk.tender.status)) throw refusal("refused");
+  const main = world.readinessDetail.documents.find((d) => d.doc_id === amends);
+  if (amends !== null && main?.kind !== "main") throw refusal("not_found");
+  // A browser has no document reader, so this version says so and invents nothing.
+  if (!/\.(txt|text|md|markdown)$/i.test(file.name)) throw refusal("file_type_not_read");
+  const bytes = await file.arrayBuffer().catch(() => {
+    throw refusal("file_not_opened");
+  });
+  refuseWhenLocked(world);
+  if (!BEFORE_SUBMISSION.has(world.desk.tender.status)) throw refusal("refused");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw refusal("invalid");
+  }
+  if (text.trim() === "") throw refusal("invalid");
+  world.ingestedTexts ??= [];
+  if (world.ingestedTexts.includes(text)) throw refusal("already_added");
+  world.ingestedTexts.push(text);
+  const fileName = file.name;
   const docId = id(700 + nextSeq());
-  const lines = text
+  const duties = text
     .split(/\r?\n+/)
-    .map((l) => l.trim())
-    .filter((l) => l.length >= 12);
-  const candidates = lines.length > 0 ? lines : [text];
+    .map((line) => line.trim())
+    .filter((line) => DUTY.test(line));
   const nextAddendum =
     world.readinessDetail.documents.reduce(
       (max, d) => (d.kind === "addendum" && d.addendum_no > max ? d.addendum_no : max),
@@ -1612,10 +1644,11 @@ function handleIngestDocument(world: MemoryWorld, args: Record<string, unknown> 
         },
   );
   let added = 0;
-  for (const quote of candidates.slice(0, 10)) {
+  for (const quote of duties) {
     added += 1;
+    const clause = /^(?:clause\s+)?(\d+(?:\.\d+)*)/i.exec(quote)?.[1] ?? `NEW.${added}`;
     world.desk.requirements.push(
-      req(id(800 + nextSeq()), ids.section.core, 1, `NEW.${added}`, quote, {
+      req(id(800 + nextSeq()), ids.section.core, 1, clause, quote, {
         doc_id: docId,
         status: "assigned",
       }),
@@ -2422,7 +2455,9 @@ function handleJoinWorkpack(world: MemoryWorld, args: Record<string, unknown> | 
   throw refusal("not_found");
 }
 
-export function memoryCore(world: MemoryWorld): MemoryCore {
+/** `chooseFiles` stands for the file selection. Without one, the user cancels each time. */
+export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]> = async () => []): MemoryCore {
+  const chosen = new Map<number, File>();
   const calls: MemoryCore["calls"] = [];
   let seq = 1;
   const nextSeq = () => {
@@ -2692,23 +2727,24 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
       return syncOperationsSnapshot(world);
     },
     app_lock_action: (args) => handleAppLockAction(world, args),
+    choose_tender_files: async () => {
+      const files = await chooseFiles();
+      refuseWhenLocked(world);
+      // As in the core, a new choice ends the one before it, and a cancelled dialog changes nothing.
+      if (files.length > 0) chosen.clear();
+      return files.map((file) => {
+        const fileNo = nextSeq();
+        chosen.set(fileNo, file);
+        return { file_no: fileNo, file_name: file.name };
+      });
+    },
     ingest_tender_file: (args) => {
       checkTenderId(world, args);
       const amends = args?.amends == null ? null : String(args.amends);
-      if (amends !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(amends)) {
-        throw refusal("invalid");
-      }
-      return handleIngestDocument(
-        world,
-        {
-          fileName: amends ? "Addendum_1.md" : "ITT.md",
-          amends,
-          text: amends
-            ? "Clause 10.1 Bidder shall provide an environmental monitoring schedule."
-            : "11.1 Contractor shall provide noise monitoring records.",
-        },
-        nextSeq,
-      );
+      if (amends !== null && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(amends)) throw refusal("invalid");
+      const file = chosen.get(Number(args?.fileNo));
+      chosen.delete(Number(args?.fileNo));
+      return handleIngestFile(world, file, amends, nextSeq);
     },
     override_requirement: (args) => {
       checkTenderId(world, args);
@@ -3147,9 +3183,14 @@ export function memoryCore(world: MemoryWorld): MemoryCore {
     calls.push({ command, args });
     const reply = replies[command];
     if (!reply) throw new Error(`unknown command ${command}`);
-    if (world.operations.app_lock.locked && command !== "app_lock_action") throw refusal("denied");
+    const forgetWhenLocked = () => {
+      if (world.operations.app_lock.locked) chosen.clear();
+    };
+    forgetWhenLocked();
+    if (command !== "app_lock_action") refuseWhenLocked(world);
     if (world.enrolment && NEEDS_ENROLMENT.has(command)) throw refusal("not_enrolled");
-    return structuredClone(reply(args));
+    // The lock can also come while the command runs.
+    return structuredClone(await Promise.resolve(reply(args)).finally(forgetWhenLocked));
   };
   return { transport, calls };
 }

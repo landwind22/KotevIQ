@@ -4,6 +4,7 @@
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use kotev_app::ports::{DocumentParser, ParsedDocument, ParsedPage};
@@ -26,6 +27,7 @@ use crate::retention::RetentionView;
 
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+const FILE_NOT_OPENED: CommandError = CommandError::new(ErrorCode::FileNotOpened);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HeritageScopeView {
@@ -413,7 +415,8 @@ impl App {
     }
 
     /// Reads a tender file in Rust, hashes the original bytes, and extracts requirements (FR-01, FR-02, C-19).
-    /// The reply carries the display name only. The path never leaves this function.
+    /// The reply carries the display name only. The path never leaves this function. An addendum names in `amends`
+    /// the main document that it changes.
     pub fn ingest_tender_file_view(
         &self,
         tender_id: WorkpackId,
@@ -435,14 +438,26 @@ impl App {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(CommandError::new(ErrorCode::NotFound));
             }
-            Err(_) => return Err(CommandError::new(ErrorCode::Denied)),
+            Err(_) => return Err(FILE_NOT_OPENED),
         };
         if bytes.is_empty() {
             return Err(INVALID);
         }
         let sha256 = Sha256Hex::parse(&hex::encode(Sha256::digest(&bytes))).map_err(|_| INVALID)?;
+        let _turn = self.intake.lock().unwrap_or_else(PoisonError::into_inner);
+        // The first write after a start pulls the Work Pack. It comes before the checks, or they judge an old state.
+        self.actor_after_first_pull(tender_id)?;
+        // The tender rules refuse the first two as well, but only after a long PDF was read for minutes.
+        let state = self.service.view(tender_id)?.state;
+        state.check_before_submission()?;
+        if state.documents.values().any(|document| document.sha256 == sha256) {
+            return Err(CommandError::new(ErrorCode::AlreadyAdded));
+        }
+        if amends.is_some_and(|id| !state.documents.get(&id).is_some_and(|document| document.kind == DocKind::Main)) {
+            return Err(CommandError::new(ErrorCode::NotFound));
+        }
         let (parsed, readability) = self.parse_tender_file(path, &bytes, sha256.clone())?;
-        let again = fs::read(path).map_err(|_| CommandError::new(ErrorCode::Denied))?;
+        let again = fs::read(path).map_err(|_| FILE_NOT_OPENED)?;
         let again_hash = Sha256Hex::parse(&hex::encode(Sha256::digest(&again))).map_err(|_| INVALID)?;
         if again_hash != sha256 {
             return Err(CommandError::new(ErrorCode::Conflict));
@@ -460,7 +475,7 @@ impl App {
         if let Some(worker) = self.worker_client() {
             let report = worker.preflight(path)?;
             if report.password_protected {
-                return Err(CommandError::new(ErrorCode::Denied));
+                return Err(FILE_NOT_OPENED);
             }
             let mut parsed = worker.parse(path)?;
             parsed.sha256 = sha256;
@@ -468,7 +483,7 @@ impl App {
         }
         let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
         if !matches!(ext.as_str(), "txt" | "text" | "md" | "markdown") {
-            return Err(CommandError::new(ErrorCode::Unavailable));
+            return Err(CommandError::new(ErrorCode::FileTypeNotRead));
         }
         let text = String::from_utf8(bytes.to_vec()).map_err(|_| INVALID)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);

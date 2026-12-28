@@ -152,6 +152,9 @@ struct WireError {
     _message: String,
 }
 
+pub const PASSWORD_PROTECTED: PortError = PortError::new(PortErrorKind::Denied, "the file is password-protected");
+pub const UNSUPPORTED_FORMAT: PortError = PortError::new(PortErrorKind::Invalid, "no parser reads this file type");
+
 /// Each error code in `reply.json`, its title there, and what the client reports for it.
 /// The worker's message is never passed on: a fixed context is.
 pub(crate) const ERROR_CODES: [(i64, &str, PortErrorKind, &str); 10] = [
@@ -160,9 +163,9 @@ pub(crate) const ERROR_CODES: [(i64, &str, PortErrorKind, &str); 10] = [
     (-32601, "method_not_found", PortErrorKind::Corrupt, "the worker does not know the method"),
     (-32602, "invalid_params", PortErrorKind::Invalid, "the worker refused the path"),
     (-32603, "internal_error", PortErrorKind::Unavailable, "the worker failed on this file"),
-    (-32001, "unsupported_format", PortErrorKind::Invalid, "no parser reads this file type"),
+    (-32001, "unsupported_format", UNSUPPORTED_FORMAT.kind, UNSUPPORTED_FORMAT.context),
     (-32002, "unreadable", PortErrorKind::Invalid, "the file is unreadable"),
-    (-32003, "password_protected", PortErrorKind::Denied, "the file is password-protected"),
+    (-32003, "password_protected", PASSWORD_PROTECTED.kind, PASSWORD_PROTECTED.context),
     (-32004, "too_large", PortErrorKind::Invalid, "the file is too large to parse"),
     (-32005, "file_not_found", PortErrorKind::NotFound, "the file was not found"),
 ];
@@ -518,7 +521,7 @@ mod tests {
         let reply = json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32003, "message": "/secret/path.docx"}});
         assert_eq!(
             read_reply(reply.to_string().as_bytes(), 1, Method::Parse),
-            Err(ReplyError::Declined(PortError::new(PortErrorKind::Denied, "the file is password-protected")))
+            Err(ReplyError::Declined(PASSWORD_PROTECTED))
         );
     }
 }

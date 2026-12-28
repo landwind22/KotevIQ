@@ -186,6 +186,11 @@ impl TenderState {
         if allowed.contains(&self.tender()?.status) { Ok(()) } else { Err(DomainError::WrongTenderState) }
     }
 
+    /// Refuses once the bid was submitted: from then on nothing changes what it answers.
+    pub fn check_before_submission(&self) -> Result<(), DomainError> {
+        self.require_status(BEFORE_SUBMISSION)
+    }
+
     fn live_requirement(&self, req_id: ReqId) -> Result<&Requirement, DomainError> {
         let req = self.requirements.get(&req_id).ok_or(DomainError::UnknownReference)?;
         if req.is_live() { Ok(req) } else { Err(DomainError::Superseded) }

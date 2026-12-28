@@ -13,6 +13,7 @@ import {
   BidPackSaved,
   CalendarIcs,
   CeremonyAck,
+  ChosenFile,
   type CodeSymbols,
   CommandError,
   type DatasetKind,
@@ -216,7 +217,10 @@ export interface Api {
     passcode: string | null;
     timeoutMinutes: number | null;
   }): Promise<AppLockStatus>;
-  ingestTenderFile(args: { tenderId: TenderId; amends: DocId | null }): Promise<IngestResult | null>;
+  /** Opens the file selection. The answer is empty when the user cancels. */
+  chooseTenderFiles(): Promise<ChosenFile[]>;
+  /** Reads one chosen file, once. An addendum names the main document that it changes. */
+  ingestTenderFile(args: { tenderId: TenderId; fileNo: number; amends: DocId | null }): Promise<IngestResult>;
   overrideRequirement(args: {
     tenderId: TenderId;
     reqId: ReqId;
@@ -476,7 +480,8 @@ export function createApi(raw: Transport): Api {
       }),
     toggleCriticalFlag: (args) => call(transport, OperationsOverview, "toggle_critical_flag", args),
     appLockAction: (args) => call(transport, AppLockStatus, "app_lock_action", args),
-    ingestTenderFile: (args) => call(transport, IngestResult.nullable(), "ingest_tender_file", args),
+    chooseTenderFiles: () => call(transport, z.array(ChosenFile), "choose_tender_files"),
+    ingestTenderFile: (args) => call(transport, IngestResult, "ingest_tender_file", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
     rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
     importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),

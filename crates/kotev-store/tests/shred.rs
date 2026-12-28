@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use common::{KEY, READ_MODELS, count, decrypted_pages, dump, raw, scripted_tender, service, temp_store, wal_len};
 use kotev_app::ports::{
-    Commit, Envelopes as _, PortErrorKind, ReadinessCalculator, SectionFiles as _, Tombstone, WorkPackStore as _,
+    Commit, Envelopes as _, PortErrorKind, PortResult, ReadinessCalculator, SectionFiles as _, TenderPages, Tombstone,
+    WorkPackStore as _,
 };
 use kotev_app::{AppError, ReceiveReport};
 use kotev_crypto::content_key::ContentKeyId;
@@ -17,6 +18,7 @@ use kotev_domain::DomainError;
 use kotev_domain::event::{
     CriticalFlagSet, EventBody, OutcomeRecorded, ShredConfirmed, ShredReason, TenderShredRequested,
 };
+use kotev_domain::fold::Fold;
 use kotev_domain::ids::{VersionId, WorkpackId};
 use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::Outcome;
@@ -28,6 +30,7 @@ use kotev_testkit::fixtures::{self, id, ts, workpack};
 
 const TITLE: &[u8] = b"Gas Pipeline EPC, Lot 2";
 const QUOTE: &[u8] = b"The bidder shall provide a valid certificate.";
+const PAGE: &[u8] = b"Section 4 of the employer's requirements, as the tender document prints it";
 const DRAFT: &[u8] = b"HSE method statement, draft 7: lift plan for the 40-tonne skid";
 const SEALED: &[u8] = b"the sealed bytes of the section version, as they travel";
 const ENVELOPE: &[u8] = b"the sealed envelope of the creation event, as it travelled";
@@ -55,11 +58,33 @@ fn shred(world: &mut World) -> kotev_domain::event::RecordedEvent {
     world.events.last().unwrap().clone()
 }
 
+/// Commits the text of one page and no event.
+fn keep_a_page(store: &Store, world: &World, fold: &Fold) -> PortResult<()> {
+    let document = world.events.iter().find_map(|event| match &event.payload.body {
+        EventBody::DocumentAdded(document) => Some(document.doc_id),
+        _ => None,
+    });
+    store.commit(Commit {
+        workpack_id: world.workpack_id,
+        new_events: &[],
+        upload: false,
+        fold,
+        readiness: &common::Rail.compute(&fold.state, BandThresholds::default(), now()),
+        audit: &[],
+        held_at: now(),
+        pages: Some(TenderPages {
+            doc_id: document.unwrap(),
+            pages: &[(1, String::from_utf8(PAGE.to_vec()).unwrap())],
+        }),
+    })
+}
+
 /// A closed tender held in full: its events and read models, a content key and a section
 /// version with its draft. Beside it, a key and a section file of another Work Pack.
 fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
     let pc = service(store.clone(), now());
     pc.receive(world.workpack_id, world.events.clone()).unwrap();
+    keep_a_page(store, world, &pc.view(world.workpack_id).unwrap()).unwrap();
     let version = pc.view(world.workpack_id).unwrap().state.sections[&world.hse_section].versions[0].version_id;
     store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
@@ -130,8 +155,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 7] =
-        [TITLE, QUOTE, DRAFT, SEALED, ENVELOPE, ALERT_SECRET, &tender_key.to_keystore_bytes()[..]];
+    let secrets: [&[u8]; 8] =
+        [TITLE, QUOTE, PAGE, DRAFT, SEALED, ENVELOPE, ALERT_SECRET, &tender_key.to_keystore_bytes()[..]];
     let before = decrypted_pages(&temp.path);
     assert!(secrets.iter().all(|secret| holds(&before, secret)), "the page reader finds what is stored");
 
@@ -167,6 +192,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     // Nothing of it is taken again: not an event, a key, a file or a new command.
     assert_eq!(pc.receive(world.workpack_id, world.events.clone()), Ok(ReceiveReport::default()));
     assert_eq!(temp.store.store(&tender_key), Err(SHREDDED));
+    assert_eq!(keep_a_page(&temp.store, &world, &pc.view(world.workpack_id).unwrap()), Err(SHREDDED));
+    assert_eq!(rows(&temp.path, "tender_page"), 0);
     temp.store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     assert_eq!(temp.store.holds(world.workpack_id, version), Ok(false));
     temp.store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
@@ -268,6 +295,7 @@ fn a_tombstoned_work_pack_refuses_new_events_at_the_store_itself() {
         readiness: &readiness,
         audit: &[],
         held_at: now(),
+        pages: None,
     };
     assert_eq!(temp.store.commit(commit).map_err(|e| e.kind), Err(PortErrorKind::Denied));
     assert_eq!(rows(&temp.path, "sync_event"), 0);

@@ -1,10 +1,10 @@
 //! Local archive rows: tender page text, the Reference Library, and Proven Set handover.
 //! None of these tables sync.
 
-use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{DocId, KeyId, WorkpackId};
+use kotev_app::ports::{PortError, PortErrorKind, PortResult, TenderPages};
+use kotev_domain::ids::{KeyId, WorkpackId};
 use kotev_domain::time::UtcMillis;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::{Store, db};
 
@@ -35,26 +35,19 @@ pub struct ProvenSetHandover {
     pub handed_at: UtcMillis,
 }
 
-impl Store {
-    /// Replaces the stored pages of one tender document.
-    pub fn save_tender_pages(&self, tender_id: WorkpackId, doc_id: DocId, pages: &[(u32, String)]) -> PortResult<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "DELETE FROM tender_page WHERE tender_id = ?1 AND doc_id = ?2",
-                params![tender_id.to_string(), doc_id.to_string()],
-            )
-            .map_err(db("clear tender pages"))?;
-            for (page, text) in pages {
-                conn.execute(
-                    "INSERT INTO tender_page (tender_id, doc_id, page, text) VALUES (?1, ?2, ?3, ?4)",
-                    params![tender_id.to_string(), doc_id.to_string(), page, text],
-                )
-                .map_err(db("save a tender page"))?;
-            }
-            Ok(())
-        })
+/// Keeps the page texts of a tender document, inside the commit that adds the document.
+pub(crate) fn keep_pages(conn: &Connection, tender_id: WorkpackId, document: &TenderPages<'_>) -> PortResult<()> {
+    let (tender_id, doc_id) = (tender_id.to_string(), document.doc_id.to_string());
+    let mut insert = conn
+        .prepare_cached("INSERT INTO tender_page (tender_id, doc_id, page, text) VALUES (?1, ?2, ?3, ?4)")
+        .map_err(db("save the tender pages"))?;
+    for (page, text) in document.pages {
+        insert.execute(params![tender_id, doc_id, page, text]).map_err(db("save a tender page"))?;
     }
+    Ok(())
+}
 
+impl Store {
     /// Page text kept on this PC for layout checks. Never synced.
     pub fn tender_pages(&self, tender_id: WorkpackId) -> PortResult<Vec<String>> {
         self.with_read_conn(|conn| {

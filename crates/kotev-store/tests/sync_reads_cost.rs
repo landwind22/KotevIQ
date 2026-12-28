@@ -52,6 +52,7 @@ fn f11_a_sync_of_a_fifty_thousand_event_work_pack_reads_names_not_events() {
             readiness: &readiness,
             audit: &[],
             held_at: world.now,
+            pages: None,
         };
         temp.store.commit(commit).unwrap();
     }

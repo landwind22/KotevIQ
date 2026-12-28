@@ -48,6 +48,7 @@ permissions = [
   "allow-record-outcome",
   "allow-toggle-critical-flag",
   "allow-app-lock-action",
+  "allow-choose-tender-files",
   "allow-ingest-tender-file",
   "allow-with-authority-visible",
   "allow-set-with-authority-visible",

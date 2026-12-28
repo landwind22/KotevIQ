@@ -36,6 +36,7 @@ fn commit_after(store: &dyn WorkPackStore, world: &World, held: &[RecordedEvent]
             readiness: &readiness,
             audit: &[],
             held_at: now(),
+            pages: None,
         })
         .unwrap();
 }
@@ -225,6 +226,7 @@ fn a_commit_that_fails_at_its_last_step_writes_nothing() {
         readiness: &readiness,
         audit: &audit,
         held_at: now(),
+        pages: None,
     };
 
     let err = t.store.commit(commit).unwrap_err();
@@ -293,6 +295,7 @@ fn an_event_of_another_work_pack_is_refused() {
             readiness: &readiness,
             audit: &[],
             held_at: now(),
+            pages: None,
         })
         .unwrap_err();
     assert_eq!(err, PortError::new(PortErrorKind::Invalid, "an event belongs to another Work Pack"));

@@ -7,7 +7,6 @@ import {
   type AuthorityDesk,
   type DocId,
   type IndexSummary,
-  type IngestResult,
   type InterrogationAnswer,
   type ModeBStatus,
   type OperationsOverview,
@@ -45,6 +44,7 @@ import { BidTools } from "./BidTools";
 import { KeysAndRecovery } from "./KeysAndRecovery";
 import { RepeatedTime } from "./repeated-time";
 import { SectionOwnersPanel } from "./SectionOwnersPanel";
+import { TenderFilesPanel } from "./TenderFilesPanel";
 
 function SecurityPostureSection({
   overview,
@@ -597,71 +597,9 @@ function IntakeAndDeadlineSection({
   onUpdated: () => Promise<unknown>;
 }) {
   const { t } = useTranslation();
-  const api = useApi();
-  const [isAddendum, setIsAddendum] = useState(false);
-  const [lastIngest, setLastIngest] = useState<IngestResult | null>(null);
-  const [ingestError, setIngestError] = useState<string | null>(null);
-
-  const ingestMutation = useMutation({
-    mutationFn: () =>
-      api.ingestTenderFile({
-        tenderId,
-        amends: isAddendum ? mainDocId : null,
-      }),
-    onMutate: () => {
-      setIngestError(null);
-      setLastIngest(null);
-    },
-    onSuccess: (res) => {
-      setLastIngest(res);
-      if (res) void onUpdated();
-    },
-    onError: () => {
-      setIngestError(t("operations.intake.failed"));
-    },
-  });
-
   return (
     <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-2">
-      <Panel title={t("operations.intake.title")}>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            ingestMutation.mutate();
-          }}
-          className="flex flex-col gap-3"
-        >
-          <CheckboxField label={t("operations.intake.addendumToggle")} checked={isAddendum} onChange={setIsAddendum} />
-          <div>
-            <Button type="submit" disabled={ingestMutation.isPending}>
-              {t("operations.intake.submitButton")}
-            </Button>
-          </div>
-          <StatusRegion
-            tone="go"
-            message={
-              lastIngest
-                ? t("operations.intake.ingestedNotice", {
-                    added: formatCount(lastIngest.requirements_added, lng),
-                    fileName: lastIngest.file_name,
-                    superseded: formatCount(lastIngest.superseded_count, lng),
-                  })
-                : null
-            }
-          />
-          <StatusRegion message={ingestMutation.isPending ? t("operations.intake.reading") : null} />
-          <InlineAlert
-            message={
-              lastIngest && lastIngest.pages_unreadable > 0
-                ? t("operations.intake.unreadable", {
-                    count: lastIngest.pages_unreadable,
-                    n: formatCount(lastIngest.pages_unreadable, lng),
-                  })
-                : ingestError
-            }
-          />
-        </form>
-      </Panel>
+      <TenderFilesPanel tenderId={tenderId} mainDocId={mainDocId} lng={lng} onUpdated={onUpdated} />
 
       <Panel title={t("operations.deadline.title")}>
         <DeadlineForm

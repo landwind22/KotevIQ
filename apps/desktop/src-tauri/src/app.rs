@@ -387,6 +387,9 @@ pub struct App {
     /// The release reads the accepted suggestions, and the bid is ready a while later. What the Authority decides
     /// meanwhile, in the other window, waits here and then finds the bid released.
     pub(crate) bid_text: Mutex<()>,
+    /// Tender files are read one after the other, so the number of an addendum and the requirements that it replaces
+    /// follow from everything read before it.
+    pub(crate) intake: Mutex<()>,
     worker_command: Option<WorkerCommand>,
     files_without_text: FilesWithoutText,
     require_disk_encryption: bool,
@@ -520,6 +523,7 @@ impl App {
             mode_a_key: Mutex::new(None),
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
+            intake: Mutex::new(()),
             worker_command,
             files_without_text: FilesWithoutText::default(),
             require_disk_encryption,
@@ -670,14 +674,7 @@ impl App {
         let extraction = extract(doc_id, document, &scan(document), &sections, None, self.ids.as_ref())
             .map_err(|_| AppError::from(NO_SECTIONS))?;
         self.execute(workpack_id, EventBody::RequirementsExtracted(extraction.event.clone()))?;
-        self.keep_tender_pages(workpack_id, doc_id, document)?;
         Ok(extraction)
-    }
-
-    fn keep_tender_pages(&self, workpack_id: WorkpackId, doc_id: DocId, document: &ParsedDocument) -> PortResult<()> {
-        let pages: Vec<(u32, String)> =
-            document.pages.iter().map(|page| (page.number.get(), page.text.clone())).collect();
-        self.store.save_tender_pages(workpack_id, doc_id, &pages)
     }
 
     /// The owner marks a section publishable or private. Private work never leaves the PC (FR-86).
@@ -1108,7 +1105,7 @@ impl App {
         Ok(())
     }
 
-    fn actor_after_first_pull(&self, workpack_id: WorkpackId) -> Result<Actor, AppError> {
+    pub(crate) fn actor_after_first_pull(&self, workpack_id: WorkpackId) -> Result<Actor, AppError> {
         if !self.history.pulled_since_start(workpack_id)? {
             match self.pull(workpack_id) {
                 Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => {}
@@ -1593,15 +1590,20 @@ impl App {
         let pages =
             u32::try_from(parsed.pages.len()).ok().map(|read| read.saturating_add(readability.pages_unreadable));
         let added_doc = DocumentAdded { doc_id, file_name, sha256: parsed.sha256.clone(), pages, kind, readability };
-        self.execute(workpack_id, EventBody::DocumentAdded(added_doc))?;
-        self.keep_tender_pages(workpack_id, doc_id, parsed)?;
+        let sections: BTreeMap<_, _> =
+            self.service.view(workpack_id)?.state.sections.iter().map(|(&id, s)| (s.department, id)).collect();
+        let mut alerts = Vec::new();
+        // The requirements come first, because the model takes minutes. An app that locks or closes meanwhile then
+        // leaves no document without them, and the user can choose the file again.
+        let scanned = if matches!(kind, DocKind::Addendum { .. }) { scan_addendum(parsed) } else { scan(parsed) };
+        let extracted = extract(doc_id, parsed, &scanned, &sections, model, self.ids.as_ref())
+            .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "extraction failed")))?;
+        // A sync during those minutes can replace a clause, so the addendum is compared with what counts now. A clause
+        // replaced after this point refuses the whole document, and the user can choose the file again.
+        let actor = self.actor_after_first_pull(workpack_id)?;
         let state = self.service.view(workpack_id)?.state;
-        let sections: BTreeMap<_, _> = state.sections.iter().map(|(&id, s)| (s.department, id)).collect();
         let (event, added_count, superseded_count) = match kind {
             DocKind::Addendum { .. } => {
-                let scanned = scan_addendum(parsed);
-                let extracted = extract(doc_id, parsed, &scanned, &sections, model, self.ids.as_ref())
-                    .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "extraction failed")))?;
                 let live: Vec<_> =
                     state.requirements.values().filter(|r| r.doc_id != doc_id && r.is_live()).cloned().collect();
                 let confirmed = state.tender.as_ref().and_then(|t| t.confirmed.as_ref().map(|c| &c.deadline));
@@ -1611,7 +1613,7 @@ impl App {
                     diff.event.requirements.iter().map(|r| r.section_id).collect();
                 for sid in affected_sections {
                     if let Some(sec) = state.sections.get(&sid) {
-                        let alert = InAppAlert {
+                        alerts.push(InAppAlert {
                             alert_id: self.ids.next(),
                             tender_id: Some(workpack_id),
                             code: "N-08".to_owned(),
@@ -1625,8 +1627,7 @@ impl App {
                             created_at: self.clock.now(),
                             acknowledged_at: None,
                             dedupe_key: format!("N-08/{doc_id}/{sid}"),
-                        };
-                        let _ = self.store.record_in_app_alert(&alert);
+                        });
                     }
                 }
                 let added = diff.added.len() + diff.changed.len();
@@ -1634,15 +1635,17 @@ impl App {
                 (diff.event, added, sup)
             }
             DocKind::Main | DocKind::Annex => {
-                let scanned = scan(parsed);
-                let extracted = extract(doc_id, parsed, &scanned, &sections, model, self.ids.as_ref())
-                    .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "extraction failed")))?;
                 let added = extracted.event.requirements.len();
                 (extracted.event, added, 0)
             }
         };
-        if !event.requirements.is_empty() || !event.superseded.is_empty() {
-            self.execute(workpack_id, EventBody::RequirementsExtracted(event))?;
+        // Nobody may have asked for the status since the idle limit passed, and then the store is still open (FR-74).
+        self.check_unlocked()
+            .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Denied, "the app is locked")))?;
+        let pages: Vec<(u32, String)> = parsed.pages.iter().map(|p| (p.number.get(), p.text.clone())).collect();
+        self.service.add_document(workpack_id, &actor, added_doc, event, &pages)?;
+        for alert in &alerts {
+            let _ = self.store.record_in_app_alert(alert);
         }
         Ok((doc_id, added_count, superseded_count))
     }

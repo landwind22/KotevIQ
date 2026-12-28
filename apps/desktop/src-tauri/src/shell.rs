@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +32,57 @@ use crate::views::AttachEvidenceInput;
 
 /// The core every command reaches.
 struct Core(Arc<App>);
+
+/// The tender files that the user chose and the window has not asked for yet. The window knows each by a number and
+/// its name. The paths stay here (C-19).
+#[derive(Default)]
+struct ChosenTenderFiles(Mutex<(u32, BTreeMap<u32, PathBuf>)>);
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ChosenFile {
+    file_no: u32,
+    file_name: String,
+}
+
+impl ChosenTenderFiles {
+    /// The dialog can stay open for hours. When the app locked meanwhile, it answers no name and keeps no path (FR-74).
+    fn keep_unlocked(&self, app: &App, paths: Vec<PathBuf>) -> Result<Vec<ChosenFile>, CommandError> {
+        app.check_unlocked()?;
+        Ok(self.keep(paths))
+    }
+
+    /// A new choice replaces what is left of the one before. A cancelled dialog leaves it alone.
+    fn keep(&self, paths: Vec<PathBuf>) -> Vec<ChosenFile> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (last_no, files) = &mut *kept;
+        if !paths.is_empty() {
+            files.clear();
+        }
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let file_name = path.file_name()?.to_string_lossy().into_owned();
+                *last_no = last_no.checked_add(1)?;
+                files.insert(*last_no, path);
+                Some(ChosenFile { file_no: *last_no, file_name })
+            })
+            .collect()
+    }
+
+    /// Each file is read once. A second try needs a new choice.
+    fn take(&self, file_no: u32) -> Option<PathBuf> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).1.remove(&file_no)
+    }
+
+    /// The lock ends a choice, so its other files are gone too (FR-74).
+    fn forget_when_locked<T>(&self, reply: Result<T, CommandError>) -> Result<T, CommandError> {
+        reply.inspect_err(|refusal| {
+            if refusal.code == ErrorCode::Denied {
+                self.0.lock().unwrap_or_else(PoisonError::into_inner).1.clear();
+            }
+        })
+    }
+}
 
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
 const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
@@ -594,20 +647,34 @@ async fn app_lock_action(
     on_core_allow_locked(core, move |app| app.app_lock_action_view(&action, passcode.as_deref(), timeout_minutes)).await
 }
 
+/// Opens the file dialog for one or more tender files and answers their numbers and names, none when the user cancels.
 #[tauri::command]
-async fn ingest_tender_file(
+async fn choose_tender_files(
     window: tauri::WebviewWindow,
     core: State<'_, Core>,
+    chosen: State<'_, ChosenTenderFiles>,
+) -> Result<WireReply, CommandError> {
+    core.0.ensure_unlocked()?;
+    let picked = pick_tender_files(&window)?;
+    let files = chosen.keep_unlocked(&core.0, picked)?;
+    serde_json::to_value(files).map(WireReply).map_err(|_| INVALID)
+}
+
+/// Reads one chosen file. The window asks file by file, so it can show progress, and a locked app reads no further one.
+/// Nobody has to be there for the next file, so it does not count as activity of the person (ADR-0068).
+#[tauri::command]
+async fn ingest_tender_file(
+    core: State<'_, Core>,
+    chosen: State<'_, ChosenTenderFiles>,
     tender_id: String,
+    file_no: u32,
     amends: Option<String>,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let amends = amends.as_deref().map(parse::<DocId>).transpose()?;
-    let picked = pick_tender_file(&window)?;
-    let Some(path) = picked else {
-        return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
-    };
-    on_core(core, move |app| app.ingest_tender_file_view(tender_id, &path, amends)).await
+    let path = chosen.take(file_no).ok_or(CommandError::new(ErrorCode::NotFound))?;
+    let reply = on_core_passive(core, move |app| app.ingest_tender_file_view(tender_id, &path, amends)).await;
+    chosen.forget_when_locked(reply)
 }
 
 #[tauri::command]
@@ -719,18 +786,18 @@ fn pick_named_file(
 }
 
 /// Opens the native file dialog on the window thread. The path stays in Rust (C-19).
-fn pick_tender_file(window: &tauri::WebviewWindow) -> Result<Option<std::path::PathBuf>, CommandError> {
+fn pick_tender_files(window: &tauri::WebviewWindow) -> Result<Vec<PathBuf>, CommandError> {
     let (tx, rx) = std::sync::mpsc::channel();
     window
         .run_on_main_thread(move || {
             let picked = rfd::FileDialog::new()
-                .set_title("Choose a tender file")
+                .set_title("Choose tender files")
                 .add_filter(
                     "Tender files",
                     &["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "zip", "txt", "text", "md", "markdown"],
                 )
-                .pick_file();
-            let _ = tx.send(picked);
+                .pick_files();
+            let _ = tx.send(picked.unwrap_or_default());
         })
         .map_err(|_| UNAVAILABLE)?;
     rx.recv().map_err(|_| UNAVAILABLE)
@@ -1441,6 +1508,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         record_outcome,
         toggle_critical_flag,
         app_lock_action,
+        choose_tender_files,
         ingest_tender_file,
         with_authority_visible,
         set_with_authority_visible,
@@ -1591,6 +1659,7 @@ pub fn run() -> ExitCode {
         .manage(Core(core.clone()))
         .manage(Sidecars::default())
         .manage(OfferedUpdate::default())
+        .manage(ChosenTenderFiles::default())
         .invoke_handler(commands.invoke_handler())
         .build(tauri::generate_context!());
     let app = match built {
@@ -1678,6 +1747,7 @@ mod tests {
         assert!(ts.contains("download_section_version"));
         assert!(ts.contains("create_workpack"));
         assert!(ts.contains("join_workpack"));
+        assert!(ts.contains("choose_tender_files"));
         assert!(ts.contains("ingest_tender_file"));
         assert!(ts.contains("install_library_file"));
         assert!(ts.contains("search_mail_archive"));
@@ -1842,6 +1912,66 @@ mod tests {
     }
 
     #[test]
+    fn fr_01_the_window_reads_each_chosen_file_once_by_its_number_and_never_learns_a_path() {
+        let (root, app, main_doc) = enrolled_authority_with_a_tender_page();
+        let tender_id = app.list_workpacks_view().unwrap().workpacks[0].tender_id.to_string();
+        let paths = ["Addendum 1.md", "Addendum 2.md"].map(|name| root.path().join(name));
+        for (n, path) in (1..).zip(&paths) {
+            std::fs::write(path, format!("6.{n}1 The bidder shall keep safety record {n}.\n")).unwrap();
+        }
+        let chosen = ChosenTenderFiles::default();
+        let files = chosen.keep(paths.to_vec());
+        let shown = serde_json::to_value(&files).unwrap();
+        assert_eq!(
+            shown,
+            serde_json::json!([
+                { "file_no": 1, "file_name": "Addendum 1.md" },
+                { "file_no": 2, "file_name": "Addendum 2.md" },
+            ])
+        );
+        assert_eq!(chosen.keep(Vec::new()), [], "a cancelled dialog");
+
+        let tauri_app = tauri::test::mock_builder()
+            .manage(Core(app.clone()))
+            .manage(chosen)
+            .invoke_handler(tauri::generate_handler![ingest_tender_file])
+            .build(tauri::generate_context!())
+            .unwrap();
+        let webview =
+            tauri::WebviewWindowBuilder::new(&tauri_app, "main", tauri::WebviewUrl::default()).build().unwrap();
+        let read = |file_no: u32| {
+            let args = serde_json::json!({ "tenderId": tender_id, "fileNo": file_no, "amends": main_doc });
+            invoke(&webview, "ingest_tender_file", args)
+        };
+        for file in &files {
+            let reply = read(file.file_no).unwrap();
+            assert_eq!(
+                (&reply["file_name"], &reply["requirements_added"]),
+                (&file.file_name.clone().into(), &1.into())
+            );
+            assert!(!reply.to_string().contains(root.path().to_str().unwrap()), "{reply}");
+        }
+        assert_eq!(read(1).unwrap_err()["code"], "not_found", "read once");
+        assert_eq!(read(99).unwrap_err()["code"], "not_found", "never chosen");
+
+        let left = |paths: &[PathBuf]| webview.state::<ChosenTenderFiles>().keep(paths.to_vec());
+        assert_eq!(left(&paths).iter().map(|file| file.file_no).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(left(&paths).iter().map(|file| file.file_no).collect::<Vec<_>>(), [5, 6]);
+        assert_eq!(read(3).unwrap_err()["code"], "not_found", "a new choice replaces the one before");
+
+        app.configure_app_lock("kotev-pilot-2026", 15).unwrap();
+        app.lock_app_now().unwrap();
+        assert_eq!(read(5).unwrap_err()["code"], "denied");
+        assert!(app.unlock_app("kotev-pilot-2026").unwrap());
+        assert_eq!(read(6).unwrap_err()["code"], "not_found", "the lock ended the choice");
+        app.lock_app_now().unwrap();
+        let chosen = ChosenTenderFiles::default();
+        let refused = chosen.keep_unlocked(&app, paths.to_vec()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Denied, "the app locked while the dialog was open");
+        assert_eq!(chosen.take(1), None, "and it keeps no path");
+    }
+
+    #[test]
     fn b8_the_shell_updater_refuses_a_tampered_or_unsigned_update() {
         use base64::Engine as _;
         use base64::engine::general_purpose::STANDARD as BASE64;
@@ -1886,7 +2016,8 @@ mod tests {
             .build(tauri::generate_context!())
             .unwrap();
         tauri_app.manage(Mutex::new(start_background(&app, std::time::Duration::from_millis(20)).unwrap()));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // Far longer than a pass takes: a busy PC is slow, and the loop ends with the first pass.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             if app.sync_status().unwrap().last_pass.is_some() {
                 break;

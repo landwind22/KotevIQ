@@ -102,5 +102,17 @@
   {
     "code": "update_not_genuine",
     "message": "This update is not signed by KotevIQ's vendor, so it was not installed."
+  },
+  {
+    "code": "file_not_opened",
+    "message": "The file has a password, or this PC does not let KotevIQ open it."
+  },
+  {
+    "code": "file_type_not_read",
+    "message": "KotevIQ cannot read this type of file on this PC."
+  },
+  {
+    "code": "already_added",
+    "message": "This file was already added to the tender."
   }
 ]

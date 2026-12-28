@@ -1,7 +1,8 @@
+import { screen as page, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import shell from "../../src-tauri/src/shell.rs?raw";
 import { ids, leadWorld, releaseSampleBid, sampleWorld } from "../bindings/memory";
-import { renderApp } from "../test/render";
+import { COLD, renderApp } from "../test/render";
 import { SCREENS_BY_ROLE } from "./screens";
 
 /** The commands that the core answers without counting them as activity of the person. */
@@ -27,4 +28,15 @@ it.each([
   const asked = new Set(core.calls.slice(opened).map((call) => call.command));
   expect(asked).toContain("sync_status");
   expect([...asked].filter((command) => !passive.has(command))).toEqual([]);
+});
+
+it("fr_74_reading_several_files_does_not_hold_the_passcode_lock_open", async () => {
+  const files = ["A.md", "B.md", "C.md"].map((name) => new File([`7.1 The bidder shall keep ${name}.`], name));
+  const { core } = await renderApp({ path: `/tenders/${ids.tender}/operations`, files });
+  (await page.findByRole("button", { name: "Choose files and read them" }, COLD)).click();
+  const reads = () => core.calls.flatMap((call, at) => (call.command === "ingest_tender_file" ? [at] : []));
+  await waitFor(() => expect(reads()).toHaveLength(3), COLD);
+  const [first = 0, , last = 0] = reads();
+  const asked = core.calls.slice(first, last + 1).map((call) => call.command);
+  expect(asked.filter((command) => !passive.has(command))).toEqual([]);
 });

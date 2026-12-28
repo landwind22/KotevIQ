@@ -222,6 +222,7 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
         readiness: &readiness,
         audit: &[],
         held_at: ts("2027-02-04T12:00:00Z"),
+        pages: None,
     })
     .unwrap();
     assert_eq!(mem.tender_readiness_snapshots(no_bid_world.workpack_id).unwrap().len(), 0);

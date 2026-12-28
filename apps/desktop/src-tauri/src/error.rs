@@ -61,6 +61,13 @@ pub enum ErrorCode {
     LicenceExpired,
     /// Update: the download does not carry the release signature for the version on offer.
     UpdateNotGenuine,
+    /// A chosen file has a password, or this PC does not let KotevIQ open it. Never `Denied`, which the interface
+    /// reads as "KotevIQ is locked".
+    FileNotOpened,
+    /// No reader on this PC takes this type of file.
+    FileTypeNotRead,
+    /// The tender holds a document with the same content.
+    AlreadyAdded,
 }
 
 /// A failed command, as the interface receives it.
@@ -115,12 +122,15 @@ impl CommandError {
             ErrorCode::LicenceForAnotherPc => "This licence was issued for another PC.",
             ErrorCode::LicenceExpired => "This licence has expired.",
             ErrorCode::UpdateNotGenuine => "This update is not signed by KotevIQ's vendor, so it was not installed.",
+            ErrorCode::FileNotOpened => "The file has a password, or this PC does not let KotevIQ open it.",
+            ErrorCode::FileTypeNotRead => "KotevIQ cannot read this type of file on this PC.",
+            ErrorCode::AlreadyAdded => "This file was already added to the tender.",
         };
         Self { code, message }
     }
 }
 
-const REFUSALS: [(PortError, ErrorCode); 7] = [
+const REFUSALS: [(PortError, ErrorCode); 9] = [
     (NOT_ENROLLED, ErrorCode::NotEnrolled),
     (crate::app::NOT_LISTED, ErrorCode::NotListed),
     (NOT_SYNCED_BEFORE_THE_LOSS, ErrorCode::NotSyncedBeforeTheLoss),
@@ -128,6 +138,8 @@ const REFUSALS: [(PortError, ErrorCode); 7] = [
     (round::KEY_NOT_COMMITTED, ErrorCode::KeyNotCommitted),
     (round::CREATION_DOES_NOT_OPEN, ErrorCode::CreationDoesNotOpen),
     (round::RECOVERY_PULL_FAILED, ErrorCode::RecoveryPullFailed),
+    (kotev_worker_client::PASSWORD_PROTECTED, ErrorCode::FileNotOpened),
+    (kotev_worker_client::UNSUPPORTED_FORMAT, ErrorCode::FileTypeNotRead),
 ];
 
 impl From<PortError> for CommandError {
@@ -152,6 +164,7 @@ impl From<DomainError> for CommandError {
             DomainError::NotAllowed => ErrorCode::NotAllowed,
             DomainError::Shredded => ErrorCode::Shredded,
             DomainError::NoTender | DomainError::UnknownReference => ErrorCode::NotFound,
+            DomainError::DuplicateDocument => ErrorCode::AlreadyAdded,
             _ => ErrorCode::Refused,
         })
     }

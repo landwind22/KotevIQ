@@ -1,6 +1,7 @@
 // Sample-mode operational scenarios and persona switcher for QA, FDE demos and simulation.
 // Never imported in `--mode shell` builds: Vite strips it completely from the desktop bundle.
 import type { Transport } from "./api";
+import { chooseBrowserFiles } from "./browser-files";
 import { ids, type MemoryWorld, memoryCore, recomputeWorldReadiness, SAMPLE_NOW, sampleWorld } from "./memory";
 import type { Department, Role } from "./schema";
 
@@ -635,7 +636,7 @@ export function createSampleController(
   let persona = initialPersona;
   let state = buildScenarioWorld(scenario, persona);
   let anchorRealNow = Date.now();
-  let core = memoryCore(state.world);
+  let core = memoryCore(state.world, chooseBrowserFiles);
   const listeners = new Set<() => void>();
 
   const notify = () => {
@@ -647,7 +648,7 @@ export function createSampleController(
     persona = nextPersona;
     state = buildScenarioWorld(scenario, persona);
     anchorRealNow = Date.now();
-    core = memoryCore(state.world);
+    core = memoryCore(state.world, chooseBrowserFiles);
     notify();
   };
 

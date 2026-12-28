@@ -420,6 +420,9 @@ export const ErrorCode = z.enum([
   "licence_for_another_pc",
   "licence_expired",
   "update_not_genuine",
+  "file_not_opened",
+  "file_type_not_read",
+  "already_added",
 ]);
 export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
 
@@ -1200,6 +1203,9 @@ export const InterrogationAnswer = z.strictObject({
   needs_review: z.boolean(),
 });
 
+/** A tender file that the user chose. The interface knows its number and its name, never its path (C-19). */
+export const ChosenFile = z.strictObject({ file_no: z.int().min(1), file_name: z.string().min(1) });
+
 export const IngestResult = z.strictObject({
   doc_id: DocId,
   file_name: z.string().min(1),
@@ -1442,6 +1448,7 @@ export type NotificationRoutes = z.infer<typeof NotificationRoutes>;
 export type InAppAlert = z.infer<typeof InAppAlert>;
 export type OperationsOverview = z.infer<typeof OperationsOverview>;
 export type InterrogationAnswer = z.infer<typeof InterrogationAnswer>;
+export type ChosenFile = z.infer<typeof ChosenFile>;
 export type IngestResult = z.infer<typeof IngestResult>;
 export type IndexSummary = z.infer<typeof IndexSummary>;
 export type ModeBStatus = z.infer<typeof ModeBStatus>;
