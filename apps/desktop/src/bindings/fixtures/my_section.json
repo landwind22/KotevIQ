@@ -51,7 +51,7 @@
     "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
     "basis_points": 8333,
     "others_basis_points": 10000,
-    "band": "intermediate",
+    "band": "go",
     "gate_open": 1,
     "lines": [
       {
@@ -78,8 +78,8 @@
     ]
   },
   "rule": {
-    "kind": "overall",
-    "at_least_bp": 9000
+    "kind": "others",
+    "at_least_bp": 8000
   },
   "requirements": [
     {

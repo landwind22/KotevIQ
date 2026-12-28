@@ -441,6 +441,9 @@ function ForecastAndAdvisory({ detail, desk, lng }: { detail: ReadinessDetail; d
             </div>
           </dl>
         )}
+        {desk.readiness.blocked && desk.readiness.score?.band === "go" && (
+          <p className="text-ink-2 text-sm">{t("readiness.forecastGates")}</p>
+        )}
 
         <div className="flex flex-col gap-1.5 border-rule border-t pt-3">
           <h3 className="font-semibold text-sm">{t("readiness.expiringTitle")}</h3>

@@ -17,7 +17,7 @@ import { Panel } from "../../shared/ui/panel";
 
 /** The least score that each rule starts with, in percent. */
 const START_AT = { overall: 90, others: 80 } as const satisfies Record<ReleaseRule["kind"], number>;
-const KINDS = ["overall", "others"] as const satisfies readonly ReleaseRule["kind"][];
+const KINDS = ["others", "overall"] as const satisfies readonly ReleaseRule["kind"][];
 
 /** The core keeps each component as its name, then the other words for it, with a semicolon between them. */
 const nameOf = (entered: string): string => entered.split(";")[0] ?? entered;

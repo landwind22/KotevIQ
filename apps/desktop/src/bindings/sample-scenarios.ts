@@ -309,7 +309,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
   recomputeWorldReadiness(world);
   world.readinessDetail.trend.push({
     at: ms("2027-03-09T20:10:00Z"),
-    basis_points: world.desk.readiness.basis_points ?? 7647,
+    basis_points: world.desk.readiness.others_basis_points ?? 8333,
     gate_open: 1,
     label: "ISO 45001 renewed; NCDMB gate still open",
   });
@@ -525,7 +525,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
   recomputeWorldReadiness(world);
   world.readinessDetail.trend.push({
     at: ms("2027-03-01T09:50:00Z"),
-    basis_points: world.desk.readiness.basis_points ?? 7500,
+    basis_points: world.desk.readiness.others_basis_points ?? 8461,
     gate_open: 1,
     label: "Addendum 1 absorbed; Finance gate open",
   });

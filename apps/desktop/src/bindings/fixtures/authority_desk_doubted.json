@@ -29,7 +29,7 @@
   "readiness": {
     "basis_points": 7500,
     "others_basis_points": 5000,
-    "band": "intermediate",
+    "band": "no_go",
     "blocked": false,
     "open_doubts": 1,
     "ready": false,
@@ -83,8 +83,8 @@
     ],
     "computed_at": 1801569600000,
     "rule": {
-      "kind": "overall",
-      "at_least_bp": 9000
+      "kind": "others",
+      "at_least_bp": 8000
     }
   },
   "rules": {

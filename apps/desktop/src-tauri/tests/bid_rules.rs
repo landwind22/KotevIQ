@@ -53,7 +53,7 @@ fn fr_95_closed_gates_release_a_bid_only_when_its_score_reaches_the_rule_that_th
 
     // One gate in full, two others in full and two by half are 80% of everything, and 75% of what is no gate.
     let polish = authority.final_polish(wp).unwrap();
-    assert_eq!((polish.blocked, polish.ready, polish.rule), (false, false, overall(9_000)));
+    assert_eq!((polish.blocked, polish.ready, polish.rule), (false, false, others(8_000)));
     assert_eq!((polish.overall_basis_points, polish.others_basis_points), (Some(8_000), Some(7_500)));
     for rule in [overall(9_000), others(8_000), overall(8_100)] {
         let desk = authority.set_bid_rules(wp, rule, Vec::new()).unwrap();
@@ -145,7 +145,7 @@ fn fr_95_the_next_bid_starts_with_the_last_rules_whoever_opens_it() {
     // A Bid Manager cannot set rules, so their tender gets them when the Authority confirms its deadline.
     let bid_manager = team.bid_manager.app();
     let theirs = bid_manager.create_workpack_view("Road signs", None, None, None, &[]).unwrap().tender_id;
-    assert_eq!(bid_manager.authority_desk(theirs).unwrap().readiness.rule, overall(9_000));
+    assert_eq!(bid_manager.authority_desk(theirs).unwrap().readiness.rule, others(8_000));
     team.sync_all();
     authority.join_workpack_view(theirs).unwrap();
     // The form starts with the saved list. An empty one would replace it by whatever is typed first.

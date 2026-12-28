@@ -268,8 +268,9 @@ pub fn forecast_readiness(
     let slope = if den > 1e-9 { num / den } else { 0.0 };
     let velocity_bp_per_day = slope.round().clamp(-10_000.0, 10_000.0) as i32;
     let remaining_bp = target_bp.saturating_sub(cur_bp);
-    let estimated_days_to_go = if remaining_bp == 0 && !blocked {
-        Some(0)
+    let estimated_days_to_go = if remaining_bp == 0 {
+        // The score has nothing left to climb, and no score says when an open gate closes.
+        (!blocked).then_some(0)
     } else if slope > 1.0 {
         Some((f64::from(remaining_bp) / slope).ceil().clamp(0.0, 3_650.0) as u32)
     } else {

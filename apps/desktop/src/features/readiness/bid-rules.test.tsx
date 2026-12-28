@@ -42,20 +42,20 @@ async function choose(user: UserEvent, task: Awaited<ReturnType<typeof openTask>
 }
 
 describe("The rules of a bid", () => {
-  it("fr_95_the_authority_changes_to_the_dual_rule_and_lists_what_the_bid_cannot_do_without", async () => {
+  it("fr_95_the_authority_changes_the_rule_and_lists_what_the_bid_cannot_do_without", async () => {
     const user = userEvent.setup();
     await renderApp({ path: READINESS });
     const panel = await rules();
-    expect(panel.textContent).toContain("all its requirements together score at least 90%");
+    expect(panel.textContent).toContain("the other requirements score at least 80%");
     expect(within(panel).getByText("Not ready for release")).toBeTruthy();
     expect((await gateRow("The bidder shall hold a valid ISO 45001 certificate.")).textContent).toContain(
       "The tender says that failing it loses the bid.",
     );
 
     const task = await openTask(user, "Change the rules");
-    await user.click(task.getByRole("radio", { name: /the other requirements reach the least score/ }));
+    await user.click(task.getByRole("radio", { name: /all requirements together reach the least score/ }));
     const least = task.getByLabelText<HTMLInputElement>("Least score, in percent");
-    expect(least.value).toBe("80");
+    expect(least.value).toBe("90");
     await user.type(
       task.getByLabelText("Components that the bid cannot do without"),
       "Tax clearance certificate\nBid bond; bid security",
@@ -63,7 +63,7 @@ describe("The rules of a bid", () => {
     await user.click(task.getByRole("button", { name: "Save the rules" }));
 
     expect(await task.findByText(/^The rules are saved\./)).toBeTruthy();
-    expect(panel.textContent).toContain("the other requirements score at least 80%");
+    expect(panel.textContent).toContain("all its requirements together score at least 90%");
     expect(panel.textContent).toContain("Mandatory for this bid: Tax clearance certificate and Bid bond.");
     expect(panel.textContent).toContain("No requirement that KotevIQ read from this tender names Bid bond.");
     const tax = await gateRow("Provide tax clearance certificates for the last three years.");
@@ -218,16 +218,15 @@ describe("The rules of a bid", () => {
       req.status = "met";
       req.override_reason = "Seen on file";
     }
+    world.desk.readiness.rule = { kind: "others", at_least_bp: 9_000 };
     recomputeWorldReadiness(world);
     expect(world.finalPolish.open_gates).toBe(0);
     const { unmount } = await renderApp({ path: POLISH, world });
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", true);
-    expect(
-      screen.getByText(/All requirements together score \d+%, and the rules of this bid ask for 90%\./),
-    ).toBeTruthy();
+    expect(screen.getByText(/The other requirements score 83%, and the rules of this bid ask for 90%\./)).toBeTruthy();
     unmount();
 
-    world.desk.readiness.rule = { kind: "others", at_least_bp: 7_000 };
+    world.desk.readiness.rule = { kind: "others", at_least_bp: 8_000 };
     recomputeWorldReadiness(world);
     await renderApp({ path: POLISH, world });
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", false);

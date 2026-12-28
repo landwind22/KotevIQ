@@ -27,9 +27,11 @@ function goButForOneGate(): MemoryWorld {
   const world = sampleWorld();
   const r = world.desk.readiness;
   r.basis_points = 9_950;
+  r.others_basis_points = 10_000;
   r.band = "go";
   for (const s of r.sections) {
     s.basis_points = s.basis_points === null ? null : 10_000;
+    s.others_basis_points = s.basis_points;
     s.band = s.basis_points === null ? null : "go";
     s.gate_open = 0;
     s.lines = s.lines.map((l) => ({ ...l, score: "full", reason: "met_with_evidence", blocks_gate: false }));
@@ -106,15 +108,15 @@ describe("Authority Desk home", () => {
       "HSE, Tunde Bakare Clause 6.2.1, page 21: The bidder shall hold a valid ISO 45001",
     );
     expect(banner.textContent).toContain("Nigerian Content Plan");
-    expect(within(tile("Overall readiness")).getByText("NON-CONFORMING")).toBeTruthy();
+    expect(within(tile("Readiness without the gates")).getByText("NON-CONFORMING")).toBeTruthy();
     expect(within(tile("Open mandatory gates")).getByText("2")).toBeTruthy();
   });
 
   it("fr_41_an_open_gate_outranks_a_go_score", async () => {
     await renderApp({ world: goButForOneGate(), path: DESK });
     expect(screen.getByRole("region", { name: "NON-CONFORMING" })).toBeTruthy();
-    expect(within(tile("Overall readiness")).getByText("NON-CONFORMING")).toBeTruthy();
-    expect(within(tile("Overall readiness")).queryByText("GO")).toBeNull();
+    expect(within(tile("Readiness without the gates")).getByText("NON-CONFORMING")).toBeTruthy();
+    expect(within(tile("Readiness without the gates")).queryByText("GO")).toBeNull();
     const core = sectionRow("Core Technical");
     expect(within(core).getByText("NON-CONFORMING")).toBeTruthy();
     expect(within(core).queryByText("GO")).toBeNull();
@@ -132,17 +134,19 @@ describe("Authority Desk home", () => {
     world.desk.readiness.ready = true;
     await renderApp({ world, path: DESK });
     expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull();
-    expect(within(tile("Overall readiness")).getByText("GO")).toBeTruthy();
+    expect(within(tile("Readiness without the gates")).getByText("GO")).toBeTruthy();
   });
 
   it("fr_40_shows_the_band_the_core_sent_and_rounds_the_score_down", async () => {
     const world = sampleWorld();
     const qaqc = world.desk.readiness.sections[0];
     if (!qaqc) throw new Error("fixture changed");
-    qaqc.basis_points = 8_999;
+    qaqc.basis_points = 7_999;
+    qaqc.others_basis_points = 7_999;
+    qaqc.band = "intermediate";
     await renderApp({ world, path: DESK });
     const row = sectionRow("QA/QC");
-    expect(within(row).getByRole("button").textContent).toBe("89%");
+    expect(within(row).getByRole("button").textContent).toBe("79%");
     expect(within(row).getByText("INTERMEDIATE")).toBeTruthy();
     expect(within(row).queryByText("GO")).toBeNull();
   });
@@ -317,7 +321,8 @@ describe("Authority Desk home", () => {
   });
 
   it("says when the core computed the verdict, in the user's zone", async () => {
-    const overall = () => screen.getByText("Overall readiness", { selector: "dt" }).closest("div") ?? document.body;
+    const overall = () =>
+      screen.getByText("Readiness without the gates", { selector: "dt" }).closest("div") ?? document.body;
     const { unmount } = await renderApp({ path: DESK });
     expect(within(overall()).getByText("Computed 08:55")).toBeTruthy();
     unmount();
@@ -332,7 +337,7 @@ describe("Authority Desk home", () => {
       await user.click(screen.getByRole("button", { name }));
       expect(document.activeElement).toBe(screen.getByRole("region", { name: region }));
     };
-    await goes("Overall readiness 64%: show the sections behind it", "Readiness by section");
+    await goes("Readiness without the gates 83%: show the sections behind it", "Readiness by section");
     await goes("Open mandatory gates 2: show each gate", "NON-CONFORMING");
     await goes("Missing documents 5: show who owns each one", "Action Bucket");
     await goes("Sections published 2 of 5: show each section's status", "Readiness by section");

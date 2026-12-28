@@ -52,7 +52,7 @@ describe("Simulation scenarios and multi-department persona switching", () => {
     // Switch to Ready for Release GO scenario -> no NON-CONFORMING banner, overall GO at 100%.
     await user.selectOptions(screen.getByLabelText("Scenario"), "ready_go");
     await waitFor(() => expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull());
-    expect(screen.getByRole("button", { name: /Overall readiness 100%/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Readiness without the gates 100%/ })).toBeTruthy();
 
     // Switch to Post-Addendum 1 and Finance lead -> Finance now has live bid-security requirements.
     await user.selectOptions(screen.getByLabelText("Scenario"), "post_addendum");
