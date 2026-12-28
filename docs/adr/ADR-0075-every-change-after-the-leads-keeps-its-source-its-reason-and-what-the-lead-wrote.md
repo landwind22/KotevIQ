@@ -88,6 +88,8 @@ Before this decision, an accepted text kept its source and the time of the decis
   C-11 decides here what a screen shows, and not what a PC could decrypt.
 - Bad: a PC with an older version of the app cannot read a release that names its insertions until it is updated. No
   version was handed out before this one (ADR-0062).
+- Neutral: the sample replies that the core records for the interface grew, and with them the share of repeated lines.
+  The duplication check leaves these generated files out now, and its limit for all other code goes from 3% to 2.5%.
 - Bad: decisions from before this version have no reason and no name, and the list says so. A release from before it
   says only how many insertions it holds, and the lead reads that it does not say where they are.
 
