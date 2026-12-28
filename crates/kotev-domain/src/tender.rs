@@ -12,6 +12,7 @@ use crate::ids::{
     ApprovalId, DeadlineChangeId, DocId, DoubtId, EvidenceId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId,
     SectionId, VersionId, WorkpackId,
 };
+use crate::learning::LossReason;
 use crate::org::Department;
 use crate::suggestion::Insertion;
 use crate::time::{Deadline, PlainDate, UtcMillis};
@@ -196,6 +197,8 @@ pub struct Tender {
     pub critical: bool,
     pub confirmed: Option<ConfirmedDeadline>,
     pub outcome: Option<Outcome>,
+    /// Why there was no win (FR-109).
+    pub lost_because: Option<LossReason>,
     pub submitted_at: Option<UtcMillis>,
     pub closed_at: Option<UtcMillis>,
     pub retention_until: Option<UtcMillis>,

@@ -46,6 +46,7 @@ import { GateRegister } from "./GateRegister";
 import { MilestoneForm } from "./MilestoneForm";
 import { MoveRequirementPanel } from "./MoveRequirementPanel";
 import { OverridePanel } from "./OverridePanel";
+import { SubmissionQualityPanel } from "./SubmissionQualityPanel";
 
 type FocusFilter = "all" | "gates" | "expired" | "needs_action" | "met" | "superseded";
 
@@ -626,6 +627,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
       <GateRegister tenderId={tenderId} desk={desk} />
       <DoubtsPanel desk={desk} />
       <ChangeTracePanel tenderId={tenderId} desk={desk} />
+      <SubmissionQualityPanel tenderId={tenderId} />
       <ForecastAndAdvisory detail={detail} desk={desk} lng={lng} />
       <TrendChart detail={detail} desk={desk} lng={lng} />
 

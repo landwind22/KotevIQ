@@ -77,7 +77,14 @@ fn fr_88_request_early_shred_view_purges_the_tender_with_two_shares() {
     let wp = open_tender(&team);
     team.authority
         .app()
-        .execute(wp, EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 3650 }))
+        .execute(
+            wp,
+            EventBody::OutcomeRecorded(OutcomeRecorded {
+                because: None,
+                outcome: Outcome::Withdrawn,
+                retention_days: 3650,
+            }),
+        )
         .unwrap();
     let first = team.kit[0].to_printable();
     let second = team.kit[1].to_printable();

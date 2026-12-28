@@ -157,7 +157,7 @@ fn f10_the_sequencer_after_a_restart_writes_once_it_has_pulled_and_never_before(
     team.authority.restart_with_workpack_dir(&workpack_dir);
     team.authority.app().execute(workpack_id, addendum(1)).unwrap();
 
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     team.authority.app().execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
     team.authority.restart();
     team.authority.app().request_retention_shred(workpack_id).unwrap();

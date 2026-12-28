@@ -625,7 +625,7 @@ fn f7_a_second_creation_event_opens_another_work_pack_and_cannot_take_over_the_t
 }
 
 fn outcome() -> EventBody {
-    EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 })
+    EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 })
 }
 
 /// F4 at the service, on the new shape. The thief of the lost sequencer PC withdraws and asks
@@ -826,7 +826,7 @@ fn a_retention_confirmation_counts_retention_from_when_this_pc_first_held_the_cl
     let (mut w, _) = World::open_tender(|_| vec![]);
     w.write(
         w.authority,
-        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 10 }),
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 10 }),
     );
     w.now = w.state().tender.unwrap().retention_until.unwrap();
     w.write(w.authority, retention_request());
@@ -858,7 +858,7 @@ fn s1_only_the_pc_that_created_the_tender_writes_a_retention_confirmation() {
     let (mut w, _) = World::open_tender(|_| vec![]);
     w.write(
         w.authority,
-        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 10 }),
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 10 }),
     );
     w.now = w.state().tender.unwrap().retention_until.unwrap();
     w.write(w.authority, retention_request());
@@ -876,7 +876,7 @@ fn fr_88_a_close_with_a_shorter_retention_than_this_pcs_policy_waits_for_the_pol
     let (mut w, _) = World::open_tender(|_| vec![]);
     w.write(
         w.authority,
-        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 }),
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 }),
     );
     w.write(w.authority, retention_request());
     let held = w.now;
@@ -901,7 +901,7 @@ fn a_close_written_ahead_of_time_gets_no_confirmation_before_its_own_retention_d
     w.now = days_after(real_now, 100);
     w.write(
         w.authority,
-        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 10 }),
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 10 }),
     );
     w.now = w.state().tender.unwrap().retention_until.unwrap();
     w.write(w.authority, retention_request());
@@ -1186,8 +1186,9 @@ fn n_17_a_removed_pc_that_names_a_missing_event_is_still_reported() {
 #[test]
 fn a_retention_confirmation_counts_from_the_close_the_fold_applied_not_the_first_one_stored() {
     let (mut w, _) = World::open_tender(|_| vec![]);
-    let close =
-        |retention_days| EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days });
+    let close = |retention_days| {
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days })
+    };
     let heads: Vec<EventId> = w.fold().heads.into_iter().collect();
     let refused = w.forge(w.actor(w.bid_manager), None, heads, close(10));
     let first_held = w.now;

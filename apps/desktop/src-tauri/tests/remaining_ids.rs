@@ -400,17 +400,3 @@ fn uc_03_indexing_pauses_while_the_user_was_recently_active() {
     team.authority.set_clock(kotev_testkit::fixtures::ts("2027-02-01T08:00:31Z"));
     assert!(!team.authority.app().user_recently_active());
 }
-
-#[test]
-fn fr_51_learning_starts_after_ten_closed_tenders() {
-    let team = Team::enrolled();
-    assert!(!team.authority.app().learning_view().unwrap().ready);
-    for n in 0..10 {
-        let (outcome, debrief) =
-            if n < 6 { ("won", "early kickoff and named owners") } else { ("lost", "late pricing and missing annex") };
-        team.authority.app().archive_closed_tender_view(&format!("Tender {n}"), outcome, debrief).unwrap();
-    }
-    let learned = team.authority.app().learning_view().unwrap();
-    assert!(learned.ready);
-    assert!(learned.win_phrases.iter().any(|p| p == "kickoff" || p == "owners"), "{learned:?}");
-}

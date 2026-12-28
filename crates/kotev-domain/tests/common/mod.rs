@@ -281,7 +281,11 @@ pub fn checkpoint() -> EventBody {
 }
 
 pub fn outcome() -> EventBody {
-    EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: RETENTION })
+    EventBody::OutcomeRecorded(OutcomeRecorded {
+        because: None,
+        outcome: Outcome::Withdrawn,
+        retention_days: RETENTION,
+    })
 }
 
 pub fn rotate(epoch: u32, removed: &[&Actor]) -> EventBody {

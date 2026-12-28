@@ -96,7 +96,7 @@ fn uc_13_and_fr_88_a_ceremony_leaves_no_copy_of_the_recovery_key_or_a_share_on_i
         authority.reanchor(workpack_id, &team.kit[0], &team.kit[1]).unwrap();
     });
     assert_eq!(reanchor, Vec::new(), "a re-anchor left these");
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 3650 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 3650 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
     let early_shred = left_behind(&needles, || {
         authority.request_early_shred(workpack_id, &team.kit[2], &team.kit[1]).unwrap();

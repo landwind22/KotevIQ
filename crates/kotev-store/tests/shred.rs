@@ -311,7 +311,8 @@ fn f4_the_real_store_purges_only_on_a_set_every_superset_shreds_so_the_pulls_do_
     let lost = w.actor(w.authority);
     let keep = w.events.iter().rev().find(|e| e.meta.device_id == lost.device_id).map(|e| e.meta.event_id);
     let before_the_theft = w.events.clone();
-    let withdrawn = EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 });
+    let withdrawn =
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 });
     w.write(w.authority, withdrawn);
     let early = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
     w.write(w.authority, early);

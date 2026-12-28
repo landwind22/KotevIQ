@@ -1410,7 +1410,7 @@ fn s1_a_creator_that_held_the_sequencer_role_on_the_requests_spine_never_confirm
     let c = w.create(&a1, &a1, (&m1, &m1));
     let k = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
     let h = w.seq(&a1, &[k], Some(k), hand_over(&puppet), 2);
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     let o = w.seq(&puppet, &[h], None, EventBody::OutcomeRecorded(close), 3);
     let r = w.seq(&puppet, &[o], Some(o), shred(ShredReason::RetentionReached), 4);
     w.ev(&a1, &[r], Some(h), confirm(r), 5);

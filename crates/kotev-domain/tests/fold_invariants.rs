@@ -78,7 +78,7 @@ struct History {
 }
 
 fn close() -> EventBody {
-    EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 2 })
+    EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 2 })
 }
 
 impl History {

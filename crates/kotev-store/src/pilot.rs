@@ -185,40 +185,17 @@ impl Store {
         })
     }
 
-    /// Saves or updates a Success Log archive entry (FR-50, FR-98). Survives tender shred.
+    /// Saves an entry of the archive in place of the one that this tender had (FR-50, FR-98). It outlives the tender.
     pub fn record_success_log(&self, entry: &SuccessLogEntry) -> PortResult<()> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO success_log (
+                "INSERT OR REPLACE INTO success_log (
                     tender_id, title, outcome, score_bps, debrief,
                     pack_loaded_at, first_draft_at, go_reached_at, approved_at, submitted_at,
                     baseline_hours, actual_hours, recorded_at,
                     buyer, jurisdiction, contract_value_band, currency, loss_reason_code,
                     addendum_count, deadline_revision_count, override_count, gate_blocks_at_submit, dept_scores_json
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
-                 ON CONFLICT (tender_id) DO UPDATE SET
-                    title = excluded.title,
-                    outcome = excluded.outcome,
-                    score_bps = excluded.score_bps,
-                    debrief = excluded.debrief,
-                    pack_loaded_at = COALESCE(excluded.pack_loaded_at, success_log.pack_loaded_at),
-                    first_draft_at = COALESCE(excluded.first_draft_at, success_log.first_draft_at),
-                    go_reached_at = COALESCE(excluded.go_reached_at, success_log.go_reached_at),
-                    approved_at = COALESCE(excluded.approved_at, success_log.approved_at),
-                    submitted_at = COALESCE(excluded.submitted_at, success_log.submitted_at),
-                    baseline_hours = excluded.baseline_hours,
-                    actual_hours = excluded.actual_hours,
-                    recorded_at = excluded.recorded_at,
-                    buyer = COALESCE(excluded.buyer, success_log.buyer),
-                    jurisdiction = COALESCE(excluded.jurisdiction, success_log.jurisdiction),
-                    contract_value_band = COALESCE(excluded.contract_value_band, success_log.contract_value_band),
-                    currency = COALESCE(excluded.currency, success_log.currency),
-                    loss_reason_code = COALESCE(excluded.loss_reason_code, success_log.loss_reason_code),
-                    addendum_count = excluded.addendum_count,
-                    deadline_revision_count = excluded.deadline_revision_count,
-                    override_count = excluded.override_count,
-                    gate_blocks_at_submit = excluded.gate_blocks_at_submit,
-                    dept_scores_json = COALESCE(excluded.dept_scores_json, success_log.dept_scores_json)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     entry.tender_id.to_string(),
                     entry.title,
@@ -273,14 +250,16 @@ impl Store {
         })
     }
 
-    pub fn has_success_log(&self, tender_id: WorkpackId) -> PortResult<bool> {
-        self.with_read_conn(|conn| {
-            conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM success_log WHERE tender_id = ?1)",
-                [tender_id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(db("check success log"))
+    pub fn success_log(&self, tender_id: WorkpackId) -> PortResult<Option<SuccessLogEntry>> {
+        Ok(self.success_logs()?.into_iter().find(|entry| entry.tender_id == tender_id))
+    }
+
+    /// Takes a line back for a tender that turned out not to be closed.
+    pub fn remove_success_log(&self, tender_id: WorkpackId) -> PortResult<()> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM success_log WHERE tender_id = ?1", [tender_id.to_string()])
+                .map(drop)
+                .map_err(db("remove a success log entry"))
         })
     }
 

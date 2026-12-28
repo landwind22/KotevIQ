@@ -15,6 +15,7 @@ use kotev_domain::event::{
 use kotev_domain::fold::Rejection;
 use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{DoubtId, EventId, KeyId, MissingItemId, ReqId};
+use kotev_domain::learning::LossReason;
 use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
@@ -55,7 +56,7 @@ fn missing_item(world: &mut World, req_id: ReqId) -> (MissingItemId, EventBody) 
 }
 
 fn outcome(outcome: Outcome) -> EventBody {
-    EventBody::OutcomeRecorded(OutcomeRecorded { outcome, retention_days: 90 })
+    EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome, retention_days: 90 })
 }
 
 fn shred(reason: ShredReason) -> EventBody {
@@ -1041,6 +1042,31 @@ fn uc_10_a_rejected_review_reopens_the_tender_for_a_new_round() {
     assert_eq!(w.try_write(w.authority, wrong_round), Err(DomainError::WrongRound));
     w.import_for_polish();
     assert_eq!(w.state().round_in_progress.unwrap().round, 2);
+}
+
+/// A signature stands over the bytes, so an event that names no reason must not gain a field when an app writes it again.
+#[test]
+fn fr_109_an_outcome_from_before_there_were_reasons_keeps_its_bytes() {
+    let before = r#"{"outcome":"lost","retention_days":90}"#;
+    let read: OutcomeRecorded = serde_json::from_str(before).unwrap();
+    assert_eq!((read.because, serde_json::to_string(&read).unwrap().as_str()), (None, before));
+}
+
+#[test]
+fn fr_109_only_a_bid_that_was_not_won_has_a_reason() {
+    for (outcome, kept) in [(Outcome::Lost, Some(LossReason::Price)), (Outcome::Won, None)] {
+        let (mut w, _, _) = released_with_text();
+        w.write(w.authority, EventBody::TenderSubmitted(TenderSubmitted {}));
+        w.write(
+            w.authority,
+            EventBody::OutcomeRecorded(OutcomeRecorded {
+                because: Some(LossReason::Price),
+                outcome,
+                retention_days: 90,
+            }),
+        );
+        assert_eq!(w.state().tender.unwrap().lost_because, kept);
+    }
 }
 
 #[test]

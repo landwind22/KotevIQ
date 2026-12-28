@@ -94,6 +94,7 @@ MissingItemResolved.evidence.form
 MissingItemResolved.item_id
 MissingItemWaived.item_id
 MissingItemWaived.reason
+OutcomeRecorded.because
 OutcomeRecorded.outcome
 OutcomeRecorded.retention_days
 RequirementOverridden.reason

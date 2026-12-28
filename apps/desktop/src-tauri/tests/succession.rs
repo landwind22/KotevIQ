@@ -474,7 +474,7 @@ fn f9_a_restored_sequencer_whose_last_event_is_lost_everywhere_re_anchors_with_t
 }
 
 fn withdraw(pc: &Pc, workpack_id: WorkpackId) -> EventId {
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     pc.app().execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap()
 }
 

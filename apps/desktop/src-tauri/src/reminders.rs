@@ -302,6 +302,7 @@ impl App {
             }
             // A tender with no confirmed deadline sends no reminder, and has alerts all the same.
             let _ = self.evaluate_in_app_alerts(workpack_id, now);
+            let _ = self.keep_what_teaches(workpack_id);
         }
         if self.publishes_reminder_attempts() {
             let _ = self.publish_reminder_attempts();

@@ -30,6 +30,7 @@ pub mod files;
 pub mod gaps;
 pub mod indexer;
 mod lead_passage;
+pub mod learning;
 pub mod library;
 pub mod licence;
 pub mod mode_a;

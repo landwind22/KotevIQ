@@ -228,32 +228,6 @@ function MailHits({ hits }: { hits: MailHit[] }) {
   );
 }
 
-/** Words that come back in the debriefs of won and lost tenders, from the tenth closed one on (FR-51). */
-function LearnedPhrases() {
-  const { t } = useTranslation();
-  const api = useApi();
-  const { data } = useQuery({ queryKey: ["learning"], queryFn: () => api.learning() });
-  const words = (phrases: string[]) => (phrases.length > 0 ? phrases.join(", ") : t("operations.tools.learning.none"));
-  return (
-    <Disclosure title={t("operations.tools.learning.title")}>
-      <Body>{t("operations.tools.learning.body")}</Body>
-      {data?.ready === false && <p className="text-sm">{t("operations.tools.learning.wait")}</p>}
-      {data?.ready && (
-        <dl className="grid gap-3 text-sm sm:grid-cols-2">
-          <div>
-            <dt className="font-semibold">{t("operations.tools.learning.won")}</dt>
-            <dd>{words(data.win_phrases)}</dd>
-          </div>
-          <div>
-            <dt className="font-semibold">{t("operations.tools.learning.lost")}</dt>
-            <dd>{words(data.loss_phrases)}</dd>
-          </div>
-        </dl>
-      )}
-    </Disclosure>
-  );
-}
-
 /** What helps with this bid now and then, each closed until it is wanted. */
 export function BidTools({ tenderId }: { tenderId: TenderId }) {
   const { t } = useTranslation();
@@ -265,7 +239,6 @@ export function BidTools({ tenderId }: { tenderId: TenderId }) {
         <LayoutRules tenderId={tenderId} />
         {isAuthority && <StatusSwitch />}
         <MailboxSearch />
-        <LearnedPhrases />
         {isAuthority && <ReferenceLibrary />}
       </div>
     </Panel>

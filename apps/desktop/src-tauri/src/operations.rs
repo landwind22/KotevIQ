@@ -10,6 +10,7 @@ use std::time::Duration;
 use kotev_app::ports::{DocumentParser, ParsedDocument, ParsedPage};
 use kotev_domain::event::{CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, RequirementOverridden};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
+use kotev_domain::learning::LossReason;
 use kotev_domain::tender::{DocKind, NonEmptyText, ReadabilityReport, RequirementStatus, Sha256Hex};
 use kotev_domain::time::{Deadline, TzName, UtcMillis};
 use kotev_sectionalizer::AnswerStatus;
@@ -368,7 +369,7 @@ impl App {
         actual_hours: u32,
         contract_value_band: Option<&str>,
         currency: Option<&str>,
-        loss_reason_code: Option<&str>,
+        lost_because: Option<LossReason>,
     ) -> Result<OperationsOverviewView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
@@ -383,7 +384,7 @@ impl App {
             actual_hours,
             opt_trim(contract_value_band),
             opt_trim(currency),
-            opt_trim(loss_reason_code),
+            lost_because,
         )?;
         self.operations_overview(tender_id)
     }

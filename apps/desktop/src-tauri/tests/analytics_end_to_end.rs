@@ -9,6 +9,7 @@ use common::{Team, answer, gate, hse_section, indexed_certificate, open_tender, 
 use kotev_crypto::{Framed, Signature};
 use kotev_desktop::ErrorCode;
 use kotev_domain::ids::ReqId;
+use kotev_domain::learning::LossReason;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{Outcome, PageNo};
 use kotev_store::{NewChunk, SourceFile};
@@ -170,7 +171,7 @@ fn an_03_to_an_20_hygiene_signed_export_no_bid_and_overrun_delta() {
             115,
             Some("$25M-$50M"),
             Some("USD"),
-            Some("capacity_constrained"),
+            Some(LossReason::Capacity),
         )
         .unwrap();
     assert!(ops.audit_chain_valid);
@@ -181,7 +182,7 @@ fn an_03_to_an_20_hygiene_signed_export_no_bid_and_overrun_delta() {
     assert_eq!(log.hours_delta, -35);
     assert_eq!(log.contract_value_band.as_deref(), Some("$25M-$50M"));
     assert_eq!(log.currency.as_deref(), Some("USD"));
-    assert_eq!(log.loss_reason_code.as_deref(), Some("capacity_constrained"));
+    assert_eq!(log.loss_reason_code.as_deref(), Some("capacity"));
     assert!(log.pack_loaded_at.is_some());
     assert!(log.first_draft_at.is_some());
     assert_eq!(log.go_reached_at, None, "tender never reached GO, must not fake go_reached_at at close");

@@ -237,7 +237,7 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
     let (mut no_bid_world, _) = kotev_testkit::World::open_tender(|_| vec![]);
     no_bid_world.write(
         no_bid_world.authority,
-        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::NoBid, retention_days: 30 }),
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::NoBid, retention_days: 30 }),
     );
     let fold = no_bid_world.fold();
     assert_eq!(fold.state.tender.as_ref().unwrap().outcome, Some(Outcome::NoBid));

@@ -15,6 +15,7 @@ import {
   samplePilotMetrics,
   sampleReadinessDetail,
 } from "./sample-data";
+import { pastRow, SAMPLE_PAST, sampleQuality, sampleWinningHistory } from "./sample-learning";
 import {
   decidedText,
   insertionsOf,
@@ -38,6 +39,7 @@ import type {
   EvidenceForm,
   HeritageSearch,
   Licence,
+  LossReason,
   ModeBStatus,
   OnlineDraftReason,
   OperationsOverview,
@@ -124,7 +126,6 @@ export interface MemoryWorld {
     library: { version: number; sources: { name: string; licence: string; redistribution: string }[] };
     proven: { file_name: string; note: string }[];
     archive: { person: string | null; handed_at: number; items: { file_name: string; note: string }[] }[];
-    closedCount: number;
   };
   /** Published section draft payloads held in the encrypted store, keyed by version_id. */
   drafts?: Record<string, { content_base64: string; sha256: string; size_bytes: number }>;
@@ -489,6 +490,7 @@ const tender = (): WireDesk["tender"] => ({
     confirmed_at: ms("2027-02-03T10:00:00Z"),
   },
   outcome: null,
+  lost_because: null,
   submitted_at: null,
   closed_at: null,
   retention_until: null,
@@ -618,6 +620,7 @@ export function sampleWorld(): MemoryWorld {
       material: materialByDept[sec.department],
       missing_items: [],
       doubts: [],
+      recurring: [],
       release: null,
     };
   }
@@ -701,6 +704,7 @@ export function sampleWorld(): MemoryWorld {
           override_count: 0,
           gate_blocks_at_submit: 0,
         },
+        ...SAMPLE_PAST.map((past, n) => pastRow(hash(`a${n}`), ms("2026-10-01T09:00:00Z"), past)),
       ],
       retention: { days: 90, ends_at: null, by_itself: true },
     },
@@ -816,7 +820,9 @@ const NEEDS_ENROLMENT = new Set([
   "installed_library",
   "install_library_file",
   "search_mail_archive",
-  "learning",
+  "submission_quality",
+  "winning_history",
+  "add_past_tender",
   "proven_set",
   "save_proven_set_item",
   "hand_over_proven_set",
@@ -1080,6 +1086,7 @@ function ownWorkspace(world: MemoryWorld, asked: unknown = null): WireSection {
   ws.missing_items = world.desk.missing_items.filter((item) => own.has(item.req_id));
   const live = new Set(ws.requirements.filter((q) => q.superseded === null).map((q) => q.req_id));
   ws.doubts = world.desk.doubts.filter((d) => d.settled === null && own.has(d.req_id) && live.has(d.req_id));
+  ws.recurring = sampleQuality(world.desk).recurring.filter((found) => found.department === ws.section.department);
   ws.my_sections = mine.map(({ section_id, department }) => ({ section_id, department }));
   return ws;
 }
@@ -1506,6 +1513,35 @@ function leaveTextOut(world: MemoryWorld, acceptedAt: number, reason: string) {
   wrong.decided = null;
   wrong.state = "found_wrong";
   recordChange(world, { reqId: wrong.req_id, what: decidedText(wrong, "taken_back"), reason, at: SAMPLE_NOW });
+}
+
+/** The entry that these arguments replace, and none for a new one. */
+function entryToCorrect(log: MemoryWorld["operations"]["success_log"], corrects: unknown, title: string) {
+  const known = log.find((row) => row.pack_loaded_at === null && row.tender_id === corrects);
+  if (corrects && !known) throw refusal("not_found");
+  if (log.some((row) => row !== known && row.title.toLowerCase() === title.toLowerCase())) {
+    throw refusal("conflict");
+  }
+  return known;
+}
+
+function handleAddPastTender(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const title = String(args?.title ?? "").trim();
+  const outcome = args?.outcome;
+  if (title === "" || (outcome !== "won" && outcome !== "lost")) throw refusal("invalid");
+  const log = world.operations.success_log;
+  const known = entryToCorrect(log, args?.corrects, title);
+  const row = pastRow(known?.tender_id ?? hash(`b${log.length % 10}`), SAMPLE_NOW, {
+    title,
+    outcome,
+    buyer: (args?.buyer ?? null) as string | null,
+    value: (args?.contractValueBand ?? null) as string | null,
+    reason: outcome === "lost" ? ((args?.lostBecause ?? null) as LossReason | null) : null,
+    debrief: String(args?.debrief ?? ""),
+  });
+  world.operations.success_log = [row, ...log.filter((other) => other !== known)];
+  return null;
 }
 
 function handleSettleDoubt(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
@@ -1954,7 +1990,7 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
   const actualHours = Number(args?.actualHours);
   const contractValueBand = (args?.contractValueBand ?? null) as string | null;
   const currency = (args?.currency ?? null) as string | null;
-  const lossReasonCode = (args?.lossReasonCode ?? null) as string | null;
+  const lostBecause = outcome === "won" ? null : ((args?.lostBecause ?? null) as LossReason | null);
   if (outcome === "no_bid" && world.desk.tender.status === "submitted") {
     throw refusal("refused");
   }
@@ -1967,6 +2003,7 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
   }
   world.desk.tender.status = "closed";
   world.desk.tender.outcome = outcome;
+  world.desk.tender.lost_because = lostBecause;
   world.desk.tender.closed_at = SAMPLE_NOW;
   world.desk.tender.retention_until = SAMPLE_NOW + world.operations.retention.days * 86_400_000;
   world.operations.retention.ends_at = world.desk.tender.retention_until;
@@ -1990,7 +2027,7 @@ function handleRecordOutcome(world: MemoryWorld, args: Record<string, unknown> |
     jurisdiction: world.desk.tender.jurisdiction,
     contract_value_band: contractValueBand,
     currency,
-    loss_reason_code: lossReasonCode,
+    loss_reason_code: lostBecause,
     addendum_count: world.readinessDetail.documents.filter((d) => d.kind === "addendum").length,
     deadline_revision_count: world.readinessDetail.deadline_changes.length,
     override_count: world.desk.requirements.filter((q) => q.override_reason !== null).length,
@@ -3413,7 +3450,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         library: world.gaps?.library ?? { version: 0, sources: [] },
         proven: world.gaps?.proven ?? [],
         archive: world.gaps?.archive ?? [],
-        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
       };
       return { visible: world.gaps.withAuthorityVisible };
     },
@@ -3452,7 +3488,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         library,
         proven: world.gaps?.proven ?? [],
         archive: world.gaps?.archive ?? [],
-        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
       };
       return library;
     },
@@ -3461,11 +3496,17 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       if (query.length === 0) throw refusal("invalid");
       return [{ subject: "Pipeline IT clarifications", excerpt: `Please confirm the ${query} annex.` }];
     },
-    learning: () => {
-      const closed = world.gaps?.closedCount ?? world.operations.success_log.length;
-      if (closed < 10) return { ready: false, win_phrases: [], loss_phrases: [] };
-      return { ready: true, win_phrases: ["kickoff"], loss_phrases: ["pricing"] };
+    submission_quality: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      return sampleQuality(world.desk);
     },
+    winning_history: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      return sampleWinningHistory(world.operations.success_log, world.desk.tender.buyer);
+    },
+    add_past_tender: (args) => handleAddPastTender(world, args),
     proven_set: () => ({ items: world.gaps?.proven ?? [] }),
     save_proven_set_item: (args) => {
       const fileName = String(args?.fileName ?? "").trim();
@@ -3480,7 +3521,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         library: world.gaps?.library ?? { version: 0, sources: [] },
         proven,
         archive: world.gaps?.archive ?? [],
-        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
       };
       return { items: proven };
     },
@@ -3492,7 +3532,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         library: world.gaps?.library ?? { version: 0, sources: [] },
         proven: items,
         archive: [{ person: world.session.person, handed_at: SAMPLE_NOW, items }, ...(world.gaps?.archive ?? [])],
-        closedCount: world.gaps?.closedCount ?? world.operations.success_log.length,
       };
       return { items };
     },

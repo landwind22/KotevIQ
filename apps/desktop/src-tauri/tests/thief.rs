@@ -15,7 +15,7 @@ fn fr_88_a_stolen_authority_pc_alone_cannot_destroy_an_open_tender_with_a_zero_d
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
     let thief = team.authority.app();
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     thief.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
     thief.request_retention_shred(workpack_id).unwrap();
     for pc in team.pcs().into_iter().chain(team.pcs()) {

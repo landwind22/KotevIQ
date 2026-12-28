@@ -1026,14 +1026,6 @@
         "found_one": "{{count}} message matches.",
         "found_other": "{{count}} messages match.",
         "failed": "The mailbox was not searched. Close it in your mail program, then choose an .mbox or .pst file."
-      },
-      "learning": {
-        "title": "Phrases from closed tenders",
-        "body": "Lists the words that come back in what you wrote about tenders you won and lost.",
-        "wait": "This starts after ten closed tenders.",
-        "won": "In tenders you won",
-        "lost": "In tenders you lost",
-        "none": "Nothing comes back yet."
       }
     },
     "keys": {
@@ -1846,5 +1838,126 @@
     "inRelease_other": "The released bid has {{n}} open flags on the work of the AI. Settle them before you submit the bid.",
     "foundWrong": "Found wrong. The next release leaves it out.",
     "clauseGone": "The clause no longer applies, so this flag holds nothing any more."
+  },
+  "learning": {
+    "failed": "This could not be read. Try again later.",
+    "reason": {
+      "unknown": "Not known",
+      "price": "Price",
+      "technical_score": "Technical score",
+      "not_conforming": "The bid did not conform",
+      "track_record": "Experience and references",
+      "local_content": "Local content",
+      "delivery_time": "Delivery time",
+      "capacity": "No capacity on our side",
+      "buyer_stopped": "The buyer stopped the tender",
+      "other": "Another reason"
+    },
+    "quality": {
+      "title": "Submission quality: what our bids were weak in",
+      "body": "KotevIQ looks at each bid as it was released, whoever won in the end, and shows what came back. It counts on this PC, and no AI model is trained on your bids.",
+      "tooFew_one": "{{n}} other bid was released. This starts with the second one.",
+      "tooFew_other": "No other bid was released yet. This starts with the second one.",
+      "nothing": "Nothing came back in the last {{n}} bids.",
+      "often": "In {{n}} of the last {{of}} bids.",
+      "trend": {
+        "more_often": "More often lately.",
+        "less_often": "Less often lately.",
+        "same": "As often as before."
+      },
+      "now_one": "This bid has it now, in {{n}} requirement",
+      "now_other": "This bid has it now, in {{n}} requirements",
+      "ownTitle": "What your department was weak in before"
+    },
+    "weakness": {
+      "unanswered": {
+        "name": "Requirements without an answer",
+        "todo": "Answer every requirement in the first week, if only with “Not met”. Then the gaps show early."
+      },
+      "not_met": {
+        "name": "Requirements that were not met",
+        "todo": "Report the missing item as soon as you see it, so that the Bid Manager can find a partner or ask the client."
+      },
+      "partly_met": {
+        "name": "Requirements that were only partly met",
+        "todo": "Write down what is still missing for the full score, and who brings it."
+      },
+      "no_evidence": {
+        "name": "Answers without evidence",
+        "todo": "Attach the file when you set the status, and not at the end."
+      },
+      "expired_evidence": {
+        "name": "Evidence that was out of date",
+        "todo": "Check the dates of certificates on the first day. A renewal can take longer than the tender."
+      },
+      "met_by_reason": {
+        "name": "Requirements met only by a reason of the Authority",
+        "todo": "Look for real evidence before the next tender asks for it again."
+      },
+      "changed_at_the_end": {
+        "name": "Texts changed at the final gate",
+        "todo": "Compare the released bid with the draft, and take the better text over into your next draft."
+      },
+      "ai_was_wrong": {
+        "name": "AI output that was found wrong",
+        "todo": "Open the source page before you use a requirement or a suggested text."
+      }
+    },
+    "history": {
+      "title": "Winning history: what won and lost bids have in common",
+      "body": "This counts only bids that were won or lost, and never looks at how a draft was written. It counts on this PC, and no AI model is trained on it.",
+      "count": "{{won}} of {{decided}} decided bids were won.",
+      "tooFew": "The comparison starts with the fifth decided bid.",
+      "range": "With this many bids, the true share can still lie anywhere from {{low}} to {{high}}.",
+      "compared": "Won bids compared",
+      "col": {
+        "what": "What the bids had",
+        "with": "With it",
+        "without": "Without it",
+        "reading": "How sure"
+      },
+      "share": "{{won}} of {{bids}} won ({{rate}})",
+      "inThisBid": "This tender has it too",
+      "clear": "Clear difference",
+      "hint": "A hint. It may be chance.",
+      "nothing": "No difference between won and lost bids shows yet.",
+      "factor": {
+        "buyer": "Buyer: {{name}}",
+        "country": "Country: {{name}}",
+        "value": "Contract value: {{name}}",
+        "ready_at_release": "A readiness of 90% or more",
+        "open_gate": "A mandatory gate that was open",
+        "met_by_reason": "A requirement met only by a reason",
+        "addenda": "Addenda to the tender",
+        "deadline_moved": "A deadline that moved"
+      },
+      "lostBecause": "Why bids were lost",
+      "reasonCount_one": "{{reason}}: {{n}} bid",
+      "reasonCount_other": "{{reason}}: {{n}} bids",
+      "wordsLater": "Once ten decided bids have a debrief, their words are compared too.",
+      "words": {
+        "won": "Words only in debriefs of won bids",
+        "lost": "Words only in debriefs of lost bids",
+        "none": "None come back yet."
+      }
+    },
+    "past": {
+      "title": "Add or correct a tender from before KotevIQ",
+      "body": "The comparison gets better with every decided bid.",
+      "entry": "What do you want to enter?",
+      "entryNew": "A new tender",
+      "entryCorrect": "Correct “{{title}}”",
+      "name": "Name of the tender",
+      "buyer": "Buyer (optional)",
+      "reason": "Why it was lost (optional)",
+      "debrief": "What you learned (optional)",
+      "save": "Add the tender",
+      "saveCorrection": "Save the correction",
+      "saved": "The tender was added.",
+      "corrected": "The entry was corrected.",
+      "taken": "A tender with this name is already there. If you entered it, choose it at the top to correct it. If yours is another one, add the year to the name.",
+      "failed": "The tender was not added. Try again.",
+      "notCorrected": "The correction was not saved. Try again."
+    }
   }
 }

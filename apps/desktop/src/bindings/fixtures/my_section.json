@@ -18,6 +18,7 @@
       "confirmed_at": 1801476000000
     },
     "outcome": null,
+    "lost_because": null,
     "submitted_at": null,
     "closed_at": null,
     "retention_until": null,
@@ -186,5 +187,6 @@
   "material": [],
   "missing_items": [],
   "doubts": [],
+  "recurring": [],
   "release": null
 }

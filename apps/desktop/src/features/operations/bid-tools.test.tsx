@@ -11,7 +11,6 @@ const NOTHING_YET: NonNullable<MemoryWorld["gaps"]> = {
   library: { version: 0, sources: [] },
   proven: [],
   archive: [],
-  closedCount: 0,
 };
 
 describe("Tools for this bid", () => {
@@ -119,19 +118,6 @@ describe("Tools for this bid", () => {
     expect(await library.findByText("Version 3 is installed.")).toBeTruthy();
     expect(library.getByText("Local Content Act (licence CC-BY-4.0)")).toBeTruthy();
     expect(core.calls.every((call) => call.args === undefined || !("path" in (call.args ?? {})))).toBe(true);
-  });
-
-  it("fr_51_lists_recurring_phrases_after_ten_closed_tenders_and_says_so_before", async () => {
-    const user = userEvent.setup();
-    const before = await renderApp({ path: OPS });
-    expect(
-      await (await openTask(user, "Phrases from closed tenders")).findByText("This starts after ten closed tenders."),
-    ).toBeTruthy();
-    before.unmount();
-    await renderApp({ path: OPS, world: { ...sampleWorld(), gaps: { ...NOTHING_YET, closedCount: 10 } } });
-    const learned = await openTask(user, "Phrases from closed tenders");
-    expect(await learned.findByText("kickoff")).toBeTruthy();
-    expect(learned.getByText("pricing")).toBeTruthy();
   });
 
   it("fr_96_a_lead_lists_files_for_their_successor_and_hands_the_list_over", async () => {

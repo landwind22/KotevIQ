@@ -216,7 +216,7 @@ fn s1_a_thiefs_zero_day_shred_confirmed_by_a_puppet_it_listed_purges_no_pc() {
     }
 
     s.thief.clock.set(later(&s.team, 600));
-    let closed = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let closed = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     s.thief.service.execute(wp, &s.thief.actor(), EventBody::OutcomeRecorded(closed)).unwrap();
     s.thief.clock.set(later(&s.team, 601));
     let request = s

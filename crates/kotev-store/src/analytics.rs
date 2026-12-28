@@ -19,14 +19,6 @@ pub const MIN_ROI_COHORT_TENDERS: u32 = 5;
 /// Consecutive Final Polish accept decisions faster than this threshold flag automation-bias risk.
 pub const RAPID_ACCEPT_THRESHOLD_MS: i64 = 2_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TenderAnalyticsStamp {
-    pub first_go_at: Option<UtcMillis>,
-    pub submitted_score_bps: Option<u16>,
-    pub submitted_gate_blocks: u32,
-    pub submitted_dept_scores_json: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TenderReadinessPoint {
     pub score_bp: u16,
@@ -202,34 +194,19 @@ fn percentile_u32(sorted: &[u32], numerator: usize, denominator: usize) -> u32 {
 }
 
 impl Store {
-    pub fn tender_analytics_stamp(&self, tender_id: WorkpackId) -> PortResult<Option<TenderAnalyticsStamp>> {
-        self.with_read_conn(|conn| {
-            let row = conn
-                .query_row(
-                    "SELECT first_go_at, submitted_score_bps, submitted_gate_blocks, submitted_dept_scores_json
-                     FROM tender_analytics_stamp WHERE tender_id = ?1",
-                    [tender_id.to_string()],
-                    |row| {
-                        Ok((
-                            row.get::<_, Option<i64>>(0)?,
-                            row.get::<_, Option<i64>>(1)?,
-                            row.get::<_, i64>(2)?,
-                            row.get::<_, Option<String>>(3)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(db("read tender analytics stamp"))?;
-            row.map(|(first_go, score, blocks, dept_json)| {
-                Ok(TenderAnalyticsStamp {
-                    first_go_at: first_go.map(UtcMillis::new).transpose().map_err(|_| corrupt("first_go_at"))?,
-                    submitted_score_bps: score.map(|v| u16_of(v, "submitted_score_bps")).transpose()?,
-                    submitted_gate_blocks: u32_of(blocks, "submitted_gate_blocks")?,
-                    submitted_dept_scores_json: dept_json,
-                })
-            })
-            .transpose()
-        })
+    /// When the tender was GO for the first time.
+    pub fn first_go_at(&self, tender_id: WorkpackId) -> PortResult<Option<UtcMillis>> {
+        let first: Option<i64> = self.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT first_go_at FROM tender_analytics_stamp WHERE tender_id = ?1",
+                [tender_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read the first GO of a tender"))
+            .map(Option::flatten)
+        })?;
+        first.map(UtcMillis::new).transpose().map_err(|_| corrupt("first_go_at"))
     }
 
     pub fn tender_readiness_snapshots(&self, tender_id: WorkpackId) -> PortResult<Vec<TenderReadinessPoint>> {

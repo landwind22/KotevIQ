@@ -19,6 +19,7 @@ mod audit;
 mod index;
 mod jobs;
 mod keys;
+mod learning;
 mod migrate;
 mod pilot;
 mod policy;
@@ -41,7 +42,7 @@ use zeroize::Zeroizing;
 pub use analytics::{
     AiModelTelemetrySummary, AiTelemetryEvent, AutomationHygieneSummary, ChannelDeliveryMetric, DeptRoiRollup,
     JobQueueSummary, MIN_ROI_COHORT_TENDERS, OperationalAnalytics, PolishRoiSummary, RAPID_ACCEPT_THRESHOLD_MS,
-    ReminderSlaSummary, StoredEvalRun, StoredEvaluatorScorecard, TenderAnalyticsStamp, TenderReadinessPoint,
+    ReminderSlaSummary, StoredEvalRun, StoredEvaluatorScorecard, TenderReadinessPoint,
 };
 pub use archive::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem};
 pub use audit::AuditVerification;

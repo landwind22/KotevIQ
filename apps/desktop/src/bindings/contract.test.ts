@@ -18,7 +18,6 @@ import {
   IngestResult,
   InterrogationAnswer,
   LayoutCheck,
-  Learning,
   LibraryInstall,
   MailHit,
   ModeBStatus,
@@ -27,6 +26,7 @@ import {
   OperationsOverview,
   PilotMetrics,
   ProvenSet,
+  QualityLearning,
   ReadinessDetail,
   SectionDraft,
   SectionWorkspace,
@@ -38,6 +38,7 @@ import {
   ThisPc,
   VersionId,
   WinDraft,
+  WinningHistory,
   WorkpackSummary,
   WorkpackSyncResult,
   WorkpacksOverview,
@@ -203,7 +204,8 @@ describe("the bindings contract", () => {
       BidPackSaved,
       LibraryInstall,
       MailHit,
-      Learning,
+      QualityLearning,
+      WinningHistory,
       ProvenSet,
     ].forEach(walk);
     expect(keys.has("file_name")).toBe(true);

@@ -214,7 +214,7 @@ fn r44_b1_a_withdrawal_the_thief_back_dated_is_not_the_keep_the_software_propose
     let (authority, bm, hse, fin) =
         (s.team.world.authority, s.team.world.bid_manager, s.team.world.hse_lead, s.team.world.finance_lead);
     s.thief.clock.set(later(&s.team, 15));
-    let closed = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let closed = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     let withdrawn = s.thief.service.execute(wp, &s.thief.actor(), EventBody::OutcomeRecorded(closed)).unwrap();
     assert_eq!(s.thief.sync.push().stopped, None);
     for key in [bm, hse, fin] {
@@ -460,7 +460,7 @@ fn r44_b3_a_back_dated_retention_request_of_the_thief_is_not_confirmed_by_the_cr
     let (authority, bm, hse, fin) =
         (s.team.world.authority, s.team.world.bid_manager, s.team.world.hse_lead, s.team.world.finance_lead);
     s.thief.clock.set(later(&s.team, 15));
-    let closed = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let closed = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     s.thief.service.execute(wp, &s.thief.actor(), EventBody::OutcomeRecorded(closed)).unwrap();
     s.thief.clock.set(later(&s.team, 16));
     let ask = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached });

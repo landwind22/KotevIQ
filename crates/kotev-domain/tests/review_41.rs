@@ -12,7 +12,7 @@ use kotev_domain::org::Role;
 use kotev_domain::tender::Outcome;
 
 fn close_now() -> EventBody {
-    EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 })
+    EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 })
 }
 
 /// S1: every PC holds the take-over; the thief, which never pulled it, closes with zero days of
