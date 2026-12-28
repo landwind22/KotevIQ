@@ -98,7 +98,6 @@ pub struct ActionItem {
     pub kind: ActionKind,
     /// True when this alone can disqualify the bid.
     pub blocks_gate: bool,
-    pub due_date: Option<PlainDate>,
     /// Marginal basis-point uplift on the tender's weighted mandatory score when resolved to Full.
     pub score_impact_bp: u16,
 }
@@ -121,7 +120,8 @@ fn marginal_impact_bp(req: &Requirement, today: PlainDate, total_weight: u64) ->
 }
 
 /// The Action Bucket: open missing items and unmet requirements, grouped by the key that owns them.
-/// Within an owner, gate blockers come first, then earliest due date, then highest score impact.
+/// Within an owner, stoppers come first, then the highest score impact. No item has a date of its own, because all of
+/// them are due on [`TenderState::due_date`].
 pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, Vec<ActionItem>> {
     let mut bucket: BTreeMap<KeyId, Vec<ActionItem>> = BTreeMap::new();
     let total_weight = total_mandatory_weight(state);
@@ -129,17 +129,15 @@ pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, V
     let impact =
         |req_id: &ReqId| state.requirements.get(req_id).map_or(0, |r| marginal_impact_bp(r, today, total_weight));
 
-    for item in state.missing_items.values().filter(|i| i.status.is_open()) {
+    for item in state.open_items() {
         bucket.entry(item.owner_key_id).or_default().push(ActionItem {
             req_id: item.req_id,
             kind: ActionKind::MissingDocument { item_id: item.item_id },
             blocks_gate: blocks(&item.req_id),
-            due_date: item.due_date,
             score_impact_bp: impact(&item.req_id),
         });
     }
-    let has_open_item =
-        |req_id: &ReqId| state.missing_items.values().any(|i| i.req_id == *req_id && i.status.is_open());
+    let has_open_item = |req_id: &ReqId| state.open_items().any(|i| i.req_id == *req_id);
     for req in state.requirements.values().filter(|r| r.is_live() && (r.mandatory || r.pass_fail)) {
         let unmet = req.score(today) != Score::Full;
         let Some(section) = state.sections.get(&req.section_id) else { continue };
@@ -149,13 +147,12 @@ pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, V
                 req_id: req.req_id,
                 kind: ActionKind::UnmetRequirement,
                 blocks_gate: req.blocks_gate(today),
-                due_date: None,
                 score_impact_bp: marginal_impact_bp(req, today, total_weight),
             });
         }
     }
     for items in bucket.values_mut() {
-        items.sort_by_key(|i| (!i.blocks_gate, i.due_date.is_none(), i.due_date, Reverse(i.score_impact_bp), i.req_id));
+        items.sort_by_key(|i| (!i.blocks_gate, Reverse(i.score_impact_bp), i.req_id));
     }
     bucket
 }
@@ -309,8 +306,7 @@ pub struct ExpiringEvidenceAlert {
 
 /// Lists attached evidence expiring within `horizon_days` or before the confirmed deadline.
 pub fn expiring_evidence(state: &TenderState, today: PlainDate, horizon_days: i32) -> Vec<ExpiringEvidenceAlert> {
-    let deadline_date =
-        state.tender.as_ref().and_then(|t| t.confirmed.as_ref()).map(|c| c.deadline.at.date_in(&c.deadline.tz));
+    let deadline_date = state.due_date();
     let mut alerts = Vec::new();
     for req in state.requirements.values().filter(|r| r.is_live()) {
         for ev in &req.evidence {

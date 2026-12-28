@@ -25,7 +25,7 @@ pub(crate) fn confirmed(deadline: Deadline) -> World {
 
 /// The Authority alone, in `zone`.
 pub(crate) fn authority_in(world: &World, zone: &str) -> Audience {
-    Audience { authority: Recipient { key_id: world.authority, tz: tz(zone) }, bid_manager: None }
+    Audience { authority: Recipient { key_id: world.authority, tz: tz(zone) }, bid_managers: Vec::new() }
 }
 
 pub(crate) fn times(slots: &BTreeSet<Slot>, channel: Channel) -> Vec<UtcMillis> {

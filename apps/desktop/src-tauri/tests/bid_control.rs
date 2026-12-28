@@ -20,7 +20,7 @@ fn tender_with_a_gap(team: &Team) -> (WorkpackId, ReqId, MissingItemId) {
     let wp = open_tender(team);
     answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
     let req_id = gate(&team.hse_lead, hse_section());
-    team.hse_lead.app().log_missing_item(wp, req_id, text("ISO 45001 certificate"), None).unwrap();
+    team.hse_lead.app().log_missing_item(wp, req_id, text("ISO 45001 certificate")).unwrap();
     team.sync_all();
     let item_id = items_on(&team.hse_lead, wp, hse_section())[0].item_id;
     (wp, req_id, item_id)
@@ -115,7 +115,7 @@ fn fr_15_the_owner_asks_for_a_missing_item_and_only_the_authority_waives_it() {
         matches!(&shown.status, MissingItemStatus::Waived { reason, .. } if reason.as_str() == "The buyer accepts a letter")
     );
     // The requirement can get another item, because the first one is closed.
-    hse.log_missing_item(wp, req_id, text("Letter from the certifier"), None).unwrap();
+    hse.log_missing_item(wp, req_id, text("Letter from the certifier")).unwrap();
 }
 
 #[test]

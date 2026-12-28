@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::PoisonError;
 
 use kotev_crypto::DevicePublic;
 use kotev_crypto::Framed;
@@ -409,7 +410,8 @@ impl App {
         role: &str,
         fingerprint_code: &str,
     ) -> Result<DirectoryView, CommandError> {
-        if !self.actor()?.is_authority() {
+        let actor = self.actor()?;
+        if !actor.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let device: DevicePublic = serde_json::from_str(public_keys).map_err(|_| INVALID)?;
@@ -442,7 +444,14 @@ impl App {
             }
         }
         listed.devices.push(DirectoryEntry { device, key_id, role, status: DeviceStatus::Active });
+        // The address came from the PC that this one replaces. The new one leaves its own, whatever its clock says. A pass
+        // that still knows the old PC must not write its address back.
+        let turn = self.alert_addresses.lock().unwrap_or_else(PoisonError::into_inner);
+        if key_id != actor.key_id {
+            self.store.forget_notification_address(key_id)?;
+        }
         self.sign_listed(&listed)?;
+        drop(turn);
         if let Some(person) = person {
             self.rename_key_view(&key_id.to_string(), person)?;
         }
@@ -536,6 +545,8 @@ impl App {
         let change = ring.revoke(key_id, self.clock.now()).map_err(CommandError::from)?;
         let removed = change.removed_device.or(self.listed_device_for_key(key_id)?);
         self.retire_listed_devices(&mut ring, key_id)?;
+        // First, so that no failure after it leaves the address behind. If the key stays, the next pass reads it again.
+        self.store.forget_notification_address(key_id)?;
         self.save_revoked_keys(&ring)?;
         self.save_key_ring(&ring)?;
         if let Some(device_id) = removed {
@@ -559,6 +570,7 @@ impl App {
         let change = ring.reassign(key_id, successor).map_err(CommandError::from)?;
         let removed = change.removed_device.or(self.listed_device_for_key(key_id)?);
         self.retire_listed_devices(&mut ring, key_id)?;
+        self.store.forget_notification_address(key_id)?;
         self.save_key_ring(&ring)?;
         if let Some(device_id) = removed {
             self.mark_directory_inactive_if_active(device_id)?;
@@ -682,7 +694,8 @@ impl App {
         Ok(self.revoked_keys()?.contains(&key_id))
     }
 
-    fn bootstrap_allowed(&self) -> bool {
+    /// Whether this PC never had a key ring. One that had one and lost it cannot tell who was withdrawn.
+    pub(crate) fn bootstrap_allowed(&self) -> bool {
         !self.data_dir().join(KEY_RING_FILE).is_file() && !self.data_dir().join(KEY_RING_ACCEPTED).is_file()
     }
 
@@ -892,6 +905,12 @@ impl App {
                 .map_err(|_| CommandError::from(crate::app::DATA_DIR_UNAVAILABLE))?;
         }
         Ok(())
+    }
+
+    /// The key ring as this PC last saved it. It knows a PC that was withdrawn also when the update of the directory
+    /// failed.
+    pub(crate) fn kept_key_ring(&self) -> kotev_app::ports::PortResult<Option<KeyRing>> {
+        crate::app::read_local_json(&self.data_dir().join(KEY_RING_FILE))
     }
 
     fn save_key_ring(&self, ring: &KeyRing) -> Result<(), CommandError> {

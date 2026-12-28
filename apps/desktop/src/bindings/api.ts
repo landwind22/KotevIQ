@@ -178,12 +178,7 @@ export interface Api {
     name: string;
     dueMs: UtcMillis;
   }): Promise<ReadinessDetail>;
-  logMissingItem(args: {
-    tenderId: TenderId;
-    reqId: ReqId;
-    brief: string;
-    dueDate: PlainDate | null;
-  }): Promise<SectionWorkspace>;
+  logMissingItem(args: { tenderId: TenderId; reqId: ReqId; brief: string }): Promise<SectionWorkspace>;
   setSectionPublishable(args: {
     tenderId: TenderId;
     sectionId: SectionId;

@@ -75,7 +75,8 @@ export interface MemoryWorld {
     push_endpoint: string | null;
     sms_number: string | null;
     time_zone: string;
-    bid_manager: boolean;
+    /** Null until somebody saves. Then the role decides, as in the core. */
+    bid_manager: boolean | null;
   };
   pilotMetrics: WirePilotMetrics;
   operations: WireOperations;
@@ -424,7 +425,6 @@ function missing(n: number, reqId: string, owner: string, brief: string, extra: 
     standard_ref: null,
     source_hint: null,
     owner_key_id: owner,
-    due_date: null,
     status: "open",
     ...extra,
   };
@@ -536,15 +536,12 @@ export function sampleWorld(): MemoryWorld {
     missing_items: [
       missing(1, r.iso45001, k.hse, "Renewed ISO 45001 certificate", {
         status: "requested",
-        due_date: "2027-03-03",
         required_format: "PDF scan of the original",
       }),
-      missing(2, r.ncdmbPlan, k.legal, "Nigerian Content Plan with the regulator's approval letter", {
-        due_date: "2027-03-05",
-      }),
-      missing(3, r.ltiStats, k.hse, "Signed LTI statistics for 2022 to 2026", { due_date: "2027-03-01" }),
+      missing(2, r.ncdmbPlan, k.legal, "Nigerian Content Plan with the regulator's approval letter"),
+      missing(3, r.ltiStats, k.hse, "Signed LTI statistics for 2022 to 2026"),
       missing(4, r.weldingItp, k.qaqc, "Approved revision of the welding ITP"),
-      missing(5, r.taxClearance, k.finance, "Tax clearance certificates 2024 to 2026", { due_date: "2027-03-06" }),
+      missing(5, r.taxClearance, k.finance, "Tax clearance certificates 2024 to 2026"),
       {
         ...missing(6, r.hsePlan, k.hse, "HSE plan signed by the HSE manager"),
         status: "resolved",
@@ -600,7 +597,7 @@ export function sampleWorld(): MemoryWorld {
       push_endpoint: null,
       sms_number: null,
       time_zone: "Europe/London",
-      bid_manager: false,
+      bid_manager: null,
     },
     pilotMetrics: samplePilotMetrics(),
     operations: {
@@ -1281,9 +1278,12 @@ function handleReleaseBid(world: MemoryWorld) {
 
 function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   const rawQuery = String(args?.query ?? "").trim();
-  const corpus = world.heritageWiped
-    ? []
-    : ownSections(world).flatMap((sec) => world.heritageCorpus[sec.department] ?? []);
+  // The search covers what the PC of this person has indexed. Those who run the bid need no section for it.
+  const indexed =
+    world.session.role === "department_lead"
+      ? ownSections(world).map((sec) => world.heritageCorpus[sec.department] ?? [])
+      : Object.values(world.heritageCorpus);
+  const corpus = world.heritageWiped ? [] : indexed.flat();
   const terms = rawQuery
     .toLowerCase()
     .split(/\s+/)
@@ -1359,7 +1359,6 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
 function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
   const reqId = String(args?.reqId ?? "");
   const brief = String(args?.brief ?? "").trim();
-  const dueDate = (args?.dueDate ?? null) as string | null;
   if (!brief) throw refusal("invalid");
   const target = requireOwnedPublishedTarget(world, reqId);
   const alreadyOpen = world.desk.missing_items.some(
@@ -1374,7 +1373,6 @@ function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> 
     standard_ref: null,
     source_hint: null,
     owner_key_id: world.session.key_id,
-    due_date: dueDate,
     status: "open",
   });
   return ownWorkspace(world, target.section_id);
@@ -2566,10 +2564,23 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     },
     alerts_delivery: (args) => {
       checkTenderId(world, args);
-      if (world.session.role !== "authority") throw refusal("not_allowed");
-      return world.alertsDelivery;
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      if (world.session.role === "authority") return world.alertsDelivery;
+      // Only the PC of the Authority sends, so any other PC has no attempt of its own, and shows no cancelled plan.
+      const planned = world.alertsDelivery.schedule.filter((slot) => slot.status !== "cancelled");
+      const schedule = planned.map((slot) => ({
+        ...slot,
+        status: "scheduled" as const,
+        attempt_count: 0,
+        standby_escalated: false,
+        error_code: null,
+      }));
+      return { ...world.alertsDelivery, keeps_log: false, schedule, deliveries: [] };
     },
-    notification_settings: () => world.notificationSettings,
+    notification_settings: () => ({
+      ...world.notificationSettings,
+      bid_manager: world.notificationSettings.bid_manager ?? world.session.role === "bid_manager",
+    }),
     save_notification_settings: (args) => {
       const timeZone = String(args?.timeZone ?? "").trim();
       if (!timeZone) throw refusal("invalid");
@@ -3103,16 +3114,17 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     set_organisation_names: (args) => handleSetOrganisationNames(world, args),
     draft_win_themes: (args) => {
       checkTenderId(world, args);
-      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
       const source = "ISO 14001 certificate is on file for this yard.";
       return { summary: source, themes: [source], sources: [source] };
     },
     layout_check: (args) => {
       checkTenderId(world, args);
-      if (world.session.role !== "authority") throw refusal("not_allowed");
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
       return {
         findings: [{ rule: "page_limit", detail: "the release is about 2 pages and the tender allows 1" }],
         unread: ["finance"],
+        has_every_file: world.session.role === "authority",
       };
     },
     installed_library: () => world.gaps?.library ?? { version: 0, sources: [] },

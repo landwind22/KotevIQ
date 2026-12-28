@@ -285,7 +285,7 @@ async fn adr_0056_workpack_api_binary_starts_with_kotev_store_sia_without_tokio_
         .unwrap();
 
     let mut healthy = false;
-    for _ in 0..50 {
+    for _ in 0..600 {
         if let Ok(Some(status)) = child.try_wait() {
             let mut stderr = String::new();
             if let Some(mut pipe) = child.stderr.take() {

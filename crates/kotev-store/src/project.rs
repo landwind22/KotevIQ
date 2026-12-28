@@ -113,7 +113,7 @@ const EVIDENCE: Table = table(
 );
 const MISSING_ITEM: Table = table(
     "missing_item",
-    "tender_id, item_id, req_id, brief, required_format, standard_ref, source_hint, owner_key_id, due_date, status,
+    "tender_id, item_id, req_id, brief, required_format, standard_ref, source_hint, owner_key_id, status,
      resolved_at, resolved_evidence, waived_reason, waived_by",
     2,
     Frozen::Never,
@@ -464,7 +464,6 @@ fn missing_item_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
             opt_text(i.standard_ref.as_deref()),
             opt_text(i.source_hint.as_deref()),
             text(i.owner_key_id),
-            opt_text(i.due_date),
             text(status),
             resolved_at,
             resolved_evidence,

@@ -14,14 +14,17 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Pc, Team, deadline, open_tender, tender};
+use common::{Pc, Team, deadline, open_tender, sign_next, tender};
 use kotev_app::ports::{NotificationRoute, ObjectName, PortError, PortErrorKind, PortResult};
+use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
+use kotev_crypto::enrolment::RePin;
 use kotev_deadline::delivery::Route;
 #[cfg(unix)]
 use kotev_desktop::reminders::SMS_HEALTH_CHECK_INTERVAL_MS;
 use kotev_desktop::reminders::{
     Addresses, Delivery, NO_ROUTE, NotificationRoutesInput, RouteHealthStatus, Routes, WindowTick,
 };
+use kotev_desktop::secrets::{SecretName, SecretStore as _};
 use kotev_desktop::views::PassView;
 use kotev_desktop::{App, CommandError, ErrorCode};
 use kotev_domain::event::{
@@ -29,7 +32,7 @@ use kotev_domain::event::{
 };
 use kotev_domain::ids::{EventId, WorkpackId};
 use kotev_domain::notification::{CLAIM_LEASE_MS, ExternalPayload, NotificationStatus};
-use kotev_domain::org::{Department, Role};
+use kotev_domain::org::{Department, KeyRing, Role};
 use kotev_domain::tender::{Channel, DocKind, PageNo, ReadabilityReport};
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::{LoggedAttempt, StagedKind};
@@ -769,6 +772,263 @@ fn n_01_the_authority_pc_sends_the_bid_manager_reminder_after_both_pcs_save_addr
 }
 
 #[test]
+fn n_01_every_bid_manager_who_wants_the_reminders_gets_them_until_they_leave() {
+    let mut team = Team::enrolled();
+    open_tender(&team);
+    let second = Pc::new(team.root.path(), "second-manager", id(9), Role::BidManager, &team.workpack_dir, 9);
+    team.listed.devices.push(DirectoryEntry {
+        device: second.app().device_public().unwrap(),
+        key_id: second.key_id,
+        role: second.role,
+        status: DeviceStatus::Active,
+    });
+    let directory = sign_next(team.authority.app(), &mut team.listed);
+    let code = team.authority.app().fingerprint_code().unwrap();
+    second.app().enrol(&directory, &code, RePin::Refuse).unwrap();
+    team.sync_all();
+    for (pc, address) in [(&team.bid_manager, "first@example.org"), (&second, "second@example.org")] {
+        pc.app().save_notification_settings_view(Some(address), None, None, "Africa/Lagos", true).unwrap();
+    }
+    // A lead may hold an address too, and gets no reminder of the deadline by it.
+    let lead = team.hse_lead.app();
+    lead.save_notification_settings_view(Some("lead@example.org"), None, None, "Africa/Lagos", true).unwrap();
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    let sent_until = |at: UtcMillis| {
+        let before = email.sent().len();
+        team.authority.app().deliver_due(&routes, &Addresses::new(), at).unwrap();
+        email.sent().split_off(before).into_iter().map(|(address, _)| address).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(sent_until(ts(CONFIRMED_AT)), BTreeSet::new());
+    let both = BTreeSet::from(["first@example.org".to_owned(), "second@example.org".to_owned()]);
+    assert_eq!(sent_until(plus(SLOTS[0], MINUTE)), both);
+
+    let first = team.listed.devices.iter_mut().find(|entry| entry.key_id == team.bid_manager.key_id).unwrap();
+    first.status = DeviceStatus::Inactive;
+    sign_next(team.authority.app(), &mut team.listed);
+    assert_eq!(sent_until(plus(SLOTS[1], MINUTE)), BTreeSet::from(["second@example.org".to_owned()]));
+}
+
+#[test]
+fn n_01_a_successor_on_the_same_key_does_not_leave_the_reminders_with_whoever_had_it_before() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    let authority = team.authority.app();
+    let key = team.bid_manager.key_id;
+    let save = |pc: &Pc, address| {
+        pc.app().save_notification_settings_view(Some(address), None, None, "Europe/London", true).unwrap();
+    };
+    save(&team.bid_manager, "before@example.org");
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    let sent_until = |at: UtcMillis| {
+        let before = email.sent().len();
+        authority.deliver_due(&routes, &Addresses::new(), at).unwrap();
+        email.sent().split_off(before).into_iter().map(|(address, _)| address).collect::<Vec<_>>()
+    };
+    assert_eq!(sent_until(ts(CONFIRMED_AT)), Vec::<String>::new());
+    assert_eq!(sent_until(plus(SLOTS[0], MINUTE)), ["before@example.org"]);
+
+    authority.key_ring_view().unwrap();
+    authority.reassign_key_view(&key.to_string(), "Successor").unwrap();
+    let successor = Pc::new(team.root.path(), "next-manager", key, Role::BidManager, &team.workpack_dir, 9);
+    let public = successor.app().this_pc().unwrap();
+    let as_key = Some(key.to_string());
+    authority
+        .add_directory_device_view(
+            &public.public_keys,
+            as_key.as_deref(),
+            None,
+            "bid_manager",
+            &public.fingerprint_code,
+        )
+        .unwrap();
+    assert!(sent_until(plus(SLOTS[1], MINUTE)).is_empty(), "the one who left still gets the reminders");
+
+    let directory = authority.sign_directory_view().unwrap();
+    let code = authority.fingerprint_code().unwrap();
+    successor.app().enrol(&directory.signed, &code, RePin::Refuse).unwrap();
+    save(&successor, "after@example.org");
+    // The PC of the one who left may still reach the folder. It does not put its own address back.
+    authority.sync().unwrap();
+    team.bid_manager.app().sync().unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    assert_eq!(sent_until(plus(SLOTS[1], 2 * MINUTE)), Vec::<String>::new());
+    assert_eq!(sent_until(plus(SLOTS[2], MINUTE)), ["after@example.org"]);
+}
+
+#[test]
+fn n_01_a_way_that_a_bid_manager_does_not_use_sends_the_authority_nothing_more() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    let authority = team.authority.app();
+    for (pc, address) in [(&team.authority, "authority@example.org"), (&team.bid_manager, "bid@example.org")] {
+        pc.app().save_notification_settings_view(Some(address), Some("topic"), None, "Africa/Lagos", true).unwrap();
+    }
+    let quiet = FakeRoute::new(Route::Push, Channel::Push);
+    authority.deliver_due(&[(Route::Push, &quiet)], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    assert!(quiet.sent().is_empty(), "planned, and not due");
+    // From now on the Bid Manager uses email alone.
+    let bid_manager = team.bid_manager.app();
+    bid_manager.save_notification_settings_view(Some("bid@example.org"), None, None, "Europe/London", true).unwrap();
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email), (Route::Push, &push)];
+    authority.deliver_due(&routes, &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    authority.deliver_due(&routes, &Addresses::new(), plus(SLOTS[0], MINUTE)).unwrap();
+    let mut sent: Vec<_> = email.sent().into_iter().map(|(address, _)| address).collect();
+    sent.sort();
+    assert_eq!(sent, ["authority@example.org", "bid@example.org"], "one email each");
+    assert_eq!(push.sent().len(), 1, "the Authority alone uses push");
+    // Each reminder names the clock of the one who gets it.
+    let zones: BTreeSet<_> = authority
+        .alerts_delivery(authority.workpacks().unwrap()[0])
+        .unwrap()
+        .schedule
+        .into_iter()
+        .map(|row| (row.recipient_role == Role::BidManager, row.recipient_tz.as_str().to_owned()))
+        .collect();
+    assert_eq!(zones, BTreeSet::from([(false, "Africa/Lagos".to_owned()), (true, "Europe/London".to_owned())]));
+}
+
+/// The PC stopped while a push was out, so nobody knows whether it left. Meanwhile the Bid Manager took the address away.
+#[test]
+fn n_01_a_send_that_never_ended_is_cancelled_when_its_address_is_gone() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
+    let save = |app: &App, address, topic| {
+        app.save_notification_settings_view(Some(address), topic, None, "Africa/Lagos", true).unwrap();
+    };
+    save(authority, "authority@example.org", None);
+    save(bid_manager, "bid@example.org", Some("topic"));
+    authority.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let push = FakeRoute::scripted(Route::Push, Channel::Push, [Answer::Crash]);
+    let sending = || authority.deliver_due(&[(Route::Push, &push)], &Addresses::new(), plus(SLOTS[0], MINUTE));
+    assert!(catch_unwind(AssertUnwindSafe(sending)).is_err(), "the PC stopped");
+    save(bid_manager, "bid@example.org", None);
+
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let push = FakeRoute::new(Route::Push, Channel::Push);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email), (Route::Push, &push)];
+    let sent = authority.deliver_due(&routes, &Addresses::new(), plus(SLOTS[0], 30 * MINUTE)).unwrap();
+    assert_eq!(push.sent(), [], "nobody uses it any more");
+    assert!(sent.iter().all(|delivery| delivery.outcome != Err(NO_ROUTE)), "{sent:?}");
+    let to_authority = email.sent().into_iter().filter(|(address, _)| address == "authority@example.org").count();
+    assert!(to_authority <= 1, "no second copy for a way that nobody uses");
+}
+
+#[test]
+fn n_01_an_address_that_did_not_reach_the_folder_reaches_it_later() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
+    let save = |address| {
+        bid_manager.save_notification_settings_view(Some(address), None, None, "Africa/Lagos", true).unwrap();
+    };
+    save("old@example.org");
+    let path = team.workpack_dir.join(format!("alert-address-{}.json", team.bid_manager.key_id));
+    let old = std::fs::read(&path).unwrap();
+    team.set_clocks("2027-02-02T09:00:00Z");
+    save("new@example.org");
+    let latest: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // The folder was out of reach, so it still holds the old address. Nor can somebody put the old one back as the new.
+    let mut renamed: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    renamed["saved_at"] = latest["saved_at"].clone();
+    for left_behind in [old, serde_json::to_vec(&renamed).unwrap()] {
+        std::fs::write(&path, &left_behind).unwrap();
+        bid_manager.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), left_behind);
+    }
+    let email = FakeRoute::new(Route::Email, Channel::Email);
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    authority.deliver_due(&routes, &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    authority.deliver_due(&routes, &Addresses::new(), plus(SLOTS[0], MINUTE)).unwrap();
+    let recipients: Vec<_> = email.sent().into_iter().map(|(address, _)| address).collect();
+    assert_eq!(recipients, ["new@example.org"]);
+}
+
+#[test]
+fn n_01_an_old_address_file_that_somebody_puts_back_is_not_read_again() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
+    let save = |address| {
+        bid_manager.save_notification_settings_view(Some(address), None, None, "Africa/Lagos", true).unwrap();
+    };
+    let path = team.workpack_dir.join(format!("alert-address-{}.json", team.bid_manager.key_id));
+    save("old@example.org");
+    let old = std::fs::read(&path).unwrap();
+    // The clock of the Bid Manager goes back between the two.
+    team.set_clocks("2027-01-20T09:00:00Z");
+    save("new@example.org");
+    let read = || {
+        authority.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+        authority.notification_addresses().unwrap()[&(team.bid_manager.key_id, Channel::Email)].clone()
+    };
+    assert_eq!(read(), "new@example.org");
+    std::fs::write(team.workpack_dir.join("alert-address-copy.json"), &old).unwrap();
+    assert_eq!(read(), "new@example.org", "under another name");
+    std::fs::write(&path, old).unwrap();
+    assert_eq!(read(), "new@example.org", "in the place of the latest one");
+}
+
+/// The Authority's PC sends the standby every address it knows, and it may not have read the latest one.
+#[test]
+fn n_01_the_standby_does_not_take_its_own_address_back_from_an_older_copy() {
+    let team = Team::enrolled();
+    let (authority, standby) = (team.authority.app(), team.bid_manager.app());
+    name_bid_manager_standby(&team);
+    let pass = |app: &App| app.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let own = |app: &App| {
+        app.notification_addresses().unwrap().get(&(team.bid_manager.key_id, Channel::Email)).cloned().unwrap()
+    };
+    let save = |address, at| {
+        team.set_clocks(at);
+        standby.save_notification_settings_view(Some(address), None, None, "Africa/Lagos", true).unwrap();
+    };
+    save("old@example.org", "2027-06-01T09:00:00Z");
+    pass(authority);
+    save("new@example.org", "2027-06-01T10:00:00Z");
+    for _ in 0..2 {
+        pass(standby);
+        assert_eq!(own(standby), "new@example.org");
+    }
+    pass(authority);
+    assert_eq!(own(authority), "new@example.org");
+}
+
+/// The clock of the new PC is behind the time at which the old one saved.
+#[test]
+fn n_01_a_new_pc_for_a_key_leaves_its_own_address_in_place_of_the_old_one() {
+    let team = Team::enrolled();
+    let authority = team.authority.app();
+    let key = team.bid_manager.key_id;
+    let save = |pc: &Pc, address| {
+        pc.app().save_notification_settings_view(Some(address), None, None, "Africa/Lagos", true).unwrap();
+    };
+    let read = || {
+        authority.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+        authority.notification_addresses().unwrap().get(&(key, Channel::Email)).cloned()
+    };
+    team.set_clocks("2027-06-01T09:00:00Z");
+    save(&team.bid_manager, "old@example.org");
+    assert_eq!(read().as_deref(), Some("old@example.org"));
+
+    let next = Pc::new(team.root.path(), "next-pc", key, Role::BidManager, &team.workpack_dir, 9);
+    let public = next.app().this_pc().unwrap();
+    let as_key = Some(key.to_string());
+    let (keys, code) = (&public.public_keys, &public.fingerprint_code);
+    authority.add_directory_device_view(keys, as_key.as_deref(), None, "bid_manager", code).unwrap();
+    assert_eq!(read(), None, "nobody holds the old PC any more");
+    let directory = authority.sign_directory_view().unwrap();
+    next.app().enrol(&directory.signed, &authority.fingerprint_code().unwrap(), RePin::Refuse).unwrap();
+    save(&next, "new@example.org");
+    assert_eq!(read().as_deref(), Some("new@example.org"));
+}
+
+#[test]
 fn n_01_a_tampered_bid_manager_address_file_is_not_used() {
     let team = Team::enrolled();
     open_tender(&team);
@@ -998,6 +1258,107 @@ fn n_01_a_tick_stages_push_copies_on_ntfy_and_writes_the_calendar() {
     assert_eq!(live.iter().filter(|row| row.kind == StagedKind::Ics).count(), 1, "{live:?}");
 }
 
+/// The pushes wait on the server. Only their own topic takes them back, and the address may be gone by then.
+#[test]
+fn n_01_the_pushes_of_a_bid_manager_go_with_the_address_and_with_the_key() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (base, calls, _server) = ntfy_standin();
+    let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
+    let routes = NotificationRoutesInput {
+        ntfy_url: Some(base),
+        ntfy_token: Some("token".to_owned()),
+        ..NotificationRoutesInput::default()
+    };
+    authority.save_notification_routes_view(&routes).unwrap();
+    let use_topic = |topic| {
+        bid_manager.save_notification_settings_view(Some("b@example.org"), topic, None, "Africa/Lagos", true).unwrap();
+    };
+    let waiting = || {
+        authority.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+        let live = authority.staged_triggers(workpack_id).unwrap();
+        live.into_iter().filter(|copy| copy.kind == StagedKind::Ntfy).map(|copy| copy.external_ref).collect::<Vec<_>>()
+    };
+    let taken_back = |topic: &str| {
+        let on_topic = |call: &&NtfyCall| call.method == "DELETE" && call.path.starts_with(&format!("/{topic}/"));
+        calls.lock().unwrap().iter().filter(on_topic).count()
+    };
+    use_topic(Some("old-topic"));
+    assert_eq!(waiting().len(), 5);
+    use_topic(Some("new-topic"));
+    let moved = waiting();
+    assert!(moved.len() == 5 && moved.iter().all(|copy| copy.ends_with(" new-topic")), "{moved:?}");
+    assert_eq!(taken_back("old-topic"), 5);
+    use_topic(None);
+    assert_eq!((waiting(), taken_back("new-topic")), (Vec::new(), 5));
+
+    use_topic(Some("last-topic"));
+    assert_eq!(waiting().len(), 5, "an address that is back is planned for again");
+    authority.key_ring_view().unwrap();
+    authority.revoke_key_view(&team.bid_manager.key_id.to_string()).unwrap();
+    assert_eq!((waiting(), taken_back("last-topic")), (Vec::new(), 5));
+    let known = authority.notification_addresses().unwrap();
+    assert!(known.keys().all(|(key, _)| *key != team.bid_manager.key_id), "{known:?}");
+}
+
+/// The key ring is saved before the directory. This is a PC on which the second step failed.
+#[test]
+fn n_01_a_withdrawn_pc_gets_no_reminder_although_the_directory_still_lists_it() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
+    bid_manager
+        .save_notification_settings_view(Some("b@example.org"), Some("their-topic"), None, "Africa/Lagos", true)
+        .unwrap();
+    let is_known = || {
+        authority.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+        let known = authority.notification_addresses().unwrap();
+        known.keys().any(|(key, _)| *key == team.bid_manager.key_id)
+    };
+    assert!(is_known());
+
+    authority.key_ring_view().unwrap();
+    let path = team.authority.data_dir.join("key-ring.json");
+    let mut ring: KeyRing = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let change = ring.revoke(team.bid_manager.key_id, ts(CONFIRMED_AT)).unwrap();
+    assert!(change.removed_device.is_some());
+    std::fs::write(&path, serde_json::to_vec(&ring).unwrap()).unwrap();
+    assert!(!is_known(), "the file that the PC left in the shared folder is not read again");
+    std::fs::write(&path, b"{").unwrap();
+    assert!(!is_known(), "a key ring that cannot be read withdraws nobody, so no address comes in");
+    std::fs::write(path.with_file_name("key-ring.accepted"), b"accepted\n").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(!is_known(), "nor does one while the key ring that this PC had is gone");
+    let rows = authority.reminders(workpack_id).unwrap();
+    let theirs =
+        rows.iter().filter(|row| row.slot.recipient == team.bid_manager.key_id && row.slot.channel != Channel::InApp);
+    assert!(theirs.clone().all(|row| row.status == NotificationStatus::Cancelled), "{:?}", theirs.collect::<Vec<_>>());
+}
+
+#[test]
+fn n_01_a_pc_that_is_no_longer_the_standby_forgets_the_addresses_and_the_accounts() {
+    let team = Team::enrolled();
+    open_tender(&team);
+    let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
+    for (app, address) in [(authority, "authority@example.org"), (bid_manager, "bid@example.org")] {
+        app.save_notification_settings_view(Some(address), None, None, "Africa/Lagos", true).unwrap();
+    }
+    let routes = NotificationRoutesInput { ntfy_token: Some("token".to_owned()), ..NotificationRoutesInput::default() };
+    authority.save_notification_routes_view(&routes).unwrap();
+    let known = || bid_manager.notification_addresses().unwrap().into_values().collect::<BTreeSet<_>>();
+    let accounts = || {
+        let secret = team.bid_manager.secrets.load(SecretName::NotificationSecrets).unwrap();
+        (secret.is_some(), team.bid_manager.data_dir.join("notification-routes.json").exists())
+    };
+    name_bid_manager_standby(&team);
+    assert_eq!(known(), BTreeSet::from(["authority@example.org".to_owned(), "bid@example.org".to_owned()]));
+    assert_eq!(accounts(), (true, true));
+    authority.set_standby_pc_view(None).unwrap();
+    bid_manager.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    assert_eq!(known(), BTreeSet::from(["bid@example.org".to_owned()]));
+    assert_eq!(accounts(), (false, false));
+}
+
 #[test]
 fn e_02_a_moved_deadline_withdraws_every_staged_ntfy_copy() {
     let team = Team::enrolled();
@@ -1020,7 +1381,7 @@ fn e_02_a_moved_deadline_withdraws_every_staged_ntfy_copy() {
         .unwrap()
         .into_iter()
         .filter(|row| row.kind == StagedKind::Ntfy)
-        .map(|row| row.external_ref)
+        .map(|row| row.external_ref.split_once(' ').unwrap().0.to_owned())
         .collect();
     assert_eq!(before.len(), 5, "{before:?}");
 
@@ -1045,9 +1406,10 @@ fn e_02_a_moved_deadline_withdraws_every_staged_ntfy_copy() {
 
     let live = team.authority.app().staged_triggers(workpack_id).unwrap();
     let live_ntfy: Vec<_> =
-        live.iter().filter(|row| row.kind == StagedKind::Ntfy).map(|row| row.external_ref.clone()).collect();
+        live.iter().filter(|row| row.kind == StagedKind::Ntfy).map(|row| row.external_ref.as_str()).collect();
     assert_eq!(live_ntfy.len(), 5, "{live_ntfy:?}");
-    assert!(live_ntfy.iter().all(|sequence| !before.contains(sequence)), "old copies stay withdrawn: {live_ntfy:?}");
+    let is_old = |copy: &str| before.iter().any(|sequence| copy.starts_with(sequence.as_str()));
+    assert!(!live_ntfy.iter().any(|copy| is_old(copy)), "old copies stay withdrawn: {live_ntfy:?}");
 
     let ics =
         std::fs::read_to_string(team.authority.data_dir.join("calendars").join(format!("{workpack_id}.ics"))).unwrap();

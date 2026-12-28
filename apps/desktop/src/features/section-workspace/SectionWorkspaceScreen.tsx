@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { type FormEvent, Fragment, startTransition, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
@@ -16,25 +16,19 @@ import type {
   TenderId,
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
-import { asLanguage, formatCount, formatPlainDate, tenderToday } from "../../shared/i18n/format";
+import { HeritageCount, HeritageHitRow } from "../../shared/heritage-hit";
+import { useHeritageSearch } from "../../shared/heritage-search";
+import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
 import { InAppAlerts } from "../../shared/in-app-alerts";
-import { AskedForButton, isBeforeSubmission, isOpenItem } from "../../shared/missing-items";
+import { AskedForButton, isBeforeSubmission, isOpenItem, openItems, SharedDueDate } from "../../shared/missing-items";
 import { ProvenSetPanel } from "../../shared/proven-set";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
-import { Chip, type ChipLook } from "../../shared/ui/chip";
+import { Chip } from "../../shared/ui/chip";
 import { Expiry } from "../../shared/ui/expiry";
 import { Field, FileInput, SelectInput, TextInput } from "../../shared/ui/field";
-import {
-  AlertIcon,
-  BlockedIcon,
-  ExternalIcon,
-  GoIcon,
-  LockIcon,
-  SearchIcon,
-  UnscoredIcon,
-} from "../../shared/ui/icons";
+import { AlertIcon, BlockedIcon, LockIcon, SearchIcon } from "../../shared/ui/icons";
 import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { MaterialItem } from "../../shared/ui/material";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
@@ -87,7 +81,6 @@ function MissingItemForm({
   const api = useApi();
   const queryClient = useQueryClient();
   const [brief, setBrief] = useState("");
-  const [dueDate, setDueDate] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const logMutation = useMutation({
     mutationFn: () =>
@@ -95,14 +88,13 @@ function MissingItemForm({
         tenderId,
         reqId,
         brief: stripControlChars(brief).trim(),
-        dueDate: dueDate ? (dueDate as PlainDate) : null,
       }),
     onSuccess: (updated) => {
       setErrorMsg(null);
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       setBrief("");
-      setDueDate("");
       onDone();
     },
     onError: (error) => {
@@ -134,9 +126,6 @@ function MissingItemForm({
             onChange={(e) => setBrief(stripControlChars(e.target.value))}
             placeholder={t("workspace.missingBriefPlaceholder")}
           />
-        </Field>
-        <Field label={t("workspace.missingDueLabel")}>
-          <TextInput surface="paper" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
         </Field>
         <Button type="submit" disabled={logMutation.isPending || stripControlChars(brief).trim().length === 0}>
           {t("workspace.missingSubmit")}
@@ -261,26 +250,19 @@ function RequirementNotices({
 function OwnMissingItems({
   workspace,
   requirement,
-  today,
   onOutcome,
 }: {
   workspace: SectionWorkspace;
   requirement: Requirement;
-  today: PlainDate;
   onOutcome: (failure: string | null) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const lng = asLanguage(i18n.language);
+  const { t } = useTranslation();
   const items = workspace.missing_items
     .filter((item) => item.req_id === requirement.req_id)
     .filter((item) => item.status !== "resolved");
   if (items.length === 0) return null;
-  const detail = (item: (typeof items)[number]) => {
-    if (item.status === "waived") return t("explain.authorityReason", { reason: item.reason });
-    if (item.due_date === null) return null;
-    const date = formatPlainDate(item.due_date, lng);
-    return t(item.due_date < today ? "bucket.overdue" : "bucket.due", { date });
-  };
+  const detail = (item: (typeof items)[number]) =>
+    item.status === "waived" ? t("explain.authorityReason", { reason: item.reason }) : null;
   return (
     <ul className="flex flex-col gap-2 text-sm">
       {items.map((item) => (
@@ -337,6 +319,7 @@ function RequirementRow({
       statusToggle.current?.focus();
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
     },
     onError: (error, attemptedStatus) => {
       if (error instanceof CoreRefusal && error.code === "not_allowed") {
@@ -414,7 +397,7 @@ function RequirementRow({
 
       <EvidenceSummary requirement={requirement} today={today} />
 
-      <OwnMissingItems workspace={workspace} requirement={requirement} today={today} onOutcome={setStatusError} />
+      <OwnMissingItems workspace={workspace} requirement={requirement} onOutcome={setStatusError} />
 
       {showMissingForm && ownsRequirement && (
         <MissingItemForm
@@ -442,111 +425,43 @@ function RequirementRow({
   );
 }
 
-const OWNERSHIP_LOOK: Record<HeritageHit["ownership"], ChipLook> = {
-  ours: { icon: GoIcon, className: "border-go bg-go-wash text-go" },
-  not_ours: { icon: AlertIcon, className: "border-mid bg-mid-wash text-mid" },
-  unknown: { icon: UnscoredIcon, className: "border-rule-strong border-dashed text-ink-2" },
-};
-
-function HeritageHitRow({
+function RateHit({
   hit,
-  targetReqId,
   busy,
-  ratingBusy,
-  onAttach,
   onRate,
 }: {
   hit: HeritageHit;
-  targetReqId: ReqId | null;
   busy: boolean;
-  ratingBusy: boolean;
-  onAttach: (hit: HeritageHit) => void;
-  onRate: (hit: HeritageHit, useful: boolean, forgotten: boolean) => void;
+  onRate: (useful: boolean, forgotten: boolean) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const lng = asLanguage(i18n.language);
-  const OwnershipIcon = OWNERSHIP_LOOK[hit.ownership].icon;
+  const { t } = useTranslation();
   return (
-    <li className="flex flex-col gap-1.5 border border-rule bg-paper p-3 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {hit.origin === "external" ? (
-            <span className="inline-flex items-center gap-1 rounded-sm border border-ext bg-ext-wash px-1.5 py-0.5 font-semibold text-ext text-xs">
-              <ExternalIcon />
-              {t("material.external")}
-            </span>
-          ) : (
-            <span className="rounded-sm border border-rule-strong bg-sheet px-1.5 py-0.5 font-medium text-ink-2 text-xs">
-              {t("material.ownRecord")}
-            </span>
-          )}
-          <span
-            className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-semibold text-xs ${OWNERSHIP_LOOK[hit.ownership].className}`}
-          >
-            <OwnershipIcon />
-            {t(`workspace.ownership.${hit.ownership}`)}
-          </span>
-          {hit.stale && (
-            <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
-              <AlertIcon />
-              {t("material.stale")}
-            </span>
-          )}
-          <span className="font-semibold text-xs">
-            {t("workspace.heritageRrf", { score: formatCount(Math.floor(hit.rrf_score_bp / 100), lng) })}
-          </span>
-        </div>
-        {targetReqId !== null && (
-          <Button disabled={busy} onClick={() => onAttach(hit)}>
-            {t("workspace.attachButton")}
-          </Button>
-        )}
-      </div>
-      <p className="font-semibold">{hit.title}</p>
-      <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{hit.excerpt}</p>
-      <p className="text-ink-2 text-xs">
-        {hit.source && `${hit.source}`}
-        {hit.jurisdiction && ` · ${hit.jurisdiction}`}
-        {hit.effective_date && ` · ${t("material.effective", { date: formatPlainDate(hit.effective_date, lng) })}`}
-        {hit.doc_date && ` · ${t("explain.dated", { date: formatPlainDate(hit.doc_date, lng) })}`}
-        {hit.expires_on && ` · ${t("explain.expires", { date: formatPlainDate(hit.expires_on, lng) })}`}
-        {hit.lexical_rank !== null && hit.semantic_rank !== null && (
-          <>
-            {" · "}
-            {t("workspace.heritageRanks", {
-              lex: formatCount(hit.lexical_rank, lng),
-              sem: formatCount(hit.semantic_rank, lng),
-            })}
-          </>
-        )}
-      </p>
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <Button
-          type="button"
-          disabled={ratingBusy}
-          aria-pressed={hit.rated_useful === true && hit.rated_forgotten === true}
-          onClick={() => onRate(hit, true, true)}
-        >
-          {t("workspace.rateUsefulForgotten")}
-        </Button>
-        <Button
-          type="button"
-          disabled={ratingBusy}
-          aria-pressed={hit.rated_useful === true && hit.rated_forgotten === false}
-          onClick={() => onRate(hit, true, false)}
-        >
-          {t("workspace.rateUsefulKnown")}
-        </Button>
-        <Button
-          type="button"
-          disabled={ratingBusy}
-          aria-pressed={hit.rated_useful === false}
-          onClick={() => onRate(hit, false, false)}
-        >
-          {t("workspace.rateNotUseful")}
-        </Button>
-      </div>
-    </li>
+    <div className="flex flex-wrap items-center gap-2 pt-1">
+      <Button
+        type="button"
+        disabled={busy}
+        aria-pressed={hit.rated_useful === true && hit.rated_forgotten === true}
+        onClick={() => onRate(true, true)}
+      >
+        {t("workspace.rateUsefulForgotten")}
+      </Button>
+      <Button
+        type="button"
+        disabled={busy}
+        aria-pressed={hit.rated_useful === true && hit.rated_forgotten === false}
+        onClick={() => onRate(true, false)}
+      >
+        {t("workspace.rateUsefulKnown")}
+      </Button>
+      <Button
+        type="button"
+        disabled={busy}
+        aria-pressed={hit.rated_useful === false}
+        onClick={() => onRate(false, false)}
+      >
+        {t("workspace.rateNotUseful")}
+      </Button>
+    </div>
   );
 }
 
@@ -592,6 +507,7 @@ function LocalEvidenceForm({
       setExpiresOn("");
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
       onAttached();
     },
@@ -653,10 +569,8 @@ function HeritageSearchPanel({
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
-  const session = useSession();
   const queryClient = useQueryClient();
   const [input, setInput] = useState("");
-  const [submittedQuery, setSubmittedQuery] = useState("");
   const [targetReqId, setTargetReqId] = useState<ReqId | "">(ownedRequirements[0]?.req_id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -664,10 +578,8 @@ function HeritageSearchPanel({
   const effectiveTarget =
     ownedRequirements.find((r) => r.req_id === targetReqId)?.req_id ?? ownedRequirements[0]?.req_id ?? null;
 
-  const { data: searchResult, isError: searchFailed } = useQuery({
-    queryKey: ["heritage-search", session.key_id, tenderId, submittedQuery],
-    queryFn: () => api.heritageSearch({ tenderId, query: submittedQuery }),
-  });
+  // The first look needs no words: it shows what fits the section.
+  const { queryKey: searchKey, search, hits, hasFailed: searchFailed } = useHeritageSearch(tenderId, "");
 
   const attachMutation = useMutation({
     mutationFn: (hit: HeritageHit) => {
@@ -685,6 +597,7 @@ function HeritageSearchPanel({
       setAttachError(null);
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
       setNotice(t("workspace.attachedNotice"));
     },
@@ -704,7 +617,7 @@ function HeritageSearchPanel({
     onSuccess: () => {
       setAttachError(null);
       setNotice(t("workspace.ratedNotice"));
-      void queryClient.invalidateQueries({ queryKey: ["heritage-search", session.key_id, tenderId, submittedQuery] });
+      void queryClient.invalidateQueries({ queryKey: searchKey });
       void queryClient.invalidateQueries({ queryKey: ["pilot-metrics", tenderId] });
     },
     onError: () => {
@@ -715,7 +628,7 @@ function HeritageSearchPanel({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setSubmittedQuery(stripControlChars(input).trim());
+    search(input);
   };
 
   return (
@@ -749,27 +662,30 @@ function HeritageSearchPanel({
       </form>
       <StatusRegion tone="go" message={notice} />
       <InlineAlert message={attachError ?? (searchFailed ? t("workspace.heritageError") : null)} />
-      {searchResult?.hits.some((hit) => hit.ownership === "unknown") && (
-        <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{t("workspace.ownershipUnknown")}</p>
-      )}
-      {searchResult &&
-        (searchResult.hits.length === 0 ? (
-          <p className="text-ink-2 text-sm">{t("workspace.heritageEmpty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {searchResult.hits.map((hit) => (
-              <HeritageHitRow
-                key={hit.hit_id}
+      <HeritageCount hits={hits} empty={t("workspace.heritageEmpty")} />
+      {hits && hits.length > 0 && (
+        <ul className="flex flex-col gap-2">
+          {hits.map((hit) => (
+            <HeritageHitRow
+              key={hit.hit_id}
+              hit={hit}
+              action={
+                effectiveTarget !== null && (
+                  <Button disabled={attachMutation.isPending} onClick={() => attachMutation.mutate(hit)}>
+                    {t("workspace.attachButton")}
+                  </Button>
+                )
+              }
+            >
+              <RateHit
                 hit={hit}
-                targetReqId={effectiveTarget}
-                busy={attachMutation.isPending}
-                ratingBusy={rateMutation.isPending}
-                onAttach={(chosen) => attachMutation.mutate(chosen)}
-                onRate={(chosen, useful, forgotten) => rateMutation.mutate({ hit: chosen, useful, forgotten })}
+                busy={rateMutation.isPending}
+                onRate={(useful, forgotten) => rateMutation.mutate({ hit, useful, forgotten })}
               />
-            ))}
-          </ul>
-        ))}
+            </HeritageHitRow>
+          ))}
+        </ul>
+      )}
       <LocalEvidenceForm
         tenderId={tenderId}
         sectionKey={sectionKey}
@@ -817,6 +733,7 @@ function WorkpackDraftsPanel({
       if (inputRef.current) inputRef.current.value = "";
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
       const latest = updated.section.versions.at(-1);
       if (latest) {
@@ -922,6 +839,9 @@ function RequirementsPanel({
     setFilter({ show, met: new Set(requirements.filter((r) => isDone(r, lines.get(r.req_id))).map((r) => r.req_id)) });
   return (
     <Panel title={t("workspace.requirements")}>
+      {(requirements.some((r) => !isDone(r, lines.get(r.req_id))) || openItems(workspace).length > 0) && (
+        <SharedDueDate tender={workspace.tender} />
+      )}
       {requirements.length > SHORT_LIST && (
         <div className="flex flex-wrap items-end gap-3">
           <Field label={t("workspace.filterLabel")}>
@@ -1001,6 +921,7 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
   const { data: alerts } = useSuspenseQuery({
     queryKey: ["my-in-app-alerts", session.key_id, tenderId],
     queryFn: () => api.myInAppAlerts({ tenderId }),
+    refetchInterval: 30_000,
   });
 
   const sectionId = workspace.section.section_id;
@@ -1011,6 +932,7 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
       setPublishError(null);
       queryClient.setQueryData(sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
     },
     onError: () => {
       setPublishError(t("workspace.publishFailed"));

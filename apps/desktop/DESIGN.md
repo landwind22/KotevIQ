@@ -199,7 +199,7 @@ never appear without their word.
   for a day, and a section with no requirements assigned.
 - **No-Go Red** (`nogo-red`) on **No-Go Wash** (`nogo-wash`): NO-GO, BLOCKED, open mandatory
   gates, unmet requirements, a passed deadline, and a form the app refused. The wash also tints
-  a whole row or bucket item that blocks the bid.
+  a whole row or bucket item that is a stopper.
 - **External Violet** (`external-violet`) on **External Wash** (`external-wash`): material that
   comes from outside the organisation's own records (FR-60). It is never a state.
 - **Focus Blue** (`focus-blue`): the 3px focus outline and nothing else.
@@ -371,7 +371,7 @@ The BLOCKED banner is framed by a 135° hatch in No-Go Red (3px stroke, 9px pitc
 
 ### Tables and lists
 - Head row in Pencil Grey with a Border Rule underline; rows ruled by Hairline Rule; a row that
-  blocks the bid is tinted No-Go Wash and flagged with the octagon and a word.
+  is a stopper is tinted No-Go Wash and flagged with the octagon and the word **Stopper**.
 - A percentage is a button with a dotted underline that opens the explanation drawer.
 - A list that can hold hundreds of rows shows the first 25 with the total, then **Show 25 more** and
   **Show all** (`useFirstRows` and `MoreRows` in `src/shared/ui/long-list.tsx`). When the last button

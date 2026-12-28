@@ -326,7 +326,7 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
         lead.update_requirement_status(workpack_id, hse_gate, RequirementStatus::Met).unwrap_err().code,
         ErrorCode::Refused
     );
-    lead.log_missing_item(workpack_id, hse_gate, text("Renewed ISO 45001 PDF"), None).unwrap();
+    lead.log_missing_item(workpack_id, hse_gate, text("Renewed ISO 45001 PDF")).unwrap();
     let after_attach = lead
         .attach_evidence(kotev_desktop::views::AttachEvidenceInput {
             tender_id: workpack_id,
@@ -353,7 +353,7 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
         ErrorCode::NotAllowed
     );
     assert_eq!(
-        lead.log_missing_item(workpack_id, hse_gate, text("Private missing item"), None).unwrap_err().code,
+        lead.log_missing_item(workpack_id, hse_gate, text("Private missing item")).unwrap_err().code,
         ErrorCode::NotAllowed
     );
     assert_eq!(

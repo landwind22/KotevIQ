@@ -174,6 +174,20 @@ impl TenderState {
         }
     }
 
+    /// The one day on which everything still open is due, for every key holder: the client's submission deadline,
+    /// where the tender is. There is none before the Authority confirms the deadline.
+    pub fn due_date(&self) -> Option<PlainDate> {
+        let confirmed = self.tender.as_ref()?.confirmed.as_ref()?;
+        Some(confirmed.deadline.at.date_in(&confirmed.deadline.tz))
+    }
+
+    /// The items that somebody still has to find. An item goes with its clause: once an addendum withdraws or
+    /// replaces the clause, nobody has to look for it any more.
+    pub fn open_items(&self) -> impl Iterator<Item = &MissingItem> {
+        let counts = |item: &&MissingItem| self.requirements.get(&item.req_id).is_some_and(Requirement::is_live);
+        self.missing_items.values().filter(|item| item.status.is_open()).filter(counts)
+    }
+
     fn tender(&self) -> Result<&Tender, DomainError> {
         self.tender.as_ref().ok_or(DomainError::NoTender)
     }
@@ -606,7 +620,6 @@ impl TenderState {
                 standard_ref: e.standard_ref.clone(),
                 source_hint: e.source_hint.clone(),
                 owner_key_id: e.owner_key_id,
-                due_date: e.due_date,
                 status: MissingItemStatus::Open,
             },
         );

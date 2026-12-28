@@ -18,24 +18,27 @@ use std::time::{Duration, Instant};
 use kotev_app::ports::{
     LocalPolicy as _, NotificationRoute, PortError, PortErrorKind, PortResult, ReadinessCalculator as _,
 };
-use kotev_crypto::device::DeviceDirectory as _;
-use kotev_crypto::directory::DeviceStatus;
+use kotev_crypto::device::{DeviceDirectory as _, DevicePublic};
+use kotev_crypto::directory::{DeviceStatus, DirectoryEntry, VerifiedDirectory};
 use kotev_crypto::framing::Framed;
 use kotev_crypto::signature::Signature;
 use kotev_crypto::wrap::{open_bytes, seal_bytes};
+use kotev_deadline::countdown::countdown;
 use kotev_deadline::delivery::{
     Attempt, DEFAULT_SMS_ROUTES, NextStep, Route, after_failure, next_route, standby_may_send,
 };
 use kotev_deadline::plan::{
-    Audience, NotificationRow, Recipient, Reminder, Slot, deadline_reminder_times, milestone_reminder_times,
+    Audience, NotificationRow, Recipient, Reminder, Slot, active_deadline, deadline_reminder_times,
+    milestone_reminder_times,
 };
 use kotev_deadline::schedule::{LATE_AFTER_MS, Tick, tick};
 use kotev_domain::ids::{DeviceId, KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::readiness::Band;
-use kotev_domain::tender::{Channel, TenderStatus};
-use kotev_domain::time::{TzName, UtcMillis};
+use kotev_domain::state::TenderState;
+use kotev_domain::tender::{Channel, MissingItem, TenderStatus};
+use kotev_domain::time::{Deadline, TzName, UtcMillis};
 use kotev_notify::email::{SmtpConfig, SmtpRoute, SmtpSecurity};
 use kotev_notify::ics::{CalendarRequest, MilestoneEntry, calendar as render_ics};
 use kotev_notify::modem::ModemRoute;
@@ -51,6 +54,7 @@ use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::diagnostics::Event;
 use crate::error::CommandError;
 use crate::release_review::review_alert_key;
+use crate::team_files::read_small_json;
 use crate::views::PassView;
 
 /// The argument the scheduled task passes.
@@ -59,6 +63,49 @@ pub const DELIVER_DUE_FLAG: &str = "--deliver-due";
 /// The exit code of a run that found the data folder in use, by the app's window or another run:
 /// sysexits' `EX_TEMPFAIL`, try again later. That run synced and sent nothing (ADR-0045).
 pub const DATA_FOLDER_IN_USE: u8 = 75;
+
+/// N-09 fires this many calendar days before the client's submission deadline, for each item that is still missing.
+/// It leaves a week to chase a certificate or a signature.
+const MISSING_ITEM_NOTICE_DAYS: i32 = 7;
+
+/// The addresses of the Bid Managers who want the deadline reminders. An address stays in the store when its person
+/// leaves or gets another role, so the directory decides who still is one.
+fn bid_managers_who_opted_in<'a>(
+    directory: &'a VerifiedDirectory,
+    addresses: &'a [StoredNotificationAddress],
+) -> impl Iterator<Item = &'a StoredNotificationAddress> {
+    let runs_the_bid = |key_id| {
+        directory.entries().iter().any(|entry| {
+            entry.key_id == key_id && entry.role == Role::BidManager && entry.status == DeviceStatus::Active
+        })
+    };
+    addresses.iter().filter(move |row| row.bid_manager && runs_the_bid(row.recipient_key))
+}
+
+/// Whether the reminder is still to be sent.
+const fn waits(status: NotificationStatus) -> bool {
+    matches!(status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
+}
+
+/// A push that waits on the server names its topic, so that it can be taken back when the address is gone.
+fn push_copy(sequence: &str, topic: &str) -> String {
+    format!("{sequence} {topic}")
+}
+
+/// The items that N-09 speaks of now, by the key of their alert. A new owner or a new deadline makes a new alert, and so
+/// does another time zone, because the text names the hour there.
+/// They stop at the hour of the deadline: from then on nobody can hand anything in.
+fn missing_items_due<'a>(
+    state: &'a TenderState,
+    deadline: &Deadline,
+    now: UtcMillis,
+) -> BTreeMap<String, &'a MissingItem> {
+    if now >= deadline.at || deadline.days_remaining(now) > MISSING_ITEM_NOTICE_DAYS {
+        return BTreeMap::new();
+    }
+    let due = format!("{}/{}", deadline.at.get(), deadline.tz);
+    state.open_items().map(|item| (format!("N-09/{}/{}/{due}", item.item_id, item.owner_key_id), item)).collect()
+}
 
 /// No route is configured for the row's channel, or no address for its recipient.
 pub const NO_ROUTE: PortError = PortError::new(PortErrorKind::NotFound, "no route or address for this channel");
@@ -237,6 +284,8 @@ impl App {
             let _ = self.publish_standby_delivery();
             let _ = self.repair_status_switch();
             let _ = self.repair_organisation_names();
+        } else {
+            let _ = self.repair_alert_address();
         }
         self.collect_standby_delivery();
         let directory = self.org.current()?;
@@ -287,19 +336,38 @@ impl App {
             .find(|a| a.recipient_key == authority)
             .and_then(|a| TzName::parse(&a.time_zone).ok())
             .unwrap_or_else(|| payload.deadline.tz.clone());
-        let bid_manager =
-            stored_addrs.iter().find(|a| a.bid_manager && a.recipient_key != authority).map(|a| Recipient {
-                key_id: a.recipient_key,
-                tz: TzName::parse(&a.time_zone).unwrap_or_else(|_| payload.deadline.tz.clone()),
-            });
-        let audience = Audience { authority: Recipient { key_id: authority, tz: authority_tz }, bid_manager };
+        let bid_managers = bid_managers_who_opted_in(&self.org.current()?, &stored_addrs)
+            .map(|row| Recipient {
+                key_id: row.recipient_key,
+                tz: TzName::parse(&row.time_zone).unwrap_or_else(|_| payload.deadline.tz.clone()),
+            })
+            .collect();
+        let audience = Audience { authority: Recipient { key_id: authority, tz: authority_tz }, bid_managers };
         let mut deliveries = Vec::new();
+        let decide = |rows: &[NotificationRow]| {
+            let mut decided = tick(rows, &state, &audience, sms_enabled, now);
+            // A Bid Manager gets a reminder where they left an address. Without this, each way that they do not use
+            // would fail, and send the Authority one more copy of a reminder that the Authority already has. What was
+            // planned for an address that is gone is cancelled, and planned again when there is a new one.
+            let reaches = |slot: &Slot| {
+                let has_address = effective_addresses.contains_key(&(slot.recipient, slot.channel));
+                !slot.channel.is_external() || slot.recipient == authority || has_address
+            };
+            decided.create.retain(|new| reaches(&new.slot));
+            for row in rows.iter().filter(|row| waits(row.status.as_of(now)) && !reaches(&row.slot)) {
+                decided.send.retain(|due| due.notification_id != row.notification_id);
+                if !decided.cancel.contains(&row.notification_id) {
+                    decided.cancel.push(row.notification_id);
+                }
+            }
+            decided
+        };
         let mut rows = self.reminders(workpack_id)?;
-        let mut decided = tick(&rows, &state, &audience, sms_enabled, now);
+        let mut decided = decide(&rows);
         self.apply(&decided, now)?;
         if !decided.create.is_empty() {
             rows = self.reminders(workpack_id)?;
-            decided = tick(&rows, &state, &audience, sms_enabled, now);
+            decided = decide(&rows);
             self.apply(&decided, now)?;
         }
         rows = self.reminders(workpack_id)?;
@@ -412,32 +480,42 @@ impl App {
         }))
     }
 
-    /// Evaluates overdue missing items (E-09/N-09), expiring evidence within 30 days (N-20),
-    /// and the end of the retention period (N-18), persisting deduplicated in-app alerts.
+    /// The in-app alerts of one tender after a fresh look at it. An N-09 leaves the list as soon as it is no longer
+    /// true: the item is closed, it has another owner, or the deadline moved.
+    pub(crate) fn alerts_that_hold(&self, workpack_id: WorkpackId, state: &TenderState) -> PortResult<Vec<InAppAlert>> {
+        let now = self.clock.now();
+        let _ = self.evaluate_in_app_alerts(workpack_id, now);
+        let missing = active_deadline(state).map_or_default(|deadline| missing_items_due(state, deadline, now));
+        let mut alerts = self.store.in_app_alerts(Some(workpack_id))?;
+        alerts.retain(|alert| alert.code != "N-09" || missing.contains_key(&alert.dedupe_key));
+        Ok(alerts)
+    }
+
+    /// Evaluates missing items that are still open shortly before they are due (E-09/N-09), evidence that expires
+    /// within 30 days (N-20) and the end of the retention period (N-18), persisting deduplicated in-app alerts.
+    /// Days count where the tender is, as on every screen (ADR-0037).
     pub fn evaluate_in_app_alerts(&self, workpack_id: WorkpackId, now: UtcMillis) -> PortResult<usize> {
         let state = self.service.view(workpack_id).map_err(|_| DATA_DIR_UNAVAILABLE)?.state;
-        let today = now.date_in(&self.time_zone);
+        let today = state.today(now);
         let mut added = 0usize;
-        for item in state.missing_items.values() {
-            if item.status.is_open()
-                && let Some(due) = item.due_date
-                && today > due
-            {
-                let alert = InAppAlert {
-                    alert_id: self.ids.next(),
-                    tender_id: Some(workpack_id),
-                    code: "N-09".to_owned(),
-                    recipient_key: Some(item.owner_key_id),
-                    summary: format!("Missing item overdue since {due}: {}", item.brief),
-                    created_at: now,
-                    acknowledged_at: None,
-                    dedupe_key: format!("N-09/{}/{}", item.item_id, due),
-                };
-                added += self.raise_alert(&alert)?;
-            }
+        // Before submission only: an item that stayed open in a bid that has gone out is no work any more.
+        let deadline = active_deadline(&state);
+        let due = deadline.map_or_default(|deadline| countdown(deadline, &deadline.tz, now).in_tender_zone);
+        for (dedupe_key, item) in deadline.map_or_default(|deadline| missing_items_due(&state, deadline, now)) {
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-09".to_owned(),
+                recipient_key: Some(item.owner_key_id),
+                summary: format!("Still missing, due {due}: {}", item.brief),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key,
+            };
+            added += self.raise_alert(&alert)?;
         }
         let thirty_days_later =
-            UtcMillis::new(now.get().saturating_add(30 * 86_400_000)).map_or(today, |ts| ts.date_in(&self.time_zone));
+            UtcMillis::new(now.get().saturating_add(30 * 86_400_000)).map_or(today, |ts| state.today(ts));
         for req in state.requirements.values() {
             if !req.is_live() {
                 continue;
@@ -636,19 +714,20 @@ impl App {
             if copy.kind == StagedKind::Ics {
                 continue;
             }
+            let push = (copy.kind == StagedKind::Ntfy).then(|| copy.external_ref.split_once(' ')).flatten();
             let still_needed = rows.iter().any(|row| {
+                let topic = addresses.get(&(row.slot.recipient, Channel::Push));
                 row.notification_id == copy.notification_id
-                    && matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
+                    && waits(row.status)
                     && row.slot.scheduled_at > now
+                    && push.is_none_or(|(_, staged_on)| topic.is_some_and(|topic| topic == staged_on))
             });
             if still_needed {
                 continue;
             }
-            if copy.kind == StagedKind::Ntfy {
+            if let Some((sequence, staged_on)) = push {
                 let Some(route) = ntfy.as_ref() else { continue };
-                let Some(row) = rows.iter().find(|row| row.notification_id == copy.notification_id) else { continue };
-                let Some(topic) = addresses.get(&(row.slot.recipient, Channel::Push)) else { continue };
-                if route.cancel(topic, &copy.external_ref).is_err() {
+                if route.cancel(staged_on, sequence).is_err() {
                     continue;
                 }
             }
@@ -664,26 +743,21 @@ impl App {
         }
 
         if let Some(route) = ntfy.as_ref() {
-            for row in rows.iter().filter(|row| {
-                row.slot.channel == Channel::Push
-                    && matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
-                    && row.slot.scheduled_at > now
-            }) {
+            for row in rows
+                .iter()
+                .filter(|row| row.slot.channel == Channel::Push && waits(row.status) && row.slot.scheduled_at > now)
+            {
                 let Some(topic) = addresses.get(&(row.slot.recipient, Channel::Push)) else { continue };
                 let sequence = row.notification_id.to_string();
                 let Ok(payload) = self.export_payload(workpack_id, now) else { continue };
                 if route.schedule(topic, &payload, row.slot.scheduled_at, &sequence).is_ok() {
-                    let _ = self.store.stage_trigger(row.notification_id, StagedKind::Ntfy, &sequence, now);
+                    let staged = push_copy(&sequence, topic);
+                    let _ = self.store.stage_trigger(row.notification_id, StagedKind::Ntfy, &staged, now);
                 }
             }
         }
 
-        let Some(anchor) = rows
-            .iter()
-            .find(|row| matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. }))
-        else {
-            return;
-        };
+        let Some(anchor) = rows.iter().find(|row| waits(row.status)) else { return };
         let Ok(ics) = self.export_calendar_ics(workpack_id) else { return };
         let dir = self.data_dir().join("calendars");
         if crate::files::create_private_dir(&dir).is_err() {
@@ -702,10 +776,7 @@ impl App {
 
     #[cfg(windows)]
     fn stage_windows_toasts(&self, rows: &[NotificationRow], now: UtcMillis) {
-        for row in rows.iter().filter(|row| {
-            matches!(row.status, NotificationStatus::Scheduled | NotificationStatus::Failed { .. })
-                && row.slot.scheduled_at > now
-        }) {
+        for row in rows.iter().filter(|row| waits(row.status) && row.slot.scheduled_at > now) {
             let tag = kotev_notify::toast_tag(&row.dedupe_key());
             let Ok(payload) = self.export_payload(row.slot.tender_id, row.slot.scheduled_at) else { continue };
             let body = kotev_notify::external_message(&payload);
@@ -976,6 +1047,10 @@ impl App {
         }
         let push_endpoint = clean_optional(push_endpoint);
         let sms_number = clean_optional(sms_number);
+        // Later than the last one, also when the clock was set back since. The Authority PC keeps the latest.
+        let now = self.clock.now();
+        let after_last = |last: StoredNotificationAddress| UtcMillis::new(last.updated_at.get() + 1).unwrap_or(now);
+        let updated_at = self.address_of(actor.key_id)?.map_or(now, |last| now.max(after_last(last)));
         self.save_notification_address(&StoredNotificationAddress {
             recipient_key: actor.key_id,
             email,
@@ -983,7 +1058,7 @@ impl App {
             sms_number,
             time_zone: zone.to_string(),
             bid_manager,
-            updated_at: self.clock.now(),
+            updated_at,
         })
         .map_err(crate::error::CommandError::from)?;
         self.publish_alert_address().map_err(crate::error::CommandError::from)?;
@@ -1487,12 +1562,15 @@ struct AlertAddressPayload {
     sms_number: Option<String>,
     time_zone: String,
     bid_manager: bool,
-    updated_at: i64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct AlertAddressFile {
     device_id: DeviceId,
+    /// The Authority PC that can open it, and when its owner saved it. The PC of the owner reads both to know when to
+    /// seal it again. The signature covers them, so nobody can pass an older file off as the latest one.
+    sealed_for: DeviceId,
+    saved_at: UtcMillis,
     key_id: KeyId,
     sealed: String,
     signature: Signature,
@@ -1502,11 +1580,31 @@ fn address_purpose(authority: DeviceId, key_id: KeyId) -> Framed {
     Framed::new(ALERT_ADDRESS_PURPOSE, &[&authority.get().get().into_bytes(), &key_id.get().get().into_bytes()])
 }
 
-fn address_signature_message(device_id: DeviceId, key_id: KeyId, sealed: &str) -> Framed {
+fn address_signature_message(
+    device_id: DeviceId,
+    sealed_for: DeviceId,
+    saved_at: UtcMillis,
+    key_id: KeyId,
+    sealed: &str,
+) -> Framed {
     Framed::new(
         ALERT_ADDRESS_SIGNATURE,
-        &[&device_id.get().get().into_bytes(), &key_id.get().get().into_bytes(), sealed.as_bytes()],
+        &[
+            &device_id.get().get().into_bytes(),
+            &sealed_for.get().get().into_bytes(),
+            &saved_at.get().to_be_bytes(),
+            &key_id.get().get().into_bytes(),
+            sealed.as_bytes(),
+        ],
     )
+}
+
+impl AlertAddressFile {
+    fn is_signed_by(&self, device: &DevicePublic) -> bool {
+        let Self { device_id, sealed_for, saved_at, key_id, sealed, signature } = self;
+        let message = address_signature_message(*device_id, *sealed_for, *saved_at, *key_id, sealed);
+        device.ed25519_public.verify(&message, signature).is_ok()
+    }
 }
 
 pub(crate) const ALERT_ADDRESS_PREFIX: &str = "alert-address-";
@@ -1516,15 +1614,23 @@ fn alert_address_path(dir: &Path, key_id: KeyId) -> PathBuf {
 }
 
 impl App {
+    fn address_of(&self, key_id: KeyId) -> PortResult<Option<StoredNotificationAddress>> {
+        Ok(self.store.notification_addresses()?.into_iter().find(|row| row.recipient_key == key_id))
+    }
+
     /// Writes this key holder's alert address into the shared folder, sealed to the Authority.
     fn publish_alert_address(&self) -> PortResult<()> {
         let actor = self.actor()?;
-        let Some(row) =
-            self.store.notification_addresses()?.into_iter().find(|addr| addr.recipient_key == actor.key_id)
-        else {
-            return Ok(());
-        };
+        let Some(row) = self.address_of(actor.key_id)? else { return Ok(()) };
         let directory = self.org.current()?;
+        // The key passed to somebody else, whose own PC writes this file now.
+        if !directory
+            .entries()
+            .iter()
+            .any(|e| e.device.device_id == actor.device_id && e.status == DeviceStatus::Active)
+        {
+            return Ok(());
+        }
         let authority = directory.authority_device().ok_or(crate::app::NOT_LISTED)?;
         let recipient = directory.device(authority)?.ok_or(crate::app::NOT_LISTED)?;
         let payload = serde_json::to_vec(&AlertAddressPayload {
@@ -1533,14 +1639,16 @@ impl App {
             sms_number: row.sms_number,
             time_zone: row.time_zone,
             bid_manager: row.bid_manager,
-            updated_at: row.updated_at.get(),
         })
         .map_err(|_| PortError::new(PortErrorKind::Invalid, "alert address"))?;
         let sealed =
             seal_bytes(&recipient, &address_purpose(authority, actor.key_id), &payload, self.entropy.as_ref())?;
-        let signature = self.identity.sign(&address_signature_message(actor.device_id, actor.key_id, &sealed));
+        let message = address_signature_message(actor.device_id, authority, row.updated_at, actor.key_id, &sealed);
+        let signature = self.identity.sign(&message);
         let bytes = serde_json::to_vec(&AlertAddressFile {
             device_id: actor.device_id,
+            sealed_for: authority,
+            saved_at: row.updated_at,
             key_id: actor.key_id,
             sealed,
             signature,
@@ -1550,40 +1658,64 @@ impl App {
             .map_err(|_| PortError::new(PortErrorKind::Unavailable, "alert address folder"))
     }
 
+    /// Seals the address again when the shared copy is gone, is older than the saved one, was not signed by this PC, or
+    /// is for an Authority PC that has been replaced.
+    fn repair_alert_address(&self) -> PortResult<()> {
+        let actor = self.actor()?;
+        let (authority, own) = (self.org.current()?.authority_device(), self.device_public()?);
+        let shared = read_small_json::<AlertAddressFile>(&alert_address_path(&self.workpack_dir(), actor.key_id));
+        let saved_at = self.address_of(actor.key_id)?.map(|row| row.updated_at);
+        let is_current = |file: AlertAddressFile| {
+            let is_latest = file.key_id == actor.key_id && Some(file.saved_at) == saved_at;
+            is_latest && Some(file.sealed_for) == authority && file.is_signed_by(&own)
+        };
+        if shared.is_some_and(is_current) {
+            return Ok(());
+        }
+        self.publish_alert_address()
+    }
+
     /// The Authority PC opens every signed alert address in the shared folder into its local store.
     fn collect_shared_alert_addresses(&self) {
         let Ok(actor) = self.actor() else { return };
         if actor.role != Role::Authority {
             return;
         }
+        let _turn = self.alert_addresses.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(directory) = self.org.current() else { return };
         let Some(authority) = directory.authority_device() else { return };
-        let Ok(entries) = fs::read_dir(self.workpack_dir()) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if !name.starts_with(ALERT_ADDRESS_PREFIX)
-                || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-            {
-                continue;
-            }
-            let Ok(bytes) = fs::read(entry.path()) else { continue };
-            let Ok(file) = serde_json::from_slice::<AlertAddressFile>(&bytes) else { continue };
-            let Some(listed) = directory.entries().iter().find(|item| item.device.device_id == file.device_id) else {
-                continue;
-            };
-            if listed.key_id != file.key_id || listed.status != kotev_crypto::directory::DeviceStatus::Active {
-                continue;
-            }
-            let message = address_signature_message(file.device_id, file.key_id, &file.sealed);
-            if listed.device.ed25519_public.verify(&message, &file.signature).is_err() {
+        // A key without a PC in use was withdrawn, or waits for its next holder. Every pass looks, so an address also goes
+        // when the app stopped in the middle of the ceremony.
+        // A PC that cannot read who was withdrawn takes no address in, until it can.
+        let (Ok(ring), Ok(revoked)) = (self.kept_key_ring(), self.revoked_keys()) else { return };
+        if ring.is_none() && !self.bootstrap_allowed() {
+            return;
+        }
+        let withdrawn = |entry: &DirectoryEntry| {
+            revoked.contains(&entry.key_id)
+                || ring.as_ref().is_some_and(|ring| ring.device_retired(entry.device.device_id))
+        };
+        let in_use: BTreeMap<DeviceId, &DirectoryEntry> = directory
+            .entries()
+            .iter()
+            .filter(|entry| entry.status == DeviceStatus::Active && !withdrawn(entry))
+            .map(|entry| (entry.device.device_id, entry))
+            .collect();
+        let _ = self.store.keep_notification_addresses(&in_use.values().map(|entry| entry.key_id).collect());
+        let Ok(known) = self.store.notification_addresses() else { return };
+        for listed in in_use.values() {
+            let path = alert_address_path(&self.workpack_dir(), listed.key_id);
+            let Some(file) = read_small_json::<AlertAddressFile>(&path) else { continue };
+            let is_theirs = file.device_id == listed.device.device_id && file.key_id == listed.key_id;
+            // An older file that somebody put back does not replace the address that this PC has read since.
+            let is_old = known.iter().any(|row| row.recipient_key == file.key_id && row.updated_at > file.saved_at);
+            if !is_theirs || is_old || !file.is_signed_by(&listed.device) {
                 continue;
             }
             let Ok(plain) = open_bytes(&self.identity, &address_purpose(authority, file.key_id), &file.sealed) else {
                 continue;
             };
             let Ok(payload) = serde_json::from_slice::<AlertAddressPayload>(&plain) else { continue };
-            let Ok(updated_at) = UtcMillis::new(payload.updated_at) else { continue };
             let _ = self.store.save_notification_address(&StoredNotificationAddress {
                 recipient_key: file.key_id,
                 email: payload.email,
@@ -1591,7 +1723,7 @@ impl App {
                 sms_number: payload.sms_number,
                 time_zone: payload.time_zone,
                 bid_manager: payload.bid_manager,
-                updated_at,
+                updated_at: file.saved_at,
             });
         }
     }
@@ -1766,6 +1898,7 @@ impl App {
         }
         let Ok(policy) = self.store.org_policy() else { return };
         if policy.standby_device != Some(actor.device_id) {
+            self.forget_standby_delivery(actor.key_id);
             return;
         }
         let Ok(directory) = self.org.current() else { return };
@@ -1799,7 +1932,11 @@ impl App {
         if self.secrets.store(crate::secrets::SecretName::NotificationSecrets, &secret_json).is_err() {
             return;
         }
-        for row in payload.addresses {
+        // An address that the Authority's PC forgot is forgotten here too. The own one never comes from there, because the
+        // Authority's copy can be older than what was saved on this PC.
+        let kept = payload.addresses.iter().map(|row| row.recipient_key).chain([actor.key_id]).collect();
+        let _ = self.store.keep_notification_addresses(&kept);
+        for row in payload.addresses.into_iter().filter(|row| row.recipient_key != actor.key_id) {
             let Ok(updated_at) = UtcMillis::new(row.updated_at) else { continue };
             let _ = self.store.save_notification_address(&StoredNotificationAddress {
                 recipient_key: row.recipient_key,
@@ -1810,6 +1947,16 @@ impl App {
                 bid_manager: row.bid_manager,
                 updated_at,
             });
+        }
+    }
+
+    /// A PC that is no longer the standby keeps neither the addresses of others nor the accounts that send.
+    fn forget_standby_delivery(&self, own: KeyId) {
+        let _ = self.store.keep_notification_addresses(&[own].into());
+        let settings = self.data_dir().join(ROUTE_SETTINGS_FILE);
+        // The file was written first and goes last, so the next pass tries again after an error.
+        if settings.exists() && self.secrets.delete(crate::secrets::SecretName::NotificationSecrets).is_ok() {
+            let _ = fs::remove_file(settings);
         }
     }
 

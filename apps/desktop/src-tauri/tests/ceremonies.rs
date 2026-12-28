@@ -10,9 +10,10 @@ use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
 use kotev_desktop::licence::LicenceState;
+use kotev_desktop::reminders::Addresses;
 use kotev_domain::event::{EventBody, OutcomeRecorded};
 use kotev_domain::org::{Package, Role};
-use kotev_domain::tender::Outcome;
+use kotev_domain::tender::{Channel, Outcome};
 use kotev_licensing::{ActivationChallenge, DeviceHash, Licence, issue};
 use kotev_testkit::fixtures::{id, ts};
 
@@ -39,6 +40,27 @@ fn successor_after_loss(team: &mut Team) -> Pc {
     }
     successor.app().sync().unwrap();
     successor
+}
+
+#[test]
+fn n_01_an_address_reaches_the_authority_pc_that_replaces_the_lost_one() {
+    let mut team = Team::enrolled();
+    let key = team.bid_manager.key_id;
+    let settings = |pc: &Pc| pc.app().save_notification_settings_view(Some("bid@example.org"), None, None, "UTC", true);
+    settings(&team.bid_manager).unwrap();
+    let path = team.workpack_dir.join(format!("alert-address-{key}.json"));
+    let pass = |pc: &Pc| pc.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:30:00Z")).unwrap();
+    let sealed = std::fs::read(&path).unwrap();
+    pass(&team.bid_manager);
+    assert_eq!(std::fs::read(&path).unwrap(), sealed, "nothing changed, so nothing is written");
+
+    let successor = successor_after_loss(&mut team);
+    let known = || successor.app().notification_addresses().unwrap().contains_key(&(key, Channel::Email));
+    pass(&successor);
+    assert!(!known(), "the new PC cannot open what was sealed for the lost one");
+    pass(&team.bid_manager);
+    pass(&successor);
+    assert!(known());
 }
 
 #[test]

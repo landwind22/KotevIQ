@@ -39,6 +39,25 @@ describe("Section workspace", () => {
     await expectNoAxeViolations();
   });
 
+  it("fr_33_a_section_with_nothing_but_a_missing_item_open_still_names_the_date_and_its_alert_goes_with_the_item", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    const mine = world.desk.missing_items.find((item) => item.owner_key_id === ids.key.hse && item.status === "open");
+    const section = world.sections[ids.section.hse];
+    if (!mine || !section) throw new Error("fixture changed");
+    for (const line of section.readiness?.lines ?? []) line.score = "full";
+    for (const requirement of section.requirements) requirement.status = "met";
+    world.sectionAlerts = [{ code: "N-09", summary: `Still missing: ${mine.brief}`, created_at: SAMPLE_NOW }];
+    await renderApp({ world });
+    const requirements = within(await screen.findByRole("region", { name: "Your requirements" }));
+    expect(requirements.getByText(/Everything here is due by the client’s submission deadline/)).toBeTruthy();
+    expect(screen.getByText(`Still missing: ${mine.brief}`)).toBeTruthy();
+
+    world.sectionAlerts = [];
+    await user.click(requirements.getByRole("button", { name: `Mark as asked for: ${mine.brief}` }));
+    await waitFor(() => expect(screen.queryByText(`Still missing: ${mine.brief}`)).toBeNull());
+  });
+
   it("fr_86_a_private_section_says_so_when_the_lead_marks_an_item_as_asked_for", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });
@@ -201,13 +220,13 @@ describe("Section workspace", () => {
     const quote = await screen.findByText("The bidder shall hold a valid ISO 45001 certificate.");
     const row = quote.closest("li");
     if (!row) throw new Error("requirement not in a list item");
-    expect(within(row).getByText("Blocks the bid")).toBeTruthy();
+    expect(within(row).getByText("Stopper")).toBeTruthy();
     expect(row.textContent).toContain("Claimed met, but every attached document has expired");
     expect(row.textContent).toContain("expired 31 Jan 2027");
     expect(row.textContent).not.toContain("expires 31 Jan 2027");
     const plan = screen.getByText("Submit a project HSE plan covering pipeline construction.").closest("li");
     if (!plan) throw new Error("requirement not in a list item");
-    expect(within(plan).queryByText("Blocks the bid")).toBeNull();
+    expect(within(plan).queryByText("Stopper")).toBeNull();
   });
 
   it("c_05_the_workspace_shows_the_cores_verdict_even_where_a_date_looks_expired", async () => {
@@ -222,7 +241,7 @@ describe("Section workspace", () => {
     const row = quote.closest("li");
     if (!row) throw new Error("requirement not in a list item");
     expect(row.textContent).toContain("expired 31 Jan 2027");
-    expect(within(row).queryByText("Blocks the bid")).toBeNull();
+    expect(within(row).queryByText("Stopper")).toBeNull();
     expect(row.textContent).not.toContain("Claimed met, but every attached document has expired");
     expect(screen.getByText("INTERMEDIATE")).toBeTruthy();
   });

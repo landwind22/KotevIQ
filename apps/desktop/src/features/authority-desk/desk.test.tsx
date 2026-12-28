@@ -309,7 +309,7 @@ describe("Authority Desk home", () => {
     const tunde = groups[0]?.nextElementSibling;
     if (!(tunde instanceof HTMLElement)) throw new Error("no items under the first owner");
     const items = within(tunde).getAllByRole("listitem");
-    expect(items[0]?.textContent).toMatch(/^Blocks the bidRenewed ISO 45001 certificate/);
+    expect(items[0]?.textContent).toMatch(/^StopperRenewed ISO 45001 certificate/);
     expect(items[0]?.textContent).toContain("score impact");
     expect(items[1]?.textContent).toMatch(/^Signed LTI statistics/);
     expect(bucket.textContent).not.toContain("HSE plan signed by the HSE manager");
@@ -337,13 +337,57 @@ describe("Authority Desk home", () => {
     await goes("Sections published 2 of 5: show each section's status", "Readiness by section");
   });
 
-  it("fr_33_an_item_past_its_due_date_says_overdue_in_words", async () => {
-    // 2 March in Lagos: the LTI statistics were due on 1 March, the certificate renewal is due on 3 March.
-    await renderApp({ path: DESK, now: Date.parse("2027-03-02T09:00:00Z") });
+  const bucketAt = async (now: string, world = sampleWorld()) => {
+    const { unmount } = await renderApp({ path: DESK, world, now: Date.parse(now) });
+    const text = screen.getByRole("region", { name: "Action Bucket" }).textContent;
+    unmount();
+    return text ?? "";
+  };
+
+  it("fr_33_every_open_item_is_due_on_the_deadline_of_the_client_and_the_bucket_says_so_once", async () => {
+    // 16:00 in Lagos is 15:00 UTC. From that minute on nobody can hand anything in.
+    const due = /Everything here is due by the client’s submission deadline: Wed.* 10 Mar 2027.* 16:00/g;
+    const late = /Everything here was due by the client’s submission deadline: Wed.* 10 Mar 2027.* 16:00/g;
+    for (const now of ["2027-03-02T09:00:00Z", "2027-03-10T14:59:00Z"]) {
+      expect((await bucketAt(now)).match(due), now).toHaveLength(1);
+    }
+    const passed = await bucketAt("2027-03-10T15:00:00Z");
+    expect(passed.match(late)).toHaveLength(1);
+    expect(passed).not.toMatch(due);
+  });
+
+  it("fr_33_a_bid_that_has_gone_out_or_was_dropped_has_nothing_due", async () => {
+    const released = sampleWorld();
+    released.desk.tender.status = "approved";
+    const nothingDue = "This bid has gone out or is closed, so nothing here is due any more.";
+    const afterwards = await bucketAt("2027-03-10T15:00:00Z", released);
+    expect(afterwards).toContain(nothingDue);
+    expect(afterwards).not.toContain("Everything here");
+    // The Authority may drop a tender before anyone has confirmed its deadline.
+    const dropped = sampleWorld();
+    dropped.desk.tender.status = "closed";
+    dropped.desk.tender.confirmed = null;
+    expect(await bucketAt("2027-03-02T09:00:00Z", dropped)).toContain(nothingDue);
+  });
+
+  it("fr_33_a_missing_item_goes_with_the_clause_that_an_addendum_withdraws", async () => {
+    const world = sampleWorld();
+    const item = world.desk.missing_items.find((open) => open.req_id === ids.req.iso45001);
+    if (!item) throw new Error("the sample has no such item");
+    expect(await bucketAt("2027-03-02T09:00:00Z")).toContain(item.brief);
+    world.desk.requirements = world.desk.requirements.map((req) =>
+      req.req_id === item.req_id ? { ...req, superseded: "withdrawn" } : req,
+    );
+    expect(await bucketAt("2027-03-02T09:00:00Z", world)).not.toContain(item.brief);
+  });
+
+  it("fr_33_names_no_date_before_the_deadline_is_confirmed", async () => {
+    const world = sampleWorld();
+    world.desk.tender.confirmed = null;
+    await renderApp({ path: DESK, world });
     const bucket = screen.getByRole("region", { name: "Action Bucket" });
-    expect(bucket.textContent).toContain("Overdue, due 1 Mar 2027");
-    expect(bucket.textContent).toContain("due 3 Mar 2027");
-    expect(bucket.textContent).not.toContain("Overdue, due 3 Mar 2027");
+    expect(bucket.textContent).toContain("Nobody has confirmed it yet.");
+    expect(bucket.textContent).not.toMatch(/\d Mar/);
   });
 
   it("passes axe and asks for no missing translation, in English and French", async () => {

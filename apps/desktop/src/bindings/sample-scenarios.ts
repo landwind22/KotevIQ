@@ -174,7 +174,6 @@ function addFinanceRequirements(world: MemoryWorld, docId: string, bidBondMet: b
       standard_ref: "ICC URDG 758",
       source_hint: "Zenith Trade Finance desk",
       owner_key_id: ids.key.finance,
-      due_date: "2027-03-08",
       status: "requested",
     });
   }

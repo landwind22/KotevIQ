@@ -410,7 +410,6 @@ pub struct MissingItem {
     pub standard_ref: Option<String>,
     pub source_hint: Option<String>,
     pub owner_key_id: KeyId,
-    pub due_date: Option<PlainDate>,
     #[serde(flatten)]
     pub status: MissingItemStatus,
 }

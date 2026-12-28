@@ -6,12 +6,13 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{Pc, Team, answer, finance_section, hse_section, open_tender};
+use common::{Pc, Team, answer, finance_section, hse_section, open_tender, tender};
 use kotev_app::ports::LocalPolicy as _;
 use kotev_crypto::SigningKey;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::library::{LibraryPayload, LibrarySource, sign_bundle};
 use kotev_desktop::reminders::Addresses;
+use kotev_desktop::{App, ErrorCode};
 use kotev_domain::event::{EventBody, ImportedForPolish};
 use kotev_domain::org::Role;
 use kotev_domain::policy::OrgPolicy;
@@ -102,6 +103,53 @@ fn fr_91_the_win_draft_quotes_only_this_organisations_record() {
 }
 
 #[test]
+fn fr_84_the_bid_manager_drafts_win_themes_checks_the_layout_and_reads_the_alerts_like_the_authority() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    answer(&team.hse_lead, wp, hse_section(), "ISO 14001 certificate is on file for this yard.", &[]);
+    team.sync_all();
+    let (authority, manager, lead) = (team.authority.app(), team.bid_manager.app(), team.hse_lead.app());
+    let (theirs, own) = (authority.draft_win_themes_view(wp).unwrap(), manager.draft_win_themes_view(wp).unwrap());
+    assert_eq!((own.summary, own.sources), (theirs.summary, theirs.sources));
+    // Each PC numbers its own rows.
+    let planned = |app: &App| {
+        let rows = app.alerts_delivery(wp).unwrap().schedule;
+        rows.into_iter().map(|row| (row.code, row.scheduled_at, row.recipient_role)).collect::<Vec<_>>()
+    };
+    assert_ne!(planned(manager), []);
+    assert_eq!(planned(manager), planned(authority));
+
+    // Every PC plans the reminders, and only the PC of the Authority sends them.
+    team.set_clocks("2027-03-04T09:00:00Z");
+    for app in [authority, manager] {
+        app.deliver_due(&[], &Addresses::new(), ts("2027-03-04T09:00:00Z")).unwrap();
+    }
+    assert_eq!(planned(manager), planned(authority));
+
+    // The client moves the deadline. Both PCs cancel the old plan, and only the log can say so.
+    authority.confirm_or_change_deadline(wp, ts("2027-03-17T15:00:00Z").get(), "Africa/Lagos", "Portal").unwrap();
+    team.sync_all();
+    for app in [authority, manager] {
+        app.deliver_due(&[], &Addresses::new(), ts("2027-03-04T10:00:00Z")).unwrap();
+    }
+    let still_planned = |app: &App| {
+        let rows = app.alerts_delivery(wp).unwrap().schedule;
+        let (cancelled, standing): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.status == "cancelled");
+        let standing = standing.into_iter().map(|row| (row.code, row.scheduled_at, row.recipient_role));
+        (cancelled.len(), standing.collect::<Vec<_>>())
+    };
+    let ((cancelled, on_the_log), (unexplained, planned_here)) = (still_planned(authority), still_planned(manager));
+    assert!(cancelled > 0 && !on_the_log.is_empty());
+    assert_eq!((unexplained, planned_here), (0, on_the_log), "no log here says that a row is cancelled");
+    assert!(authority.alerts_delivery(wp).unwrap().keeps_log);
+    assert!(!manager.alerts_delivery(wp).unwrap().keeps_log, "this PC does not know what the other one sent");
+
+    assert_eq!(lead.draft_win_themes_view(wp).unwrap_err().code, ErrorCode::NotAllowed);
+    assert_eq!(lead.layout_check_view(wp).unwrap_err().code, ErrorCode::NotAllowed);
+    assert_eq!(lead.alerts_delivery(wp).unwrap_err().code, ErrorCode::NotAllowed);
+}
+
+#[test]
 fn fr_93_the_layout_check_reads_the_tenders_own_page_limit() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
@@ -112,15 +160,49 @@ fn fr_93_the_layout_check_reads_the_tenders_own_page_limit() {
         "9.1 The bid shall not exceed 1 pages.\n9.2 The file name shall be LOT2-BID.docx.\nrequired form: Form of Tender\n",
     )
     .unwrap();
-    team.authority.app().ingest_tender_file_view(wp, &path, None).unwrap();
+    team.bid_manager.app().ingest_tender_file_view(wp, &path, None).unwrap();
     let long = "word ".repeat(800);
     answer(&team.hse_lead, wp, hse_section(), &long, &[]);
     answer(&team.finance_lead, wp, finance_section(), "short finance draft", &[]);
     team.sync_all();
-    let check = team.authority.app().layout_check_view(wp).unwrap();
+    let check = team.bid_manager.app().layout_check_view(wp).unwrap();
     assert!(check.findings.iter().any(|f| f.rule == "page_limit"), "{check:?}");
     assert!(check.findings.iter().any(|f| f.rule == "file_naming"), "{check:?}");
     assert!(check.findings.iter().any(|f| f.rule == "required_form"), "{check:?}");
+}
+
+/// The text of a tender file stays on the PC that read it, so no other PC may call the draft clean.
+#[test]
+fn fr_93_only_the_pc_that_read_every_file_of_the_tender_checks_the_layout_against_all_of_them() {
+    let team = Team::enrolled();
+    let wp = team.bid_manager.app().open_work_pack(tender(team.authority.app().device_id())).unwrap();
+    team.sync_all();
+    let dir = tempfile::tempdir().unwrap();
+    let read = |pc: &Pc, name: &str, words: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, words).unwrap();
+        pc.app().ingest_tender_file_view(wp, &path, None).unwrap();
+        team.sync_all();
+    };
+    let has_every_file =
+        || [&team.bid_manager, &team.authority].map(|pc| pc.app().layout_check_view(wp).unwrap().has_every_file);
+    read(&team.bid_manager, "format.md", "9.1 The bid shall not exceed 40 pages.\n");
+    assert_eq!(has_every_file(), [true, false]);
+    read(&team.authority, "annex.md", "3.1 The bidder shall attach a bank reference.\n");
+    assert_eq!(has_every_file(), [false, false], "each of the two holds one file");
+}
+
+#[test]
+fn fr_93_a_page_that_could_not_be_read_may_hold_a_layout_rule() {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let wp = app.open_work_pack(tender(team.authority.app().device_id())).unwrap();
+    team.sync_all();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("format.txt");
+    fs::write(&path, b"9.1 The bid shall not exceed 40 pages.\x0c\xff\xfe\xff").unwrap();
+    app.ingest_tender_file_view(wp, &path, None).unwrap();
+    assert!(!app.layout_check_view(wp).unwrap().has_every_file);
 }
 
 #[test]

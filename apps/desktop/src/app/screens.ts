@@ -8,7 +8,7 @@ export type Screen = "desk" | "my-section" | "readiness" | "final-polish" | "ale
  */
 export const SCREENS_BY_ROLE: Record<Role, readonly [Screen, ...Screen[]]> = {
   authority: ["desk", "my-section", "readiness", "final-polish", "alerts", "operations", "pilot-metrics"],
-  bid_manager: ["desk", "my-section", "readiness", "operations"],
+  bid_manager: ["desk", "my-section", "readiness", "alerts", "operations"],
   department_lead: ["my-section"],
 };
 

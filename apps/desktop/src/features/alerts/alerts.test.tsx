@@ -173,6 +173,46 @@ describe("Alerts and delivery screen", () => {
     expect(screen.getByLabelText("Email address")).toHaveProperty("value", "authority@example.test");
   });
 
+  it("n_01_the_bid_manager_sees_the_reminders_and_where_the_log_is_and_saves_own_addresses", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.session = { ...world.session, key_id: ids.key.bidManager, person: "Ibrahim Sule", role: "bid_manager" };
+    const [first] = world.alertsDelivery.schedule;
+    if (!first) throw new Error("the sample plans no reminder");
+    world.alertsDelivery.schedule.push({ ...first, alert_id: ids.tender, label: "Old deadline", status: "cancelled" });
+    const { core } = await renderApp({ path: ALERTS, world });
+    // This PC sends nothing, so it claims nothing about what went out.
+    const planned = within(await screen.findByRole("region", { name: "Planned reminders" }));
+    expect(planned.getByText(/This PC planned these with what it knows/)).toBeTruthy();
+    expect(planned.queryByText("Old deadline")).toBeNull();
+    expect(planned.getAllByRole("columnheader").map((cell) => cell.textContent)).not.toContain("Status");
+    expect(planned.queryByLabelText("Status")).toBeNull();
+    const sent = screen.getByRole("region", { name: "What was sent" });
+    expect(sent.textContent).toContain("The PC of the Authority sends the reminders");
+    expect(sent.textContent).not.toContain("Nothing was sent yet.");
+    await user.type(screen.getByLabelText("Email address"), "manager@example.test");
+    expect(screen.getByRole("checkbox", { name: "Send me the deadline reminders of this team" })).toHaveProperty(
+      "checked",
+      true,
+    );
+    await user.click(screen.getByRole("button", { name: "Save alert addresses" }));
+    expect(await screen.findByText("Alert addresses saved on this PC.")).toBeTruthy();
+    expect(core.calls.findLast((call) => call.command === "save_notification_settings")?.args).toMatchObject({
+      email: "manager@example.test",
+      bidManager: true,
+    });
+    expect(screen.queryByText("Reminder routes on this Authority PC")).toBeNull();
+    expect(core.calls.some((call) => call.command === "notification_routes")).toBe(false);
+    await expectNoAxeViolations();
+  });
+
+  it("n_01_the_authority_always_gets_the_reminders_and_has_no_box_to_tick", async () => {
+    await renderApp({ path: ALERTS });
+    expect(await screen.findByLabelText("Email address")).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Send me the deadline reminders of this team" })).toBeNull();
+    expect(screen.queryByText(/This PC planned these/)).toBeNull();
+  });
+
   it("n_01_says_so_when_the_alert_addresses_are_refused", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();

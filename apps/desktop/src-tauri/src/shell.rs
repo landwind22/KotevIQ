@@ -198,7 +198,7 @@ async fn my_section(
 #[tauri::command]
 async fn my_in_app_alerts(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.my_in_app_alerts(tender_id)).await
+    on_core_passive(core, move |app| app.my_in_app_alerts(tender_id)).await
 }
 
 #[tauri::command]
@@ -452,13 +452,11 @@ async fn log_missing_item(
     tender_id: String,
     req_id: String,
     brief: String,
-    due_date: Option<String>,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let req_id: ReqId = parse(&req_id)?;
     let brief = NonEmptyText::new(&brief).map_err(|_| INVALID)?;
-    let due_date = due_date.as_deref().map(parse::<PlainDate>).transpose()?;
-    on_core(core, move |app| app.log_missing_item(tender_id, req_id, brief, due_date)).await
+    on_core(core, move |app| app.log_missing_item(tender_id, req_id, brief)).await
 }
 
 #[tauri::command]

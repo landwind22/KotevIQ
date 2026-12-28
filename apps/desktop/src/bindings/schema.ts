@@ -183,7 +183,6 @@ const missingBase = {
   standard_ref: z.string().nullable(),
   source_hint: z.string().nullable(),
   owner_key_id: KeyId,
-  due_date: PlainDate.nullable(),
 };
 // MissingItemStatus is flattened into the item with its "status" tag.
 export const MissingItem = z.discriminatedUnion("status", [
@@ -804,6 +803,7 @@ export const AlertsDelivery = z.strictObject({
   deadline: Deadline.nullable(),
   quiet_hours_start: NonEmptyText,
   quiet_hours_end: NonEmptyText,
+  keeps_log: z.boolean(),
   schedule: z.array(ScheduledAlert),
   deliveries: z.array(DeliveryAttempt),
   sync_integrity: SyncIntegrity,
@@ -1347,7 +1347,11 @@ export const WinDraft = z.strictObject({
   sources: z.array(z.string()),
 });
 const LayoutFinding = z.strictObject({ rule: NonEmptyText, detail: z.string() });
-export const LayoutCheck = z.strictObject({ findings: z.array(LayoutFinding), unread: z.array(Department) });
+export const LayoutCheck = z.strictObject({
+  findings: z.array(LayoutFinding),
+  unread: z.array(Department),
+  has_every_file: z.boolean(),
+});
 const LibrarySource = z.strictObject({
   name: NonEmptyText,
   licence: NonEmptyText,

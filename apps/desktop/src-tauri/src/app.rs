@@ -390,6 +390,8 @@ pub struct App {
     /// Tender files are read one after the other, so the number of an addendum and the requirements that it replaces
     /// follow from everything read before it.
     pub(crate) intake: Mutex<()>,
+    /// Held while a pass reads the alert addresses of the listed PCs, and while another PC takes the place of one.
+    pub(crate) alert_addresses: Mutex<()>,
     worker_command: Option<WorkerCommand>,
     files_without_text: FilesWithoutText,
     require_disk_encryption: bool,
@@ -524,6 +526,7 @@ impl App {
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
             intake: Mutex::new(()),
+            alert_addresses: Mutex::new(()),
             worker_command,
             files_without_text: FilesWithoutText::default(),
             require_disk_encryption,
@@ -1556,7 +1559,7 @@ impl App {
             state.requirements.retain(|req_id, _| visible.contains(req_id));
             state.missing_items.retain(|_, m| state.requirements.contains_key(&m.req_id));
         }
-        let today = self.clock.now().date_in(&self.time_zone);
+        let today = state.today(self.clock.now());
         let answer = answer_question(&state, Question::Text(question), today);
         if let Ok(actor) = self.actor()
             && let Ok(digest) =

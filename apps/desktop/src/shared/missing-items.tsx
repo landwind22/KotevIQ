@@ -2,9 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../bindings/api";
-import type { MissingItem, TenderId, TenderStatus } from "../bindings/schema";
-import { useApi } from "./core";
+import type { AuthorityDesk, MissingItem, TenderId, TenderStatus } from "../bindings/schema";
+import { useApi, useNow } from "./core";
+import { asLanguage, formatInstant } from "./i18n/format";
 import { Button } from "./ui/button";
+import { BlockedIcon } from "./ui/icons";
 
 export type OpenItem = Extract<MissingItem, { status: "open" | "requested" }>;
 
@@ -14,6 +16,38 @@ export const isOpenItem = (item: MissingItem): item is OpenItem =>
 /** The core changes the work of a tender only until the bid is submitted. */
 export const isBeforeSubmission = (status: TenderStatus): boolean =>
   status === "draft" || status === "open" || status === "with_authority" || status === "approved";
+
+/**
+ * The items that somebody still has to find. An item goes with its clause: once an addendum withdraws or replaces the
+ * clause, nobody has to look for it any more (mirrors `TenderState::open_items`).
+ */
+export function openItems(desk: Pick<AuthorityDesk, "missing_items" | "requirements">): OpenItem[] {
+  const live = new Set(desk.requirements.filter((req) => req.superseded === null).map((req) => req.req_id));
+  return desk.missing_items.filter(isOpenItem).filter((item) => live.has(item.req_id));
+}
+
+/**
+ * The one moment at which everything still open is due, for every key holder: the client's submission deadline, where
+ * the tender is.
+ */
+export function SharedDueDate({ tender }: { tender: AuthorityDesk["tender"] }) {
+  const { t, i18n } = useTranslation();
+  const now = useNow();
+  const deadline = tender.confirmed?.deadline;
+  const isPast = deadline !== undefined && now >= deadline.at;
+  // The app learns of the submission only with the outcome. A released bid has gone out once the deadline has passed.
+  const hasGoneOut = !isBeforeSubmission(tender.status) || (tender.status === "approved" && isPast);
+  if (hasGoneOut) return <p className="text-ink-2 text-sm">{t("bucket.goneOut")}</p>;
+  if (!deadline) return <p className="text-ink-2 text-sm">{t("bucket.dueUnknown")}</p>;
+  const when = formatInstant(deadline.at, deadline.tz, asLanguage(i18n.language));
+  if (!isPast) return <p className="text-ink-2 text-sm">{t("bucket.dueForAll", { when })}</p>;
+  return (
+    <p className="flex items-start gap-1 font-semibold text-nogo text-sm">
+      <BlockedIcon />
+      {t("bucket.wasDueForAll", { when })}
+    </p>
+  );
+}
 
 /**
  * Notes that somebody has asked for the item. It stands in the `li` of the item, which then says so.
@@ -47,7 +81,11 @@ export function AskedForButton({
       line.focus({ preventScroll: true });
     },
     onSettled: () =>
-      Promise.all([["desk", tenderId], ["my-section"]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
+      Promise.all(
+        [["desk", tenderId], ["my-section"], ["my-in-app-alerts"]].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
   if (item.status !== "open") return null;
   return (

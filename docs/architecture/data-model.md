@@ -57,6 +57,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 20 | `0020_bid_pack.sql` | `release_file` accepts a zip, the bid pack |
 | 21 | `0021_suggestion_passages.sql` | `suggestion_source` keeps the name of the file and the passage that a suggestion was checked against (ADR-0070) |
 | 22 | `0022_organisation_names.sql` | `organisation_names`, the newest names that the Authority signed; drops `source_file.ours`, which nothing wrote; adds `source_file.margins`, the words of the page headers and footers, and has every file read once more to fill it (ADR-0071) |
+| 23 | `0023_one_due_date.sql` | Drops `missing_item.due_date`: every open item is due on the submission deadline of its tender (ADR-0073) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`

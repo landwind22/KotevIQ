@@ -38,7 +38,7 @@ pub struct Pc {
     pub role: Role,
     pub data_dir: PathBuf,
     pub workpack_dir: PathBuf,
-    secrets: Arc<MemorySecretStore>,
+    pub secrets: Arc<MemorySecretStore>,
     clock: Arc<ManualClock>,
     ids: Arc<SeqIds>,
     entropy: Arc<SeededEntropy>,

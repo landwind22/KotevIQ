@@ -116,7 +116,7 @@ const ARGUMENTS = {
   waive_missing_item: { tenderId: isSha256Hex, itemId: isId, reason: isNonEmptyShortText },
   move_requirement: { tenderId: isSha256Hex, reqId: isId, toSectionId: isId },
   set_milestone: { tenderId: isSha256Hex, milestoneId: isOptId, name: isNonEmptyShortText, dueMs: isMillis },
-  log_missing_item: { tenderId: isSha256Hex, reqId: isId, brief: isNonEmptyShortText, dueDate: isOptDate },
+  log_missing_item: { tenderId: isSha256Hex, reqId: isId, brief: isNonEmptyShortText },
   set_section_publishable: { tenderId: isSha256Hex, sectionId: isId, publishable: isBool },
   operations_overview: { tenderId: isSha256Hex },
   confirm_or_change_deadline: {

@@ -401,6 +401,9 @@ pub struct AlertsDeliveryView {
     pub deadline: Option<Deadline>,
     pub quiet_hours_start: &'static str,
     pub quiet_hours_end: &'static str,
+    /// This PC sends the reminders and logs each one. Any other PC knows only what it did itself, so it cannot say
+    /// whether a reminder went out.
+    pub keeps_log: bool,
     pub schedule: Vec<ScheduledAlertView>,
     pub deliveries: Vec<DeliveryAttemptView>,
     pub sync_integrity: SyncIntegrityView,
@@ -942,6 +945,12 @@ impl App {
         authority_person: &NonEmptyText,
     ) -> Result<(Vec<ScheduledAlertView>, Vec<DeliveryAttemptView>), CommandError> {
         let now = self.clock.now();
+        let zones: BTreeMap<KeyId, TzName> = self
+            .store
+            .notification_addresses()?
+            .into_iter()
+            .filter_map(|row| Some((row.recipient_key, TzName::parse(&row.time_zone).ok()?)))
+            .collect();
         let mut schedule = Vec::with_capacity(persisted.len());
         let mut deliveries = Vec::new();
         for row in persisted {
@@ -1000,7 +1009,7 @@ impl App {
                 channel: row.slot.channel,
                 recipient_person,
                 recipient_role,
-                recipient_tz: self.time_zone.clone(),
+                recipient_tz: zones.get(&row.slot.recipient).unwrap_or(&self.time_zone).clone(),
                 status,
                 quiet_deferred_to: None,
                 attempt_count,
@@ -1014,7 +1023,7 @@ impl App {
     /// Reminder schedule, privacy-safe delivery log (C-12) and sync integrity alerts.
     pub fn alerts_delivery(&self, tender_id: WorkpackId) -> Result<AlertsDeliveryView, CommandError> {
         let actor = self.actor()?;
-        if !actor.is_authority() {
+        if !actor.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
@@ -1023,7 +1032,7 @@ impl App {
             self.key_holders(&state)?.into_iter().map(|h| (h.key_id, h)).collect();
         let authority_person = self.authority_display()?;
         let persisted = self.reminders(tender_id)?;
-        let (schedule, deliveries) = if persisted.is_empty() {
+        let (mut schedule, deliveries) = if persisted.is_empty() {
             let mut schedule = Vec::new();
             let active =
                 matches!(tender.status, TenderStatus::Open | TenderStatus::WithAuthority | TenderStatus::Approved);
@@ -1050,6 +1059,11 @@ impl App {
         } else {
             self.persisted_alerts_and_deliveries(&state, persisted, &holders, &authority_person)?
         };
+        let keeps_log = actor.is_authority();
+        if !keeps_log {
+            // Without the log nothing tells a cancelled reminder from a planned one.
+            schedule.retain(|row| row.status != "cancelled");
+        }
         let last_pass = self.lock_last_pass().clone();
         let clock_offset_minutes = (*self.lock_last_clock_offset())
             .map(|ms| i32::try_from(ms / 60_000).unwrap_or(if ms >= 0 { i32::MAX } else { i32::MIN }));
@@ -1073,6 +1087,7 @@ impl App {
             deadline: tender.confirmed.map(|c| c.deadline),
             quiet_hours_start: "21:00",
             quiet_hours_end: "07:00",
+            keeps_log,
             schedule,
             deliveries,
             sync_integrity,
@@ -1151,11 +1166,9 @@ impl App {
     pub fn my_in_app_alerts(&self, tender_id: WorkpackId) -> Result<Vec<InAppAlertView>, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
-        let _ = self.evaluate_in_app_alerts(tender_id, self.clock.now());
         let due = reviews_due(&state, tender_id, key_id);
         Ok(self
-            .store
-            .in_app_alerts(Some(tender_id))?
+            .alerts_that_hold(tender_id, &state)?
             .into_iter()
             .filter(|alert| alert.recipient_key.is_none() || alert.recipient_key == Some(key_id))
             .filter(|alert| alert.code != "N-11" || due.contains(&alert.dedupe_key))
@@ -1352,13 +1365,13 @@ impl App {
         self.my_section(input.tender_id, Some(section.section_id))
     }
 
-    /// Logs a missing item in the Action Bucket for a requirement in the lead's own section (FR-15).
+    /// Logs a missing item in the Action Bucket for a requirement in the lead's own section (FR-15). It is due on the
+    /// client's submission deadline, like every other item (ADR-0073).
     pub fn log_missing_item(
         &self,
         tender_id: WorkpackId,
         req_id: ReqId,
         brief: NonEmptyText,
-        due_date: Option<PlainDate>,
     ) -> Result<SectionWorkspaceView, CommandError> {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
@@ -1371,7 +1384,7 @@ impl App {
             standard_ref: None,
             source_hint: None,
             owner_key_id: key_id,
-            due_date,
+            due_date: None,
         };
         self.execute(tender_id, EventBody::MissingItemOpened(item))?;
         self.my_section(tender_id, Some(section.section_id))

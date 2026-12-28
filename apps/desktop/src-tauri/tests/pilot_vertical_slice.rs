@@ -241,6 +241,8 @@ fn fr_98_outcome_success_log_overdue_n_09_critical_flag_and_signed_audit_export(
         )
         .unwrap();
     let _ = hse_section();
+    team.set_clocks("2027-03-04T09:00:00Z");
+    assert!(authority.operations_overview(wp).unwrap().in_app_alerts.iter().any(|a| a.code == "N-09"));
 
     let crit = authority.toggle_critical_flag_view(wp, true).unwrap();
     assert!(crit.critical);
@@ -252,7 +254,7 @@ fn fr_98_outcome_success_log_overdue_n_09_critical_flag_and_signed_audit_export(
     assert_eq!(archived.success_log.len(), 1);
     assert_eq!(archived.success_log[0].hours_saved, 118);
     assert!(archived.audit_chain_valid);
-    assert!(archived.in_app_alerts.iter().any(|a| a.code == "N-09"));
+    assert!(!archived.in_app_alerts.iter().any(|a| a.code == "N-09"), "nothing is missing in a closed bid");
 
     let audit_json = authority.export_audit_log_json().unwrap();
     assert!(audit_json.contains("\"records\"") && audit_json.contains("\"signature\""));

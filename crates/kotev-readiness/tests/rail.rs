@@ -208,9 +208,17 @@ fn fr_33_the_action_bucket_groups_what_is_left_by_owner_with_blockers_first() {
     let chased = &bucket[&w.bid_manager];
     assert_eq!(chased.len(), 1);
     assert_eq!(chased[0].kind, ActionKind::MissingDocument { item_id });
-    assert_eq!(chased[0].due_date, Some(date("2027-02-01")));
     assert_eq!(bucket[&w.finance_lead].len(), 1);
     assert!(!bucket.contains_key(&w.authority));
+
+    // An addendum withdraws the clause, so nobody has to find its document any more.
+    let withdrawn = RequirementsExtracted {
+        doc_id: w.add_document(DocKind::Addendum { addendum_no: 1 }, 2),
+        requirements: vec![],
+        superseded: vec![Superseded { req_id: reqs[2], by: Supersession::Withdrawn }],
+    };
+    w.write(w.bid_manager, EventBody::RequirementsExtracted(withdrawn));
+    assert!(!action_bucket(&w.state(), date("2027-01-11")).contains_key(&w.bid_manager));
 }
 
 #[test]

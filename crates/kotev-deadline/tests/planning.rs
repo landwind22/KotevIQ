@@ -180,7 +180,7 @@ fn n01_an_opted_in_bid_manager_gets_the_same_reminders() {
     let world = lagos_world();
     let audience = Audience {
         authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+        bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }],
     };
     let slots = plan(&world.state(), &audience, false);
     let for_bid_manager: Vec<_> =
@@ -398,7 +398,7 @@ fn e_02_a_reminder_whose_time_passed_before_it_was_planned_is_not_created() {
 fn with_bid_manager(world: &World) -> Audience {
     Audience {
         authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+        bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }],
     }
 }
 

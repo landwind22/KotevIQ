@@ -869,6 +869,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
     deadline: { at: ms("2027-03-10T15:00:00Z"), tz: "Africa/Lagos" },
     quiet_hours_start: "21:00",
     quiet_hours_end: "07:00",
+    keeps_log: true,
     schedule: [
       {
         alert_id: id(801),

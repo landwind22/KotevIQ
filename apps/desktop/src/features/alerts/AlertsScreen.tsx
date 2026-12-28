@@ -170,25 +170,30 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
                 ))}
               </SelectInput>
             </Field>
-            <Field label={t("alerts.filterStatus")}>
-              <SelectInput
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as ScheduledAlert["status"] | "all")}
-              >
-                <option value="all">{t("alerts.filterAllStatuses")}</option>
-                {(["scheduled", "delivered", "deferred_quiet", "failed", "sent", "cancelled"] as const).map((st) => (
-                  <option key={st} value={st}>
-                    {t(`alerts.status.${st}`)}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
+            {alerts.keeps_log && (
+              <Field label={t("alerts.filterStatus")}>
+                <SelectInput
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as ScheduledAlert["status"] | "all")}
+                >
+                  <option value="all">{t("alerts.filterAllStatuses")}</option>
+                  {(["scheduled", "delivered", "deferred_quiet", "failed", "sent", "cancelled"] as const).map((st) => (
+                    <option key={st} value={st}>
+                      {t(`alerts.status.${st}`)}
+                    </option>
+                  ))}
+                </SelectInput>
+              </Field>
+            )}
           </div>
         }
       >
         <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">
           {t("alerts.quietPolicy", { start: alerts.quiet_hours_start, end: alerts.quiet_hours_end })}
         </p>
+        {!alerts.keeps_log && (
+          <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("alerts.plannedHere")}</p>
+        )}
         {filteredSchedule.length === 0 ? (
           <p className="text-ink-2 text-sm">{t("alerts.noSchedule")}</p>
         ) : (
@@ -207,9 +212,11 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
                 <th scope="col" className={TH_CLASS}>
                   {t("alerts.colRecipient")}
                 </th>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colStatus")}
-                </th>
+                {alerts.keeps_log && (
+                  <th scope="col" className={TH_CLASS}>
+                    {t("alerts.colStatus")}
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -247,25 +254,7 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
                     <span className="block font-medium">{slot.recipient_person}</span>
                     <span className="block text-ink-2 text-xs">{t(`role.${slot.recipient_role}`)}</span>
                   </td>
-                  <td className={TD_CLASS}>
-                    <div className="flex flex-col items-start gap-1">
-                      <Chip wrap look={ALERT_STATUS_LOOK[slot.status]}>
-                        {t(`alerts.status.${slot.status}`)}
-                      </Chip>
-                      {slot.standby_escalated && (
-                        <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
-                          <AlertIcon />
-                          {t("alerts.standbyEscalated")}
-                        </span>
-                      )}
-                      {slot.error_code && (
-                        <span className="inline-flex items-center gap-1 font-mono text-nogo text-xs">
-                          <BlockedIcon />
-                          {slot.error_code}
-                        </span>
-                      )}
-                    </div>
-                  </td>
+                  {alerts.keeps_log && <SlotStatus slot={slot} />}
                 </tr>
               ))}
             </tbody>
@@ -273,60 +262,7 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
         )}
       </Panel>
 
-      <Panel title={t("alerts.deliveryTitle")}>
-        <p className="flex max-w-[var(--prose-measure)] items-center gap-2 border border-rule bg-paper px-3 py-2 text-ink-2 text-xs">
-          <LockIcon />
-          <span>{t("alerts.c12Notice")}</span>
-        </p>
-        {alerts.deliveries.length === 0 ? (
-          <p className="text-ink-2 text-sm">{t("alerts.noDeliveries")}</p>
-        ) : (
-          <DataTable caption={t("alerts.deliveryTitle")}>
-            <thead className="border-rule-strong border-b text-ink-2">
-              <tr>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colAttemptTime")}
-                </th>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colCode")}
-                </th>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colChannel")}
-                </th>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colRecipient")}
-                </th>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colOutcome")}
-                </th>
-                <th scope="col" className={TH_CLASS}>
-                  {t("alerts.colErrorCode")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {alerts.deliveries.map((attempt) => (
-                <tr key={attempt.attempt_id} className="border-rule border-b align-top">
-                  <td className={`${TD_CLASS} text-xs`}>
-                    {formatInstant(attempt.attempted_at, session.time_zone, lng)}
-                  </td>
-                  <th scope="row" className={ROW_TH_CLASS}>
-                    {alertName(attempt.code)}
-                  </th>
-                  <td className={`${TD_CLASS} whitespace-nowrap`}>{t(`alerts.channel.${attempt.channel}`)}</td>
-                  <td className={TD_CLASS}>{attempt.recipient_person}</td>
-                  <td className={TD_CLASS}>
-                    <Chip wrap look={OUTCOME_LOOK[attempt.outcome]}>
-                      {t(`alerts.outcome.${attempt.outcome}`)}
-                    </Chip>
-                  </td>
-                  <td className={`${TD_CLASS} font-mono text-ink-2 text-xs`}>{attempt.error_code ?? "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </DataTable>
-        )}
-      </Panel>
+      <DeliveryPanel alerts={alerts} />
 
       <IntegrityPanel alerts={alerts} lng={lng} />
 
@@ -343,9 +279,106 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
   );
 }
 
+function SlotStatus({ slot }: { slot: ScheduledAlert }) {
+  const { t } = useTranslation();
+  return (
+    <td className={TD_CLASS}>
+      <div className="flex flex-col items-start gap-1">
+        <Chip wrap look={ALERT_STATUS_LOOK[slot.status]}>
+          {t(`alerts.status.${slot.status}`)}
+        </Chip>
+        {slot.standby_escalated && (
+          <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
+            <AlertIcon />
+            {t("alerts.standbyEscalated")}
+          </span>
+        )}
+        {slot.error_code && (
+          <span className="inline-flex items-center gap-1 font-mono text-nogo text-xs">
+            <BlockedIcon />
+            {slot.error_code}
+          </span>
+        )}
+      </div>
+    </td>
+  );
+}
+
+/** What went out, on the PC that sends. Any other PC says where to look, and shows what it sent itself. */
+function DeliveryPanel({ alerts }: { alerts: AlertsDelivery }) {
+  const { t } = useTranslation();
+  const hasRows = alerts.deliveries.length > 0;
+  return (
+    <Panel title={t("alerts.deliveryTitle")}>
+      <p className="flex max-w-[var(--prose-measure)] items-center gap-2 border border-rule bg-paper px-3 py-2 text-ink-2 text-xs">
+        <LockIcon />
+        <span>{t("alerts.c12Notice")}</span>
+      </p>
+      {!alerts.keeps_log && (
+        <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("alerts.logElsewhere")}</p>
+      )}
+      {alerts.keeps_log && !hasRows && <p className="text-ink-2 text-sm">{t("alerts.noDeliveries")}</p>}
+      {!alerts.keeps_log && hasRows && <p className="text-sm">{t("alerts.sentFromHere")}</p>}
+      {hasRows && <DeliveryTable deliveries={alerts.deliveries} />}
+    </Panel>
+  );
+}
+
+function DeliveryTable({ deliveries }: Pick<AlertsDelivery, "deliveries">) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const session = useSession();
+  const alertName = useAlertName();
+  return (
+    <DataTable caption={t("alerts.deliveryTitle")}>
+      <thead className="border-rule-strong border-b text-ink-2">
+        <tr>
+          <th scope="col" className={TH_CLASS}>
+            {t("alerts.colAttemptTime")}
+          </th>
+          <th scope="col" className={TH_CLASS}>
+            {t("alerts.colCode")}
+          </th>
+          <th scope="col" className={TH_CLASS}>
+            {t("alerts.colChannel")}
+          </th>
+          <th scope="col" className={TH_CLASS}>
+            {t("alerts.colRecipient")}
+          </th>
+          <th scope="col" className={TH_CLASS}>
+            {t("alerts.colOutcome")}
+          </th>
+          <th scope="col" className={TH_CLASS}>
+            {t("alerts.colErrorCode")}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {deliveries.map((attempt) => (
+          <tr key={attempt.attempt_id} className="border-rule border-b align-top">
+            <td className={`${TD_CLASS} text-xs`}>{formatInstant(attempt.attempted_at, session.time_zone, lng)}</td>
+            <th scope="row" className={ROW_TH_CLASS}>
+              {alertName(attempt.code)}
+            </th>
+            <td className={`${TD_CLASS} whitespace-nowrap`}>{t(`alerts.channel.${attempt.channel}`)}</td>
+            <td className={TD_CLASS}>{attempt.recipient_person}</td>
+            <td className={TD_CLASS}>
+              <Chip wrap look={OUTCOME_LOOK[attempt.outcome]}>
+                {t(`alerts.outcome.${attempt.outcome}`)}
+              </Chip>
+            </td>
+            <td className={`${TD_CLASS} font-mono text-ink-2 text-xs`}>{attempt.error_code ?? "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </DataTable>
+  );
+}
+
 function NotificationSettingsPanel() {
   const { t } = useTranslation();
   const api = useApi();
+  const session = useSession();
   const queryClient = useQueryClient();
   const { data: settings } = useSuspenseQuery({
     queryKey: ["notification-settings"],
@@ -425,7 +458,10 @@ function NotificationSettingsPanel() {
             <ZoneInput value={zone} onChange={(e) => setZone(e.target.value)} className="w-full" />
           </Field>
         </div>
-        <CheckboxField label={t("alerts.bidManagerLabel")} checked={bidManager} onChange={setBidManager} />
+        {/* The Authority always gets them, so there is nothing to tick. */}
+        {session.role === "bid_manager" && (
+          <CheckboxField label={t("alerts.bidManagerLabel")} checked={bidManager} onChange={setBidManager} />
+        )}
         <Button type="submit" disabled={save.isPending}>
           {t("alerts.saveSettings")}
         </Button>

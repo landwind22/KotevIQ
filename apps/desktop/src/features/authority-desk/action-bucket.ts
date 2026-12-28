@@ -1,5 +1,5 @@
 import type { AuthorityDesk, KeyHolder, Requirement } from "../../bindings/schema";
-import { isOpenItem, type OpenItem } from "../../shared/missing-items";
+import { type OpenItem, openItems } from "../../shared/missing-items";
 
 type BucketItem =
   | {
@@ -26,15 +26,9 @@ export interface OwnerGroup {
   blockers: number;
 }
 
-function dueOf(entry: BucketItem): string {
-  return entry.kind === "missing_document" ? (entry.item.due_date ?? "9999") : "9999";
-}
-
 function byUrgency(a: BucketItem, b: BucketItem): number {
+  // Everything is due on the same day, so only what an item can do to the bid orders the list.
   if (a.blocker !== b.blocker) return a.blocker ? -1 : 1;
-  // ISO dates sort as text; an item with no due date goes last.
-  const byDue = dueOf(a).localeCompare(dueOf(b));
-  if (byDue !== 0) return byDue;
   return b.scoreImpactBp - a.scoreImpactBp;
 }
 
@@ -49,7 +43,7 @@ function marginalImpactBp(
   return Math.min(10_000, Math.floor((missingHalf * req.weight * 10_000) / (totalWeight * 2)));
 }
 
-/** What is still missing or unmet, grouped by owner, blockers first (FR-33; mirrors kotev_readiness::action_bucket). */
+/** What is still missing or unmet, grouped by owner, stoppers first (FR-33; mirrors kotev_readiness::action_bucket). */
 export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
   const blocking = new Set(
     desk.readiness.sections.flatMap((s) => s.lines.filter((l) => l.blocks_gate).map((l) => l.req_id)),
@@ -76,7 +70,7 @@ export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
     groups.set(ownerKeyId, group);
   };
 
-  for (const item of desk.missing_items.filter(isOpenItem)) {
+  for (const item of openItems(desk)) {
     hasOpenMissing.add(item.req_id);
     const requirement = requirements.get(item.req_id);
     pushTo(item.owner_key_id, {

@@ -317,7 +317,7 @@ function DocumentsAndMilestones({
               <li key={m.milestone_id} className="flex flex-col gap-0.5 border border-rule bg-paper px-3 py-2 text-sm">
                 <p className="font-medium">{m.label}</p>
                 <p className="text-ink-2 text-xs">
-                  {formatInstant(m.due_at, session.time_zone, lng)}
+                  {formatInstant(m.due_at, confirmed?.deadline.tz ?? session.time_zone, lng)}
                   {m.department && ` · ${t(`department.${m.department}`)}`}
                 </p>
               </li>

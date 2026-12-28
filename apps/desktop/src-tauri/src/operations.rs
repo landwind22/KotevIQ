@@ -143,11 +143,9 @@ impl App {
         }
         let state = self.service.view(tender_id)?.state;
         let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
-        let _ = self.evaluate_in_app_alerts(tender_id, self.clock.now());
         let heritage_scopes = self.store.heritage_folders()?.into_iter().map(heritage_scope_view).collect();
         let in_app_alerts = self
-            .store
-            .in_app_alerts(Some(tender_id))?
+            .alerts_that_hold(tender_id, &state)?
             .into_iter()
             .map(|a| InAppAlertView { code: a.code, summary: a.summary, created_at: a.created_at })
             .collect();

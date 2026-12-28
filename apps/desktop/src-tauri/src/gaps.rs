@@ -52,6 +52,9 @@ pub struct LayoutCheckView {
     pub findings: Vec<LayoutFinding>,
     /// Sections whose draft is a Word, PDF or other file. The check cannot read them.
     pub unread: Vec<Department>,
+    /// This PC holds the text of every page of the tender. A file that another PC read, or a page that nobody could
+    /// read, may hold rules that are not checked.
+    pub has_every_file: bool,
 }
 
 /// What an installed library bundle recorded.
@@ -132,7 +135,7 @@ impl App {
 
     /// FR-91: draft an executive summary and win themes from this PC's own record.
     pub fn draft_win_themes_view(&self, tender_id: WorkpackId) -> Result<WinDraftView, CommandError> {
-        if !self.actor()?.is_authority() {
+        if !self.actor()?.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
@@ -148,11 +151,16 @@ impl App {
 
     /// FR-93: check the release against the tender's format instructions, then the library.
     pub fn layout_check_view(&self, tender_id: WorkpackId) -> Result<LayoutCheckView, CommandError> {
-        if !self.actor()?.is_authority() {
+        if !self.actor()?.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
-        let mut instructions = self.store.tender_pages(tender_id)?.join("\n");
+        let (held, pages): (BTreeSet<_>, Vec<_>) = self.store.tender_pages(tender_id)?.into_iter().unzip();
+        let has_every_file = state
+            .documents
+            .values()
+            .all(|document| held.contains(&document.doc_id) && document.readability.pages_unreadable == 0);
+        let mut instructions = pages.join("\n");
         if instructions.trim().is_empty() {
             instructions = state.requirements.values().map(|r| r.quote.as_str()).collect::<Vec<_>>().join("\n");
         }
@@ -161,7 +169,7 @@ impl App {
         let names: Vec<String> = state.documents.values().map(|d| d.file_name.as_str().to_owned()).collect();
         let mut findings = tender_layout_findings(&instructions, &release, &names);
         findings.extend(library_layout_findings(&self.store.library_sources()?, &release));
-        Ok(LayoutCheckView { findings, unread: drafts.unread })
+        Ok(LayoutCheckView { findings, unread: drafts.unread, has_every_file })
     }
 
     /// FR-94: install a whole signed library bundle. The bytes never leave this PC.

@@ -31,16 +31,16 @@ pub struct Recipient {
     pub tz: TzName,
 }
 
-/// Who receives deadline reminders: the Authority, and the Bid Manager when opted in (N-01).
+/// Who receives deadline reminders: the Authority, and every Bid Manager who opted in (N-01).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Audience {
     pub authority: Recipient,
-    pub bid_manager: Option<Recipient>,
+    pub bid_managers: Vec<Recipient>,
 }
 
 impl Audience {
     fn deadline_recipients(&self) -> impl Iterator<Item = &Recipient> {
-        std::iter::once(&self.authority).chain(self.bid_manager.as_ref())
+        std::iter::once(&self.authority).chain(&self.bid_managers)
     }
 
     /// The recipient with this key, if the audience still includes them.
@@ -174,7 +174,7 @@ pub fn milestone_reminder_times(due_at: UtcMillis, deadline: &Deadline) -> Vec<U
 ///
 /// Reminders start only once the Authority has confirmed the deadline (UC-02), and stop once
 /// the tender is submitted.
-pub(crate) fn active_deadline(state: &TenderState) -> Option<&Deadline> {
+pub fn active_deadline(state: &TenderState) -> Option<&Deadline> {
     let tender = state.tender.as_ref()?;
     let live = matches!(tender.status, TenderStatus::Open | TenderStatus::WithAuthority | TenderStatus::Approved);
     if live { tender.confirmed.as_ref().map(|c| &c.deadline) } else { None }

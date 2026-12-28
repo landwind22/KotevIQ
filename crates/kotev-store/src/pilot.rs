@@ -2,7 +2,7 @@
 //! (FR-50/FR-98), local Heritage folder rules (FR-10), in-app alerts (N-01..N-20), and
 //! useful/forgotten document ratings (FR-105). All tables are strictly local and never synced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_app::ports::{ExternalSendLog, ExternalSendRecord, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{KeyId, Uuid7, WorkpackId};
@@ -529,6 +529,21 @@ impl Store {
             .map_err(db("save a notification address"))?;
             Ok(())
         })
+    }
+
+    /// Forgets where the holder of `key_id` gets alerts. Whoever holds the key next leaves an address of their own.
+    pub fn forget_notification_address(&self, key_id: KeyId) -> PortResult<()> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM notification_address WHERE recipient_key = ?1", [key_id.to_string()])
+                .map_err(db("forget a notification address"))?;
+            Ok(())
+        })
+    }
+
+    /// Forgets every address but those of `keys`.
+    pub fn keep_notification_addresses(&self, keys: &BTreeSet<KeyId>) -> PortResult<()> {
+        let known = self.notification_addresses()?.into_iter().map(|row| row.recipient_key);
+        known.filter(|key| !keys.contains(key)).try_for_each(|key| self.forget_notification_address(key))
     }
 
     pub fn notification_addresses(&self) -> PortResult<Vec<StoredNotificationAddress>> {

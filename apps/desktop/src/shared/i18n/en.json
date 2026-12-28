@@ -216,10 +216,12 @@
     "empty": "Nothing is missing.",
     "unknownOwner": "No owner on this PC's key list",
     "count": "Items: {{n}}",
-    "blocker": "Blocks the bid",
+    "blocker": "Stopper",
     "clause": "Clause {{clause}}, page {{page}}",
-    "due": "due {{date}}",
-    "overdue": "Overdue, due {{date}}",
+    "dueForAll": "Everything here is due by the client’s submission deadline: {{when}}.",
+    "wasDueForAll": "Everything here was due by the client’s submission deadline: {{when}}.",
+    "dueUnknown": "Everything here is due by the client’s submission deadline. Nobody has confirmed it yet.",
+    "goneOut": "This bid has gone out or is closed, so nothing here is due any more.",
     "unmetRequirement": "Unmet requirement (no missing document logged yet)",
     "scoreImpact": "+{{pct}} score impact"
   },
@@ -255,7 +257,6 @@
     "logMissingToggle": "Log missing item",
     "missingBriefLabel": "What document or evidence is missing",
     "missingBriefPlaceholder": "e.g. Signed renewed certificate PDF",
-    "missingDueLabel": "Target date (optional)",
     "missingSubmit": "Add to Action Bucket",
     "missingLogged": "Added to the Action Bucket.",
     "missingAlreadyOpen": "An open missing item is already logged for this requirement.",
@@ -265,6 +266,7 @@
     "heritagePlaceholder": "e.g. ISO 45001, welding ITP, NCDMB, bid security",
     "heritageSubmit": "Search",
     "heritageEmpty": "Nothing in your department's past bids matches.",
+    "heritageFound": "Passages found: {{n}}",
     "heritageError": "The search did not finish. Try again.",
     "wipeIndex": "Wipe this PC's index of past bids",
     "wipeConfirmLabel": "Type WIPE to confirm",
@@ -367,7 +369,7 @@
     "advisoryTitle": "Should we bid?",
     "advisoryRecommendation": {
       "go_bid": "GO — Ready to bid",
-      "conditional_bid": "Conditional bid — close blockers",
+      "conditional_bid": "Conditional bid — clear the stoppers",
       "no_bid_watch": "No-Bid watch — high disqualification risk",
       "insufficient_evidence": "Insufficient evidence"
     },
@@ -596,6 +598,7 @@
     "contestedFallback": "failed a check",
     "integritySuccession": "Changes of the Authority's PC to check",
     "scheduleTitle": "Planned reminders",
+    "plannedHere": "This PC planned these with what it knows. The PC of the Authority sends the reminders. It may also send SMS, write to other Bid Managers, and use another time zone for the Authority.",
     "filterChannel": "Channel",
     "filterAllChannels": "All channels",
     "filterStatus": "Status",
@@ -614,6 +617,8 @@
     "colOutcome": "Outcome",
     "colErrorCode": "Error",
     "noDeliveries": "Nothing was sent yet.",
+    "logElsewhere": "The PC of the Authority sends the reminders and logs each one. Open this screen there to see what was sent.",
+    "sentFromHere": "This PC sent these itself:",
     "channel": {
       "in_app": "In-app",
       "os": "OS notification",
@@ -652,7 +657,7 @@
     "standbyFailed": "The standby PC was refused.",
     "smsLabel": "SMS number",
     "zoneLabel": "Your time zone",
-    "bidManagerLabel": "I am the Bid Manager, and I get an SMS when a lead's reminder fails",
+    "bidManagerLabel": "Send me the deadline reminders of this team",
     "saveSettings": "Save alert addresses",
     "settingsSaved": "Alert addresses saved on this PC.",
     "routesTitle": "Reminder routes on this Authority PC",
@@ -814,6 +819,12 @@
       "searched": "Searched",
       "leftOut": "Left out"
     },
+    "pastBids": {
+      "title": "Search past bids",
+      "body": "Finds passages in the documents that this PC has indexed. Nothing leaves this PC.",
+      "found": "Passages found",
+      "empty": "Nothing in the documents on this PC matches."
+    },
     "alertsTitle": "Alerts for this tender",
     "alertsEmpty": "No alert for this tender.",
     "successLog": {
@@ -880,7 +891,9 @@
           "required_form": "Form that is missing",
           "library": "Rule from the Reference Library"
         },
-        "unread": "KotevIQ cannot read the draft of {{sections}}, because it is a Word, PDF or other file. Check it yourself."
+        "unread": "KotevIQ cannot read the draft of {{sections}}, because it is a Word, PDF or other file. Check it yourself.",
+        "filesElsewhere": "This PC does not hold the text of every page of the tender, so some layout rules may be missing here. If another PC loaded files, run this check there too. Read the pages that KotevIQ could not read yourself.",
+        "libraryElsewhere": "The rules of the Reference Library are checked on the Authority’s PC only."
       },
       "library": {
         "title": "Reference Library",
@@ -1504,7 +1517,7 @@
     "N-06": "The readiness verdict changed",
     "N-07": "A mandatory gate is open",
     "N-08": "An addendum changed a section",
-    "N-09": "A missing item is overdue",
+    "N-09": "An item is still missing shortly before the deadline",
     "N-10": "The bid was released",
     "N-11": "Review the released bid",
     "N-12": "The Authority has the draft",

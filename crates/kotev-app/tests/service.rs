@@ -355,19 +355,21 @@ fn a_sync_between_the_read_and_the_commit_of_a_write_is_in_the_read_models() {
 
     let (send, done) = mpsc::channel();
     let service = pc.service.clone();
+    let (tell, early) = mpsc::channel();
     *between.0.lock().unwrap() = Some(Box::new(move || {
-        let (started, starts) = mpsc::channel();
         std::thread::spawn(move || {
-            started.send(()).unwrap();
-            send.send(service.receive(wp, synced).map(|report| report.stored.len())).unwrap();
+            let stored = service.receive(wp, synced).map(|report| report.stored.len()).unwrap();
+            // Nobody listens any more once the write has gone on.
+            let _ = tell.send(());
+            send.send(stored).unwrap();
         });
-        starts.recv().unwrap();
-        // Long enough for a sync that does not wait to commit first.
-        std::thread::sleep(Duration::from_millis(300));
+        // A sync that does not wait for the write ends here, long before the time is up.
+        let waited = early.recv_timeout(Duration::from_secs(2));
+        assert_eq!(waited, Err(mpsc::RecvTimeoutError::Timeout), "the sync committed in the middle of a write");
     }));
     let critical = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     pc.service.execute(wp, &world.actor(world.authority), critical).unwrap();
-    assert_eq!(done.recv_timeout(Duration::from_secs(20)).unwrap().unwrap(), 2);
+    assert_eq!(done.recv_timeout(Duration::from_secs(20)).unwrap(), 2);
 
     let (state, _) = pc.store.read_model(wp).unwrap();
     assert_eq!(state, pc.service.view(wp).unwrap().state);

@@ -147,7 +147,7 @@ describe("the isolation hook", () => {
           expiresOn: "2030-02-14",
         },
       },
-      { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "Renewed certificate", dueDate: null } },
+      { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "Renewed certificate" } },
       { cmd: "request_missing_item", payload: { tenderId, itemId: docId } },
       { cmd: "waive_missing_item", payload: { tenderId, itemId: docId, reason: "A letter will do" } },
       { cmd: "move_requirement", payload: { tenderId, reqId: docId, toSectionId: sectionId } },
@@ -164,7 +164,7 @@ describe("the isolation hook", () => {
       { cmd: "take_back_suggestion", payload: { tenderId } },
       { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "invented" } },
       { cmd: "heritage_search", payload: { tenderId, query: "ok\u0000bad" } },
-      { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "   ", dueDate: null } },
+      { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "   " } },
       { cmd: "waive_missing_item", payload: { tenderId, itemId: docId, reason: " " } },
       { cmd: "set_milestone", payload: { tenderId, milestoneId: null, name: "Review", dueMs: "tomorrow" } },
       {

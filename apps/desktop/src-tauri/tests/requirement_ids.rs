@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{
-    Team, answer, finance_section, hse_section, open_tender, released_text, requirements_of, sign_next,
+    Pc, Team, answer, finance_section, hse_section, open_tender, released_text, requirements_of, sign_next,
     unblock_all_gates,
 };
 use kotev_crypto::SigningKey;
@@ -18,14 +18,18 @@ use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
 use kotev_desktop::reminders::Addresses;
 use kotev_desktop::views::AttachEvidenceInput;
-use kotev_domain::event::{EventBody, ImportedForPolish, MilestoneSet};
+use kotev_domain::event::{
+    DocumentAdded, EventBody, ImportedForPolish, MilestoneSet, MissingItemOpened, MissingItemWaived,
+    RequirementsExtracted, SectionReassigned, Superseded,
+};
 use kotev_domain::org::Package;
 use kotev_domain::tender::{
-    Channel, EvidenceForm, NonEmptyText, RequirementStatus, SectionStatus, Sha256Hex, TenderStatus,
+    Channel, DocKind, EvidenceForm, NonEmptyText, ReadabilityReport, RequirementStatus, SectionStatus, Sha256Hex,
+    Supersession, TenderStatus,
 };
 use kotev_licensing::{DeviceHash, Licence, issue};
 use kotev_store::TenderOutcome;
-use kotev_testkit::fixtures::{date, id, text, ts};
+use kotev_testkit::fixtures::{date, id, sha, text, ts};
 
 fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
@@ -45,6 +49,14 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 fn alert_codes(team: &Team, wp: kotev_domain::ids::WorkpackId) -> Vec<String> {
     team.authority.app().operations_overview(wp).unwrap().in_app_alerts.into_iter().map(|a| a.code).collect()
+}
+
+/// What the alerts on this PC say is still missing: in Operations for who runs the bid, in My section for a lead.
+fn missing_on(pc: &Pc, wp: kotev_domain::ids::WorkpackId) -> Vec<String> {
+    let app = pc.app();
+    let overview = app.operations_overview(wp).map(|overview| overview.in_app_alerts);
+    let alerts = overview.unwrap_or_else(|_| app.my_in_app_alerts(wp).unwrap());
+    alerts.into_iter().filter(|alert| alert.code == "N-09").map(|alert| alert.summary).collect()
 }
 
 #[test]
@@ -286,9 +298,7 @@ fn uc_05_a_missing_item_stays_open_until_the_real_file_is_attached() {
     let lead = team.hse_lead.app();
     lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
-    let opened = lead
-        .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-02-20")))
-        .unwrap();
+    let opened = lead.log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap()).unwrap();
     assert!(opened.requirements.iter().any(|r| r.req_id == req));
     team.sync_all();
     let desk = team.authority.app().authority_desk(wp).unwrap();
@@ -316,10 +326,7 @@ fn uc_07_the_authority_desk_lists_readiness_and_open_gaps_by_owner() {
     let wp = open_tender(&team);
     team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
-    team.hse_lead
-        .app()
-        .log_missing_item(wp, req, NonEmptyText::new("Updated tax clearance").unwrap(), Some(date("2027-02-20")))
-        .unwrap();
+    team.hse_lead.app().log_missing_item(wp, req, NonEmptyText::new("Updated tax clearance").unwrap()).unwrap();
     team.sync_all();
     let desk = team.authority.app().authority_desk(wp).unwrap();
     assert_ne!(desk.readiness.sections.len(), 0);
@@ -467,18 +474,98 @@ fn index_wipe_clears_heritage_hits_on_this_pc() {
 }
 
 #[test]
-fn e_09_a_missing_item_past_its_due_date_notifies_the_owner_and_the_authority() {
+fn e_09_an_item_that_is_still_missing_a_week_before_the_deadline_notifies_the_owner_and_the_authority() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
     team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
-    team.hse_lead
-        .app()
-        .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-01-15")))
-        .unwrap();
+    team.hse_lead.app().log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap()).unwrap();
     team.sync_all();
-    team.authority.app().evaluate_in_app_alerts(wp, ts("2027-02-01T10:00:00Z")).unwrap();
-    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-09"));
+    let wanted = ["Still missing, due Wed 10 Mar 2027, 16:00 WAT: ISO 45001 certificate"];
+    // The scripted deadline is 10 March, 16:00 in Lagos, which is 15:00 UTC. Midnight there is 23:00 UTC of the day
+    // before.
+    for (at, alerts) in [
+        ("2027-03-02T22:59:00Z", &[][..]),
+        ("2027-03-02T23:00:00Z", &wanted),
+        ("2027-03-10T14:59:00Z", &wanted),
+        ("2027-03-10T15:00:00Z", &[]),
+    ] {
+        team.set_clocks(at);
+        assert_eq!(missing_on(&team.authority, wp), alerts, "the Authority at {at}");
+        assert_eq!(missing_on(&team.hse_lead, wp), alerts, "the owner at {at}");
+        assert_eq!(missing_on(&team.finance_lead, wp), <[&str; 0]>::default(), "another lead at {at}");
+    }
+}
+
+#[test]
+fn e_09_the_alert_follows_the_owner_and_the_deadline_and_goes_once_nothing_is_missing() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let (authority, lead) = (team.authority.app(), team.hse_lead.app());
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    let brief = NonEmptyText::new("ISO 45001 certificate").unwrap();
+    let item_id = lead.log_missing_item(wp, req, brief).unwrap().missing_items[0].item_id;
+    team.sync_all();
+    team.set_clocks("2027-03-04T09:00:00Z");
+    let nothing = <[&str; 0]>::default();
+    assert_eq!(missing_on(&team.hse_lead, wp).len(), 1);
+    assert_eq!(missing_on(&team.finance_lead, wp), nothing);
+
+    let moved = SectionReassigned { section_id: hse_section(), to_key_id: team.finance_lead.key_id };
+    authority.execute(wp, EventBody::SectionReassigned(moved)).unwrap();
+    team.sync_all();
+    assert_eq!(missing_on(&team.hse_lead, wp), nothing, "the work is no longer theirs");
+    assert_eq!(missing_on(&team.finance_lead, wp).len(), 1, "the new owner hears of it in the last week");
+    assert_eq!(missing_on(&team.authority, wp).len(), 1);
+
+    // The same moment has another hour on the clock of another place.
+    for (zone, due) in [("Africa/Lagos", "17:00 WAT"), ("Europe/London", "16:00 GMT")] {
+        authority.confirm_or_change_deadline(wp, ts("2027-03-09T16:00:00Z").get(), zone, "Portal").unwrap();
+        team.sync_all();
+        let alert = format!("Still missing, due Tue 9 Mar 2027, {due}: ISO 45001 certificate");
+        for pc in [&team.authority, &team.finance_lead] {
+            assert_eq!(missing_on(pc, wp), [alert.as_str()]);
+        }
+    }
+
+    let waived = MissingItemWaived { item_id, reason: text("The client no longer asks for it") };
+    authority.execute(wp, EventBody::MissingItemWaived(waived)).unwrap();
+    team.sync_all();
+    for pc in [&team.authority, &team.finance_lead] {
+        assert_eq!(missing_on(pc, wp), nothing);
+    }
+}
+
+#[test]
+fn e_09_a_missing_item_goes_with_the_clause_that_an_addendum_withdraws() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let req_id = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    lead.log_missing_item(wp, req_id, NonEmptyText::new("ISO 45001 certificate").unwrap()).unwrap();
+    team.sync_all();
+    team.set_clocks("2027-03-04T09:00:00Z");
+    assert_eq!(missing_on(&team.hse_lead, wp).len(), 1);
+
+    let manager = team.bid_manager.app();
+    let addendum = DocumentAdded {
+        doc_id: id(71),
+        file_name: text("Addendum 1.pdf"),
+        sha256: sha(71),
+        pages: Some(1),
+        kind: DocKind::Addendum { addendum_no: 1 },
+        readability: ReadabilityReport::default(),
+    };
+    manager.execute(wp, EventBody::DocumentAdded(addendum)).unwrap();
+    let superseded = vec![Superseded { req_id, by: Supersession::Withdrawn }];
+    let withdrawn = RequirementsExtracted { doc_id: id(71), requirements: Vec::new(), superseded };
+    manager.execute(wp, EventBody::RequirementsExtracted(withdrawn)).unwrap();
+    team.sync_all();
+    for pc in [&team.authority, &team.hse_lead] {
+        assert_eq!(missing_on(pc, wp), <[&str; 0]>::default(), "nobody has to find what no clause asks for");
+    }
 }
 
 #[test]
@@ -572,15 +659,27 @@ fn n_08_an_addendum_that_changes_a_section_notifies_its_owner() {
 }
 
 #[test]
-fn n_09_an_overdue_missing_item_raises_the_overdue_alert() {
+fn n_09_every_open_item_is_due_on_the_deadline_whatever_date_its_owner_once_typed() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
-    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
-    team.hse_lead
-        .app()
-        .log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap(), Some(date("2027-01-15")))
-        .unwrap();
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let req_id = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    // An event from before ADR-0073 carries a date of its own, long gone by now.
+    let opened = MissingItemOpened {
+        item_id: id(601),
+        req_id,
+        brief: text("ISO 45001 certificate"),
+        required_format: None,
+        standard_ref: None,
+        source_hint: None,
+        owner_key_id: team.hse_lead.key_id,
+        due_date: Some(date("2027-01-15")),
+    };
+    lead.execute(wp, EventBody::MissingItemOpened(opened)).unwrap();
+    team.sync_all();
+    assert!(!alert_codes(&team, wp).iter().any(|code| code == "N-09"), "weeks are left");
+    team.set_clocks("2027-03-04T09:00:00Z");
     team.sync_all();
     assert!(alert_codes(&team, wp).iter().any(|code| code == "N-09"));
 }

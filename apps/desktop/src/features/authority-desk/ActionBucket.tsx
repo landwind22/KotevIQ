@@ -1,16 +1,9 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AuthorityDesk, PlainDate } from "../../bindings/schema";
-import { useNow, useSession } from "../../shared/core";
-import {
-  asLanguage,
-  formatCount,
-  formatPercent,
-  formatPlainDate,
-  type Language,
-  tenderToday,
-} from "../../shared/i18n/format";
-import { AskedForButton, isBeforeSubmission } from "../../shared/missing-items";
+import type { AuthorityDesk } from "../../bindings/schema";
+import { useSession } from "../../shared/core";
+import { asLanguage, formatCount, formatPercent, type Language } from "../../shared/i18n/format";
+import { AskedForButton, isBeforeSubmission, SharedDueDate } from "../../shared/missing-items";
 import { BlockedIcon } from "../../shared/ui/icons";
 import { MoreRows, useFirstRows } from "../../shared/ui/long-list";
 import { PanelFeedback } from "../../shared/ui/notice";
@@ -22,30 +15,12 @@ type BucketEntry = OwnerGroup["items"][number];
 /** What every row needs to act: the tender, and where to say what came of it. */
 type RowContext = {
   tender: AuthorityDesk["tender"];
-  today: PlainDate;
   lng: Language;
   onWaived: (brief: string) => void;
   onOutcome: (failure: string | null) => void;
 };
 
-function MissingDueText({ dueDate, today, lng }: { dueDate: PlainDate | null; today: PlainDate; lng: Language }) {
-  const { t } = useTranslation();
-  if (!dueDate) return null;
-  if (dueDate < today) {
-    return (
-      <>
-        {", "}
-        <span className="inline-flex items-center gap-1 font-semibold text-nogo">
-          <BlockedIcon />
-          {t("bucket.overdue", { date: formatPlainDate(dueDate, lng) })}
-        </span>
-      </>
-    );
-  }
-  return <>{`, ${t("bucket.due", { date: formatPlainDate(dueDate, lng) })}`}</>;
-}
-
-function BucketEntryRow({ entry, tender, today, lng, onWaived, onOutcome }: { entry: BucketEntry } & RowContext) {
+function BucketEntryRow({ entry, tender, lng, onWaived, onOutcome }: { entry: BucketEntry } & RowContext) {
   const { t } = useTranslation();
   const { role } = useSession();
   return (
@@ -72,14 +47,7 @@ function BucketEntryRow({ entry, tender, today, lng, onWaived, onOutcome }: { en
             clause: entry.requirement.clause_ref ?? "?",
             page: formatCount(entry.requirement.page, lng),
           })}
-        {entry.kind === "missing_document" ? (
-          <>
-            {`, ${t(`missingStatus.${entry.item.status}`)}`}
-            <MissingDueText dueDate={entry.item.due_date} today={today} lng={lng} />
-          </>
-        ) : (
-          `, ${t("bucket.unmetRequirement")}`
-        )}
+        {`, ${t(entry.kind === "missing_document" ? `missingStatus.${entry.item.status}` : "bucket.unmetRequirement")}`}
       </p>
       {entry.kind === "missing_document" && isBeforeSubmission(tender.status) && (
         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -106,12 +74,11 @@ function OwnerItems({ items, ...context }: { items: OwnerGroup["items"] } & RowC
   );
 }
 
-/** What is still missing, by owner, blockers first (FR-33). */
+/** What is still missing, by owner, stoppers first, with the one date that holds for everyone (FR-33). */
 export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const groups = actionBucket(desk);
-  const today = tenderToday(useNow(), desk.tender.confirmed?.deadline.tz);
   const outcome = useRef<HTMLDivElement>(null);
   const [{ notice, failure }, setOutcome] = useState<Record<"notice" | "failure", string | null>>({
     notice: null,
@@ -125,6 +92,7 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
   };
   return (
     <>
+      {groups.length > 0 && <SharedDueDate tender={desk.tender} />}
       {groups.length === 0 ? (
         <p className="text-ink-2 text-sm">{t("bucket.empty")}</p>
       ) : (
@@ -146,7 +114,6 @@ export function ActionBucket({ desk }: { desk: AuthorityDesk }) {
                 <OwnerItems
                   items={group.items}
                   tender={desk.tender}
-                  today={today}
                   lng={lng}
                   onWaived={onWaived}
                   onOutcome={onOutcome}

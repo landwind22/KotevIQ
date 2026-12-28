@@ -213,7 +213,7 @@ fn e_10_a_retry_that_cannot_run_before_the_deadline_is_escalated_not_expired() {
 fn authority_and_bid_manager(world: &World) -> Audience {
     Audience {
         authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+        bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }],
     }
 }
 
@@ -316,7 +316,7 @@ impl Sim {
         }
         let audience = Audience {
             authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-            bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz("Asia/Dubai") }),
+            bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz("Asia/Dubai") }],
         };
         let state = world.state();
         let mut sim = Self {

@@ -321,6 +321,8 @@ pub struct MissingItemOpened {
     pub standard_ref: Option<String>,
     pub source_hint: Option<String>,
     pub owner_key_id: KeyId,
+    /// A date of its own, which an owner could type before ADR-0073. Nothing reads it any more: every open item is
+    /// due on the client's submission deadline. The field stays, because stored events hold it.
     pub due_date: Option<PlainDate>,
 }
 

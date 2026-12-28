@@ -104,20 +104,21 @@ function LayoutRules({ tenderId }: { tenderId: TenderId }) {
   );
 }
 
-function LayoutFindings({ findings, unread }: LayoutCheck) {
+function LayoutFindings({ findings, unread, has_every_file }: LayoutCheck) {
   const { t, i18n } = useTranslation();
+  const isAuthority = useSession().role === "authority";
   const sections = formatNames(
     unread.map((department) => t(`department.${department}`)),
     asLanguage(i18n.language),
   );
-  const notRead = unread.length > 0 && <p className="text-sm">{t("operations.tools.layout.unread", { sections })}</p>;
-  if (findings.length === 0) {
-    return notRead || <p className="text-sm">{t("operations.tools.layout.clean")}</p>;
-  }
+  const isWhole = unread.length === 0 && has_every_file;
   return (
-    <div className="flex flex-col gap-2">
-      {notRead}
-      <FindingList findings={findings} />
+    <div className="flex max-w-[var(--prose-measure)] flex-col gap-2">
+      {unread.length > 0 && <p className="text-sm">{t("operations.tools.layout.unread", { sections })}</p>}
+      {!has_every_file && <p className="text-sm">{t("operations.tools.layout.filesElsewhere")}</p>}
+      {findings.length > 0 && <FindingList findings={findings} />}
+      {findings.length === 0 && isWhole && <p className="text-sm">{t("operations.tools.layout.clean")}</p>}
+      {!isAuthority && <p className="text-sm">{t("operations.tools.layout.libraryElsewhere")}</p>}
     </div>
   );
 }
@@ -260,13 +261,9 @@ export function BidTools({ tenderId }: { tenderId: TenderId }) {
   return (
     <Panel title={t("operations.tools.title")}>
       <div className="flex flex-col">
-        {isAuthority && (
-          <>
-            <WinThemes tenderId={tenderId} />
-            <LayoutRules tenderId={tenderId} />
-            <StatusSwitch />
-          </>
-        )}
+        <WinThemes tenderId={tenderId} />
+        <LayoutRules tenderId={tenderId} />
+        {isAuthority && <StatusSwitch />}
         <MailboxSearch />
         <LearnedPhrases />
         {isAuthority && <ReferenceLibrary />}

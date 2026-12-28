@@ -2,7 +2,7 @@
 //! None of these tables sync.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult, TenderPages};
-use kotev_domain::ids::{KeyId, WorkpackId};
+use kotev_domain::ids::{DocId, KeyId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, params};
 
@@ -48,16 +48,23 @@ pub(crate) fn keep_pages(conn: &Connection, tender_id: WorkpackId, document: &Te
 }
 
 impl Store {
-    /// Page text kept on this PC for layout checks. Never synced.
-    pub fn tender_pages(&self, tender_id: WorkpackId) -> PortResult<Vec<String>> {
+    /// Page text kept on this PC for layout checks, with the file of each page. Never synced, so a file that another PC
+    /// read is not in it.
+    pub fn tender_pages(&self, tender_id: WorkpackId) -> PortResult<Vec<(DocId, String)>> {
         self.with_read_conn(|conn| {
             let mut stmt = conn
-                .prepare_cached("SELECT text FROM tender_page WHERE tender_id = ?1 ORDER BY doc_id, page")
+                .prepare_cached("SELECT doc_id, text FROM tender_page WHERE tender_id = ?1 ORDER BY doc_id, page")
                 .map_err(db("read tender pages"))?;
-            let rows = stmt.query_map([tender_id.to_string()], |row| row.get(0)).map_err(db("read tender pages"))?;
+            let rows = stmt
+                .query_map([tender_id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
+                .map_err(db("read tender pages"))?;
             let mut out = Vec::new();
             for row in rows {
-                out.push(row.map_err(db("read a tender page"))?);
+                let (doc_id, text) = row.map_err(db("read a tender page"))?;
+                let doc_id = doc_id
+                    .parse()
+                    .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored tender page names no document"))?;
+                out.push((doc_id, text));
             }
             Ok(out)
         })

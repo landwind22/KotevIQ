@@ -216,10 +216,12 @@
     "empty": "Rien ne manque.",
     "unknownOwner": "Responsable absent de la liste des clés de ce PC",
     "count": "Éléments : {{n}}",
-    "blocker": "Bloque l’offre",
+    "blocker": "Point bloquant",
     "clause": "Clause {{clause}}, page {{page}}",
-    "due": "à rendre le {{date}}",
-    "overdue": "En retard, à rendre le {{date}}",
+    "dueForAll": "Tout ce qui figure ici est attendu avant la date limite de remise fixée par le client : {{when}}.",
+    "wasDueForAll": "Tout ce qui figure ici était attendu avant la date limite de remise fixée par le client : {{when}}.",
+    "dueUnknown": "Tout ce qui figure ici est attendu avant la date limite de remise fixée par le client. Personne ne l’a encore confirmée.",
+    "goneOut": "Cette offre est partie ou close : plus rien ici n’est attendu.",
     "unmetRequirement": "Exigence non satisfaite (aucun document manquant consigné)",
     "scoreImpact": "+{{pct}} d’impact"
   },
@@ -255,7 +257,6 @@
     "logMissingToggle": "Signaler un document manquant",
     "missingBriefLabel": "Document ou preuve manquante",
     "missingBriefPlaceholder": "ex. Certificat renouvelé signé en PDF",
-    "missingDueLabel": "Date cible (facultative)",
     "missingSubmit": "Ajouter à la liste d’actions",
     "missingLogged": "Ajouté à la liste d’actions.",
     "missingAlreadyOpen": "Un document manquant ouvert est déjà consigné pour cette exigence.",
@@ -265,6 +266,7 @@
     "heritagePlaceholder": "ex. ISO 45001, ITP soudage, NCDMB, caution bancaire",
     "heritageSubmit": "Rechercher",
     "heritageEmpty": "Rien ne correspond dans les offres passées de votre département.",
+    "heritageFound": "Passages trouvés : {{n}}",
     "heritageError": "La recherche n’a pas abouti. Réessayez.",
     "wipeIndex": "Effacer l’index des offres passées de ce PC",
     "wipeConfirmLabel": "Tapez WIPE pour confirmer",
@@ -367,7 +369,7 @@
     "advisoryTitle": "Faut-il déposer une offre ?",
     "advisoryRecommendation": {
       "go_bid": "GO — Prêt à soumissionner",
-      "conditional_bid": "Soumission conditionnelle — lever les blocages",
+      "conditional_bid": "Soumission conditionnelle — lever les points bloquants",
       "no_bid_watch": "Vigilance No-Bid — risque élevé d’élimination",
       "insufficient_evidence": "Preuves insuffisantes"
     },
@@ -596,6 +598,7 @@
     "contestedFallback": "échec d’un contrôle",
     "integritySuccession": "Changements du PC de l’Autorité à vérifier",
     "scheduleTitle": "Rappels prévus",
+    "plannedHere": "Ce PC a prévu ces rappels avec ce qu’il sait. C’est le PC de l’Autorité qui les envoie. Il peut aussi envoyer des SMS, écrire à d’autres responsables d’offre et utiliser un autre fuseau horaire pour l’Autorité.",
     "filterChannel": "Canal",
     "filterAllChannels": "Tous les canaux",
     "filterStatus": "Statut",
@@ -614,6 +617,8 @@
     "colOutcome": "Résultat",
     "colErrorCode": "Erreur",
     "noDeliveries": "Rien n’a encore été envoyé.",
+    "logElsewhere": "Le PC de l’Autorité envoie les rappels et consigne chacun d’eux. Ouvrez cet écran sur ce PC pour voir ce qui a été envoyé.",
+    "sentFromHere": "Ce PC a envoyé lui-même :",
     "channel": {
       "in_app": "Dans l’app",
       "os": "Notification OS",
@@ -652,7 +657,7 @@
     "standbyFailed": "Le PC de secours a été refusé.",
     "smsLabel": "Numéro SMS",
     "zoneLabel": "Votre fuseau horaire",
-    "bidManagerLabel": "Je suis le Responsable d’offre et je reçois un SMS quand le rappel d’un responsable de département échoue",
+    "bidManagerLabel": "M’envoyer les rappels d’échéance de cette équipe",
     "saveSettings": "Enregistrer les adresses d’alerte",
     "settingsSaved": "Adresses d’alerte enregistrées sur ce PC.",
     "routesTitle": "Routes de rappel sur ce PC de l’Autorité",
@@ -814,6 +819,12 @@
       "searched": "Parcouru",
       "leftOut": "Ignoré"
     },
+    "pastBids": {
+      "title": "Rechercher dans les offres passées",
+      "body": "Trouve des passages dans les documents indexés sur ce PC. Rien ne quitte ce PC.",
+      "found": "Passages trouvés",
+      "empty": "Rien ne correspond dans les documents de ce PC."
+    },
     "alertsTitle": "Alertes de cet appel d’offres",
     "alertsEmpty": "Aucune alerte pour cet appel d’offres.",
     "successLog": {
@@ -880,7 +891,9 @@
           "required_form": "Formulaire manquant",
           "library": "Règle de la bibliothèque de référence"
         },
-        "unread": "KotevIQ ne peut pas lire le brouillon de {{sections}}, car c’est un fichier Word, PDF ou autre. Vérifiez-le vous-même."
+        "unread": "KotevIQ ne peut pas lire le brouillon de {{sections}}, car c’est un fichier Word, PDF ou autre. Vérifiez-le vous-même.",
+        "filesElsewhere": "Ce PC ne contient pas le texte de toutes les pages de l’appel d’offres. Il peut donc manquer ici des règles de présentation. Si un autre PC a chargé des fichiers, lancez-y aussi ce contrôle. Lisez vous-même les pages que KotevIQ n’a pas pu lire.",
+        "libraryElsewhere": "Les règles de la bibliothèque de référence ne sont contrôlées que sur le PC de l’Autorité."
       },
       "library": {
         "title": "Bibliothèque de référence",
@@ -1504,7 +1517,7 @@
     "N-06": "Le verdict de préparation a changé",
     "N-07": "Une condition obligatoire est ouverte",
     "N-08": "Un avenant a modifié une section",
-    "N-09": "Une pièce manquante est en retard",
+    "N-09": "Une pièce manque encore peu avant la date limite",
     "N-10": "L’offre a été diffusée",
     "N-11": "Relisez l’offre diffusée",
     "N-12": "L’Autorité a le brouillon",

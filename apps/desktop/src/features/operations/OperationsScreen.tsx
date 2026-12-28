@@ -42,6 +42,7 @@ import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/tab
 import { ZoneInput } from "../../shared/ui/zone-input";
 import { BidTools } from "./BidTools";
 import { KeysAndRecovery } from "./KeysAndRecovery";
+import { PastBidSearch } from "./PastBidSearch";
 import { RepeatedTime } from "./repeated-time";
 import { SectionOwnersPanel } from "./SectionOwnersPanel";
 import { TenderFilesPanel } from "./TenderFilesPanel";
@@ -898,6 +899,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
           <InAppAlerts alerts={overview.in_app_alerts} lng={lng} />
         )}
       </Panel>
+
+      <PastBidSearch tenderId={tenderId} />
 
       <HeritageFoldersSection overview={overview} lng={lng} onUpdated={invalidateAll} />
 

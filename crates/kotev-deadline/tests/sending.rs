@@ -100,7 +100,7 @@ fn e_10_a_pc_that_slept_for_weeks_wakes_to_one_late_reminder_per_recipient_and_c
     let world = confirmed(World::deadline());
     let audience = Audience {
         authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+        bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }],
     };
     let mut table = Table::default();
     table.tick(&world.state(), &audience, true, world.now);
@@ -243,7 +243,7 @@ fn e_10_reminders_a_crash_left_sending_or_failed_come_back_as_due() {
     let world = confirmed(World::deadline());
     let audience = Audience {
         authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+        bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }],
     };
     let mut table = Table::default();
     table.tick(&world.state(), &audience, true, world.now);
@@ -273,7 +273,7 @@ fn due_sends_only_to_recipients_still_in_the_audience() {
     let world = confirmed(World::deadline());
     let with_bid_manager = Audience {
         authority: Recipient { key_id: world.authority, tz: tz(LAGOS) },
-        bid_manager: Some(Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }),
+        bid_managers: vec![Recipient { key_id: world.bid_manager, tz: tz(LAGOS) }],
     };
     let mut table = Table::default();
     table.tick(&world.state(), &with_bid_manager, false, world.now);

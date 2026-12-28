@@ -72,7 +72,7 @@ the product exists to prevent. The shortcut is marked in the code and below.
 - `c_05_a_lead_sees_that_an_expired_certificate_blocks_the_bid_as_the_authority_does` and
   `fr_89_a_lead_sees_the_tender_countdown_in_both_zones` (section workspace).
 - `fr_42_each_tile_number_takes_the_user_to_its_inputs`,
-  `fr_33_an_item_past_its_due_date_says_overdue_in_words` and
+  `fr_33_every_open_item_is_due_on_the_deadline_of_the_client_and_the_bucket_says_so_once` (since ADR-0073) and
   `fr_89_names_the_final_24_hours_in_words_not_only_in_colour` (Authority Desk).
 - `dates a last sync from another day, so a stale verdict does not look fresh` (shell) and
   `reads the calendar date in the zone given, as the core does` (format).
