@@ -1656,6 +1656,8 @@
     "insertions_other": "La finition a ajouté {{n}} insertions à l’offre. Voici ce qui est entré dans votre section, et pourquoi :",
     "insertionsElsewhere_one": "La finition a ajouté {{n}} insertion à l’offre, et elle n’est pas dans votre section.",
     "insertionsElsewhere_other": "La finition a ajouté {{n}} insertions à l’offre, et aucune n’est dans votre section.",
+    "insertionsNotListed_one": "La finition a ajouté {{n}} insertion à l’offre. Cette diffusion ne dit pas dans quelle section. Demandez à l’Autorité avant de l’accepter.",
+    "insertionsNotListed_other": "La finition a ajouté {{n}} insertions à l’offre. Cette diffusion ne dit pas dans quelles sections. Demandez à l’Autorité avant de l’accepter.",
     "clause": "Clause {{clause}}",
     "decidedWith": {
       "draft": "Votre brouillon v{{seq}} était le dernier quand l’Autorité a décidé.",
@@ -1735,6 +1737,9 @@
     "noSource": "Aucune source n’a été citée.",
     "status": "Statut",
     "fromTo": "{{to}} (auparavant {{from}})",
+    "before": "Avant",
+    "wasGate": "C’était déjà une condition obligatoire.",
+    "wasNoGate": "Ce n’était pas une condition obligatoire.",
     "movedTo": "Nouvelle section",
     "movedAway": "{{department}}. Le statut « {{status}} » ne l’a pas suivie.",
     "item": "Élément manquant",

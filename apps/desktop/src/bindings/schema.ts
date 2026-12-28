@@ -377,8 +377,8 @@ const OwnRelease = z.strictObject({
   ...releaseBase,
   approval_id: ApprovalId,
   change_count: z.int().min(0),
-  /** The texts that the Authority put in this section, and why. */
-  insertions: z.array(OwnInsertion),
+  /** The texts that the Authority put in this section, and why. Null when the release says only how many the bid holds. */
+  insertions: z.array(OwnInsertion).nullable(),
   /** Those that the release before it held and this one does not. */
   left_out: z.array(OwnInsertion),
   review: ReviewDecision.nullable(),
@@ -748,8 +748,9 @@ const TracedWhat = z.discriminatedUnion("kind", [
     released_in: z.int().min(1).nullable(),
   }),
   z.strictObject({ kind: z.literal("status_set"), from: RequirementStatus, to: RequirementStatus }),
-  z.strictObject({ kind: z.literal("item_waived"), brief: NonEmptyText }),
-  z.strictObject({ kind: z.literal("gate_set"), is_gate: z.boolean() }),
+  /** `was_requested`: the lead had asked for the document by then. */
+  z.strictObject({ kind: z.literal("item_waived"), brief: NonEmptyText, was_requested: z.boolean() }),
+  z.strictObject({ kind: z.literal("gate_set"), was_gate: z.boolean(), is_gate: z.boolean() }),
   z.strictObject({ kind: z.literal("moved"), to: Department, dropped: RequirementStatus }),
 ]);
 

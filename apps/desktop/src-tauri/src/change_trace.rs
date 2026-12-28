@@ -67,8 +67,11 @@ pub enum TracedWhat {
     },
     ItemWaived {
         brief: NonEmptyText,
+        /// The lead had asked for the document by then.
+        was_requested: bool,
     },
     GateSet {
+        was_gate: bool,
         is_gate: bool,
     },
     Moved {
@@ -240,7 +243,8 @@ struct Made<'a> {
 /// The texts that a release holds and the one after it does not, with the later release. A text stays also where an
 /// addendum worded its clause anew.
 pub(crate) fn left_out(state: &TenderState) -> impl Iterator<Item = (&Approval, &Insertion)> {
-    state.approvals.iter().zip(state.approvals.iter().skip(1)).flat_map(|(before, after)| {
+    let pairs = state.approvals.iter().zip(state.approvals.iter().skip(1));
+    pairs.filter(|(_, after)| after.lists_insertions()).flat_map(|(before, after)| {
         let clause = |made: &Insertion| state.successor_of(made.req_id);
         let stays = move |made: &Insertion| {
             after.insertions.iter().any(|kept| kept.text == made.text && clause(kept) == clause(made))
@@ -311,8 +315,12 @@ impl App {
         for made in &state.hand_changes {
             let what = match &made.what {
                 HandChangeKind::StatusSet { from, to } => TracedWhat::StatusSet { from: *from, to: *to },
-                HandChangeKind::ItemWaived { brief } => TracedWhat::ItemWaived { brief: brief.clone() },
-                HandChangeKind::GateSet { is_gate } => TracedWhat::GateSet { is_gate: *is_gate },
+                HandChangeKind::ItemWaived { brief, was_requested } => {
+                    TracedWhat::ItemWaived { brief: brief.clone(), was_requested: *was_requested }
+                }
+                HandChangeKind::GateSet { was_gate, is_gate } => {
+                    TracedWhat::GateSet { was_gate: *was_gate, is_gate: *is_gate }
+                }
                 HandChangeKind::Moved { to, dropped } => {
                     let to = state.sections.get(to).ok_or(NOT_FOUND)?.department;
                     TracedWhat::Moved { to, dropped: *dropped }
@@ -322,8 +330,7 @@ impl App {
             let made_then = Made { by, at: made.changed_at, reason: made.reason.as_ref(), lead };
             changes.extend(leads.change(made.req_id, what, &made_then)?);
         }
-        let steps = self.store.suggestion_steps(tender_id)?;
-        let stored = self.store.suggestions_for_tender(tender_id)?;
+        let (stored, steps) = self.store.suggestion_record(tender_id)?;
         let mut accepted_here = BTreeMap::new();
         let mut taken_back = BTreeSet::new();
         for step in &steps {

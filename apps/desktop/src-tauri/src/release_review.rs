@@ -29,8 +29,8 @@ pub struct OwnReleaseView {
     pub released_at: UtcMillis,
     /// Insertions that Final Polish made in the whole bid.
     pub change_count: u32,
-    /// Those that answer a clause of this section.
-    pub insertions: Vec<OwnInsertionView>,
+    /// Those that answer a clause of this section. None when the release says only how many there are in the bid.
+    pub insertions: Option<Vec<OwnInsertionView>>,
     /// Those that the release before it held and this one does not.
     pub left_out: Vec<OwnInsertionView>,
     pub review: Option<ReviewDecision>,
@@ -85,7 +85,9 @@ pub(crate) fn own_release(state: &TenderState, section_id: SectionId) -> Option<
         round: approval.round,
         released_at: approval.approved_at,
         change_count: approval.change_count,
-        insertions: approval.insertions.iter().filter_map(|made| own_insertion(state, section_id, made)).collect(),
+        insertions: approval
+            .lists_insertions()
+            .then(|| approval.insertions.iter().filter_map(|made| own_insertion(state, section_id, made)).collect()),
         left_out: left_out(state)
             .filter(|(after, _)| after.approval_id == approval.approval_id)
             .filter_map(|(_, made)| own_insertion(state, section_id, made))

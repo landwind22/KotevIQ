@@ -176,7 +176,7 @@ impl From<AppError> for CommandError {
             AppError::Domain(error) => error.into(),
             AppError::Port(error) => error.into(),
             AppError::SectionPrivate => Self::new(ErrorCode::NotAllowed),
-            AppError::Encoding | AppError::CreatesAWorkPack => Self::new(ErrorCode::Invalid),
+            AppError::Encoding | AppError::CreatesAWorkPack | AppError::TooLargeToSend => Self::new(ErrorCode::Invalid),
             // Each clears after a sync, so the shell offers one.
             AppError::OwnHistoryBehind | AppError::OwnEventWaits | AppError::NotPulledSinceStart => {
                 Self::new(ErrorCode::Unavailable)

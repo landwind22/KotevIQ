@@ -5,6 +5,7 @@ import { CoreRefusal } from "../../bindings/api";
 import type { AuthorityDesk, ReleaseRule, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant, formatNames, formatPercent } from "../../shared/i18n/format";
+import { showReply } from "../../shared/reply";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
 import { Disclosure } from "../../shared/ui/disclosure";
@@ -73,8 +74,8 @@ function RulesForm({ tenderId, desk }: { tenderId: TenderId; desk: AuthorityDesk
         leastBp: Math.round(Number(sent.percent) * 100),
         components: entriesOf(sent.lines),
       }),
-    onSuccess: (updated, sent) => {
-      queryClient.setQueryData(["desk", tenderId], updated);
+    onSuccess: async (updated, sent) => {
+      await showReply(queryClient, ["desk", tenderId], updated);
       // The core joins lines that share a name, so the form shows what it kept.
       setLines((now) => (now === sent.lines ? updated.rules.components.join("\n") : now));
       for (const queryKey of [["readiness-detail", tenderId], ["final-polish", tenderId], ["my-section"]]) {

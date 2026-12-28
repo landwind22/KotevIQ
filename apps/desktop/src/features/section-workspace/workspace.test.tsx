@@ -120,6 +120,18 @@ describe("Section workspace", () => {
     ]);
   });
 
+  it("uc_10_a_release_that_does_not_list_its_texts_does_not_say_that_none_is_here", async () => {
+    const world = releasedWorld();
+    const release = world.sections[ids.section.hse]?.release;
+    if (!release) throw new Error("fixture changed");
+    Object.assign(release, { change_count: 2, insertions: null });
+    await renderApp({ world });
+    const panel = within(await screen.findByRole("region", { name: "Release of round 1" }));
+    expect(
+      panel.getByText(/^Final Polish added 2 insertions to the bid\. This release does not say in which/),
+    ).toBeTruthy();
+  });
+
   it("uc_10_an_answer_to_a_release_that_changed_is_refused_in_words", async () => {
     const user = userEvent.setup();
     const world = releasedWorld();

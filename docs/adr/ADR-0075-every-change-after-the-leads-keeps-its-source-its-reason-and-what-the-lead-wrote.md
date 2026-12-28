@@ -36,7 +36,8 @@ Before this decision, an accepted text kept its source and the time of the decis
 4. **The release carries the insertions to the team.** The signed event `ApprovalReleased` names the clause, the text,
    the reason and the latest draft of the lead. The lead reads the insertions of the own section beside the question
    whether to accept the release, and the texts that the release before it held and this one does not. A text stays in
-   the bid also where an addendum worded its clause anew. Other leads read only how many insertions there are (C-11).
+   the bid also where an addendum worded its clause anew. The screen of another lead shows only how many insertions
+   there are (C-11). Their PC holds the event, as it holds every event of the tender.
 5. **One list holds every change by hand.** It also shows each status, waiver and gate that somebody set, with the
    value before it, and each clause that moved to another section after its lead had written or the Authority had set
    its status, because the move drops the status. The Authority and the Bid Manager open the list on the Readiness
@@ -49,6 +50,8 @@ Before this decision, an accepted text kept its source and the time of the decis
    that the PC made of its files, the names and passages go from the list too, and it says so.
 7. **The bid pack holds nothing of this.** A reason can say what the bid lacks, and the client must not read it.
 8. **A decision and its audit entry are stored together or not at all.** This closes G-34.
+9. **An event that is too large to send is refused before it is written.** Without this, a release with very long
+   reasons would stand at the head of the queue, and nothing after it would leave the PC.
 
 ### Consequences
 
@@ -68,7 +71,12 @@ Before this decision, an accepted text kept its source and the time of the decis
 - Bad: the app knows which draft was the latest one, and not whether the Authority read it. The texts of the interface
   say no more than that.
 - Bad: the Bid Manager learns of a text with the release, and not when the Authority accepts it.
-- Bad: decisions from before this version have no reason and no name, and the list says so.
+- Bad: the text and the reason of an insertion reach the PC of every lead, because one key seals the events of a tender.
+  C-11 decides here what a screen shows, and not what a PC could decrypt.
+- Bad: a PC with an older version of the app cannot read a release that names its insertions until it is updated. No
+  version was handed out before this one (ADR-0062).
+- Bad: decisions from before this version have no reason and no name, and the list says so. A release from before it
+  says only how many insertions it holds, and the lead reads that it does not say where they are.
 
 ## Considered Options
 

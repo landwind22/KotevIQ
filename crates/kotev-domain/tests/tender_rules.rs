@@ -288,10 +288,13 @@ fn c_10_each_change_by_hand_keeps_who_when_and_why_whatever_comes_after_it() {
     w.write(w.authority, set(NotMet, "The registrar took it back"));
     let (item_id, open) = missing_item(&mut w, hse_req);
     w.write(w.hse_lead, open);
+    w.write(w.hse_lead, EventBody::MissingItemRequested(MissingItemRequested { item_id }));
     let waive = MissingItemWaived { item_id, reason: text("The client dropped it") };
     w.write(w.authority, EventBody::MissingItemWaived(waive));
     let gate = GateRuled { req_id: hse_req, is_gate: true, reason: text("Clause 4 says so") };
     w.write(w.bid_manager, EventBody::GateRuled(gate));
+    let again = GateRuled { req_id: hse_req, is_gate: true, reason: text("The buyer confirmed it") };
+    w.write(w.authority, EventBody::GateRuled(again));
 
     let state = w.state();
     let brief = state.missing_items[&item_id].brief.clone();
@@ -305,8 +308,9 @@ fn c_10_each_change_by_hand_keeps_who_when_and_why_whatever_comes_after_it() {
         [
             (w.authority, StatusSet { from: RequirementStatus::Assigned, to: Met }, "The registrar confirmed it"),
             (w.authority, StatusSet { from: Met, to: NotMet }, "The registrar took it back"),
-            (w.authority, ItemWaived { brief }, "The client dropped it"),
-            (w.bid_manager, GateSet { is_gate: true }, "Clause 4 says so"),
+            (w.authority, ItemWaived { brief, was_requested: true }, "The client dropped it"),
+            (w.bid_manager, GateSet { was_gate: false, is_gate: true }, "Clause 4 says so"),
+            (w.authority, GateSet { was_gate: true, is_gate: true }, "The buyer confirmed it"),
         ]
     );
     assert!(state.hand_changes.iter().all(|c| c.req_id == hse_req));

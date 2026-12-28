@@ -831,10 +831,9 @@ impl App {
         let readiness = self.readiness(&state);
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
-        let stored = self.store.suggestions_for_tender(tender_id)?;
+        let (stored, steps) = self.store.suggestion_record(tender_id)?;
         let whose = self.whose_files(&stored.iter().flat_map(own_files).collect())?;
         let leads = self.lead_inputs(tender_id, &state, stored.iter().map(|item| item.req_id))?;
-        let steps = self.store.suggestion_steps(tender_id)?;
         let mut suggestions = Vec::with_capacity(stored.len());
         for item in stored {
             let decided = steps.iter().rfind(|step| step.suggestion_id == item.suggestion_id);

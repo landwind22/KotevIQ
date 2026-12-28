@@ -4,6 +4,9 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
 use common::{KEY, raw, service, temp_store};
 use kotev_app::ports::{AuditLog as _, PortErrorKind, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_domain::audit::AuditEntry;
@@ -402,6 +405,26 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
         t.store.decide_suggestion(&step(StepKind::Accepted, "2027-02-03T12:00:00Z"), change()).unwrap(),
         "the suggestion stays"
     );
+
+    // One thread changes its mind over and over. Whatever the other reads is of one moment.
+    let is_done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !is_done.load(Ordering::Relaxed) {
+                for made in [&back, &step(StepKind::Accepted, "2027-02-03T12:30:00Z")] {
+                    assert!(t.store.decide_suggestion(made, change()).unwrap());
+                }
+            }
+        });
+        let is_torn = || {
+            let (stored, steps) = t.store.suggestion_record(world.workpack_id).unwrap();
+            let is_accepted = steps.last().unwrap().kind == StepKind::Accepted;
+            (stored[0].decision == SuggestionDecision::Accepted) != is_accepted
+        };
+        let torn = (0..400).filter(|_| is_torn()).count();
+        is_done.store(true, Ordering::Relaxed);
+        assert_eq!(torn, 0, "an accepted suggestion beside a decision that was taken back, or the other way round");
+    });
 
     raw(&t.path)
         .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")

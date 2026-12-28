@@ -19,6 +19,7 @@ import {
 } from "../../shared/i18n/format";
 import { LeadInputNote } from "../../shared/lead-input";
 import { isSentBack, ReleaseAnswers, SentBackNotice } from "../../shared/release-reviews";
+import { showReply } from "../../shared/reply";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Chip, type ChipLook } from "../../shared/ui/chip";
@@ -540,8 +541,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         accepted: made.accepted,
         reason: made.reason,
       }),
-    onSuccess: (updated, { suggestion, accepted }) => {
-      queryClient.setQueryData(["final-polish", tenderId], updated);
+    onSuccess: async (updated, { suggestion, accepted }) => {
+      await showReply(queryClient, ["final-polish", tenderId], updated);
       forget(suggestion.suggestion_id);
       void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       setAnnouncement(
@@ -555,8 +556,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const takeBackMutation = useMutation({
     mutationFn: (suggestion: Suggestion) =>
       api.takeBackSuggestion({ tenderId, suggestionId: suggestion.suggestion_id }),
-    onSuccess: (updated, suggestion) => {
-      queryClient.setQueryData(["final-polish", tenderId], updated);
+    onSuccess: async (updated, suggestion) => {
+      await showReply(queryClient, ["final-polish", tenderId], updated);
       void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       setAnnouncement(t("polish.announced.takenBack", { clause: suggestion.clause_ref ?? "?" }));
       // Its button is gone, and the focus would go with it.
@@ -575,8 +576,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
 
   const releaseMutation = useMutation({
     mutationFn: () => api.releaseBid({ tenderId }),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(["final-polish", tenderId], updated);
+    onSuccess: async (updated) => {
+      await showReply(queryClient, ["final-polish", tenderId], updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       if (updated.tender_status === "approved" || updated.tender_status === "submitted") {

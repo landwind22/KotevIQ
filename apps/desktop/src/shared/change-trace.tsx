@@ -116,7 +116,17 @@ function Changed({ what }: { what: What }) {
         </Row>
       );
     case "item_waived":
-      return <Row term={t("changeTrace.item")}>{what.brief}</Row>;
+      return (
+        <>
+          <Row term={t("changeTrace.item")}>{what.brief}</Row>
+          <Row term={t("changeTrace.status")}>
+            {t("changeTrace.fromTo", {
+              from: t(`missingStatus.${what.was_requested ? "requested" : "open"}`),
+              to: t("missingStatus.waived"),
+            })}
+          </Row>
+        </>
+      );
     case "moved":
       return (
         <Row term={t("changeTrace.movedTo")}>
@@ -127,7 +137,7 @@ function Changed({ what }: { what: What }) {
         </Row>
       );
     case "gate_set":
-      return null;
+      return <Row term={t("changeTrace.before")}>{t(`changeTrace.${what.was_gate ? "wasGate" : "wasNoGate"}`)}</Row>;
   }
 }
 
@@ -168,6 +178,19 @@ function ChangeEntry({ change }: { change: Change }) {
 /** The decisions on a text reach the Bid Manager only with a release (C-19), so the two read different sentences. */
 const useReader = () => (useSession().role === "authority" ? "authority" : "bid_manager");
 
+/** A sync can add an older change between two others, so a change is known by what it says and not by its place. */
+function withKeys(changes: Change[]) {
+  const seen = new Map<string, number>();
+  return changes.map((change) => {
+    const { what } = change;
+    const said = what.kind === "text_decided" ? `${what.decision}:${what.text}` : what.kind;
+    const same = `${change.at}:${change.req_id}:${said}`;
+    const nth = (seen.get(same) ?? 0) + 1;
+    seen.set(same, nth);
+    return { key: `${same}:${nth}`, change };
+  });
+}
+
 function ChangeList({ tenderId }: { tenderId: TenderId }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -178,9 +201,7 @@ function ChangeList({ tenderId }: { tenderId: TenderId }) {
     // Each opening of the screen reads it again, because another screen or PC may have added a change.
     staleTime: 0,
   });
-  const changes = trace.data?.changes ?? [];
-  // Two changes can share a clause and a time. A change keeps its number, because newer ones stand before it.
-  const list = useFirstRows(changes.map((change, at) => ({ no: changes.length - at, change })));
+  const list = useFirstRows(withKeys(trace.data?.changes ?? []));
   if (trace.isError) {
     return (
       <>
@@ -196,8 +217,8 @@ function ChangeList({ tenderId }: { tenderId: TenderId }) {
   return (
     <>
       <ol className="flex flex-col">
-        {list.rows.map(({ no, change }) => (
-          <ChangeEntry key={no} change={change} />
+        {list.rows.map(({ key, change }) => (
+          <ChangeEntry key={key} change={change} />
         ))}
       </ol>
       <MoreRows list={list} />

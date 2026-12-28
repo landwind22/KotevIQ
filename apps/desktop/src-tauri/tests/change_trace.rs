@@ -4,12 +4,15 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{
     Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender, released_text,
 };
 use kotev_desktop::ErrorCode;
 use kotev_desktop::change_trace::{ChangeTraceView, LeadPassage, TracedChangeView, TracedWhat};
 use kotev_desktop::release_review::DecidedWith;
+use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish};
 use kotev_domain::ids::{DocId, ReqId, SectionId, SuggestionId, WorkpackId};
 use kotev_domain::org::Department;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
@@ -147,12 +150,12 @@ fn uc_10_the_release_tells_the_lead_and_the_bid_manager_what_went_in_and_why_and
     assert!(client_reads.contains(INSERTED) && !client_reads.contains(WHY), "{client_reads}");
 
     let release = team.hse_lead.app().my_section(wp, None).unwrap().release.unwrap();
-    let [made] = release.insertions.as_slice() else { panic!("{:?}", release.insertions) };
+    let Some([made]) = release.insertions.as_deref() else { panic!("{:?}", release.insertions) };
     assert_eq!((made.text.as_str(), made.reason.as_ref().unwrap().as_str()), (INSERTED, WHY));
     assert_eq!((made.decided_with, &release.left_out), (DecidedWith::Draft { seq: 1 }, &Vec::new()));
     // C-11: the owner of another section reads how many texts went in, and none of them.
     let elsewhere = team.finance_lead.app().my_section(wp, None).unwrap().release.unwrap();
-    assert_eq!((elsewhere.change_count, elsewhere.insertions), (1, Vec::new()));
+    assert_eq!((elsewhere.change_count, elsewhere.insertions), (1, Some(Vec::new())));
 
     let text_change = |traced: &ChangeTraceView| {
         traced.changes.iter().find(|c| matches!(c.what, TracedWhat::TextDecided { .. })).cloned().unwrap()
@@ -172,10 +175,44 @@ fn uc_10_the_release_tells_the_lead_and_the_bid_manager_what_went_in_and_why_and
     authority.release_bid(wp).unwrap();
     team.sync_all();
     let release = team.hse_lead.app().my_section(wp, None).unwrap().release.unwrap();
-    assert_eq!(release.insertions, []);
+    assert_eq!(release.insertions, Some(Vec::new()));
     assert_eq!(release.left_out.iter().map(|gone| gone.text.as_str()).collect::<Vec<_>>(), [INSERTED]);
     assert_eq!(decisions(&team.bid_manager, wp), [("left_out", Some(2)), ("accepted", Some(1))]);
     assert_eq!(decisions(&team.authority, wp), [("taken_back", None), ("accepted", Some(1))]);
+}
+
+/// An older build of the app wrote down only how many texts a release holds.
+#[test]
+fn uc_10_a_release_that_does_not_list_its_texts_says_so_and_claims_nothing_about_them() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    team.sync_all();
+    let authority = team.authority.app();
+    propose(&team.authority, wp, req_id, id(930));
+    authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(&team, wp);
+    authority.release_bid(wp).unwrap();
+    team.sync_all();
+    let lead = team.hse_lead.app();
+    let first = lead.my_section(wp, None).unwrap().release.unwrap();
+    lead.review_release(wp, hse_section(), first.approval_id, false).unwrap();
+    team.sync_all();
+    let second = ApprovalReleased {
+        approval_id: id(940),
+        round: 2,
+        change_count: 1,
+        acknowledged_gaps: BTreeSet::new(),
+        outputs: Vec::new(),
+        insertions: Vec::new(),
+    };
+    authority.execute(wp, EventBody::ImportedForPolish(ImportedForPolish { round: 2 })).unwrap();
+    authority.execute(wp, EventBody::ApprovalReleased(second)).unwrap();
+    team.sync_all();
+    let release = lead.my_section(wp, None).unwrap().release.unwrap();
+    assert_eq!((release.round, release.change_count, release.insertions), (2, 1, None));
+    assert_eq!(release.left_out, []);
+    assert_eq!(decisions(&team.bid_manager, wp), [("accepted", Some(1))]);
 }
 
 /// What happened to the texts, the newest first, and the release that says so.
@@ -302,7 +339,7 @@ fn c_10_a_status_a_gate_and_a_waiver_set_by_hand_stand_in_the_trace_beside_what_
     for pc in [&team.authority, &team.bid_manager] {
         let traced = trace(pc, wp);
         let [gate, status] = traced.changes.as_slice() else { panic!("{:?}", traced.changes) };
-        assert_eq!(gate.what, TracedWhat::GateSet { is_gate: false });
+        assert_eq!(gate.what, TracedWhat::GateSet { was_gate: true, is_gate: false });
         let TracedWhat::StatusSet { to: RequirementStatus::Met, .. } = status.what else { panic!("{status:?}") };
         assert_eq!(status.reason.as_ref().unwrap().as_str(), "The registrar confirmed it");
         assert_eq!(status.lead.drafts.len(), 1);

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, ReqId, Requirement, SectionId, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
+import { showReply } from "../../shared/reply";
 import { ConfirmButton } from "../../shared/ui/confirm";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { Field, SelectInput } from "../../shared/ui/field";
@@ -40,8 +41,8 @@ export function MoveRequirementPanel({
   const move = useMutation({
     mutationFn: (sent: { requirement: Requirement; to: Section }) =>
       api.moveRequirement({ tenderId, reqId: sent.requirement.req_id, toSectionId: sent.to.section_id }),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(["desk", tenderId], updated);
+    onSuccess: async (updated) => {
+      await showReply(queryClient, ["desk", tenderId], updated);
       setReqId(null);
       setSectionId(null);
       for (const queryKey of [

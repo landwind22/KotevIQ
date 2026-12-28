@@ -206,6 +206,36 @@ describe("Final Polish screen", () => {
     }
   });
 
+  it("uc_08_a_slow_read_from_before_a_decision_does_not_undo_it_on_the_screen", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let isSlow = false;
+      let arrive: () => void = () => undefined;
+      const late = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      await renderApp({
+        path: POLISH,
+        around: (transport) => async (command, args) => {
+          const reply = structuredClone(await transport(command, args));
+          if (command === "final_polish" && isSlow) await late;
+          return reply;
+        },
+      });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.type(await screen.findByLabelText("Reason for your decision"), "It answers the clause");
+      isSlow = true;
+      await vi.advanceTimersByTimeAsync(31_000);
+      await user.click(screen.getByRole("button", { name: "Accept insertion" }));
+      expect(await screen.findByRole("button", { name: "Take back the decision" })).toBeTruthy();
+      arrive();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(screen.getByRole("button", { name: "Take back the decision" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("an_16_displays_advisory_automation_hygiene_banner_for_rapid_accepts_and_high_overrides", async () => {
     const { world, now } = buildScenarioWorld("ready_go", "authority");
     world.finalPolish.automation_hygiene = {

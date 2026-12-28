@@ -7,6 +7,7 @@ import { CoreRefusal } from "../../bindings/api";
 import type { AuthorityDesk, FinalPolish, ReqId, SuggestionDraft, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { asLanguage, formatCount } from "../../shared/i18n/format";
+import { showReply } from "../../shared/reply";
 import { Button } from "../../shared/ui/button";
 import { Field, SelectInput } from "../../shared/ui/field";
 import { AiDraftIcon } from "../../shared/ui/icons";
@@ -77,7 +78,7 @@ export function DraftSuggestionPanel({
   const draft = useMutation({
     mutationKey,
     mutationFn: (wanted: Requirement) => api.draftSuggestion({ tenderId, reqId: wanted.req_id }),
-    onSuccess: ({ polish: updated }) => queryClient.setQueryData(["final-polish", tenderId], updated),
+    onSuccess: ({ polish: updated }) => showReply(queryClient, ["final-polish", tenderId], updated),
   });
   const last = useMutationState({
     filters: { mutationKey },

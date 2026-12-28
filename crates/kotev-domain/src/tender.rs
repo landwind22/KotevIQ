@@ -371,8 +371,11 @@ pub enum HandChangeKind {
     },
     ItemWaived {
         brief: NonEmptyText,
+        /// The lead had asked for the document by then.
+        was_requested: bool,
     },
     GateSet {
+        was_gate: bool,
         is_gate: bool,
     },
     /// The requirement went to another section, and the status that the old one had claimed went with nobody.
@@ -571,9 +574,16 @@ pub struct Approval {
     /// Blocking gaps the Authority knowingly released with (UC-09).
     pub acknowledged_gaps: BTreeSet<ReqId>,
     pub outputs: Vec<OutputFile>,
-    /// Empty for a release from before the event carried them, whatever `change_count` says.
+    /// Read it only where [`Self::lists_insertions`] says so.
     pub insertions: Vec<Insertion>,
     pub reviews: std::collections::BTreeMap<SectionId, ReviewDecision>,
+}
+
+impl Approval {
+    /// A release from before the event carried its insertions says only how many there are.
+    pub fn lists_insertions(&self) -> bool {
+        usize::try_from(self.change_count) == Ok(self.insertions.len())
+    }
 }
 
 #[cfg(test)]

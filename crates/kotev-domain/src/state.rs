@@ -506,9 +506,9 @@ impl TenderState {
             require_authority(author)?;
         }
         if let Some(req) = self.requirements.get_mut(&req_id) {
-            let (is_gate, reason) = (e.is_gate, e.reason.clone());
+            let (was_gate, is_gate, reason) = (req.is_gate(), e.is_gate, e.reason.clone());
             req.gate_ruling = Some(GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at });
-            self.note(author, at, e.req_id, HandChangeKind::GateSet { is_gate }, Some(&e.reason));
+            self.note(author, at, e.req_id, HandChangeKind::GateSet { was_gate, is_gate }, Some(&e.reason));
         }
         Ok(())
     }
@@ -785,9 +785,10 @@ impl TenderState {
         require_authority(author)?;
         self.open_item_managed_by(author, e.item_id)?;
         if let Some(item) = self.missing_items.get_mut(&e.item_id) {
+            let was_requested = item.status == MissingItemStatus::Requested;
             item.status = MissingItemStatus::Waived { reason: e.reason.clone(), waived_by: author.key_id };
             let (req_id, brief) = (item.req_id, item.brief.clone());
-            self.note(author, at, req_id, HandChangeKind::ItemWaived { brief }, Some(&e.reason));
+            self.note(author, at, req_id, HandChangeKind::ItemWaived { brief, was_requested }, Some(&e.reason));
         }
         Ok(())
     }

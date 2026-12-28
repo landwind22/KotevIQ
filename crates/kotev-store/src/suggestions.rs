@@ -10,7 +10,7 @@ use kotev_domain::ids::{KeyId, ReqId, SuggestionId, WorkpackId};
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{LeadInput, NonEmptyText, PageNo};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::{Store, audit, db, encoding_error};
 
@@ -148,97 +148,18 @@ impl Store {
 
     /// Loads every persisted suggestion for a tender's requirements, oldest first.
     pub fn suggestions_for_tender(&self, workpack_id: WorkpackId) -> PortResult<Vec<StoredSuggestion>> {
-        let tid = workpack_id.to_string();
+        self.with_read_conn(|conn| suggestions_in(conn, workpack_id))
+    }
+
+    /// The suggestions of a tender with every decision on them, as of one moment. Read one after the other, a
+    /// suggestion could stand there as accepted beside a decision that had been taken back.
+    pub fn suggestion_record(
+        &self,
+        workpack_id: WorkpackId,
+    ) -> PortResult<(Vec<StoredSuggestion>, Vec<SuggestionStep>)> {
         self.with_read_conn(|conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT suggestion_id, req_id, round, text, anchor, origin, checks, decision, decided_at
-                     FROM suggestion
-                     WHERE tender_id = ?1
-                     ORDER BY round, suggestion_id",
-                )
-                .map_err(db("list suggestions"))?;
-            let rows: Vec<SuggestionRow> = stmt
-                .query_map([&tid], |row| {
-                    Ok(SuggestionRow {
-                        sid: row.get(0)?,
-                        req_id: row.get(1)?,
-                        round: row.get(2)?,
-                        text: row.get(3)?,
-                        anchor: row.get(4)?,
-                        origin: row.get(5)?,
-                        checks_json: row.get(6)?,
-                        decision: row.get(7)?,
-                        decided_at: row.get(8)?,
-                    })
-                })
-                .map_err(db("list suggestions"))?
-                .collect::<Result<_, _>>()
-                .map_err(db("read a suggestion"))?;
-            if rows.is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut src_stmt = conn
-                .prepare_cached(
-                    "SELECT ss.suggestion_id, ss.source_ref, ss.page, ss.doc_date, ss.stale, ss.title, ss.passage
-                     FROM suggestion_source ss
-                     JOIN suggestion s ON s.suggestion_id = ss.suggestion_id
-                     WHERE s.tender_id = ?1
-                     ORDER BY ss.suggestion_id, ss.source_ref, ss.page",
-                )
-                .map_err(db("list suggestion sources"))?;
-            let mut sources_by_id: BTreeMap<String, Vec<SuggestionSource>> = BTreeMap::new();
-            let src_rows = src_stmt
-                .query_map([&tid], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<u32>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                    ))
-                })
-                .map_err(db("list suggestion sources"))?;
-            for src_row in src_rows {
-                let (sid, source_ref, page, doc_date, stale, title, passage) =
-                    src_row.map_err(db("read a suggestion source"))?;
-                sources_by_id.entry(sid).or_default().push(SuggestionSource {
-                    source_ref: NonEmptyText::new(&source_ref).map_err(|_| corrupt())?,
-                    title: title.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
-                    page: page.and_then(PageNo::new),
-                    doc_date: doc_date.as_deref().map(str::parse::<PlainDate>).transpose().map_err(|_| corrupt())?,
-                    stale: stale != 0,
-                    passage: passage.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
-                });
-            }
-            let mut out = Vec::with_capacity(rows.len());
-            for SuggestionRow { sid, req_id, round, text, anchor, origin, checks_json, decision, decided_at } in rows {
-                let sources = sources_by_id.remove(&sid).unwrap_or_default();
-                out.push(StoredSuggestion {
-                    suggestion_id: sid.parse().map_err(|_| corrupt())?,
-                    req_id: req_id.parse().map_err(|_| corrupt())?,
-                    round: u32::try_from(round).map_err(|_| corrupt())?,
-                    text: NonEmptyText::new(&text).map_err(|_| corrupt())?,
-                    anchor: NonEmptyText::new(&anchor).map_err(|_| corrupt())?,
-                    origin: match origin.as_str() {
-                        "own_record" => Origin::OwnRecord,
-                        "external" => Origin::External,
-                        _ => return Err(corrupt()),
-                    },
-                    checks: serde_json::from_str(&checks_json).map_err(|_| corrupt())?,
-                    decision: match decision.as_str() {
-                        "proposed" => SuggestionDecision::Proposed,
-                        "accepted" => SuggestionDecision::Accepted,
-                        "rejected" => SuggestionDecision::Rejected,
-                        _ => return Err(corrupt()),
-                    },
-                    decided_at: decided_at.map(UtcMillis::new).transpose().map_err(|_| corrupt())?,
-                    sources,
-                });
-            }
-            Ok(out)
+            let one_moment = conn.unchecked_transaction().map_err(db("read the suggestions"))?;
+            Ok((suggestions_in(&one_moment, workpack_id)?, steps_in(&one_moment, workpack_id)?))
         })
     }
 
@@ -289,31 +210,126 @@ impl Store {
 
     /// Every decision on the suggestions of a tender, the oldest first.
     pub fn suggestion_steps(&self, workpack_id: WorkpackId) -> PortResult<Vec<SuggestionStep>> {
-        self.with_read_conn(|conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT d.suggestion_id, d.decision, d.decided_at, d.decided_by, d.reason, d.lead
-                     FROM suggestion_decision d
-                     JOIN suggestion s ON s.suggestion_id = d.suggestion_id
-                     WHERE s.tender_id = ?1
-                     ORDER BY d.decision_no",
-                )
-                .map_err(db("list suggestion decisions"))?;
-            let rows = stmt
-                .query_map([workpack_id.to_string()], |row| {
-                    Ok(StepRow {
-                        sid: row.get(0)?,
-                        decision: row.get(1)?,
-                        decided_at: row.get(2)?,
-                        decided_by: row.get(3)?,
-                        reason: row.get(4)?,
-                        lead: row.get(5)?,
-                    })
-                })
-                .map_err(db("list suggestion decisions"))?;
-            rows.map(|row| step_of(&row.map_err(db("read a suggestion decision"))?)).collect()
-        })
+        self.with_read_conn(|conn| steps_in(conn, workpack_id))
     }
+}
+
+fn suggestions_in(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Vec<StoredSuggestion>> {
+    let tid = workpack_id.to_string();
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT suggestion_id, req_id, round, text, anchor, origin, checks, decision, decided_at
+             FROM suggestion
+             WHERE tender_id = ?1
+             ORDER BY round, suggestion_id",
+        )
+        .map_err(db("list suggestions"))?;
+    let rows: Vec<SuggestionRow> = stmt
+        .query_map([&tid], |row| {
+            Ok(SuggestionRow {
+                sid: row.get(0)?,
+                req_id: row.get(1)?,
+                round: row.get(2)?,
+                text: row.get(3)?,
+                anchor: row.get(4)?,
+                origin: row.get(5)?,
+                checks_json: row.get(6)?,
+                decision: row.get(7)?,
+                decided_at: row.get(8)?,
+            })
+        })
+        .map_err(db("list suggestions"))?
+        .collect::<Result<_, _>>()
+        .map_err(db("read a suggestion"))?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut src_stmt = conn
+        .prepare_cached(
+            "SELECT ss.suggestion_id, ss.source_ref, ss.page, ss.doc_date, ss.stale, ss.title, ss.passage
+             FROM suggestion_source ss
+             JOIN suggestion s ON s.suggestion_id = ss.suggestion_id
+             WHERE s.tender_id = ?1
+             ORDER BY ss.suggestion_id, ss.source_ref, ss.page",
+        )
+        .map_err(db("list suggestion sources"))?;
+    let mut sources_by_id: BTreeMap<String, Vec<SuggestionSource>> = BTreeMap::new();
+    let src_rows = src_stmt
+        .query_map([&tid], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<u32>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })
+        .map_err(db("list suggestion sources"))?;
+    for src_row in src_rows {
+        let (sid, source_ref, page, doc_date, stale, title, passage) =
+            src_row.map_err(db("read a suggestion source"))?;
+        sources_by_id.entry(sid).or_default().push(SuggestionSource {
+            source_ref: NonEmptyText::new(&source_ref).map_err(|_| corrupt())?,
+            title: title.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
+            page: page.and_then(PageNo::new),
+            doc_date: doc_date.as_deref().map(str::parse::<PlainDate>).transpose().map_err(|_| corrupt())?,
+            stale: stale != 0,
+            passage: passage.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
+        });
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for SuggestionRow { sid, req_id, round, text, anchor, origin, checks_json, decision, decided_at } in rows {
+        let sources = sources_by_id.remove(&sid).unwrap_or_default();
+        out.push(StoredSuggestion {
+            suggestion_id: sid.parse().map_err(|_| corrupt())?,
+            req_id: req_id.parse().map_err(|_| corrupt())?,
+            round: u32::try_from(round).map_err(|_| corrupt())?,
+            text: NonEmptyText::new(&text).map_err(|_| corrupt())?,
+            anchor: NonEmptyText::new(&anchor).map_err(|_| corrupt())?,
+            origin: match origin.as_str() {
+                "own_record" => Origin::OwnRecord,
+                "external" => Origin::External,
+                _ => return Err(corrupt()),
+            },
+            checks: serde_json::from_str(&checks_json).map_err(|_| corrupt())?,
+            decision: match decision.as_str() {
+                "proposed" => SuggestionDecision::Proposed,
+                "accepted" => SuggestionDecision::Accepted,
+                "rejected" => SuggestionDecision::Rejected,
+                _ => return Err(corrupt()),
+            },
+            decided_at: decided_at.map(UtcMillis::new).transpose().map_err(|_| corrupt())?,
+            sources,
+        });
+    }
+    Ok(out)
+}
+
+fn steps_in(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Vec<SuggestionStep>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT d.suggestion_id, d.decision, d.decided_at, d.decided_by, d.reason, d.lead
+             FROM suggestion_decision d
+             JOIN suggestion s ON s.suggestion_id = d.suggestion_id
+             WHERE s.tender_id = ?1
+             ORDER BY d.decision_no",
+        )
+        .map_err(db("list suggestion decisions"))?;
+    let rows = stmt
+        .query_map([workpack_id.to_string()], |row| {
+            Ok(StepRow {
+                sid: row.get(0)?,
+                decision: row.get(1)?,
+                decided_at: row.get(2)?,
+                decided_by: row.get(3)?,
+                reason: row.get(4)?,
+                lead: row.get(5)?,
+            })
+        })
+        .map_err(db("list suggestion decisions"))?;
+    rows.map(|row| step_of(&row.map_err(db("read a suggestion decision"))?)).collect()
 }
 
 type SourceKey<'a> = (&'a str, Option<u32>);

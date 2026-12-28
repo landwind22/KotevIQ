@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use kotev_app::ports::{AuditLog, OwnHistory as _, ReadinessCalculator, WorkPackStore};
+use kotev_app::service::MAX_PAYLOAD_BYTES;
 use kotev_app::{AppError, Notice, ReceiveReport};
 use kotev_domain::DomainError;
 use kotev_domain::audit::verify_chain;
 use kotev_domain::event::{
-    CriticalFlagSet, DocumentAdded, Draft, EventBody, OutcomeRecorded, RecordedEvent, RequirementsExtracted,
-    ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
+    CriticalFlagSet, DocumentAdded, Draft, EventBody, OutcomeRecorded, RecordedEvent, RequirementOverridden,
+    RequirementsExtracted, ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::ids::{EventId, KeyId, WorkpackId};
 use kotev_domain::readiness::{Band, TenderReadiness};
@@ -173,6 +174,24 @@ fn fr_95_a_condition_holds_for_the_state_and_the_time_of_the_event_or_nothing_is
     let events = pc.store.events(wp).unwrap();
     let event = events.iter().find(|event| Ok(event.meta.event_id) == written).unwrap();
     assert_eq!(Some(event.payload.written_at), *asked.lock().unwrap());
+}
+
+/// An event that no envelope can hold would stand at the head of the queue for ever, and no later one would leave.
+#[test]
+fn an_event_that_could_never_be_sent_is_refused_and_not_written() {
+    let world = scripted();
+    let (pcs, wp) = replay(&world);
+    let (pc, actor) = (&pcs[&world.authority], world.actor(world.authority));
+    let held = pc.store.events(wp).unwrap();
+    let req_id = *world.fold().state.requirements.keys().next().unwrap();
+    let set = |reason: &str| {
+        let reason = text(reason);
+        EventBody::RequirementOverridden(RequirementOverridden { req_id, status: RequirementStatus::Met, reason })
+    };
+    let refused = pc.service.execute(wp, &actor, set(&"x".repeat(MAX_PAYLOAD_BYTES)));
+    assert_eq!(refused, Err(AppError::TooLargeToSend));
+    assert_eq!(pc.store.events(wp).unwrap(), held);
+    pc.service.execute(wp, &actor, set("The registrar confirmed it")).unwrap();
 }
 
 #[test]

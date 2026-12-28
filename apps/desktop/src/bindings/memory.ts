@@ -18,12 +18,16 @@ import {
 import {
   decidedText,
   insertionsOf,
+  type LeadClaim,
   polishReply,
   recordChange,
+  recordClaim,
+  traceRelease,
   traceReply,
   traceSample,
   type WireChange,
   type WireFinalPolish,
+  wipeTracedSources,
 } from "./sample-trace";
 import type {
   AlertsDelivery,
@@ -83,6 +87,8 @@ export interface MemoryWorld {
   finalPolish: WireFinalPolish;
   /** Every change by hand, the newest first. */
   trace: WireChange[];
+  /** What the leads claimed, the oldest first. */
+  claims: LeadClaim[];
   alertsDelivery: WireAlertsDelivery;
   notificationSettings: {
     email: string | null;
@@ -623,6 +629,7 @@ export function sampleWorld(): MemoryWorld {
     readinessDetail: sampleReadinessDetail(ids, created),
     finalPolish: sampleFinalPolish(ids, theTender.title, requirements()),
     trace: [],
+    claims: [],
     alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
     notificationSettings: {
       email: null,
@@ -1269,14 +1276,19 @@ export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
       new_draft: false,
     })),
   };
+  traceRelease(world, releasedAt);
   for (const ws of Object.values(world.sections)) {
     ws.tender.status = "approved";
+    const before = ws.release?.insertions ?? [];
+    const insertions = insertionsOf(world, ws.section.department);
     ws.release = {
       ...release,
       approval_id: sampleApproval(round),
       change_count: suggestions.filter((s) => s.state === "accepted" || s.state === "released").length,
-      insertions: insertionsOf(world, ws.section.department),
-      left_out: [],
+      insertions,
+      left_out: before.filter(
+        (gone) => !insertions.some((kept) => kept.text === gone.text && kept.clause_ref === gone.clause_ref),
+      ),
       review: null,
     };
   }
@@ -1364,8 +1376,9 @@ function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | un
   if (!target) throw refusal("not_found");
   if (target.superseded !== null) throw refusal("refused");
   if (session.role === "bid_manager" && wordings.some((req) => req.gate_ruling !== null)) throw refusal("not_allowed");
+  const what = { kind: "gate_set" as const, was_gate: isGate(target), is_gate: isGateNow };
   target.gate_ruling = { is_gate: isGateNow, reason, ruled_by: session.key_id, ruled_at: SAMPLE_NOW };
-  recordChange(world, { reqId: target.req_id, what: { kind: "gate_set", is_gate: isGateNow }, reason, at: SAMPLE_NOW });
+  recordChange(world, { reqId: target.req_id, what, reason, at: SAMPLE_NOW });
   recomputeWorldReadiness(world);
   return desk;
 }
@@ -1432,6 +1445,7 @@ function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | 
   if (target.override_reason === null) {
     target.status = status;
   }
+  recordClaim(world, { ...target, status });
   recomputeWorldReadiness(world);
   return ownWorkspace(world, target.section_id);
 }
@@ -1450,6 +1464,7 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
   target.evidence = [...target.evidence, ev];
   if (validNew) {
     if (target.override_reason === null) target.status = "met";
+    recordClaim(world, { ...target, status: "met" });
     world.desk.missing_items = world.desk.missing_items.map((item) =>
       item.req_id === reqId && (item.status === "open" || item.status === "requested")
         ? { ...item, status: "resolved" as const, resolved_at: SAMPLE_NOW, evidence: ev }
@@ -1460,7 +1475,10 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
       (target.status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) ||
       target.status === "extracted" ||
       target.status === "assigned";
-    if (needsFallback) target.status = "in_progress";
+    if (needsFallback) {
+      target.status = "in_progress";
+      recordClaim(world, target);
+    }
   }
   recomputeWorldReadiness(world);
   return ownWorkspace(world, target.section_id);
@@ -1512,8 +1530,9 @@ function handleWaiveMissingItem(world: MemoryWorld, args: Record<string, unknown
   const reason = String(args?.reason ?? "").trim();
   if (!reason) throw refusal("invalid");
   const { key_id } = world.session;
-  const { req_id, brief } = changeOpenItem(world, args?.itemId, (item) => item);
-  recordChange(world, { reqId: req_id, what: { kind: "item_waived", brief }, reason, at: SAMPLE_NOW });
+  const { req_id, brief, status } = changeOpenItem(world, args?.itemId, (item) => item);
+  const what = { kind: "item_waived" as const, brief, was_requested: status === "requested" };
+  recordChange(world, { reqId: req_id, what, reason, at: SAMPLE_NOW });
   return changeOpenItem(world, args?.itemId, (item) => ({ ...item, status: "waived", reason, waived_by: key_id }));
 }
 
@@ -3062,6 +3081,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         }));
       }
       relabelSources(world, () => "unknown");
+      wipeTracedSources(world);
       return true;
     },
     pinned_authority_code: () => directoryOf(world).authority_code,

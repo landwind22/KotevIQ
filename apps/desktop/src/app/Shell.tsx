@@ -18,6 +18,7 @@ import { useApi, useNow, useSampleController, useSession } from "../shared/core"
 import { rememberLanguage } from "../shared/i18n";
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
+import { showReply } from "../shared/reply";
 import { Button } from "../shared/ui/button";
 import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
@@ -38,9 +39,9 @@ function SyncIndicator() {
   const { data } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus(), refetchInterval: 30_000 });
   const syncMutation = useMutation({
     mutationFn: () => api.syncWorkpack(),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setSyncError(null);
-      queryClient.setQueryData(["sync"], result.sync);
+      await showReply(queryClient, ["sync"], result.sync);
       // A pull can change any screen, so every reply but this one is read again.
       void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "sync" });
       setSyncNotice(
