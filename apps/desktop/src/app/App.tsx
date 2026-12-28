@@ -32,7 +32,15 @@ export function App({ api, language = "en", history, clock, sample, onMissingKey
       queryCache: new QueryCache({ onError }),
       mutationCache: new MutationCache({ onError }),
       defaultOptions: {
-        queries: { retry: false, staleTime: 10_000, refetchOnReconnect: false, refetchOnWindowFocus: false },
+        // The core runs on this PC. The library would hold every command back while the PC has no network.
+        queries: {
+          networkMode: "always",
+          retry: false,
+          staleTime: 10_000,
+          refetchOnReconnect: false,
+          refetchOnWindowFocus: false,
+        },
+        mutations: { networkMode: "always" },
       },
     });
     appRouter = createAppRouter({ api, queryClient }, history);
