@@ -576,10 +576,17 @@ pub struct Approval {
     pub outputs: Vec<OutputFile>,
     /// Read it only where [`Self::lists_insertions`] says so.
     pub insertions: Vec<Insertion>,
+    /// The section that the clause of each insertion stood in at the release. It can move once the bid is sent back.
+    pub inserted_in: std::collections::BTreeMap<ReqId, SectionId>,
     pub reviews: std::collections::BTreeMap<SectionId, ReviewDecision>,
 }
 
 impl Approval {
+    /// The insertions that the lead of `section_id` was asked about.
+    pub fn insertions_of(&self, section_id: SectionId) -> impl Iterator<Item = &Insertion> {
+        self.insertions.iter().filter(move |made| self.inserted_in.get(&made.req_id) == Some(&section_id))
+    }
+
     /// A release from before the event carried its insertions says only how many there are.
     pub fn lists_insertions(&self) -> bool {
         usize::try_from(self.change_count) == Ok(self.insertions.len())

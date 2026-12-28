@@ -5,20 +5,23 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender, released_text,
-    requirements_of,
+    NextTime, Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender,
+    released_text, requirements_of, started_with,
 };
-use kotev_desktop::ErrorCode;
 use kotev_desktop::change_trace::{ChangeTraceView, LeadPassage, TracedChangeView, TracedWhat};
-use kotev_desktop::release_review::DecidedWith;
-use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish};
+use kotev_desktop::release_review::{DecidedWith, OwnReleaseView};
+use kotev_desktop::{App, ErrorCode};
+use kotev_domain::event::{
+    ApprovalReleased, DocumentAdded, EventBody, ImportedForPolish, RequirementsExtracted, Superseded,
+};
 use kotev_domain::ids::{DocId, ReqId, SectionId, SuggestionId, WorkpackId};
 use kotev_domain::org::Department;
 use kotev_domain::suggestion::{Checks, Insertion, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{PageNo, RequirementStatus};
-use kotev_testkit::fixtures::{date, id, text, ts};
+use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, RequirementStatus, Supersession, TenderStatus};
+use kotev_testkit::fixtures::{date, id, sha, text, ts};
 
 const INSERTED: &str = "We hold ISO 45001 certificate HS-4471.";
 const WHY: &str = "The draft names no certificate number";
@@ -237,6 +240,98 @@ fn uc_10_a_decision_here_never_shares_its_time_with_one_that_another_pc_released
     propose(&team.authority, wp, req_id, id(930));
     authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
     assert_eq!(decisions(&team.authority, wp), [("accepted", None), ("accepted", Some(1))]);
+}
+
+/// The sync of the window takes in an addendum after the round has begun and before the release is written.
+#[test]
+fn uc_10_a_release_holds_no_text_for_a_clause_that_an_addendum_withdrew_meanwhile() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let clauses = requirements_of(&team.hse_lead, hse_section());
+    let req_id = clauses.iter().find(|req| !req.is_gate()).unwrap().req_id;
+    team.sync_all();
+    propose(&team.authority, wp, req_id, id(930));
+    team.authority.app().decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(&team, wp);
+    team.sync_all();
+    team.authority.app = None;
+    let clock = NextTime::at("2027-02-10T09:00:00Z");
+    let authority = started_with(&team.authority, &clock);
+    authority.sync().unwrap();
+    let bid_manager = team.bid_manager.app_arc();
+    let withdraw = Box::new(move || {
+        let addendum = DocumentAdded {
+            doc_id: id(71),
+            file_name: text("Addendum 1.pdf"),
+            sha256: sha(71),
+            pages: Some(1),
+            kind: DocKind::Addendum { addendum_no: 1 },
+            readability: ReadabilityReport::default(),
+        };
+        bid_manager.execute(wp, EventBody::DocumentAdded(addendum)).unwrap();
+        let superseded = vec![Superseded { req_id, by: Supersession::Withdrawn }];
+        let gone = RequirementsExtracted { doc_id: id(71), requirements: Vec::new(), superseded };
+        bid_manager.execute(wp, EventBody::RequirementsExtracted(gone)).unwrap();
+        bid_manager.sync().unwrap();
+    });
+    once_the_round_began(&clock, &authority, wp, withdraw);
+
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::Refused);
+    let polish = authority.final_polish(wp).unwrap();
+    assert_eq!((polish.tender_status, polish.ready), (TenderStatus::WithAuthority, true));
+    assert_eq!(authority.release_bid(wp).unwrap().tender_status, TenderStatus::Approved);
+    authority.sync().unwrap();
+    team.hse_lead.app().sync().unwrap();
+    assert_eq!(release_of(&team.hse_lead, wp).insertions, Some(Vec::new()));
+}
+
+/// A lead reads what became of the texts that they were asked about, wherever the clause stands by then.
+#[test]
+fn c_11_a_text_that_is_left_out_is_told_to_the_lead_who_had_it_in_the_release_before() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let clauses = requirements_of(&team.hse_lead, hse_section());
+    let req_id = clauses.iter().find(|req| !req.is_gate()).unwrap().req_id;
+    team.sync_all();
+    let authority = team.authority.app();
+    propose(&team.authority, wp, req_id, id(930));
+    authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(&team, wp);
+    authority.release_bid(wp).unwrap();
+    team.sync_all();
+    let texts = |pc: &Pc| {
+        let release = release_of(pc, wp);
+        (release.insertions.unwrap().len(), release.left_out.len())
+    };
+    assert_eq!((texts(&team.hse_lead), texts(&team.finance_lead)), ((1, 0), (0, 0)));
+
+    let released = release_of(&team.hse_lead, wp);
+    team.hse_lead.app().review_release(wp, hse_section(), released.approval_id, false).unwrap();
+    team.sync_all();
+    authority.move_requirement(wp, req_id, finance_section()).unwrap();
+    team.sync_all();
+    assert_eq!((texts(&team.hse_lead), texts(&team.finance_lead)), ((1, 0), (0, 0)), "that release is as it was");
+    authority.take_back_suggestion(wp, id(930)).unwrap();
+    make_ready(&team, wp);
+    authority.release_bid(wp).unwrap();
+    team.sync_all();
+    assert_eq!((texts(&team.hse_lead), texts(&team.finance_lead)), ((0, 1), (0, 0)));
+}
+
+/// Does something the first time that somebody asks for the time after the round of a release has begun, and syncs.
+fn once_the_round_began(clock: &Arc<NextTime>, app: &Arc<App>, wp: WorkpackId, does: Box<dyn FnOnce() + Send>) {
+    let (again, window) = (clock.clone(), app.clone());
+    clock.then(move || {
+        if window.final_polish(wp).unwrap().tender_status != TenderStatus::WithAuthority {
+            return once_the_round_began(&again, &window, wp, does);
+        }
+        does();
+        window.sync().unwrap();
+    });
+}
+
+fn release_of(pc: &Pc, wp: WorkpackId) -> OwnReleaseView {
+    pc.app().my_section(wp, None).unwrap().release.unwrap()
 }
 
 /// An older build of the app wrote down only how many texts a release holds.

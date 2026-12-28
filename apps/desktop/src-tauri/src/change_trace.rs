@@ -21,6 +21,8 @@ use crate::lead_passage::DraftParts;
 use crate::views::person;
 
 const CORRUPT: CommandError = CommandError::new(ErrorCode::Corrupt);
+const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 
@@ -240,16 +242,16 @@ struct Made<'a> {
     lead: Option<LeadInput>,
 }
 
-/// The texts that a release holds and the one after it does not, with the later release. A text stays also where an
+/// The texts that a release holds and the one after it does not, between the two releases. A text stays also where an
 /// addendum worded its clause anew.
-pub(crate) fn left_out(state: &TenderState) -> impl Iterator<Item = (&Approval, &Insertion)> {
+pub(crate) fn left_out(state: &TenderState) -> impl Iterator<Item = (&Approval, &Insertion, &Approval)> {
     let pairs = state.approvals.iter().zip(state.approvals.iter().skip(1));
     pairs.filter(|(_, after)| after.lists_insertions()).flat_map(|(before, after)| {
         let clause = |made: &Insertion| state.successor_of(made.req_id);
         let stays = move |made: &Insertion| {
             after.insertions.iter().any(|kept| kept.text == made.text && clause(kept) == clause(made))
         };
-        before.insertions.iter().filter(move |made| !stays(made)).map(move |made| (after, made))
+        before.insertions.iter().filter(move |made| !stays(made)).map(move |made| (before, made, after))
     })
 }
 
@@ -358,7 +360,7 @@ impl App {
             let made = Made { by: Some(by), at, reason: insertion.reason.as_ref(), lead: insertion.lead };
             changes.extend(leads.change(req_id, what, &made)?);
         }
-        for (after, insertion) in left_out(&state) {
+        for (_, insertion, after) in left_out(&state) {
             let here = accepted_here.get(&(insertion.req_id, insertion.accepted_at));
             if here.is_some_and(|suggestion_id| taken_back.contains(suggestion_id)) {
                 continue;
@@ -414,5 +416,44 @@ impl App {
             })
         });
         insertions.collect()
+    }
+}
+
+/// The most that the insertions of one release may say. The rest of its event fits beside them.
+const MAX_INSERTED_BYTES: usize = 5 * 1024 * 1024;
+const _: () = assert!(MAX_INSERTED_BYTES + 512 * 1024 < kotev_app::service::MAX_PAYLOAD_BYTES);
+
+/// Whether a release can carry these texts. Asked before the round begins, because no lead can write from then on.
+pub(crate) fn can_carry(insertions: &[Insertion]) -> Result<(), CommandError> {
+    // An older build accepted a text without asking why. The Authority accepts it again and says so.
+    if insertions.iter().any(|made| made.reason.is_none()) {
+        return Err(REFUSED);
+    }
+    let said = serde_json::to_vec(insertions).map_err(|_| INVALID)?;
+    if said.len() > MAX_INSERTED_BYTES { Err(INVALID) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use kotev_testkit::fixtures::{id, text, ts};
+
+    use super::*;
+
+    #[test]
+    fn uc_10_a_release_carries_no_text_without_a_reason_and_no_more_than_one_event_can_hold() {
+        let made = |reason: Option<&str>| Insertion {
+            req_id: id(1),
+            text: text("We hold ISO 45001."),
+            origin: Origin::OwnRecord,
+            reason: reason.map(text),
+            accepted_at: ts("2027-02-01T09:00:00Z"),
+            lead: None,
+        };
+        let explained = made(Some("The draft names no certificate"));
+        assert_eq!(can_carry(std::slice::from_ref(&explained)), Ok(()));
+        assert_eq!(can_carry(&[explained.clone(), made(None)]), Err(REFUSED));
+        let long = made(Some(&"x".repeat(MAX_INSERTED_BYTES / 2)));
+        assert_eq!(can_carry(std::slice::from_ref(&long)), Ok(()));
+        assert_eq!(can_carry(&[explained, long.clone(), long]), Err(INVALID));
     }
 }

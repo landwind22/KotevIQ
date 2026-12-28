@@ -1385,7 +1385,9 @@ function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | un
 
 function handleReleaseBid(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
-  if (!world.finalPolish.ready) throw refusal("refused");
+  const isUnexplained = (item: MemoryWorld["finalPolish"]["suggestions"][number]) =>
+    item.state === "accepted" && !item.decided?.reason;
+  if (!world.finalPolish.ready || world.finalPolish.suggestions.some(isUnexplained)) throw refusal("refused");
   releaseSampleBid(world);
   world.finalPolish.bid_pack = {
     file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,

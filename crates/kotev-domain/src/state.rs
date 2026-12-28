@@ -19,6 +19,7 @@ use crate::gates::MandatoryComponents;
 use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, VersionId, WorkpackId};
 use crate::org::{Actor, Role};
 use crate::readiness::ReleaseRule;
+use crate::suggestion::Insertion;
 use crate::tender::{
     Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, GateRuling, HandChange, HandChangeKind,
     LeadClaim, LeadDraft, LeadInput, Milestone, MissingItem, MissingItemStatus, NonEmptyText, Outcome, Requirement,
@@ -885,9 +886,9 @@ impl TenderState {
         if !self.blocking_gaps(self.today(at)).is_subset(&e.acknowledged_gaps) {
             return Err(DomainError::GapsNotAcknowledged);
         }
-        if e.insertions.iter().any(|insertion| !self.requirements.contains_key(&insertion.req_id)) {
-            return Err(DomainError::UnknownReference);
-        }
+        let stands_in = |made: &Insertion| Some((made.req_id, self.requirements.get(&made.req_id)?.section_id));
+        let inserted_in =
+            e.insertions.iter().map(stands_in).collect::<Option<_>>().ok_or(DomainError::UnknownReference)?;
         self.approvals.push(Approval {
             approval_id: e.approval_id,
             round: e.round,
@@ -898,6 +899,7 @@ impl TenderState {
             acknowledged_gaps: e.acknowledged_gaps.clone(),
             outputs: e.outputs.clone(),
             insertions: e.insertions.clone(),
+            inserted_in,
             reviews: BTreeMap::new(),
         });
         self.round_in_progress = None;

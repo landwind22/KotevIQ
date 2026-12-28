@@ -38,8 +38,9 @@ Before this decision, an accepted text kept its source and the time of the decis
    the reason and the latest draft of the lead. The lead reads the insertions of the own section beside the question
    whether to accept the release, and the texts that the release before it held and this one does not. When an addendum
    words a clause anew, the next release goes without the text until the Authority accepts one for the new words. The
-   same text, accepted again, counts as kept. The screen of another lead shows only how many insertions there are
-   (C-11). Their PC holds the event, as it holds every event of the tender.
+   same text, accepted again, counts as kept. A clause can move to another section between two rounds. The lead who had
+   the text in the release before is told that it was left out. The screen of another lead shows only how many
+   insertions there are (C-11). Their PC holds the event, as it holds every event of the tender.
 5. **One list holds every change by hand.** It also shows each status, waiver and gate that somebody set, with the
    value before it, and each clause that moved to another section after its lead had written or the Authority had set
    its status, because the move drops the status. The Authority and the Bid Manager open the list on the Readiness
@@ -53,7 +54,11 @@ Before this decision, an accepted text kept its source and the time of the decis
 7. **The bid pack holds nothing of this.** A reason can say what the bid lacks, and the client must not read it.
 8. **A decision and its audit entry are stored together or not at all.** This closes G-34.
 9. **An event that is too large to send is refused before it is written.** Without this, a release with very long
-   reasons would stand at the head of the queue, and nothing after it would leave the PC.
+   reasons would stand at the head of the queue, and nothing after it would leave the PC. The texts of a release are
+   measured before its round begins, because no lead can write from then on.
+10. **A release holds the bid that it was put together from.** When a sync takes in an addendum, a move or a draft in
+    between, the app refuses to release, reads the bid again, and the Authority presses once more. It also refuses while
+    an accepted text has no reason, as one from an older build can.
 
 ### Consequences
 
@@ -74,6 +79,10 @@ Before this decision, an accepted text kept its source and the time of the decis
   looks like one of a table of contents is quoted only where no other part of the draft comes close.
 - Bad: the app knows which draft was the latest one, and not whether the Authority read it. The texts of the interface
   say no more than that.
+- Bad: beside a change, an older draft shows the status that counts for it today. When a lead works on two PCs at once,
+  a status from the second one can appear there although nobody had it at the time. The latest draft is exact.
+- Bad: the texts that the Authority rejected or took back stay on that PC, and so does who accepted a text before its
+  release. They do not move to a new PC of the Authority (G-38).
 - Bad: the Bid Manager learns of a text with the release, and not when the Authority accepts it.
 - Bad: the text and the reason of an insertion reach the PC of every lead, because one key seals the events of a tender.
   C-11 decides here what a screen shows, and not what a PC could decrypt.

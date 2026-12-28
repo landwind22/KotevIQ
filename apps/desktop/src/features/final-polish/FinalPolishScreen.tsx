@@ -433,12 +433,12 @@ function ReleaseBar({
   const approved =
     !sentBack &&
     (polish.tender_status === "approved" || polish.tender_status === "submitted" || polish.bid_pack !== null);
-  const failureMessage =
-    error === null
-      ? null
-      : error instanceof CoreRefusal && error.code === "unavailable"
-        ? t("polish.releaseUnavailable")
-        : t("polish.releaseFailed");
+  const code = error instanceof CoreRefusal ? error.code : null;
+  let failureMessage = error === null ? null : t("polish.releaseFailed");
+  if (code === "unavailable") failureMessage = t("polish.releaseUnavailable");
+  if (code === "invalid") failureMessage = t("polish.releaseTooLong");
+  // Accepted in a version of the app that did not ask why. The core releases no text without a reason.
+  const unexplained = polish.suggestions.filter((s) => s.state === "accepted" && !s.decided?.reason);
   /** The bid pack will not hold these. */
   const withoutDraft = desk.sections.filter((s) => s.versions.length === 0).map((s) => s.department);
 
@@ -453,7 +453,7 @@ function ReleaseBar({
           })}
           confirmLabel={t("polish.releaseConfirmButton")}
           onConfirm={onRelease}
-          disabled={approved || !polish.ready || busy}
+          disabled={approved || !polish.ready || unexplained.length > 0 || busy}
         >
           <LockIcon />
           {t("polish.releaseButton")}
@@ -477,6 +477,18 @@ function ReleaseBar({
         <p className="flex max-w-[var(--prose-measure)] items-start gap-2 text-mid text-sm">
           <AlertIcon />
           {t("polish.releaseNotInTender", { names: formatNames(polish.not_in_tender, lng) })}
+        </p>
+      )}
+      {!approved && unexplained.length > 0 && (
+        <p className="flex max-w-[var(--prose-measure)] items-start gap-2 font-medium text-nogo text-sm">
+          <BlockedIcon />
+          {t("polish.releaseUnexplained", {
+            count: unexplained.length,
+            clauses: formatNames(
+              unexplained.map((s) => s.clause_ref ?? "?"),
+              lng,
+            ),
+          })}
         </p>
       )}
       {!approved && withoutDraft.length > 0 && (
@@ -583,6 +595,11 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       if (updated.tender_status === "approved" || updated.tender_status === "submitted") {
         setAnnouncement(t("polish.announced.released"));
       }
+    },
+    // The core refuses also what changed since the screen was read.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
     },
   });
 

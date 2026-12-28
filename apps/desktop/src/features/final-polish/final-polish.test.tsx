@@ -152,6 +152,49 @@ describe("Final Polish screen", () => {
     expect(within(release).getByText(/No draft is published for .*HSE.*The bid pack will not hold it\./)).toBeTruthy();
   });
 
+  it("uc_10_a_text_without_a_reason_holds_the_release_until_it_is_accepted_with_one", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const accepted = world.finalPolish.suggestions.find((s) => s.state === "accepted");
+    if (!accepted?.decided) throw new Error("fixture changed");
+    accepted.decided.reason = null;
+    const { core } = await renderApp({ world, now, path: POLISH });
+    await expect(core.transport("release_bid", { tenderId: ids.tender })).rejects.toMatchObject({ code: "refused" });
+    const release = within(await screen.findByRole("region", { name: "Release the bid" }));
+    const notice = `The accepted text for clause ${accepted.clause_ref} has no reason`;
+    expect(release.getByText(new RegExp(notice))).toBeTruthy();
+    const button = () => release.getByRole("button", { name: "Approve & Release bid" });
+    expect(button().hasAttribute("disabled")).toBe(true);
+    await expectNoAxeViolations();
+
+    await user.click(screen.getByRole("button", { name: new RegExp(accepted.anchor) }));
+    await user.click(await screen.findByRole("button", { name: "Take back the decision" }));
+    await waitFor(() => expect(button().hasAttribute("disabled")).toBe(false));
+    expect(release.queryByText(new RegExp(notice))).toBeNull();
+  });
+
+  it.each([
+    ["invalid", /too long to send together/],
+    ["refused", /something in the bid changed meanwhile/],
+  ])("uc_10_a_release_that_the_core_refuses_as_%s_says_what_to_do_and_reads_the_bid_again", async (code, says) => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const { core } = await renderApp({
+      path: POLISH,
+      world,
+      now,
+      around: (transport) => (command, args) =>
+        command === "release_bid" ? Promise.reject({ code, message: "" }) : transport(command, args),
+    });
+    const release = within(await screen.findByRole("region", { name: "Release the bid" }));
+    const reads = () => core.calls.filter((call) => call.command === "final_polish").length;
+    const before = reads();
+    await user.click(release.getByRole("button", { name: "Approve & Release bid" }));
+    await answer(user, "Release the bid");
+    expect(await release.findByText(says)).toBeTruthy();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+
   it("uc_10_the_authority_sees_who_has_answered_and_releases_again_after_a_section_came_back", async () => {
     const user = userEvent.setup();
     const { world, now } = buildScenarioWorld("ready_go", "authority");

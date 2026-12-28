@@ -159,7 +159,19 @@
     "released_at": 1801569600000,
     "change_count": 0,
     "insertions": [],
-    "left_out": [],
+    "left_out": [
+      {
+        "clause_ref": "6.1",
+        "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+        "text": "Our ISO 45001 occupational health and safety certificate is valid through 2030.",
+        "origin": "own_record",
+        "reason": "The draft leaves the date of expiry open",
+        "decided_with": {
+          "kind": "draft",
+          "seq": 1
+        }
+      }
+    ],
     "review": null
   }
 }

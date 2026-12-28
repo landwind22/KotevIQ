@@ -41,7 +41,7 @@ use crate::analytics::{
 use crate::app::{App, SyncReport};
 use crate::bid_pack::BidPackView;
 use crate::bid_rules::{BidRulesView, not_in_tender};
-use crate::change_trace::LeadInputView;
+use crate::change_trace::{LeadInputView, can_carry};
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
 use crate::organisation_names::{FileOwnership, ownership_code};
@@ -912,6 +912,17 @@ impl App {
         self.final_polish(tender_id)
     }
 
+    /// The accepted texts that go into the bid. One for a clause that an addendum replaced stays out.
+    fn accepted_texts(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+    ) -> Result<Vec<kotev_store::StoredSuggestion>, CommandError> {
+        let mut stored = self.store.suggestions_for_tender(tender_id)?;
+        stored.retain(|s| s.decision == SuggestionDecision::Accepted && clause_stands(state, s.req_id));
+        Ok(stored)
+    }
+
     /// Releases the bid once every mandatory gate is closed and the score reaches the rule of the bid (C-10, FR-21, FR-35, FR-36, FR-41, UC-09, E-04).
     pub fn release_bid(&self, tender_id: WorkpackId) -> Result<FinalPolishView, CommandError> {
         if !self.actor()?.is_authority() {
@@ -921,8 +932,6 @@ impl App {
         // sync can take something in while this runs, so the rule is asked again of the state that each event is added
         // to, at the time of the event.
         let actor = self.actor_after_first_pull(tender_id)?;
-        let write =
-            |body| self.service.execute_when(tender_id, &actor, body, &|state, at| readiness_at(state, at).ready);
         let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         if !self.readiness(&state).ready {
@@ -931,18 +940,15 @@ impl App {
         let round = state
             .round_in_progress
             .map_or_else(|| state.approvals.iter().map(|a| a.round).max().unwrap_or(0).saturating_add(1), |r| r.round);
+        can_carry(&self.insertions(tender_id, &self.accepted_texts(tender_id, &state)?)?)?;
         if state.round_in_progress.is_none() {
-            write(EventBody::ImportedForPolish(ImportedForPolish { round }))?;
+            let import = EventBody::ImportedForPolish(ImportedForPolish { round });
+            self.service.execute_when(tender_id, &actor, import, &|state, at| readiness_at(state, at).ready)?;
         }
         // From the import on no lead changes a section, so the bid is put together from what stands now.
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.as_ref().ok_or(NOT_FOUND)?;
-        let accepted: Vec<_> = self
-            .store
-            .suggestions_for_tender(tender_id)?
-            .into_iter()
-            .filter(|s| s.decision == SuggestionDecision::Accepted && clause_stands(&state, s.req_id))
-            .collect();
+        let accepted = self.accepted_texts(tender_id, &state)?;
         let now = self.clock.now();
         let title = tender.title.as_str();
         let pack = self.assemble_bid_pack(tender_id, &state, title, round, &accepted)?;
@@ -952,14 +958,18 @@ impl App {
         let approval_id = self.ids.next().into();
         let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
         let insertions = self.insertions(tender_id, &accepted)?;
-        write(EventBody::ApprovalReleased(ApprovalReleased {
+        let release = EventBody::ApprovalReleased(ApprovalReleased {
             approval_id,
             round,
             change_count,
             acknowledged_gaps: BTreeSet::new(),
             outputs,
             insertions,
-        }))?;
+        });
+        // An addendum can replace a clause, or somebody move one, since the bid was put together.
+        let is_the_same = |now: &TenderState| now.requirements == state.requirements && now.sections == state.sections;
+        self.service
+            .execute_when(tender_id, &actor, release, &|now, at| is_the_same(now) && readiness_at(now, at).ready)?;
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),

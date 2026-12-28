@@ -85,19 +85,21 @@ pub(crate) fn own_release(state: &TenderState, section_id: SectionId) -> Option<
         round: approval.round,
         released_at: approval.approved_at,
         change_count: approval.change_count,
-        insertions: approval
-            .lists_insertions()
-            .then(|| approval.insertions.iter().filter_map(|made| own_insertion(state, section_id, made)).collect()),
+        insertions: approval.lists_insertions().then(|| {
+            approval.insertions_of(section_id).filter_map(|made| own_insertion(state, section_id, made)).collect()
+        }),
         left_out: left_out(state)
-            .filter(|(after, _)| after.approval_id == approval.approval_id)
-            .filter_map(|(_, made)| own_insertion(state, section_id, made))
+            .filter(|(before, made, after)| {
+                after.approval_id == approval.approval_id && before.inserted_in.get(&made.req_id) == Some(&section_id)
+            })
+            .filter_map(|(_, made, _)| own_insertion(state, section_id, made))
             .collect(),
         review: approval.reviews.get(&section_id).copied(),
     })
 }
 
 fn own_insertion(state: &TenderState, section_id: SectionId, made: &Insertion) -> Option<OwnInsertionView> {
-    let req = state.requirements.get(&made.req_id).filter(|req| req.section_id == section_id)?;
+    let req = state.requirements.get(&made.req_id)?;
     let versions = &state.sections.get(&section_id)?.versions;
     Some(OwnInsertionView {
         clause_ref: req.clause_ref.clone(),
