@@ -118,7 +118,11 @@ KOTEV_SIA_SECRET_KEY=...
 Open the ngrok HTTPS URL in Chromium, Edge, or Safari and click **Install KotevIQ** in the address
 bar (or **Add to Home Screen** on mobile). The service worker caches only static UI shell assets,
 restricts offline navigation fallbacks to `request.mode === "navigate"`, and bypasses `/v1/*`,
-`/healthz`, and `/metrics`.
+`/healthz`, and `/metrics`. It never keeps the notice that ngrok shows before the first visit.
+
+After you replace the `web` image, a tab that is still open runs the version from before. The files of its screens are
+gone from the server, so opening a screen for the first time reloads the page once and shows that screen in the new
+version. The sample data starts afresh with the reload.
 
 The `web` image holds a gzip copy of each script and style sheet, made when the image is built, and
 sends it to browsers that accept gzip. To check a running gateway, look for `Content-Encoding: gzip`:
