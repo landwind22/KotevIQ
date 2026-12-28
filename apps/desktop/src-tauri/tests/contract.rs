@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender,
-    requirements_of, tender_id,
+    Pc, Team, answer, finance_section, gate, hse_section, index_files, indexed_certificate, make_ready, offer,
+    open_tender, requirements_of, tender_id,
 };
 use kotev_desktop::change_trace::TracedWhat;
 use kotev_desktop::doubts::Finding as Found;
@@ -186,7 +186,20 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     team.sync_all();
     views.push(("my_section_without_a_text", pretty(&lead.my_section(tender_id(), None).unwrap())));
     views.extend(views_of_doubts(&team));
+    views.push(("offered_passages", offered_passages()));
     views
+}
+
+/// The Bid Manager offers a certificate that names the organisation.
+fn offered_passages() -> String {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    team.sync_all();
+    let certificate = [("iso-45001.txt", "ISO 45001 certificate HS-4471 of Kestrel Marine, issued by Bureau Veritas.")];
+    index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &certificate);
+    offer(&team, workpack_id, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    pretty(&team.authority.app().offers(workpack_id).unwrap())
 }
 
 /// The Bid Manager calls something wrong.
@@ -238,6 +251,7 @@ fn checked_suggestion(req_id: ReqId, source_ref: NonEmptyText) -> Suggestion {
             passage: Some(text(
                 "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
             )),
+            offered_by: None,
         }],
     );
     suggestion
@@ -471,6 +485,7 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
                 stale: false,
                 title: None,
                 passage: None,
+                offered_by: None,
             },
             SuggestionSource {
                 source_ref: certificate,
@@ -479,6 +494,7 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
                 stale: false,
                 title: None,
                 passage: None,
+                offered_by: None,
             },
         ],
     );

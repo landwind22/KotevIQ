@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kotev_domain::ids::{
-    ApprovalId, DeviceId, DocId, DoubtId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, VersionId,
+    ApprovalId, DeviceId, DocId, DoubtId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, Uuid7, VersionId,
     WorkpackId,
 };
 use kotev_domain::learning::LossReason;
@@ -404,6 +404,37 @@ async fn pilot_metrics(core: State<'_, Core>, tender_id: String) -> Result<WireR
 async fn heritage_search(core: State<'_, Core>, tender_id: String, query: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     on_core(core, move |app| app.heritage_search(tender_id, &query)).await
+}
+
+#[tauri::command]
+async fn offered_passages(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core_passive(core, move |app| app.offers(tender_id)).await
+}
+
+/// `content_hash` and `passage_hash` name a passage that `heritage_search` found.
+#[tauri::command]
+async fn offer_passage(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    content_hash: String,
+    passage_hash: String,
+    note: Option<String>,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let content = Sha256Hex::parse(&content_hash).map_err(|_| INVALID)?;
+    let passage = Sha256Hex::parse(&passage_hash).map_err(|_| INVALID)?;
+    let note = note.as_deref().map(NonEmptyText::new).transpose().map_err(|_| INVALID)?;
+    on_core(core, move |app| app.offer_passage(tender_id, req_id, &content, &passage, note)).await
+}
+
+#[tauri::command]
+async fn withdraw_offer(core: State<'_, Core>, tender_id: String, offer_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let offer_id: Uuid7 = parse(&offer_id)?;
+    on_core(core, move |app| app.withdraw_offer(tender_id, offer_id)).await
 }
 
 fn parse_req_status(value: &str) -> Result<RequirementStatus, CommandError> {
@@ -1644,6 +1675,9 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         save_notification_settings,
         pilot_metrics,
         heritage_search,
+        offered_passages,
+        offer_passage,
+        withdraw_offer,
         update_requirement_status,
         attach_evidence,
         log_missing_item,
@@ -1895,6 +1929,9 @@ mod tests {
             "draft_suggestion",
             "take_back_suggestion",
             "change_trace",
+            "offered_passages",
+            "offer_passage",
+            "withdraw_offer",
         ] {
             assert!(ts.contains(command), "{command}");
         }

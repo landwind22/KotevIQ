@@ -287,6 +287,8 @@ impl App {
         } else {
             let _ = self.repair_alert_address();
         }
+        let _ = self.collect_offers();
+        let _ = self.repair_offers();
         self.collect_standby_delivery();
         let directory = self.org.current()?;
         let sms_enabled = self.store.org_policy()?.sms_enabled;
@@ -1687,18 +1689,11 @@ impl App {
         // A key without a PC in use was withdrawn, or waits for its next holder. Every pass looks, so an address also goes
         // when the app stopped in the middle of the ceremony.
         // A PC that cannot read who was withdrawn takes no address in, until it can.
-        let (Ok(ring), Ok(revoked)) = (self.kept_key_ring(), self.revoked_keys()) else { return };
-        if ring.is_none() && !self.bootstrap_allowed() {
-            return;
-        }
-        let withdrawn = |entry: &DirectoryEntry| {
-            revoked.contains(&entry.key_id)
-                || ring.as_ref().is_some_and(|ring| ring.device_retired(entry.device.device_id))
-        };
+        let Some(withdrawn) = self.withdrawn() else { return };
         let in_use: BTreeMap<DeviceId, &DirectoryEntry> = directory
             .entries()
             .iter()
-            .filter(|entry| entry.status == DeviceStatus::Active && !withdrawn(entry))
+            .filter(|entry| entry.status == DeviceStatus::Active && !withdrawn.holds(entry))
             .map(|entry| (entry.device.device_id, entry))
             .collect();
         let _ = self.store.keep_notification_addresses(&in_use.values().map(|entry| entry.key_id).collect());

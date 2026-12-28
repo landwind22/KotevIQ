@@ -71,6 +71,7 @@ function Sources({ what }: { what: Extract<What, { kind: "text_decided" }> }) {
               source.title ?? t("changeTrace.sourceErased"),
               source.page !== null && t("material.page", { page: formatCount(source.page, lng) }),
               source.doc_date !== null && t("explain.dated", { date: formatPlainDate(source.doc_date, lng) }),
+              source.offered_by !== null && t("offers.by", { person: source.offered_by }),
             ]
               .filter(Boolean)
               .join(" · ")}

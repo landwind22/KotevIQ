@@ -105,6 +105,7 @@ impl Store {
             meta.title = meta.title.or(source.title.as_ref().map(NonEmptyText::as_str));
             meta.doc_date = meta.doc_date.or(source.doc_date);
             meta.stale |= source.stale;
+            meta.offered_by = meta.offered_by.or(source.offered_by);
             let passage = source.passage.as_ref().map(NonEmptyText::as_str);
             meta.passages.extend(passage.filter(|text| !meta.passages.contains(text)));
         }
@@ -132,12 +133,21 @@ impl Store {
                 ],
             )
             .map_err(db("save a suggestion"))?;
-            for ((src_ref, page), SourceMeta { title, doc_date, stale, passages }) in unique_sources {
+            for ((src_ref, page), SourceMeta { title, doc_date, stale, passages, offered_by }) in unique_sources {
                 let passage = (!passages.is_empty()).then(|| passages.join("\n\n"));
                 tx.execute(
-                    "INSERT INTO suggestion_source (suggestion_id, source_ref, page, doc_date, stale, title, passage)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![id, src_ref, page, doc_date.map(|d| d.to_string()), i64::from(stale), title, passage],
+                    "INSERT INTO suggestion_source (suggestion_id, source_ref, page, doc_date, stale, title, passage, offered_by)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        id,
+                        src_ref,
+                        page,
+                        doc_date.map(|d| d.to_string()),
+                        i64::from(stale),
+                        title,
+                        passage,
+                        offered_by.map(|key| key.to_string()),
+                    ],
                 )
                 .map_err(db("save a suggestion source"))?;
             }
@@ -246,7 +256,8 @@ fn suggestions_in(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Vec<
     }
     let mut src_stmt = conn
         .prepare_cached(
-            "SELECT ss.suggestion_id, ss.source_ref, ss.page, ss.doc_date, ss.stale, ss.title, ss.passage
+            "SELECT ss.suggestion_id, ss.source_ref, ss.page, ss.doc_date, ss.stale, ss.title, ss.passage,
+                    ss.offered_by
              FROM suggestion_source ss
              JOIN suggestion s ON s.suggestion_id = ss.suggestion_id
              WHERE s.tender_id = ?1
@@ -264,11 +275,12 @@ fn suggestions_in(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Vec<
                 row.get::<_, i64>(4)?,
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
             ))
         })
         .map_err(db("list suggestion sources"))?;
     for src_row in src_rows {
-        let (sid, source_ref, page, doc_date, stale, title, passage) =
+        let (sid, source_ref, page, doc_date, stale, title, passage, offered_by) =
             src_row.map_err(db("read a suggestion source"))?;
         sources_by_id.entry(sid).or_default().push(SuggestionSource {
             source_ref: NonEmptyText::new(&source_ref).map_err(|_| corrupt())?,
@@ -277,6 +289,7 @@ fn suggestions_in(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Vec<
             doc_date: doc_date.as_deref().map(str::parse::<PlainDate>).transpose().map_err(|_| corrupt())?,
             stale: stale != 0,
             passage: passage.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
+            offered_by: offered_by.as_deref().map(str::parse).transpose().map_err(|_| corrupt())?,
         });
     }
     let mut out = Vec::with_capacity(rows.len());
@@ -341,6 +354,7 @@ struct SourceMeta<'a> {
     doc_date: Option<PlainDate>,
     stale: bool,
     passages: Vec<&'a str>,
+    offered_by: Option<KeyId>,
 }
 
 struct SuggestionRow {

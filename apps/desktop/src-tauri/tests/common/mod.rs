@@ -13,8 +13,9 @@ use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
+use kotev_desktop::offers::OffersView;
 use kotev_desktop::secrets::{MemorySecretStore, SecretName, SecretStore as _};
-use kotev_desktop::{App, Config, Platform};
+use kotev_desktop::{App, CommandError, Config, Platform};
 use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, RequirementOverridden, SectionSeed,
     TenderCreated,
@@ -276,6 +277,42 @@ pub fn sign_next(signer: &App, listed: &mut Directory) -> Vec<u8> {
 }
 
 /// The parsed invitation to tender: two pages of clauses for HSE and for Finance.
+/// The Authority lost its PC, and lists a new one with the recovery kit.
+pub fn replace_the_authority(team: &mut Team, old_directory: &[u8]) -> Pc {
+    let lost = team.authority.app().device_id();
+    let successor =
+        Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+    successor.set_clock(ts("2027-02-01T10:30:00Z"));
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == lost {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    team.listed.devices.push(DirectoryEntry {
+        device: successor.app().device_public().unwrap(),
+        key_id: successor.key_id,
+        role: Role::Authority,
+        status: DeviceStatus::Active,
+    });
+    let signed = sign_next(successor.app(), &mut team.listed);
+    let code = successor.app().fingerprint_code().unwrap();
+    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
+        pc.app().enrol(&signed, &code, RePin::Confirmed).unwrap();
+    }
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let app = successor.app();
+    // The window syncs as it opens, before anyone types a share.
+    app.sync().unwrap();
+    assert!(
+        app.recover_keys(tender_id(), old_directory, &code, &team.kit[0], &team.kit[2]).is_err(),
+        "the old directory is checked against the code of the old key"
+    );
+    let recovered = app.recover_keys(tender_id(), old_directory, &old_code, &team.kit[0], &team.kit[2]).unwrap();
+    assert!(recovered.epochs.starts_with(&[1]) && recovered.refused.is_empty(), "{recovered:?}");
+    app.sync().unwrap();
+    successor
+}
+
 pub fn itt_pages() -> ParsedDocument {
     let page = |n: u32, heading: &str, text: &str| ParsedPage {
         number: PageNo::new(n).unwrap(),
@@ -475,12 +512,32 @@ pub fn propose_text(authority: &Pc, wp: WorkpackId, req_id: ReqId, suggestion_id
             stale: false,
             title: Some(text("iso-45001.txt")),
             passage: Some(text("Certificate HS-4471")),
+            offered_by: None,
         }],
     );
     suggestion
         .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
         .unwrap();
     authority.app().save_suggestion(wp, &suggestion).unwrap();
+}
+
+/// Indexes a folder with these files on one PC.
+pub fn index_files(pc: &Pc, folder: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(folder).unwrap();
+    for (name, content) in files {
+        std::fs::write(folder.join(name), content).unwrap();
+    }
+    pc.app().save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
+    pc.app().run_heritage_index_view().unwrap();
+}
+
+/// The Bid Manager searches the own files for these words and offers the best passage for a requirement.
+pub fn offer(team: &Team, wp: WorkpackId, req_id: ReqId, words: &str) -> Result<OffersView, CommandError> {
+    let bid_manager = team.bid_manager.app();
+    let found = bid_manager.heritage_search(wp, words).unwrap();
+    let hit = &found.hits[0];
+    let note = Some(text("The latest certificate"));
+    bid_manager.offer_passage(wp, req_id, &hit.content_hash, &hit.passage_hash, note)
 }
 
 /// The certificate in this PC's index, as a suggestion cites it.

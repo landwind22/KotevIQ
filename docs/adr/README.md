@@ -88,6 +88,7 @@ it.
 | [ADR-0075](ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md) | Every change after the leads keeps its source, its reason and what the lead had written | accepted | the client; details not reviewed |
 | [ADR-0076](ADR-0076-only-the-two-who-run-the-bid-call-the-ais-work-wrong-and-an-open-flag-holds-the-release.md) | Only the two who run the bid call the AI's work wrong, and an open flag holds the release | accepted | the client; details not reviewed |
 | [ADR-0077](ADR-0077-our-own-quality-and-the-buyers-verdict-are-learned-from-apart-by-counting-on-the-pc.md) | Our own quality and the buyer's verdict are learned from apart, by counting on the PC | accepted | the client; details not reviewed |
+| [ADR-0078](ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md) | The Bid Manager can offer a passage from the own files, and a draft rests on it first | accepted | the client; details not reviewed |
 
 ## Write a new record
 

@@ -9,8 +9,9 @@ decision records behind it and the tests that hold it. It describes the tree on 
 
 ## Data across the boundaries
 
-A PC sends four kinds of object to the Work Pack, each sealed or signed on the PC first. No
-tender content leaves in the clear, and nothing else leaves.
+A PC sends four kinds of object to the Work Pack, each sealed or signed on the PC first. A shared
+folder also holds the passages that a Bid Manager offers, and the file names and notes of a Proven Set
+that somebody hands over. No tender content leaves in the clear, and the PC's own files stay on it.
 
 ```mermaid
 flowchart LR
@@ -26,6 +27,7 @@ flowchart LR
         objects["objects/<br/>sealed"]
         keys["keys/<br/>sealed to one device, signed"]
         directory["directory/<br/>signed, not encrypted"]
+        offers["offers-*.json<br/>sealed to the Authority's PC, signed"]
     end
     others["The other PCs"]
 
@@ -36,10 +38,12 @@ flowchart LR
     store -->|"each published version, sealed"| objects
     store -->|"each content key, sealed to one device"| keys
     store -->|"the directory the Authority signed"| directory
+    index -->|"a passage that the Bid Manager offers by hand"| offers
     events --> others
     objects --> others
     keys --> others
     directory --> others
+    offers -->|"only the Authority's PC"| others
 ```
 
 An event is sealed under its epoch's key and signed by its device. A section file is sealed and
@@ -47,8 +51,11 @@ named by the hash of its sealed bytes. A key grant is sealed to one device and s
 is signed and not encrypted, so the host can read each device's ID, public keys, licence key ID,
 role and status. It holds no name of a person or a tender.
 
-The key holder's own files, the search index and unpublished drafts have no arrow out of the PC,
-and no code path gives them one. A section is private until its owner marks it publishable
+The key holder's own files and unpublished drafts have no arrow out of the PC, and no code path
+gives them one. The search index has one: a Bid Manager can offer a single passage to the Authority,
+and only the PC of the Authority can open it
+([ADR-0078](../adr/ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md)).
+A section is private until its owner marks it publishable
 (FR-86).
 
 - **Code:** `WorkPackSync::push` and `WorkPackSync::pull` in `crates/kotev-sync/src/round.rs`.

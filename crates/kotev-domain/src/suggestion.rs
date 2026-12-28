@@ -20,7 +20,7 @@ pub enum Origin {
 /// One source behind a suggestion: the provenance panel shows it in one click.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuggestionSource {
-    /// A local file ID or a Reference Library item ID. Never a path.
+    /// A local file ID, the ID of an offered passage or a Reference Library item ID. Never a path.
     pub source_ref: NonEmptyText,
     /// The name a person knows it by. Never a path.
     pub title: Option<NonEmptyText>,
@@ -29,6 +29,8 @@ pub struct SuggestionSource {
     pub stale: bool,
     /// The text the suggestion was checked against. It is kept because the file may change later.
     pub passage: Option<NonEmptyText>,
+    /// Who offered it from another PC. None for a file of the Authority's own.
+    pub offered_by: Option<KeyId>,
 }
 
 /// A text that Final Polish put in a released bid, and why (C-10). The tender shares it, so it names no file of the
@@ -208,6 +210,7 @@ mod tests {
             stale: false,
             title: None,
             passage: None,
+            offered_by: None,
         };
         Suggestion::propose(
             Uuid7::from_parts(2, &[2; 10]).into(),

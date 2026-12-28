@@ -1,0 +1,556 @@
+//! The Bid Manager offers a passage from a document on the own PC to the Authority, for one requirement of a tender
+//! (FR-110, ADR-0078).
+//!
+//! The name of the file and its words may not travel in an event (C-19), so the list of a PC is a signed file in the
+//! shared folder that only the PC of the Authority can open. It is also sealed with the key of the tender: once the
+//! tender is deleted, nobody can read a copy of the file that was left behind (C-15).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::PoisonError;
+
+use kotev_app::ports::{PortResult, WorkPackStore as _};
+use kotev_crypto::directory::{DirectoryEntry, VerifiedDirectory};
+use kotev_crypto::object::{open_object, seal_object_chunked};
+use kotev_crypto::wrap::{open_bytes, seal_bytes};
+use kotev_crypto::{DevicePublic, Framed, Signature, names};
+use kotev_domain::ids::{DeviceId, KeyId, ReqId, Uuid7, WorkpackId};
+use kotev_domain::org::Role;
+use kotev_domain::state::TenderState;
+use kotev_domain::tender::{NonEmptyText, PageNo, Requirement, Sha256Hex, TenderStatus};
+use kotev_domain::time::{PlainDate, UtcMillis};
+use kotev_heritage::Ownership;
+use kotev_store::{NameSearch, Offer, OfferList, SignedNames, StoredSuggestion};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::app::{App, DATA_DIR_UNAVAILABLE, NOT_LISTED};
+use crate::ceremonies::Withdrawn;
+use crate::error::{CommandError, ErrorCode};
+use crate::organisation_names::{FileOwnership, ownership_code};
+use crate::polish_drafts::require_before_release;
+use crate::team_files::{active_entry, id_bytes, read_small_json, write_json};
+use crate::views::{own_files, strip_path_segments};
+
+const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
+const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
+const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
+const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
+
+const OFFERS_PREFIX: &str = "offers-";
+const OFFERS_PURPOSE: &str = "KotevIQ/offered-passages/v1";
+const OFFERS_SIGNATURE: &str = "KotevIQ/offered-passages/signature/v1";
+/// More than a person reads for one bid. The file with them stays far below what a PC reads from the shared folder.
+const MAX_OFFERS: usize = 100;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OffersFile {
+    route: SealedRoute,
+    sealed: String,
+    signature: Signature,
+}
+
+/// The seal and the signature are both bound to this, so that no file passes for one of another tender, PC or time.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedRoute {
+    tender_id: WorkpackId,
+    signer_device_id: DeviceId,
+    /// The PC of the Authority that can open it. The PC that wrote it reads this to know when to seal it again.
+    sealed_for: DeviceId,
+    written_at: UtcMillis,
+}
+
+impl SealedRoute {
+    fn framed(&self, label: &'static str, rest: &[u8]) -> Framed {
+        let (tender, at) = (self.tender_id.to_bytes(), self.written_at.get().to_be_bytes());
+        let (from, to) = (id_bytes(self.signer_device_id.get()), id_bytes(self.sealed_for.get()));
+        Framed::new(label, &[&tender, &from, &to, &at, rest])
+    }
+
+    fn purpose(&self) -> Framed {
+        self.framed(OFFERS_PURPOSE, &[])
+    }
+}
+
+impl OffersFile {
+    fn is_signed_by(&self, device: &DevicePublic) -> bool {
+        let message = self.route.framed(OFFERS_SIGNATURE, self.sealed.as_bytes());
+        device.ed25519_public.verify(&message, &self.signature).is_ok()
+    }
+}
+
+/// The PC and the tender that a file of this name is for, or none when it is no such file.
+pub(crate) fn offers_file_of(name: &str) -> Option<(DeviceId, WorkpackId)> {
+    let rest = name.strip_prefix(OFFERS_PREFIX)?.strip_suffix(".json")?;
+    let (device, tender) = rest.split_at_checked(rest.rfind('-')?)?;
+    let of = (device.parse().ok()?, tender.strip_prefix('-')?.parse().ok()?);
+    (offers_file_name(of.0, of.1) == name).then_some(of)
+}
+
+fn offers_file_name(device_id: DeviceId, tender_id: WorkpackId) -> String {
+    format!("{OFFERS_PREFIX}{device_id}-{tender_id}.json")
+}
+
+/// Names a passage by its text, because the number of its row in the index can pass to another one.
+pub(crate) fn passage_hash(text: &str) -> Result<Sha256Hex, CommandError> {
+    Sha256Hex::parse(&hex::encode(Sha256::digest(text))).map_err(|_| INVALID)
+}
+
+/// The PC of a Bid Manager with this ID, while it is in use.
+fn bid_managers_pc<'a>(
+    directory: &'a VerifiedDirectory,
+    withdrawn: &Withdrawn,
+    device_id: DeviceId,
+) -> Option<&'a DirectoryEntry> {
+    active_entry(directory, device_id).filter(|pc| pc.role == Role::BidManager && !withdrawn.holds(pc))
+}
+
+const fn searched(names: &SignedNames, is_named: bool) -> NameSearch {
+    NameSearch { signer: names.signer, serial: names.serial, is_named }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OffersView {
+    /// Why nobody can offer a passage now: `released`, `closed` or `hosted_service`. None while the Bid Manager can.
+    pub closed: Option<&'static str>,
+    /// The last change on this PC is not in the shared folder yet, so the Authority does not know of it.
+    pub unsent: bool,
+    pub offers: Vec<OfferView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OfferView {
+    pub offer_id: Uuid7,
+    /// The clause as it is worded now.
+    pub req_id: ReqId,
+    pub clause_ref: Option<String>,
+    pub clause_page: PageNo,
+    pub quote: NonEmptyText,
+    /// False once the clause left the bid.
+    pub stands: bool,
+    pub title: NonEmptyText,
+    pub passage: NonEmptyText,
+    pub page: Option<PageNo>,
+    pub doc_date: Option<PlainDate>,
+    pub ownership: &'static str,
+    /// Whether a draft may rest on it: once the organisation has a name, the document has to hold it.
+    pub may_prove: bool,
+    pub note: Option<NonEmptyText>,
+    pub by_person: NonEmptyText,
+    pub offered_at: UtcMillis,
+}
+
+impl App {
+    /// The passages that were offered for a tender: on the PC of a Bid Manager the own ones, and on the PC of the
+    /// Authority those of every Bid Manager.
+    pub fn offers(&self, tender_id: WorkpackId) -> Result<OffersView, CommandError> {
+        if !self.actor()?.runs_the_bid() {
+            return Err(NOT_ALLOWED);
+        }
+        // Without the shared folder the Authority still sees what this PC took in before.
+        let _ = self.collect_offers();
+        let (_, state) = self.tender(tender_id)?;
+        let closed = match state.tender.as_ref().ok_or(NOT_FOUND)?.status {
+            TenderStatus::Draft | TenderStatus::Open | TenderStatus::WithAuthority => {
+                self.place.is_hosted().then_some("hosted_service")
+            }
+            TenderStatus::Approved | TenderStatus::Submitted => Some("released"),
+            TenderStatus::Closed | TenderStatus::Shredded => Some("closed"),
+        };
+        let own = self.own_offers(tender_id)?;
+        let authority = self.org.current()?.authority_device();
+        let unsent = !self.place.is_hosted() && own.is_some_and(|list| list.sent_to != authority);
+        let whose = self.whose_offers(tender_id, &state)?;
+        let mut offers = Vec::new();
+        for (offered_by, offer) in self.offered(tender_id)? {
+            let Some(clause) = state.successor_of(offer.req_id).ok().and_then(|id| state.requirements.get(&id)) else {
+                continue;
+            };
+            offers.push(OfferView {
+                offer_id: offer.offer_id,
+                req_id: clause.req_id,
+                clause_ref: clause.clause_ref.clone(),
+                clause_page: clause.page,
+                quote: clause.quote.clone(),
+                stands: clause.is_live(),
+                title: offer.title,
+                passage: offer.passage,
+                page: offer.page,
+                doc_date: offer.doc_date,
+                ownership: ownership_code(whose.of(offer.offer_id)),
+                may_prove: whose.may_prove(offer.offer_id),
+                note: offer.note,
+                by_person: self.display_person(offered_by, Role::BidManager, None)?,
+                offered_at: offer.offered_at,
+            });
+        }
+        offers.sort_by_key(|offer| std::cmp::Reverse(offer.offered_at));
+        Ok(OffersView { closed, unsent, offers })
+    }
+
+    /// Offers the passage with this text, from a file with this content, for a requirement.
+    pub fn offer_passage(
+        &self,
+        tender_id: WorkpackId,
+        req_id: ReqId,
+        content: &Sha256Hex,
+        passage: &Sha256Hex,
+        note: Option<NonEmptyText>,
+    ) -> Result<OffersView, CommandError> {
+        if self.actor()?.role != Role::BidManager {
+            return Err(NOT_ALLOWED);
+        }
+        if self.place.is_hosted() {
+            return Err(UNAVAILABLE);
+        }
+        let (_, state) = self.tender(tender_id)?;
+        require_before_release(&state)?;
+        if !state.requirements.get(&req_id).is_some_and(Requirement::is_live) {
+            return Err(NOT_FOUND);
+        }
+        // A tender says what a bidder must hold, which proves nothing about this one.
+        if self.known_tenders(tender_id, &state)?.documents.contains(content) {
+            return Err(REFUSED);
+        }
+        let mut same = self.store.passages_of(content)?;
+        same.retain(|chunk| passage_hash(&chunk.text).is_ok_and(|hash| hash == *passage));
+        let whose = self.whose_files(&same.iter().map(|chunk| chunk.file_id).collect())?;
+        let Some(chunk) = same.iter().find(|chunk| whose.may_prove(chunk.file_id)) else {
+            return Err(if same.is_empty() { NOT_FOUND } else { REFUSED });
+        };
+        let offer = Offer {
+            offer_id: self.ids.next(),
+            req_id,
+            content: content.clone(),
+            title: strip_path_segments(&chunk.file_name)?,
+            passage: NonEmptyText::new(&chunk.text).map_err(|_| INVALID)?,
+            page: chunk.page,
+            doc_date: chunk.doc_date,
+            names: self.names_to_search()?.map(|names| searched(&names, whose.of(chunk.file_id) == Ownership::Ours)),
+            note,
+            offered_at: self.clock.now(),
+        };
+        self.change_offers(tender_id, "PassageOffered", |offers| {
+            let is_same =
+                |had: &&mut Offer| state.successor_of(had.req_id) == Ok(offer.req_id) && had.passage == offer.passage;
+            if let Some(had) = offers.iter_mut().find(is_same) {
+                // The same press may come twice. Later the same words may come from a better document, or with a note.
+                let note = offer.note.or_else(|| had.note.clone());
+                let now =
+                    Offer { offer_id: had.offer_id, req_id: had.req_id, note, offered_at: had.offered_at, ..offer };
+                if *had == now {
+                    return Ok(None);
+                }
+                *had = now;
+                return Ok(Some((had.offer_id, had.req_id)));
+            }
+            if offers.len() >= MAX_OFFERS {
+                return Err(REFUSED);
+            }
+            let changed = (offer.offer_id, offer.req_id);
+            offers.push(offer);
+            Ok(Some(changed))
+        })?;
+        self.offers(tender_id)
+    }
+
+    /// Takes an offered passage back. A text that the Authority accepted from it keeps it as its source.
+    pub fn withdraw_offer(&self, tender_id: WorkpackId, offer_id: Uuid7) -> Result<OffersView, CommandError> {
+        if self.actor()?.role != Role::BidManager {
+            return Err(NOT_ALLOWED);
+        }
+        self.change_offers(tender_id, "OfferWithdrawn", |offers| {
+            let withdrawn = offers.iter().position(|offer| offer.offer_id == offer_id).map(|at| offers.remove(at));
+            Ok(withdrawn.map(|offer| (offer.offer_id, offer.req_id)))
+        })?;
+        self.offers(tender_id)
+    }
+
+    /// `change` answers with the offer that it changed and its requirement, or with none when nothing is different.
+    fn change_offers(
+        &self,
+        tender_id: WorkpackId,
+        event_type: &str,
+        change: impl FnOnce(&mut Vec<Offer>) -> Result<Option<(Uuid7, ReqId)>, CommandError>,
+    ) -> Result<(), CommandError> {
+        let _turn = self.offer_list.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = self.own_offers(tender_id)?;
+        let last = self.last_number(tender_id, kept.as_ref());
+        let mut offers = kept.map_or_default(|list| list.offers);
+        let Some((offer_id, req_id)) = change(&mut offers)? else { return Ok(()) };
+        let next = self.next_list(tender_id, last, offers)?;
+        if !self.store.change_offers(&next, self.change_entry(event_type, &format!("{req_id}/{offer_id}"))?)? {
+            return Err(NOT_FOUND);
+        }
+        // A PC that cannot reach the folder now writes the list on a later pass, and the view says so until then.
+        let _ = self.publish_offers(&next);
+        Ok(())
+    }
+
+    /// The time of the latest list of this PC. A PC that was restored from a backup finds a later one in the folder.
+    fn last_number(&self, tender_id: WorkpackId, kept: Option<&OfferList>) -> Option<UtcMillis> {
+        self.shared_offers(tender_id).map(|route| route.written_at).max(kept.map(|list| list.written_at))
+    }
+
+    /// The list that follows the one written at `last`. The clock of a PC can go back, and an older list would be
+    /// refused.
+    fn next_list(
+        &self,
+        tender_id: WorkpackId,
+        last: Option<UtcMillis>,
+        offers: Vec<Offer>,
+    ) -> Result<OfferList, CommandError> {
+        let actor = self.actor()?;
+        let now = self.clock.now();
+        let after = last.and_then(|at| UtcMillis::new(at.get().saturating_add(1)).ok());
+        let written_at = after.map_or(now, |after| after.max(now));
+        let (device_id, offered_by) = (actor.device_id, actor.key_id);
+        Ok(OfferList { tender_id, device_id, offered_by, written_at, sent_to: None, offers })
+    }
+
+    fn own_offers(&self, tender_id: WorkpackId) -> PortResult<Option<OfferList>> {
+        let own = self.device_id();
+        Ok(self.store.offers_for_tender(tender_id)?.into_iter().find(|list| list.device_id == own))
+    }
+
+    /// Every passage that is offered for a tender, with who offers it. A PC that is no longer in use offers nothing: it
+    /// may have been stolen, and nobody could take its passages back. While this PC cannot tell which PCs were withdrawn,
+    /// none offers anything. The same holds for the hosted service, which would not bring the news that one was taken
+    /// back.
+    pub(crate) fn offered(&self, tender_id: WorkpackId) -> PortResult<Vec<(KeyId, Offer)>> {
+        if self.place.is_hosted() {
+            return Ok(Vec::new());
+        }
+        let Some(withdrawn) = self.withdrawn() else { return Ok(Vec::new()) };
+        let directory = self.org.current()?;
+        let mut lists = self.store.offers_for_tender(tender_id)?;
+        lists.retain(|list| {
+            bid_managers_pc(&directory, &withdrawn, list.device_id).is_some_and(|pc| pc.key_id == list.offered_by)
+        });
+        Ok(lists.into_iter().flat_map(|list| list.offers.into_iter().map(move |o| (list.offered_by, o))).collect())
+    }
+
+    /// The passages that are offered for a clause, under whichever wording, the latest first.
+    pub(crate) fn offered_for(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+        req_id: ReqId,
+    ) -> PortResult<Vec<(KeyId, Offer)>> {
+        let mut offers = self.offered(tender_id)?;
+        offers.retain(|(_, offer)| state.successor_of(offer.req_id) == Ok(req_id));
+        offers.sort_by_key(|(_, offer)| std::cmp::Reverse(offer.offered_at));
+        Ok(offers)
+    }
+
+    /// Whose documents the offered passages come from. The PC that offers them searched each document for the names of
+    /// the organisation, which counts as long as this PC knows the same names. A document that is a tender by now says
+    /// what a bidder must hold, so it is not ours, whatever it names.
+    pub(crate) fn whose_offers(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+    ) -> Result<FileOwnership, CommandError> {
+        let offers = self.offered(tender_id)?;
+        if offers.is_empty() {
+            return Ok(FileOwnership::default());
+        }
+        let tenders = self.known_tenders(tender_id, state)?.documents;
+        let names = self.names_to_search()?;
+        let of = |offer: &Offer| {
+            if tenders.contains(&offer.content) {
+                Ownership::NotOurs
+            } else if names.as_ref().is_some_and(|names| offer.names == Some(searched(names, true))) {
+                Ownership::Ours
+            } else {
+                Ownership::Unknown
+            }
+        };
+        Ok(FileOwnership::new(names.is_some(), offers.iter().map(|(_, offer)| (offer.offer_id, of(offer)))))
+    }
+
+    /// Whose documents the sources of these suggestions are: files of this PC, or passages that are still offered.
+    pub(crate) fn whose_sources(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+        items: &[StoredSuggestion],
+    ) -> Result<FileOwnership, CommandError> {
+        let sources: BTreeSet<Uuid7> = items.iter().flat_map(own_files).collect();
+        let mut whose = self.whose_files(&sources)?;
+        whose.add(self.whose_offers(tender_id, state)?);
+        Ok(whose)
+    }
+
+    fn names_to_search(&self) -> PortResult<Option<SignedNames>> {
+        Ok(self.store.organisation_names()?.filter(|signed| !signed.names.is_empty()))
+    }
+
+    fn offers_path(&self, device_id: DeviceId, tender_id: WorkpackId) -> PathBuf {
+        self.workpack_dir().join(offers_file_name(device_id, tender_id))
+    }
+
+    /// Writes the list of this PC into the shared folder, for the PC of the Authority, and keeps that it is there.
+    fn publish_offers(&self, list: &OfferList) -> Result<(), CommandError> {
+        if self.place.is_hosted() {
+            return Ok(());
+        }
+        let directory = self.org.current()?;
+        active_entry(&directory, list.device_id).ok_or(NOT_LISTED)?;
+        let sealed_for = directory.authority_device().ok_or(NOT_LISTED)?;
+        let recipient = active_entry(&directory, sealed_for).ok_or(NOT_LISTED)?.device;
+        let (_, state) = self.tender(list.tender_id)?;
+        let key = self.current_content_key(list.tender_id, &state)?;
+        let plain = serde_json::to_vec(&list.offers).map_err(|_| INVALID)?;
+        let for_the_tender = seal_object_chunked(&plain, &key, self.entropy.as_ref())?.bytes;
+        let OfferList { tender_id, device_id: signer_device_id, written_at, .. } = *list;
+        let route = SealedRoute { tender_id, signer_device_id, sealed_for, written_at };
+        let sealed = seal_bytes(&recipient, &route.purpose(), &for_the_tender, self.entropy.as_ref())?;
+        let signature = self.identity.sign(&route.framed(OFFERS_SIGNATURE, sealed.as_bytes()));
+        write_json(&self.offers_path(signer_device_id, tender_id), &OffersFile { route, sealed, signature })?;
+        self.store.keep_offers(list)?;
+        Ok(self.store.offers_were_sent(list, sealed_for)?)
+    }
+
+    /// Where the file of this PC in the shared folder is for, when it is there and nobody changed it.
+    fn shared_offers(&self, tender_id: WorkpackId) -> Option<SealedRoute> {
+        let own = self.device_public().ok()?;
+        let file = read_small_json::<OffersFile>(&self.offers_path(own.device_id, tender_id))?;
+        let is_own = (file.route.signer_device_id, file.route.tender_id) == (own.device_id, tender_id);
+        (is_own && file.is_signed_by(&own)).then_some(file.route)
+    }
+
+    /// Writes each list of this PC again when the shared copy is gone, is not the latest, was not signed by this PC, or
+    /// is for a PC that the Authority no longer uses.
+    ///
+    /// Each time it becomes the latest list, with a new number. A PC that was restored from a backup cannot open what it
+    /// wrote since, so what it still knows counts, and the PC of the Authority takes it in.
+    pub(crate) fn repair_offers(&self) -> Result<(), CommandError> {
+        if self.place.is_hosted() || self.actor()?.role != Role::BidManager {
+            return Ok(());
+        }
+        let _turn = self.offer_list.lock().unwrap_or_else(PoisonError::into_inner);
+        for tender_id in self.workpacks()? {
+            // A tender that cannot be read stops the work on no other.
+            let _ = self.repair_offers_of(tender_id);
+        }
+        Ok(())
+    }
+
+    fn repair_offers_of(&self, tender_id: WorkpackId) -> Result<(), CommandError> {
+        let (kept, shared) = (self.own_offers(tender_id)?, self.shared_offers(tender_id));
+        if kept.is_none() && shared.is_none() {
+            return Ok(());
+        }
+        let authority = self.org.current()?.authority_device();
+        let is_current = kept.as_ref().zip(shared).is_some_and(|(list, route)| {
+            route.written_at == list.written_at && list.sent_to == authority && Some(route.sealed_for) == authority
+        });
+        let last = self.last_number(tender_id, kept.as_ref());
+        let mut offers = kept.map_or_default(|list| list.offers);
+        let is_renamed = self.name_offers(&mut offers)?;
+        if is_current && !is_renamed {
+            return Ok(());
+        }
+        self.publish_offers(&self.next_list(tender_id, last, offers)?)
+    }
+
+    /// The Authority can enter the names of the organisation, or correct them, after a passage was offered. Searches the
+    /// documents once for each change of the names, and says whether it searched any. A document that left the index is
+    /// searched once it is back.
+    fn name_offers(&self, offers: &mut [Offer]) -> PortResult<bool> {
+        let Some(names) = self.names_to_search()? else { return Ok(false) };
+        let answers = |offer: &Offer| offer.names.is_some_and(|had| had == searched(&names, had.is_named));
+        let mut files = BTreeMap::new();
+        for Offer { content, .. } in offers.iter().filter(|offer| !answers(offer)) {
+            if !files.contains_key(content) {
+                files.insert(content.clone(), self.store.files_with(content)?);
+            }
+        }
+        files.retain(|_, files: &mut BTreeSet<Uuid7>| !files.is_empty());
+        if files.is_empty() {
+            return Ok(false);
+        }
+        let whose = self.whose_files(&files.values().flatten().copied().collect())?;
+        for offer in offers {
+            let Some(files) = files.get(&offer.content) else { continue };
+            offer.names = Some(searched(&names, files.iter().any(|file| whose.of(*file) == Ownership::Ours)));
+        }
+        Ok(true)
+    }
+
+    /// Removes the files of the tenders that were deleted. On the PC of the Authority it also takes in what the Bid
+    /// Managers offer.
+    pub(crate) fn collect_offers(&self) -> Result<(), CommandError> {
+        if self.place.is_hosted() {
+            return Ok(());
+        }
+        let directory = self.org.current()?;
+        let withdrawn = (directory.authority_device() == Some(self.device_id())).then(|| self.withdrawn()).flatten();
+        let entries = fs::read_dir(self.workpack_dir()).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+        for entry in entries.flatten() {
+            let Some((device_id, tender_id)) = entry.file_name().to_str().and_then(offers_file_of) else { continue };
+            if self.store.shredded(tender_id)?.is_some() {
+                let _ = fs::remove_file(entry.path());
+                continue;
+            }
+            let Some(withdrawn) = &withdrawn else { continue };
+            let Some(file) = read_small_json::<OffersFile>(&entry.path()) else { continue };
+            let is_theirs = (file.route.signer_device_id, file.route.tender_id) == (device_id, tender_id);
+            if let Some(list) = is_theirs.then(|| self.open_offers(&directory, withdrawn, &file)).flatten() {
+                self.store.keep_offers(&list)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The list in `file`, when the PC of a Bid Manager signed it for this one.
+    fn open_offers(
+        &self,
+        directory: &VerifiedDirectory,
+        withdrawn: &Withdrawn,
+        file: &OffersFile,
+    ) -> Option<OfferList> {
+        let SealedRoute { tender_id, signer_device_id, written_at, .. } = file.route;
+        let signer = bid_managers_pc(directory, withdrawn, signer_device_id)?;
+        if !file.is_signed_by(&signer.device) {
+            return None;
+        }
+        let for_the_tender = open_bytes(&self.identity, &file.route.purpose(), &file.sealed).ok()?;
+        let named = names::version_id(&for_the_tender);
+        let plain = open_object(&for_the_tender, tender_id, named, self.store.as_ref()).ok()?;
+        let offers: Vec<Offer> = serde_json::from_slice(&plain).ok()?;
+        let is_clean = |offer: &Offer| strip_path_segments(offer.title.as_str()).is_ok_and(|name| name == offer.title);
+        (offers.len() <= MAX_OFFERS && offers.iter().all(is_clean)).then_some(OfferList {
+            tender_id,
+            device_id: signer_device_id,
+            offered_by: signer.key_id,
+            written_at,
+            sent_to: None,
+            offers,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::{offers_file_name, offers_file_of};
+
+    #[test]
+    fn fr_110_only_a_name_that_the_app_gives_is_a_file_of_offered_passages() {
+        let device = "01a0c450-6c02-7002-8000-000000000002".parse().unwrap();
+        let tender = "0a".repeat(32).parse().unwrap();
+        let name = offers_file_name(device, tender);
+        assert_eq!(offers_file_of(&name), Some((device, tender)));
+        for other in
+            ["offers-.json", "offers-x-y.json", "alert-address-x.json", &name.to_uppercase(), &format!("{name}~")]
+        {
+            assert_eq!(offers_file_of(other), None, "{other}");
+        }
+    }
+}

@@ -98,7 +98,7 @@ describe("The trace of changes", () => {
     const world = sampleWorld();
     const [like] = world.trace.filter((change) => change.what.kind === "text_decided");
     if (like?.what.kind !== "text_decided") throw new Error("fixture changed");
-    const erased = [{ title: null, page: null, doc_date: null, passage: null }];
+    const erased = [{ title: null, page: null, doc_date: null, passage: null, offered_by: null }];
     world.trace = [
       { ...like, reason: null, what: { ...like.what, decision: "left_out", released_in: 2, sources: erased } },
       { ...like, reason: null, what: { kind: "moved", to: "finance", dropped: "met" } },

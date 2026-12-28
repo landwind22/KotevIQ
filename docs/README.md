@@ -17,6 +17,8 @@ product cannot be installed and run end to end.
   agentic risks, each mapped to a control and a test.
 - [Decision records](adr/README.md): one MADR 4.0 record per decision, with its options and the
   check that keeps it true.
+- [The client's eight refinements](client-refinements.md): what became of each one, and the four answers
+  that only the client can give.
 
 ## Reference: facts to look up
 

@@ -123,6 +123,7 @@ fn an_03_to_an_20_hygiene_signed_export_no_bid_and_overrun_delta() {
                 stale: false,
                 title: None,
                 passage: None,
+                offered_by: None,
             }],
         );
         s.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();

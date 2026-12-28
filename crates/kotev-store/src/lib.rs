@@ -21,6 +21,7 @@ mod jobs;
 mod keys;
 mod learning;
 mod migrate;
+mod offers;
 mod pilot;
 mod policy;
 mod project;
@@ -49,6 +50,7 @@ pub use audit::AuditVerification;
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
+pub use offers::{NameSearch, Offer, OfferList};
 pub use pilot::{
     FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, StoredNotificationAddress,
     StoredReleaseFile, SuccessLogEntry, TenderOutcome,

@@ -223,6 +223,7 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
             stale: false,
             title: None,
             passage: None,
+            offered_by: None,
         }],
     );
     s1.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();
@@ -363,6 +364,7 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
         stale: false,
         title: Some(text("welding.pdf")),
         passage: Some(text(passage)),
+        offered_by: None,
     };
     let mut suggestion = Suggestion::propose(
         id(210),

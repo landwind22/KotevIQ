@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{Pc, Team, copy_dir, open_tender, sign_next, tender, tender_id};
+use common::{Pc, Team, copy_dir, open_tender, replace_the_authority, sign_next, tender, tender_id};
 use kotev_app::ports::{ObjectName, Transport as _};
 use kotev_app::{AppError, TakeOverProposal};
 use kotev_crypto::DeviceIdentity;
@@ -56,41 +56,6 @@ fn last_event_before_the_loss(team: &Team, workpack_id: WorkpackId) -> (EventId,
     team.sync_all();
     team.set_clocks("2027-02-01T10:30:00Z");
     (flagged, ts("2027-02-01T10:20:00Z"))
-}
-
-fn replace_the_authority(team: &mut Team, old_directory: &[u8]) -> Pc {
-    let lost = team.authority.app().device_id();
-    let successor =
-        Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
-    successor.set_clock(ts("2027-02-01T10:30:00Z"));
-    for entry in &mut team.listed.devices {
-        if entry.device.device_id == lost {
-            entry.status = DeviceStatus::Inactive;
-        }
-    }
-    team.listed.devices.push(DirectoryEntry {
-        device: successor.app().device_public().unwrap(),
-        key_id: successor.key_id,
-        role: Role::Authority,
-        status: DeviceStatus::Active,
-    });
-    let signed = sign_next(successor.app(), &mut team.listed);
-    let code = successor.app().fingerprint_code().unwrap();
-    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
-        pc.app().enrol(&signed, &code, RePin::Confirmed).unwrap();
-    }
-    let old_code = team.authority.app().fingerprint_code().unwrap();
-    let app = successor.app();
-    // The window syncs as it opens, before anyone types a share.
-    app.sync().unwrap();
-    assert!(
-        app.recover_keys(tender_id(), old_directory, &code, &team.kit[0], &team.kit[2]).is_err(),
-        "the old directory is checked against the code of the old key"
-    );
-    let recovered = app.recover_keys(tender_id(), old_directory, &old_code, &team.kit[0], &team.kit[2]).unwrap();
-    assert!(recovered.epochs.starts_with(&[1]) && recovered.refused.is_empty(), "{recovered:?}");
-    app.sync().unwrap();
-    successor
 }
 
 fn proposal(

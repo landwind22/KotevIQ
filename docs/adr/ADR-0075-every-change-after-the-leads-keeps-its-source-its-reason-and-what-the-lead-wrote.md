@@ -48,7 +48,9 @@ Before this decision, an accepted text kept its source and the time of the decis
    both. The newest change stands first. Changes to the rules of
    the bid stand beside the rules, where
    [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) puts them.
-6. **The sources stay on the Authority's PC.** The names of files and their passages never travel (C-19). The Bid
+6. **The sources stay on the Authority's PC.** The names of files and their passages never travel in an event (C-19). A
+   passage that the Bid Manager offers reaches the Authority another way
+   ([ADR-0078](ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md)). The Bid
    Manager reads the text, the reason and who decided, and is told where the source is. When somebody erases the index
    that the PC made of its files, the names and passages go from the list too, and it says so.
 7. **The bid pack holds nothing of this.** A reason can say what the bid lacks, and the client must not read it.

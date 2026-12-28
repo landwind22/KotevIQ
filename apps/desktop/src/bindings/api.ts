@@ -57,6 +57,8 @@ import {
   NewRecoveryKit,
   NotificationRoutes,
   NotificationSettings,
+  type OfferedPassage,
+  OfferedPassages,
   OnlineDraftPreview,
   type OnlineDraftReason,
   OnlineDraftResult,
@@ -179,6 +181,16 @@ export interface Api {
   }): Promise<NotificationSettings>;
   pilotMetrics(args: { tenderId: TenderId }): Promise<PilotMetrics>;
   heritageSearch(args: { tenderId: TenderId; query: string }): Promise<HeritageSearch>;
+  /** What the Bid Manager offers to the Authority. A lead may not ask. */
+  offeredPassages(args: { tenderId: TenderId }): Promise<OfferedPassages>;
+  offerPassage(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    contentHash: string;
+    passageHash: string;
+    note: string | null;
+  }): Promise<OfferedPassages>;
+  withdrawOffer(args: { tenderId: TenderId; offerId: OfferedPassage["offer_id"] }): Promise<OfferedPassages>;
   updateRequirementStatus(args: {
     tenderId: TenderId;
     reqId: ReqId;
@@ -505,6 +517,9 @@ export function createApi(raw: Transport): Api {
     saveNotificationSettings: (args) => call(transport, NotificationSettings, "save_notification_settings", args),
     pilotMetrics: (args) => call(transport, PilotMetrics, "pilot_metrics", args),
     heritageSearch: (args) => call(transport, HeritageSearch, "heritage_search", args),
+    offeredPassages: (args) => call(transport, OfferedPassages, "offered_passages", args),
+    offerPassage: (args) => call(transport, OfferedPassages, "offer_passage", args),
+    withdrawOffer: (args) => call(transport, OfferedPassages, "withdraw_offer", args),
     updateRequirementStatus: (args) => call(transport, SectionWorkspace, "update_requirement_status", args),
     attachEvidence: (args) => call(transport, SectionWorkspace, "attach_evidence", args),
     requestMissingItem: (args) => call(transport, MissingItem, "request_missing_item", args),

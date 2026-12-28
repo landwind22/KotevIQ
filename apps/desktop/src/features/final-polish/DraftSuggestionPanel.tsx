@@ -7,6 +7,7 @@ import { CoreRefusal } from "../../bindings/api";
 import type { AuthorityDesk, FinalPolish, ReqId, SuggestionDraft, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { asLanguage, formatCount } from "../../shared/i18n/format";
+import { AskForOffer, OfferedFirst } from "../../shared/offers";
 import { showReply } from "../../shared/reply";
 import { Button } from "../../shared/ui/button";
 import { Field, SelectInput } from "../../shared/ui/field";
@@ -16,7 +17,14 @@ import { Panel } from "../../shared/ui/panel";
 
 type Requirement = AuthorityDesk["requirements"][number];
 type SuggestionId = FinalPolish["suggestions"][number]["suggestion_id"];
-type Finding = Extract<SuggestionDraft["outcome"], { result: "gap" }>["findings"][number];
+type DraftGap = Extract<SuggestionDraft["outcome"], { result: "gap" }>;
+type Finding = DraftGap["findings"][number];
+
+/** Why there is no text, beyond the sentence that says so. */
+function Gap({ gap, tenderId }: { gap: DraftGap; tenderId: TenderId }) {
+  if (gap.reason === "no_matching_files") return <AskForOffer tenderId={tenderId} />;
+  return <Findings findings={gap.findings} />;
+}
 
 /** A requirement that has one of these gets no second text, because both would go into the bid. */
 const USABLE = new Set<FinalPolish["suggestions"][number]["state"]>([
@@ -157,6 +165,7 @@ export function DraftSuggestionPanel({
           <blockquote className="max-w-[var(--prose-measure)] border-rule-strong border-l-2 pl-3 text-sm">
             {chosen.quote}
           </blockquote>
+          <OfferedFirst tenderId={tenderId} reqId={chosen.req_id} />
           <Button type="submit" disabled={running}>
             <AiDraftIcon />
             {t("polish.draft.button")}
@@ -167,7 +176,7 @@ export function DraftSuggestionPanel({
       {ready !== undefined && ready.suggestion_id !== shownId && (
         <Button onClick={() => onShow(ready.suggestion_id)}>{t("polish.draft.show")}</Button>
       )}
-      {!running && last?.outcome?.result === "gap" && <Findings findings={last.outcome.findings} />}
+      {!running && last?.outcome?.result === "gap" && <Gap gap={last.outcome} tenderId={tenderId} />}
       {!running && last !== undefined && last.leftOut.length > 0 && (
         <div className="max-w-[var(--prose-measure)] text-sm">
           <p>{t("polish.draft.leftOut")}</p>

@@ -14,6 +14,7 @@ import mySection from "./fixtures/my_section.json";
 import mySectionDoubted from "./fixtures/my_section_doubted.json";
 import mySectionReleased from "./fixtures/my_section_released.json";
 import mySectionWithoutAText from "./fixtures/my_section_without_a_text.json";
+import offeredPassages from "./fixtures/offered_passages.json";
 import organisationNames from "./fixtures/organisation_names.json";
 import pilotMetrics from "./fixtures/pilot_metrics.json";
 import provenSetArchive from "./fixtures/proven_set_archive.json";
@@ -31,6 +32,7 @@ import {
   FinalPolish,
   HandedOver,
   HeritageSearch,
+  OfferedPassages,
   OrganisationNames,
   PilotMetrics,
   ReadinessDetail,
@@ -64,6 +66,7 @@ const replies: [string, z.ZodType, unknown][] = [
   ["alerts_delivery", AlertsDelivery, alertsDelivery],
   ["pilot_metrics", PilotMetrics, pilotMetrics],
   ["heritage_search", HeritageSearch, heritageSearch],
+  ["offered_passages", OfferedPassages, offeredPassages],
   ["organisation_names", OrganisationNames, organisationNames],
   ["proven_set_archive", z.array(HandedOver), provenSetArchive],
 ];

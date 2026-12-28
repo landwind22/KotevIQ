@@ -22,7 +22,7 @@ use kotev_app::ports::{
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_audit::AuditError;
-use kotev_crypto::content_key::ContentKeyId;
+use kotev_crypto::content_key::{ContentKey, ContentKeyId};
 use kotev_crypto::directory::{self, Directory, VerifiedDirectory};
 use kotev_crypto::enrolment::{self, Pinned, RePin};
 use kotev_crypto::grant::{self, GrantTo};
@@ -42,6 +42,7 @@ use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::learning::LossReason;
 use kotev_domain::org::{Actor, Package};
+use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Suggestion;
 use kotev_domain::tender::{DocKind, NonEmptyText, Outcome, ReadabilityReport, Sha256Hex, TenderStatus};
 use kotev_domain::time::{TzName, UtcMillis};
@@ -394,6 +395,8 @@ pub struct App {
     pub(crate) intake: Mutex<()>,
     /// Held while a pass reads the alert addresses of the listed PCs, and while another PC takes the place of one.
     pub(crate) alert_addresses: Mutex<()>,
+    /// Held while the list of offered passages is read and written.
+    pub(crate) offer_list: Mutex<()>,
     /// Held while a line of the archive is read and written.
     pub(crate) archive: Mutex<()>,
     worker_command: Option<WorkerCommand>,
@@ -531,6 +534,7 @@ impl App {
             bid_text: Mutex::new(()),
             intake: Mutex::new(()),
             alert_addresses: Mutex::new(()),
+            offer_list: Mutex::default(),
             archive: Mutex::new(()),
             worker_command,
             files_without_text: FilesWithoutText::default(),
@@ -701,8 +705,7 @@ impl App {
     ) -> Result<VersionId, AppError> {
         let actor = self.actor_after_first_pull(workpack_id)?;
         let state = self.service.view(workpack_id)?.state;
-        let epoch = state.tender.as_ref().map(|t| t.key_epoch).ok_or(DomainError::NoTender)?;
-        let key = self.store.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?;
+        let key = self.current_content_key(workpack_id, &state)?;
         let last = state.sections.get(&section_id).ok_or(DomainError::UnknownReference)?.versions.last();
         let sealed = seal_object_chunked(draft, &key, self.entropy.as_ref())?;
         let version_id = sealed.version_id;
@@ -721,6 +724,16 @@ impl App {
                 Err(error)
             }
         }
+    }
+
+    /// The key that everything written for the tender now is sealed with.
+    pub(crate) fn current_content_key(
+        &self,
+        workpack_id: WorkpackId,
+        state: &TenderState,
+    ) -> Result<ContentKey, AppError> {
+        let epoch = state.tender.as_ref().map(|t| t.key_epoch).ok_or(DomainError::NoTender)?;
+        Ok(self.store.load(ContentKeyId { workpack_id, epoch })?.ok_or(envelope::UNKNOWN_EPOCH)?)
     }
 
     /// The decrypted draft of a section version this PC holds. It is read from the encrypted
