@@ -369,7 +369,7 @@ function Nav() {
       {(tenderId !== null || seesOrganisation) && (
         <ul
           ref={links}
-          className="order-1 -mx-1.5 flex w-[calc(100%+0.75rem)] gap-1 overflow-x-auto p-1.5 md:order-none md:mx-0 md:w-auto md:flex-col md:overflow-visible md:p-0"
+          className="order-1 flex w-full flex-wrap gap-1 md:order-none md:w-auto md:flex-col md:flex-nowrap"
         >
           {tenderId !== null &&
             screens.map((screen) => (
