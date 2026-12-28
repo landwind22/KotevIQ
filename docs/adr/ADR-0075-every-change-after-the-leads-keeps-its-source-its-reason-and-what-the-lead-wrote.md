@@ -35,9 +35,10 @@ Before this decision, an accepted text kept its source and the time of the decis
    replaced, also when a late event changes what the store holds of that clause.
 4. **The release carries the insertions to the team.** The signed event `ApprovalReleased` names the clause, the text,
    the reason and the latest draft of the lead. The lead reads the insertions of the own section beside the question
-   whether to accept the release, and the texts that the release before it held and this one does not. A text stays in
-   the bid also where an addendum worded its clause anew. The screen of another lead shows only how many insertions
-   there are (C-11). Their PC holds the event, as it holds every event of the tender.
+   whether to accept the release, and the texts that the release before it held and this one does not. When an addendum
+   words a clause anew, the next release goes without the text until the Authority accepts one for the new words. The
+   same text, accepted again, counts as kept. The screen of another lead shows only how many insertions there are
+   (C-11). Their PC holds the event, as it holds every event of the tender.
 5. **One list holds every change by hand.** It also shows each status, waiver and gate that somebody set, with the
    value before it, and each clause that moved to another section after its lead had written or the Authority had set
    its status, because the move drops the status. The Authority and the Bid Manager open the list on the Readiness

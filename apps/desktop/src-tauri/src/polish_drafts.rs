@@ -13,6 +13,7 @@ use kotev_domain::policy::DatedFact;
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Origin;
 use kotev_domain::tender::{NonEmptyText, Requirement, Sha256Hex, TenderStatus};
+use kotev_domain::time::UtcMillis;
 use kotev_heritage::Ownership;
 use kotev_polish::pipeline::MAX_CANDIDATES;
 use kotev_polish::{Candidate, Finding, GapReason, PolishError, PolishRequest, Polished, polish};
@@ -197,6 +198,17 @@ impl App {
         self.final_polish(tender_id)
     }
 
+    /// The time of a new decision on a clause. A release names the acceptance that it holds by clause and time, so two
+    /// decisions on one clause never share one, whatever the clock of this PC says.
+    fn time_of_step(&self, tender_id: WorkpackId, req_id: ReqId) -> Result<UtcMillis, CommandError> {
+        let (stored, steps) = self.store.suggestion_record(tender_id)?;
+        let on_clause: BTreeSet<_> =
+            stored.iter().filter(|item| item.req_id == req_id).map(|item| item.suggestion_id).collect();
+        let last = steps.iter().filter(|step| on_clause.contains(&step.suggestion_id)).map(|step| step.at).max();
+        let now = self.clock.now();
+        Ok(last.map_or(Ok(now), |last| UtcMillis::new(last.get() + 1).map(|next| next.max(now)))?)
+    }
+
     /// Records a decision with who made it, why, and the draft that the lead of the section had published by then.
     pub(crate) fn record_step(
         &self,
@@ -205,10 +217,11 @@ impl App {
         kind: StepKind,
         reason: Option<NonEmptyText>,
     ) -> Result<(), CommandError> {
+        let tender_id = state.tender.as_ref().ok_or(NOT_FOUND)?.tender_id;
         let made = SuggestionStep {
             suggestion_id: item.suggestion_id,
             kind,
-            at: self.clock.now(),
+            at: self.time_of_step(tender_id, item.req_id)?,
             by: Some(self.actor()?.key_id),
             reason,
             lead: state.lead_input(item.req_id),

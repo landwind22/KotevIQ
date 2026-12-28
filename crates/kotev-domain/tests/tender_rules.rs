@@ -567,6 +567,11 @@ fn fr_41_a_late_gate_does_not_get_around_what_the_authority_decided_before_the_a
     // Whoever has read the new words may make them a gate.
     w.write(w.bid_manager, rule(new_id, true));
     assert!(w.state().requirements[&new_id].is_gate());
+    // The Authority had not heard of the addendum. The change stands in the trace beside the words that it holds for.
+    w.write(w.authority, rule(hse_req, true));
+    let state = w.state();
+    let last = state.hand_changes.last().unwrap();
+    assert_eq!((last.req_id, &last.what), (new_id, &HandChangeKind::GateSet { was_gate: true, is_gate: true }));
 }
 
 #[test]

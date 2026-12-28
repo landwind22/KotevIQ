@@ -181,6 +181,26 @@ fn uc_10_the_release_tells_the_lead_and_the_bid_manager_what_went_in_and_why_and
     assert_eq!(decisions(&team.authority, wp), [("taken_back", None), ("accepted", Some(1))]);
 }
 
+/// The clock of a PC can stand still, or be set back.
+#[test]
+fn uc_10_a_release_holds_one_of_two_decisions_that_were_made_at_the_same_time() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    team.sync_all();
+    let authority = team.authority.app();
+    propose(&team.authority, wp, req_id, id(930));
+    authority.decide_suggestion(wp, id(930), true, "First reason").unwrap();
+    authority.take_back_suggestion(wp, id(930)).unwrap();
+    authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(&team, wp);
+    authority.release_bid(wp).unwrap();
+    team.sync_all();
+    let taken_back = ("taken_back", None);
+    assert_eq!(decisions(&team.authority, wp), [("accepted", Some(1)), taken_back, ("accepted", None)]);
+    assert_eq!(decisions(&team.bid_manager, wp), [("accepted", Some(1))]);
+}
+
 /// An older build of the app wrote down only how many texts a release holds.
 #[test]
 fn uc_10_a_release_that_does_not_list_its_texts_says_so_and_claims_nothing_about_them() {

@@ -508,7 +508,7 @@ impl TenderState {
         if let Some(req) = self.requirements.get_mut(&req_id) {
             let (was_gate, is_gate, reason) = (req.is_gate(), e.is_gate, e.reason.clone());
             req.gate_ruling = Some(GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at });
-            self.note(author, at, e.req_id, HandChangeKind::GateSet { was_gate, is_gate }, Some(&e.reason));
+            self.note(author, at, req_id, HandChangeKind::GateSet { was_gate, is_gate }, Some(&e.reason));
         }
         Ok(())
     }
