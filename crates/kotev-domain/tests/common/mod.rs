@@ -7,15 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_domain::event::{
     CriticalFlagSet, Draft, EventBody, HandOver, KeyEpochRotated, OutcomeRecorded, RULES_VERSION, RecordedEvent,
-    SectionSeed, ShredConfirmed, ShredReason, TakeOver, TenderCreated, TenderShredRequested,
+    RequirementsExtracted, SectionSeed, ShredConfirmed, ShredReason, TakeOver, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::fold::{Fold, Standing};
-use kotev_domain::ids::{DocId, EventId, Salt, WorkpackId};
+use kotev_domain::ids::{DocId, EventId, ReqId, Salt, WorkpackId};
 use kotev_domain::org::{Actor, Department, Role};
 use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport};
 use kotev_domain::time::UtcMillis;
-use kotev_testkit::World;
 use kotev_testkit::fixtures::{id, sha, text, ts};
+use kotev_testkit::{ReqSpec, World};
 
 /// One time unit of the model is one day here, so retention reads in days.
 pub const DAY: i64 = 86_400_000;
@@ -254,6 +254,13 @@ impl Mini {
     }
 
     /// Adds a document with fingerprint `k`; two with one fingerprint conflict.
+    pub fn clause(&mut self, doc_id: DocId) -> (ReqId, EventBody) {
+        let requirement = self.names.new_requirement(ReqSpec::weighted(id(60), 1_000));
+        let (req_id, requirements) = (requirement.req_id, vec![requirement]);
+        let extracted = RequirementsExtracted { doc_id, requirements, superseded: Vec::new() };
+        (req_id, EventBody::RequirementsExtracted(extracted))
+    }
+
     pub fn doc(&mut self, k: u8) -> EventBody {
         let doc_id: DocId = self.names.fresh();
         self.docs.entry(k).or_insert(doc_id);

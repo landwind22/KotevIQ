@@ -709,12 +709,12 @@ impl Walk {
     }
 }
 
-/// The state so far, and which event brought each draft and each entry of `lead_claims` into it.
+/// The state so far, the event that brought each draft into it, and every event that says each entry of `lead_claims`.
 #[derive(Default)]
 struct Told {
     state: TenderState,
     drafts: BTreeMap<VersionId, usize>,
-    claims: Vec<usize>,
+    claims: Vec<Vec<usize>>,
 }
 
 /// The events of one fold, indexed in name order, with their links and pasts.
@@ -1342,15 +1342,26 @@ impl<'a> Graph<'a> {
         let Told { state, drafts, claims } = told;
         let noted = state.hand_changes.len();
         apply(state)?;
-        if let EventBody::SectionVersionPublished(e) = &self.events[i].payload.body {
-            drafts.insert(e.version_id, i);
+        match &self.events[i].payload.body {
+            EventBody::SectionVersionPublished(e) => {
+                drafts.insert(e.version_id, i);
+            }
+            EventBody::ManifestPublished(e) => {
+                claims.resize_with(state.lead_claims.len(), Vec::new);
+                // The state keeps a repeated claim once, and somebody may hold only the event that repeats it.
+                for entry in &e.entries {
+                    if let Some(place) = state.lead_claims.iter().rposition(|c| c.req_id == entry.req_id) {
+                        claims[place].push(i);
+                    }
+                }
+            }
+            _ => {}
         }
-        claims.resize(state.lead_claims.len(), i);
         let past = &self.past[i];
         state.keep_what_was_held(
             noted,
             |version| drafts.get(&version).is_some_and(|&d| past.has(d)),
-            |claim| claims.get(claim).is_some_and(|&c| past.has(c)),
+            |claim| claims.get(claim).is_some_and(|said| said.iter().any(|&c| past.has(c))),
         );
         Ok(())
     }
