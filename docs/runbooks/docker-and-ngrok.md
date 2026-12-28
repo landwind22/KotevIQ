@@ -69,6 +69,25 @@ podman compose -f docker-compose.yml -f docker-compose.podman.yml up -d --build
 Docker Compose and Podman with the Docker Compose provider keep the full healthcheck chain and do
 not need the override.
 
+The override also sets the restart policy `always`. After a reboot, Podman starts only the containers
+that have this policy, and only with its own unit. Enable the unit once, as the user who runs the
+containers. For rootless Podman, the usual case, that is your own user, and lingering lets the unit
+run before anyone signs in:
+
+```bash
+systemctl --user enable podman-restart.service
+loginctl enable-linger "$USER"
+podman ps -a --filter restart-policy=always   # lists both containers
+```
+
+If you run the stack with `sudo podman`, the containers belong to root and the unit of your user does
+not see them. Enable the unit of the system instead:
+
+```bash
+sudo systemctl enable podman-restart.service
+sudo podman ps -a --filter restart-policy=always
+```
+
 ### Connecting Desktop Clients Over ngrok
 
 1. Register your devices and Work Pack IDs in `docker/config/registry.json` (or point

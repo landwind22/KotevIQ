@@ -1,9 +1,12 @@
 # podman-compose wraps every healthcheck in /bin/sh, which the shell-less distroless workpack-api image lacks.
+# After a reboot podman-restart.service starts only containers with the policy "always", not "unless-stopped".
 services:
   workpack-api:
+    restart: always
     healthcheck:
       disable: true
   web:
+    restart: always
     depends_on:
       workpack-api:
         condition: service_started
