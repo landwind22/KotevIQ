@@ -15,9 +15,10 @@ use kotev_domain::fold::Rejection;
 use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{EventId, MissingItemId, ReqId};
 use kotev_domain::readiness::ReleaseRule;
+use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    DocKind, MissingItemStatus, Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession,
-    TenderStatus,
+    DocKind, HandChangeKind, LeadDraft, LeadInput, MissingItemStatus, Outcome, RequirementStatus, ReviewDecision,
+    Score, SectionStatus, Supersession, TenderStatus,
 };
 use kotev_domain::time::Deadline;
 use kotev_testkit::fixtures::{date, evidence, id, text, ts, tz};
@@ -274,6 +275,96 @@ fn c_04_the_authority_reason_stands_and_the_owner_cannot_overwrite_it() {
 
     let working = RequirementOverridden { req_id: hse_req, status: RequirementStatus::InProgress, reason: text("x") };
     assert_eq!(w.try_write(w.authority, EventBody::RequirementOverridden(working)), Err(DomainError::StatusNotAllowed));
+}
+
+#[test]
+fn c_10_each_change_by_hand_keeps_who_when_and_why_whatever_comes_after_it() {
+    use HandChangeKind::{GateSet, ItemWaived, StatusSet};
+    let (mut w, hse_req, _) = two_section_tender();
+    let set = |status, why| {
+        EventBody::RequirementOverridden(RequirementOverridden { req_id: hse_req, status, reason: text(why) })
+    };
+    let first = w.write(w.authority, set(Met, "The registrar confirmed it"));
+    w.write(w.authority, set(NotMet, "The registrar took it back"));
+    let (item_id, open) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, open);
+    let waive = MissingItemWaived { item_id, reason: text("The client dropped it") };
+    w.write(w.authority, EventBody::MissingItemWaived(waive));
+    let gate = GateRuled { req_id: hse_req, is_gate: true, reason: text("Clause 4 says so") };
+    w.write(w.bid_manager, EventBody::GateRuled(gate));
+
+    let state = w.state();
+    let brief = state.missing_items[&item_id].brief.clone();
+    let changes: Vec<_> = state
+        .hand_changes
+        .iter()
+        .map(|c| (c.changed_by, c.what.clone(), c.reason.as_ref().unwrap().as_str()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (w.authority, StatusSet { from: RequirementStatus::Assigned, to: Met }, "The registrar confirmed it"),
+            (w.authority, StatusSet { from: Met, to: NotMet }, "The registrar took it back"),
+            (w.authority, ItemWaived { brief }, "The client dropped it"),
+            (w.bid_manager, GateSet { is_gate: true }, "Clause 4 says so"),
+        ]
+    );
+    assert!(state.hand_changes.iter().all(|c| c.req_id == hse_req));
+    assert!(state.hand_changes.is_sorted_by_key(|c| c.changed_at), "{first:?}");
+}
+
+#[test]
+fn c_10_a_change_keeps_what_the_lead_had_given_and_a_move_after_a_draft_is_a_change() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let to = |to_section_id| EventBody::RequirementReassigned(RequirementReassigned { req_id: hse_req, to_section_id });
+    let (hse, finance) = (w.hse_section, w.finance_section);
+    w.write(w.bid_manager, to(finance));
+    w.write(w.bid_manager, to(hse));
+    assert!(w.state().hand_changes.is_empty(), "nobody had written yet");
+
+    let first = w.answer(w.hse_lead, hse, vec![World::entry(hse_req, PartlyMet, vec![])]).unwrap();
+    let gate = GateRuled { req_id: hse_req, is_gate: true, reason: text("Clause 4 says so") };
+    w.write(w.bid_manager, EventBody::GateRuled(gate));
+    let claim = |status| ManifestPublished { version_id: first, entries: vec![World::entry(hse_req, status, vec![])] };
+    w.write(w.hse_lead, EventBody::ManifestPublished(claim(NotMet)));
+    // The app publishes a draft without a manifest. The claim stands until the lead changes it.
+    let second = w.publish(w.hse_lead, hse);
+    w.write(w.bid_manager, to(finance));
+
+    let state = w.state();
+    let [gate, moved] = state.hand_changes.as_slice() else { panic!("{:?}", state.hand_changes) };
+    let given = |version_id, status| LeadInput { section_id: hse, draft: Some(LeadDraft { version_id, status }) };
+    assert_eq!(gate.lead, given(first, Some(PartlyMet)), "a later claim changes no earlier entry");
+    assert_eq!(moved.lead, given(second, Some(NotMet)));
+    assert_eq!((&moved.what, &moved.reason), (&HandChangeKind::Moved { to: finance, dropped: NotMet }, &None));
+    assert_eq!(state.lead_input(hse_req), Some(LeadInput { section_id: finance, draft: None }));
+    let section = &state.sections[&hse];
+    assert_eq!([1, 2].map(|seq| state.claimed_with(section, seq, hse_req)), [Some(NotMet); 2]);
+}
+
+#[test]
+fn uc_09_a_release_keeps_the_inserted_texts_and_names_only_known_requirements() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let version = w.publish(w.hse_lead, w.hse_section);
+    w.import_for_polish();
+    let mut approval = w.approval_body(w.state().requirements.keys().copied().collect());
+    let insertion = Insertion {
+        req_id: id(999),
+        text: text("We hold ISO 45001."),
+        origin: Origin::OwnRecord,
+        reason: Some(text("The draft names no certificate")),
+        accepted_at: ts("2027-03-01T09:00:00Z"),
+        lead: Some(LeadInput {
+            section_id: w.hse_section,
+            draft: Some(LeadDraft { version_id: version, status: None }),
+        }),
+    };
+    approval.insertions = vec![insertion.clone()];
+    let unknown = w.try_write(w.authority, EventBody::ApprovalReleased(approval.clone()));
+    assert_eq!(unknown, Err(DomainError::UnknownReference));
+    approval.insertions = vec![Insertion { req_id: hse_req, ..insertion }];
+    w.write(w.authority, EventBody::ApprovalReleased(approval.clone()));
+    assert_eq!(w.state().approvals[0].insertions, approval.insertions);
 }
 
 #[test]

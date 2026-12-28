@@ -674,7 +674,13 @@
       "overall": "Toutes les conditions obligatoires sont closes. Toutes les exigences ensemble atteignent {{score}}, et les règles de cette offre demandent {{least}}.",
       "others": "Toutes les conditions obligatoires sont closes. Les autres exigences atteignent {{score}}, et les règles de cette offre demandent {{least}}."
     },
-    "releaseNotInTender": "Aucune exigence lue par KotevIQ dans ce dossier ne nomme {{names}}. D’après la liste de cette offre, elle est indispensable. Cherchez dans les documents avant de diffuser l’offre."
+    "releaseNotInTender": "Aucune exigence lue par KotevIQ dans ce dossier ne nomme {{names}}. D’après la liste de cette offre, elle est indispensable. Cherchez dans les documents avant de diffuser l’offre.",
+    "reason": {
+      "label": "Motif de votre décision",
+      "hint": "Nécessaire pour accepter le texte. Le responsable de la section le lit avec l’offre diffusée.",
+      "missing": "Dites pourquoi ce texte entre dans l’offre, puis acceptez-le.",
+      "given": "Motif : {{reason}}"
+    }
   },
   "alerts": {
     "title": "Alertes et rappels",
@@ -1646,8 +1652,17 @@
     "ask": "Acceptez la diffusion, ou renvoyez-la si quelque chose doit changer dans votre section.",
     "draft": "Le dossier d’offre contient le brouillon v{{seq}} de votre section. Vous pouvez le télécharger plus bas, sous Brouillons publiés.",
     "noDraft": "Le dossier d’offre ne contient aucun brouillon de votre section.",
-    "insertions_one": "La finition a ajouté {{n}} insertion à l’offre. Demandez à l’Autorité si elle concerne votre section.",
-    "insertions_other": "La finition a ajouté {{n}} insertions à l’offre. Demandez à l’Autorité si certaines concernent votre section.",
+    "insertions_one": "La finition a ajouté {{n}} insertion à l’offre. Voici ce qui est entré dans votre section, et pourquoi :",
+    "insertions_other": "La finition a ajouté {{n}} insertions à l’offre. Voici ce qui est entré dans votre section, et pourquoi :",
+    "insertionsElsewhere_one": "La finition a ajouté {{n}} insertion à l’offre, et elle n’est pas dans votre section.",
+    "insertionsElsewhere_other": "La finition a ajouté {{n}} insertions à l’offre, et aucune n’est dans votre section.",
+    "clause": "Clause {{clause}}",
+    "decidedWith": {
+      "draft": "Votre brouillon v{{seq}} était le dernier quand l’Autorité a décidé.",
+      "no_draft": "Vous n’aviez publié aucun brouillon quand l’Autorité a décidé.",
+      "other_section": "La clause était dans une autre section quand l’Autorité a décidé.",
+      "not_noted": "L’application ne notait pas encore quel brouillon était le dernier au moment de la décision."
+    },
     "accept": "Accepter la diffusion",
     "accepted": "Vous avez accepté cette diffusion. Si vous trouvez une erreur plus tard, renvoyez-la.",
     "sendBack": "Renvoyer la diffusion…",
@@ -1666,6 +1681,66 @@
     "answerAccepted": "Acceptée",
     "answerNone": "Pas encore de réponse",
     "answersOpen": "Attendez toutes les réponses avant d’envoyer l’offre à l’acheteur. Un responsable qui trouve une erreur renvoie la diffusion depuis sa section.",
-    "answersComplete": "Tous les responsables ont accepté cette diffusion."
+    "answersComplete": "Tous les responsables ont accepté cette diffusion.",
+    "leftOut": "La diffusion précédente contenait le texte ci-dessous. Celle-ci ne le contient plus :"
+  },
+  "leadInput": {
+    "title": "Ce que le responsable a écrit",
+    "draft": "Brouillon v{{n}} de {{person}}, {{time}}.",
+    "status": "Statut donné par le responsable : « {{status}} ».",
+    "noStatus": "Le responsable n’a donné aucun statut pour cette clause.",
+    "none": "{{person}} n’avait encore publié aucun brouillon.",
+    "earlier_one": "{{n}} brouillon antérieur",
+    "earlier_other": "{{n}} brouillons antérieurs",
+    "passage": {
+      "none_close": "Aucun paragraphe de ce brouillon ne se rapproche de la clause.",
+      "file": "Ce brouillon est un fichier Word, PDF ou autre, que KotevIQ ne peut pas citer. Ouvrez-le sous Brouillons publiés.",
+      "not_on_this_pc": "Ce brouillon n’est pas encore arrivé sur ce PC."
+    }
+  },
+  "changeTrace": {
+    "title": "Trace des modifications",
+    "body": {
+      "authority": "Chaque texte que vous avez accepté, rejeté ou repris, et chaque statut, dispense, déplacement et condition obligatoire fixé à la main. Rien n’en est retiré, et le dossier d’offre ne la contient pas.",
+      "bid_manager": "Chaque texte qu’une diffusion a ajouté à l’offre ou en a retiré, et chaque statut, dispense, déplacement et condition obligatoire fixé à la main. Les décisions sur un texte arrivent ici avec la diffusion. Rien n’est retiré de la trace, et le dossier d’offre ne la contient pas."
+    },
+    "open": "Afficher les modifications",
+    "loading": "Lecture des modifications…",
+    "failed": "Les modifications n’ont pas pu être lues.",
+    "again": "Réessayer",
+    "none": {
+      "authority": "Personne n’a encore rien modifié à la main.",
+      "bid_manager": "Aucune diffusion n’a ajouté de texte à l’offre, et personne n’a encore rien modifié à la main."
+    },
+    "kind": {
+      "accepted": "Texte accepté",
+      "rejected": "Texte rejeté",
+      "taken_back": "Décision reprise",
+      "status_set": "Statut fixé à la main",
+      "item_waived": "Élément manquant dispensé",
+      "gate_set": "Devenue condition obligatoire",
+      "gate_taken_away": "N’est plus une condition obligatoire",
+      "left_out": "Texte retiré",
+      "moved": "Déplacée vers une autre section"
+    },
+    "by": "Modifié par",
+    "byAt": "{{person}}, {{time}}",
+    "asks": "L’appel d’offres demande",
+    "text": "Texte",
+    "releasedIn": "Dans le dossier d’offre du tour {{n}}.",
+    "leftOutOf": "Le dossier d’offre du tour {{n}} ne le contient plus.",
+    "source": "Source",
+    "sourceElsewhere": "La source est sur le PC de la personne qui a décidé.",
+    "sourceErased": "Le fichier n’est plus dans l’index de ce PC",
+    "noSource": "Aucune source n’a été citée.",
+    "status": "Statut",
+    "fromTo": "{{to}} (auparavant {{from}})",
+    "movedTo": "Nouvelle section",
+    "movedAway": "{{department}}. Le statut « {{status}} » ne l’a pas suivie.",
+    "item": "Élément manquant",
+    "reason": "Motif",
+    "noReason": "Aucun motif n’a été enregistré.",
+    "needsNone": "Aucun n’a été donné. L’application n’en demande pas ici.",
+    "lead": "Ce que le responsable a écrit"
   }
 }

@@ -9,11 +9,13 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 use common::{Team, finance_section, gate, hse_section, open_tender};
-use kotev_desktop::ErrorCode;
+use kotev_desktop::change_trace::TracedWhat;
 use kotev_desktop::mode_b::{
     ConfigureModeBInput, GenerateOnlineDraftInput, ModeBReadiness, OnlineDraftReason, contains_never_send,
     redact_excerpt,
 };
+use kotev_desktop::{App, ErrorCode};
+use kotev_domain::ids::{SuggestionId, WorkpackId};
 
 fn loopback_is_up() -> bool {
     TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr().and_then(TcpStream::connect)).is_ok()
@@ -606,6 +608,19 @@ fn c_13_fr_60_c_09_live_mode_b_round_trip_redacts_logs_send_and_labels_external_
     assert_eq!(saved.origin, kotev_domain::suggestion::Origin::External);
     assert!(saved.external_meta.as_ref().unwrap().source.as_str().contains("Online draft (Mode B)"));
     assert_eq!(saved.checks.as_ref().map(|c| c.coverage), Some(false));
+    named_once_in_the_trace(authority, wp, saved.suggestion_id);
+}
+
+/// The window puts "External" before the source itself.
+#[expect(clippy::unwrap_used, clippy::panic, reason = "test helper outside #[test] body")]
+fn named_once_in_the_trace(authority: &App, wp: WorkpackId, suggestion_id: SuggestionId) {
+    authority.decide_suggestion(wp, suggestion_id, false, "It names no certificate").unwrap();
+    let trace = authority.change_trace(wp).unwrap();
+    let TracedWhat::TextDecided { sources: Some(sources), .. } = &trace.changes[0].what else {
+        panic!("{:?}", trace.changes[0])
+    };
+    let title = sources[0].title.as_ref().unwrap();
+    assert!(title.as_str().starts_with("Online draft (Mode B)"), "{title:?}");
 }
 
 #[test]

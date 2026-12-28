@@ -674,7 +674,13 @@
       "overall": "All mandatory gates are closed. All requirements together score {{score}}, and the rules of this bid ask for {{least}}.",
       "others": "All mandatory gates are closed. The other requirements score {{score}}, and the rules of this bid ask for {{least}}."
     },
-    "releaseNotInTender": "No requirement that KotevIQ read from this tender names {{names}}. The list of this bid says that the bid cannot do without it. Look for it in the tender documents before you release."
+    "releaseNotInTender": "No requirement that KotevIQ read from this tender names {{names}}. The list of this bid says that the bid cannot do without it. Look for it in the tender documents before you release.",
+    "reason": {
+      "label": "Reason for your decision",
+      "hint": "Needed to accept the text. The lead of the section reads it with the released bid.",
+      "missing": "Say why this text goes into the bid, then accept it.",
+      "given": "Reason: {{reason}}"
+    }
   },
   "alerts": {
     "title": "Alerts and reminders",
@@ -1646,8 +1652,17 @@
     "ask": "Accept the release, or send it back if something in your section has to change.",
     "draft": "The bid pack holds draft v{{seq}} of your section. You can download it below, under Published drafts.",
     "noDraft": "The bid pack holds no draft of your section.",
-    "insertions_one": "Final Polish added {{n}} insertion to the bid. Ask the Authority whether it concerns your section.",
-    "insertions_other": "Final Polish added {{n}} insertions to the bid. Ask the Authority whether any concern your section.",
+    "insertions_one": "Final Polish added {{n}} insertion to the bid. This is what went into your section, and why:",
+    "insertions_other": "Final Polish added {{n}} insertions to the bid. This is what went into your section, and why:",
+    "insertionsElsewhere_one": "Final Polish added {{n}} insertion to the bid, and it is not in your section.",
+    "insertionsElsewhere_other": "Final Polish added {{n}} insertions to the bid, and none is in your section.",
+    "clause": "Clause {{clause}}",
+    "decidedWith": {
+      "draft": "Your draft v{{seq}} was the latest one when the Authority decided.",
+      "no_draft": "You had published no draft when the Authority decided.",
+      "other_section": "The clause was in another section when the Authority decided.",
+      "not_noted": "The app did not yet note which draft was the latest one at the decision."
+    },
     "accept": "Accept the release",
     "accepted": "You accepted this release. If you find a mistake later, send it back.",
     "sendBack": "Send the release back…",
@@ -1666,6 +1681,66 @@
     "answerAccepted": "Accepted",
     "answerNone": "No answer yet",
     "answersOpen": "Wait for every answer before you send the bid to the buyer. An owner who finds a mistake sends the release back from their section.",
-    "answersComplete": "Every owner has accepted this release."
+    "answersComplete": "Every owner has accepted this release.",
+    "leftOut": "The release before this one held the text below. This one does not:"
+  },
+  "leadInput": {
+    "title": "What the lead wrote",
+    "draft": "Draft v{{n}} by {{person}}, {{time}}.",
+    "status": "The lead marked it “{{status}}”.",
+    "noStatus": "The lead gave no status for this clause.",
+    "none": "{{person}} had published no draft by then.",
+    "earlier_one": "{{n}} earlier draft",
+    "earlier_other": "{{n}} earlier drafts",
+    "passage": {
+      "none_close": "No paragraph of this draft comes close to the clause.",
+      "file": "This draft is a Word, PDF or other file, so KotevIQ cannot quote it. Open it under Published drafts.",
+      "not_on_this_pc": "This draft has not reached this PC yet."
+    }
+  },
+  "changeTrace": {
+    "title": "Trace of changes",
+    "body": {
+      "authority": "Every text that you accepted, rejected or took back, and every status, waiver, move and mandatory gate that somebody set by hand. Nothing is removed from it, and the bid pack does not hold it.",
+      "bid_manager": "Every text that a release put into the bid or left out again, and every status, waiver, move and mandatory gate that somebody set by hand. What the Authority decides on a text comes here with the release. Nothing is removed from the trace, and the bid pack does not hold it."
+    },
+    "open": "Show the changes",
+    "loading": "Reading the changes…",
+    "failed": "The changes could not be read.",
+    "again": "Try again",
+    "none": {
+      "authority": "Nobody has changed anything by hand yet.",
+      "bid_manager": "No release has put a text into the bid, and nobody has changed anything by hand yet."
+    },
+    "kind": {
+      "accepted": "Text accepted",
+      "rejected": "Text rejected",
+      "taken_back": "Decision taken back",
+      "status_set": "Status set by hand",
+      "item_waived": "Missing item waived",
+      "gate_set": "Made a mandatory gate",
+      "gate_taken_away": "No longer a mandatory gate",
+      "left_out": "Text left out",
+      "moved": "Moved to another section"
+    },
+    "by": "Changed by",
+    "byAt": "{{person}}, {{time}}",
+    "asks": "The tender asks",
+    "text": "Text",
+    "releasedIn": "In the bid pack of round {{n}}.",
+    "leftOutOf": "The bid pack of round {{n}} no longer holds it.",
+    "source": "Source",
+    "sourceElsewhere": "The source is on the PC of the Authority who decided.",
+    "sourceErased": "The file is no longer in the index of this PC",
+    "noSource": "No source was cited.",
+    "status": "Status",
+    "fromTo": "{{to}} (it was {{from}})",
+    "movedTo": "New section",
+    "movedAway": "{{department}}. The status “{{status}}” did not go with it.",
+    "item": "Missing item",
+    "reason": "Reason",
+    "noReason": "No reason was recorded.",
+    "needsNone": "None was given. The app does not ask for one here.",
+    "lead": "What the lead wrote"
   }
 }

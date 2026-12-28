@@ -1,6 +1,17 @@
 ApprovalReleased.acknowledged_gaps
 ApprovalReleased.approval_id
 ApprovalReleased.change_count
+ApprovalReleased.insertions
+ApprovalReleased.insertions.accepted_at
+ApprovalReleased.insertions.lead
+ApprovalReleased.insertions.lead.draft
+ApprovalReleased.insertions.lead.draft.status
+ApprovalReleased.insertions.lead.draft.version_id
+ApprovalReleased.insertions.lead.section_id
+ApprovalReleased.insertions.origin
+ApprovalReleased.insertions.reason
+ApprovalReleased.insertions.req_id
+ApprovalReleased.insertions.text
 ApprovalReleased.outputs
 ApprovalReleased.outputs.kind
 ApprovalReleased.outputs.sha256

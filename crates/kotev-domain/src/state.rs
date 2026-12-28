@@ -20,9 +20,9 @@ use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, Sect
 use crate::org::{Actor, Role};
 use crate::readiness::ReleaseRule;
 use crate::tender::{
-    Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, GateRuling, Milestone, MissingItem,
-    MissingItemStatus, Outcome, Requirement, RequirementStatus, ReviewDecision, Section, SectionStatus, SectionVersion,
-    Tender, TenderDocument, TenderStatus,
+    Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, GateRuling, HandChange, HandChangeKind,
+    LeadClaim, LeadDraft, LeadInput, Milestone, MissingItem, MissingItemStatus, NonEmptyText, Outcome, Requirement,
+    RequirementStatus, ReviewDecision, Section, SectionStatus, SectionVersion, Tender, TenderDocument, TenderStatus,
 };
 use crate::time::{PlainDate, UtcMillis};
 
@@ -67,6 +67,10 @@ pub struct TenderState {
     pub rules: BidRules,
     /// Each change of the rules, the oldest first.
     pub rule_changes: Vec<BidRulesChange>,
+    /// Each status, waiver, gate and move that somebody made by hand, the oldest first.
+    pub hand_changes: Vec<HandChange>,
+    /// What the leads claimed, the oldest first.
+    pub lead_claims: Vec<LeadClaim>,
     /// PCs a counted rotation or a take-over removed. The fold fills this in; `apply` never
     /// changes it.
     pub removed_devices: BTreeSet<DeviceId>,
@@ -139,7 +143,7 @@ impl TenderState {
             EventBody::TenderCreated(_) => Err(DomainError::WrongTenderState),
             EventBody::DocumentAdded(e) => self.add_document(at, e),
             EventBody::RequirementsExtracted(e) => self.extract_requirements(author, at, e),
-            EventBody::RequirementReassigned(e) => self.reassign_requirement(author, e),
+            EventBody::RequirementReassigned(e) => self.reassign_requirement(author, at, e),
             EventBody::SectionReassigned(e) => self.reassign_section(author, e),
             EventBody::BidRulesSet(e) => self.set_rules(author, at, e),
             EventBody::GateRuled(e) => self.rule_on_gate(author, at, e),
@@ -154,11 +158,11 @@ impl TenderState {
             }
             EventBody::SectionVersionPublished(e) => self.publish_version(author, at, e),
             EventBody::ManifestPublished(e) => self.publish_manifest(author, at, e),
-            EventBody::RequirementOverridden(e) => self.override_requirement(author, e),
+            EventBody::RequirementOverridden(e) => self.override_requirement(author, at, e),
             EventBody::MissingItemOpened(e) => self.open_missing_item(author, e),
             EventBody::MissingItemRequested(e) => self.request_missing_item(author, e.item_id),
             EventBody::MissingItemResolved(e) => self.resolve_missing_item(author, at, e),
-            EventBody::MissingItemWaived(e) => self.waive_missing_item(author, e),
+            EventBody::MissingItemWaived(e) => self.waive_missing_item(author, at, e),
             EventBody::ImportedForPolish(e) => self.import_for_polish(author, at, *e),
             EventBody::ApprovalReleased(e) => self.release_approval(author, at, e),
             EventBody::ReviewDecided(e) => self.decide_review(author, *e),
@@ -242,7 +246,7 @@ impl TenderState {
     }
 
     /// The requirement that stands for this one now, however often its clause was worded anew.
-    fn successor_of(&self, req_id: ReqId) -> Result<ReqId, DomainError> {
+    pub fn successor_of(&self, req_id: ReqId) -> Result<ReqId, DomainError> {
         self.wordings_from(req_id).last().map(|req| req.req_id).ok_or(DomainError::UnknownReference)
     }
 
@@ -423,18 +427,30 @@ impl TenderState {
         Ok(())
     }
 
-    fn reassign_requirement(&mut self, author: &Author, e: &RequirementReassigned) -> Result<(), DomainError> {
+    fn reassign_requirement(
+        &mut self,
+        author: &Author,
+        at: UtcMillis,
+        e: &RequirementReassigned,
+    ) -> Result<(), DomainError> {
         if !author.runs_the_bid() {
             return Err(DomainError::NotAllowed);
         }
         // A released bid takes no new draft, so the new owner could not answer it (UC-10).
         self.require_status(BEFORE_RELEASE)?;
         let req = self.live_requirement(e.req_id)?;
+        let (moves, by_authority, dropped) =
+            (req.section_id != e.to_section_id, req.override_reason.is_some(), req.status);
         // A move drops the status, and nobody else may undo one that the Authority set (C-10).
-        if req.override_reason.is_some() && req.section_id != e.to_section_id {
+        if by_authority && moves {
             require_authority(author)?;
         }
         let to_key_id = self.sections.get(&e.to_section_id).ok_or(DomainError::UnknownReference)?.owner_key_id;
+        // Sorting the clauses before anyone wrote is no change to the bid.
+        let has_draft = self.lead_input(e.req_id).is_some_and(|lead| lead.draft.is_some());
+        if moves && (has_draft || by_authority) {
+            self.note(author, at, e.req_id, HandChangeKind::Moved { to: e.to_section_id, dropped }, None);
+        }
         if let Some(req) = self.requirements.get_mut(&e.req_id) {
             if req.section_id != e.to_section_id {
                 let from = self.sections.get(&req.section_id).map(|section| section.owner_key_id);
@@ -492,6 +508,7 @@ impl TenderState {
         if let Some(req) = self.requirements.get_mut(&req_id) {
             let (is_gate, reason) = (e.is_gate, e.reason.clone());
             req.gate_ruling = Some(GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at });
+            self.note(author, at, e.req_id, HandChangeKind::GateSet { is_gate }, Some(&e.reason));
         }
         Ok(())
     }
@@ -655,6 +672,11 @@ impl TenderState {
             }
         }
         for entry in &e.entries {
+            let claim = LeadClaim { req_id: entry.req_id, version_id: e.version_id, status: entry.status };
+            // The app sends the whole manifest at each click, and most of it says what it said before.
+            if self.lead_claims.iter().rfind(|c| c.req_id == claim.req_id) != Some(&claim) {
+                self.lead_claims.push(claim);
+            }
             if let Some(req) = self.requirements.get_mut(&entry.req_id) {
                 req.evidence.clone_from(&entry.evidence);
                 // The Authority's decision wins over the owner's claim.
@@ -666,7 +688,12 @@ impl TenderState {
         Ok(())
     }
 
-    fn override_requirement(&mut self, author: &Author, e: &RequirementOverridden) -> Result<(), DomainError> {
+    fn override_requirement(
+        &mut self,
+        author: &Author,
+        at: UtcMillis,
+        e: &RequirementOverridden,
+    ) -> Result<(), DomainError> {
         require_authority(author)?;
         self.require_status(BEFORE_SUBMISSION)?;
         self.live_requirement(e.req_id)?;
@@ -677,8 +704,9 @@ impl TenderState {
             return Err(DomainError::StatusNotAllowed);
         }
         if let Some(req) = self.requirements.get_mut(&e.req_id) {
-            req.status = e.status;
+            let from = std::mem::replace(&mut req.status, e.status);
             req.override_reason = Some(e.reason.clone());
+            self.note(author, at, e.req_id, HandChangeKind::StatusSet { from, to: e.status }, Some(&e.reason));
         }
         Ok(())
     }
@@ -753,13 +781,47 @@ impl TenderState {
         Ok(())
     }
 
-    fn waive_missing_item(&mut self, author: &Author, e: &MissingItemWaived) -> Result<(), DomainError> {
+    fn waive_missing_item(&mut self, author: &Author, at: UtcMillis, e: &MissingItemWaived) -> Result<(), DomainError> {
         require_authority(author)?;
         self.open_item_managed_by(author, e.item_id)?;
         if let Some(item) = self.missing_items.get_mut(&e.item_id) {
             item.status = MissingItemStatus::Waived { reason: e.reason.clone(), waived_by: author.key_id };
+            let (req_id, brief) = (item.req_id, item.brief.clone());
+            self.note(author, at, req_id, HandChangeKind::ItemWaived { brief }, Some(&e.reason));
         }
         Ok(())
+    }
+
+    fn note(
+        &mut self,
+        author: &Author,
+        at: UtcMillis,
+        req_id: ReqId,
+        what: HandChangeKind,
+        reason: Option<&NonEmptyText>,
+    ) {
+        let Some(lead) = self.lead_input(req_id) else { return };
+        let (reason, changed_by) = (reason.cloned(), author.key_id);
+        self.hand_changes.push(HandChange { req_id, what, reason, lead, changed_by, changed_at: at });
+    }
+
+    /// The section of a requirement, its latest draft, and what the lead claims for the requirement now.
+    pub fn lead_input(&self, req_id: ReqId) -> Option<LeadInput> {
+        let section = self.sections.get(&self.requirements.get(&req_id)?.section_id)?;
+        let draft = section.versions.last().map(|version| LeadDraft {
+            version_id: version.version_id,
+            status: self.claimed_with(section, version.seq, req_id),
+        });
+        Some(LeadInput { section_id: section.section_id, draft })
+    }
+
+    /// What the lead of `section` claimed for a requirement as long as draft `seq` was the latest. A draft that says
+    /// nothing about it leaves the claim as it was.
+    pub fn claimed_with(&self, section: &Section, seq: u32, req_id: ReqId) -> Option<RequirementStatus> {
+        let by_then = |claim: &&LeadClaim| {
+            claim.req_id == req_id && section.versions.iter().any(|v| v.version_id == claim.version_id && v.seq <= seq)
+        };
+        self.lead_claims.iter().rfind(by_then).map(|claim| claim.status)
     }
 
     fn next_round(&self) -> u32 {
@@ -791,6 +853,9 @@ impl TenderState {
         if !self.blocking_gaps(self.today(at)).is_subset(&e.acknowledged_gaps) {
             return Err(DomainError::GapsNotAcknowledged);
         }
+        if e.insertions.iter().any(|insertion| !self.requirements.contains_key(&insertion.req_id)) {
+            return Err(DomainError::UnknownReference);
+        }
         self.approvals.push(Approval {
             approval_id: e.approval_id,
             round: e.round,
@@ -800,6 +865,7 @@ impl TenderState {
             change_count: e.change_count,
             acknowledged_gaps: e.acknowledged_gaps.clone(),
             outputs: e.outputs.clone(),
+            insertions: e.insertions.clone(),
             reviews: BTreeMap::new(),
         });
         self.round_in_progress = None;

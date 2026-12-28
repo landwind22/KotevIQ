@@ -9,7 +9,7 @@ const uuid7 = z.uuid({ version: "v7" });
 // Work Pack's, the name of its creation event; a section version is named by its sealed file.
 const hashName = z.string().regex(/^[0-9a-f]{64}$/);
 export const TenderId = hashName.brand<"TenderId">();
-const SectionId = uuid7.brand<"SectionId">();
+export const SectionId = uuid7.brand<"SectionId">();
 export const ReqId = uuid7.brand<"ReqId">();
 const KeyId = uuid7.brand<"KeyId">();
 export const DocId = uuid7.brand<"DocId">();
@@ -342,6 +342,23 @@ export const Session = z.strictObject({
 });
 
 const ReviewDecision = z.enum(["accepted", "rejected", "corrected"]);
+const SuggestionOrigin = z.enum(["own_record", "external"]);
+
+/** A text that the Authority put in a released bid, as the lead of its section reads it. */
+const OwnInsertion = z.strictObject({
+  clause_ref: z.string().nullable(),
+  quote: NonEmptyText,
+  text: NonEmptyText,
+  origin: SuggestionOrigin,
+  reason: NonEmptyText.nullable(),
+  /** What the lead had given when the Authority decided. */
+  decided_with: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("draft"), seq: z.int().min(1) }),
+    z.strictObject({ kind: z.enum(["no_draft", "other_section", "not_noted"]) }),
+  ]),
+});
+export type OwnInsertion = z.infer<typeof OwnInsertion>;
+
 const releaseBase = { round: z.int().min(1), released_at: UtcMillis };
 /** The latest release and what the owner of each section says about it. */
 const ReleaseReviews = z.strictObject({
@@ -360,6 +377,10 @@ const OwnRelease = z.strictObject({
   ...releaseBase,
   approval_id: ApprovalId,
   change_count: z.int().min(0),
+  /** The texts that the Authority put in this section, and why. */
+  insertions: z.array(OwnInsertion),
+  /** Those that the release before it held and this one does not. */
+  left_out: z.array(OwnInsertion),
   review: ReviewDecision.nullable(),
 });
 
@@ -636,7 +657,6 @@ export const ReadinessDetail = z.strictObject({
   expiring_evidence: z.array(ExpiringEvidenceAlert),
 });
 
-const SuggestionOrigin = z.enum(["own_record", "external"]);
 const SuggestionState = z.enum([
   "proposed",
   "passed_checks",
@@ -682,7 +702,76 @@ const SuggestionDecided = z.strictObject({
   accepted: z.boolean(),
   by_person: NonEmptyText,
   at: UtcMillis,
+  reason: NonEmptyText.nullable(),
 });
+
+const LeadPassage = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("closest"), text: NonEmptyText }),
+  z.strictObject({ kind: z.enum(["none_close", "file", "not_on_this_pc"]) }),
+]);
+
+/** What the lead of a section had published about one requirement, the newest draft first. */
+const LeadInput = z.strictObject({
+  owner: NonEmptyText,
+  drafts: z.array(
+    z.strictObject({
+      seq: z.int().min(1),
+      by_person: NonEmptyText,
+      published_at: UtcMillis,
+      status: RequirementStatus.nullable(),
+      passage: LeadPassage,
+    }),
+  ),
+});
+export type LeadInput = z.infer<typeof LeadInput>;
+
+const TracedWhat = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("text_decided"),
+    /** `left_out`: a release does not hold the text, and the one before it did. */
+    decision: z.enum(["accepted", "rejected", "taken_back", "left_out"]),
+    text: NonEmptyText,
+    origin: SuggestionOrigin,
+    /** Null on every PC but the Authority's, which keeps its sources to itself (C-19). */
+    sources: z
+      .array(
+        z.strictObject({
+          /** Null once somebody erased the index that this PC made of its files. */
+          title: DisplayName.nullable(),
+          page: PageNo.nullable(),
+          doc_date: PlainDate.nullable(),
+          passage: NonEmptyText.nullable(),
+        }),
+      )
+      .nullable(),
+    /** The last release that holds the text, or for `left_out` the first that does not. */
+    released_in: z.int().min(1).nullable(),
+  }),
+  z.strictObject({ kind: z.literal("status_set"), from: RequirementStatus, to: RequirementStatus }),
+  z.strictObject({ kind: z.literal("item_waived"), brief: NonEmptyText }),
+  z.strictObject({ kind: z.literal("gate_set"), is_gate: z.boolean() }),
+  z.strictObject({ kind: z.literal("moved"), to: Department, dropped: RequirementStatus }),
+]);
+
+/** Every change that somebody made by hand after the leads wrote, the newest first. */
+export const ChangeTrace = z.strictObject({
+  tender_title: NonEmptyText,
+  changes: z.array(
+    z.strictObject({
+      req_id: ReqId,
+      clause_ref: z.string().nullable(),
+      page: PageNo,
+      quote: NonEmptyText,
+      department: Department,
+      what: TracedWhat,
+      by_person: NonEmptyText,
+      at: UtcMillis,
+      reason: NonEmptyText.nullable(),
+      lead: LeadInput,
+    }),
+  ),
+});
+export type ChangeTrace = z.infer<typeof ChangeTrace>;
 
 const SuggestionView = z
   .strictObject({
@@ -703,6 +792,7 @@ const SuggestionView = z
     state: SuggestionState,
     decided: SuggestionDecided.nullable(),
     refusal_reason: NonEmptyText.nullable(),
+    lead: LeadInput,
   })
   .superRefine((item, ctx) => {
     if (item.origin === "external" && item.external_meta === null) {

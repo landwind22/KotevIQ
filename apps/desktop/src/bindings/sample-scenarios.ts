@@ -3,6 +3,7 @@
 import type { Transport } from "./api";
 import { chooseBrowserFiles } from "./browser-files";
 import { ids, type MemoryWorld, memoryCore, recomputeWorldReadiness, SAMPLE_NOW, sampleWorld } from "./memory";
+import { traceSample } from "./sample-trace";
 import type { Department, Role } from "./schema";
 
 export type ScenarioId = "active_blocked" | "final_24h_critical" | "post_addendum" | "ready_go";
@@ -573,18 +574,24 @@ function buildReadyGoScenario(): { world: MemoryWorld; now: number } {
       return {
         ...sg,
         state: "accepted" as const,
-        decided: { accepted: true, by_person: "Ngozi Eze", at: ms("2027-03-08T10:15:00Z") },
+        decided: {
+          accepted: true,
+          by_person: "Ngozi Eze",
+          at: ms("2027-03-08T10:15:00Z"),
+          reason: "The draft leaves the interval of the boreholes open",
+        },
       };
     }
     if (sg.state === "failed_checks") {
       return {
         ...sg,
         state: "rejected" as const,
-        decided: { accepted: false, by_person: "Ngozi Eze", at: ms("2027-03-08T10:20:00Z") },
+        decided: { accepted: false, by_person: "Ngozi Eze", at: ms("2027-03-08T10:20:00Z"), reason: null },
       };
     }
     return sg;
   });
+  traceSample(world);
   world.readinessDetail.trend.push(
     { at: ms("2027-03-04T16:00:00Z"), basis_points: 8940, gate_open: 1, label: "HSE & Legal evidence attached" },
     { at: ms("2027-03-08T11:20:00Z"), basis_points: 10_000, gate_open: 0, label: "All 5 sections published — GO" },

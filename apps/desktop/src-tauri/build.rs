@@ -20,6 +20,7 @@ const COMMANDS: &[&str] = &[
     "readiness_detail",
     "final_polish",
     "decide_suggestion",
+    "change_trace",
     "draft_suggestion",
     "take_back_suggestion",
     "release_bid",

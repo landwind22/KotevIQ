@@ -22,9 +22,10 @@ use kotev_domain::ids::{
 use kotev_domain::org::{Actor, Department, Role};
 use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::state::{Author, Place, TenderState};
+use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    Confidence, DocKind, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport, RequirementKind,
-    RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
+    Confidence, DocKind, LeadDraft, LeadInput, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport,
+    RequirementKind, RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_testkit::fixtures::{self, event, evidence, id, sha, text, ts, tz};
@@ -295,20 +296,39 @@ fn section_work() -> impl Strategy<Value = EventBody> {
     ]
 }
 
+fn insertion(req_id: ReqId) -> Insertion {
+    Insertion {
+        req_id,
+        text: text("We hold ISO 45001."),
+        origin: Origin::OwnRecord,
+        reason: Some(text("The draft names no certificate")),
+        accepted_at: ts("2027-03-01T09:00:00Z"),
+        lead: Some(LeadInput {
+            section_id: id(60),
+            draft: Some(LeadDraft { version_id: VersionId::from_bytes([9; 32]), status: Some(RequirementStatus::Met) }),
+        }),
+    }
+}
+
 fn rounds_and_close() -> impl Strategy<Value = EventBody> {
     prop_oneof![
         (1u32..4).prop_map(|round| EventBody::ImportedForPolish(ImportedForPolish { round })),
-        (pick::<ApprovalId>(vec![], ids(600)), 1u32..4, prop::collection::btree_set(req(), 0..4)).prop_map(
-            |(approval_id, round, acknowledged_gaps)| {
+        (
+            pick::<ApprovalId>(vec![], ids(600)),
+            1u32..4,
+            prop::collection::btree_set(req(), 0..4),
+            proptest::option::of(req()),
+        )
+            .prop_map(|(approval_id, round, acknowledged_gaps, inserted)| {
                 EventBody::ApprovalReleased(ApprovalReleased {
                     approval_id,
                     round,
                     change_count: 1,
                     acknowledged_gaps,
                     outputs: vec![OutputFile { kind: OutputKind::Pdf, sha256: sha(3) }],
+                    insertions: inserted.into_iter().map(insertion).collect(),
                 })
-            }
-        ),
+            }),
         (approval(), section(), any::<bool>()).prop_map(|(approval_id, section_id, accept)| {
             let decision = if accept { ReviewDecision::Accepted } else { ReviewDecision::Rejected };
             EventBody::ReviewDecided(ReviewDecided { approval_id, section_id, decision })
@@ -533,7 +553,10 @@ fn c_19_no_event_field_is_named_for_a_path_a_source_file_or_chunk_text() {
     let forbidden = ["path", "file_path", "source_path", "folder", "chunk", "chunk_text", "excerpt", "text"];
     for field in all_event_fields() {
         let name = field.rsplit('.').next().unwrap();
-        assert!(!forbidden.contains(&name), "{field} looks like local file content");
+        // An inserted text is part of the released bid. It passed the check for confidential words, and the Authority
+        // accepted it for the client, so the team may read it too (ADR-0075).
+        let is_released = field == "ApprovalReleased.insertions.text";
+        assert!(!forbidden.contains(&name) || is_released, "{field} looks like local file content");
         // The one file name a Work Pack carries is the tender pack's own document, shared by design.
         assert!(name != "file_name" || field == "DocumentAdded.file_name", "{field}");
     }

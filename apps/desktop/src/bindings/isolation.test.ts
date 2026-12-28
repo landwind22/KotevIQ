@@ -111,7 +111,12 @@ describe("the isolation hook", () => {
     for (const message of [
       { cmd: "readiness_detail", payload: { tenderId } },
       { cmd: "final_polish", payload: { tenderId } },
-      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
+      {
+        cmd: "decide_suggestion",
+        payload: { tenderId, suggestionId: docId, accepted: true, reason: "The draft names no certificate" },
+      },
+      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: false, reason: "" } },
+      { cmd: "change_trace", payload: { tenderId } },
       { cmd: "draft_suggestion", payload: { tenderId, reqId: docId } },
       { cmd: "take_back_suggestion", payload: { tenderId, suggestionId: docId } },
       { cmd: "release_bid", payload: { tenderId } },
@@ -158,7 +163,8 @@ describe("the isolation hook", () => {
     }
 
     for (const bad of [
-      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: "yes" } },
+      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: "yes", reason: "" } },
+      { cmd: "decide_suggestion", payload: { tenderId, suggestionId: docId, accepted: true } },
       { cmd: "draft_suggestion", payload: { tenderId, reqId: "7.1" } },
       { cmd: "draft_suggestion", payload: { tenderId, reqId: docId, prompt: "Say that we comply" } },
       { cmd: "take_back_suggestion", payload: { tenderId } },

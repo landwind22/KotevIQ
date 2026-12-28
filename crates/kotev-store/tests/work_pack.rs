@@ -188,8 +188,17 @@ fn t_07_a_supersession_refused_after_a_late_event_is_undone_without_an_update() 
     pc.receive(w.workpack_id, vec![retire.clone()]).unwrap();
     let conn = raw(&t.path);
     assert_eq!(count(&conn, "SELECT count(*) FROM requirement WHERE superseded = 'withdrawn'"), 1);
+    // What the Authority decided on this PC is in no event, so nothing could write it again.
+    conn.execute_batch(&format!(
+        "INSERT INTO suggestion (suggestion_id, tender_id, req_id, round, text, anchor, origin, checks, checks_passed)
+         VALUES ('s1', '{}', '{}', 1, 'text', 'Clause 1', 'own_record', '{{}}', 1);
+         INSERT INTO suggestion_decision (suggestion_id, decision, decided_at) VALUES ('s1', 'rejected', 1);",
+        w.workpack_id, reqs[0]
+    ))
+    .unwrap();
 
     pc.receive(w.workpack_id, vec![withdraw.clone()]).unwrap();
+    assert_eq!(count(&conn, "SELECT count(*) FROM suggestion_decision"), 1, "the decision stays with its reason");
     assert_eq!(count(&conn, "SELECT count(*) FROM requirement WHERE superseded IS NULL AND status = 'met'"), 1);
     assert_eq!(count(&conn, "SELECT count(*) FROM evidence_link"), 1, "the evidence came back with the row");
 

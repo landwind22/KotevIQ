@@ -4,16 +4,17 @@
 
 mod common;
 
-use common::{KEY, service, temp_store};
+use common::{KEY, raw, service, temp_store};
 use kotev_app::ports::{AuditLog as _, PortErrorKind, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
+use kotev_domain::ids::VersionId;
 use kotev_domain::readiness::Band;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{Outcome, PageNo, RequirementStatus};
+use kotev_domain::tender::{LeadDraft, LeadInput, Outcome, PageNo, RequirementStatus};
 use kotev_store::{
-    AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, Store, StoredEvalRun, StoredEvaluatorScorecard,
-    SuggestionDecision,
+    AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StepKind, Store, StoredEvalRun, StoredEvaluatorScorecard,
+    SuggestionDecision, SuggestionStep,
 };
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
@@ -26,6 +27,30 @@ fn audit_entry(n: u8) -> AuditEntry {
         event_type: text(&format!("Event{n}")),
         object_id: Some(format!("obj-{n}")),
         payload_hash: sha(n),
+    }
+}
+
+fn change() -> AuditEntry {
+    AuditEntry {
+        ts: ts("2027-02-03T10:00:00Z"),
+        actor_key_id: id(1),
+        event_type: text("SuggestionChanged"),
+        object_id: Some("suggestion".to_owned()),
+        payload_hash: sha(7),
+    }
+}
+
+fn step(kind: StepKind, at: &str) -> SuggestionStep {
+    SuggestionStep {
+        suggestion_id: id(210),
+        kind,
+        at: ts(at),
+        by: Some(id(1)),
+        reason: (kind == StepKind::Accepted).then(|| text("The draft names no certificate")),
+        lead: Some(LeadInput {
+            section_id: id(60),
+            draft: Some(LeadDraft { version_id: VersionId::from_bytes([9; 32]), status: Some(RequirementStatus::Met) }),
+        }),
     }
 }
 
@@ -198,8 +223,8 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
         }],
     );
     s1.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();
-    t.store.save_suggestion_at(world.workpack_id, &s1, Some(ts("2027-02-03T10:00:00Z"))).unwrap();
-    t.store.decide_suggestion(id(210), true, ts("2027-02-03T10:00:01Z")).unwrap();
+    t.store.save_suggestion(world.workpack_id, &s1, Some(ts("2027-02-03T10:00:00Z")), change()).unwrap();
+    assert!(t.store.decide_suggestion(&step(StepKind::Accepted, "2027-02-03T10:00:01Z"), change()).unwrap());
 
     let ops = t.store.operational_analytics(world.workpack_id).unwrap();
     assert_eq!(ops.polish_roi.accepted, 1);
@@ -348,22 +373,41 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
     suggestion
         .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
         .unwrap();
-    t.store.save_suggestion_at(world.workpack_id, &suggestion, Some(ts("2027-02-03T10:00:00Z"))).unwrap();
+    t.store.save_suggestion(world.workpack_id, &suggestion, Some(ts("2027-02-03T10:00:00Z")), change()).unwrap();
     let stored = || t.store.suggestions_for_tender(world.workpack_id).unwrap().remove(0);
     let passages: Vec<_> = stored().sources.into_iter().map(|s| (s.title.unwrap(), s.passage.unwrap())).collect();
     let title = || text("welding.pdf");
     assert_eq!(passages, [(title(), text("First passage.\n\nSecond passage.")), (title(), text("Other file."))]);
 
-    assert!(!t.store.take_back_suggestion_decision(id(210)).unwrap(), "no decision was made");
-    for accepted in [true, false] {
-        assert!(t.store.decide_suggestion(id(210), accepted, ts("2027-02-03T11:00:00Z")).unwrap());
-        assert!(t.store.take_back_suggestion_decision(id(210)).unwrap());
+    let back = step(StepKind::TakenBack, "2027-02-03T11:30:00Z");
+    assert!(!t.store.decide_suggestion(&back, change()).unwrap(), "no decision was made");
+    let before = t.store.records().unwrap().len();
+    let mut made = Vec::new();
+    for kind in [StepKind::Accepted, StepKind::Rejected] {
+        let decided = step(kind, "2027-02-03T11:00:00Z");
+        assert!(t.store.decide_suggestion(&decided, change()).unwrap());
+        assert!(!t.store.decide_suggestion(&decided, change()).unwrap(), "one decision at a time");
+        assert!(t.store.decide_suggestion(&back, change()).unwrap());
         let now = stored();
         assert_eq!((now.decision, now.decided_at), (SuggestionDecision::Proposed, None));
+        made.extend([decided, back.clone()]);
     }
+    assert_eq!(t.store.suggestion_steps(world.workpack_id).unwrap(), made, "what was taken back stays on record");
+    assert_eq!(t.store.records().unwrap().len(), before + 4, "a refused decision leaves no audit entry");
 
     t.store.wipe_heritage_index().unwrap();
     let left: Vec<_> = stored().sources.into_iter().map(|s| (s.title, s.passage)).collect();
     assert_eq!(left, [(None, None), (None, None)], "a wipe leaves no words of an indexed file");
-    assert!(t.store.decide_suggestion(id(210), true, ts("2027-02-03T12:00:00Z")).unwrap(), "the suggestion stays");
+    assert!(
+        t.store.decide_suggestion(&step(StepKind::Accepted, "2027-02-03T12:00:00Z"), change()).unwrap(),
+        "the suggestion stays"
+    );
+
+    raw(&t.path)
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    let steps = || t.store.suggestion_steps(world.workpack_id).unwrap().len();
+    let before = steps();
+    t.store.decide_suggestion(&back, change()).unwrap_err();
+    assert_eq!((stored().decision, steps()), (SuggestionDecision::Accepted, before), "no decision without its entry");
 }

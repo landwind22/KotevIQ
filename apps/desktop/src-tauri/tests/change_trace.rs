@@ -1,0 +1,311 @@
+//! Every change at the Final Authority Gate names its source, its reason and what the lead had written by then
+//! (C-09, C-10, UC-08, UC-09, UC-10, ADR-0075).
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use common::{
+    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender, released_text,
+};
+use kotev_desktop::ErrorCode;
+use kotev_desktop::change_trace::{ChangeTraceView, LeadPassage, TracedChangeView, TracedWhat};
+use kotev_desktop::release_review::DecidedWith;
+use kotev_domain::ids::{DocId, ReqId, SectionId, SuggestionId, WorkpackId};
+use kotev_domain::org::Department;
+use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
+use kotev_domain::tender::{PageNo, RequirementStatus};
+use kotev_testkit::fixtures::{date, id, text};
+
+const INSERTED: &str = "We hold ISO 45001 certificate HS-4471.";
+const WHY: &str = "The draft names no certificate number";
+
+/// A text for the ISO 45001 clause that passed the checks and waits for the Authority.
+fn propose(authority: &Pc, wp: WorkpackId, req_id: ReqId, suggestion_id: SuggestionId) {
+    let mut suggestion = Suggestion::propose(
+        suggestion_id,
+        req_id,
+        1,
+        text(INSERTED),
+        text("Clause 6.1"),
+        Origin::OwnRecord,
+        vec![SuggestionSource {
+            source_ref: indexed_certificate(authority),
+            page: Some(PageNo::MIN),
+            doc_date: Some(date("2027-02-01")),
+            stale: false,
+            title: Some(text("iso-45001.txt")),
+            passage: Some(text("Certificate HS-4471")),
+        }],
+    );
+    suggestion
+        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+        .unwrap();
+    authority.app().save_suggestion(wp, &suggestion).unwrap();
+}
+
+/// As the app publishes a draft: without a word about the status of any clause.
+fn publish(pc: &Pc, wp: WorkpackId, section: SectionId, draft: &str) {
+    pc.app().set_section_publishable(section, true).unwrap();
+    pc.app().publish_version(wp, section, draft.as_bytes()).unwrap();
+}
+
+fn seqs(change: &TracedChangeView) -> Vec<u32> {
+    change.lead.drafts.iter().map(|draft| draft.seq).collect()
+}
+
+fn trace(pc: &Pc, wp: WorkpackId) -> ChangeTraceView {
+    pc.app().change_trace(wp).unwrap()
+}
+
+fn passage(change: &TracedChangeView, draft: usize) -> &str {
+    match &change.lead.drafts[draft].passage {
+        LeadPassage::Closest { text } => text.as_str(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn uc_08_each_insertion_keeps_its_source_its_reason_and_what_the_lead_had_written() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    team.set_clocks("2027-02-02T09:00:00Z");
+    let first = "Safety\n6.1 Our ISO 45001 certificate is being renewed.";
+    publish(&team.hse_lead, wp, hse_section(), first);
+    team.hse_lead.app().update_requirement_status(wp, req_id, RequirementStatus::PartlyMet).unwrap();
+    team.set_clocks("2027-02-02T10:00:00Z");
+    let second = "6.1 The bidder holds an ISO 45001 certificate, issued by the registrar and valid until 2029.";
+    publish(&team.hse_lead, wp, hse_section(), second);
+    team.sync_all();
+
+    let authority = team.authority.app();
+    propose(&team.authority, wp, req_id, id(930));
+    // The Authority reads what the lead wrote before the decision.
+    let polish = authority.final_polish(wp).unwrap();
+    let lead = &polish.suggestions[0].lead;
+    assert_eq!(lead.drafts.iter().map(|d| d.seq).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(lead.drafts[0].status, Some(RequirementStatus::PartlyMet), "a new draft leaves the claim as it was");
+
+    assert_eq!(authority.decide_suggestion(wp, id(930), true, "  ").unwrap_err().code, ErrorCode::Invalid);
+    assert!(trace(&team.authority, wp).changes.is_empty(), "nothing went in without a reason");
+    team.set_clocks("2027-02-03T09:00:00Z");
+    authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    team.set_clocks("2027-02-03T10:00:00Z");
+    authority.take_back_suggestion(wp, id(930)).unwrap();
+    team.set_clocks("2027-02-03T11:00:00Z");
+    let polish = authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    assert_eq!(polish.suggestions[0].decided.as_ref().unwrap().reason, Some(text(WHY)));
+
+    // The lead goes on writing and marks the clause. The trace keeps what counted at the decision.
+    team.set_clocks("2027-02-03T12:00:00Z");
+    publish(&team.hse_lead, wp, hse_section(), "6.1 A third text about ISO 45001.");
+    team.hse_lead.app().update_requirement_status(wp, req_id, RequirementStatus::NotMet).unwrap();
+    team.sync_all();
+
+    let traced = trace(&team.authority, wp);
+    let decisions: Vec<_> = traced
+        .changes
+        .iter()
+        .map(|change| match &change.what {
+            TracedWhat::TextDecided { decision, .. } => *decision,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(decisions, ["accepted", "taken_back", "accepted"], "the newest first, and nothing is dropped");
+    let [newest, ..] = traced.changes.as_slice() else { panic!("three changes") };
+    let TracedWhat::TextDecided { text: inserted, sources: Some(sources), released_in, .. } = &newest.what else {
+        panic!("{:?}", newest.what)
+    };
+    assert_eq!((inserted.as_str(), *released_in), (INSERTED, None));
+    assert_eq!((sources[0].title.clone(), sources[0].page), (Some(text("iso-45001.txt")), Some(PageNo::MIN)));
+    assert_eq!((newest.reason.as_ref().unwrap().as_str(), newest.clause_ref.as_deref()), (WHY, Some("6.1")));
+    assert_eq!(seqs(newest), [2, 1]);
+    assert_eq!(newest.lead.drafts[0].status, Some(RequirementStatus::PartlyMet));
+    assert_eq!(passage(newest, 0), second);
+    assert_eq!(passage(newest, 1), "6.1 Our ISO 45001 certificate is being renewed.");
+    let audit = authority.export_audit_log_json().unwrap();
+    assert_eq!(audit.matches("\"SuggestionAccepted\"").count(), 2);
+}
+
+#[test]
+fn uc_10_the_release_tells_the_lead_and_the_bid_manager_what_went_in_and_why_and_the_client_nothing() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let draft = "6.1 The bidder holds an ISO 45001 certificate.";
+    answer(&team.hse_lead, wp, hse_section(), draft, &[]);
+    answer(&team.finance_lead, wp, finance_section(), "FINANCE-TEXT", &[]);
+    team.sync_all();
+    let authority = team.authority.app();
+    propose(&team.authority, wp, req_id, id(930));
+    authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(&team, wp);
+    authority.release_bid(wp).unwrap();
+    team.sync_all();
+
+    let client_reads = released_text(authority, wp);
+    assert!(client_reads.contains(INSERTED) && !client_reads.contains(WHY), "{client_reads}");
+
+    let release = team.hse_lead.app().my_section(wp, None).unwrap().release.unwrap();
+    let [made] = release.insertions.as_slice() else { panic!("{:?}", release.insertions) };
+    assert_eq!((made.text.as_str(), made.reason.as_ref().unwrap().as_str()), (INSERTED, WHY));
+    assert_eq!((made.decided_with, &release.left_out), (DecidedWith::Draft { seq: 1 }, &Vec::new()));
+    // C-11: the owner of another section reads how many texts went in, and none of them.
+    let elsewhere = team.finance_lead.app().my_section(wp, None).unwrap().release.unwrap();
+    assert_eq!((elsewhere.change_count, elsewhere.insertions), (1, Vec::new()));
+
+    let text_change = |traced: &ChangeTraceView| {
+        traced.changes.iter().find(|c| matches!(c.what, TracedWhat::TextDecided { .. })).cloned().unwrap()
+    };
+    let own = text_change(&trace(&team.authority, wp));
+    let TracedWhat::TextDecided { released_in: Some(1), sources: Some(_), .. } = own.what else { panic!("{own:?}") };
+    let seen = text_change(&trace(&team.bid_manager, wp));
+    let TracedWhat::TextDecided { released_in: Some(1), sources: None, .. } = seen.what else { panic!("{seen:?}") };
+    assert_eq!((seen.reason.as_ref().unwrap().as_str(), seen.lead.drafts[0].seq), (WHY, 1));
+    assert_eq!(passage(&seen, 0), draft, "the Bid Manager reads every draft, so the trace quotes it here too");
+    assert_eq!(team.hse_lead.app().change_trace(wp).unwrap_err().code, ErrorCode::NotAllowed);
+
+    // The next round goes without the text. The people who read it in the first one are told.
+    team.hse_lead.app().review_release(wp, hse_section(), release.approval_id, false).unwrap();
+    team.sync_all();
+    authority.take_back_suggestion(wp, id(930)).unwrap();
+    authority.release_bid(wp).unwrap();
+    team.sync_all();
+    let release = team.hse_lead.app().my_section(wp, None).unwrap().release.unwrap();
+    assert_eq!(release.insertions, []);
+    assert_eq!(release.left_out.iter().map(|gone| gone.text.as_str()).collect::<Vec<_>>(), [INSERTED]);
+    assert_eq!(decisions(&team.bid_manager, wp), [("left_out", Some(2)), ("accepted", Some(1))]);
+    assert_eq!(decisions(&team.authority, wp), [("taken_back", None), ("accepted", Some(1))]);
+}
+
+/// What happened to the texts, the newest first, and the release that says so.
+fn decisions(pc: &Pc, wp: WorkpackId) -> Vec<(&'static str, Option<u32>)> {
+    let of = |change: &TracedChangeView| match change.what {
+        TracedWhat::TextDecided { decision, released_in, .. } => Some((decision, released_in)),
+        _ => None,
+    };
+    trace(pc, wp).changes.iter().filter_map(of).collect()
+}
+
+#[test]
+fn uc_08_a_text_is_left_out_only_when_no_wording_of_its_clause_holds_it() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let clause = |text: &str, replaces: Option<DocId>| {
+        let doc = authority.ingest_document_text_view(wp, "ITT_Additional.md", replaces, text).unwrap().doc_id;
+        let desk = authority.authority_desk(wp).unwrap();
+        (doc, desk.requirements.iter().find(|r| r.doc_id == doc && r.is_live()).unwrap().req_id)
+    };
+    // To give another reason, a decision has to be taken back and made again.
+    let accept = |req_id: ReqId, n: u64| {
+        propose(&team.authority, wp, req_id, id(n));
+        authority.decide_suggestion(wp, id(n), true, "First reason").unwrap();
+        authority.take_back_suggestion(wp, id(n)).unwrap();
+        authority.decide_suggestion(wp, id(n), true, WHY).unwrap();
+    };
+    let release = || {
+        make_ready(&team, wp);
+        authority.release_bid(wp).unwrap();
+        team.sync_all();
+    };
+    let lead = team.hse_lead.app();
+    let left_out = || lead.my_section(wp, None).unwrap().release.unwrap().left_out.len();
+    let send_back = || {
+        let released = lead.my_section(wp, None).unwrap().release.unwrap();
+        lead.review_release(wp, hse_section(), released.approval_id, false).unwrap();
+        team.sync_all();
+    };
+
+    let (doc, first) = clause("4.1 The contractor shall submit a valid ISO 45001 certificate.", None);
+    accept(first, 930);
+    release();
+    send_back();
+    let amended = "Clause 4.1 is amended to read: The contractor shall submit a valid ISO 45001:2018 certificate.";
+    let (doc, second) = clause(amended, Some(doc));
+    accept(second, 931);
+    release();
+    let is_left_out = |pc: &Pc| decisions(pc, wp).into_iter().find(|(decision, _)| *decision == "left_out");
+    assert_eq!((left_out(), is_left_out(&team.bid_manager), is_left_out(&team.authority)), (0, None, None));
+
+    send_back();
+    clause(&amended.replace("2018", "2024"), Some(doc));
+    release();
+    let gone = Some(("left_out", Some(3)));
+    assert_eq!((left_out(), is_left_out(&team.bid_manager), is_left_out(&team.authority)), (1, gone, gone));
+}
+
+#[test]
+fn uc_08_a_draft_that_was_not_here_at_the_decision_is_not_said_to_have_counted() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    team.set_clocks("2027-02-02T09:00:00Z");
+    publish(&team.hse_lead, wp, hse_section(), "6.1 Our ISO 45001 certificate is being renewed.");
+    team.sync_all();
+    // The lead writes on without a network, before the Authority decides.
+    team.set_clocks("2027-02-03T09:00:00Z");
+    publish(&team.hse_lead, wp, hse_section(), "6.1 We hold the ISO 45001 certificate since Monday.");
+    team.set_clocks("2027-02-03T10:00:00Z");
+    propose(&team.authority, wp, req_id, id(930));
+    team.authority.app().decide_suggestion(wp, id(930), true, WHY).unwrap();
+    team.sync_all();
+
+    let [decided] = trace(&team.authority, wp).changes.try_into().unwrap();
+    assert_eq!(seqs(&decided), [1], "the second draft is older than the decision, and nobody here had it");
+    assert_eq!(seqs_now(&team.authority, wp), [2, 1]);
+}
+
+/// The drafts beside the suggestion on the Final Polish screen.
+fn seqs_now(pc: &Pc, wp: WorkpackId) -> Vec<u32> {
+    let polish = pc.app().final_polish(wp).unwrap();
+    polish.suggestions[0].lead.drafts.iter().map(|draft| draft.seq).collect()
+}
+
+#[test]
+fn c_10_a_clause_that_moves_keeps_what_its_first_lead_had_claimed_in_the_trace() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let bid_manager = team.bid_manager.app();
+    bid_manager.move_requirement(wp, req_id, finance_section()).unwrap();
+    bid_manager.move_requirement(wp, req_id, hse_section()).unwrap();
+    assert!(trace(&team.bid_manager, wp).changes.is_empty(), "nobody had written yet");
+    team.sync_all();
+    publish(&team.hse_lead, wp, hse_section(), "6.1 Our ISO 45001 certificate is being renewed.");
+    team.hse_lead.app().update_requirement_status(wp, req_id, RequirementStatus::PartlyMet).unwrap();
+    team.sync_all();
+    bid_manager.move_requirement(wp, req_id, finance_section()).unwrap();
+    team.sync_all();
+
+    let [moved] = trace(&team.authority, wp).changes.try_into().unwrap();
+    assert_eq!(moved.what, TracedWhat::Moved { to: Department::Finance, dropped: RequirementStatus::PartlyMet });
+    assert_eq!((moved.department, moved.reason), (Department::Hse, None));
+    assert_eq!(moved.lead.drafts[0].status, Some(RequirementStatus::PartlyMet));
+}
+
+#[test]
+fn c_10_a_status_a_gate_and_a_waiver_set_by_hand_stand_in_the_trace_beside_what_the_lead_claimed() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    team.set_clocks("2027-02-02T09:00:00Z");
+    answer(&team.hse_lead, wp, hse_section(), "Nothing about it yet.", &[]);
+    team.sync_all();
+    team.set_clocks("2027-02-03T09:00:00Z");
+    let app = team.authority.app();
+    app.override_requirement_view(wp, req_id, RequirementStatus::Met, text("The registrar confirmed it")).unwrap();
+    team.set_clocks("2027-02-03T10:00:00Z");
+    app.rule_on_gate(wp, req_id, false, text("The client dropped it")).unwrap();
+    team.sync_all();
+
+    for pc in [&team.authority, &team.bid_manager] {
+        let traced = trace(pc, wp);
+        let [gate, status] = traced.changes.as_slice() else { panic!("{:?}", traced.changes) };
+        assert_eq!(gate.what, TracedWhat::GateSet { is_gate: false });
+        let TracedWhat::StatusSet { to: RequirementStatus::Met, .. } = status.what else { panic!("{status:?}") };
+        assert_eq!(status.reason.as_ref().unwrap().as_str(), "The registrar confirmed it");
+        assert_eq!(status.lead.drafts.len(), 1);
+    }
+    assert_eq!(trace(&team.authority, wp).changes[0].lead.drafts[0].passage, LeadPassage::NoneClose);
+}

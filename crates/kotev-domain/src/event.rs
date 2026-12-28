@@ -15,6 +15,7 @@ use crate::ids::{
 };
 use crate::org::{Actor, Department, Role};
 use crate::readiness::ReleaseRule;
+use crate::suggestion::Insertion;
 use crate::tender::{
     Channel, Confidence, DocKind, EvidenceRef, NonEmptyText, Outcome, OutputFile, PageNo, ReadabilityReport,
     RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
@@ -376,6 +377,9 @@ pub struct ApprovalReleased {
     pub change_count: u32,
     pub acknowledged_gaps: BTreeSet<ReqId>,
     pub outputs: Vec<OutputFile>,
+    /// The texts that Final Polish put in the bid, so that each lead sees what changed in their section and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insertions: Vec<Insertion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

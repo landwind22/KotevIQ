@@ -53,7 +53,6 @@ export function DraftSuggestionPanel({
   tenderId,
   polish,
   requirements,
-  checking,
   onCheckAgain,
   shownId,
   onShow,
@@ -61,8 +60,7 @@ export function DraftSuggestionPanel({
   tenderId: TenderId;
   polish: FinalPolish;
   requirements: readonly Requirement[];
-  checking: boolean;
-  onCheckAgain: () => void;
+  onCheckAgain: () => Promise<unknown>;
   /** The suggestion that the Authority is reading. */
   shownId: SuggestionId | null;
   onShow: (suggestionId: SuggestionId) => void;
@@ -73,6 +71,8 @@ export function DraftSuggestionPanel({
   const queryClient = useQueryClient();
   const [chosenId, setChosenId] = useState<ReqId | null>(null);
 
+  // Of its own: the screen also reads the suggestions by itself, and that must not take the button away.
+  const check = useMutation({ mutationFn: onCheckAgain });
   const mutationKey = ["draft-suggestion", tenderId];
   const draft = useMutation({
     mutationKey,
@@ -130,7 +130,7 @@ export function DraftSuggestionPanel({
       {!polish.local_ai && (
         <>
           <p className="max-w-[var(--prose-measure)] text-sm">{t("polish.draft.notRunning")}</p>
-          <Button onClick={onCheckAgain} disabled={checking}>
+          <Button onClick={() => check.mutate()} disabled={check.isPending}>
             {t("polish.draft.checkAgain")}
           </Button>
         </>

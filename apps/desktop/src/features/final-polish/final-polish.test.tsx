@@ -3,9 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ids, sampleWorld } from "../../bindings/memory";
 import { buildScenarioWorld } from "../../bindings/sample-scenarios";
+import { polishReply } from "../../bindings/sample-trace";
 import { answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const POLISH = `/tenders/${ids.tender}/final-polish`;
+const reasonField = () => screen.getByLabelText("Reason for your decision");
 
 describe("Final Polish screen", () => {
   it("air_12_labels_every_ai_suggestion_shows_four_checks_and_enforces_c_09_refusals", async () => {
@@ -34,9 +36,36 @@ describe("Final Polish screen", () => {
     await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
   });
 
+  it("uc_08_a_text_goes_into_the_bid_only_with_a_reason", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: POLISH });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    const decisions = () => core.calls.filter((call) => call.command === "decide_suggestion");
+    await user.keyboard("a");
+    expect(document.activeElement).toBe(reasonField());
+    expect(reasonField().getAttribute("aria-invalid")).toBe("true");
+    expect(inspector.getByText("Say why this text goes into the bid, then accept it.")).toBeTruthy();
+    await user.type(reasonField(), "   ");
+    await user.click(inspector.getByRole("button", { name: "Accept insertion" }));
+    expect(decisions()).toHaveLength(0);
+
+    // Another suggestion has a reason of its own, and what was typed for this one is still there afterwards.
+    await user.type(reasonField(), "The draft leaves{enter}the interval open");
+    expect(inspector.queryByText("Say why this text goes into the bid, then accept it.")).toBeNull();
+    const queue = within(screen.getByRole("region", { name: "Suggestions to decide" }));
+    await user.click(queue.getByRole("button", { name: /Mainline Welding Inspection/ }));
+    expect(reasonField()).toHaveProperty("value", "");
+    await user.click(queue.getByRole("button", { name: /Route Survey/ }));
+    await user.click(inspector.getByRole("button", { name: "Accept insertion" }));
+    expect(await inspector.findByText("Reason: The draft leaves the interval open")).toBeTruthy();
+    expect(decisions().map((call) => call.args?.reason)).toEqual(["The draft leaves the interval open"]);
+  });
+
   it("c_10_a_held_key_decides_one_suggestion_and_not_the_ones_after_it", async () => {
+    const user = userEvent.setup();
     const { core } = await renderApp({ path: POLISH });
     await screen.findByRole("region", { name: "Review this suggestion" });
+    await user.type(reasonField(), "It names the interval");
     fireEvent.keyDown(window, { key: "a", repeat: true });
     fireEvent.keyDown(window, { key: "r", repeat: true });
     expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
@@ -52,12 +81,12 @@ describe("Final Polish screen", () => {
     const inspector = await screen.findByRole("region", { name: "Review this suggestion" });
     expect(inspector.textContent).toContain("Route Survey & Geotechnical Investigation");
 
-    // J advances to next suggestion, K goes back, A accepts a passing suggestion.
+    // J advances to next suggestion, K goes back, R rejects without a reason.
     await user.keyboard("j");
     expect(inspector.textContent).toContain("Mainline Welding Inspection and Test Plan");
     await user.keyboard("k");
     expect(inspector.textContent).toContain("Route Survey & Geotechnical Investigation");
-    await user.keyboard("a");
+    await user.keyboard("r");
     await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
 
     // Turning off keyboard shortcuts prevents J from navigating (WCAG 2.1.4).
@@ -248,6 +277,7 @@ describe("Final Polish screen", () => {
     expect(inspector.getByText(/Look for the names of other clients yourself/)).toBeTruthy();
     expect(inspector.queryByRole("button", { name: "Take back the decision" })).toBeNull();
 
+    await user.type(reasonField(), "The draft holds no HSE plan");
     await user.click(inspector.getByRole("button", { name: "Accept insertion" }));
     await user.click(await inspector.findByRole("button", { name: "Take back the decision" }));
     await waitFor(() =>
@@ -267,7 +297,7 @@ describe("Final Polish screen", () => {
     expect(await panel.findByRole("button", { name: "Show the suggestion" })).toBeTruthy();
     const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
     expect(inspector.getByText(/^Section 7\.1/)).toBeTruthy();
-    fireEvent.keyDown(window, { key: "a" });
+    fireEvent.keyDown(window, { key: "r" });
     await waitFor(() => expect(screen.getByText("Decided 2 of 7")).toBeTruthy());
     const decided = core.calls.filter((call) => call.command === "decide_suggestion");
     expect(decided.map((call) => call.args?.suggestionId)).toEqual([onShow]);
@@ -358,7 +388,7 @@ describe("Final Polish screen", () => {
       around: (transport) => async (command, args) =>
         command === "draft_suggestion"
           ? {
-              polish: world.finalPolish,
+              polish: polishReply(world),
               outcome: {
                 result: "gap",
                 reason: "only_files_of_others",
@@ -489,8 +519,10 @@ describe("Final Polish screen", () => {
       },
     });
     const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    await user.type(reasonField(), "It names the interval");
     await user.click(inspector.getByRole("button", { name: "Accept insertion" }));
     expect(await inspector.findByText("Your decision was not saved. Try again.")).toBeTruthy();
+    expect(reasonField()).toHaveProperty("value", "It names the interval");
     await user.keyboard("j");
     expect(inspector.queryByText("Your decision was not saved. Try again.")).toBeNull();
   });

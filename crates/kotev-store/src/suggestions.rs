@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{ReqId, SuggestionId, WorkpackId};
+use kotev_domain::audit::AuditEntry;
+use kotev_domain::ids::{KeyId, ReqId, SuggestionId, WorkpackId};
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{NonEmptyText, PageNo};
+use kotev_domain::tender::{LeadInput, NonEmptyText, PageNo};
 use kotev_domain::time::{PlainDate, UtcMillis};
 use rusqlite::{TransactionBehavior, params};
 
-use crate::{Store, db, encoding_error};
+use crate::{Store, audit, db, encoding_error};
 
 /// Decision state stored on a suggestion row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,36 @@ pub enum SuggestionDecision {
     Proposed,
     Accepted,
     Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    Accepted,
+    Rejected,
+    TakenBack,
+}
+
+impl StepKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::TakenBack => "taken_back",
+        }
+    }
+}
+
+/// One decision on a suggestion. The next one never changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuggestionStep {
+    pub suggestion_id: SuggestionId,
+    pub kind: StepKind,
+    pub at: UtcMillis,
+    /// None for a decision from before the store kept it. Only the Authority could make one.
+    pub by: Option<KeyId>,
+    pub reason: Option<NonEmptyText>,
+    /// What the lead had given when the decision was made.
+    pub lead: Option<LeadInput>,
 }
 
 /// One persisted Final Polish suggestion with its cited sources.
@@ -37,17 +68,14 @@ pub struct StoredSuggestion {
 }
 
 impl Store {
-    /// Persists a Final Polish suggestion and its cited sources in one transaction.
-    pub fn save_suggestion(&self, workpack_id: WorkpackId, suggestion: &Suggestion) -> PortResult<()> {
-        self.save_suggestion_at(workpack_id, suggestion, None)
-    }
-
-    /// Persists a Final Polish suggestion with an explicit proposal timestamp for review-latency telemetry.
-    pub fn save_suggestion_at(
+    /// Persists a Final Polish suggestion, its cited sources and the audit entry in one transaction. `proposed_at`
+    /// feeds the review-latency telemetry.
+    pub fn save_suggestion(
         &self,
         workpack_id: WorkpackId,
         suggestion: &Suggestion,
         proposed_at: Option<UtcMillis>,
+        change: AuditEntry,
     ) -> PortResult<()> {
         let checks = suggestion.checks().unwrap_or(Checks {
             freshness: false,
@@ -113,6 +141,7 @@ impl Store {
                 )
                 .map_err(db("save a suggestion source"))?;
             }
+            audit::append(&tx, self.digest.as_ref(), change)?;
             tx.commit().map_err(db("commit saving suggestion"))
         })
     }
@@ -213,33 +242,76 @@ impl Store {
         })
     }
 
-    /// Records the Authority's decision on a `proposed` suggestion. Trigger `t08_accept_needs_source`
-    /// refuses accepting any suggestion that lacks a source or failed checks.
-    pub fn decide_suggestion(&self, suggestion_id: SuggestionId, accepted: bool, at: UtcMillis) -> PortResult<bool> {
-        let decision = if accepted { "accepted" } else { "rejected" };
+    /// Records a decision with its reason and its audit entry, all or nothing. False when the suggestion does not wait
+    /// for this one: only a `proposed` one is accepted or rejected, and only a decided one is taken back. Trigger
+    /// `t08_accept_needs_source` refuses accepting any suggestion that lacks a source or failed checks.
+    pub fn decide_suggestion(&self, made: &SuggestionStep, change: AuditEntry) -> PortResult<bool> {
+        let id = made.suggestion_id.to_string();
+        let step = made.kind.as_str();
+        let lead = made.lead.as_ref().map(serde_json::to_string).transpose().map_err(|_| encoding_error())?;
         self.with_conn(|conn| {
-            let changed = conn
-                .execute(
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a decision"))?;
+            let changed = if made.kind == StepKind::TakenBack {
+                tx.execute(
+                    "UPDATE suggestion SET decision = 'proposed', decided_at = NULL
+                     WHERE suggestion_id = ?1 AND decision <> 'proposed'",
+                    [&id],
+                )
+            } else {
+                tx.execute(
                     "UPDATE suggestion SET decision = ?2, decided_at = ?3
                      WHERE suggestion_id = ?1 AND decision = 'proposed'",
-                    params![suggestion_id.to_string(), decision, at.get()],
+                    params![id, step, made.at.get()],
                 )
-                .map_err(db("record a suggestion decision"))?;
-            Ok(changed == 1)
+            }
+            .map_err(db("record a suggestion decision"))?;
+            if changed != 1 {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO suggestion_decision (suggestion_id, decision, decided_at, decided_by, reason, lead)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    step,
+                    made.at.get(),
+                    made.by.map(|key| key.to_string()),
+                    made.reason.as_ref().map(NonEmptyText::as_str),
+                    lead,
+                ],
+            )
+            .map_err(db("record why a suggestion was decided"))?;
+            audit::append(&tx, self.digest.as_ref(), change)?;
+            tx.commit().map_err(db("commit a suggestion decision"))?;
+            Ok(true)
         })
     }
 
-    /// Takes the Authority's decision back, so the suggestion waits for one again. False when none was made.
-    pub fn take_back_suggestion_decision(&self, suggestion_id: SuggestionId) -> PortResult<bool> {
-        self.with_conn(|conn| {
-            let changed = conn
-                .execute(
-                    "UPDATE suggestion SET decision = 'proposed', decided_at = NULL
-                     WHERE suggestion_id = ?1 AND decision <> 'proposed'",
-                    [suggestion_id.to_string()],
+    /// Every decision on the suggestions of a tender, the oldest first.
+    pub fn suggestion_steps(&self, workpack_id: WorkpackId) -> PortResult<Vec<SuggestionStep>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT d.suggestion_id, d.decision, d.decided_at, d.decided_by, d.reason, d.lead
+                     FROM suggestion_decision d
+                     JOIN suggestion s ON s.suggestion_id = d.suggestion_id
+                     WHERE s.tender_id = ?1
+                     ORDER BY d.decision_no",
                 )
-                .map_err(db("take back a suggestion decision"))?;
-            Ok(changed == 1)
+                .map_err(db("list suggestion decisions"))?;
+            let rows = stmt
+                .query_map([workpack_id.to_string()], |row| {
+                    Ok(StepRow {
+                        sid: row.get(0)?,
+                        decision: row.get(1)?,
+                        decided_at: row.get(2)?,
+                        decided_by: row.get(3)?,
+                        reason: row.get(4)?,
+                        lead: row.get(5)?,
+                    })
+                })
+                .map_err(db("list suggestion decisions"))?;
+            rows.map(|row| step_of(&row.map_err(db("read a suggestion decision"))?)).collect()
         })
     }
 }
@@ -265,6 +337,27 @@ struct SuggestionRow {
     checks_json: String,
     decision: String,
     decided_at: Option<i64>,
+}
+
+struct StepRow {
+    sid: String,
+    decision: String,
+    decided_at: i64,
+    decided_by: Option<String>,
+    reason: Option<String>,
+    lead: Option<String>,
+}
+
+fn step_of(row: &StepRow) -> PortResult<SuggestionStep> {
+    let kinds = [StepKind::Accepted, StepKind::Rejected, StepKind::TakenBack];
+    Ok(SuggestionStep {
+        suggestion_id: row.sid.parse().map_err(|_| corrupt())?,
+        kind: kinds.into_iter().find(|kind| kind.as_str() == row.decision).ok_or_else(corrupt)?,
+        at: UtcMillis::new(row.decided_at).map_err(|_| corrupt())?,
+        by: row.decided_by.as_deref().map(str::parse).transpose().map_err(|_| corrupt())?,
+        reason: row.reason.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
+        lead: row.lead.as_deref().map(serde_json::from_str).transpose().map_err(|_| corrupt())?,
+    })
 }
 
 fn corrupt() -> PortError {

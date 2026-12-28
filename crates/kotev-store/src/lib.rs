@@ -56,7 +56,7 @@ pub use policy::{SignedNames, StatusSwitch};
 pub use reminders::{
     Claim, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StagedKind, StagedTrigger,
 };
-pub use suggestions::{StoredSuggestion, SuggestionDecision};
+pub use suggestions::{StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep};
 
 /// The local store. It implements `WorkPackStore`, `SectionFiles`, `AuditLog`, `ChunkIndex`,
 /// `LocalPolicy`, and from `kotev-crypto` the `KeyVault` and the `PinStore`.

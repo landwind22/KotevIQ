@@ -455,6 +455,7 @@ mod tests {
             acknowledged_gaps: std::collections::BTreeSet::new(),
             outputs: vec![output(b"bid"), output(b"hse")],
             reviews: std::collections::BTreeMap::new(),
+            insertions: Vec::new(),
         };
         let mut file = StoredReleaseFile {
             tender_id: WorkpackId::from_bytes([2; 32]),

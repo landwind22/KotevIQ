@@ -91,6 +91,7 @@ fn uc_10_a_release_the_owner_sent_back_offers_no_bid_pack_until_the_next_round()
         change_count: 0,
         acknowledged_gaps: BTreeSet::new(),
         outputs: Vec::new(),
+        insertions: Vec::new(),
     };
     authority.execute(wp, EventBody::ApprovalReleased(first)).unwrap();
     team.sync_all();

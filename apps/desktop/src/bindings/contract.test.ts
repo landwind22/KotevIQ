@@ -219,6 +219,7 @@ describe("the bindings contract", () => {
         tenderId,
         suggestionId: SuggestionId.parse(ids.suggestion.routeSurvey),
         accepted: true,
+        reason: "The draft names no certificate",
       }),
     ).rejects.toMatchObject({ code: "not_allowed" });
     await expect(api.releaseBid({ tenderId })).rejects.toMatchObject({ code: "not_allowed" });
@@ -238,7 +239,7 @@ describe("the bindings contract", () => {
     const api = apiFor(sampleWorld());
     const alreadyAccepted = SuggestionId.parse(ids.suggestion.wpsAccepted);
     await expect(
-      api.decideSuggestion({ tenderId, suggestionId: alreadyAccepted, accepted: false }),
+      api.decideSuggestion({ tenderId, suggestionId: alreadyAccepted, accepted: false, reason: "" }),
     ).rejects.toMatchObject({ code: "refused" });
   });
 

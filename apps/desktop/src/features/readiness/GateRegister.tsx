@@ -42,7 +42,12 @@ function RuleForm({
       // What the person chose or typed while the answer was on its way stays.
       setReqId((now) => (now === sent.requirement.req_id ? null : now));
       setReason((now) => (now === sent.reason ? "" : now));
-      for (const queryKey of [["readiness-detail", tenderId], ["final-polish", tenderId], ["my-section"]]) {
+      for (const queryKey of [
+        ["readiness-detail", tenderId],
+        ["final-polish", tenderId],
+        ["change-trace", tenderId],
+        ["my-section"],
+      ]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     },

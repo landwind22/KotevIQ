@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import type { AuthorityDesk, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
+import { ChangeTracePanel } from "../../shared/change-trace";
 import { useApi, useSession } from "../../shared/core";
 import {
   asLanguage,
@@ -16,6 +17,7 @@ import {
   formatRatio,
   type Language,
 } from "../../shared/i18n/format";
+import { LeadInputNote } from "../../shared/lead-input";
 import { isSentBack, ReleaseAnswers, SentBackNotice } from "../../shared/release-reviews";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
@@ -38,7 +40,9 @@ import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { OnlineDraftPanel } from "../../shared/ui/OnlineDraftPanel";
 import { Panel } from "../../shared/ui/panel";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
+import { DecisionForm } from "./DecisionForm";
 import { DraftSuggestionPanel } from "./DraftSuggestionPanel";
+import { useReasons } from "./use-reasons";
 
 /** Suggestions are asked for, decided on and taken back until the bid is released. */
 const BEFORE_RELEASE = new Set<FinalPolish["tender_status"]>(["draft", "open", "with_authority"]);
@@ -245,8 +249,7 @@ function SuggestionInspector({
   released,
   busy,
   failure,
-  onDecide,
-  onTakeBack,
+  decision,
   sourceContainerRef,
   lng,
 }: {
@@ -255,8 +258,10 @@ function SuggestionInspector({
   released: boolean;
   busy: boolean;
   failure: string | null;
-  onDecide: (accepted: boolean) => void;
-  onTakeBack: () => void;
+  decision: Pick<
+    ComponentProps<typeof DecisionForm>,
+    "reason" | "reasonRef" | "reasonMissing" | "onReason" | "onDecide" | "onTakeBack"
+  >;
   sourceContainerRef: React.RefObject<HTMLDivElement | null>;
   lng: Language;
 }) {
@@ -308,6 +313,10 @@ function SuggestionInspector({
 
       <ChecksMatrix item={item} unreadDrafts={unreadDrafts} />
       <ProvenancePanel item={item} lng={lng} />
+      <div className="flex flex-col gap-2">
+        <h3 className="font-semibold text-sm">{t("leadInput.title")}</h3>
+        <LeadInputNote lead={item.lead} />
+      </div>
 
       <InlineAlert
         message={
@@ -317,13 +326,16 @@ function SuggestionInspector({
       />
 
       {item.decided && (
-        <p className="text-ink-2 text-xs">
-          {t("polish.decidedBy", {
-            decision: t(`polish.decisionWord.${item.decided.accepted ? "accepted" : "rejected"}`),
-            person: item.decided.by_person,
-            time: formatInstant(item.decided.at, session.time_zone, lng),
-          })}
-        </p>
+        <div className="flex max-w-[var(--prose-measure)] flex-col gap-1 text-sm">
+          <p className="text-ink-2 text-xs">
+            {t("polish.decidedBy", {
+              decision: t(`polish.decisionWord.${item.decided.accepted ? "accepted" : "rejected"}`),
+              person: item.decided.by_person,
+              time: formatInstant(item.decided.at, session.time_zone, lng),
+            })}
+          </p>
+          {item.decided.reason !== null && <p>{t("polish.reason.given", { reason: item.decided.reason })}</p>}
+        </div>
       )}
 
       {released || replaced ? (
@@ -331,21 +343,13 @@ function SuggestionInspector({
           {t(replaced ? "polish.clauseReplaced" : "polish.decisionsStand")}
         </p>
       ) : (
-        <div className="flex flex-wrap items-center gap-3 border-rule border-t pt-3">
-          <Button disabled={!acceptable || busy || locked} onClick={() => onDecide(true)}>
-            <GoIcon />
-            {t("polish.accept")}
-          </Button>
-          <Button disabled={!rejectable || busy} onClick={() => onDecide(false)}>
-            <NoGoIcon />
-            {t("polish.reject")}
-          </Button>
-          {item.decided !== null && (
-            <Button disabled={busy} onClick={onTakeBack}>
-              {t("polish.takeBack")}
-            </Button>
-          )}
-        </div>
+        <DecisionForm
+          acceptable={acceptable}
+          rejectable={rejectable}
+          decided={item.decided !== null}
+          busy={busy}
+          {...decision}
+        />
       )}
     </div>
   );
@@ -503,13 +507,15 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [shortcutsOn, setShortcutsOn] = useState(true);
   const [announcement, setAnnouncement] = useState("");
+  const { reasonFor, fieldFor, forget } = useReasons();
 
   const inspectorRef = useRef<HTMLDivElement | null>(null);
 
-  const [{ data: polish, refetch: readPolish, isFetching }, { data: desk }] = useSuspenseQueries({
+  const [{ data: polish, refetch: readPolish }, { data: desk }] = useSuspenseQueries({
     queries: [
-      { queryKey: ["final-polish", tenderId], queryFn: () => api.finalPolish({ tenderId }) },
-      // The desk may be read by itself: the core does not count it as activity, which would hold off the lock (FR-74).
+      // Both may be read by themselves: the core does not count it as activity, which would hold off the lock (FR-74).
+      // Each suggestion stands beside the latest draft and the status of its lead, and both can arrive at any time.
+      { queryKey: ["final-polish", tenderId], queryFn: () => api.finalPolish({ tenderId }), refetchInterval: 30_000 },
       { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }), refetchInterval: 30_000 },
     ],
   });
@@ -527,10 +533,17 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
   const active = visible[activeIndex] ?? null;
 
   const decideMutation = useMutation({
-    mutationFn: ({ suggestion, accepted }: { suggestion: Suggestion; accepted: boolean }) =>
-      api.decideSuggestion({ tenderId, suggestionId: suggestion.suggestion_id, accepted }),
+    mutationFn: (made: { suggestion: Suggestion; accepted: boolean; reason: string }) =>
+      api.decideSuggestion({
+        tenderId,
+        suggestionId: made.suggestion.suggestion_id,
+        accepted: made.accepted,
+        reason: made.reason,
+      }),
     onSuccess: (updated, { suggestion, accepted }) => {
       queryClient.setQueryData(["final-polish", tenderId], updated);
+      forget(suggestion.suggestion_id);
+      void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       setAnnouncement(
         t(accepted ? "polish.announced.accepted" : "polish.announced.rejected", {
           clause: suggestion.clause_ref ?? "?",
@@ -544,6 +557,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       api.takeBackSuggestion({ tenderId, suggestionId: suggestion.suggestion_id }),
     onSuccess: (updated, suggestion) => {
       queryClient.setQueryData(["final-polish", tenderId], updated);
+      void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       setAnnouncement(t("polish.announced.takenBack", { clause: suggestion.clause_ref ?? "?" }));
       // Its button is gone, and the focus would go with it.
       inspectorRef.current?.focus();
@@ -564,6 +578,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
     onSuccess: (updated) => {
       queryClient.setQueryData(["final-polish", tenderId], updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       if (updated.tender_status === "approved" || updated.tender_status === "submitted") {
         setAnnouncement(t("polish.announced.released"));
       }
@@ -584,9 +599,10 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       } else if (!canReject(active)) {
         return;
       }
-      decideMutation.mutate({ suggestion: active, accepted });
+      const reason = reasonFor(active.suggestion_id, accepted);
+      if (reason !== null) decideMutation.mutate({ suggestion: active, accepted, reason });
     },
-    [active, deciding, released, decideMutation, t],
+    [active, deciding, released, reasonFor, decideMutation, t],
   );
 
   useEffect(() => {
@@ -673,8 +689,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
           tenderId={tenderId}
           polish={polish}
           requirements={liveRequirements}
-          checking={isFetching}
-          onCheckAgain={() => void readPolish()}
+          onCheckAgain={readPolish}
           shownId={active?.suggestion_id ?? null}
           onShow={(suggestionId) => {
             setFilter("all");
@@ -775,8 +790,11 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
                 released={released}
                 busy={deciding}
                 failure={failureFor(active.suggestion_id)}
-                onDecide={decideActive}
-                onTakeBack={() => takeBackMutation.mutate(active)}
+                decision={{
+                  ...fieldFor(active.suggestion_id),
+                  onDecide: decideActive,
+                  onTakeBack: () => takeBackMutation.mutate(active),
+                }}
                 sourceContainerRef={sourceContainerRef}
                 lng={lng}
               />
@@ -801,6 +819,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         error={releaseMutation.error}
         onRelease={() => releaseMutation.mutate()}
       />
+
+      <ChangeTracePanel tenderId={tenderId} />
     </div>
   );
 }

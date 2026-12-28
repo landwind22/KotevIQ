@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _};
+use kotev_app::ports::{Embedder, LocalPolicy as _};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::{ReqId, SuggestionId, WorkpackId};
 use kotev_domain::names::same_name;
@@ -16,7 +16,7 @@ use kotev_domain::tender::{NonEmptyText, Requirement, Sha256Hex, TenderStatus};
 use kotev_heritage::Ownership;
 use kotev_polish::pipeline::MAX_CANDIDATES;
 use kotev_polish::{Candidate, Finding, GapReason, PolishError, PolishRequest, Polished, polish};
-use kotev_store::{IndexedChunk, StoredSuggestion, SuggestionDecision};
+use kotev_store::{IndexedChunk, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -159,7 +159,6 @@ impl App {
                 // The bid may be released by now, or the same press came twice.
                 self.wants_a_suggestion(tender_id, req_id)?;
                 self.save_suggestion(tender_id, &suggestion)?;
-                self.audit_suggestion("SuggestionDrafted", suggestion.suggestion_id)?;
                 DraftOutcome::Suggested { suggestion_id: suggestion.suggestion_id }
             }
             Ok(Polished::Gap(gap)) if gap.reason == GapReason::NoProvenContent && !left_out.is_empty() => {
@@ -194,26 +193,59 @@ impl App {
         if item.decision == SuggestionDecision::Rejected && has_a_usable_one(&stored, item.req_id) {
             return Err(REFUSED);
         }
-        if !self.store.take_back_suggestion_decision(suggestion_id)? {
-            return Err(REFUSED);
-        }
-        self.audit_suggestion("SuggestionDecisionTakenBack", suggestion_id)?;
+        self.record_step(&state, item, StepKind::TakenBack, None)?;
         self.final_polish(tender_id)
     }
 
-    pub(crate) fn audit_suggestion(&self, event_type: &str, suggestion_id: SuggestionId) -> Result<(), CommandError> {
-        let _ = self.store.append(self.change_entry(event_type, &suggestion_id.to_string())?);
-        Ok(())
+    /// Records a decision with who made it, why, and the draft that the lead of the section had published by then.
+    pub(crate) fn record_step(
+        &self,
+        state: &TenderState,
+        item: &StoredSuggestion,
+        kind: StepKind,
+        reason: Option<NonEmptyText>,
+    ) -> Result<(), CommandError> {
+        let made = SuggestionStep {
+            suggestion_id: item.suggestion_id,
+            kind,
+            at: self.clock.now(),
+            by: Some(self.actor()?.key_id),
+            reason,
+            lead: state.lead_input(item.req_id),
+        };
+        let event_type = match kind {
+            StepKind::Accepted => "SuggestionAccepted",
+            StepKind::Rejected => "SuggestionRejected",
+            StepKind::TakenBack => "SuggestionDecisionTakenBack",
+        };
+        let said = serde_json::to_vec(&serde_json::json!({
+            "text": item.text,
+            "reason": made.reason,
+            "lead": made.lead,
+        }))
+        .map_err(|_| INVALID)?;
+        let change = self.entry_over(event_type, &item.suggestion_id.to_string(), &said)?;
+        if self.store.decide_suggestion(&made, change)? { Ok(()) } else { Err(REFUSED) }
     }
 
     /// The audit entry of a change that the person at this PC makes to `object_id`.
     pub(crate) fn change_entry(&self, event_type: &str, object_id: &str) -> Result<AuditEntry, CommandError> {
+        self.entry_over(event_type, object_id, object_id.as_bytes())
+    }
+
+    /// The same, with the hash of what the change says, so that the audit log shows a later edit of it.
+    pub(crate) fn entry_over(
+        &self,
+        event_type: &str,
+        object_id: &str,
+        said: &[u8],
+    ) -> Result<AuditEntry, CommandError> {
         Ok(AuditEntry {
             ts: self.clock.now(),
             actor_key_id: self.actor()?.key_id,
             event_type: NonEmptyText::new(event_type).map_err(|_| INVALID)?,
             object_id: Some(object_id.to_owned()),
-            payload_hash: Sha256Hex::parse(&hex::encode(Sha256::digest(object_id.as_bytes()))).map_err(|_| INVALID)?,
+            payload_hash: Sha256Hex::parse(&hex::encode(Sha256::digest(said))).map_err(|_| INVALID)?,
         })
     }
 

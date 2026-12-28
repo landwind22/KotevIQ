@@ -3,12 +3,15 @@ import { z } from "zod";
 import alertsDelivery from "./fixtures/alerts_delivery.json";
 import authorityDesk from "./fixtures/authority_desk.json";
 import authorityDeskReleased from "./fixtures/authority_desk_released.json";
+import changeTrace from "./fixtures/change_trace.json";
+import changeTraceBidManager from "./fixtures/change_trace_bid_manager.json";
 import draftOutcomes from "./fixtures/draft_outcomes.json";
 import errors from "./fixtures/errors.json";
 import finalPolish from "./fixtures/final_polish.json";
 import heritageSearch from "./fixtures/heritage_search.json";
 import mySection from "./fixtures/my_section.json";
 import mySectionReleased from "./fixtures/my_section_released.json";
+import mySectionWithoutAText from "./fixtures/my_section_without_a_text.json";
 import organisationNames from "./fixtures/organisation_names.json";
 import pilotMetrics from "./fixtures/pilot_metrics.json";
 import provenSetArchive from "./fixtures/proven_set_archive.json";
@@ -20,6 +23,7 @@ import thisPc from "./fixtures/this_pc.json";
 import {
   AlertsDelivery,
   AuthorityDesk,
+  ChangeTrace,
   CommandError,
   DraftOutcome,
   FinalPolish,
@@ -44,11 +48,14 @@ const replies: [string, z.ZodType, unknown][] = [
   ["authority_desk_released", AuthorityDesk, authorityDeskReleased],
   ["my_section", SectionWorkspace, mySection],
   ["my_section_released", SectionWorkspace, mySectionReleased],
+  ["my_section_without_a_text", SectionWorkspace, mySectionWithoutAText],
   ["this_pc", ThisPc, thisPc],
   ["errors", z.array(CommandError), errors],
   ["source_page", SourcePage, sourcePage],
   ["readiness_detail", ReadinessDetail, readinessDetail],
   ["final_polish", FinalPolish, finalPolish],
+  ["change_trace", ChangeTrace, changeTrace],
+  ["change_trace_bid_manager", ChangeTrace, changeTraceBidManager],
   ["draft_outcomes", z.array(DraftOutcome), draftOutcomes],
   ["alerts_delivery", AlertsDelivery, alertsDelivery],
   ["pilot_metrics", PilotMetrics, pilotMetrics],

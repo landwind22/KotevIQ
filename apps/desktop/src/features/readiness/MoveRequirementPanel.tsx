@@ -48,6 +48,7 @@ export function MoveRequirementPanel({
         ["readiness-detail", tenderId],
         ["operations", tenderId],
         ["final-polish", tenderId],
+        ["change-trace", tenderId],
         ["my-section"],
       ]) {
         void queryClient.invalidateQueries({ queryKey });
