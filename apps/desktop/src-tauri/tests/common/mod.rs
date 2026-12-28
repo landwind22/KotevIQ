@@ -61,6 +61,11 @@ impl Clock for NextTime {
     }
 }
 
+/// The app of this PC, started again with a clock that can do something in the middle of a command.
+pub fn started_with(pc: &Pc, clock: &Arc<NextTime>) -> Arc<App> {
+    Arc::new(App::open(&pc.config(), Platform { clock: clock.clone(), ..pc.platform() }).unwrap())
+}
+
 /// One key holder's PC. Dropping the `App` and opening it again is a restart: the folder,
 /// the secret store, the clock and the ID counter carry over, as they do on a real PC.
 pub struct Pc {

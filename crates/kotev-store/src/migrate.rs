@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_organisation_names.sql"),
     include_str!("../migrations/0023_one_due_date.sql"),
     include_str!("../migrations/0024_what_a_release_needs.sql"),
+    include_str!("../migrations/0025_why_a_suggestion_was_decided.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -205,6 +206,43 @@ mod tests {
         to_latest(&mut conn).unwrap();
         let count = "SELECT count(*) FROM source_file WHERE modified_at < 0 AND margins = ''";
         assert_eq!(conn.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn migration_0025_keeps_each_decision_that_stands_and_names_nobody_for_it() {
+        type Kept = (String, String, i64, Option<String>, Option<String>);
+        let mut conn = connection();
+        to_version(&mut conn, 24).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tender (tender_id, org_id, title, status, critical, key_epoch, created_at)
+                 VALUES ('t1', 'o1', 'Gas pipeline', 'draft', 0, 1, 1);
+             INSERT INTO section (tender_id, section_id, department, owner_key_id, status)
+                 VALUES ('t1', 's1', 'hse', 'k1', 'published');
+             INSERT INTO tender_document (tender_id, doc_id, file_name, sha256, kind, readability, received_at)
+                 VALUES ('t1', 'd1', 'ITT.pdf', '00', 'main', '{}', 1);
+             INSERT INTO requirement (tender_id, req_id, doc_id, section_id, page, quote, kind, mandatory, pass_fail,
+                                      weight_thousandths, status, extracted_at)
+                 VALUES ('t1', 'r1', 'd1', 's1', 1, 'The bidder shall name a manager.', 'requirement', 1, 0, 1000,
+                         'met', 1);",
+        )
+        .unwrap();
+        for (id, decision, decided_at) in [("a", "rejected", Some(7)), ("b", "proposed", None::<i64>)] {
+            conn.execute(
+                "INSERT INTO suggestion (suggestion_id, tender_id, req_id, round, anchor, text, origin, checks, checks_passed, decision, decided_at)
+                 VALUES (?1, 't1', 'r1', 1, 'Clause 1', 'We hold it.', 'own_record', '{}', 1, ?2, ?3)",
+                rusqlite::params![id, decision, decided_at],
+            )
+            .unwrap();
+        }
+        to_latest(&mut conn).unwrap();
+        let kept: Vec<Kept> = conn
+            .prepare("SELECT suggestion_id, decision, decided_at, decided_by, reason FROM suggestion_decision")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(kept, [("a".to_owned(), "rejected".to_owned(), 7, None, None)]);
     }
 
     #[test]

@@ -48,7 +48,7 @@ use crate::event::{
     Draft, EventBody, EventPayload, MAX_AFTER, RULES_VERSION, RecordedEvent, ShredReason, TakeOver,
     TenderShredRequested,
 };
-use crate::ids::{DeviceId, EventId, KeyCommitment, Salt, WorkpackId};
+use crate::ids::{DeviceId, EventId, KeyCommitment, Salt, VersionId, WorkpackId};
 use crate::org::{Actor, Role};
 use crate::state::{Author, Place, TenderState};
 use crate::tender::TenderStatus;
@@ -440,8 +440,9 @@ impl Fold {
 }
 
 /// The strict causal past of each event a rule reads it of: a spine candidate (an Authority
-/// act), a confirmation, a creation and an event a take-over keeps. Any other past is dropped
-/// once its last child has its own, so memory grows with those events, not with every event.
+/// act), a confirmation, a creation, a change that the trace keeps with what its author had read,
+/// and an event a take-over keeps. Any other past is dropped once its last child has its own, so
+/// memory grows with those events, not with every event.
 fn causal_pasts(
     events: &[&RecordedEvent],
     index: &BTreeMap<EventId, usize>,
@@ -455,7 +456,13 @@ fn causal_pasts(
         .iter()
         .map(|e| {
             e.payload.office == Role::Authority
-                || matches!(e.payload.body, EventBody::ShredConfirmed(_) | EventBody::TenderCreated(_))
+                || matches!(
+                    e.payload.body,
+                    EventBody::ShredConfirmed(_)
+                        | EventBody::TenderCreated(_)
+                        | EventBody::GateRuled(_)
+                        | EventBody::RequirementReassigned(_)
+                )
         })
         .collect();
     for event in events {
@@ -700,6 +707,14 @@ impl Walk {
         self.holders.truncate(p + 1);
         self.marks.truncate(p + 1);
     }
+}
+
+/// The state so far, the event that brought each draft into it, and every event that says each entry of `lead_claims`.
+#[derive(Default)]
+struct Told {
+    state: TenderState,
+    drafts: BTreeMap<VersionId, usize>,
+    claims: Vec<Vec<usize>>,
 }
 
 /// The events of one fold, indexed in name order, with their links and pasts.
@@ -1193,7 +1208,7 @@ impl<'a> Graph<'a> {
         }
 
         let mut reports = Reports::default();
-        let mut state = TenderState::default();
+        let mut told = Told::default();
         let mut judged = Vec::new();
         // Every event in some spine event's past or on the spine, and the batch each first joined.
         let mut seen = Bits::new(n);
@@ -1220,16 +1235,17 @@ impl<'a> Graph<'a> {
                 } else {
                     self.time(i, &walk, &last_spine).min(close)
                 };
-                judged.push(self.judge(&mut state, i, at, &walk, &position, Standing::Final { batch: self.name(s) }));
+                judged.push(self.judge(&mut told, i, at, &walk, &position, Standing::Final { batch: self.name(s) }));
             }
             batches.push((s, members));
-            epochs.push(state.tender.as_ref().map_or(1, |t| t.key_epoch));
+            epochs.push(told.state.tender.as_ref().map_or(1, |t| t.key_epoch));
         }
         let tail: Vec<usize> = (0..n).filter(|&i| live.has(i) && !seen.has(i)).collect();
         for i in self.tail_order(&tail, &live) {
             let at = self.time(i, &walk, &last_spine);
-            judged.push(self.judge(&mut state, i, at, &walk, &position, Standing::Provisional));
+            judged.push(self.judge(&mut told, i, at, &walk, &position, Standing::Provisional));
         }
+        let mut state = told.state;
         state.removed_devices = walk.kept.keys().copied().collect();
 
         self.report(&walk, &batches, &window_of, &mut reports);
@@ -1290,7 +1306,7 @@ impl<'a> Graph<'a> {
 
     fn judge(
         &self,
-        state: &mut TenderState,
+        told: &mut Told,
         i: usize,
         at: UtcMillis,
         walk: &Walk,
@@ -1308,11 +1324,46 @@ impl<'a> Graph<'a> {
         let author = Author::new(&event.author(), place, self.attested[i]);
         let (workpack_id, body) = (event.meta.workpack_id, &event.payload.body);
         let verdict = if self.names_an_epoch_its_past_named(i) {
-            state.check(workpack_id, &author, at, body).and(Err(DomainError::WrongKeyEpoch))
+            told.state.check(workpack_id, &author, at, body).and(Err(DomainError::WrongKeyEpoch))
         } else {
-            state.apply(workpack_id, &author, at, body)
+            self.tell(told, i, |state| state.apply(workpack_id, &author, at, body))
         };
         Judged { event_id: self.name(i), verdict, standing, at }
+    }
+
+    /// Applies event `i`. A change by hand then keeps only the drafts and claims that its author held: one that a lead
+    /// sent at the same time can stand before it in the order of the team, and nobody had read it.
+    fn tell(
+        &self,
+        told: &mut Told,
+        i: usize,
+        apply: impl FnOnce(&mut TenderState) -> Result<(), DomainError>,
+    ) -> Result<(), DomainError> {
+        let Told { state, drafts, claims } = told;
+        let noted = state.hand_changes.len();
+        apply(state)?;
+        match &self.events[i].payload.body {
+            EventBody::SectionVersionPublished(e) => {
+                drafts.insert(e.version_id, i);
+            }
+            EventBody::ManifestPublished(e) => {
+                claims.resize_with(state.lead_claims.len(), Vec::new);
+                // The state keeps a repeated claim once, and somebody may hold only the event that repeats it.
+                for entry in &e.entries {
+                    if let Some(place) = state.lead_claims.iter().rposition(|c| c.req_id == entry.req_id) {
+                        claims[place].push(i);
+                    }
+                }
+            }
+            _ => {}
+        }
+        let past = &self.past[i];
+        state.keep_what_was_held(
+            noted,
+            |version| drafts.get(&version).is_some_and(|&d| past.has(d)),
+            |claim| claims.get(claim).is_some_and(|said| said.iter().any(|&c| past.has(c))),
+        );
+        Ok(())
     }
 
     fn names_an_epoch_its_past_named(&self, i: usize) -> bool {

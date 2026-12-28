@@ -1,7 +1,7 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CoreRefusal } from "../../bindings/api";
+import { CoreRefusal, isDenied } from "../../bindings/api";
 import type { DocId, IngestResult, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { formatCount, type Language } from "../../shared/i18n/format";
@@ -31,8 +31,6 @@ const PROBLEMS = ["already_added", "file_not_opened", "file_type_not_read", "ref
 
 /** "Addendum 2" stands before "Addendum 10". */
 const BY_NAME = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-const isLocked = (error: unknown) => error instanceof CoreRefusal && error.code === "denied";
 
 const problemOf = (error: unknown) =>
   PROBLEMS.find((problem) => error instanceof CoreRefusal && error.code === problem) ?? "failed";
@@ -108,7 +106,7 @@ export function TenderFilesPanel({
       queryClient.setQueryData<Reading>(key, { ...load(), run, dialogFailed: false });
       try {
         const chosen = await api.chooseTenderFiles().catch((error: unknown) => {
-          show({ dialogFailed: !isLocked(error) });
+          show({ dialogFailed: true });
           throw error;
         });
         if (chosen.length === 0) return;
@@ -121,8 +119,13 @@ export function TenderFilesPanel({
           const outcome: Outcome = await api.ingestTenderFile({ tenderId, fileNo, amends: amended }).then(
             (result) => ({ fileNo, fileName, read: result, asAddendum: amended !== null }),
             (error: unknown) => {
-              if (isLocked(error)) throw error;
-              return { fileNo, fileName, problem: problemOf(error) };
+              const failed: Outcome = { fileNo, fileName, problem: problemOf(error) };
+              // The core has let go of the other files of this choice.
+              if (isDenied(error)) {
+                show({ outcomes: [...load().outcomes, failed] });
+                throw error;
+              }
+              return failed;
             },
           );
           show({ outcomes: [...load().outcomes, outcome] });

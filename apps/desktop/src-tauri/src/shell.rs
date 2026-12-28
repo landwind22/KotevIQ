@@ -263,7 +263,7 @@ async fn readiness_detail(core: State<'_, Core>, tender_id: String) -> Result<Wi
 #[tauri::command]
 async fn final_polish(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
-    on_core(core, move |app| app.final_polish(tender_id)).await
+    on_core_passive(core, move |app| app.final_polish(tender_id)).await
 }
 
 #[tauri::command]
@@ -290,10 +290,17 @@ async fn decide_suggestion(
     tender_id: String,
     suggestion_id: String,
     accepted: bool,
+    reason: String,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
     let suggestion_id: SuggestionId = parse(&suggestion_id)?;
-    on_core(core, move |app| app.decide_suggestion(tender_id, suggestion_id, accepted)).await
+    on_core(core, move |app| app.decide_suggestion(tender_id, suggestion_id, accepted, &reason)).await
+}
+
+#[tauri::command]
+async fn change_trace(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.change_trace(tender_id)).await
 }
 
 #[tauri::command]
@@ -1512,6 +1519,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         readiness_detail,
         final_polish,
         decide_suggestion,
+        change_trace,
         draft_suggestion,
         take_back_suggestion,
         release_bid,
@@ -1766,6 +1774,7 @@ mod tests {
             "rule_on_gate",
             "draft_suggestion",
             "take_back_suggestion",
+            "change_trace",
         ] {
             assert!(ts.contains(command), "{command}");
         }

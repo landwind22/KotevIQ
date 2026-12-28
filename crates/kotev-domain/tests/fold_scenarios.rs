@@ -10,12 +10,15 @@ use std::collections::BTreeSet;
 
 use common::{Mini, RETENTION, checkpoint, confirm, hand_over, is_final, outcome, rotate, shred, take_over, verdict};
 use kotev_domain::DomainError;
-use kotev_domain::event::{CriticalFlagSet, DocumentAdded, EventBody, OutcomeRecorded, RecordedEvent, ShredReason};
+use kotev_domain::event::{
+    CriticalFlagSet, DeadlineConfirmed, DocumentAdded, EventBody, GateRuled, ManifestPublished, OutcomeRecorded,
+    RecordedEvent, SectionVersionPublished, ShredReason,
+};
 use kotev_domain::fold::Fold;
-use kotev_domain::ids::{EventId, KeyCommitment};
+use kotev_domain::ids::{EventId, KeyCommitment, VersionId};
 use kotev_domain::org::Actor;
 use kotev_domain::org::Role::{Authority, BidManager, DepartmentLead};
-use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport};
+use kotev_domain::tender::{DocKind, LeadDraft, Outcome, ReadabilityReport, RequirementStatus};
 use kotev_testkit::World;
 use kotev_testkit::fixtures::{id, sha, text, ts};
 
@@ -1510,4 +1513,37 @@ fn a_fork_one_event_after_a_hand_over_is_reported_where_it_is() {
     let fork = fold.reports.anchor_forked;
     assert_eq!(fork.keys().copied().collect::<Vec<_>>(), vec![first], "the fork is where the chain forks: {fork:?}");
     assert_eq!(fork[&first], [a, b].into_iter().collect::<BTreeSet<_>>());
+}
+
+/// The lead has two PCs, and both say the same of a clause before either hears of the other. The state keeps the claim
+/// once, from the first PC, and the Bid Manager had it from the second.
+#[test]
+fn c_10_a_change_by_hand_keeps_a_claim_that_its_author_had_from_either_pc_of_the_lead() {
+    let mut w = Mini::new();
+    let (a, bm, lead) = (w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead));
+    let second_pc = Actor { key_id: lead.key_id, ..w.dev(DepartmentLead) };
+    let c = w.create(&a, &a, (&lead, &lead));
+    let doc = w.doc(1);
+    let EventBody::DocumentAdded(DocumentAdded { doc_id, .. }) = doc else { panic!("a document") };
+    let d = w.ev(&bm, &[c], None, doc, 1);
+    let (req_id, clause) = w.clause(doc_id);
+    let x = w.ev(&bm, &[d], Some(d), clause, 2);
+    let deadline = DeadlineConfirmed { deadline: World::deadline(), submission_method: text("electronicSubmission") };
+    let o = w.seq(&a, &[x], Some(c), EventBody::DeadlineConfirmed(deadline), 3);
+    let version_id = VersionId::from_bytes([9; 32]);
+    let draft = SectionVersionPublished { version_id, section_id: id(60), seq: 1, parent_version_id: None };
+    let v = w.ev(&lead, &[o], None, EventBody::SectionVersionPublished(draft), 4);
+    let entry = World::entry(req_id, RequirementStatus::PartlyMet, Vec::new());
+    let claim = EventBody::ManifestPublished(ManifestPublished { version_id, entries: vec![entry] });
+    let first = w.ev(&lead, &[v], Some(v), claim.clone(), 5);
+    let again = w.ev(&second_pc, &[v], None, claim, 6);
+    let gate = GateRuled { req_id, is_gate: true, reason: text("Clause 4 says so") };
+    let g = w.ev(&bm, &[again], Some(x), EventBody::GateRuled(gate), 7);
+    let k = w.seq(&a, &[first], Some(o), checkpoint(), 8);
+    w.seq(&a, &[g], Some(k), checkpoint(), 9);
+
+    let state = w.fold(w.all()).state;
+    assert_eq!(state.lead_claims.len(), 1);
+    let had = state.hand_changes[0].lead.draft;
+    assert_eq!(had, Some(LeadDraft { version_id, status: Some(RequirementStatus::PartlyMet) }));
 }

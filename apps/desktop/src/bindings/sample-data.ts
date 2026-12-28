@@ -4,10 +4,10 @@
 // verified local runs recorded in governance/ai_risk_manifest.yaml.
 import type { z } from "zod";
 import { counts, isGate } from "./gates";
+import type { WireFinalPolish } from "./sample-trace";
 import type {
   AlertsDelivery,
   Department,
-  FinalPolish,
   HeritageSearch,
   PilotMetrics,
   ReadinessDetail,
@@ -17,7 +17,6 @@ import type {
 
 type WireSourcePage = z.input<typeof SourcePage>;
 type WireReadinessDetail = z.input<typeof ReadinessDetail>;
-type WireFinalPolish = z.input<typeof FinalPolish>;
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
@@ -846,7 +845,12 @@ export function sampleFinalPolish(
         ],
         checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
         state: "accepted",
-        decided: { accepted: true, by_person: "Ngozi Eze", at: ms("2027-02-26T08:30:00Z") },
+        decided: {
+          accepted: true,
+          by_person: "Ngozi Eze",
+          at: ms("2027-02-26T08:30:00Z"),
+          reason: "The draft promises the register but does not say how many procedures it holds",
+        },
         refusal_reason: null,
       },
     ],

@@ -35,6 +35,8 @@ groupe = "groupe"
 garantie = "garantie"
 garanties = "garanties"
 registre = "registre"
+# "Candidat", the French word for a bidder, in the list of words that every clause has.
+candidat = "candidat"
 # French words in the test that rejects the retired privacy claims in both interface languages.
 copie = "copie"
 transferts = "transferts"

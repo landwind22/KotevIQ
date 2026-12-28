@@ -156,11 +156,11 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("alerts_delivery", pretty(&authority.alerts_delivery(tender_id()).unwrap())),
         ("pilot_metrics", pretty(&authority.pilot_metrics(tender_id()).unwrap())),
         ("heritage_search", pretty(&lead.heritage_search(tender_id(), "ISO 45001").unwrap())),
-        (
-            "organisation_names",
-            pretty(&authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap()),
-        ),
     ]);
+    // The certificate names nobody, so nobody could accept it once the organisation has names.
+    authority.decide_suggestion(tender_id(), id(910), true, "The draft leaves the date of expiry open").unwrap();
+    let names = authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    views.push(("organisation_names", pretty(&names)));
     make_ready(&team, workpack_id);
     authority.release_bid(tender_id()).unwrap();
     team.sync_all();
@@ -170,6 +170,17 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     views.extend([
         ("my_section_released", pretty(&mine)),
         ("authority_desk_released", pretty(&authority.authority_desk(tender_id()).unwrap())),
+    ]);
+    // The next round goes without the text, and a clause has moved.
+    authority.take_back_suggestion(tender_id(), id(910)).unwrap();
+    authority.move_requirement(tender_id(), hse_req.req_id, finance_section()).unwrap();
+    make_ready(&team, workpack_id);
+    authority.release_bid(tender_id()).unwrap();
+    team.sync_all();
+    views.extend([
+        ("my_section_without_a_text", pretty(&lead.my_section(tender_id(), None).unwrap())),
+        ("change_trace", pretty(&authority.change_trace(tender_id()).unwrap())),
+        ("change_trace_bid_manager", pretty(&team.bid_manager.app().change_trace(tender_id()).unwrap())),
     ]);
     views
 }
@@ -453,12 +464,16 @@ fn c_09_persisted_suggestions_enforce_sources_checks_deduplication_and_finality(
         .unwrap();
     authority.save_suggestion(workpack_id, &unsourced).unwrap();
 
-    assert_eq!(authority.decide_suggestion(workpack_id, id(931), true).unwrap_err().code, ErrorCode::Refused);
-    let after_accept = authority.decide_suggestion(workpack_id, id(930), true).unwrap();
+    assert_eq!(
+        authority.decide_suggestion(workpack_id, id(931), true, "The draft names no certificate").unwrap_err().code,
+        ErrorCode::Refused
+    );
+    let after_accept =
+        authority.decide_suggestion(workpack_id, id(930), true, "The draft names no certificate").unwrap();
     let accepted = after_accept.suggestions.iter().find(|s| s.suggestion_id == id(930)).unwrap();
     assert_eq!(accepted.state, "accepted");
     assert_eq!(accepted.sources.len(), 1);
-    assert_eq!(authority.decide_suggestion(workpack_id, id(930), false).unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(authority.decide_suggestion(workpack_id, id(930), false, "").unwrap_err().code, ErrorCode::Refused);
 }
 
 #[test]

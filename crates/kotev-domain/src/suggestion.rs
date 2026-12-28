@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::{KeyId, ReqId, SuggestionId};
 use crate::org::Actor;
-use crate::tender::{NonEmptyText, PageNo};
+use crate::tender::{LeadInput, NonEmptyText, PageNo};
 use crate::time::{PlainDate, UtcMillis};
 
 /// Where the suggested text comes from. External material is always labelled (FR-60).
@@ -29,6 +29,20 @@ pub struct SuggestionSource {
     pub stale: bool,
     /// The text the suggestion was checked against. It is kept because the file may change later.
     pub passage: Option<NonEmptyText>,
+}
+
+/// A text that Final Polish put in a released bid, and why (C-10). The tender shares it, so it names no file of the
+/// Authority's PC (C-19).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Insertion {
+    pub req_id: ReqId,
+    pub text: NonEmptyText,
+    pub origin: Origin,
+    /// Why the Authority took it. None for one accepted before the app asked (ADR-0075).
+    pub reason: Option<NonEmptyText>,
+    pub accepted_at: UtcMillis,
+    /// What the lead had given when the Authority decided. None for a decision from before the app noted it.
+    pub lead: Option<LeadInput>,
 }
 
 /// The four checks every suggestion must pass before it can be inserted (FR-34).

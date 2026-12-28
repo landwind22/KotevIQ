@@ -161,7 +161,7 @@ fn uc_08_the_authority_gets_a_suggestion_from_an_own_file_takes_a_decision_back_
 
     // A second text for the same requirement would put two answers in the bid.
     assert_eq!(refused(authority, wp, req_id), ErrorCode::Refused);
-    authority.decide_suggestion(wp, suggestion_id, true).unwrap();
+    authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
     assert_eq!(refused(authority, wp, req_id), ErrorCode::Refused);
     let back = authority.take_back_suggestion(wp, suggestion_id).unwrap();
     assert_eq!(
@@ -170,7 +170,7 @@ fn uc_08_the_authority_gets_a_suggestion_from_an_own_file_takes_a_decision_back_
         "it waits for a decision"
     );
     assert_eq!(authority.take_back_suggestion(wp, suggestion_id).unwrap_err().code, ErrorCode::Refused);
-    authority.decide_suggestion(wp, suggestion_id, true).unwrap();
+    authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
     let audit = authority.export_audit_log_json().unwrap();
     assert!(audit.contains("SuggestionDrafted") && audit.contains("SuggestionDecisionTakenBack"));
 
@@ -179,7 +179,7 @@ fn uc_08_the_authority_gets_a_suggestion_from_an_own_file_takes_a_decision_back_
     assert!(released_text(authority, wp).contains(ANSWER));
     // The bid pack is made. A later decision would describe a text that it does not hold.
     assert_eq!(authority.take_back_suggestion(wp, suggestion_id).unwrap_err().code, ErrorCode::Refused);
-    assert_eq!(authority.decide_suggestion(wp, suggestion_id, false).unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(authority.decide_suggestion(wp, suggestion_id, false, "").unwrap_err().code, ErrorCode::Refused);
     let other = requirements_of(&team.hse_lead, hse_section()).iter().find(|r| r.req_id != req_id).unwrap().req_id;
     assert_eq!(refused(authority, wp, other), ErrorCode::Refused);
     assert_eq!(model.asked().len(), 1, "a refusal costs no minute of the model's time");
@@ -349,8 +349,11 @@ fn fr_106_a_suggestion_from_a_file_of_others_cannot_be_accepted_once_the_names_a
     let shown = authority.final_polish(wp).unwrap();
     assert!(shown.organisation_named);
     assert_eq!(shown.suggestions[0].state, "source_not_ours");
-    assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
-    assert_eq!(authority.decide_suggestion(wp, id, false).unwrap().suggestions[0].state, "rejected");
+    assert_eq!(
+        authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap_err().code,
+        ErrorCode::Refused
+    );
+    assert_eq!(authority.decide_suggestion(wp, id, false, "").unwrap().suggestions[0].state, "rejected");
 }
 
 /// A file that changed or left the index since the draft cannot be told from one of a partner, whose removal from
@@ -384,13 +387,22 @@ fn fr_106_a_suggestion_whose_file_left_the_index_cannot_be_accepted_once_the_nam
 
         own_files(&team, &[("iso.txt", &format!("{content} Copy for the bid."))]);
         assert_eq!(shown(), ("source_gone", Some("unknown")));
-        assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
+        assert_eq!(
+            authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap_err().code,
+            ErrorCode::Refused
+        );
         authority.set_organisation_names_view(Vec::new()).unwrap();
         assert_eq!(shown(), ("source_gone", Some("unknown")), "taking the names back proves nothing");
-        assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
+        assert_eq!(
+            authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap_err().code,
+            ErrorCode::Refused
+        );
         authority.wipe_heritage_index().unwrap();
-        assert_eq!(authority.decide_suggestion(wp, id, true).unwrap_err().code, ErrorCode::Refused);
-        assert_eq!(authority.decide_suggestion(wp, id, false).unwrap().suggestions[0].state, "rejected");
+        assert_eq!(
+            authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap_err().code,
+            ErrorCode::Refused
+        );
+        assert_eq!(authority.decide_suggestion(wp, id, false, "").unwrap().suggestions[0].state, "rejected");
     }
 }
 
@@ -481,7 +493,7 @@ fn uc_08_a_text_for_a_clause_that_an_addendum_replaced_is_not_in_the_bid() {
         let DraftOutcome::Suggested { suggestion_id } = authority.draft_suggestion(wp, req_id).unwrap().outcome else {
             panic!("expected a suggestion")
         };
-        authority.decide_suggestion(wp, suggestion_id, true).unwrap();
+        authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
         suggestion_id
     };
     let (doc, old) = clause("4.1 The contractor shall submit a valid ISO 45001 certificate.", None);
@@ -516,7 +528,7 @@ fn uc_08_what_is_decided_while_the_bid_is_released_agrees_with_the_bid() {
         let outcome = authority.draft_suggestion(wp, req_id).unwrap().outcome;
         let DraftOutcome::Suggested { suggestion_id } = outcome else { panic!("expected a suggestion") };
         if accepted_before {
-            authority.decide_suggestion(wp, suggestion_id, true).unwrap();
+            authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
         }
         let app = team.authority.app_arc();
         let release = thread::spawn(move || app.release_bid(wp).unwrap());
@@ -524,7 +536,7 @@ fn uc_08_what_is_decided_while_the_bid_is_released_agrees_with_the_bid() {
         let changed = if accepted_before {
             authority.take_back_suggestion(wp, suggestion_id).is_ok()
         } else {
-            authority.decide_suggestion(wp, suggestion_id, true).is_ok()
+            authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").is_ok()
         };
         release.join().unwrap();
         let in_the_bid = released_text(authority, wp).contains(ANSWER);

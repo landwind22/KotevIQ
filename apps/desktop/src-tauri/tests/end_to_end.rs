@@ -182,6 +182,7 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
             change_count: 0,
             acknowledged_gaps: gaps,
             outputs: Vec::new(),
+            insertions: Vec::new(),
         })
     };
     assert_eq!(

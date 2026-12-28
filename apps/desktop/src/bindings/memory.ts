@@ -15,13 +15,26 @@ import {
   samplePilotMetrics,
   sampleReadinessDetail,
 } from "./sample-data";
+import {
+  decidedText,
+  insertionsOf,
+  type LeadClaim,
+  polishReply,
+  recordChange,
+  recordClaim,
+  traceRelease,
+  traceReply,
+  traceSample,
+  type WireChange,
+  type WireFinalPolish,
+  wipeTracedSources,
+} from "./sample-trace";
 import type {
   AlertsDelivery,
   AuthorityDesk,
   Department,
   ErrorCode,
   EvidenceForm,
-  FinalPolish,
   HeritageSearch,
   Licence,
   ModeBStatus,
@@ -50,7 +63,7 @@ type WireSync = z.input<typeof SyncStatus>;
 type WireDesk = z.input<typeof AuthorityDesk>;
 type WireSection = z.input<typeof SectionWorkspace>;
 type WireReadinessDetail = z.input<typeof ReadinessDetail>;
-type WireFinalPolish = z.input<typeof FinalPolish>;
+type WireSuggestion = WireFinalPolish["suggestions"][number];
 type WireDraftGap = Extract<z.input<typeof SuggestionDraft>["outcome"], { result: "gap" }>;
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
@@ -72,6 +85,10 @@ export interface MemoryWorld {
   sections: Record<string, WireSection>;
   readinessDetail: WireReadinessDetail;
   finalPolish: WireFinalPolish;
+  /** Every change by hand, the newest first. */
+  trace: WireChange[];
+  /** What the leads claimed, the oldest first. */
+  claims: LeadClaim[];
   alertsDelivery: WireAlertsDelivery;
   notificationSettings: {
     email: string | null;
@@ -496,9 +513,11 @@ function utf8ToBase64(text: string): string {
 const SAMPLE_QAQC_V1_ID = hash("71");
 const SAMPLE_CORE_V1_ID = hash("72");
 const SAMPLE_QAQC_V1_TEXT =
-  "QA/QC Section Draft v1 — ISO 9001:2015 Quality Plan & API 1104 Mainline Welding WPS/PQR Schedule.";
+  "QA/QC Section Draft v1 — ISO 9001:2015 Quality Plan & API 1104 Mainline Welding WPS/PQR Schedule.\n" +
+  "5.1.5 Our welding procedures for X65 pipe are qualified to API 1104. The register follows.";
 const SAMPLE_CORE_V1_TEXT =
-  "Core Technical Draft v1 — 24-inch Coastal Pipeline Route Survey, Geotechnical Method, and Hydrotest Procedure.";
+  "Core Technical Draft v1 — 24-inch Coastal Pipeline Route Survey, Geotechnical Method, and Hydrotest Procedure.\n" +
+  "7.1.2 The corridor is surveyed with RTK-GNSS. The interval of the boreholes is still open.";
 
 export function sampleWorld(): MemoryWorld {
   const reqs = requirements();
@@ -609,6 +628,8 @@ export function sampleWorld(): MemoryWorld {
     sections,
     readinessDetail: sampleReadinessDetail(ids, created),
     finalPolish: sampleFinalPolish(ids, theTender.title, requirements()),
+    trace: [],
+    claims: [],
     alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
     notificationSettings: {
       email: null,
@@ -705,6 +726,7 @@ export function sampleWorld(): MemoryWorld {
     extraWorkpacks: [],
   };
   recomputeWorldReadiness(world);
+  traceSample(world);
   return world;
 }
 
@@ -747,6 +769,7 @@ const NEEDS_ENROLMENT = new Set([
   "readiness_detail",
   "final_polish",
   "decide_suggestion",
+  "change_trace",
   "draft_suggestion",
   "take_back_suggestion",
   "release_bid",
@@ -1098,7 +1121,7 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
   if (!target) throw refusal("not_found");
   if (hasUsableSuggestion(world, target.req_id)) throw refusal("refused");
   const gap = (reason: WireDraftGap["reason"], findings: WireDraftGap["findings"] = []) => ({
-    polish,
+    polish: polishReply(world),
     outcome: { result: "gap" as const, reason, findings },
     left_out: [],
   });
@@ -1138,10 +1161,12 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     decided: null,
     refusal_reason: null,
   });
-  return { polish, outcome: { result: "suggested" as const, suggestion_id: suggestionId }, left_out: [] };
+  return {
+    polish: polishReply(world),
+    outcome: { result: "suggested" as const, suggestion_id: suggestionId },
+    left_out: [],
+  };
 }
-
-type WireSuggestion = MemoryWorld["finalPolish"]["suggestions"][number];
 
 /** What the core says of a suggestion that nobody decided on. */
 function undecidedState(world: MemoryWorld, item: WireSuggestion): WireSuggestion["state"] {
@@ -1172,7 +1197,8 @@ function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unkno
   if (item.state === "rejected" && hasUsableSuggestion(world, item.req_id)) throw refusal("refused");
   item.decided = null;
   item.state = undecidedState(world, item);
-  return world.finalPolish;
+  recordChange(world, { reqId: item.req_id, what: decidedText(item, "taken_back"), reason: null, at: SAMPLE_NOW });
+  return polishReply(world);
 }
 
 function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
@@ -1185,9 +1211,12 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
   if (accepted) {
     if (undecidedState(world, item) !== "passed_checks") throw refusal("refused");
   }
+  const reason = String(args?.reason ?? "").trim() || null;
+  if (accepted && reason === null) throw refusal("invalid");
   item.state = accepted ? "accepted" : "rejected";
-  item.decided = { accepted, by_person: world.session.person, at: SAMPLE_NOW };
-  return world.finalPolish;
+  item.decided = { accepted, by_person: world.session.person, at: SAMPLE_NOW, reason };
+  recordChange(world, { reqId: item.req_id, what: decidedText(item, item.state), reason, at: SAMPLE_NOW });
+  return polishReply(world);
 }
 
 const sampleApproval = (round: number) => id(900 + round);
@@ -1247,12 +1276,19 @@ export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
       new_draft: false,
     })),
   };
+  traceRelease(world, releasedAt);
   for (const ws of Object.values(world.sections)) {
     ws.tender.status = "approved";
+    const before = ws.release?.insertions ?? [];
+    const insertions = insertionsOf(world, ws.section.department);
     ws.release = {
       ...release,
       approval_id: sampleApproval(round),
       change_count: suggestions.filter((s) => s.state === "accepted" || s.state === "released").length,
+      insertions,
+      left_out: before.filter(
+        (gone) => !insertions.some((kept) => kept.text === gone.text && kept.clause_ref === gone.clause_ref),
+      ),
       review: null,
     };
   }
@@ -1340,14 +1376,18 @@ function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | un
   if (!target) throw refusal("not_found");
   if (target.superseded !== null) throw refusal("refused");
   if (session.role === "bid_manager" && wordings.some((req) => req.gate_ruling !== null)) throw refusal("not_allowed");
+  const what = { kind: "gate_set" as const, was_gate: isGate(target), is_gate: isGateNow };
   target.gate_ruling = { is_gate: isGateNow, reason, ruled_by: session.key_id, ruled_at: SAMPLE_NOW };
+  recordChange(world, { reqId: target.req_id, what, reason, at: SAMPLE_NOW });
   recomputeWorldReadiness(world);
   return desk;
 }
 
 function handleReleaseBid(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
-  if (!world.finalPolish.ready) throw refusal("refused");
+  const isUnexplained = (item: MemoryWorld["finalPolish"]["suggestions"][number]) =>
+    item.state === "accepted" && !item.decided?.reason;
+  if (!world.finalPolish.ready || world.finalPolish.suggestions.some(isUnexplained)) throw refusal("refused");
   releaseSampleBid(world);
   world.finalPolish.bid_pack = {
     file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,
@@ -1358,7 +1398,7 @@ function handleReleaseBid(world: MemoryWorld) {
   for (const item of world.finalPolish.suggestions) {
     if (item.state === "accepted") item.state = "released";
   }
-  return world.finalPolish;
+  return polishReply(world);
 }
 
 function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> | undefined) {
@@ -1407,6 +1447,7 @@ function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | 
   if (target.override_reason === null) {
     target.status = status;
   }
+  recordClaim(world, { ...target, status });
   recomputeWorldReadiness(world);
   return ownWorkspace(world, target.section_id);
 }
@@ -1425,6 +1466,7 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
   target.evidence = [...target.evidence, ev];
   if (validNew) {
     if (target.override_reason === null) target.status = "met";
+    recordClaim(world, { ...target, status: "met" });
     world.desk.missing_items = world.desk.missing_items.map((item) =>
       item.req_id === reqId && (item.status === "open" || item.status === "requested")
         ? { ...item, status: "resolved" as const, resolved_at: SAMPLE_NOW, evidence: ev }
@@ -1435,7 +1477,10 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
       (target.status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) ||
       target.status === "extracted" ||
       target.status === "assigned";
-    if (needsFallback) target.status = "in_progress";
+    if (needsFallback) {
+      target.status = "in_progress";
+      recordClaim(world, target);
+    }
   }
   recomputeWorldReadiness(world);
   return ownWorkspace(world, target.section_id);
@@ -1487,6 +1532,9 @@ function handleWaiveMissingItem(world: MemoryWorld, args: Record<string, unknown
   const reason = String(args?.reason ?? "").trim();
   if (!reason) throw refusal("invalid");
   const { key_id } = world.session;
+  const { req_id, brief, status } = changeOpenItem(world, args?.itemId, (item) => item);
+  const what = { kind: "item_waived" as const, brief, was_requested: status === "requested" };
+  recordChange(world, { reqId: req_id, what, reason, at: SAMPLE_NOW });
   return changeOpenItem(world, args?.itemId, (item) => ({ ...item, status: "waived", reason, waived_by: key_id }));
 }
 
@@ -1498,6 +1546,11 @@ function handleMoveRequirement(world: MemoryWorld, args: Record<string, unknown>
   if (world.desk.tender.status === "approved") throw refusal("refused");
   if (requirement.override_reason !== null && world.session.role !== "authority") throw refusal("not_allowed");
   const from = world.desk.sections.find((sec) => sec.section_id === requirement.section_id);
+  // Sorting the clauses before anyone wrote is no change to the bid.
+  if (from !== to && ((from?.versions.length ?? 0) > 0 || requirement.override_reason !== null)) {
+    const what = { kind: "moved" as const, to: to.department, dropped: requirement.status };
+    recordChange(world, { reqId: requirement.req_id, what, reason: null, at: SAMPLE_NOW });
+  }
   Object.assign(requirement, {
     section_id: to.section_id,
     status: "assigned",
@@ -2620,7 +2673,12 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     final_polish: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
-      return world.finalPolish;
+      return polishReply(world);
+    },
+    change_trace: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role === "department_lead") throw refusal("not_allowed");
+      return traceReply(world);
     },
     decide_suggestion: (args) => {
       checkTenderId(world, args);
@@ -2859,6 +2917,8 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       const reason = String(args?.reason ?? "").trim();
       const target = world.desk.requirements.find((q) => q.req_id === reqId);
       if (!target || !reason) throw refusal("invalid");
+      const what = { kind: "status_set" as const, from: target.status, to: status };
+      recordChange(world, { reqId, what, reason, at: SAMPLE_NOW });
       target.status = status;
       target.override_reason = reason;
       recomputeWorldReadiness(world);
@@ -3023,6 +3083,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         }));
       }
       relabelSources(world, () => "unknown");
+      wipeTracedSources(world);
       return true;
     },
     pinned_authority_code: () => directoryOf(world).authority_code,

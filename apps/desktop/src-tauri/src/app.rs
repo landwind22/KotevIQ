@@ -63,6 +63,7 @@ use zeroize::Zeroizing;
 use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_passcode};
 use crate::diagnostics::Diagnostics;
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
+use crate::error::{CommandError, ErrorCode};
 use crate::files::write_atomically;
 use crate::indexer::{FilesWithoutText, IndexSummary, RunLimits, index_selected_folders, indexing_paused_on_battery};
 use crate::owners::{owned_sections, visible_requirements};
@@ -1227,8 +1228,10 @@ impl App {
     }
 
     /// Saves a verified Final Polish suggestion to this PC's local encrypted store.
-    pub fn save_suggestion(&self, workpack_id: WorkpackId, suggestion: &Suggestion) -> PortResult<()> {
-        self.store.save_suggestion_at(workpack_id, suggestion, Some(self.clock.now()))
+    pub fn save_suggestion(&self, workpack_id: WorkpackId, suggestion: &Suggestion) -> Result<(), CommandError> {
+        let said = serde_json::to_vec(suggestion).map_err(|_| CommandError::new(ErrorCode::Invalid))?;
+        let change = self.entry_over("SuggestionDrafted", &suggestion.suggestion_id.to_string(), &said)?;
+        Ok(self.store.save_suggestion(workpack_id, suggestion, Some(self.clock.now()), change)?)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -1561,19 +1564,13 @@ impl App {
         }
         let today = state.today(self.clock.now());
         let answer = answer_question(&state, Question::Text(question), today);
-        if let Ok(actor) = self.actor()
-            && let Ok(digest) =
-                Sha256Hex::parse(&hex::encode(<sha2::Sha256 as sha2::Digest>::digest(question.as_bytes())))
-            && let Ok(event_type) = NonEmptyText::new("TenderSearch")
-        {
-            let _ = self.store.append(kotev_domain::audit::AuditEntry {
-                ts: self.clock.now(),
-                actor_key_id: actor.key_id,
-                event_type,
-                object_id: Some(workpack_id.to_string()),
-                payload_hash: digest,
-            });
-        }
+        self.store.append(kotev_domain::audit::AuditEntry {
+            ts: self.clock.now(),
+            actor_key_id: actor.key_id,
+            event_type: NonEmptyText::new("TenderSearch")?,
+            object_id: Some(workpack_id.to_string()),
+            payload_hash: Sha256Hex::parse(&hex::encode(<sha2::Sha256 as sha2::Digest>::digest(question.as_bytes())))?,
+        })?;
         Ok(answer)
     }
 

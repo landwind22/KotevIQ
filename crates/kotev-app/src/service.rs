@@ -99,7 +99,12 @@ pub enum AppError {
     NotPulledSinceStart,
     #[error("what this command was allowed for no longer holds")]
     NoLongerStands,
+    #[error("an event this large could never be sent, and it would hold up every later one")]
+    TooLargeToSend,
 }
+
+/// The most that one event may say. Sealed, it still fits the largest envelope.
+pub const MAX_PAYLOAD_BYTES: usize = (6 * 1024 - 64) * 1024;
 
 /// The PC asked for a take-over proposal did not see the lost PC listed before the loss, so
 /// it first held everything after it, as the thief's events are: run the proposal on a team PC
@@ -764,6 +769,9 @@ impl WorkPackService {
         let mut audit = Vec::with_capacity(new_events.len());
         for event in &new_events {
             let payload = serde_json::to_vec(&event.payload).map_err(|_| AppError::Encoding)?;
+            if payload.len() > MAX_PAYLOAD_BYTES {
+                return Err(AppError::TooLargeToSend);
+            }
             audit.push(AuditEntry {
                 ts: event.payload.written_at,
                 actor_key_id: event.payload.author_key_id,

@@ -79,7 +79,9 @@ Do all the steps in one sitting.
 8. On the new PC, open **Shut a PC out of this tender** in each tender, choose the old PC, and select
    **Change the key of this tender**.
 9. Retire the old PC. It keeps its own directory, so it does not follow the new Authority. It can join
-   the team again only as a new PC, after a wipe. Wipe it as
+   the team again only as a new PC, after a wipe. What the Authority rejected or took back there, and what
+   was accepted since the last release, does not move to the new PC (G-38). If somebody may ask about
+   those decisions, open **Trace of changes** on the old PC and write them down first. Wipe it as
    [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
 10. On the new PC, enter the names of the organisation on the Organisation screen again. Do this after

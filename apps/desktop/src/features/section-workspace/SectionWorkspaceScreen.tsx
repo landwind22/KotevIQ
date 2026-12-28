@@ -23,6 +23,7 @@ import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
 import { InAppAlerts } from "../../shared/in-app-alerts";
 import { AskedForButton, isBeforeSubmission, isOpenItem, openItems, SharedDueDate } from "../../shared/missing-items";
 import { ProvenSetPanel } from "../../shared/proven-set";
+import { showReply } from "../../shared/reply";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Countdown } from "../../shared/ui/Countdown";
@@ -90,9 +91,9 @@ function MissingItemForm({
         reqId,
         brief: stripControlChars(brief).trim(),
       }),
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setErrorMsg(null);
-      queryClient.setQueryData(sectionKey, updated);
+      await showReply(queryClient, sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       setBrief("");
@@ -313,12 +314,12 @@ function RequirementRow({
   const statusMutation = useMutation({
     mutationFn: (status: RequirementStatus) =>
       api.updateRequirementStatus({ tenderId, reqId: requirement.req_id, status }),
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setStatusError(null);
       setEditingStatus(false);
       // The editor closes with the focus inside it, so the focus goes back to what opened it.
       statusToggle.current?.focus();
-      queryClient.setQueryData(sectionKey, updated);
+      await showReply(queryClient, sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
     },
@@ -500,13 +501,13 @@ function LocalEvidenceForm({
         expiresOn: expiresOn ? (expiresOn as PlainDate) : null,
       });
     },
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setErrorMsg(null);
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       setDocDate("");
       setExpiresOn("");
-      queryClient.setQueryData(sectionKey, updated);
+      await showReply(queryClient, sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
@@ -594,9 +595,9 @@ function HeritageSearchPanel({
         expiresOn: hit.expires_on,
       });
     },
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setAttachError(null);
-      queryClient.setQueryData(sectionKey, updated);
+      await showReply(queryClient, sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
@@ -728,11 +729,11 @@ function WorkpackDraftsPanel({
       const contentBase64 = await fileToBase64(chosen);
       return api.publishSectionVersion({ tenderId, sectionId: workspace.section.section_id, contentBase64 });
     },
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setErrorMsg(null);
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
-      queryClient.setQueryData(sectionKey, updated);
+      await showReply(queryClient, sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
       void queryClient.invalidateQueries({ queryKey: ["workpacks"] });
@@ -929,9 +930,9 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
 
   const publishMutation = useMutation({
     mutationFn: (publishable: boolean) => api.setSectionPublishable({ tenderId, sectionId, publishable }),
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setPublishError(null);
-      queryClient.setQueryData(sectionKey, updated);
+      await showReply(queryClient, sectionKey, updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
     },

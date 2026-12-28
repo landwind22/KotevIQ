@@ -12,6 +12,7 @@ import {
   type ScoreLine,
   type TenderId,
 } from "../../bindings/schema";
+import { ChangeTracePanel } from "../../shared/change-trace";
 import { useApi, useNow, useSession } from "../../shared/core";
 import {
   asLanguage,
@@ -605,6 +606,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
       <Countdown deadline={desk.tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
       <BidRulesPanel tenderId={tenderId} desk={desk} />
       <GateRegister tenderId={tenderId} desk={desk} />
+      <ChangeTracePanel tenderId={tenderId} />
       <ForecastAndAdvisory detail={detail} desk={desk} lng={lng} />
       <TrendChart detail={detail} desk={desk} lng={lng} />
 

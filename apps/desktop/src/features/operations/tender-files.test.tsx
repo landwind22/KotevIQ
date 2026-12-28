@@ -75,19 +75,43 @@ describe("Tender documents", () => {
     expect(history.location.pathname).toBe(OPS);
   });
 
-  it("fr_74_reads_no_further_file_once_the_app_has_locked", async () => {
+  it("fr_01_a_file_that_the_disk_refused_to_keep_is_named_and_ends_the_choice", async () => {
     const user = userEvent.setup();
     const { core, history } = await renderApp({
       path: OPS,
       files: [file("A.md"), file("B.md"), file("C.md")],
       around: (transport) => async (command, args) => {
         const reply = await transport(command, args);
-        if (command === "ingest_tender_file" && args?.fileNo === 3) throw new CoreRefusal(command, "denied");
+        if (command === "ingest_tender_file" && args?.fileNo === 3) throw { code: "denied", message: "" };
         return reply;
       },
     });
     await user.click(await screen.findByRole("button", CHOOSE, COLD));
-    await waitFor(() => expect(history.location.pathname).not.toBe(OPS), COLD);
+    const [first, second] = await outcomes(2);
+    expect(first).toMatch(/^A\.md was read\./);
+    expect(second).toMatch(/^B\.md was not read\./);
+    expect(core.calls.filter((call) => call.command === "ingest_tender_file")).toHaveLength(2);
+    expect(history.location.pathname).toBe(OPS);
+  });
+
+  it("fr_74_reads_no_further_file_once_the_app_has_locked", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const { core, history } = await renderApp({
+      path: OPS,
+      world,
+      files: [file("A.md"), file("B.md"), file("C.md")],
+      around: (transport) => async (command, args) => {
+        const reply = await transport(command, args);
+        if (command === "ingest_tender_file" && args?.fileNo === 3) {
+          world.operations.app_lock.locked = true;
+          throw { code: "denied", message: "" };
+        }
+        return reply;
+      },
+    });
+    await user.click(await screen.findByRole("button", CHOOSE, COLD));
+    await waitFor(() => expect(history.location.pathname).toBe("/locked"), COLD);
     expect(core.calls.filter((call) => call.command === "ingest_tender_file")).toHaveLength(2);
   });
 

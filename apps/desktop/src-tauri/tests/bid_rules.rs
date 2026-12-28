@@ -4,13 +4,11 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::{
     NextTime, Pc, Team, answer, copy_dir, deadline, finance_section, hse_section, open_tender, released_text,
-    requirements_of,
+    requirements_of, started_with,
 };
-use kotev_desktop::{App, ErrorCode, Platform};
+use kotev_desktop::ErrorCode;
 use kotev_domain::event::{EventBody, ImportedForPolish, ManifestEntry, ManifestPublished, RequirementOverridden};
 use kotev_domain::ids::{ReqId, SectionId, WorkpackId};
 use kotev_domain::readiness::{ReleaseRule, Threshold};
@@ -234,11 +232,6 @@ fn take_two_answers_back(lead: &Pc, wp: WorkpackId) {
         requirements_of(lead, hse_section()).iter().filter(|r| r.is_gate()).map(|r| r.req_id).collect();
     answer(lead, wp, hse_section(), "Two answers are open again", &gates);
     lead.app().sync().unwrap();
-}
-
-/// The app of this PC, started again with a clock that can do something in the middle of a command.
-fn started_with(pc: &Pc, clock: &Arc<NextTime>) -> Arc<App> {
-    Arc::new(App::open(&pc.config(), Platform { clock: clock.clone(), ..pc.platform() }).unwrap())
 }
 
 /// The Authority opens the app and releases the bid at once.

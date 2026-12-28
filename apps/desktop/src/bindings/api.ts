@@ -13,6 +13,7 @@ import {
   BidPackSaved,
   CalendarIcs,
   CeremonyAck,
+  ChangeTrace,
   ChosenFile,
   type CodeSymbols,
   CommandError,
@@ -128,7 +129,15 @@ export interface Api {
   chooseWorkPackFolder(): Promise<WorkPackPlace | null>;
   readinessDetail(args: { tenderId: TenderId }): Promise<ReadinessDetail>;
   finalPolish(args: { tenderId: TenderId }): Promise<FinalPolish>;
-  decideSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId; accepted: boolean }): Promise<FinalPolish>;
+  /** The core refuses an acceptance without a reason. */
+  decideSuggestion(args: {
+    tenderId: TenderId;
+    suggestionId: SuggestionId;
+    accepted: boolean;
+    reason: string;
+  }): Promise<FinalPolish>;
+  /** Who changed what by hand, why, on what source, and what the lead had written. */
+  changeTrace(args: { tenderId: TenderId }): Promise<ChangeTrace>;
   /** Asks the local model for one suggestion. The reply can take minutes on a PC without a GPU. */
   draftSuggestion(args: { tenderId: TenderId; reqId: ReqId }): Promise<SuggestionDraft>;
   takeBackSuggestion(args: { tenderId: TenderId; suggestionId: SuggestionId }): Promise<FinalPolish>;
@@ -406,6 +415,9 @@ export class CoreRefusal extends Error {
   }
 }
 
+/** The app has locked, and the lock screen takes over, or the disk refused what the core wanted to write. */
+export const isDenied = (error: unknown) => error instanceof CoreRefusal && error.code === "denied";
+
 async function call<S extends z.ZodType>(
   transport: Transport,
   schema: S,
@@ -446,6 +458,7 @@ export function createApi(raw: Transport): Api {
     readinessDetail: (args) => call(transport, ReadinessDetail, "readiness_detail", args),
     finalPolish: (args) => call(transport, FinalPolish, "final_polish", args),
     decideSuggestion: (args) => call(transport, FinalPolish, "decide_suggestion", args),
+    changeTrace: (args) => call(transport, ChangeTrace, "change_trace", args),
     draftSuggestion: (args) => call(transport, SuggestionDraft, "draft_suggestion", args),
     takeBackSuggestion: (args) => call(transport, FinalPolish, "take_back_suggestion", args),
     releaseBid: (args) => call(transport, FinalPolish, "release_bid", args),

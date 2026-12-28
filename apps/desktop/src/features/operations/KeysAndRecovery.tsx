@@ -22,14 +22,13 @@ interface TaskProps {
 }
 
 /** What the core said no to, in words that say what to do next. */
-function useProblemText(): (error: unknown) => string | null {
+function useProblemText(): (error: unknown) => string {
   const { t } = useTranslation();
   return (error) => {
     const code = error instanceof CoreRefusal ? error.code : "refused";
     switch (code) {
-      // The lock screen takes over by itself.
       case "denied":
-        return null;
+        return t("error.notStored");
       case "not_allowed":
       case "unavailable":
       case "code_mistyped":

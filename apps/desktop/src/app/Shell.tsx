@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ContractError, CoreRefusal } from "../bindings/api";
+import { ContractError, isDenied } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
 import { CodeSymbols, type TenderId } from "../bindings/schema";
 import { ScreenLoading, useArrival } from "../shared/arrival";
@@ -18,6 +18,7 @@ import { useApi, useNow, useSampleController, useSession } from "../shared/core"
 import { rememberLanguage } from "../shared/i18n";
 import { asLanguage, formatCount, formatDaysAgo, formatRecent, zoneCity } from "../shared/i18n/format";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
+import { showReply } from "../shared/reply";
 import { Button } from "../shared/ui/button";
 import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
@@ -38,9 +39,9 @@ function SyncIndicator() {
   const { data } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus(), refetchInterval: 30_000 });
   const syncMutation = useMutation({
     mutationFn: () => api.syncWorkpack(),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setSyncError(null);
-      queryClient.setQueryData(["sync"], result.sync);
+      await showReply(queryClient, ["sync"], result.sync);
       // A pull can change any screen, so every reply but this one is read again.
       void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "sync" });
       setSyncNotice(
@@ -493,8 +494,8 @@ function WipeHeritageIndex() {
       setErrorMsg(null);
       setNotice(t("workspace.wipeNotice"));
       void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
-      // It shows passages of the indexed files.
-      void queryClient.resetQueries({ queryKey: ["final-polish"] });
+      // Both show passages of the indexed files.
+      for (const queryKey of [["final-polish"], ["change-trace"]]) void queryClient.resetQueries({ queryKey });
     },
     onError: () => {
       setNotice(null);
@@ -694,7 +695,7 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
   const router = useRouter();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const isLocked = error instanceof CoreRefusal && error.code === "denied";
+  const isLocked = isDenied(error);
   useEffect(() => {
     if (isLocked) {
       void queryClient.cancelQueries();

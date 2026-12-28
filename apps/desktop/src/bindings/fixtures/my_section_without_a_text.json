@@ -1,0 +1,177 @@
+{
+  "tender": {
+    "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+    "org_id": "01a0c450-6c05-7005-8000-000000000005",
+    "title": "Gas Pipeline EPC, Lot 2",
+    "buyer": "National Energy Authority",
+    "reference_no": "NEA/2027/014",
+    "jurisdiction": "NG",
+    "status": "approved",
+    "critical": false,
+    "confirmed": {
+      "deadline": {
+        "at": 1804690800000,
+        "tz": "Africa/Lagos"
+      },
+      "submission_method": "electronicSubmission",
+      "confirmed_by": "01a0c450-6c01-7001-8000-000000000001",
+      "confirmed_at": 1801476000000
+    },
+    "outcome": null,
+    "submitted_at": null,
+    "closed_at": null,
+    "retention_until": null,
+    "shredded_at": null,
+    "key_epoch": 1,
+    "created_at": 1801472400000
+  },
+  "section": {
+    "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+    "department": "hse",
+    "owner_key_id": "01a0c450-6c03-7003-8000-000000000003",
+    "status": "with_authority",
+    "versions": [
+      {
+        "version_id": "1f2903a24acda2d165350a3d5abb394426c28b6385fcbc773647055832db77e2",
+        "seq": 1,
+        "author_key_id": "01a0c450-6c03-7003-8000-000000000003",
+        "parent_version_id": null,
+        "created_at": 1801558800000
+      }
+    ]
+  },
+  "my_sections": [
+    {
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "department": "hse"
+    }
+  ],
+  "readiness": {
+    "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+    "basis_points": 10000,
+    "others_basis_points": 10000,
+    "band": "go",
+    "gate_open": 0,
+    "lines": [
+      {
+        "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+        "weight": 1000,
+        "score": "full",
+        "reason": "met_with_evidence",
+        "blocks_gate": false
+      },
+      {
+        "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+        "weight": 1000,
+        "score": "full",
+        "reason": "met_with_evidence",
+        "blocks_gate": false
+      }
+    ]
+  },
+  "rule": {
+    "kind": "overall",
+    "at_least_bp": 9000
+  },
+  "requirements": [
+    {
+      "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "shared_with": [],
+      "clause_ref": "6.2",
+      "page": 1,
+      "quote": "The bidder shall submit a project HSE plan covering emergency response.",
+      "kind": "returnable_document",
+      "mandatory": true,
+      "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": null,
+      "evidence": [
+        {
+          "evidence_id": "01a0c450-8f2a-732a-8000-00000000232a",
+          "form": "whole_file",
+          "content_hash": "0202020202020202020202020202020202020202020202020202020202020202",
+          "doc_date": null,
+          "expires_on": null
+        }
+      ],
+      "superseded": null,
+      "extracted_at": 1801472400000
+    },
+    {
+      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "shared_with": [],
+      "clause_ref": "6.3",
+      "page": 1,
+      "quote": "The bidder shall state lost time injury statistics for the last five years.",
+      "kind": "requirement",
+      "mandatory": true,
+      "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": null,
+      "evidence": [
+        {
+          "evidence_id": "01a0c450-8f2b-732b-8000-00000000232b",
+          "form": "whole_file",
+          "content_hash": "0303030303030303030303030303030303030303030303030303030303030303",
+          "doc_date": null,
+          "expires_on": null
+        }
+      ],
+      "superseded": null,
+      "extracted_at": 1801472400000
+    }
+  ],
+  "documents": [
+    {
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "file_name": "ITT Volume 1.pdf",
+      "sha256": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "pages": 2,
+      "kind": "main",
+      "readability": {
+        "pages_scanned": 0,
+        "pages_unreadable": 0,
+        "password_protected": false,
+        "ocr_confidence": null
+      },
+      "received_at": 1801472400000
+    }
+  ],
+  "material": [],
+  "missing_items": [],
+  "release": {
+    "approval_id": "01a0c45f-ae4a-724a-8000-0000000f424a",
+    "round": 2,
+    "released_at": 1801569600000,
+    "change_count": 0,
+    "insertions": [],
+    "left_out": [
+      {
+        "clause_ref": "6.1",
+        "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+        "text": "Our ISO 45001 occupational health and safety certificate is valid through 2030.",
+        "origin": "own_record",
+        "reason": "The draft leaves the date of expiry open",
+        "decided_with": {
+          "kind": "draft",
+          "seq": 1
+        }
+      }
+    ],
+    "review": null
+  }
+}

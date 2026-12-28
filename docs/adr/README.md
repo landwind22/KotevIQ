@@ -85,6 +85,7 @@ it.
 | [ADR-0072](ADR-0072-the-window-reads-chosen-tender-files-one-by-one-and-knows-each-only-by-a-number-and-a-name.md) | Read chosen tender files one by one, and give the window only a number and a name for each | accepted | delegated |
 | [ADR-0073](ADR-0073-every-open-item-is-due-on-the-submission-deadline.md) | Every open item is due on the submission deadline, and both who run the bid see the same tools | accepted | the client; details not reviewed |
 | [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) | A bid is ready at 90% with every mandatory gate closed, and the Authority can set the dual rule and the list of gates | accepted | the client; details not reviewed |
+| [ADR-0075](ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md) | Every change after the leads keeps its source, its reason and what the lead had written | accepted | the client; details not reviewed |
 
 ## Write a new record
 

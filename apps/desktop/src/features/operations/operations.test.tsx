@@ -293,6 +293,36 @@ describe("Operations and governance screen", () => {
     expect(await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ })).toBeTruthy();
   });
 
+  it("says_what_the_disk_refused_to_keep_and_stays_on_the_screen", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.modeB.readiness = "unconfigured";
+    const { history } = await renderApp({
+      path: OPS,
+      world,
+      around: (transport) => async (command, args) => {
+        const writes = ["configure_mode_b", "record_outcome"].includes(command) || args?.action === "configure";
+        if (writes) throw { code: "denied", message: "" };
+        return transport(command, args);
+      },
+    });
+    const refused = /^KotevIQ could not save this on this PC\. Check that the PC has free disk space/;
+    await user.type(await screen.findByLabelText("Set passcode (15+ characters)", {}, COLD), "pilot-pass-2026");
+    await user.click(screen.getByRole("button", { name: "Save passcode" }));
+    await waitFor(() => expect(screen.getAllByText(refused)).toHaveLength(1));
+    const drafting = within(screen.getByRole("region", { name: /^Online drafting/ }));
+    await user.type(drafting.getByLabelText("Name of the provider"), "Zero-Retention Cloud");
+    await user.click(drafting.getByRole("button", { name: "Save online drafting" }));
+    await waitFor(() => expect(screen.getAllByText(refused)).toHaveLength(2));
+    await user.type(screen.getByLabelText("Usual hours"), "140");
+    await user.type(screen.getByLabelText("Hours spent"), "28");
+    await user.selectOptions(screen.getByLabelText("Outcome of this tender"), "withdrawn");
+    await user.click(screen.getByRole("button", { name: "Record outcome" }));
+    await answer(user, "Record outcome");
+    await waitFor(() => expect(screen.getAllByText(refused)).toHaveLength(3));
+    expect(history.location.pathname).toBe(OPS);
+  });
+
   it("fr_80_says_that_a_long_file_takes_time_and_then_how_many_pages_nobody_could_read", async () => {
     const user = userEvent.setup();
     let finish = () => {};

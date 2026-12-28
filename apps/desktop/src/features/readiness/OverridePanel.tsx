@@ -34,7 +34,7 @@ export function OverridePanel({ tenderId, requirements }: { tenderId: TenderId; 
       setReqId(null);
       setStatus("");
       setReason("");
-      for (const stale of ["desk", "readiness-detail", "operations", "final-polish"]) {
+      for (const stale of ["desk", "readiness-detail", "operations", "final-polish", "change-trace"]) {
         void queryClient.invalidateQueries({ queryKey: [stale, tenderId] });
       }
     },

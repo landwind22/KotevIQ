@@ -12,6 +12,7 @@ use crate::ids::{
     VersionId, WorkpackId,
 };
 use crate::org::Department;
+use crate::suggestion::Insertion;
 use crate::time::{Deadline, PlainDate, UtcMillis};
 
 /// A page number. Pages start at 1 (rule C-03).
@@ -325,6 +326,65 @@ pub enum Supersession {
     Withdrawn,
 }
 
+/// What the lead of a section claimed for one requirement with a draft. A later claim stands beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadClaim {
+    pub req_id: ReqId,
+    pub version_id: VersionId,
+    pub status: RequirementStatus,
+}
+
+/// The latest draft of a section at one moment, and what its lead claimed for one requirement by then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadDraft {
+    pub version_id: VersionId,
+    pub status: Option<RequirementStatus>,
+}
+
+/// The section that a requirement stood in when somebody changed the bid there, and what its lead had given by then.
+/// It is written down with the change, so nothing that happens later alters it (ADR-0075).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadInput {
+    pub section_id: SectionId,
+    /// None when the section had no draft yet.
+    pub draft: Option<LeadDraft>,
+}
+
+/// A change that somebody who runs the bid made by hand, as it was made. A later change never replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandChange {
+    pub req_id: ReqId,
+    pub what: HandChangeKind,
+    /// None for a move, which asks for none.
+    pub reason: Option<NonEmptyText>,
+    pub lead: LeadInput,
+    pub changed_by: KeyId,
+    pub changed_at: UtcMillis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HandChangeKind {
+    StatusSet {
+        from: RequirementStatus,
+        to: RequirementStatus,
+    },
+    ItemWaived {
+        brief: NonEmptyText,
+        /// The lead had asked for the document by then.
+        was_requested: bool,
+    },
+    GateSet {
+        was_gate: bool,
+        is_gate: bool,
+    },
+    /// The requirement went to another section, and the status that the old one had claimed went with nobody.
+    Moved {
+        to: SectionId,
+        dropped: RequirementStatus,
+    },
+}
+
 /// Someone who runs the bid read the clause and said whether it is a mandatory gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateRuling {
@@ -514,7 +574,23 @@ pub struct Approval {
     /// Blocking gaps the Authority knowingly released with (UC-09).
     pub acknowledged_gaps: BTreeSet<ReqId>,
     pub outputs: Vec<OutputFile>,
+    /// Read it only where [`Self::lists_insertions`] says so.
+    pub insertions: Vec<Insertion>,
+    /// The section that the clause of each insertion stood in at the release. It can move once the bid is sent back.
+    pub inserted_in: std::collections::BTreeMap<ReqId, SectionId>,
     pub reviews: std::collections::BTreeMap<SectionId, ReviewDecision>,
+}
+
+impl Approval {
+    /// The insertions that the lead of `section_id` was asked about.
+    pub fn insertions_of(&self, section_id: SectionId) -> impl Iterator<Item = &Insertion> {
+        self.insertions.iter().filter(move |made| self.inserted_in.get(&made.req_id) == Some(&section_id))
+    }
+
+    /// A release from before the event carried its insertions says only how many there are.
+    pub fn lists_insertions(&self) -> bool {
+        usize::try_from(self.change_count) == Ok(self.insertions.len())
+    }
 }
 
 #[cfg(test)]

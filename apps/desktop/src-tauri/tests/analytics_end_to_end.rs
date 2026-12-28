@@ -126,7 +126,7 @@ fn an_03_to_an_20_hygiene_signed_export_no_bid_and_overrun_delta() {
         );
         s.record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true }).unwrap();
         authority.save_suggestion(wp, &s).unwrap();
-        authority.decide_suggestion(wp, id(idx), true).unwrap();
+        authority.decide_suggestion(wp, id(idx), true, "The draft names no certificate").unwrap();
     }
     let polish = authority.final_polish(wp).unwrap();
     assert!(polish.automation_hygiene.rapid_accept_warning);

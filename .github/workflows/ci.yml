@@ -289,10 +289,13 @@ jobs:
           mkdir -p target &&
           opengrep scan --config .opengrep/rules --error --exclude .opengrep/fixtures
           --sarif-output target/opengrep.sarif .
-      - name: Duplication under 3% (jscpd)
+      # The sample replies in bindings/fixtures are left out: the core writes them, and the contract test keeps them
+      # exact, so replies that resemble each other are no copied code. The limit for the rest went from 3% to 2.5% with
+      # that. Measured on 2026-12-28: 1.97%. Thresholds only tighten (CONTRIBUTING.md).
+      - name: Duplication under 2.5% (jscpd)
         run: >-
-          npx --yes jscpd@5.4.3 --threshold 3 --reporters console,json --output target/jscpd
-          --ignore "**/target/**,**/node_modules/**,**/dist/**"
+          npx --yes jscpd@5.4.3 --threshold 2.5 --reporters console,json --output target/jscpd
+          --ignore "**/target/**,**/node_modules/**,**/dist/**,**/bindings/fixtures/**"
           crates apps/desktop/src worker/kotev_worker scripts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

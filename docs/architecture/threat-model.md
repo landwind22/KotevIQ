@@ -280,7 +280,8 @@ apply in reduced form ([ADR-0055](../adr/ADR-0055-december-2026-standards-rust-s
   The mandatory gate (FR-41) and the quote check (C-03) stop the worst case. Blind evaluation in
   `eval/` measures the rest.
 - **ASI09 Human-Agent Trust Exploitation.** A busy Authority may accept suggestions without
-  reading them. Each insertion shows its source in one click, the Final Polish queue tracks
+  reading them. Each insertion needs a typed reason and shows its source in one click, beside what
+  the lead wrote about the clause (ADR-0075). The Final Polish queue tracks
   per-suggestion review duration (`proposed_at` to `decided_at`) and raises an advisory
   automation-hygiene warning on rapid-accept streaks (`>= 3` consecutive accepts under 2 s) or
   high override rates (`> 20%` with `>= 5` live requirements), and the specification's evaluation

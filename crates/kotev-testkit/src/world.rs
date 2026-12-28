@@ -412,6 +412,7 @@ impl World {
             change_count: 3,
             acknowledged_gaps,
             outputs: Vec::new(),
+            insertions: Vec::new(),
         }
     }
 }

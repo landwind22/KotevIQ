@@ -627,7 +627,7 @@ impl App {
         suggestion
             .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: false })
             .map_err(|_| INVALID)?;
-        self.store.save_suggestion_at(tender_id, &suggestion, Some(now))?;
+        self.save_suggestion(tender_id, &suggestion)?;
         Ok(sid)
     }
 

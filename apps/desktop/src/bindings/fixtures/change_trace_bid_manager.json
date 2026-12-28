@@ -1,0 +1,184 @@
+{
+  "tender_title": "Gas Pipeline EPC, Lot 2",
+  "changes": [
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "department": "hse",
+      "what": {
+        "kind": "text_decided",
+        "decision": "left_out",
+        "text": "Our ISO 45001 occupational health and safety certificate is valid through 2030.",
+        "origin": "own_record",
+        "sources": null,
+        "released_in": 2
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": null,
+      "lead": {
+        "owner": "HSE lead",
+        "drafts": [
+          {
+            "seq": 1,
+            "by_person": "HSE lead",
+            "published_at": 1801558800000,
+            "status": "partly_met",
+            "passage": {
+              "kind": "none_close"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "department": "hse",
+      "what": {
+        "kind": "text_decided",
+        "decision": "accepted",
+        "text": "Our ISO 45001 occupational health and safety certificate is valid through 2030.",
+        "origin": "own_record",
+        "sources": null,
+        "released_in": 1
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "The draft leaves the date of expiry open",
+      "lead": {
+        "owner": "HSE lead",
+        "drafts": [
+          {
+            "seq": 1,
+            "by_person": "HSE lead",
+            "published_at": 1801558800000,
+            "status": "partly_met",
+            "passage": {
+              "kind": "none_close"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "department": "finance",
+      "what": {
+        "kind": "status_set",
+        "from": "assigned",
+        "to": "met"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "Verified against signed original on file",
+      "lead": {
+        "owner": "Finance lead",
+        "drafts": []
+      }
+    },
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "department": "hse",
+      "what": {
+        "kind": "moved",
+        "to": "finance",
+        "dropped": "met"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": null,
+      "lead": {
+        "owner": "HSE lead",
+        "drafts": [
+          {
+            "seq": 1,
+            "by_person": "HSE lead",
+            "published_at": 1801558800000,
+            "status": "partly_met",
+            "passage": {
+              "kind": "none_close"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
+      "clause_ref": "8.2",
+      "page": 2,
+      "quote": "The bidder shall quote all prices in Nigerian naira.",
+      "department": "finance",
+      "what": {
+        "kind": "status_set",
+        "from": "assigned",
+        "to": "met"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "Verified against signed original on file",
+      "lead": {
+        "owner": "Finance lead",
+        "drafts": []
+      }
+    },
+    {
+      "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
+      "clause_ref": "8.1",
+      "page": 2,
+      "quote": "The bidder shall submit a bid security of two percent of the tender price, or the bid will be rejected.",
+      "department": "finance",
+      "what": {
+        "kind": "status_set",
+        "from": "assigned",
+        "to": "met"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "Verified against signed original on file",
+      "lead": {
+        "owner": "Finance lead",
+        "drafts": []
+      }
+    },
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "department": "hse",
+      "what": {
+        "kind": "status_set",
+        "from": "partly_met",
+        "to": "met"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "Verified against signed original on file",
+      "lead": {
+        "owner": "HSE lead",
+        "drafts": [
+          {
+            "seq": 1,
+            "by_person": "HSE lead",
+            "published_at": 1801558800000,
+            "status": "partly_met",
+            "passage": {
+              "kind": "none_close"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

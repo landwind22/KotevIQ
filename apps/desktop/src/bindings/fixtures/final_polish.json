@@ -48,7 +48,21 @@
       },
       "state": "passed_checks",
       "decided": null,
-      "refusal_reason": null
+      "refusal_reason": null,
+      "lead": {
+        "owner": "HSE lead",
+        "drafts": [
+          {
+            "seq": 1,
+            "by_person": "HSE lead",
+            "published_at": 1801558800000,
+            "status": "partly_met",
+            "passage": {
+              "kind": "none_close"
+            }
+          }
+        ]
+      }
     }
   ],
   "automation_hygiene": {

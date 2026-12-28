@@ -28,6 +28,7 @@ export function WaiveItem({
     onSuccess: () => {
       onWaived(item.brief);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-section"] });
     },
   });

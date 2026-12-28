@@ -43,6 +43,7 @@
 //! with [`open`], which runs the same checks first and then decrypts.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
+use kotev_app::service::MAX_PAYLOAD_BYTES;
 use kotev_domain::event::{EventBody, EventMeta, EventPayload, RULES_VERSION, RecordedEvent};
 use kotev_domain::ids::{Attestation, ContentHash, DeviceId, EventId, WorkpackId};
 use kotev_domain::org::Role;
@@ -59,6 +60,8 @@ use crate::vault::KeyVault;
 
 /// The largest envelope this build writes or reads.
 pub const MAX_ENVELOPE_BYTES: usize = 8 * 1024 * 1024;
+/// Base64 makes four bytes of three. The names, the signature and the cipher's tag need far less than 64 KiB.
+const _: () = assert!(MAX_PAYLOAD_BYTES.div_ceil(3) * 4 + 64 * 1024 <= MAX_ENVELOPE_BYTES);
 
 const SIGNATURE_DOMAIN: &str = "KotevIQ/sync-envelope/signature/v1";
 const AEAD_DOMAIN: &str = "KotevIQ/sync-envelope/aead/v1";

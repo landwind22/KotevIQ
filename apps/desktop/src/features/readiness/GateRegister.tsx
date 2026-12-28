@@ -6,6 +6,7 @@ import type { AuthorityDesk, ReqId, Requirement, TenderId } from "../../bindings
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant } from "../../shared/i18n/format";
 import { asOneLine } from "../../shared/one-line";
+import { showReply } from "../../shared/reply";
 import { Button } from "../../shared/ui/button";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { Field, TextArea } from "../../shared/ui/field";
@@ -37,12 +38,17 @@ function RuleForm({
   const save = useMutation({
     mutationFn: (sent: { requirement: Requirement; reason: string }) =>
       api.ruleOnGate({ tenderId, reqId: sent.requirement.req_id, isGate: makesGate, reason: asOneLine(sent.reason) }),
-    onSuccess: (updated, sent) => {
-      queryClient.setQueryData(["desk", tenderId], updated);
+    onSuccess: async (updated, sent) => {
+      await showReply(queryClient, ["desk", tenderId], updated);
       // What the person chose or typed while the answer was on its way stays.
       setReqId((now) => (now === sent.requirement.req_id ? null : now));
       setReason((now) => (now === sent.reason ? "" : now));
-      for (const queryKey of [["readiness-detail", tenderId], ["final-polish", tenderId], ["my-section"]]) {
+      for (const queryKey of [
+        ["readiness-detail", tenderId],
+        ["final-polish", tenderId],
+        ["change-trace", tenderId],
+        ["my-section"],
+      ]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     },

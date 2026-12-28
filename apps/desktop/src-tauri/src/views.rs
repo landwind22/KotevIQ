@@ -30,7 +30,7 @@ use kotev_readiness::{
     BidAdvisory, ExpiringEvidenceAlert, HistoricalOutcomeSample, Rail, ReadinessForecast, SnapshotSample, bid_advisory,
     expiring_evidence, forecast_readiness,
 };
-use kotev_store::{AiTelemetryEvent, InAppAlert, SuggestionDecision, TenderOutcome};
+use kotev_store::{AiTelemetryEvent, InAppAlert, StepKind, SuggestionDecision, SuggestionStep, TenderOutcome};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -41,6 +41,7 @@ use crate::analytics::{
 use crate::app::{App, SyncReport};
 use crate::bid_pack::BidPackView;
 use crate::bid_rules::{BidRulesView, not_in_tender};
+use crate::change_trace::{LeadInputView, can_carry};
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
 use crate::organisation_names::{FileOwnership, ownership_code};
@@ -318,6 +319,7 @@ pub struct SuggestionDecidedView {
     pub accepted: bool,
     pub by_person: NonEmptyText,
     pub at: UtcMillis,
+    pub reason: Option<NonEmptyText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -339,6 +341,8 @@ pub struct SuggestionView {
     pub state: &'static str,
     pub decided: Option<SuggestionDecidedView>,
     pub refusal_reason: Option<NonEmptyText>,
+    /// What the lead of the section wrote about the clause. The Authority reads it before the decision.
+    pub lead: LeadInputView,
 }
 
 #[expect(clippy::struct_excessive_bools, reason = "independent facts that the screen shows one by one")]
@@ -826,15 +830,16 @@ impl App {
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
         let readiness = self.readiness(&state);
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
-        let authority_person = self.authority_display()?;
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
-        let stored = self.store.suggestions_for_tender(tender_id)?;
+        let (stored, steps) = self.store.suggestion_record(tender_id)?;
         let whose = self.whose_files(&stored.iter().flat_map(own_files).collect())?;
+        let leads = self.lead_inputs(tender_id, &state, stored.iter().map(|item| item.req_id))?;
         let mut suggestions = Vec::with_capacity(stored.len());
         for item in stored {
-            if let Some(view) = build_suggestion_view(&state, item, &authority_person, released, &whose)? {
-                suggestions.push(view);
-            }
+            let decided = steps.iter().rfind(|step| step.suggestion_id == item.suggestion_id);
+            let decided = decided.map(|step| self.decided_view(step)).transpose()?.flatten();
+            let Some(lead) = leads.get(&item.req_id).cloned() else { continue };
+            suggestions.extend(build_suggestion_view(&state, item, decided, lead, released, &whose)?);
         }
         let automation_hygiene = self.build_operational_analytics_view(tender_id)?.automation_hygiene;
         Ok(FinalPolishView {
@@ -859,12 +864,27 @@ impl App {
         })
     }
 
-    /// Records the Authority's decision on one Final Polish suggestion (C-09, C-10).
+    /// The decision that stands, or none after it was taken back.
+    fn decided_view(&self, step: &SuggestionStep) -> Result<Option<SuggestionDecidedView>, CommandError> {
+        if step.kind == StepKind::TakenBack {
+            return Ok(None);
+        }
+        let by_person = match step.by {
+            Some(key_id) => self.display_person(key_id, Role::Authority, None)?,
+            None => self.authority_display()?,
+        };
+        let accepted = step.kind == StepKind::Accepted;
+        Ok(Some(SuggestionDecidedView { accepted, by_person, at: step.at, reason: step.reason.clone() }))
+    }
+
+    /// Records the Authority's decision on one Final Polish suggestion (C-09, C-10). Every text that goes into the
+    /// bid has a reason, which the lead of the section reads with the release.
     pub fn decide_suggestion(
         &self,
         tender_id: WorkpackId,
         suggestion_id: SuggestionId,
         accepted: bool,
+        reason: &str,
     ) -> Result<FinalPolishView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
@@ -883,12 +903,24 @@ impl App {
         if accepted && no_proof(item, &self.whose_files(&own_files(item).collect())?).is_some() {
             return Err(REFUSED);
         }
-        if !self.store.decide_suggestion(suggestion_id, accepted, self.clock.now())? {
-            return Err(REFUSED);
+        let reason = NonEmptyText::new(reason).ok();
+        if accepted && reason.is_none() {
+            return Err(INVALID);
         }
-        let decision = if accepted { "SuggestionAccepted" } else { "SuggestionRejected" };
-        self.audit_suggestion(decision, suggestion_id)?;
+        let kind = if accepted { StepKind::Accepted } else { StepKind::Rejected };
+        self.record_step(&state, item, kind, reason)?;
         self.final_polish(tender_id)
+    }
+
+    /// The accepted texts that go into the bid. One for a clause that an addendum replaced stays out.
+    fn accepted_texts(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+    ) -> Result<Vec<kotev_store::StoredSuggestion>, CommandError> {
+        let mut stored = self.store.suggestions_for_tender(tender_id)?;
+        stored.retain(|s| s.decision == SuggestionDecision::Accepted && clause_stands(state, s.req_id));
+        Ok(stored)
     }
 
     /// Releases the bid once every mandatory gate is closed and the score reaches the rule of the bid (C-10, FR-21, FR-35, FR-36, FR-41, UC-09, E-04).
@@ -900,8 +932,6 @@ impl App {
         // sync can take something in while this runs, so the rule is asked again of the state that each event is added
         // to, at the time of the event.
         let actor = self.actor_after_first_pull(tender_id)?;
-        let write =
-            |body| self.service.execute_when(tender_id, &actor, body, &|state, at| readiness_at(state, at).ready);
         let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         if !self.readiness(&state).ready {
@@ -910,18 +940,15 @@ impl App {
         let round = state
             .round_in_progress
             .map_or_else(|| state.approvals.iter().map(|a| a.round).max().unwrap_or(0).saturating_add(1), |r| r.round);
+        can_carry(&self.insertions(tender_id, &self.accepted_texts(tender_id, &state)?)?)?;
         if state.round_in_progress.is_none() {
-            write(EventBody::ImportedForPolish(ImportedForPolish { round }))?;
+            let import = EventBody::ImportedForPolish(ImportedForPolish { round });
+            self.service.execute_when(tender_id, &actor, import, &|state, at| readiness_at(state, at).ready)?;
         }
         // From the import on no lead changes a section, so the bid is put together from what stands now.
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.as_ref().ok_or(NOT_FOUND)?;
-        let accepted: Vec<_> = self
-            .store
-            .suggestions_for_tender(tender_id)?
-            .into_iter()
-            .filter(|s| s.decision == SuggestionDecision::Accepted && clause_stands(&state, s.req_id))
-            .collect();
+        let accepted = self.accepted_texts(tender_id, &state)?;
         let now = self.clock.now();
         let title = tender.title.as_str();
         let pack = self.assemble_bid_pack(tender_id, &state, title, round, &accepted)?;
@@ -930,13 +957,19 @@ impl App {
         self.store_bid_pack(tender_id, title, round, pack)?;
         let approval_id = self.ids.next().into();
         let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
-        write(EventBody::ApprovalReleased(ApprovalReleased {
+        let insertions = self.insertions(tender_id, &accepted)?;
+        let release = EventBody::ApprovalReleased(ApprovalReleased {
             approval_id,
             round,
             change_count,
             acknowledged_gaps: BTreeSet::new(),
             outputs,
-        }))?;
+            insertions,
+        });
+        // An addendum can replace a clause, or somebody move one, since the bid was put together.
+        let is_the_same = |now: &TenderState| now.requirements == state.requirements && now.sections == state.sections;
+        self.service
+            .execute_when(tender_id, &actor, release, &|now, at| is_the_same(now) && readiness_at(now, at).ready)?;
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),
@@ -1316,13 +1349,13 @@ impl App {
         event_type: &str,
     ) -> Result<(), CommandError> {
         let digest = Sha256Hex::parse(&hex::encode(Sha256::digest(query.as_bytes()))).map_err(|_| INVALID)?;
-        let _ = self.store.append(kotev_domain::audit::AuditEntry {
+        self.store.append(kotev_domain::audit::AuditEntry {
             ts: self.clock.now(),
             actor_key_id: key_id,
             event_type: non_empty(event_type)?,
             object_id: Some(tender_id.to_string()),
             payload_hash: digest,
-        });
+        })?;
         Ok(())
     }
 
@@ -1488,7 +1521,7 @@ impl App {
     }
 
     /// Every key of the directory in force, with its active PC if it has one.
-    fn key_holders(&self, state: &TenderState) -> Result<Vec<KeyHolder>, CommandError> {
+    pub(crate) fn key_holders(&self, state: &TenderState) -> Result<Vec<KeyHolder>, CommandError> {
         let directory = self.org.current()?;
         let mut by_key: BTreeMap<KeyId, &DirectoryEntry> = BTreeMap::new();
         for entry in directory.entries() {
@@ -1575,7 +1608,8 @@ fn no_proof(item: &kotev_store::StoredSuggestion, whose: &FileOwnership) -> Opti
 fn build_suggestion_view(
     state: &TenderState,
     item: kotev_store::StoredSuggestion,
-    authority_person: &NonEmptyText,
+    decided: Option<SuggestionDecidedView>,
+    lead: LeadInputView,
     released: bool,
     whose: &FileOwnership,
 ) -> Result<Option<SuggestionView>, CommandError> {
@@ -1591,15 +1625,6 @@ fn build_suggestion_view(
         SuggestionDecision::Rejected => "rejected",
         SuggestionDecision::Proposed if all_ok && has_source => no_proof.unwrap_or("passed_checks"),
         SuggestionDecision::Proposed => "failed_checks",
-    };
-    let decided = match (item.decision, item.decided_at) {
-        (SuggestionDecision::Accepted, Some(at)) => {
-            Some(SuggestionDecidedView { accepted: true, by_person: authority_person.clone(), at })
-        }
-        (SuggestionDecision::Rejected, Some(at)) => {
-            Some(SuggestionDecidedView { accepted: false, by_person: authority_person.clone(), at })
-        }
-        _ => None,
     };
     let refusal_reason = if !has_source {
         Some(non_empty("Blocked by rule C-09: suggestion cites no verified source")?)
@@ -1658,6 +1683,7 @@ fn build_suggestion_view(
         state: view_state,
         decided,
         refusal_reason,
+        lead,
     }))
 }
 
@@ -1800,7 +1826,7 @@ impl App {
 
 /// The signed device directory carries no names. A saved key-ring name is used when it differs
 /// from the seeded role and key id. Otherwise the holder is shown by role and department.
-fn person(role: Role, department: Option<Department>) -> Result<NonEmptyText, CommandError> {
+pub(crate) fn person(role: Role, department: Option<Department>) -> Result<NonEmptyText, CommandError> {
     let label = match (role, department) {
         (Role::Authority, _) => "Authority",
         (Role::BidManager, _) => "Bid Manager",
@@ -1823,7 +1849,7 @@ fn cited_documents(state: &TenderState, requirements: &[Requirement]) -> Result<
     cited.iter().filter_map(|id| state.documents.get(id)).map(display_only).collect()
 }
 
-fn strip_path_segments(raw: &str) -> Result<NonEmptyText, CommandError> {
+pub(crate) fn strip_path_segments(raw: &str) -> Result<NonEmptyText, CommandError> {
     raw.rsplit(['/', '\\']).find_map(|part| NonEmptyText::new(part).ok()).ok_or(CommandError::new(ErrorCode::Corrupt))
 }
 
