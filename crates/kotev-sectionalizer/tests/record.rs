@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use kotev_app::ports::{ParsedDocument, ParsedPage};
-use kotev_domain::event::{EventBody, RequirementReassigned};
+use kotev_domain::event::{EventBody, GateRuled, RequirementReassigned};
 use kotev_domain::ids::{DocId, SectionId};
 use kotev_domain::org::Department;
 use kotev_domain::tender::{DocKind, PageNo, Requirement, Supersession};
@@ -14,7 +14,7 @@ use kotev_sectionalizer::{
 };
 use kotev_testkit::World;
 use kotev_testkit::fakes::SeqIds;
-use kotev_testkit::fixtures::{date, sha, tz};
+use kotev_testkit::fixtures::{date, sha, text, tz};
 
 fn document(text: &str) -> ParsedDocument {
     ParsedDocument {
@@ -358,4 +358,37 @@ fn fr_06_a_reissue_that_renumbers_clauses_keeps_every_unchanged_requirement_wher
     for old in before {
         assert!(fixture.world.state().requirements[&old.req_id].is_live(), "{}", old.quote.as_str());
     }
+}
+
+const SECURITY: &str = "\
+4.1 The Tenderer shall submit three reference letters. The Tenderer shall submit an audited balance sheet.
+
+4.2 The Tenderer shall submit a list of subcontractors.";
+
+/// Somebody read this sentence and said that it is a mandatory gate. Which sentences of the addendum are gates?
+fn gates_after(gate: &str, addendum: &str, scope: AddendumScope) -> Vec<String> {
+    let mut fixture = Fixture::with(SECURITY);
+    let req_id = fixture.live().into_iter().find(|req| req.quote.as_str().contains(gate)).unwrap().req_id;
+    let ruled = GateRuled { req_id, is_gate: true, reason: text("The client said so in the meeting") };
+    fixture.world.write(fixture.world.bid_manager, EventBody::GateRuled(ruled));
+    let diff = fixture.diff(addendum, scope);
+    fixture.world.write(fixture.world.bid_manager, EventBody::RequirementsExtracted(diff.event));
+    fixture.live().into_iter().filter(Requirement::is_gate).map(|req| req.quote.as_str().to_owned()).collect()
+}
+
+#[test]
+fn fr_41_a_gate_made_by_hand_follows_its_sentence_and_not_its_place_in_the_clause() {
+    let balance = "The Tenderer shall submit an audited balance sheet for 2026.";
+    let letters = "The Tenderer shall submit five reference letters.";
+    for (addendum, scope) in [
+        (format!("Clause 4.1 is amended to read: {balance}"), AddendumScope::Partial),
+        (format!("Clause 4.1 is amended to read: {balance} {letters}"), AddendumScope::Partial),
+        (format!("4.1 {letters}\n\n4.2 A site visit shall take place.\n\n4.3 {balance}"), AddendumScope::Reissue),
+    ] {
+        assert_eq!(gates_after("balance sheet", &addendum, scope), [balance], "{addendum}");
+    }
+    // Nothing in the new words is like the old ones. A gate too many is seen, and a missed one loses the bid.
+    let other = "The Tenderer shall sign the integrity pact.";
+    let addendum = format!("Clause 4.2 is amended to read: {other}");
+    assert_eq!(gates_after("subcontractors", &addendum, AddendumScope::Partial), [other]);
 }

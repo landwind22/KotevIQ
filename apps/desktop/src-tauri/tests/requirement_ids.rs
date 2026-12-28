@@ -9,8 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{
-    Pc, Team, answer, finance_section, hse_section, open_tender, released_text, requirements_of, sign_next,
-    unblock_all_gates,
+    Pc, Team, answer, finance_section, hse_section, make_ready, open_tender, released_text, requirements_of, sign_next,
 };
 use kotev_crypto::SigningKey;
 use kotev_crypto::directory::DeviceStatus;
@@ -89,7 +88,7 @@ fn fr_21_release_assembles_the_latest_published_draft_of_each_section() {
     answer(&team.hse_lead, wp, hse_section(), "HSE-UNIQUE-DRAFT-TEXT", &[]);
     answer(&team.finance_lead, wp, finance_section(), "FINANCE-UNIQUE-DRAFT-TEXT", &[]);
     team.sync_all();
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     let body = released_text(team.authority.app(), wp);
     assert!(body.contains("HSE-UNIQUE-DRAFT-TEXT"), "release must include the HSE draft: {body}");
@@ -341,7 +340,7 @@ fn uc_09_approve_releases_the_bid_and_a_lead_cannot_approve() {
     let wp = open_tender(&team);
     assert_eq!(team.hse_lead.app().release_bid(wp).unwrap_err().code, ErrorCode::NotAllowed);
     assert_eq!(team.authority.app().release_bid(wp).unwrap_err().code, ErrorCode::Refused);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     let released = team.authority.app().release_bid(wp).unwrap();
     assert_eq!(released.tender_status, TenderStatus::Approved);
     assert!(!released.blocked);
@@ -351,7 +350,7 @@ fn uc_09_approve_releases_the_bid_and_a_lead_cannot_approve() {
 fn uc_15_the_success_log_keeps_pack_loaded_approved_and_hours() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     let archived = team.authority.app().record_outcome_view(wp, "won", "Strong HSE score", 140, 22).unwrap();
     let entry = archived.success_log.iter().find(|row| row.tender_id == wp).unwrap();
@@ -364,7 +363,7 @@ fn uc_15_the_success_log_keeps_pack_loaded_approved_and_hours() {
 fn e_04_approve_sets_the_tender_approved_and_raises_the_release_alert() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     assert_eq!(team.authority.app().authority_desk(wp).unwrap().tender.status, TenderStatus::Approved);
     assert!(alert_codes(&team, wp).iter().any(|code| code == "N-10"));
@@ -374,7 +373,7 @@ fn e_04_approve_sets_the_tender_approved_and_raises_the_release_alert() {
 fn e_05_recording_the_outcome_copies_it_to_the_success_log() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     let entry =
         team.authority.app().record_outcome_and_archive(wp, TenderOutcome::Won, "Won on HSE".into(), 100, 40).unwrap();
@@ -388,7 +387,7 @@ fn e_05_recording_the_outcome_copies_it_to_the_success_log() {
 fn e_06_an_early_shred_makes_the_tender_unreadable() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     team.authority.app().record_outcome_view(wp, "won", "Closed", 100, 10).unwrap();
     team.authority.app().request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
@@ -688,7 +687,7 @@ fn n_09_every_open_item_is_due_on_the_deadline_whatever_date_its_owner_once_type
 fn n_10_approve_raises_the_release_alert() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     assert!(alert_codes(&team, wp).iter().any(|code| code == "N-10"));
 }
@@ -699,7 +698,7 @@ fn n_11_after_release_a_section_owner_is_asked_to_review_authority_additions() {
     let wp = open_tender(&team);
     answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
     team.sync_all();
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     team.sync_all();
     let lead_alerts = team.hse_lead.app().my_in_app_alerts(wp).unwrap();
@@ -794,7 +793,7 @@ fn n_15_indexing_with_no_allowed_folder_raises_no_alert() {
 fn n_18_a_shred_inside_seven_days_raises_the_retention_alert() {
     let team = Team::enrolled();
     let wp = open_tender(&team);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     team.authority.app().record_outcome_view(wp, "won", "Closed", 100, 10).unwrap();
     let desk = team.authority.app().authority_desk(wp).unwrap();

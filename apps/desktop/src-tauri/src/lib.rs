@@ -18,6 +18,7 @@ pub mod app;
 pub mod app_lock;
 pub mod bid_control;
 pub mod bid_pack;
+pub mod bid_rules;
 pub mod ceremonies;
 pub mod diagnostics;
 pub mod disk_encryption;

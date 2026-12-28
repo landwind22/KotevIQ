@@ -32,6 +32,9 @@ pub struct TenderReadinessPoint {
     pub score_bp: u16,
     pub band: Band,
     pub blocked: bool,
+    /// The score without the mandatory gates. Points from before 0024 have none.
+    pub others_bp: Option<u16>,
+    pub open_gates: Option<u32>,
     pub computed_at: UtcMillis,
 }
 
@@ -233,7 +236,7 @@ impl Store {
         self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT score_bp, band, blocked, computed_at
+                    "SELECT score_bp, band, blocked, others_bp, open_gates, computed_at
                      FROM tender_readiness_snapshot
                      WHERE tender_id = ?1
                      ORDER BY snapshot_id ASC",
@@ -241,16 +244,26 @@ impl Store {
                 .map_err(db("read tender readiness snapshots"))?;
             let rows = stmt
                 .query_map([tender_id.to_string()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
                 })
                 .map_err(db("read tender readiness snapshots"))?;
             let mut out = Vec::new();
             for row in rows {
-                let (score_bp, band, blocked, computed_at) = row.map_err(db("read a readiness snapshot"))?;
+                let (score_bp, band, blocked, others_bp, open_gates, computed_at) =
+                    row.map_err(db("read a readiness snapshot"))?;
                 out.push(TenderReadinessPoint {
                     score_bp: u16_of(score_bp, "score_bp")?,
                     band: parse_band(&band)?,
-                    blocked: blocked != 0,
+                    blocked,
+                    others_bp: others_bp.map(|bp| u16_of(bp, "others_bp")).transpose()?,
+                    open_gates: open_gates.map(|gates| u32_of(gates, "open_gates")).transpose()?,
                     computed_at: UtcMillis::new(computed_at).map_err(|_| corrupt("computed_at"))?,
                 });
             }

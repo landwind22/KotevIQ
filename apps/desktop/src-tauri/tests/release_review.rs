@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Pc, Team, answer, docx_text, finance_section, hse_section, open_tender, pack_parts, unblock_all_gates};
+use common::{Pc, Team, answer, docx_text, finance_section, hse_section, make_ready, open_tender, pack_parts};
 use kotev_desktop::ErrorCode;
 use kotev_desktop::release_review::{OwnReleaseView, SectionReviewView};
 use kotev_domain::ids::{SectionId, WorkpackId};
@@ -15,7 +15,7 @@ fn released_tender(team: &Team) -> WorkpackId {
     answer(&team.hse_lead, wp, hse_section(), "HSE-FIRST-TEXT", &[]);
     answer(&team.finance_lead, wp, finance_section(), "FINANCE-TEXT", &[]);
     team.sync_all();
-    unblock_all_gates(team, wp);
+    make_ready(team, wp);
     team.authority.app().release_bid(wp).unwrap();
     team.sync_all();
     wp

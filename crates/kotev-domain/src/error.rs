@@ -18,10 +18,12 @@ pub enum DomainError {
     EmptyText,
     #[error("a name of the organisation is too common, too long or one too many (FR-106)")]
     UnusableName,
+    #[error("a component needs words that tell it from others, and the list holds up to 100 (FR-41)")]
+    UnusableComponent,
     #[error("a weight must be greater than zero (C-05)")]
     WeightNotPositive,
-    #[error("the readiness bands are out of order (FR-95)")]
-    BandsOutOfOrder,
+    #[error("a release needs at least 70% and at most 100% (FR-95)")]
+    ReleaseThresholdOutOfRange,
     #[error("a page number starts at 1 and stays within the document (C-03)")]
     PageOutOfRange,
 

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use kotev_app::ports::{ObjectName, PortResult};
 use kotev_domain::ids::WorkpackId;
-use kotev_domain::readiness::{Band, TenderReadiness};
+use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::state::{RoundInProgress, TenderState};
 use kotev_domain::tender::{DocKind, MissingItemStatus, Score, Supersession, Tender, TenderStatus};
 use kotev_domain::time::UtcMillis;
@@ -501,7 +501,7 @@ fn readiness_line_rows(tid: &str, readiness: &TenderReadiness) -> PortResult<Vec
 fn append_snapshots(conn: &Connection, tid: &str, state: &TenderState, readiness: &TenderReadiness) -> PortResult<()> {
     for section in &readiness.sections {
         // A section with nothing to score has no band; it is not a point on the trend.
-        let (Some(score_bp), Some(band)) = (section.tally.basis_points(), section.band) else { continue };
+        let (Some(score_bp), Some(band)) = (section.score.all.basis_points(), section.band) else { continue };
         let section_id = section.section_id.to_string();
         let current = (i64::from(score_bp), name(&band)?, i64::from(section.gate_open));
         let latest = conn
@@ -522,29 +522,33 @@ fn append_snapshots(conn: &Connection, tid: &str, state: &TenderState, readiness
             .map_err(db("append a readiness snapshot"))?;
         }
     }
-    if let (Some(score_bp), Some(band)) = (readiness.tally.basis_points(), readiness.band) {
-        let current = (i64::from(score_bp), name(&band)?, i64::from(readiness.blocked));
+    if let (Some(score_bp), Some(band)) = (readiness.score.all.basis_points(), readiness.band) {
+        let open_gates: i64 = readiness.sections.iter().map(|s| i64::from(s.gate_open)).sum();
+        let others_bp = readiness.score.others.basis_points().map(i64::from);
+        let current = (i64::from(score_bp), name(&band)?, i64::from(readiness.blocked), others_bp, Some(open_gates));
         let latest = conn
             .query_row(
-                "SELECT score_bp, band, blocked FROM tender_readiness_snapshot
+                "SELECT score_bp, band, blocked, others_bp, open_gates FROM tender_readiness_snapshot
                  WHERE tender_id = ?1 ORDER BY snapshot_id DESC LIMIT 1",
                 [tid],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Value>(1)?, row.get::<_, i64>(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
             .map_err(db("read the last tender readiness snapshot"))?;
         if latest.as_ref() != Some(&current) {
+            let (score_bp, band, blocked, others_bp, open_gates) = current;
             conn.execute(
-                "INSERT INTO tender_readiness_snapshot (tender_id, score_bp, band, blocked, computed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![tid, current.0, current.1, current.2, readiness.computed_at.get()],
+                "INSERT INTO tender_readiness_snapshot
+                 (tender_id, score_bp, band, blocked, others_bp, open_gates, computed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![tid, score_bp, band, blocked, others_bp, open_gates, readiness.computed_at.get()],
             )
             .map_err(db("append a tender readiness snapshot"))?;
         }
     }
-    let first_go_at = (!readiness.blocked && readiness.band == Some(Band::Go)).then_some(readiness.computed_at.get());
+    let first_go_at = readiness.is_ready().then_some(readiness.computed_at.get());
     let is_submitted = state.tender.as_ref().is_some_and(|t| t.status == TenderStatus::Submitted);
-    let submitted_score_bps = is_submitted.then(|| readiness.tally.basis_points().map(i64::from)).flatten();
+    let submitted_score_bps = is_submitted.then(|| readiness.score.all.basis_points().map(i64::from)).flatten();
     let submitted_gate_blocks: i64 =
         if is_submitted { readiness.sections.iter().map(|s| i64::from(s.gate_open)).sum() } else { 0 };
     let submitted_dept_scores_json = if is_submitted {
@@ -553,7 +557,7 @@ fn append_snapshots(conn: &Connection, tid: &str, state: &TenderState, readiness
             if let Some(sec) = state.sections.get(&sr.section_id)
                 && let Ok(serde_json::Value::String(dept_name)) = serde_json::to_value(sec.department)
             {
-                dept_scores.insert(dept_name, sr.tally.basis_points());
+                dept_scores.insert(dept_name, sr.score.all.basis_points());
             }
         }
         Some(serde_json::to_string(&dept_scores).map_err(|_| encoding_error())?)

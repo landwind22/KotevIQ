@@ -93,19 +93,35 @@ struct Word<'a> {
     text: &'a str,
     /// Whether it is the "d" of "d'avis".
     is_elided: bool,
+    /// Whether it is the "s" of "the bidder's".
+    is_possessive: bool,
 }
 
-/// Splits at anything but a letter or digit, without the ignored words.
-fn split_folded(folded: &str) -> impl Iterator<Item = Word<'_>> {
+/// Splits at anything but a letter or digit.
+fn split_all(folded: &str) -> impl Iterator<Item = Word<'_>> {
     let mut rest = folded;
     std::iter::from_fn(move || {
-        let word = &rest[rest.find(char::is_alphanumeric)?..];
+        let start = rest.find(char::is_alphanumeric)?;
+        let (gap, word) = rest.split_at(start);
         let (text, after) = word.split_at(word.find(|c: char| !c.is_alphanumeric()).unwrap_or(word.len()));
         rest = after;
         let before_a_word = after.strip_prefix('\'').is_some_and(|next| next.starts_with(char::is_alphanumeric));
-        Some(Word { text, is_elided: before_a_word && ELIDED.contains(&text) })
+        let is_elided = before_a_word && ELIDED.contains(&text);
+        Some(Word { text, is_elided, is_possessive: gap == "'" && text == "s" })
     })
-    .filter(|word| !IGNORED.contains(&word.text))
+}
+
+/// The same, without the ignored words.
+fn split_folded(folded: &str) -> impl Iterator<Item = Word<'_>> {
+    split_all(folded).filter(|word| !IGNORED.contains(&word.text))
+}
+
+/// The folded words of `text` without the single letters that an apostrophe ties to one: the "l" of "l'offre" and the
+/// "s" of "the bidder's".
+pub(crate) fn whole_words(text: &str) -> Vec<String> {
+    let folded = fold(text);
+    let whole = split_all(&folded).filter(|word| !word.is_elided && !word.is_possessive);
+    whole.map(|word| word.text.to_owned()).collect()
 }
 
 /// The words of `text` as names are compared: folded, split at anything but a letter or digit,
@@ -153,7 +169,7 @@ pub fn same_name(a: &str, b: &str) -> bool {
 /// joined: "petro nova" and "petronova" both hold the key "petronova", and the key "petro nova"
 /// is held by both. "acme" does not hold "acme oil", and "acmeco" does not hold "acme".
 pub fn mentions(words: &[String], key: &[String]) -> bool {
-    let words: Vec<Word<'_>> = words.iter().map(|text| Word { text, is_elided: false }).collect();
+    let words: Vec<Word<'_>> = words.iter().map(|text| Word { text, is_elided: false, is_possessive: false }).collect();
     found_in(&words, &key.concat()).next().is_some()
 }
 

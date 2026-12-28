@@ -1,7 +1,7 @@
-//! Compliance Rail vocabulary: bands, thresholds and exact score arithmetic (FR-40, FR-41).
+//! Compliance Rail vocabulary: bands, the release rule and exact score arithmetic (FR-40, FR-41).
 //!
 //! Scores are summed in whole numbers, weight thousandths times half points, so a tender at
-//! exactly 99% is GO on every PC. Floating point would decide that case by rounding error.
+//! exactly 90% is GO on every PC. Floating point would decide that case by rounding error.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,55 +18,111 @@ pub enum Band {
     Go,
 }
 
-/// Where the bands start, in basis points. An organisation can tune them (FR-95).
+/// Where NO-GO ends, in basis points.
+pub const INTERMEDIATE_BP: u16 = 6_000;
+
+/// The least score that lets a bid go out, in basis points: 70% to 100% (FR-95).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u16", into = "u16")]
+pub struct Threshold(u16);
+
+impl Threshold {
+    pub const LEAST_BP: u16 = 7_000;
+
+    pub const fn new(bp: u16) -> Result<Self, DomainError> {
+        if Self::LEAST_BP <= bp && bp <= 10_000 { Ok(Self(bp)) } else { Err(DomainError::ReleaseThresholdOutOfRange) }
+    }
+
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<u16> for Threshold {
+    type Error = DomainError;
+    fn try_from(bp: u16) -> Result<Self, Self::Error> {
+        Self::new(bp)
+    }
+}
+
+impl From<Threshold> for u16 {
+    fn from(threshold: Threshold) -> Self {
+        threshold.0
+    }
+}
+
+/// When a bid is ready for release. Under either rule every mandatory gate has to be closed as well (FR-41).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "RawBands", into = "RawBands")]
-pub struct BandThresholds {
-    go_bp: u16,
-    intermediate_bp: u16,
+#[serde(tag = "kind", content = "at_least_bp", rename_all = "snake_case")]
+pub enum ReleaseRule {
+    /// One score over everything that counts, the gates included.
+    Overall(Threshold),
+    /// The gates stand for themselves, and this is the score of everything else that counts.
+    Others(Threshold),
 }
 
-#[derive(Serialize, Deserialize)]
-struct RawBands {
-    go_bp: u16,
-    intermediate_bp: u16,
+impl Default for ReleaseRule {
+    /// The client's proposal: 90% across the board.
+    fn default() -> Self {
+        Self::Overall(Threshold(9_000))
+    }
 }
 
-impl BandThresholds {
-    pub fn new(go_bp: u16, intermediate_bp: u16) -> Result<Self, DomainError> {
-        if intermediate_bp < go_bp && go_bp <= 10_000 {
-            Ok(Self { go_bp, intermediate_bp })
-        } else {
-            Err(DomainError::BandsOutOfOrder)
+impl ReleaseRule {
+    pub const fn threshold(self) -> Threshold {
+        match self {
+            Self::Overall(threshold) | Self::Others(threshold) => threshold,
         }
     }
 
-    pub const fn go_bp(self) -> u16 {
-        self.go_bp
+    /// The score that the rule asks for. Where nothing but gates counts, there is only the one over everything.
+    pub const fn deciding(self, score: &Scored) -> Tally {
+        match self {
+            Self::Others(_) if !score.others.is_empty() => score.others,
+            _ => score.all,
+        }
     }
 
-    pub const fn intermediate_bp(self) -> u16 {
-        self.intermediate_bp
+    /// The band of a score. `None` when nothing was counted: an empty section is not GO.
+    pub fn band(self, score: &Scored) -> Option<Band> {
+        if score.all.is_empty() {
+            return None;
+        }
+        let reached = match self {
+            Self::Overall(threshold) => score.all.reaches(threshold.get()),
+            // A section with nothing but gates has no other score to reach.
+            Self::Others(threshold) => score.others.is_empty() || score.others.reaches(threshold.get()),
+        };
+        Some(if reached {
+            Band::Go
+        } else if self.deciding(score).reaches(INTERMEDIATE_BP) {
+            Band::Intermediate
+        } else {
+            Band::NoGo
+        })
     }
 }
 
-impl Default for BandThresholds {
-    /// The plan's starting model: GO at 99% and above, NO-GO below 60%.
-    fn default() -> Self {
-        Self { go_bp: 9_900, intermediate_bp: 6_000 }
-    }
+/// What a section or a tender scored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Scored {
+    /// Everything that counts.
+    pub all: Tally,
+    /// Without the mandatory gates.
+    pub others: Tally,
 }
 
-impl TryFrom<RawBands> for BandThresholds {
-    type Error = DomainError;
-    fn try_from(raw: RawBands) -> Result<Self, Self::Error> {
-        Self::new(raw.go_bp, raw.intermediate_bp)
+impl Scored {
+    pub fn add(&mut self, weight: Weight, score: Score, is_gate: bool) {
+        self.all.add(weight, score);
+        if !is_gate {
+            self.others.add(weight, score);
+        }
     }
-}
 
-impl From<BandThresholds> for RawBands {
-    fn from(bands: BandThresholds) -> Self {
-        Self { go_bp: bands.go_bp, intermediate_bp: bands.intermediate_bp }
+    #[must_use]
+    pub fn merged(self, other: Self) -> Self {
+        Self { all: self.all.merged(other.all), others: self.others.merged(other.others) }
     }
 }
 
@@ -106,19 +162,9 @@ impl Tally {
         Some(u16::try_from(bp).unwrap_or(10_000))
     }
 
-    /// The band for this score. `None` when nothing was counted: an empty section is not GO.
-    pub fn band(self, bands: BandThresholds) -> Option<Band> {
-        if self.is_empty() {
-            return None;
-        }
-        let reaches = |bp: u16| u128::from(self.earned) * 10_000 >= u128::from(bp) * u128::from(self.possible);
-        Some(if reaches(bands.go_bp) {
-            Band::Go
-        } else if reaches(bands.intermediate_bp) {
-            Band::Intermediate
-        } else {
-            Band::NoGo
-        })
+    /// Exact, in whole numbers: 90% is 90% on every PC.
+    fn reaches(self, bp: u16) -> bool {
+        u128::from(self.earned) * 10_000 >= u128::from(bp) * u128::from(self.possible)
     }
 }
 
@@ -144,28 +190,35 @@ pub struct ScoreLine {
     pub weight: Weight,
     pub score: Score,
     pub reason: ScoreReason,
-    /// This line is an unmet pass/fail requirement, so it blocks the tender.
+    /// This line is an open mandatory gate, so it blocks the tender.
     pub blocks_gate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionReadiness {
     pub section_id: SectionId,
-    pub tally: Tally,
+    pub score: Scored,
     pub band: Option<Band>,
-    /// How many pass/fail requirements in the section are still unmet.
+    /// How many mandatory gates in the section are still open.
     pub gate_open: u32,
     pub lines: Vec<ScoreLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenderReadiness {
-    pub tally: Tally,
+    pub score: Scored,
     pub band: Option<Band>,
-    /// Any unmet pass/fail requirement blocks the tender whatever the percentage (FR-41).
+    /// Any open mandatory gate blocks the tender whatever the percentage (FR-41).
     pub blocked: bool,
     pub sections: Vec<SectionReadiness>,
     pub computed_at: UtcMillis,
+}
+
+impl TenderReadiness {
+    /// Whether the bid may be released: every gate is closed and the score reaches the rule of the tender.
+    pub fn is_ready(&self) -> bool {
+        !self.blocked && self.band == Some(Band::Go)
+    }
 }
 
 #[cfg(test)]
@@ -180,52 +233,75 @@ mod tests {
         tally
     }
 
+    /// `gates` and `others`, each requirement of equal weight.
+    fn scored(gates: &[Score], others: &[Score]) -> Scored {
+        let mut scored = Scored::default();
+        for (scores, is_gate) in [(gates, true), (others, false)] {
+            for score in scores {
+                scored.add(Weight::from_thousandths(1_000).unwrap(), *score, is_gate);
+            }
+        }
+        scored
+    }
+
+    fn some(full: usize, zero: usize) -> Vec<Score> {
+        [vec![Score::Full; full], vec![Score::Zero; zero]].concat()
+    }
+
+    const OTHERS_80: ReleaseRule = ReleaseRule::Others(Threshold(8_000));
+
     #[test]
     fn fr_40_readiness_is_the_weighted_average() {
         let t = tally(&[(3_000, Score::Full), (1_000, Score::Half), (1_000, Score::Zero)]);
         assert_eq!(t.basis_points(), Some(7_000));
-        assert_eq!(t.band(BandThresholds::default()), Some(Band::Intermediate));
     }
 
     #[test]
-    fn fr_40_exactly_99_percent_is_go() {
-        let mut scores = vec![(1_000, Score::Full); 99];
-        scores.push((1_000, Score::Zero));
-        let t = tally(&scores);
-        assert_eq!(t.basis_points(), Some(9_900));
-        assert_eq!(t.band(BandThresholds::default()), Some(Band::Go));
-    }
-
-    #[test]
-    fn fr_40_just_under_99_percent_is_intermediate() {
-        let mut scores = vec![(1_000, Score::Full); 197];
-        scores.extend([(1_000, Score::Half), (1_000, Score::Zero), (1_000, Score::Zero)]);
-        let t = tally(&scores);
-        assert_eq!(t.basis_points(), Some(9_875));
-        assert_eq!(t.band(BandThresholds::default()), Some(Band::Intermediate));
+    fn fr_40_a_bid_is_ready_at_exactly_90_percent_and_not_just_under() {
+        let rule = ReleaseRule::default();
+        assert_eq!(rule.threshold().get(), 9_000);
+        assert_eq!(rule.band(&scored(&[], &some(9, 1))), Some(Band::Go));
+        assert_eq!(rule.band(&scored(&[], &some(8_999, 1_001))), Some(Band::Intermediate));
     }
 
     #[test]
     fn fr_40_the_no_go_line_sits_at_60_percent() {
-        let bands = BandThresholds::default();
-        assert_eq!(tally(&[(600, Score::Full), (400, Score::Zero)]).band(bands), Some(Band::Intermediate));
-        assert_eq!(tally(&[(599, Score::Full), (401, Score::Zero)]).band(bands), Some(Band::NoGo));
+        for rule in [ReleaseRule::default(), OTHERS_80] {
+            assert_eq!(rule.band(&scored(&[], &some(600, 400))), Some(Band::Intermediate));
+            assert_eq!(rule.band(&scored(&[], &some(599, 401))), Some(Band::NoGo));
+        }
     }
 
     #[test]
-    fn an_empty_tally_has_no_band_and_no_score() {
-        let empty = Tally::default();
-        assert_eq!(empty.band(BandThresholds::default()), None);
-        assert_eq!(empty.basis_points(), None);
+    fn fr_95_the_rule_for_the_others_leaves_the_gates_out_of_the_score() {
+        // Five closed gates lift the overall score over 80%, and the others stand at 75%.
+        let short = scored(&some(5, 0), &some(15, 5));
+        assert_eq!(ReleaseRule::Overall(Threshold(8_000)).band(&short), Some(Band::Go));
+        assert_eq!(OTHERS_80.band(&short), Some(Band::Intermediate));
+        // Everything together stands at 64%. The others stand at 50%, which is NO-GO under this rule.
+        assert_eq!(OTHERS_80.band(&scored(&some(5, 0), &some(6, 6))), Some(Band::NoGo));
+        // The others reach 80%. The open gate shows in the gate count and not in the band.
+        assert_eq!(OTHERS_80.band(&scored(&some(4, 1), &some(16, 4))), Some(Band::Go));
+        assert_eq!(OTHERS_80.band(&scored(&some(3, 0), &[])), Some(Band::Go), "a section with gates alone");
     }
 
     #[test]
-    fn fr_95_thresholds_are_configurable_but_must_stay_in_order() {
-        let strict = BandThresholds::new(10_000, 8_000).unwrap();
-        assert_eq!(tally(&[(1_000, Score::Full), (1_000, Score::Half)]).band(strict), Some(Band::NoGo));
-        assert_eq!(BandThresholds::new(6_000, 6_000), Err(DomainError::BandsOutOfOrder));
-        assert_eq!(BandThresholds::new(10_001, 6_000), Err(DomainError::BandsOutOfOrder));
-        assert!(serde_json::from_str::<BandThresholds>(r#"{"go_bp":5000,"intermediate_bp":9000}"#).is_err());
+    fn a_score_of_nothing_has_no_band() {
+        for rule in [ReleaseRule::default(), OTHERS_80] {
+            assert_eq!(rule.band(&Scored::default()), None);
+        }
+        assert_eq!(Tally::default().basis_points(), None);
+    }
+
+    #[test]
+    fn fr_95_a_threshold_lies_between_70_and_100_percent() {
+        for bp in [6_999, 10_001] {
+            assert_eq!(Threshold::new(bp), Err(DomainError::ReleaseThresholdOutOfRange));
+        }
+        let wire = r#"{"kind":"others","at_least_bp":8000}"#;
+        assert_eq!(serde_json::from_str::<ReleaseRule>(wire).unwrap(), OTHERS_80);
+        assert_eq!(serde_json::to_string(&OTHERS_80).unwrap(), wire);
+        assert!(serde_json::from_str::<ReleaseRule>(r#"{"kind":"overall","at_least_bp":500}"#).is_err());
     }
 
     #[test]

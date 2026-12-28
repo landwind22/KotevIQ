@@ -190,8 +190,8 @@ product builds and runs in tests on a machine that cannot build a web view.
   uses `this_pc` and `pin_authority`
   ([ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). All are plain functions that
   return view types. The views carry display strings and identifiers, never a path, and
-  readiness arrives as basis points with its band and thresholds. A failed command returns a
-  code and a fixed sentence. `scripts/check-capabilities.mjs` checks that the permission sets,
+  readiness arrives as basis points with its band, the release rule of the bid and whether the
+  bid is ready. A failed command returns a code and a fixed sentence. `scripts/check-capabilities.mjs` checks that the permission sets,
   the shell handler and the isolation hook name the same commands.
 - The replies are committed as JSON fixtures that a Rust test and a Vitest test both check.
 - `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3), for while the window is

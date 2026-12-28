@@ -1695,7 +1695,7 @@ impl App {
         let policy = self.store.org_policy()?;
         let live_rail = {
             use kotev_app::ports::ReadinessCalculator as _;
-            Rail.compute(&state, policy.bands, self.clock.now())
+            Rail.compute(&state, self.clock.now())
         };
         let domain_outcome = match outcome {
             TenderOutcome::Won => Outcome::Won,
@@ -1720,7 +1720,8 @@ impl App {
         let now = self.clock.now();
         let first_draft_at = refreshed.sections.values().flat_map(|s| s.versions.iter().map(|v| v.created_at)).min();
         let go_reached_at = stamp.as_ref().and_then(|s| s.first_go_at);
-        let score_bps = stamp.as_ref().and_then(|s| s.submitted_score_bps).or_else(|| live_rail.tally.basis_points());
+        let score_bps =
+            stamp.as_ref().and_then(|s| s.submitted_score_bps).or_else(|| live_rail.score.all.basis_points());
         let gate_blocks_at_submit = stamp
             .as_ref()
             .map_or_else(|| live_rail.sections.iter().map(|s| s.gate_open).sum(), |s| s.submitted_gate_blocks);
@@ -1730,7 +1731,7 @@ impl App {
                 if let Some(sec) = state.sections.get(&sr.section_id)
                     && let Ok(serde_json::Value::String(name)) = serde_json::to_value(sec.department)
                 {
-                    map.insert(name, sr.tally.basis_points());
+                    map.insert(name, sr.score.all.basis_points());
                 }
             }
             serde_json::to_string(&map).ok()

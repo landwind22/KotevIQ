@@ -5,6 +5,10 @@ ApprovalReleased.outputs
 ApprovalReleased.outputs.kind
 ApprovalReleased.outputs.sha256
 ApprovalReleased.round
+BidRulesSet.components
+BidRulesSet.release
+BidRulesSet.release.at_least_bp
+BidRulesSet.release.kind
 CriticalFlagSet.critical
 DeadlineChanged.change_id
 DeadlineChanged.deadline
@@ -26,6 +30,9 @@ DocumentAdded.readability.pages_scanned
 DocumentAdded.readability.pages_unreadable
 DocumentAdded.readability.password_protected
 DocumentAdded.sha256
+GateRuled.is_gate
+GateRuled.reason
+GateRuled.req_id
 HandOver.to
 ImportedForPolish.round
 KeyEpochRotated.new_epoch

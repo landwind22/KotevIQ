@@ -11,6 +11,7 @@ import {
   formatFileSize,
   formatInstant,
   formatNames,
+  formatPercent,
   formatPlainDate,
   formatRatio,
   type Language,
@@ -382,6 +383,31 @@ function BidPackSave({ polish }: { polish: FinalPolish }) {
   );
 }
 
+/** What stands between the bid and its release: open gates, or a score below what the rule of the bid asks for. */
+function Standing({ polish }: { polish: FinalPolish }) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const { rule, open_gates, ready } = polish;
+  if (open_gates > 0) {
+    return (
+      <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
+        <BlockedIcon />
+        {t("polish.releaseBlocked", { n: formatCount(open_gates, lng) })}
+      </p>
+    );
+  }
+  const score = rule.kind === "overall" ? polish.overall_basis_points : polish.others_basis_points;
+  let text = t("polish.releaseReady");
+  if (!ready && score === null) text = t("polish.releaseUnscored");
+  if (!ready && score !== null) {
+    text = t(`polish.releaseBelow.${rule.kind}`, {
+      score: formatPercent(score, lng),
+      least: formatPercent(rule.at_least_bp, lng),
+    });
+  }
+  return <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{text}</p>;
+}
+
 function ReleaseBar({
   polish,
   desk,
@@ -422,7 +448,7 @@ function ReleaseBar({
           })}
           confirmLabel={t("polish.releaseConfirmButton")}
           onConfirm={onRelease}
-          disabled={approved || polish.open_gates > 0 || busy}
+          disabled={approved || !polish.ready || busy}
         >
           <LockIcon />
           {t("polish.releaseButton")}
@@ -439,13 +465,14 @@ function ReleaseBar({
           <BidPackSave polish={polish} />
           <ReleaseAnswers desk={desk} />
         </>
-      ) : polish.open_gates > 0 ? (
-        <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
-          <BlockedIcon />
-          {t("polish.releaseBlocked", { n: formatCount(polish.open_gates, lng) })}
-        </p>
       ) : (
-        <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("polish.releaseReady")}</p>
+        <Standing polish={polish} />
+      )}
+      {!approved && polish.not_in_tender.length > 0 && (
+        <p className="flex max-w-[var(--prose-measure)] items-start gap-2 text-mid text-sm">
+          <AlertIcon />
+          {t("polish.releaseNotInTender", { names: formatNames(polish.not_in_tender, lng) })}
+        </p>
       )}
       {!approved && withoutDraft.length > 0 && (
         <p className="max-w-[var(--prose-measure)] text-sm">

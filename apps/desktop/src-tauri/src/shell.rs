@@ -8,6 +8,7 @@ use std::time::Duration;
 use kotev_domain::ids::{
     ApprovalId, DeviceId, DocId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId,
 };
+use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
@@ -816,6 +817,39 @@ async fn override_requirement(
     on_core(core, move |app| app.override_requirement_view(tender_id, req_id, status, reason)).await
 }
 
+/// `least_bp` is the score that the rule asks for, in basis points.
+#[tauri::command]
+async fn set_bid_rules(
+    core: State<'_, Core>,
+    tender_id: String,
+    rule: String,
+    least_bp: u16,
+    components: Vec<String>,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let least = Threshold::new(least_bp).map_err(|_| INVALID)?;
+    let release = match rule.as_str() {
+        "overall" => ReleaseRule::Overall(least),
+        "others" => ReleaseRule::Others(least),
+        _ => return Err(INVALID),
+    };
+    on_core(core, move |app| app.set_bid_rules(tender_id, release, components)).await
+}
+
+#[tauri::command]
+async fn rule_on_gate(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    is_gate: bool,
+    reason: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.rule_on_gate(tender_id, req_id, is_gate, reason)).await
+}
+
 #[tauri::command]
 async fn rate_heritage_match(
     core: State<'_, Core>,
@@ -1523,6 +1557,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         hand_over_proven_set,
         proven_set_archive,
         override_requirement,
+        set_bid_rules,
+        rule_on_gate,
         rate_heritage_match,
         import_evaluator_scorecards,
         import_eval_report,
@@ -1726,6 +1762,8 @@ mod tests {
             "waive_missing_item",
             "move_requirement",
             "set_milestone",
+            "set_bid_rules",
+            "rule_on_gate",
             "draft_suggestion",
             "take_back_suggestion",
         ] {

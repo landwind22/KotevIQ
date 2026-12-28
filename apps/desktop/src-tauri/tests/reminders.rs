@@ -10,7 +10,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1026,6 +1027,58 @@ fn n_01_a_new_pc_for_a_key_leaves_its_own_address_in_place_of_the_old_one() {
     next.app().enrol(&directory.signed, &authority.fingerprint_code().unwrap(), RePin::Refuse).unwrap();
     save(&next, "new@example.org");
     assert_eq!(read().as_deref(), Some("new@example.org"));
+}
+
+/// The window's pass runs while the Authority lists a new PC for the key. A pass that began before must not write the old
+/// address back afterwards. Both start together in every round, and without the lock that both take the test fails.
+#[test]
+fn n_01_a_pass_that_overlaps_the_change_of_a_pc_does_not_bring_the_old_address_back() {
+    let team = Team::enrolled();
+    let authority = team.authority.app();
+    let key = team.bid_manager.key_id;
+    let save = |pc: &Pc| {
+        pc.app().save_notification_settings_view(Some("old@example.org"), None, None, "Africa/Lagos", true).unwrap();
+    };
+    let pass = || authority.deliver_due(&[], &Addresses::new(), ts(CONFIRMED_AT)).unwrap();
+    let known = || authority.notification_addresses().unwrap().contains_key(&(key, Channel::Email));
+    team.set_clocks("2027-06-01T09:00:00Z");
+    save(&team.bid_manager);
+    for round in 0..4 {
+        pass();
+        assert!(known(), "round {round}");
+        let next = Pc::new(
+            team.root.path(),
+            &format!("next-pc-{round}"),
+            key,
+            Role::BidManager,
+            &team.workpack_dir,
+            20 + round,
+        );
+        let public = next.app().this_pc().unwrap();
+        let (start, is_listed) = (Barrier::new(2), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                // At least one pass, also when the listing is done first.
+                loop {
+                    pass();
+                    if is_listed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+            });
+            let (keys, code) = (&public.public_keys, &public.fingerprint_code);
+            let as_key = key.to_string();
+            start.wait();
+            let listed = authority.add_directory_device_view(keys, Some(&as_key), None, "bid_manager", code);
+            is_listed.store(true, Ordering::Relaxed);
+            listed.unwrap();
+        });
+        assert!(!known(), "round {round}: a pass wrote the old address back");
+        let directory = authority.sign_directory_view().unwrap();
+        next.app().enrol(&directory.signed, &authority.fingerprint_code().unwrap(), RePin::Refuse).unwrap();
+        save(&next);
+    }
 }
 
 #[test]

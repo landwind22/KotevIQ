@@ -6,9 +6,9 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use kotev_app::ports::{ParsedDocument, ParsedPage};
+use kotev_app::ports::{Clock, ParsedDocument, ParsedPage};
 use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
@@ -22,13 +22,44 @@ use kotev_domain::event::{
 use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Package, Role};
 use kotev_domain::tender::{
-    DocKind, NonEmptyText, PageNo, ReadabilityReport, Requirement, RequirementStatus, Sha256Hex,
+    DocKind, NonEmptyText, PageNo, ReadabilityReport, Requirement, RequirementStatus, Score, Sha256Hex,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fakes::{ManualClock, SeqIds};
 use kotev_testkit::fixtures::{evidence, id, sha, text, ts, tz};
 use tempfile::TempDir;
+
+/// A clock that does one thing the next time that somebody asks it for the time. So a test can put something in the
+/// middle of a command.
+pub struct NextTime {
+    now: UtcMillis,
+    then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl NextTime {
+    pub fn at(now: &str) -> Arc<Self> {
+        Arc::new(Self { now: ts(now), then: Mutex::new(None) })
+    }
+
+    pub fn then(&self, does: impl FnOnce() + Send + 'static) {
+        *self.then.lock().unwrap() = Some(Box::new(does));
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.then.lock().unwrap().is_none()
+    }
+}
+
+impl Clock for NextTime {
+    fn now(&self) -> UtcMillis {
+        let then = self.then.lock().unwrap().take();
+        if let Some(does) = then {
+            does();
+        }
+        self.now
+    }
+}
 
 /// One key holder's PC. Dropping the `App` and opening it again is a restart: the folder,
 /// the secret store, the clock and the ID counter carry over, as they do on a real PC.
@@ -404,11 +435,11 @@ pub fn released_text(app: &App, wp: WorkpackId) -> String {
     if name == "Bid.docx" { docx_text(&bytes) } else { String::from_utf8(bytes).unwrap() }
 }
 
-/// The Authority marks every requirement that blocks a gate as met.
-pub fn unblock_all_gates(team: &Team, wp: WorkpackId) {
+/// The Authority marks every requirement that counts as met, so the bid may be released.
+pub fn make_ready(team: &Team, wp: WorkpackId) {
     let authority = team.authority.app();
     let desk = authority.authority_desk(wp).unwrap();
-    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines).filter(|line| line.blocks_gate) {
+    for line in desk.readiness.sections.iter().flat_map(|s| &s.lines).filter(|line| line.score != Score::Full) {
         let body = RequirementOverridden {
             req_id: line.req_id,
             status: RequirementStatus::Met,

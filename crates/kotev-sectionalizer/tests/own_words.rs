@@ -256,6 +256,8 @@ fn met(n: u64, clause: &str, quote: &str) -> Requirement {
         kind: RequirementKind::Requirement,
         mandatory: true,
         pass_fail: false,
+        listed_as: None,
+        gate_ruling: None,
         condition: None,
         weight: Weight::ONE,
         confidence: Some(Confidence::High),

@@ -8,11 +8,13 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::gates::MandatoryComponents;
 use crate::ids::{
     ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, EventId, KeyCommitment, KeyId, MilestoneId,
     MissingItemId, OrgId, ReqId, Salt, SectionId, VersionId, WorkpackId,
 };
 use crate::org::{Actor, Department, Role};
+use crate::readiness::ReleaseRule;
 use crate::tender::{
     Channel, Confidence, DocKind, EvidenceRef, NonEmptyText, Outcome, OutputFile, PageNo, ReadabilityReport,
     RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
@@ -116,6 +118,8 @@ pub enum EventBody {
     RequirementsExtracted(RequirementsExtracted),
     RequirementReassigned(RequirementReassigned),
     SectionReassigned(SectionReassigned),
+    BidRulesSet(BidRulesSet),
+    GateRuled(GateRuled),
     DeadlineConfirmed(DeadlineConfirmed),
     DeadlineChanged(DeadlineChanged),
     MilestoneSet(MilestoneSet),
@@ -151,6 +155,8 @@ impl EventBody {
             Self::RequirementsExtracted(_) => "RequirementsExtracted",
             Self::RequirementReassigned(_) => "RequirementReassigned",
             Self::SectionReassigned(_) => "SectionReassigned",
+            Self::BidRulesSet(_) => "BidRulesSet",
+            Self::GateRuled(_) => "GateRuled",
             Self::DeadlineConfirmed(_) => "DeadlineConfirmed",
             Self::DeadlineChanged(_) => "DeadlineChanged",
             Self::MilestoneSet(_) => "MilestoneSet",
@@ -250,6 +256,21 @@ pub struct RequirementReassigned {
 pub struct SectionReassigned {
     pub section_id: SectionId,
     pub to_key_id: KeyId,
+}
+
+/// When this bid may be released, and what it cannot do without.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BidRulesSet {
+    pub release: ReleaseRule,
+    pub components: MandatoryComponents,
+}
+
+/// Someone read one clause and said whether it is a mandatory gate, whatever its words and the list say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateRuled {
+    pub req_id: ReqId,
+    pub is_gate: bool,
+    pub reason: NonEmptyText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

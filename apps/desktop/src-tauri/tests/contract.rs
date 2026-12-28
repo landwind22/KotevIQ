@@ -11,8 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, open_tender, tender_id,
-    unblock_all_gates,
+    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender, tender_id,
 };
 use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
@@ -162,7 +161,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
             pretty(&authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap()),
         ),
     ]);
-    unblock_all_gates(&team, workpack_id);
+    make_ready(&team, workpack_id);
     authority.release_bid(tender_id()).unwrap();
     team.sync_all();
     let release = lead.my_section(tender_id(), None).unwrap().release.unwrap();
@@ -261,7 +260,7 @@ fn c_05_a_lead_sees_their_section_scored_exactly_as_the_desk_scores_it() {
     let mine = lead.my_section(tender_id(), None).unwrap();
     let on_desk = desk.readiness.sections.iter().find(|s| s.section_id == hse_section()).unwrap();
     assert_eq!(&mine.readiness, on_desk);
-    assert_eq!(mine.thresholds, desk.readiness.thresholds);
+    assert_eq!(mine.rule, desk.readiness.rule);
     let line = mine.readiness.lines.iter().find(|l| l.req_id == hse_gate).unwrap();
     assert_eq!((line.reason, line.blocks_gate), (ScoreReason::MetButEvidenceExpired, true));
 }

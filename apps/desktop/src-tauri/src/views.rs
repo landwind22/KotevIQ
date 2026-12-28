@@ -2,7 +2,7 @@
 //!
 //! Each reply matches `apps/desktop/src/bindings/schema.ts` field for field; the committed
 //! fixtures prove it from both sides. The interface never scores: readiness arrives as basis
-//! points with the band and the thresholds beside it. No reply carries a path.
+//! points with the band and the rule beside it. No reply carries a path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
@@ -17,7 +17,7 @@ use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionI
 use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
 use kotev_domain::policy::OwnershipRule;
-use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, TenderReadiness};
+use kotev_domain::readiness::{Band, ReleaseRule, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Origin, SuggestionSource};
 use kotev_domain::tender::{
@@ -40,6 +40,7 @@ use crate::analytics::{
 };
 use crate::app::{App, SyncReport};
 use crate::bid_pack::BidPackView;
+use crate::bid_rules::{BidRulesView, not_in_tender};
 use crate::error::{CommandError, ErrorCode};
 use crate::operations::InAppAlertView;
 use crate::organisation_names::{FileOwnership, ownership_code};
@@ -121,6 +122,7 @@ fn n_17_objects(report: &SyncReport) -> Vec<String> {
 pub struct SectionReadinessView {
     pub section_id: SectionId,
     pub basis_points: Option<u16>,
+    pub others_basis_points: Option<u16>,
     pub band: Option<Band>,
     pub gate_open: u32,
     pub lines: Vec<ScoreLine>,
@@ -131,32 +133,39 @@ pub struct SectionReadinessView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadinessView {
     pub basis_points: Option<u16>,
+    /// The score without the mandatory gates. None when nothing else counts.
+    pub others_basis_points: Option<u16>,
     pub band: Option<Band>,
     pub blocked: bool,
+    /// Whether the bid may be released.
+    pub ready: bool,
     pub sections: Vec<SectionReadinessView>,
     pub computed_at: UtcMillis,
-    pub thresholds: BandThresholds,
+    pub rule: ReleaseRule,
 }
 
 impl ReadinessView {
-    fn of(readiness: &TenderReadiness, thresholds: BandThresholds) -> Self {
+    fn of(readiness: &TenderReadiness, rule: ReleaseRule) -> Self {
         Self {
-            basis_points: readiness.tally.basis_points(),
+            basis_points: readiness.score.all.basis_points(),
+            others_basis_points: readiness.score.others.basis_points(),
             band: readiness.band,
             blocked: readiness.blocked,
+            ready: readiness.is_ready(),
             sections: readiness
                 .sections
                 .iter()
                 .map(|s| SectionReadinessView {
                     section_id: s.section_id,
-                    basis_points: s.tally.basis_points(),
+                    basis_points: s.score.all.basis_points(),
+                    others_basis_points: s.score.others.basis_points(),
                     band: s.band,
                     gate_open: s.gate_open,
                     lines: s.lines.clone(),
                 })
                 .collect(),
             computed_at: readiness.computed_at,
-            thresholds,
+            rule,
         }
     }
 }
@@ -166,6 +175,7 @@ impl ReadinessView {
 pub struct AuthorityDeskView {
     pub tender: Tender,
     pub readiness: ReadinessView,
+    pub rules: BidRulesView,
     pub sections: Vec<Section>,
     pub requirements: Vec<Requirement>,
     pub missing_items: Vec<MissingItem>,
@@ -188,7 +198,7 @@ pub struct SectionWorkspaceView {
     /// Every section this key owns in the tender, the open one included.
     pub my_sections: Vec<OwnedSectionView>,
     pub readiness: SectionReadinessView,
-    pub thresholds: BandThresholds,
+    pub rule: ReleaseRule,
     pub requirements: Vec<Requirement>,
     pub documents: Vec<TenderDocument>,
     pub material: Vec<Material>,
@@ -217,8 +227,8 @@ pub struct SourceClauseView {
     pub req_id: ReqId,
     pub clause_ref: Option<String>,
     pub quote: NonEmptyText,
-    pub mandatory: bool,
-    pub pass_fail: bool,
+    pub counts: bool,
+    pub is_gate: bool,
     pub status: RequirementStatus,
 }
 
@@ -331,6 +341,7 @@ pub struct SuggestionView {
     pub refusal_reason: Option<NonEmptyText>,
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "independent facts that the screen shows one by one")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FinalPolishView {
     pub tender_id: WorkpackId,
@@ -340,7 +351,12 @@ pub struct FinalPolishView {
     pub blocked: bool,
     pub open_gates: u32,
     pub overall_basis_points: Option<u16>,
+    pub others_basis_points: Option<u16>,
     pub overall_band: Option<Band>,
+    pub ready: bool,
+    pub rule: ReleaseRule,
+    /// The components on the list of the bid that no clause of the tender names.
+    pub not_in_tender: Vec<NonEmptyText>,
     pub suggestions: Vec<SuggestionView>,
     pub automation_hygiene: AutomationHygieneView,
     /// None before a release, and on a PC that did not make it.
@@ -549,7 +565,8 @@ impl App {
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
         Ok(AuthorityDeskView {
             tender,
-            readiness: self.readiness(&state)?,
+            readiness: self.readiness(&state),
+            rules: BidRulesView::of(&state, self.rules_of_the_last_bid(&state)?),
             sections: state.sections.values().cloned().collect(),
             requirements: state.requirements.values().cloned().collect(),
             missing_items: state.missing_items.values().cloned().collect(),
@@ -597,7 +614,7 @@ impl App {
         {
             section.status = kotev_domain::tender::SectionStatus::Published;
         }
-        let ReadinessView { sections, thresholds, .. } = self.readiness(&state)?;
+        let ReadinessView { sections, rule, .. } = self.readiness(&state);
         let readiness = sections.into_iter().find(|s| s.section_id == section.section_id).ok_or(NOT_FOUND)?;
         Ok(SectionWorkspaceView {
             release: own_release(&state, section.section_id),
@@ -605,7 +622,7 @@ impl App {
             section,
             my_sections,
             readiness,
-            thresholds,
+            rule,
             requirements,
             documents,
             material: Vec::new(),
@@ -613,9 +630,8 @@ impl App {
         })
     }
 
-    fn readiness(&self, state: &TenderState) -> Result<ReadinessView, CommandError> {
-        let thresholds = self.store.org_policy()?.bands;
-        Ok(ReadinessView::of(&Rail.compute(state, thresholds, self.clock.now()), thresholds))
+    fn readiness(&self, state: &TenderState) -> ReadinessView {
+        readiness_at(state, self.clock.now())
     }
 
     /// Checks that this key may open a page of a tender document. The shell's viewer opens it;
@@ -667,8 +683,8 @@ impl App {
                 req_id: r.req_id,
                 clause_ref: r.clause_ref.clone(),
                 quote: r.quote.clone(),
-                mandatory: r.mandatory,
-                pass_fail: r.pass_fail,
+                counts: r.counts(),
+                is_gate: r.is_gate(),
                 status: r.status,
             })
             .collect();
@@ -734,13 +750,16 @@ impl App {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let now = self.clock.now();
-        let thresholds = self.store.org_policy()?.bands;
-        let domain_readiness = Rail.compute(&state, thresholds, now);
-        let readiness = ReadinessView::of(&domain_readiness, thresholds);
+        let rule = state.rules.release;
+        let domain_readiness = Rail.compute(&state, now);
+        let readiness = ReadinessView::of(&domain_readiness, rule);
         let gate_open: u32 = readiness.sections.iter().map(|s| s.gate_open).sum();
         let persisted_snapshots = self.store.tender_readiness_snapshots(tender_id)?;
+        // The history and the forecast follow the score that the rule of the bid asks for.
+        let by_others = matches!(rule, ReleaseRule::Others(_)) && readiness.others_basis_points.is_some();
+        let score_now = if by_others { readiness.others_basis_points } else { readiness.basis_points };
         let trend = if persisted_snapshots.is_empty() {
-            match readiness.basis_points {
+            match score_now {
                 Some(basis_points) => vec![ReadinessPointView {
                     at: readiness.computed_at,
                     basis_points,
@@ -753,11 +772,13 @@ impl App {
             persisted_snapshots
                 .iter()
                 .enumerate()
-                .map(|(i, snap)| -> Result<ReadinessPointView, CommandError> {
+                .filter_map(|(i, snap)| Some((i, snap, if by_others { snap.others_bp? } else { snap.score_bp })))
+                .map(|(i, snap, basis_points)| -> Result<ReadinessPointView, CommandError> {
                     Ok(ReadinessPointView {
                         at: snap.computed_at,
-                        basis_points: snap.score_bp,
-                        gate_open: u32::from(snap.blocked),
+                        basis_points,
+                        // Points from before the count was kept say only that the bid was blocked.
+                        gate_open: snap.open_gates.unwrap_or_else(|| u32::from(snap.blocked)),
                         label: non_empty(&format!("Compliance Rail snapshot #{}", i + 1))?,
                     })
                 })
@@ -765,17 +786,14 @@ impl App {
         };
         let samples: Vec<SnapshotSample> = persisted_snapshots
             .iter()
-            .map(|s| SnapshotSample { computed_at: s.computed_at, score_bp: s.score_bp, blocked: s.blocked })
+            .filter_map(|s| {
+                let score_bp = if by_others { s.others_bp? } else { s.score_bp };
+                Some(SnapshotSample { computed_at: s.computed_at, score_bp, blocked: s.blocked })
+            })
             .collect();
         let deadline_at = state.tender.as_ref().and_then(|t| t.confirmed.as_ref()).map(|c| c.deadline.at);
-        let forecast = forecast_readiness(
-            &samples,
-            readiness.basis_points,
-            thresholds.go_bp(),
-            readiness.blocked,
-            deadline_at,
-            now,
-        );
+        let forecast =
+            forecast_readiness(&samples, score_now, rule.threshold().get(), readiness.blocked, deadline_at, now);
         let history: Vec<HistoricalOutcomeSample> = self
             .store
             .success_logs()?
@@ -786,7 +804,7 @@ impl App {
                 decided: matches!(s.outcome, TenderOutcome::Won | TenderOutcome::Lost),
             })
             .collect();
-        let advisory = bid_advisory(&state, &domain_readiness, thresholds, &history, now);
+        let advisory = bid_advisory(&state, &domain_readiness, &history, now);
         let expiring = expiring_evidence(&state, state.today(now), 30);
         Ok(ReadinessDetailView {
             documents,
@@ -806,7 +824,7 @@ impl App {
         }
         let (_, state) = self.tender(tender_id)?;
         let tender = state.tender.clone().ok_or(NOT_FOUND)?;
-        let readiness = self.readiness(&state)?;
+        let readiness = self.readiness(&state);
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
         let authority_person = self.authority_display()?;
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
@@ -827,7 +845,11 @@ impl App {
             blocked: readiness.blocked,
             open_gates,
             overall_basis_points: readiness.basis_points,
+            others_basis_points: readiness.others_basis_points,
             overall_band: readiness.band,
+            ready: readiness.ready,
+            rule: readiness.rule,
+            not_in_tender: not_in_tender(&state),
             suggestions,
             automation_hygiene,
             bid_pack: self.bid_pack_view(tender_id, &state)?,
@@ -869,23 +891,31 @@ impl App {
         self.final_polish(tender_id)
     }
 
-    /// Releases the bid once every mandatory gate is closed (C-10, FR-21, FR-35, FR-36, FR-41, UC-09, E-04).
+    /// Releases the bid once every mandatory gate is closed and the score reaches the rule of the bid (C-10, FR-21, FR-35, FR-36, FR-41, UC-09, E-04).
     pub fn release_bid(&self, tender_id: WorkpackId) -> Result<FinalPolishView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
+        // No PC holds the score of an approval against the rule again, so it has to count what the leads sent last. A
+        // sync can take something in while this runs, so the rule is asked again of the state that each event is added
+        // to, at the time of the event.
+        let actor = self.actor_after_first_pull(tender_id)?;
+        let write =
+            |body| self.service.execute_when(tender_id, &actor, body, &|state, at| readiness_at(state, at).ready);
         let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
-        let tender = state.tender.as_ref().ok_or(NOT_FOUND)?;
-        if self.readiness(&state)?.blocked {
+        if !self.readiness(&state).ready {
             return Err(REFUSED);
         }
         let round = state
             .round_in_progress
             .map_or_else(|| state.approvals.iter().map(|a| a.round).max().unwrap_or(0).saturating_add(1), |r| r.round);
         if state.round_in_progress.is_none() {
-            self.execute(tender_id, EventBody::ImportedForPolish(ImportedForPolish { round }))?;
+            write(EventBody::ImportedForPolish(ImportedForPolish { round }))?;
         }
+        // From the import on no lead changes a section, so the bid is put together from what stands now.
+        let (_, state) = self.tender(tender_id)?;
+        let tender = state.tender.as_ref().ok_or(NOT_FOUND)?;
         let accepted: Vec<_> = self
             .store
             .suggestions_for_tender(tender_id)?
@@ -900,16 +930,13 @@ impl App {
         self.store_bid_pack(tender_id, title, round, pack)?;
         let approval_id = self.ids.next().into();
         let change_count = u32::try_from(accepted.len()).unwrap_or(u32::MAX);
-        self.execute(
-            tender_id,
-            EventBody::ApprovalReleased(ApprovalReleased {
-                approval_id,
-                round,
-                change_count,
-                acknowledged_gaps: BTreeSet::new(),
-                outputs,
-            }),
-        )?;
+        write(EventBody::ApprovalReleased(ApprovalReleased {
+            approval_id,
+            round,
+            change_count,
+            acknowledged_gaps: BTreeSet::new(),
+            outputs,
+        }))?;
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),
@@ -1506,6 +1533,11 @@ pub(crate) fn polish_round(state: &TenderState) -> u32 {
         (None, Some(last)) if sent_back => last.round.saturating_add(1),
         (None, last) => last.map_or(1, |approval| approval.round),
     }
+}
+
+/// The readiness at one moment: evidence runs out at midnight.
+fn readiness_at(state: &TenderState, at: UtcMillis) -> ReadinessView {
+    ReadinessView::of(&Rail.compute(state, at), state.rules.release)
 }
 
 fn live(state: &TenderState) -> Option<&Tender> {

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { type FormEvent, Fragment, startTransition, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
+import { isGate } from "../../bindings/gates";
 import type {
   EvidenceForm,
   HeritageHit,
@@ -352,7 +353,7 @@ function RequirementRow({
         <Chip wrap look={REQUIREMENT_STATUS_LOOK[requirement.status]}>
           {t(`requirementStatus.${requirement.status}`)}
         </Chip>
-        {requirement.pass_fail && (
+        {isGate(requirement) && (
           <span className="font-semibold text-ink text-xs tracking-wide">{t("workspace.passFail")}</span>
         )}
         <SourceClauseButton docId={requirement.doc_id} page={requirement.page} label={sourceLabel} />

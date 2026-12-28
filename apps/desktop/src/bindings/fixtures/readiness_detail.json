@@ -20,13 +20,13 @@
     {
       "at": 1801472400000,
       "basis_points": 0,
-      "gate_open": 1,
+      "gate_open": 2,
       "label": "Compliance Rail snapshot #1"
     },
     {
       "at": 1801558800000,
       "basis_points": 5000,
-      "gate_open": 1,
+      "gate_open": 2,
       "label": "Compliance Rail snapshot #2"
     }
   ],
@@ -59,7 +59,7 @@
         "code": "readiness_score",
         "status": "critical",
         "value_bp": 5000,
-        "detail_count": 9900
+        "detail_count": 9000
       },
       {
         "code": "schedule_margin",

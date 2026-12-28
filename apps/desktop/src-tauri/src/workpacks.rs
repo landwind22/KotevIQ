@@ -261,6 +261,8 @@ impl App {
             opt_trimmed(jurisdiction),
             sections,
         )?;
+        // The tender exists now. When this fails, the confirmation of the deadline tries again.
+        let _ = self.start_with_the_last_rules(workpack_id);
         let state = self.service.view(workpack_id)?.state;
         summarize_state(&state, actor.key_id).ok_or(NOT_FOUND)
     }

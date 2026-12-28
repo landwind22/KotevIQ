@@ -4,10 +4,14 @@
 //! Requirements are matched by quote first, then by clause. An unchanged quote keeps its row
 //! wherever the addendum now numbers it, so a reissue that renumbers its clauses changes nothing
 //! that did not change. A clause the addendum restates is replaced as a whole: its old sentences
-//! pair with the new ones in order, extra new sentences are added, and old sentences left over
-//! are withdrawn. A clause the addendum deletes is withdrawn.
+//! pair with the new ones that say most nearly the same, those that share no word pair in order,
+//! extra new sentences are added, and old sentences left over are withdrawn. What people decided
+//! about a sentence, such as its section or that it is a mandatory gate, goes on with its pair, so
+//! a pair must not be a matter of position alone. A clause the addendum deletes is withdrawn.
 //!
-//! A reissue restates every clause it contains and withdraws whatever it no longer contains. A
+//! A reissue restates every clause it contains and withdraws whatever it no longer contains. It may
+//! also move a clause to another number and reword it, so there a sentence pairs across clauses
+//! when at least half of the words that carry meaning are the same. A
 //! partial addendum restates only the clauses its instructions name ("Clause 4.2 is amended to
 //! read", "Clause 4.3 is deleted"). Any other numbered paragraph is added, because an addendum
 //! numbers its own paragraphs and those numbers collide with the tender's. When a live
@@ -18,7 +22,8 @@
 //! Clause numbers are only unique within one document, so the caller passes the live
 //! requirements of the document the addendum amends.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -28,6 +33,7 @@ use kotev_domain::tender::{Requirement, Supersession};
 use kotev_domain::time::{Deadline, PlainDate};
 
 use crate::extract::Extraction;
+use crate::matching::content_words;
 use crate::record::{ClockTime, DeadlineCandidate, TenderRecordDraft};
 use crate::text::canonical;
 
@@ -88,20 +94,16 @@ pub fn diff_addendum<'a>(
         rerun.deletions.iter().chain(&rerun.amendments).map(|instruction| instruction.clause_ref.as_str()).collect();
     let restated = |clause: &str| scope == AddendumScope::Reissue || named.iter().any(|n| within(clause, n));
     let live_clauses: BTreeSet<&str> = live.iter().filter_map(|old| old.clause_ref.as_deref()).collect();
-    let mut olds_by_clause: BTreeMap<&str, VecDeque<&Requirement>> = BTreeMap::new();
-    for old in live.iter().filter(|old| !kept.contains(&old.req_id)) {
-        if let Some(clause) = old.clause_ref.as_deref() {
-            olds_by_clause.entry(clause).or_default().push_back(old);
-        }
-    }
+    let olds: Vec<&Requirement> = live.iter().copied().filter(|old| !kept.contains(&old.req_id)).collect();
+    let mut replaced = pairs(&olds, &fresh, scope, restated);
 
     let mut event_rows: Vec<NewRequirement> = Vec::new();
-    let (mut added, mut changed, mut removed, mut to_check) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut added, mut changed, mut to_check) = (Vec::new(), Vec::new(), Vec::new());
     let mut restated_clauses: BTreeSet<&str> = BTreeSet::new();
     for new in fresh {
         let clause = new.clause_ref.as_deref().filter(|clause| restated(clause));
         restated_clauses.extend(clause);
-        if let Some(old) = clause.and_then(|clause| olds_by_clause.get_mut(clause)).and_then(VecDeque::pop_front) {
+        if let Some(old) = replaced.remove(&new.req_id) {
             // A person may have rerouted the old row: the replacement keeps that choice.
             let mut replacement = new.clone();
             replacement.section_id = old.section_id;
@@ -118,21 +120,15 @@ pub fn diff_addendum<'a>(
             event_rows.push(new.clone());
         }
     }
-    for clause in restated_clauses {
-        removed.extend(olds_by_clause.remove(clause).into_iter().flatten().map(|old| old.req_id));
-    }
 
-    let touched: BTreeSet<ReqId> = changed.iter().map(|c| c.old).chain(removed.iter().copied()).collect();
-    for old in &live {
-        if touched.contains(&old.req_id) || kept.contains(&old.req_id) {
-            continue;
-        }
-        let deleted =
-            rerun.deletions.iter().any(|d| old.clause_ref.as_deref().is_some_and(|c| within(c, &d.clause_ref)));
-        if deleted || scope == AddendumScope::Reissue {
-            removed.push(old.req_id);
-        }
-    }
+    let has_pair: BTreeSet<ReqId> = changed.iter().map(|change| change.old).collect();
+    let is_gone = |old: &&&Requirement| {
+        let clause = old.clause_ref.as_deref();
+        let deleted = || rerun.deletions.iter().any(|d| clause.is_some_and(|c| within(c, &d.clause_ref)));
+        scope == AddendumScope::Reissue || clause.is_some_and(|c| restated_clauses.contains(c)) || deleted()
+    };
+    let left_over = olds.iter().filter(|old| !has_pair.contains(&old.req_id));
+    let removed: Vec<ReqId> = left_over.filter(is_gone).map(|old| old.req_id).collect();
 
     let superseded = changed
         .iter()
@@ -147,6 +143,50 @@ pub fn diff_addendum<'a>(
         to_check,
         deadlines: record.deadlines.iter().filter(|c| differs(c, confirmed)).cloned().collect(),
     }
+}
+
+/// Two sentences under different numbers of a reissue say the same when they share this many thousandths of their words.
+const SAME_MATTER: usize = 500;
+
+/// The old row that each new one replaces, by the ID of the new one. Those that share most of their words come first.
+fn pairs<'a>(
+    olds: &[&'a Requirement],
+    fresh: &[&NewRequirement],
+    scope: AddendumScope,
+    restated: impl Fn(&str) -> bool,
+) -> BTreeMap<ReqId, &'a Requirement> {
+    let words = |quote: &str| content_words(quote).into_iter().collect::<BTreeSet<_>>();
+    let old_words: Vec<_> = olds.iter().map(|old| words(old.quote.as_str())).collect();
+    let mut candidates = Vec::new();
+    for (at_new, new) in fresh.iter().enumerate() {
+        let Some(clause) = new.clause_ref.as_deref().filter(|clause| restated(clause)) else { continue };
+        let new_words = words(new.quote.as_str());
+        for (at_old, old) in olds.iter().enumerate() {
+            let moved = old.clause_ref.as_deref() != Some(clause);
+            let likeness = old_words.get(at_old).map_or(0, |old_words| likeness(old_words, &new_words));
+            if !moved || (scope == AddendumScope::Reissue && likeness >= SAME_MATTER) {
+                candidates.push((Reverse(likeness), moved, at_new, at_old));
+            }
+        }
+    }
+    candidates.sort_unstable();
+    let (mut found, mut taken) = (BTreeMap::new(), BTreeSet::new());
+    for (_, _, at_new, at_old) in candidates {
+        if let (Some(new), Some(old)) = (fresh.get(at_new), olds.get(at_old))
+            && !found.contains_key(&new.req_id)
+            && taken.insert(at_old)
+        {
+            found.insert(new.req_id, *old);
+        }
+    }
+    found
+}
+
+/// The words that both hold, in thousandths of the words that either holds.
+fn likeness(one: &BTreeSet<String>, other: &BTreeSet<String>) -> usize {
+    let shared = one.intersection(other).count();
+    let all = one.len() + other.len() - shared;
+    (shared * 1_000).checked_div(all).unwrap_or(0)
 }
 
 /// Whether `clause` is `parent` or one of its sub-clauses, such as 4.2.1(a) or 4.2.1.3 under 4.2.1.

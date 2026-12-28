@@ -94,14 +94,20 @@
       "line": "{{clause}} : {{quote}}"
     },
     "tiles": {
-      "overall": "Préparation globale",
+      "score": {
+        "overall": "Préparation globale",
+        "others": "Préparation sans les conditions obligatoires"
+      },
       "gates": "Conditions obligatoires ouvertes",
       "missing": "Documents manquants",
       "published": "Sections publiées",
       "publishedValue": "{{published}} sur {{total}}",
       "computed": "Calculée {{time}}",
       "show": {
-        "overall": "Préparation globale {{value}} : afficher les sections qui la composent",
+        "score": {
+          "overall": "Préparation globale {{value}} : afficher les sections qui la composent",
+          "others": "Préparation sans les conditions obligatoires {{value}} : afficher les sections qui la composent"
+        },
         "gates": "Conditions obligatoires ouvertes {{value}} : afficher chaque condition",
         "missing": "Documents manquants {{value}} : afficher le responsable de chacun",
         "published": "Sections publiées {{value}} : afficher l’état de chaque section"
@@ -109,7 +115,10 @@
     },
     "sections": {
       "title": "Préparation par section",
-      "caption": "Préparation par section, avec les seuils de 60 % et 99 % marqués sur chaque barre",
+      "caption": {
+        "overall": "Préparation par section, avec les seuils de {{low}} et {{go}} marqués sur chaque barre",
+        "others": "Préparation par section, avec les seuils de {{low}} et {{go}} marqués sur chaque barre. Une barre laisse de côté les conditions obligatoires, sauf si la section n’a rien d’autre."
+      },
       "section": "Section",
       "readiness": "Préparation",
       "score": "Note",
@@ -117,7 +126,9 @@
       "explain": "{{section}} {{score}} : afficher les exigences derrière cette note",
       "gates": "Conditions obligatoires ouvertes : {{n}}",
       "noRequirements": "Aucune exigence affectée",
-      "unknown": "Section inconnue"
+      "unknown": "Section inconnue",
+      "others": "{{score}} sans les conditions obligatoires",
+      "onlyGates": "Conditions obligatoires seules : la barre les montre"
     }
   },
   "explain": {
@@ -223,7 +234,7 @@
     "dueUnknown": "Tout ce qui figure ici est attendu avant la date limite de remise fixée par le client. Personne ne l’a encore confirmée.",
     "goneOut": "Cette offre est partie ou close : plus rien ici n’est attendu.",
     "unmetRequirement": "Exigence non satisfaite (aucun document manquant consigné)",
-    "scoreImpact": "+{{pct}} d’impact"
+    "scoreImpact": "+{{pct}} sur le score de toutes les exigences"
   },
   "workspace": {
     "title": "Section {{section}}",
@@ -312,7 +323,10 @@
   "readiness": {
     "title": "Détail de la préparation",
     "trendTitle": "Évolution de la préparation",
-    "trendCaption": "Pourcentages de préparation dans le temps, avec des lignes à 60 % et 99 %",
+    "trendCaption": {
+      "overall": "Score de toutes les exigences dans le temps, avec des lignes à {{low}} et {{go}}",
+      "others": "Score sans les conditions obligatoires dans le temps, avec des lignes à {{low}} et {{go}}"
+    },
     "trendEmpty": "Pas encore d’historique.",
     "trendGateOpen_one": "{{n}} condition ouverte",
     "trendGateOpen_other": "{{n}} conditions ouvertes",
@@ -388,7 +402,7 @@
     },
     "advisoryHistoryCi": "{{rate}} gagnés, sur {{n}} appels d’offres passés (probablement entre {{low}} et {{high}})",
     "advisoryHistorySuppressed": "Affiché après 5 appels d’offres passés. Il y en a {{n}} pour l’instant.",
-    "advisoryCounterfactuals": "Ce qui relèverait le plus le score",
+    "advisoryCounterfactuals": "Ce qui relèverait le plus le score de toutes les exigences",
     "expiringTitle": "Preuves qui expirent bientôt",
     "expiringEmpty": "Aucune preuve jointe n’expire sous 30 jours ni avant l’échéance de dépôt.",
     "expiringDays": "Expire le {{date}} ({{days}} j)",
@@ -436,6 +450,81 @@
       "past": "Cette heure est passée. Choisissez-en une plus tardive.",
       "afterDeadline": "Un jalon doit précéder l’échéance de dépôt.",
       "failed": "Le jalon n’a pas été enregistré. Synchronisez, puis réessayez."
+    },
+    "rules": {
+      "title": "Règles de cette offre",
+      "ready": "Prête à diffuser",
+      "notReady": "Pas encore prête à diffuser",
+      "now": {
+        "overall": "Cette offre est prête quand chaque condition obligatoire est close et que toutes ses exigences ensemble atteignent au moins {{least}}.",
+        "others": "Cette offre est prête quand chaque condition obligatoire est close et que les autres exigences atteignent au moins {{least}}."
+      },
+      "figure": {
+        "gates": "Conditions obligatoires ouvertes",
+        "whole": "Score de toutes les exigences",
+        "others": "Score sans les conditions obligatoires"
+      },
+      "noComponents": "Aucune pièce ne figure sur la liste de cette offre. Une condition obligatoire vient des mots du dossier, ou d’une personne qui en crée une à la main.",
+      "listed": "Obligatoire pour cette offre : {{names}}.",
+      "fromLastBid": {
+        "draft": "Personne n’a encore fixé les règles de cette offre. Le formulaire ci-dessous commence avec celles de votre dernière offre. Elles s’appliquent ici dès que vous les enregistrez ou confirmez l’échéance.",
+        "open": "Personne n’a encore fixé les règles de cette offre. Le formulaire ci-dessous commence avec celles de votre dernière offre. Elles s’appliquent ici dès que vous les enregistrez."
+      },
+      "notInTender": "Aucune exigence lue par KotevIQ dans ce dossier ne nomme {{names}}. Cherchez dans les documents. Si le dossier emploie d’autres mots, ajoutez-les à sa ligne dans la liste, après un point-virgule.",
+      "change": "Modifier les règles",
+      "history": "Qui a modifié les règles",
+      "choose": "Quand l’offre peut-elle être diffusée ?",
+      "option": {
+        "overall": "Chaque condition obligatoire est close, et toutes les exigences ensemble atteignent le score minimal",
+        "others": "Chaque condition obligatoire est close, et les autres exigences atteignent le score minimal"
+      },
+      "least": "Score minimal, en pour cent",
+      "leastHint": "De 70 à 100.",
+      "components": "Pièces dont l’offre ne peut pas se passer",
+      "componentsHint": "Une par ligne. Une clause qui en nomme une devient une condition obligatoire. Ajoutez d’autres mots pour la même chose après des points-virgules, par exemple : Caution de soumission; garantie de soumission.",
+      "save": "Enregistrer les règles",
+      "saved": "Les règles sont enregistrées. La prochaine offre commencera aussi avec elles.",
+      "savedEarlier": "Les règles sont enregistrées telles qu’elles étaient quand vous avez appuyé sur le bouton. Vos changements faits depuis ne sont pas encore enregistrés.",
+      "invalid": "Les règles n’ont pas été enregistrées. Donnez un score de 70 à 100 et au plus 100 pièces. Chacune a besoin d’un nom, et de 300 caractères au plus.",
+      "failed": "Les règles n’ont pas été enregistrées. Synchronisez, puis réessayez."
+    },
+    "gates": {
+      "title": "Conditions obligatoires",
+      "count": "{{open}} ouvertes sur {{total}}",
+      "none": "Aucune clause n’est encore une condition obligatoire.",
+      "column": {
+        "clause": "Clause",
+        "why": "Pourquoi elle est obligatoire",
+        "owner": "Responsable",
+        "state": "État"
+      },
+      "why": {
+        "tender": "Le dossier dit qu’y manquer fait perdre l’offre.",
+        "listed": "La clause nomme « {{name}} », qui figure sur la liste de cette offre.",
+        "byHand": "{{person}} en a fait une condition obligatoire le {{at}} : {{reason}}",
+        "takenAway": "{{person}} a dit le {{at}} que ce n’est pas une condition obligatoire : {{reason}}"
+      },
+      "state": {
+        "open": "Ouverte",
+        "closed": "Close",
+        "takenAway": "Non obligatoire"
+      },
+      "reason": "Votre raison",
+      "failed": "Rien n’a été modifié. Synchronisez, puis réessayez.",
+      "add": {
+        "open": "Faire d’une exigence une condition obligatoire",
+        "body": "Une condition obligatoire ouverte empêche de diffuser l’offre, quel que soit son score.",
+        "which": "Chaque exigence qui n’est pas une condition obligatoire.",
+        "save": "En faire une condition obligatoire",
+        "done": "La clause {{clause}} est maintenant une condition obligatoire."
+      },
+      "remove": {
+        "open": "Dire qu’une exigence n’est pas une condition obligatoire",
+        "body": "L’offre peut alors être diffusée sans elle. Votre nom et votre raison restent dans cette liste.",
+        "which": "Chaque condition obligatoire.",
+        "save": "Retirer la condition obligatoire",
+        "done": "La clause {{clause}} n’est plus une condition obligatoire."
+      }
     }
   },
   "polish": {
@@ -558,7 +647,7 @@
     },
     "releaseSection": "Diffuser l’offre",
     "releaseBlocked": "Conditions obligatoires ouvertes : {{n}}. Réglez-les toutes avant de diffuser l’offre.",
-    "releaseReady": "Toutes les conditions obligatoires sont closes. Vérifiez attentivement les changements acceptés avant de diffuser le dossier final.",
+    "releaseReady": "Toutes les conditions obligatoires sont closes et le score est suffisant. Vérifiez attentivement les changements acceptés avant de diffuser le dossier final.",
     "releaseButton": "Approuver et diffuser l’offre",
     "releaseFailed": "L’offre n’a pas été diffusée. Vérifiez les conditions ouvertes, puis réessayez.",
     "releaseUnavailable": "Le dossier d’offre n’a pas été assemblé et rien n’a été diffusé. Synchronisez pour recevoir chaque brouillon de section, puis réessayez.",
@@ -579,7 +668,13 @@
       "saved": "Enregistré sous {{file}}.",
       "failed": "Le dossier d’offre n’a pas été enregistré. Choisissez un autre dossier et réessayez.",
       "elsewhere": "Le dossier d’offre se trouve sur le PC qui a diffusé l’offre. Ouvrez KotevIQ sur ce PC pour l’enregistrer."
-    }
+    },
+    "releaseUnscored": "Aucune exigence n’a encore de score, l’offre ne peut donc pas être diffusée.",
+    "releaseBelow": {
+      "overall": "Toutes les conditions obligatoires sont closes. Toutes les exigences ensemble atteignent {{score}}, et les règles de cette offre demandent {{least}}.",
+      "others": "Toutes les conditions obligatoires sont closes. Les autres exigences atteignent {{score}}, et les règles de cette offre demandent {{least}}."
+    },
+    "releaseNotInTender": "Aucune exigence lue par KotevIQ dans ce dossier ne nomme {{names}}. D’après la liste de cette offre, elle est indispensable. Cherchez dans les documents avant de diffuser l’offre."
   },
   "alerts": {
     "title": "Alertes et rappels",

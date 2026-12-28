@@ -1,3 +1,4 @@
+import { counts } from "../../bindings/gates";
 import type { AuthorityDesk, KeyHolder, Requirement } from "../../bindings/schema";
 import { type OpenItem, openItems } from "../../shared/missing-items";
 
@@ -7,7 +8,7 @@ type BucketItem =
       key: string;
       item: OpenItem;
       requirement: Requirement | undefined;
-      /** The core marked this item's requirement as an unmet pass/fail gate. */
+      /** The core marked this item's requirement as an open mandatory gate. */
       blocker: boolean;
       scoreImpactBp: number;
     }
@@ -37,7 +38,7 @@ function marginalImpactBp(
   currentScore: "zero" | "half" | "full" | undefined,
   totalWeight: number,
 ): number {
-  if (!req?.mandatory || totalWeight <= 0) return 0;
+  if (!req || !counts(req) || totalWeight <= 0) return 0;
   const missingHalf = currentScore === "full" ? 0 : currentScore === "half" ? 1 : 2;
   if (missingHalf === 0) return 0;
   return Math.min(10_000, Math.floor((missingHalf * req.weight * 10_000) / (totalWeight * 2)));
@@ -49,8 +50,8 @@ export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
     desk.readiness.sections.flatMap((s) => s.lines.filter((l) => l.blocks_gate).map((l) => l.req_id)),
   );
   const lineScore = new Map(desk.readiness.sections.flatMap((s) => s.lines.map((l) => [l.req_id, l.score] as const)));
-  const totalMandatoryWeight = desk.requirements
-    .filter((r) => r.superseded === null && r.mandatory)
+  const totalWeight = desk.requirements
+    .filter((r) => r.superseded === null && counts(r))
     .reduce((sum, r) => sum + r.weight, 0);
   const sections = new Map(desk.sections.map((s) => [s.section_id, s]));
   const requirements = new Map(desk.requirements.map((r) => [r.req_id, r]));
@@ -79,12 +80,12 @@ export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
       item,
       requirement,
       blocker: blocking.has(item.req_id),
-      scoreImpactBp: marginalImpactBp(requirement, lineScore.get(item.req_id), totalMandatoryWeight),
+      scoreImpactBp: marginalImpactBp(requirement, lineScore.get(item.req_id), totalWeight),
     });
   }
 
   for (const req of desk.requirements) {
-    if (req.superseded !== null || (!req.mandatory && !req.pass_fail)) continue;
+    if (req.superseded !== null || !counts(req)) continue;
     if (lineScore.get(req.req_id) === "full" || hasOpenMissing.has(req.req_id)) continue;
     const ownerKeyId = sections.get(req.section_id)?.owner_key_id;
     if (!ownerKeyId) continue;
@@ -93,7 +94,7 @@ export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
       key: `unmet:${req.req_id}`,
       requirement: req,
       blocker: blocking.has(req.req_id),
-      scoreImpactBp: marginalImpactBp(req, lineScore.get(req.req_id), totalMandatoryWeight),
+      scoreImpactBp: marginalImpactBp(req, lineScore.get(req.req_id), totalWeight),
     });
   }
 

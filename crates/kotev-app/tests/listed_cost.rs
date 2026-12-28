@@ -10,7 +10,6 @@ use kotev_app::ports::{Commit, OwnHistory as _, ReadinessCalculator as _, WorkPa
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::EventId;
-use kotev_domain::readiness::BandThresholds;
 use kotev_domain::state::TenderState;
 use kotev_readiness::Rail;
 use kotev_testkit::{Pc, World};
@@ -37,7 +36,7 @@ fn seconds_to_list(k: u32) -> f64 {
             e
         })
         .collect();
-    let readiness = Rail.compute(&TenderState::default(), BandThresholds::default(), world.now);
+    let readiness = Rail.compute(&TenderState::default(), world.now);
     let commit = Commit {
         workpack_id: wp,
         new_events: &events,

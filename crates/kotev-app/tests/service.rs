@@ -14,7 +14,7 @@ use kotev_domain::event::{
     ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::ids::{EventId, KeyId, WorkpackId};
-use kotev_domain::readiness::{Band, BandThresholds, TenderReadiness};
+use kotev_domain::readiness::{Band, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{DocKind, Outcome, ReadabilityReport, RequirementStatus, Supersession};
 use kotev_domain::time::UtcMillis;
@@ -149,6 +149,30 @@ fn a_refused_command_writes_nothing() {
     assert_eq!(lead.store.outbox(10).unwrap(), [] as [kotev_domain::event::RecordedEvent; 0]);
     assert_eq!(lead.store.records().unwrap(), [] as [kotev_domain::audit::AuditRecord; 0]);
     assert!(lead.store.read_model(world.workpack_id).is_none());
+}
+
+/// Evidence runs out at midnight. The event carries the time that the condition was asked for, however long that takes.
+#[test]
+fn fr_95_a_condition_holds_for_the_state_and_the_time_of_the_event_or_nothing_is_written() {
+    let world = scripted();
+    let (pcs, wp) = replay(&world);
+    let (pc, actor) = (&pcs[&world.authority], world.actor(world.authority));
+    let flag = |critical| EventBody::CriticalFlagSet(CriticalFlagSet { critical });
+    let held = pc.store.events(wp).unwrap();
+
+    let refused = pc.service.execute_when(wp, &actor, flag(true), &|_, _| false);
+    assert_eq!(refused, Err(AppError::NoLongerStands));
+    assert_eq!(pc.store.events(wp).unwrap(), held);
+
+    let asked = Mutex::new(None);
+    let written = pc.service.execute_when(wp, &actor, flag(true), &|state, at| {
+        pc.clock.advance_ms(86_400_000);
+        *asked.lock().unwrap() = Some(at);
+        state.tender.is_some()
+    });
+    let events = pc.store.events(wp).unwrap();
+    let event = events.iter().find(|event| Ok(event.meta.event_id) == written).unwrap();
+    assert_eq!(Some(event.payload.written_at), *asked.lock().unwrap());
 }
 
 #[test]
@@ -329,12 +353,12 @@ fn e_01_a_band_or_gate_change_raises_a_readiness_notice() {
 struct Between(Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
 impl ReadinessCalculator for Between {
-    fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness {
+    fn compute(&self, state: &TenderState, at: UtcMillis) -> TenderReadiness {
         let run = self.0.lock().unwrap().take();
         if let Some(run) = run {
             run();
         }
-        Rail.compute(state, bands, at)
+        Rail.compute(state, at)
     }
 }
 

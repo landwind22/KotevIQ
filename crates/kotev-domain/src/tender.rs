@@ -325,6 +325,15 @@ pub enum Supersession {
     Withdrawn,
 }
 
+/// Someone who runs the bid read the clause and said whether it is a mandatory gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateRuling {
+    pub is_gate: bool,
+    pub reason: NonEmptyText,
+    pub ruled_by: KeyId,
+    pub ruled_at: UtcMillis,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Requirement {
     pub req_id: ReqId,
@@ -338,9 +347,14 @@ pub struct Requirement {
     /// The requirement as the tender words it, verbatim.
     pub quote: NonEmptyText,
     pub kind: RequirementKind,
+    /// The tender words it as an obligation ("shall", "must").
     pub mandatory: bool,
-    /// A pass/fail requirement can disqualify the bid on its own (FR-41).
+    /// The tender says that failing it disqualifies the bid.
     pub pass_fail: bool,
+    /// The component on the Authority's list that the clause names.
+    pub listed_as: Option<NonEmptyText>,
+    /// Stands above the two facts before it.
+    pub gate_ruling: Option<GateRuling>,
     pub condition: Option<String>,
     pub weight: Weight,
     pub confidence: Option<Confidence>,
@@ -371,9 +385,19 @@ impl Requirement {
         }
     }
 
-    /// An unmet pass/fail requirement blocks the tender whatever the percentage (FR-41).
+    /// Whether it is a mandatory gate: open, it can lose the bid on its own (FR-41).
+    pub fn is_gate(&self) -> bool {
+        self.gate_ruling.as_ref().map_or(self.pass_fail || self.listed_as.is_some(), |ruling| ruling.is_gate)
+    }
+
+    /// Whether it enters the score. What the tender only asks for with "should" does not (FR-40).
+    pub fn counts(&self) -> bool {
+        self.mandatory || self.is_gate()
+    }
+
+    /// An open gate blocks the tender whatever the percentage (FR-41).
     pub fn blocks_gate(&self, today: PlainDate) -> bool {
-        self.is_live() && self.pass_fail && self.score(today) != Score::Full
+        self.is_live() && self.is_gate() && self.score(today) != Score::Full
     }
 }
 
@@ -524,6 +548,8 @@ mod tests {
             kind: RequirementKind::Requirement,
             mandatory: true,
             pass_fail: true,
+            listed_as: None,
+            gate_ruling: None,
             condition: None,
             weight: Weight::ONE,
             confidence: Some(Confidence::High),
@@ -619,6 +645,30 @@ mod tests {
         assert!(requirement(RequirementStatus::PartlyMet, vec![evidence(None)]).blocks_gate(today));
         assert!(requirement(RequirementStatus::Met, vec![]).blocks_gate(today));
         assert!(!requirement(RequirementStatus::Met, vec![evidence(None)]).blocks_gate(today));
+    }
+
+    #[test]
+    fn fr_41_a_listed_component_is_a_gate_and_a_ruling_stands_above_the_tender_and_the_list() {
+        let today = date("2027-03-01");
+        let mut req = requirement(RequirementStatus::NotMet, vec![]);
+        (req.mandatory, req.pass_fail) = (false, false);
+        assert!(!req.counts() && !req.blocks_gate(today));
+        let listed = NonEmptyText::new("Tax clearance").unwrap();
+        req.listed_as = Some(listed.clone());
+        assert!(req.counts() && req.blocks_gate(today), "it counts although the tender only says should");
+        for is_gate in [false, true] {
+            let ruled_at = req.extracted_at;
+            let ruling = GateRuling {
+                is_gate,
+                reason: listed.clone(),
+                ruled_by: Uuid7::from_parts(5, &[5; 10]).into(),
+                ruled_at,
+            };
+            for (pass_fail, listed_as) in [(true, Some(listed.clone())), (false, None)] {
+                let ruled = Requirement { gate_ruling: Some(ruling.clone()), pass_fail, listed_as, ..req.clone() };
+                assert_eq!((ruled.is_gate(), ruled.blocks_gate(today)), (is_gate, is_gate));
+            }
+        }
     }
 
     #[test]

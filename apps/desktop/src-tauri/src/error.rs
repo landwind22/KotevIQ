@@ -181,6 +181,7 @@ impl From<AppError> for CommandError {
             AppError::OwnHistoryBehind | AppError::OwnEventWaits | AppError::NotPulledSinceStart => {
                 Self::new(ErrorCode::Unavailable)
             }
+            AppError::NoLongerStands => Self::new(ErrorCode::Refused),
         }
     }
 }

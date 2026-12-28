@@ -571,8 +571,7 @@ impl App {
                 added += self.raise_alert(&alert)?;
             }
         }
-        let thresholds = self.store.org_policy()?.bands;
-        let readiness = Rail.compute(state, thresholds, now);
+        let readiness = Rail.compute(state, now);
         let snapshots = self.store.tender_readiness_snapshots(workpack_id)?;
         if snapshots.len() >= 2 {
             let previous = &snapshots[snapshots.len() - 2];

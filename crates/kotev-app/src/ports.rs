@@ -13,7 +13,7 @@ use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::policy::OrgPolicy;
-use kotev_domain::readiness::{BandThresholds, TenderReadiness};
+use kotev_domain::readiness::TenderReadiness;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Channel, PageNo, ReadabilityReport, Sha256Hex};
 use kotev_domain::time::UtcMillis;
@@ -235,7 +235,7 @@ pub trait AuditLog: Send + Sync {
 
 /// The Compliance Rail: scores a tender from its state alone (FR-40, FR-41).
 pub trait ReadinessCalculator: Send + Sync {
-    fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness;
+    fn compute(&self, state: &TenderState, at: UtcMillis) -> TenderReadiness;
 }
 
 /// Settings that never leave this PC or the organisation.

@@ -132,7 +132,7 @@ export function SourceClauseButton({
                               page: formatCount(pageView.page, lng),
                             })}
                           </span>
-                          {clause.pass_fail && (
+                          {clause.is_gate && (
                             <span className="inline-flex items-center gap-1 font-semibold text-nogo">
                               <BlockedIcon />
                               {t("workspace.passFail")}

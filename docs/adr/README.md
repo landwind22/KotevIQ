@@ -84,6 +84,7 @@ it.
 | [ADR-0071](ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md) | The Authority enters the names of the organisation, and a file that holds none of them is no proof | accepted | lead, not reviewed |
 | [ADR-0072](ADR-0072-the-window-reads-chosen-tender-files-one-by-one-and-knows-each-only-by-a-number-and-a-name.md) | Read chosen tender files one by one, and give the window only a number and a name for each | accepted | delegated |
 | [ADR-0073](ADR-0073-every-open-item-is-due-on-the-submission-deadline.md) | Every open item is due on the submission deadline, and both who run the bid see the same tools | accepted | the client; details not reviewed |
+| [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) | A bid is ready at 90% with every mandatory gate closed, and the Authority can set the dual rule and the list of gates | accepted | the client; details not reviewed |
 
 ## Write a new record
 

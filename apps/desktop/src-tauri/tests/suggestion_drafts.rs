@@ -14,8 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, open_tender, released_text, requirements_of,
-    unblock_all_gates,
+    Pc, Team, answer, finance_section, gate, hse_section, make_ready, open_tender, released_text, requirements_of,
 };
 use kotev_desktop::polish_drafts::{DraftFinding, DraftOutcome};
 use kotev_desktop::{App, ErrorCode};
@@ -175,7 +174,7 @@ fn uc_08_the_authority_gets_a_suggestion_from_an_own_file_takes_a_decision_back_
     let audit = authority.export_audit_log_json().unwrap();
     assert!(audit.contains("SuggestionDrafted") && audit.contains("SuggestionDecisionTakenBack"));
 
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     authority.release_bid(wp).unwrap();
     assert!(released_text(authority, wp).contains(ANSWER));
     // The bid pack is made. A later decision would describe a text that it does not hold.
@@ -267,7 +266,7 @@ fn uc_08_a_suggestion_that_comes_after_the_release_is_not_kept() {
     answer(&team.hse_lead, wp, hse_section(), "HSE-TEXT", &[]);
     answer(&team.finance_lead, wp, finance_section(), "FINANCE-TEXT", &[]);
     team.sync_all();
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     let app = team.authority.app_arc();
     let reply = json!({ "answered": true, "text": ANSWER, "sources": ["S1"] }).to_string();
     let model = ScriptedModel::start(move || {
@@ -496,7 +495,7 @@ fn uc_08_a_text_for_a_clause_that_an_addendum_replaced_is_not_in_the_bid() {
     assert_eq!(authority.take_back_suggestion(wp, replaced).unwrap_err().code, ErrorCode::Refused);
 
     accept(new);
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     let released = authority.release_bid(wp).unwrap();
     assert_eq!(released.suggestions.iter().map(|s| s.state).collect::<Vec<_>>(), ["clause_replaced", "released"]);
     assert_eq!(released_text(authority, wp).matches(ANSWER).count(), 1);
@@ -512,7 +511,7 @@ fn uc_08_what_is_decided_while_the_bid_is_released_agrees_with_the_bid() {
         let team = Team::enrolled();
         let (wp, req_id) = tender_with_the_certificate(&team);
         let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
-        unblock_all_gates(&team, wp);
+        make_ready(&team, wp);
         let authority = team.authority.app();
         let outcome = authority.draft_suggestion(wp, req_id).unwrap().outcome;
         let DraftOutcome::Suggested { suggestion_id } = outcome else { panic!("expected a suggestion") };

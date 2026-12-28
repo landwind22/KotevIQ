@@ -6,19 +6,21 @@
 use std::collections::BTreeSet;
 
 use kotev_domain::event::{
-    ApprovalReleased, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, HandOver,
-    ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet, MissingItemOpened,
-    MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded, RecordedEvent,
-    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned, SectionSeed,
-    SectionVersionPublished, ShredConfirmed, ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested,
-    TenderSubmitted,
+    ApprovalReleased, BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody,
+    GateRuled, HandOver, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet,
+    MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded,
+    RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
+    SectionReassigned, SectionSeed, SectionVersionPublished, ShredConfirmed, ShredReason, Superseded, TakeOver,
+    TenderCreated, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Fold;
+use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{
     ApprovalId, DeadlineChangeId, DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
     VersionId, WorkpackId,
 };
 use kotev_domain::org::{Actor, Department, Role};
+use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::state::{Author, Place, TenderState};
 use kotev_domain::tender::{
     Confidence, DocKind, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport, RequirementKind,
@@ -218,6 +220,17 @@ fn set_up() -> impl Strategy<Value = EventBody> {
         }),
         (section(), key()).prop_map(|(section_id, to_key_id)| {
             EventBody::SectionReassigned(SectionReassigned { section_id, to_key_id })
+        }),
+        (prop_oneof![Just(9_000u16), Just(8_000)], any::<bool>(), 0usize..3).prop_map(|(bp, overall, listed)| {
+            let at_least = Threshold::new(bp).unwrap();
+            let components = ["Method statement", "Tax clearance; clearance certificate"].into_iter().take(listed);
+            EventBody::BidRulesSet(BidRulesSet {
+                release: if overall { ReleaseRule::Overall(at_least) } else { ReleaseRule::Others(at_least) },
+                components: MandatoryComponents::new(components).unwrap(),
+            })
+        }),
+        (req(), any::<bool>()).prop_map(|(req_id, is_gate)| {
+            EventBody::GateRuled(GateRuled { req_id, is_gate, reason: text("The buyer said so") })
         }),
         deadline().prop_map(|deadline| {
             EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: text("written") })
@@ -446,6 +459,8 @@ fn the_random_sequences_get_every_event_type_accepted() {
         "RequirementsExtracted",
         "RequirementReassigned",
         "SectionReassigned",
+        "BidRulesSet",
+        "GateRuled",
         "DeadlineConfirmed",
         "DeadlineChanged",
         "MilestoneSet",

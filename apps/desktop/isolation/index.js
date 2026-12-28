@@ -60,6 +60,7 @@ const isOutcome = (value) => typeof value === "string" && OUTCOME.has(value);
 const isLockAction = (value) => typeof value === "string" && LOCK_ACTION.has(value);
 const isExportFormat = (value) => typeof value === "string" && EXPORT_FORMAT.has(value);
 const isDatasetKind = (value) => typeof value === "string" && DATASET_KIND.has(value);
+const isReleaseRule = (value) => value === "overall" || value === "others";
 const isReqStatus = (value) => typeof value === "string" && REQ_STATUS.has(value);
 const isEvidenceForm = (value) => typeof value === "string" && EVIDENCE_FORM.has(value);
 const isDate = (value) => typeof value === "string" && PLAIN_DATE.test(value);
@@ -158,6 +159,8 @@ const ARGUMENTS = {
   save_proven_set_item: { fileName: isNonEmptyShortText, note: isShortText },
   hand_over_proven_set: {},
   proven_set_archive: {},
+  set_bid_rules: { tenderId: isSha256Hex, rule: isReleaseRule, leastBp: isUint, components: isNameList },
+  rule_on_gate: { tenderId: isSha256Hex, reqId: isId, isGate: isBool, reason: isNonEmptyShortText },
   override_requirement: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
   rate_heritage_match: {
     tenderId: isSha256Hex,

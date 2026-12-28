@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 use kotev_app::ports::ReadinessCalculator;
 use kotev_domain::ids::{EvidenceId, KeyId, MissingItemId, ReqId, SectionId};
-use kotev_domain::readiness::{Band, BandThresholds, ScoreLine, ScoreReason, SectionReadiness, Tally, TenderReadiness};
+use kotev_domain::readiness::{
+    Band, INTERMEDIATE_BP, ScoreLine, ScoreReason, Scored, SectionReadiness, TenderReadiness,
+};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Requirement, RequirementStatus, Score, Section};
 use kotev_domain::time::{PlainDate, UtcMillis};
@@ -31,24 +33,16 @@ pub fn explain(req: &Requirement, today: PlainDate) -> ScoreReason {
     }
 }
 
-fn section_readiness(
-    section: &Section,
-    state: &TenderState,
-    bands: BandThresholds,
-    today: PlainDate,
-) -> SectionReadiness {
-    let mut tally = Tally::default();
+fn section_readiness(section: &Section, state: &TenderState, today: PlainDate) -> SectionReadiness {
+    let mut scored = Scored::default();
     let mut gate_open = 0;
     let mut lines = Vec::new();
     // A superseded requirement no longer applies, so it neither scores nor blocks.
     let owned = state.requirements.values().filter(|r| r.section_id == section.section_id && r.is_live());
-    for req in owned.filter(|r| r.mandatory || r.pass_fail) {
+    for req in owned.filter(|r| r.counts()) {
         let score = req.score(today);
         let blocks_gate = req.blocks_gate(today);
-        // Only mandatory requirements enter the weighted average (FR-40).
-        if req.mandatory {
-            tally.add(req.weight, score);
-        }
+        scored.add(req.weight, score, req.is_gate());
         gate_open += u32::from(blocks_gate);
         lines.push(ScoreLine {
             req_id: req.req_id,
@@ -58,7 +52,8 @@ fn section_readiness(
             blocks_gate,
         });
     }
-    SectionReadiness { section_id: section.section_id, tally, band: tally.band(bands), gate_open, lines }
+    let band = state.rules.release.band(&scored);
+    SectionReadiness { section_id: section.section_id, score: scored, band, gate_open, lines }
 }
 
 /// The Compliance Rail calculator.
@@ -66,14 +61,14 @@ fn section_readiness(
 pub struct Rail;
 
 impl ReadinessCalculator for Rail {
-    fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness {
+    fn compute(&self, state: &TenderState, at: UtcMillis) -> TenderReadiness {
         let today = state.today(at);
         let sections: Vec<SectionReadiness> =
-            state.sections.values().map(|section| section_readiness(section, state, bands, today)).collect();
-        let tally = sections.iter().fold(Tally::default(), |total, s| total.merged(s.tally));
+            state.sections.values().map(|section| section_readiness(section, state, today)).collect();
+        let score = sections.iter().fold(Scored::default(), |total, s| total.merged(s.score));
         TenderReadiness {
-            tally,
-            band: tally.band(bands),
+            score,
+            band: state.rules.release.band(&score),
             blocked: sections.iter().any(|s| s.gate_open > 0),
             sections,
             computed_at: at,
@@ -86,7 +81,7 @@ impl ReadinessCalculator for Rail {
 pub enum ActionKind {
     /// A document that is still missing. It stays here until the real file is attached.
     MissingDocument { item_id: MissingItemId },
-    /// A mandatory or pass/fail requirement that does not score in full yet.
+    /// A requirement that counts and does not score in full yet.
     UnmetRequirement,
 }
 
@@ -98,16 +93,17 @@ pub struct ActionItem {
     pub kind: ActionKind,
     /// True when this alone can disqualify the bid.
     pub blocks_gate: bool,
-    /// Marginal basis-point uplift on the tender's weighted mandatory score when resolved to Full.
+    /// What the score of all requirements gains, in basis points, once this one counts in full. The rule of the bid may
+    /// ask for another score, that of the requirements without the gates.
     pub score_impact_bp: u16,
 }
 
 fn total_mandatory_weight(state: &TenderState) -> u64 {
-    state.requirements.values().filter(|r| r.is_live() && r.mandatory).map(|r| u64::from(r.weight.thousandths())).sum()
+    state.requirements.values().filter(|r| r.is_live() && r.counts()).map(|r| u64::from(r.weight.thousandths())).sum()
 }
 
 fn marginal_impact_bp(req: &Requirement, today: PlainDate, total_weight: u64) -> u16 {
-    if !req.mandatory || total_weight == 0 {
+    if !req.counts() || total_weight == 0 {
         return 0;
     }
     let missing_half = 2u64.saturating_sub(req.score(today).half_points());
@@ -138,7 +134,7 @@ pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, V
         });
     }
     let has_open_item = |req_id: &ReqId| state.open_items().any(|i| i.req_id == *req_id);
-    for req in state.requirements.values().filter(|r| r.is_live() && (r.mandatory || r.pass_fail)) {
+    for req in state.requirements.values().filter(|r| r.is_live() && r.counts()) {
         let unmet = req.score(today) != Score::Full;
         let Some(section) = state.sections.get(&req.section_id) else { continue };
         // A requirement with an open missing item is already listed once, as that item.
@@ -320,7 +316,7 @@ pub fn expiring_evidence(state: &TenderState, today: PlainDate, horizon_days: i3
                     evidence_id: ev.evidence_id,
                     expires_on: exp,
                     days_remaining,
-                    blocks_gate: req.pass_fail,
+                    blocks_gate: req.is_gate(),
                     expires_before_deadline,
                 });
             }
@@ -423,13 +419,12 @@ fn historical_win_cohort(
 pub fn bid_advisory(
     state: &TenderState,
     readiness: &TenderReadiness,
-    bands: BandThresholds,
     history: &[HistoricalOutcomeSample],
     now: UtcMillis,
 ) -> BidAdvisory {
     let today = state.today(now);
     let open_gate_count: u32 = readiness.sections.iter().map(|s| s.gate_open).sum();
-    let current_bp = readiness.tally.basis_points();
+    let current_bp = readiness.score.all.basis_points();
     let days_to_deadline = state
         .tender
         .as_ref()
@@ -471,8 +466,8 @@ pub fn bid_advisory(
         BidAdvisoryDimension {
             code: AdvisoryDimensionCode::ReadinessScore,
             status: score_status,
-            value_bp: current_bp,
-            detail_count: i32::from(bands.go_bp()),
+            value_bp: state.rules.release.deciding(&readiness.score).basis_points(),
+            detail_count: i32::from(state.rules.release.threshold().get()),
         },
         BidAdvisoryDimension {
             code: AdvisoryDimensionCode::ScheduleMargin,
@@ -498,7 +493,7 @@ pub fn bid_advisory(
     let mut counterfactuals: Vec<CounterfactualLift> = state
         .requirements
         .values()
-        .filter(|r| r.is_live() && (r.mandatory || r.pass_fail) && r.score(today) != Score::Full)
+        .filter(|r| r.is_live() && r.counts() && r.score(today) != Score::Full)
         .map(|r| CounterfactualLift {
             req_id: r.req_id,
             blocks_gate: r.blocks_gate(today),
@@ -508,12 +503,11 @@ pub fn bid_advisory(
     counterfactuals.sort_by_key(|c| (!c.blocks_gate, Reverse(c.score_impact_bp), c.req_id));
     counterfactuals.truncate(3);
 
-    let recommendation = match current_bp {
+    // The rule of the bid decides which score that is, as it does for the band.
+    let recommendation = match state.rules.release.deciding(&readiness.score).basis_points() {
         None => BidRecommendation::InsufficientEvidence,
-        Some(bp) if !readiness.blocked && bp >= bands.go_bp() => BidRecommendation::GoBid,
-        Some(bp) if bp < bands.intermediate_bp() && days_to_deadline.is_some_and(|d| d < 5) => {
-            BidRecommendation::NoBidWatch
-        }
+        Some(_) if readiness.is_ready() => BidRecommendation::GoBid,
+        Some(bp) if bp < INTERMEDIATE_BP && days_to_deadline.is_some_and(|d| d < 5) => BidRecommendation::NoBidWatch,
         Some(_) if open_gate_count > 0 && days_to_deadline.is_some_and(|d| d <= 2) => BidRecommendation::NoBidWatch,
         Some(_) => BidRecommendation::ConditionalBid,
     };

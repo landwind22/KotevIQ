@@ -13,7 +13,6 @@ use kotev_domain::event::{
     ShredReason, Superseded, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::fold::Fold;
-use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::{DocKind, Outcome, RequirementStatus, Supersession};
 use kotev_domain::time::UtcMillis;
 use kotev_testkit::fixtures::{event, evidence, sha, text, ts, workpack};
@@ -26,7 +25,7 @@ fn now() -> UtcMillis {
 /// Commits `new` on top of `held`, as the service would after folding both.
 fn commit_after(store: &dyn WorkPackStore, world: &World, held: &[RecordedEvent], new: &[RecordedEvent], upload: bool) {
     let fold = Fold::of(held.iter().chain(new));
-    let readiness = Rail.compute(&fold.state, BandThresholds::default(), now());
+    let readiness = Rail.compute(&fold.state, now());
     store
         .commit(Commit {
             workpack_id: world.workpack_id,
@@ -210,7 +209,7 @@ fn a_commit_that_fails_at_its_last_step_writes_nothing() {
     )
     .unwrap();
     let fold = world.fold();
-    let readiness = Rail.compute(&fold.state, BandThresholds::default(), now());
+    let readiness = Rail.compute(&fold.state, now());
     let audit = [AuditEntry {
         ts: now(),
         actor_key_id: world.authority,
@@ -284,7 +283,7 @@ fn an_event_of_another_work_pack_is_refused() {
     let mut stray = world.events[0].clone();
     stray.meta.workpack_id = workpack(77);
     let fold = Fold::default();
-    let readiness = Rail.compute(&fold.state, BandThresholds::default(), now());
+    let readiness = Rail.compute(&fold.state, now());
     let err = t
         .store
         .commit(Commit {

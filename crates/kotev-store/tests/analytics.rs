@@ -8,15 +8,16 @@ use common::{KEY, service, temp_store};
 use kotev_app::ports::{AuditLog as _, PortErrorKind, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
-use kotev_domain::readiness::{Band, BandThresholds};
+use kotev_domain::readiness::Band;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{Outcome, PageNo};
+use kotev_domain::tender::{Outcome, PageNo, RequirementStatus};
 use kotev_store::{
     AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, Store, StoredEvalRun, StoredEvaluatorScorecard,
     SuggestionDecision,
 };
 use kotev_testkit::fakes::FakeDigest;
-use kotev_testkit::fixtures::{date, id, sha, text, ts};
+use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
+use kotev_testkit::{ReqSpec, World};
 
 fn audit_entry(n: u8) -> AuditEntry {
     AuditEntry {
@@ -212,7 +213,7 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
     );
     let fold = no_bid_world.fold();
     assert_eq!(fold.state.tender.as_ref().unwrap().outcome, Some(Outcome::NoBid));
-    let readiness = common::Rail.compute(&fold.state, BandThresholds::default(), ts("2027-02-04T12:00:00Z"));
+    let readiness = common::Rail.compute(&fold.state, ts("2027-02-04T12:00:00Z"));
     let mem = Store::open_in_memory(std::sync::Arc::new(FakeDigest)).unwrap();
     mem.commit(kotev_app::ports::Commit {
         workpack_id: no_bid_world.workpack_id,
@@ -242,6 +243,33 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
     assert_eq!(rollups[0].useful_forgotten, 1);
     assert_eq!(rollups[0].not_useful, 1);
     assert!(rollups[0].tender_count < MIN_ROI_COHORT_TENDERS);
+}
+
+#[test]
+fn fr_95_the_history_keeps_how_many_gates_were_open_and_the_score_without_them() {
+    let (mut world, reqs) = World::open_tender(|w| {
+        vec![
+            ReqSpec::pass_fail(w.hse_section),
+            ReqSpec::pass_fail(w.hse_section),
+            ReqSpec::weighted(w.hse_section, 1_000),
+            ReqSpec::weighted(w.hse_section, 1_000),
+        ]
+    });
+    let met = |req| World::entry(req, RequirementStatus::Met, vec![evidence(1, None)]);
+    world.answer(world.hse_lead, world.hse_section, vec![met(reqs[0]), met(reqs[2])]).unwrap();
+    let t = temp_store();
+    let pc = service(t.store.clone(), ts("2027-02-01T12:00:00Z"));
+    pc.receive(world.workpack_id, world.events.clone()).unwrap();
+    let snapshots = t.store.tender_readiness_snapshots(world.workpack_id).unwrap();
+    let last = snapshots.last().unwrap();
+    assert_eq!((last.score_bp, last.others_bp, last.open_gates, last.blocked), (5_000, Some(5_000), Some(1), true));
+
+    // Closing the gate moves the score of everything and not the one without the gates.
+    world.answer(world.hse_lead, world.hse_section, reqs[..3].iter().map(|req| met(*req)).collect()).unwrap();
+    pc.receive(world.workpack_id, world.events.clone()).unwrap();
+    let snapshots = t.store.tender_readiness_snapshots(world.workpack_id).unwrap();
+    let last = snapshots.last().unwrap();
+    assert_eq!((last.score_bp, last.others_bp, last.open_gates, last.blocked), (7_500, Some(5_000), Some(0), false));
 }
 
 #[test]

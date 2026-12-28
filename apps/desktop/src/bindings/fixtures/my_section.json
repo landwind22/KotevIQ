@@ -49,6 +49,7 @@
   "readiness": {
     "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
     "basis_points": 8333,
+    "others_basis_points": 10000,
     "band": "intermediate",
     "gate_open": 1,
     "lines": [
@@ -75,9 +76,9 @@
       }
     ]
   },
-  "thresholds": {
-    "go_bp": 9900,
-    "intermediate_bp": 6000
+  "rule": {
+    "kind": "overall",
+    "at_least_bp": 9000
   },
   "requirements": [
     {
@@ -91,6 +92,8 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": true,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
@@ -111,6 +114,8 @@
       "kind": "returnable_document",
       "mandatory": true,
       "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
@@ -139,6 +144,8 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",

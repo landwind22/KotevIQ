@@ -214,6 +214,11 @@ describe("the isolation hook", () => {
       { cmd: "choose_tender_files", payload: {} },
       { cmd: "ingest_tender_file", payload: { tenderId, fileNo: 2, amends: docId } },
       {
+        cmd: "set_bid_rules",
+        payload: { tenderId, rule: "others", leastBp: 8_000, components: ["Bid bond; caution"] },
+      },
+      { cmd: "rule_on_gate", payload: { tenderId, reqId: docId, isGate: false, reason: "The buyer waived it" } },
+      {
         cmd: "override_requirement",
         payload: { tenderId, reqId: docId, status: "met", reason: "Verified signed original" },
       },

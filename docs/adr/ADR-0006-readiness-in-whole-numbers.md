@@ -2,6 +2,7 @@
 status: accepted
 date: 2026-11-26
 decision-makers: repository owner
+amended-by: ADR-0074
 ---
 
 # Compute readiness in whole numbers, and keep the mandatory gate separate
@@ -37,6 +38,8 @@ PC and a disqualifying gap cannot hide behind a high score.
 - The mandatory gate is open only when every live pass/fail requirement is met with evidence.
   A blocked gate blocks the tender whatever the percentage.
 - An organisation can move the band edges, but they must stay in order (FR-95).
+  [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) replaced this point and the
+  line at 99%. Everything else here stands.
 - To approve with a blocking gap, the Authority must name each gap it accepts. Approval fails
   otherwise.
 
@@ -50,11 +53,11 @@ PC and a disqualifying gap cannot hide behind a high score.
 
 ## Confirmation
 
-- `fr_40_exactly_99_percent_is_go`, `fr_40_just_under_99_percent_is_intermediate` and
+- `fr_40_a_bid_is_ready_at_exactly_90_percent_and_not_just_under` and
   `fr_40_the_no_go_line_sits_at_60_percent` (`crates/kotev-domain/src/readiness.rs`).
-- `an_empty_tally_has_no_band_and_no_score` (same file) and
+- `a_score_of_nothing_has_no_band` (same file) and
   `a_section_with_nothing_to_score_has_no_band` (`crates/kotev-readiness/tests/rail.rs`).
 - `fr_41_blocks_go_when_gate_unmet` (`crates/kotev-readiness/tests/rail.rs`) and
   `fr_41_approve_needs_every_blocking_gap_acknowledged`
   (`crates/kotev-domain/tests/tender_rules.rs`).
-- `fr_95_thresholds_are_configurable_but_must_stay_in_order`.
+- `fr_95_a_threshold_lies_between_70_and_100_percent`.

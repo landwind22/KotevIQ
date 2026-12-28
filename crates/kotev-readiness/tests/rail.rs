@@ -2,9 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
 use kotev_app::ports::ReadinessCalculator;
-use kotev_domain::event::{EventBody, MissingItemOpened, RequirementsExtracted, Superseded};
+use kotev_domain::event::{BidRulesSet, EventBody, MissingItemOpened, RequirementsExtracted, Superseded};
+use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{MissingItemId, ReqId};
-use kotev_domain::readiness::{Band, BandThresholds, ScoreReason, TenderReadiness};
+use kotev_domain::readiness::{Band, ReleaseRule, ScoreReason, TenderReadiness, Threshold};
 use kotev_domain::tender::{DocKind, RequirementStatus, Score, Supersession};
 use kotev_readiness::{ActionKind, Rail, action_bucket};
 use kotev_testkit::fixtures::{date, evidence, text, ts};
@@ -13,7 +14,7 @@ use kotev_testkit::{ReqSpec, World};
 use RequirementStatus::{Met, NotFound, NotMet, PartlyMet};
 
 fn rail(world: &World, at: &str) -> TenderReadiness {
-    Rail.compute(&world.state(), BandThresholds::default(), ts(at))
+    Rail.compute(&world.state(), ts(at))
 }
 
 fn answer_hse(world: &mut World, answers: Vec<(ReqId, RequirementStatus, bool)>) {
@@ -24,6 +25,11 @@ fn answer_hse(world: &mut World, answers: Vec<(ReqId, RequirementStatus, bool)>)
         })
         .collect();
     world.answer(world.hse_lead, world.hse_section, entries).unwrap();
+}
+
+fn set_rules(world: &mut World, release: ReleaseRule, components: &[&str]) {
+    let components = MandatoryComponents::new(components.iter().copied()).unwrap();
+    world.write(world.authority, EventBody::BidRulesSet(BidRulesSet { release, components }));
 }
 
 #[test]
@@ -40,7 +46,7 @@ fn fr_41_blocks_go_when_gate_unmet() {
     answer_hse(&mut w, answers);
 
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
-    assert_eq!(readiness.tally.basis_points(), Some(9_900));
+    assert_eq!(readiness.score.all.basis_points(), Some(9_900));
     assert_eq!(readiness.band, Some(Band::Go));
     assert!(readiness.blocked, "an unmet pass/fail requirement blocks whatever the percentage");
     assert_eq!(readiness.sections.iter().map(|s| s.gate_open).sum::<u32>(), 1);
@@ -73,11 +79,15 @@ fn fr_40_section_readiness_is_the_weighted_average_of_its_mandatory_requirements
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
     let hse = readiness.sections.iter().find(|s| s.section_id == w.hse_section).unwrap();
     let finance = readiness.sections.iter().find(|s| s.section_id == w.finance_section).unwrap();
-    assert_eq!(hse.tally.basis_points(), Some(7_000));
+    assert_eq!(hse.score.all.basis_points(), Some(7_000));
     assert_eq!(hse.band, Some(Band::Intermediate));
-    assert_eq!(finance.tally.basis_points(), Some(0));
+    assert_eq!(finance.score.all.basis_points(), Some(0));
     assert_eq!(finance.band, Some(Band::NoGo));
-    assert_eq!(readiness.tally.basis_points(), Some(3_500), "the tender weighs every requirement, not every section");
+    assert_eq!(
+        readiness.score.all.basis_points(),
+        Some(3_500),
+        "the tender weighs every requirement, not every section"
+    );
     assert_eq!(readiness.band, Some(Band::NoGo));
     assert!(!readiness.blocked);
 }
@@ -90,7 +100,7 @@ fn fr_40_an_optional_requirement_does_not_move_the_score() {
     });
     answer_hse(&mut w, vec![(reqs[0], Met, true), (reqs[1], NotMet, false)]);
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
-    assert_eq!(readiness.tally.basis_points(), Some(10_000));
+    assert_eq!(readiness.score.all.basis_points(), Some(10_000));
     assert_eq!(readiness.sections[0].lines.len(), 1);
 }
 
@@ -170,12 +180,47 @@ fn c_16_a_superseded_requirement_neither_scores_nor_blocks() {
 }
 
 #[test]
-fn fr_95_an_organisation_can_tighten_the_bands() {
+fn fr_95_the_authority_chooses_the_rule_and_the_gates_stand_under_either() {
+    let (mut w, reqs) = World::open_tender(|w| {
+        let mut specs = vec![ReqSpec::weighted(w.hse_section, 1_000); 5];
+        specs.push(ReqSpec::pass_fail(w.hse_section));
+        specs
+    });
+    // Four of the five others are met: 80%. With the open gate, four of six: 66%.
+    answer_hse(&mut w, reqs[..4].iter().map(|req| (*req, Met, true)).collect());
+    let at = "2027-01-11T09:00:00Z";
+    let standard = rail(&w, at);
+    assert_eq!((standard.band, standard.score.all.basis_points()), (Some(Band::Intermediate), Some(6_666)));
+
+    set_rules(&mut w, ReleaseRule::Others(Threshold::new(8_000).unwrap()), &[]);
+    let others = rail(&w, at);
+    assert_eq!((others.band, others.score.others.basis_points()), (Some(Band::Go), Some(8_000)));
+    assert!(others.blocked && !others.is_ready(), "the open gate holds the bid whatever the others score");
+
+    answer_hse(&mut w, reqs.iter().take(4).chain(reqs.last()).map(|req| (*req, Met, true)).collect());
+    assert!(rail(&w, at).is_ready(), "every gate closed, and the others at 80%");
+    set_rules(&mut w, ReleaseRule::default(), &[]);
+    let overall = rail(&w, at);
+    assert_eq!(overall.score.all.basis_points(), Some(8_333));
+    assert!(!overall.blocked && !overall.is_ready(), "83% is short of 90%");
+}
+
+#[test]
+fn fr_41_a_clause_that_names_a_listed_component_is_a_gate_whichever_came_first() {
     let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 2]);
-    answer_hse(&mut w, vec![(reqs[0], Met, true), (reqs[1], PartlyMet, false)]);
-    let strict = BandThresholds::new(10_000, 8_000).unwrap();
-    assert_eq!(Rail.compute(&w.state(), strict, ts("2027-01-11T09:00:00Z")).band, Some(Band::NoGo));
-    assert_eq!(rail(&w, "2027-01-11T09:00:00Z").band, Some(Band::Intermediate));
+    let at = "2027-01-11T09:00:00Z";
+    assert!(!rail(&w, at).blocked);
+    let quote = w.state().requirements[&reqs[0]].quote.clone();
+    set_rules(&mut w, ReleaseRule::default(), &[quote.as_str()]);
+    let listed = w.state();
+    assert_eq!(listed.requirements[&reqs[0]].listed_as.as_ref(), Some(&quote));
+    assert!(rail(&w, at).blocked);
+    let doc_id = w.add_document(DocKind::Annex, 1);
+    let late = w.extract(doc_id, &[ReqSpec::weighted(w.hse_section, 1_000)]);
+    assert!(w.state().requirements[&late[0]].is_gate(), "a document that comes after the list is held against it too");
+    set_rules(&mut w, ReleaseRule::default(), &[]);
+    assert!(!rail(&w, at).blocked, "a component that leaves the list takes its gates with it");
+    assert_eq!(w.state().rule_changes.len(), 2, "and both changes stay on record");
 }
 
 #[test]
@@ -219,6 +264,32 @@ fn fr_33_the_action_bucket_groups_what_is_left_by_owner_with_blockers_first() {
     };
     w.write(w.bid_manager, EventBody::RequirementsExtracted(withdrawn));
     assert!(!action_bucket(&w.state(), date("2027-01-11")).contains_key(&w.bid_manager));
+}
+
+/// Four days are left. The advice reads the score that the rule asks for, as the band does.
+#[test]
+fn an_15_the_advice_follows_the_rule_of_the_bid() {
+    use kotev_domain::time::UtcMillis;
+    use kotev_readiness::{BidRecommendation, bid_advisory};
+
+    let (mut w, reqs) = World::open_tender(|w| {
+        vec![
+            ReqSpec::pass_fail(w.hse_section),
+            ReqSpec::weighted(w.hse_section, 1_000),
+            ReqSpec::weighted(w.hse_section, 1_000),
+        ]
+    });
+    let met = reqs[..2].iter().map(|req_id| World::entry(*req_id, Met, vec![evidence(1, None)])).collect();
+    w.answer(w.hse_lead, w.hse_section, met).unwrap();
+    let deadline = w.state().tender.as_ref().unwrap().confirmed.as_ref().unwrap().deadline.at;
+    let now = UtcMillis::new(deadline.get() - 4 * 86_400_000).unwrap();
+    let advice = |w: &World| {
+        let readiness = Rail.compute(&w.state(), now);
+        (readiness.band, bid_advisory(&w.state(), &readiness, &[], now).recommendation)
+    };
+    assert_eq!(advice(&w), (Some(Band::Intermediate), BidRecommendation::ConditionalBid), "two of three");
+    set_rules(&mut w, ReleaseRule::Others(Threshold::new(8_000).unwrap()), &[]);
+    assert_eq!(advice(&w), (Some(Band::NoGo), BidRecommendation::NoBidWatch), "one of two beside the gate");
 }
 
 #[test]
@@ -277,8 +348,7 @@ fn an_15_action_bucket_ranks_score_impact_and_computes_forecast_advisory_and_exp
 
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
     let small_history = vec![HistoricalOutcomeSample { score_bps: Some(9_900), won: true, decided: true }; 4];
-    let suppressed =
-        bid_advisory(&w.state(), &readiness, BandThresholds::default(), &small_history, ts("2027-01-11T09:00:00Z"));
+    let suppressed = bid_advisory(&w.state(), &readiness, &small_history, ts("2027-01-11T09:00:00Z"));
     assert_eq!(suppressed.historical_win_rate_bp, None);
     assert_eq!(suppressed.recommendation, BidRecommendation::ConditionalBid);
 
@@ -289,8 +359,7 @@ fn an_15_action_bucket_ranks_score_impact_and_computes_forecast_advisory_and_exp
         HistoricalOutcomeSample { score_bps: Some(9_200), won: false, decided: true },
         HistoricalOutcomeSample { score_bps: Some(9_910), won: true, decided: true },
     ];
-    let advised =
-        bid_advisory(&w.state(), &readiness, BandThresholds::default(), &full_history, ts("2027-01-11T09:00:00Z"));
+    let advised = bid_advisory(&w.state(), &readiness, &full_history, ts("2027-01-11T09:00:00Z"));
     assert_eq!(advised.historical_win_rate_bp, Some(8_000));
     assert_eq!((advised.historical_win_ci_low_bp, advised.historical_win_ci_high_bp), {
         let (lo, hi) = wilson_ci_95_bp(4, 5);

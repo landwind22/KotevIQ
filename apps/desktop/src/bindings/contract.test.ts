@@ -70,10 +70,17 @@ describe("the bindings contract", () => {
     const world = sampleWorld();
     const qaqc = world.desk.readiness.sections[0];
     if (!qaqc) throw new Error("fixture changed");
-    qaqc.basis_points = 9_899;
+    qaqc.basis_points = 8_999;
     qaqc.band = "go";
     const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
     expect(error.issues.map((i) => i.message)).toEqual(["section band disagrees with its score"]);
+  });
+
+  it("fr_95_refuses_a_bid_that_is_ready_with_an_open_gate", async () => {
+    const world = sampleWorld();
+    world.desk.readiness.ready = true;
+    const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
+    expect(error.issues.map((i) => i.message)).toEqual(["ready disagrees with the gates and the band"]);
   });
 
   it("fr_40_refuses_a_band_without_a_score", async () => {

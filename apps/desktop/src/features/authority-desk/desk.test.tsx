@@ -129,6 +129,7 @@ describe("Authority Desk home", () => {
     core.basis_points = 10_000;
     core.lines[2] = { ...core.lines[2], score: "full", reason: "met_with_evidence", blocks_gate: false };
     world.desk.readiness.blocked = false;
+    world.desk.readiness.ready = true;
     await renderApp({ world, path: DESK });
     expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull();
     expect(within(tile("Overall readiness")).getByText("GO")).toBeTruthy();
@@ -138,10 +139,10 @@ describe("Authority Desk home", () => {
     const world = sampleWorld();
     const qaqc = world.desk.readiness.sections[0];
     if (!qaqc) throw new Error("fixture changed");
-    qaqc.basis_points = 9_899;
+    qaqc.basis_points = 8_999;
     await renderApp({ world, path: DESK });
     const row = sectionRow("QA/QC");
-    expect(within(row).getByRole("button").textContent).toBe("98%");
+    expect(within(row).getByRole("button").textContent).toBe("89%");
     expect(within(row).getByText("INTERMEDIATE")).toBeTruthy();
     expect(within(row).queryByText("GO")).toBeNull();
   });
@@ -310,7 +311,7 @@ describe("Authority Desk home", () => {
     if (!(tunde instanceof HTMLElement)) throw new Error("no items under the first owner");
     const items = within(tunde).getAllByRole("listitem");
     expect(items[0]?.textContent).toMatch(/^StopperRenewed ISO 45001 certificate/);
-    expect(items[0]?.textContent).toContain("score impact");
+    expect(items[0]?.textContent).toContain("on the score of all requirements");
     expect(items[1]?.textContent).toMatch(/^Signed LTI statistics/);
     expect(bucket.textContent).not.toContain("HSE plan signed by the HSE manager");
   });

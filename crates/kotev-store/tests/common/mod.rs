@@ -14,7 +14,7 @@ use kotev_domain::event::{
     ReviewDecided, Superseded, TenderSubmitted,
 };
 use kotev_domain::ids::MissingItemId;
-use kotev_domain::readiness::{BandThresholds, ScoreLine, ScoreReason, SectionReadiness, Tally, TenderReadiness};
+use kotev_domain::readiness::{ScoreLine, ScoreReason, Scored, SectionReadiness, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{
     Channel, DocKind, Outcome, OutputFile, OutputKind, Requirement, RequirementStatus, ReviewDecision, Score,
@@ -117,7 +117,7 @@ pub(crate) fn count(conn: &Connection, sql: &str) -> i64 {
 pub(crate) struct Rail;
 
 impl ReadinessCalculator for Rail {
-    fn compute(&self, state: &TenderState, bands: BandThresholds, at: UtcMillis) -> TenderReadiness {
+    fn compute(&self, state: &TenderState, at: UtcMillis) -> TenderReadiness {
         let today = state.today(at);
         let sections: Vec<SectionReadiness> = state
             .sections
@@ -135,18 +135,19 @@ impl ReadinessCalculator for Rail {
                         blocks_gate: r.blocks_gate(today),
                     })
                     .collect();
-                let mut tally = Tally::default();
+                let mut score = Scored::default();
                 for line in &lines {
-                    tally.add(line.weight, line.score);
+                    score.add(line.weight, line.score, state.requirements[&line.req_id].is_gate());
                 }
                 let gate_open = u32::try_from(lines.iter().filter(|l| l.blocks_gate).count()).unwrap();
-                SectionReadiness { section_id: section.section_id, tally, band: tally.band(bands), gate_open, lines }
+                let band = state.rules.release.band(&score);
+                SectionReadiness { section_id: section.section_id, score, band, gate_open, lines }
             })
             .collect();
-        let tally = sections.iter().fold(Tally::default(), |t, s| t.merged(s.tally));
+        let score = sections.iter().fold(Scored::default(), |t, s| t.merged(s.score));
         TenderReadiness {
-            tally,
-            band: tally.band(bands),
+            score,
+            band: state.rules.release.band(&score),
             blocked: !state.blocking_gaps(today).is_empty(),
             sections,
             computed_at: at,

@@ -64,6 +64,7 @@ import {
   ProvenSet,
   ReadinessDetail,
   Recovered,
+  type ReleaseRule,
   type ReqId,
   type RequirementStatus,
   SectionDraft,
@@ -216,6 +217,14 @@ export interface Api {
   chooseTenderFiles(): Promise<ChosenFile[]>;
   /** Reads one chosen file, once. An addendum names the main document that it changes. */
   ingestTenderFile(args: { tenderId: TenderId; fileNo: number; amends: DocId | null }): Promise<IngestResult>;
+  setBidRules(args: {
+    tenderId: TenderId;
+    rule: ReleaseRule["kind"];
+    /** The least score of that rule, in basis points. */
+    leastBp: number;
+    components: readonly string[];
+  }): Promise<AuthorityDesk>;
+  ruleOnGate(args: { tenderId: TenderId; reqId: ReqId; isGate: boolean; reason: string }): Promise<AuthorityDesk>;
   overrideRequirement(args: {
     tenderId: TenderId;
     reqId: ReqId;
@@ -477,6 +486,8 @@ export function createApi(raw: Transport): Api {
     appLockAction: (args) => call(transport, AppLockStatus, "app_lock_action", args),
     chooseTenderFiles: () => call(transport, z.array(ChosenFile), "choose_tender_files"),
     ingestTenderFile: (args) => call(transport, IngestResult, "ingest_tender_file", args),
+    setBidRules: (args) => call(transport, AuthorityDesk, "set_bid_rules", args),
+    ruleOnGate: (args) => call(transport, AuthorityDesk, "rule_on_gate", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
     rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
     importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),

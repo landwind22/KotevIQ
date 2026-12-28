@@ -24,7 +24,7 @@ describe("Readiness detail screen", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Readiness detail" })).toBeTruthy();
     expect(
       screen.getByRole("img", {
-        name: /Readiness percentages over time/,
+        name: /Score of all requirements over time/,
       }),
     ).toBeTruthy();
     const matrix = screen.getByRole("region", { name: "Requirements of every department" });
@@ -157,7 +157,8 @@ describe("Readiness detail screen", () => {
     // Nothing is chosen beforehand, because a mandatory gate closes on this answer alone.
     expect(task.getByLabelText("Requirement")).toHaveProperty("value", "");
     expect(task.getByLabelText("Status")).toHaveProperty("value", "");
-    await user.type(task.getByLabelText("Your reason"), "I saw the signed certificate");
+    // The window takes no line break in a reason, so the form sends one line.
+    await user.type(task.getByLabelText("Your reason"), "I saw the{Enter}signed certificate ");
     await user.click(task.getByRole("button", { name: "Set the status" }));
     expect(core.calls.some((call) => call.command === "override_requirement")).toBe(false);
     await user.selectOptions(

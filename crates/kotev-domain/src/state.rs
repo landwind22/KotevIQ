@@ -10,22 +10,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::event::{
-    ApprovalReleased, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, ImportedForPolish, KeyEpochRotated,
-    ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved, MissingItemWaived, OutcomeRecorded,
-    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned,
-    SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
+    ApprovalReleased, BidRulesSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, GateRuled,
+    ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved,
+    MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted,
+    ReviewDecided, SectionReassigned, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
 };
+use crate::gates::MandatoryComponents;
 use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, WorkpackId};
 use crate::org::{Actor, Role};
+use crate::readiness::ReleaseRule;
 use crate::tender::{
-    Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, Milestone, MissingItem, MissingItemStatus,
-    Outcome, Requirement, RequirementStatus, ReviewDecision, Section, SectionStatus, SectionVersion, Tender,
-    TenderDocument, TenderStatus,
+    Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, GateRuling, Milestone, MissingItem,
+    MissingItemStatus, Outcome, Requirement, RequirementStatus, ReviewDecision, Section, SectionStatus, SectionVersion,
+    Tender, TenderDocument, TenderStatus,
 };
 use crate::time::{PlainDate, UtcMillis};
 
 const BEFORE_SUBMISSION: &[TenderStatus] =
     &[TenderStatus::Draft, TenderStatus::Open, TenderStatus::WithAuthority, TenderStatus::Approved];
+const BEFORE_RELEASE: &[TenderStatus] = &[TenderStatus::Draft, TenderStatus::Open, TenderStatus::WithAuthority];
 const DEADLINE_CONFIRMED: &[TenderStatus] = &[TenderStatus::Open, TenderStatus::WithAuthority, TenderStatus::Approved];
 
 /// The Authority has imported the combined draft and not yet approved it.
@@ -33,6 +36,20 @@ const DEADLINE_CONFIRMED: &[TenderStatus] = &[TenderStatus::Open, TenderStatus::
 pub struct RoundInProgress {
     pub round: u32,
     pub imported_at: UtcMillis,
+}
+
+/// When the bid may be released, and what it cannot do without.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BidRules {
+    pub release: ReleaseRule,
+    pub components: MandatoryComponents,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BidRulesChange {
+    pub rules: BidRules,
+    pub changed_by: KeyId,
+    pub changed_at: UtcMillis,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +63,10 @@ pub struct TenderState {
     pub deadline_changes: Vec<DeadlineChange>,
     pub approvals: Vec<Approval>,
     pub round_in_progress: Option<RoundInProgress>,
+    /// The rules of this bid. Before the Authority sets any, the standard rule holds and the list is empty.
+    pub rules: BidRules,
+    /// Each change of the rules, the oldest first.
+    pub rule_changes: Vec<BidRulesChange>,
     /// PCs a counted rotation or a take-over removed. The fold fills this in; `apply` never
     /// changes it.
     pub removed_devices: BTreeSet<DeviceId>,
@@ -120,6 +141,8 @@ impl TenderState {
             EventBody::RequirementsExtracted(e) => self.extract_requirements(author, at, e),
             EventBody::RequirementReassigned(e) => self.reassign_requirement(author, e),
             EventBody::SectionReassigned(e) => self.reassign_section(author, e),
+            EventBody::BidRulesSet(e) => self.set_rules(author, at, e),
+            EventBody::GateRuled(e) => self.rule_on_gate(author, at, e),
             EventBody::DeadlineConfirmed(e) => self.confirm_deadline(author, at, e),
             EventBody::DeadlineChanged(e) => self.change_deadline(author, at, e),
             EventBody::MilestoneSet(e) => self.set_milestone(author, e),
@@ -161,7 +184,7 @@ impl TenderState {
         }
     }
 
-    /// Requirements that block the tender today: live, pass/fail and not fully met (FR-41).
+    /// The mandatory gates that are open today (FR-41).
     pub fn blocking_gaps(&self, today: PlainDate) -> BTreeSet<ReqId> {
         self.requirements.values().filter(|r| r.blocks_gate(today)).map(|r| r.req_id).collect()
     }
@@ -208,6 +231,19 @@ impl TenderState {
     fn live_requirement(&self, req_id: ReqId) -> Result<&Requirement, DomainError> {
         let req = self.requirements.get(&req_id).ok_or(DomainError::UnknownReference)?;
         if req.is_live() { Ok(req) } else { Err(DomainError::Superseded) }
+    }
+
+    /// This requirement and every later wording of its clause, the oldest first.
+    fn wordings_from(&self, req_id: ReqId) -> impl Iterator<Item = &Requirement> {
+        std::iter::successors(self.requirements.get(&req_id), |req| match req.superseded {
+            Some(crate::tender::Supersession::ReplacedBy(by)) => self.requirements.get(&by),
+            _ => None,
+        })
+    }
+
+    /// The requirement that stands for this one now, however often its clause was worded anew.
+    fn successor_of(&self, req_id: ReqId) -> Result<ReqId, DomainError> {
+        self.wordings_from(req_id).last().map(|req| req.req_id).ok_or(DomainError::UnknownReference)
     }
 
     /// A team key writes only into its own section (C-11).
@@ -338,9 +374,17 @@ impl TenderState {
             }
         }
 
+        // A clause that somebody made a gate stays one in its new wording. A gate that the Authority took away does
+        // not stay away: the new words may ask for it.
+        let mut gates_by_hand = BTreeMap::new();
         for old in &e.superseded {
             if let Some(req) = self.requirements.get_mut(&old.req_id) {
                 req.superseded = Some(old.by);
+                if let (crate::tender::Supersession::ReplacedBy(by), Some(ruling)) = (old.by, &req.gate_ruling)
+                    && ruling.is_gate
+                {
+                    gates_by_hand.entry(by).or_insert_with(|| ruling.clone());
+                }
             }
         }
         for new in &e.requirements {
@@ -363,6 +407,8 @@ impl TenderState {
                     kind: new.kind,
                     mandatory: new.mandatory,
                     pass_fail: new.pass_fail,
+                    listed_as: self.rules.components.named_in(new.quote.as_str()).cloned(),
+                    gate_ruling: gates_by_hand.remove(&new.req_id),
                     condition: new.condition.clone(),
                     weight: new.weight,
                     confidence: new.confidence,
@@ -382,7 +428,7 @@ impl TenderState {
             return Err(DomainError::NotAllowed);
         }
         // A released bid takes no new draft, so the new owner could not answer it (UC-10).
-        self.require_status(&[TenderStatus::Draft, TenderStatus::Open, TenderStatus::WithAuthority])?;
+        self.require_status(BEFORE_RELEASE)?;
         let req = self.live_requirement(e.req_id)?;
         // A move drops the status, and nobody else may undo one that the Authority set (C-10).
         if req.override_reason.is_some() && req.section_id != e.to_section_id {
@@ -407,6 +453,45 @@ impl TenderState {
             } else if req.status == RequirementStatus::Extracted {
                 req.status = RequirementStatus::Assigned;
             }
+        }
+        Ok(())
+    }
+
+    /// Every live requirement is held against the new list at once, so the gates never depend on which came first, the
+    /// list or the document.
+    fn set_rules(&mut self, author: &Author, at: UtcMillis, e: &BidRulesSet) -> Result<(), DomainError> {
+        require_authority(author)?;
+        self.require_status(BEFORE_RELEASE)?;
+        let rules = BidRules { release: e.release, components: e.components.clone() };
+        for req in self.requirements.values_mut().filter(|req| req.is_live()) {
+            req.listed_as = rules.components.named_in(req.quote.as_str()).cloned();
+        }
+        self.rules = rules.clone();
+        self.rule_changes.push(BidRulesChange { rules, changed_by: author.key_id, changed_at: at });
+        Ok(())
+    }
+
+    /// The Bid Manager may add a gate. Only the Authority takes one away, because that can lose the bid (C-10).
+    fn rule_on_gate(&mut self, author: &Author, at: UtcMillis, e: &GateRuled) -> Result<(), DomainError> {
+        if !author.runs_the_bid() {
+            return Err(DomainError::NotAllowed);
+        }
+        // The Authority may release the bid while somebody adds a gate on another PC. The gate then shows as open on
+        // the released bid, as one from a late addendum does, and it still stands when the bid is sent back.
+        self.require_status(if e.is_gate { BEFORE_SUBMISSION } else { BEFORE_RELEASE })?;
+        // An addendum may word the clause anew on another PC at the same time. The gate then goes on to the new words,
+        // as it does when the ruling came first.
+        let req_id = if e.is_gate { self.successor_of(e.req_id)? } else { e.req_id };
+        self.live_requirement(req_id)?;
+        // Nobody else may undo what the Authority decided (C-10), also when they had not heard of it and an addendum has
+        // worded the clause anew since. A second ruling replaces the first one.
+        let ruled_before = self.wordings_from(e.req_id).any(|req| req.gate_ruling.is_some());
+        if !e.is_gate || ruled_before {
+            require_authority(author)?;
+        }
+        if let Some(req) = self.requirements.get_mut(&req_id) {
+            let (is_gate, reason) = (e.is_gate, e.reason.clone());
+            req.gate_ruling = Some(GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at });
         }
         Ok(())
     }

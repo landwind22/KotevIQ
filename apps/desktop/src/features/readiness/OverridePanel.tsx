@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ReqId, Requirement, RequirementStatus, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
+import { asOneLine } from "../../shared/one-line";
 import { Button } from "../../shared/ui/button";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { Field, SelectInput, TextArea } from "../../shared/ui/field";
@@ -46,7 +47,7 @@ export function OverridePanel({ tenderId, requirements }: { tenderId: TenderId; 
           className="flex flex-col gap-3"
           onSubmit={(event: FormEvent) => {
             event.preventDefault();
-            if (chosen && status !== "") save.mutate({ requirement: chosen, status, reason: reason.trim() });
+            if (chosen && status !== "") save.mutate({ requirement: chosen, status, reason: asOneLine(reason) });
           }}
         >
           <RequirementSelect requirements={requirements} chosen={chosen} onChoose={setReqId} />
@@ -65,7 +66,13 @@ export function OverridePanel({ tenderId, requirements }: { tenderId: TenderId; 
             </SelectInput>
           </Field>
           <Field label={t("readiness.override.reason")}>
-            <TextArea rows={2} required value={reason} onChange={(event) => setReason(event.target.value)} />
+            <TextArea
+              rows={2}
+              required
+              maxLength={200}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
           </Field>
           <Button type="submit" disabled={save.isPending}>
             {t("readiness.override.save")}

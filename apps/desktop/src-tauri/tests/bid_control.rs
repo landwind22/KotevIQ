@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Pc, Team, answer, finance_section, gate, hse_section, open_tender, unblock_all_gates};
+use common::{Pc, Team, answer, finance_section, gate, hse_section, make_ready, open_tender};
 use kotev_desktop::ErrorCode;
 use kotev_desktop::reminders::Addresses;
 use kotev_domain::ids::{MissingItemId, ReqId, SectionId, WorkpackId};
@@ -81,7 +81,7 @@ fn fr_03_a_requirement_of_a_released_bid_stays_where_it_is() {
     answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
     let req_id = gate(&team.hse_lead, hse_section());
     team.sync_all();
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     team.authority.app().release_bid(wp).unwrap();
     let refused = team.authority.app().move_requirement(wp, req_id, finance_section()).unwrap_err();
     assert_eq!(refused.code, ErrorCode::Refused);

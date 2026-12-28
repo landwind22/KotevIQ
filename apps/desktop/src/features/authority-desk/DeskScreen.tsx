@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { decidingScore } from "../../bindings/gates";
 import type { AuthorityDesk, TenderId } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatPercent, formatRecent } from "../../shared/i18n/format";
@@ -119,7 +120,8 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
   const gates = readiness.sections.reduce((sum, s) => sum + s.gate_open, 0);
   const missing = openItems(desk).length;
   const published = desk.sections.filter((s) => PUBLISHED.has(s.status)).length;
-  const overall = readiness.score === null ? "–" : formatPercent(readiness.score.basis_points, lng);
+  const score = decidingScore(readiness.rule, readiness.score?.basis_points ?? null, readiness.others_basis_points);
+  const scored = score.basisPoints === null ? "–" : formatPercent(score.basisPoints, lng);
   const publishedValue = t("desk.tiles.publishedValue", {
     published: formatCount(published, lng),
     total: formatCount(desk.sections.length, lng),
@@ -127,10 +129,10 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
   return (
     <dl className="grid grid-cols-1 gap-px border border-rule-strong bg-rule-strong sm:grid-cols-2 lg:grid-cols-4">
       <Tile
-        label={t("desk.tiles.overall")}
-        show={t("desk.tiles.show.overall", { value: overall })}
+        label={t(`desk.tiles.score.${score.of}`)}
+        show={t(`desk.tiles.show.score.${score.of}`, { value: scored })}
         target={TARGET.sections}
-        value={overall}
+        value={scored}
         note={t("desk.tiles.computed", { time: formatRecent(readiness.computed_at, now, zone, lng) })}
       >
         <VerdictChip score={readiness.score} blocked={readiness.blocked} />

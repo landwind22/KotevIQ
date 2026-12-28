@@ -132,6 +132,13 @@ const EvidenceRef = z.strictObject({
 // serde's external tagging: {"replaced_by": "<id>"} or "withdrawn".
 const Supersession = z.union([z.strictObject({ replaced_by: ReqId }), z.literal("withdrawn")]);
 
+const GateRuling = z.strictObject({
+  is_gate: z.boolean(),
+  reason: NonEmptyText,
+  ruled_by: KeyId,
+  ruled_at: UtcMillis,
+});
+
 const Requirement = z.strictObject({
   req_id: ReqId,
   doc_id: DocId,
@@ -141,8 +148,14 @@ const Requirement = z.strictObject({
   page: PageNo,
   quote: NonEmptyText,
   kind: RequirementKind,
+  /** The tender words it as an obligation. */
   mandatory: z.boolean(),
+  /** The tender says that failing it disqualifies the bid. */
   pass_fail: z.boolean(),
+  /** The component on the Authority's list that the clause names. */
+  listed_as: NonEmptyText.nullable(),
+  /** Stands above the two facts before it. */
+  gate_ruling: GateRuling.nullable(),
   condition: z.string().nullable(),
   weight: Weight,
   confidence: Confidence.nullable(),
@@ -211,9 +224,18 @@ const ScoreLine = z.strictObject({
   blocks_gate: z.boolean(),
 });
 
-const BandThresholds = z
-  .strictObject({ go_bp: z.int().min(0).max(10_000), intermediate_bp: z.int().min(0).max(10_000) })
-  .refine((t) => t.intermediate_bp < t.go_bp, "bands out of order");
+/** NO-GO ends here, in basis points. */
+export const INTERMEDIATE_BP = 6_000;
+
+/**
+ * When a bid may be released, next to every mandatory gate being closed: `overall` is one score over everything that
+ * counts, `others` the score of everything but the gates.
+ */
+const ReleaseRule = z.strictObject({
+  kind: z.enum(["overall", "others"]),
+  at_least_bp: z.int().min(7_000).max(10_000),
+});
+export type ReleaseRule = z.infer<typeof ReleaseRule>;
 
 // The core sends Tally::basis_points() (rounded down) next to the band, because the raw
 // u64 tally can exceed what a JavaScript number holds exactly. The interface never scores.
@@ -222,6 +244,7 @@ const BasisPoints = z.int().min(0).max(10_000);
 const SectionReadinessWire = z.strictObject({
   section_id: SectionId,
   basis_points: BasisPoints.nullable(),
+  others_basis_points: BasisPoints.nullable(),
   band: Band.nullable(),
   gate_open: z.int().min(0),
   lines: z.array(ScoreLine),
@@ -229,41 +252,45 @@ const SectionReadinessWire = z.strictObject({
 
 const TenderReadinessWire = z.strictObject({
   basis_points: BasisPoints.nullable(),
+  others_basis_points: BasisPoints.nullable(),
   band: Band.nullable(),
   blocked: z.boolean(),
+  ready: z.boolean(),
   sections: z.array(SectionReadinessWire),
   computed_at: UtcMillis,
-  thresholds: BandThresholds,
+  rule: ReleaseRule,
 });
 
 type BandName = z.infer<typeof Band>;
 /** A score the core computed. `null` means nothing to score, which is never GO. */
 export type Scored = { basis_points: number; band: BandName } | null;
 
-function bandFor(basisPoints: number, t: z.infer<typeof BandThresholds>): BandName {
-  if (basisPoints >= t.go_bp) return "go";
-  return basisPoints >= t.intermediate_bp ? "intermediate" : "no_go";
+/** A section with nothing but gates has no other score to reach. */
+export function bandFor(all: number, others: number | null, rule: ReleaseRule): BandName {
+  if ((rule.kind === "overall" ? all : (others ?? 10_000)) >= rule.at_least_bp) return "go";
+  return (rule.kind === "overall" ? all : (others ?? all)) >= INTERMEDIATE_BP ? "intermediate" : "no_go";
 }
 
-// Refuses a reply whose band disagrees with its own score and thresholds. Exact, because
+// Refuses a reply whose band disagrees with its own score and rule. Exact, because
 // floor(earned * 10000 / possible) >= bp holds exactly when earned * 10000 >= bp * possible.
 function scored(
-  raw: { basis_points: number | null; band: BandName | null },
-  t: z.infer<typeof BandThresholds>,
+  raw: { basis_points: number | null; others_basis_points: number | null; band: BandName | null },
+  rule: ReleaseRule,
 ): Scored | "inconsistent" {
   if (raw.basis_points === null || raw.band === null) {
     return raw.basis_points === raw.band ? null : "inconsistent";
   }
-  return bandFor(raw.basis_points, t) === raw.band
+  return bandFor(raw.basis_points, raw.others_basis_points, rule) === raw.band
     ? { basis_points: raw.basis_points, band: raw.band }
     : "inconsistent";
 }
 
-function checkedSection(s: z.infer<typeof SectionReadinessWire>, t: z.infer<typeof BandThresholds>) {
-  const score = scored(s, t);
+function checkedSection(s: z.infer<typeof SectionReadinessWire>, rule: ReleaseRule) {
+  const score = scored(s, rule);
   if (score === "inconsistent") return { refusal: "section band disagrees with its score" };
   if (s.gate_open !== s.lines.filter((l) => l.blocks_gate).length) return { refusal: "open gates disagree with lines" };
-  return { section: { section_id: s.section_id, score, gate_open: s.gate_open, lines: s.lines } };
+  const { section_id, others_basis_points, gate_open, lines } = s;
+  return { section: { section_id, score, others_basis_points, gate_open, lines } };
 }
 
 function refuse(ctx: z.RefinementCtx, input: unknown, message: string): never {
@@ -272,18 +299,22 @@ function refuse(ctx: z.RefinementCtx, input: unknown, message: string): never {
 }
 
 const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
-  const overall = scored(raw, raw.thresholds);
+  const overall = scored(raw, raw.rule);
   if (overall === "inconsistent") return refuse(ctx, raw, "overall band disagrees with its score");
   const sections = [];
   for (const s of raw.sections) {
-    const checked = checkedSection(s, raw.thresholds);
+    const checked = checkedSection(s, raw.rule);
     if ("refusal" in checked) return refuse(ctx, raw, checked.refusal);
     sections.push(checked.section);
   }
   if (raw.blocked !== raw.sections.some((s) => s.gate_open > 0)) {
     return refuse(ctx, raw, "blocked disagrees with open gates");
   }
-  return { score: overall, blocked: raw.blocked, sections, computed_at: raw.computed_at, thresholds: raw.thresholds };
+  if (raw.ready !== (!raw.blocked && raw.band === "go")) {
+    return refuse(ctx, raw, "ready disagrees with the gates and the band");
+  }
+  const { others_basis_points, blocked, ready, computed_at, rule } = raw;
+  return { score: overall, others_basis_points, blocked, ready, sections, computed_at, rule };
 });
 
 // Material offered for a requirement. External material (the Reference Library) carries its
@@ -332,9 +363,29 @@ const OwnRelease = z.strictObject({
   review: ReviewDecision.nullable(),
 });
 
+const Components = z.array(NonEmptyText);
+
+/** What the bid cannot do without, as the Authority entered it, and every change of its rules. */
+const BidRules = z.strictObject({
+  components: Components,
+  /** The components that no clause of the tender names. */
+  not_in_tender: z.array(NonEmptyText),
+  /** The oldest first. */
+  changes: z.array(
+    z.strictObject({
+      rules: z.strictObject({ release: ReleaseRule, components: Components }),
+      changed_by: KeyId,
+      changed_at: UtcMillis,
+    }),
+  ),
+  /** What the Authority set last, on their own PC, while this bid has no rules of its own. The form starts with them. */
+  from_last_bid: z.strictObject({ release: ReleaseRule, components: Components }).nullable(),
+});
+
 export const AuthorityDesk = z.strictObject({
   tender: Tender,
   readiness: TenderReadiness,
+  rules: BidRules,
   sections: z.array(Section),
   requirements: z.array(Requirement),
   missing_items: z.array(MissingItem),
@@ -349,7 +400,7 @@ export const SectionWorkspace = z
     /** Every section this key owns in the tender, the open one included. */
     my_sections: z.array(z.strictObject({ section_id: SectionId, department: Department })),
     readiness: SectionReadinessWire,
-    thresholds: BandThresholds,
+    rule: ReleaseRule,
     requirements: z.array(Requirement),
     documents: z.array(TenderDocument),
     material: z.array(Material),
@@ -358,7 +409,7 @@ export const SectionWorkspace = z
     release: OwnRelease.nullable(),
   })
   .transform((raw, ctx) => {
-    const checked = checkedSection(raw.readiness, raw.thresholds);
+    const checked = checkedSection(raw.readiness, raw.rule);
     if ("refusal" in checked) return refuse(ctx, raw, checked.refusal);
     if (checked.section.section_id !== raw.section.section_id) {
       return refuse(ctx, raw, "readiness is for another section");
@@ -476,8 +527,8 @@ const SourceClause = z.strictObject({
   req_id: ReqId,
   clause_ref: z.string().nullable(),
   quote: NonEmptyText,
-  mandatory: z.boolean(),
-  pass_fail: z.boolean(),
+  counts: z.boolean(),
+  is_gate: z.boolean(),
   status: RequirementStatus,
 });
 
@@ -694,7 +745,13 @@ export const FinalPolish = z
     blocked: z.boolean(),
     open_gates: z.int().min(0),
     overall_basis_points: BasisPoints.nullable(),
+    others_basis_points: BasisPoints.nullable(),
     overall_band: Band.nullable(),
+    /** Whether the bid may be released. */
+    ready: z.boolean(),
+    rule: ReleaseRule,
+    /** The components on the list of the bid that no clause of the tender names. */
+    not_in_tender: z.array(NonEmptyText),
     suggestions: z.array(SuggestionView),
     automation_hygiene: AutomationHygiene,
     bid_pack: BidPack.nullable(),
@@ -711,6 +768,9 @@ export const FinalPolish = z
     }
     if ((view.overall_basis_points === null) !== (view.overall_band === null)) {
       ctx.addIssue({ code: "custom", message: "overall_basis_points and overall_band must both be present or null" });
+    }
+    if (view.ready !== (!view.blocked && view.overall_band === "go")) {
+      ctx.addIssue({ code: "custom", message: "ready must match the gates and the band" });
     }
   });
 

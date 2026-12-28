@@ -1,6 +1,14 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
-import type { AuthorityDesk, PlainDate, Requirement, ScoreLine, SectionReadiness } from "../../bindings/schema";
+import { decidingScore } from "../../bindings/gates";
+import {
+  type AuthorityDesk,
+  INTERMEDIATE_BP,
+  type PlainDate,
+  type Requirement,
+  type ScoreLine,
+  type SectionReadiness,
+} from "../../bindings/schema";
 import { useNow } from "../../shared/core";
 import {
   asLanguage,
@@ -40,13 +48,13 @@ function byConcern(a: ScoreLine, b: ScoreLine): number {
 }
 
 function Bar({ row, desk }: { row: Row; desk: AuthorityDesk }) {
-  const { go_bp, intermediate_bp } = desk.readiness.thresholds;
-  const fill = row.score === null ? 0 : row.score.basis_points / 100;
+  const { rule } = desk.readiness;
+  const fill = (decidingScore(rule, row.score?.basis_points ?? null, row.others_basis_points).basisPoints ?? 0) / 100;
   const tone = { go: "bg-go", intermediate: "bg-mid", no_go: "bg-nogo" }[row.score?.band ?? "no_go"];
   return (
     <div aria-hidden="true" className="relative h-2.5 w-full min-w-24 border border-rule-strong bg-paper">
       <div className={`h-full ${tone}`} style={{ width: `${fill}%` }} />
-      {[intermediate_bp, go_bp].map((bp) => (
+      {[INTERMEDIATE_BP, rule.at_least_bp].map((bp) => (
         <span key={bp} className="absolute -top-1 -bottom-1 w-px bg-ink" style={{ left: `${bp / 100}%` }} />
       ))}
     </div>
@@ -189,8 +197,14 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
 export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
+  const { kind, at_least_bp } = desk.readiness.rule;
   return (
-    <DataTable caption={t("desk.sections.caption")}>
+    <DataTable
+      caption={t(`desk.sections.caption.${kind}`, {
+        low: formatPercent(INTERMEDIATE_BP, lng),
+        go: formatPercent(at_least_bp, lng),
+      })}
+    >
       <thead className="border-rule-strong border-b text-ink-2">
         <tr>
           <th scope="col" className={TH_CLASS}>
@@ -245,6 +259,13 @@ export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
                   </Dialog.Trigger>
                   <Explanation row={row} desk={desk} />
                 </Dialog.Root>
+                {kind === "others" && row.score !== null && (
+                  <span className="block text-ink-2 text-xs">
+                    {row.others_basis_points === null
+                      ? t("desk.sections.onlyGates")
+                      : t("desk.sections.others", { score: formatPercent(row.others_basis_points, lng) })}
+                  </span>
+                )}
               </td>
               <td className={`${TD_CLASS} align-middle`}>
                 <span className="flex flex-col items-start gap-1">

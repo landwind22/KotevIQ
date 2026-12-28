@@ -65,6 +65,8 @@ const COMMANDS: &[&str] = &[
     "hand_over_proven_set",
     "proven_set_archive",
     "override_requirement",
+    "set_bid_rules",
+    "rule_on_gate",
     "rate_heritage_match",
     "import_evaluator_scorecards",
     "import_eval_report",

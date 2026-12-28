@@ -22,6 +22,7 @@ use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
 use kotev_domain::ids::{Attestation, DeviceId, EventId, KeyCommitment, WorkpackId};
 use kotev_domain::org::{Actor, Role};
 use kotev_domain::readiness::TenderReadiness;
+use kotev_domain::state::TenderState;
 use kotev_domain::tender::NonEmptyText;
 use kotev_domain::time::UtcMillis;
 use thiserror::Error;
@@ -96,6 +97,8 @@ pub enum AppError {
     OwnEventWaits,
     #[error("the sequencer writes only after a pull since the app started")]
     NotPulledSinceStart,
+    #[error("what this command was allowed for no longer holds")]
+    NoLongerStands,
 }
 
 /// The PC asked for a take-over proposal did not see the lost PC listed before the loss, so
@@ -186,6 +189,15 @@ impl std::fmt::Debug for WorkPackService {
 /// What [`WorkPackService::take_over`] asks of the fold that includes the take-over.
 type Sealable<'a> = &'a dyn Fn(&Fold) -> Result<(), AppError>;
 
+/// What a command asks of the Work Pack while no other event can come in.
+#[derive(Clone, Copy)]
+enum Asks<'a> {
+    Nothing,
+    /// Of the state that the event is added to, at the time that the event carries.
+    Stands(&'a dyn Fn(&TenderState, UtcMillis) -> bool),
+    Sealable(Sealable<'a>),
+}
+
 /// What one commit adds to the store.
 #[derive(Clone, Copy)]
 struct Written<'a> {
@@ -222,7 +234,20 @@ impl WorkPackService {
     /// waits, and the sequencer writes only after a pull since the app started. So a PC restored
     /// from a backup does not fork its own history.
     pub fn execute(&self, workpack_id: WorkpackId, actor: &Actor, body: EventBody) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, body, None, None, None)
+        self.write(workpack_id, actor, body, None, None, Asks::Nothing)
+    }
+
+    /// As [`Self::execute`], but only when `stands` holds for the very state that the event is added to, at the time
+    /// that the event carries. An event of another PC that a sync takes in meanwhile is in that state or comes after
+    /// this one.
+    pub fn execute_when(
+        &self,
+        workpack_id: WorkpackId,
+        actor: &Actor,
+        body: EventBody,
+        stands: &dyn Fn(&TenderState, UtcMillis) -> bool,
+    ) -> Result<EventId, AppError> {
+        self.write(workpack_id, actor, body, None, None, Asks::Stands(stands))
     }
 
     /// Writes a rotation to the key the sync adapter made for its epoch (UC-13, UC-16). The event
@@ -234,7 +259,7 @@ impl WorkPackService {
         rotation: KeyEpochRotated,
         key: KeyCommitment,
     ) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, EventBody::KeyEpochRotated(rotation), None, Some(key), None)
+        self.write(workpack_id, actor, EventBody::KeyEpochRotated(rotation), None, Some(key), Asks::Nothing)
     }
 
     /// Runs one local command whose event counts only with the recovery key's attestation: a
@@ -248,7 +273,7 @@ impl WorkPackService {
         body: EventBody,
         attest: &dyn Fn(EventId) -> Attestation,
     ) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, body, Some(attest), None, None)
+        self.write(workpack_id, actor, body, Some(attest), None, Asks::Nothing)
     }
 
     /// UC-13 (ADR-0053): writes a take-over as [`Self::execute_attested`] does, sealed under the key
@@ -264,7 +289,7 @@ impl WorkPackService {
         attest: &dyn Fn(EventId) -> Attestation,
         sealable: &dyn Fn(&Fold) -> Result<(), AppError>,
     ) -> Result<EventId, AppError> {
-        self.write(workpack_id, actor, EventBody::TakeOver(take_over), Some(attest), None, Some(sealable))
+        self.write(workpack_id, actor, EventBody::TakeOver(take_over), Some(attest), None, Asks::Sealable(sealable))
     }
 
     fn write(
@@ -274,7 +299,7 @@ impl WorkPackService {
         body: EventBody,
         attest: Option<&dyn Fn(EventId) -> Attestation>,
         key: Option<KeyCommitment>,
-        sealable: Option<Sealable<'_>>,
+        asks: Asks<'_>,
     ) -> Result<EventId, AppError> {
         if matches!(body, EventBody::TenderCreated(_)) {
             return Err(AppError::CreatesAWorkPack);
@@ -313,10 +338,16 @@ impl WorkPackService {
         {
             return Err(AppError::SectionPrivate);
         }
+        let now = self.deps.clock.now();
+        if let Asks::Stands(stands) = asks
+            && !stands(&before.state, now)
+        {
+            return Err(AppError::NoLongerStands);
+        }
         // A take-over from this PC itself re-anchors its chain past an own event nobody holds.
         let reanchor = attest.is_some() && matches!(&body, EventBody::TakeOver(t) if t.from == actor.device_id);
         self.own_history_holds(workpack_id, actor.device_id, &events, &before, reanchor)?;
-        let mut draft = before.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
+        let mut draft = before.draft(workpack_id, actor, now, self.deps.ids.salt()?, body)?;
         draft.payload.key_commitment = key;
         let named = |draft: Draft| {
             let mut event = self.deps.names.name(draft);
@@ -324,7 +355,7 @@ impl WorkPackService {
             event
         };
         let mut event = named(draft);
-        if let Some(sealable) = sealable {
+        if let Asks::Sealable(sealable) = asks {
             let mut after = Fold::of(events.iter().chain([&event]));
             let epoch = after.state.tender.as_ref().map_or(event.meta.key_epoch, |tender| tender.key_epoch);
             if epoch != event.meta.key_epoch {
@@ -361,7 +392,7 @@ impl WorkPackService {
         let keep =
             tip.filter(|tip| events.iter().any(|e| e.meta.event_id == *tip && e.meta.device_id == actor.device_id));
         let body = EventBody::TakeOver(TakeOver { from: actor.device_id, keep, removed: BTreeSet::new() });
-        self.write(workpack_id, actor, body, Some(attest), None, None)
+        self.write(workpack_id, actor, body, Some(attest), None, Asks::Nothing)
     }
 
     /// The write guard of section 11: the store holds the last own event a listing showed, no
@@ -822,7 +853,7 @@ impl WorkPackService {
     pub fn rebuild(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
         let _writing = self.one_writer();
         let fold = self.view(workpack_id)?;
-        let readiness = self.readiness_of(&fold)?;
+        let readiness = self.readiness_of(&fold);
         self.deps.store.commit(Commit {
             workpack_id,
             new_events: &[],
@@ -836,9 +867,8 @@ impl WorkPackService {
         Ok(())
     }
 
-    fn readiness_of(&self, fold: &Fold) -> Result<TenderReadiness, AppError> {
-        let bands = self.deps.policy.org_policy()?.bands;
-        Ok(self.deps.readiness.compute(&fold.state, bands, self.deps.clock.now()))
+    fn readiness_of(&self, fold: &Fold) -> TenderReadiness {
+        self.deps.readiness.compute(&fold.state, self.deps.clock.now())
     }
 
     fn commit(
@@ -849,8 +879,8 @@ impl WorkPackService {
         written: Written<'_>,
     ) -> Result<(), AppError> {
         let Written { new_events, audit, pages, local } = written;
-        let was = self.readiness_of(before)?;
-        let readiness = self.readiness_of(after)?;
+        let was = self.readiness_of(before);
+        let readiness = self.readiness_of(after);
         self.deps.store.commit(Commit {
             workpack_id,
             new_events,

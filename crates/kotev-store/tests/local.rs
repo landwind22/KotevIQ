@@ -14,7 +14,6 @@ use kotev_domain::audit::{AuditEntry, ChainBreak, verify_chain};
 use kotev_domain::ids::Uuid7;
 use kotev_domain::names::OrganisationNames;
 use kotev_domain::policy::OrgPolicy;
-use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::PageNo;
 use kotev_store::{
     EMBEDDING_DIM, NewChunk, ProvenSetHandover, ProvenSetItem, SignedNames, SourceFile, StatusSwitch, Store,
@@ -104,7 +103,7 @@ fn c_14_the_audit_chain_verifies_after_many_appends_and_commits() {
         assert_eq!(record.seq, u64::from(n) + 1);
     }
     let fold = world.fold();
-    let readiness = common::Rail.compute(&fold.state, BandThresholds::default(), ts("2027-02-01T12:00:00Z"));
+    let readiness = common::Rail.compute(&fold.state, ts("2027-02-01T12:00:00Z"));
     t.store
         .commit(kotev_app::ports::Commit {
             workpack_id: world.workpack_id,
@@ -730,12 +729,7 @@ fn fr_106_a_file_that_is_read_again_unchanged_keeps_its_id_and_a_changed_one_doe
 fn the_org_policy_is_the_default_until_one_is_saved() {
     let t = temp_store();
     assert_eq!(t.store.org_policy().unwrap(), OrgPolicy::default());
-    let policy = OrgPolicy {
-        mode_a_lock: true,
-        sms_enabled: true,
-        bands: BandThresholds::new(9_500, 5_000).unwrap(),
-        ..OrgPolicy::default()
-    };
+    let policy = OrgPolicy { mode_a_lock: true, sms_enabled: true, ..OrgPolicy::default() };
     t.store.set_org_policy(&policy).unwrap();
     assert_eq!(t.store.org_policy().unwrap(), policy);
 }

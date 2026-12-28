@@ -1,14 +1,16 @@
 import { useSuspenseQueries } from "@tanstack/react-query";
 import { useDeferredValue, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type {
-  AuthorityDesk,
-  Department,
-  PlainDate,
-  ReadinessDetail,
-  Requirement,
-  ScoreLine,
-  TenderId,
+import { decidingScore } from "../../bindings/gates";
+import {
+  type AuthorityDesk,
+  type Department,
+  INTERMEDIATE_BP,
+  type PlainDate,
+  type ReadinessDetail,
+  type Requirement,
+  type ScoreLine,
+  type TenderId,
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import {
@@ -36,6 +38,8 @@ import { REQUIREMENT_STATUS_LOOK } from "../../shared/ui/requirement-status";
 import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { ScrollFrame } from "../../shared/ui/scroll";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { BidRulesPanel } from "./BidRulesPanel";
+import { GateRegister } from "./GateRegister";
 import { MilestoneForm } from "./MilestoneForm";
 import { MoveRequirementPanel } from "./MoveRequirementPanel";
 import { OverridePanel } from "./OverridePanel";
@@ -53,7 +57,9 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
   const { t } = useTranslation();
   const session = useSession();
   const { trend } = detail;
-  const { go_bp, intermediate_bp } = desk.readiness.thresholds;
+  const { rule, score, others_basis_points } = desk.readiness;
+  const { at_least_bp } = rule;
+  const { of } = decidingScore(rule, score?.basis_points ?? null, others_basis_points);
   const width = 640;
   const height = 188;
   const padL = 56;
@@ -74,11 +80,14 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
           <ScrollFrame label={t("readiness.trendTitle")}>
             <svg
               role="img"
-              aria-label={t("readiness.trendCaption")}
+              aria-label={t(`readiness.trendCaption.${of}`, {
+                low: formatPercent(INTERMEDIATE_BP, lng),
+                go: formatPercent(at_least_bp, lng),
+              })}
               viewBox={`0 0 ${width} ${height}`}
               className="h-48 min-w-[560px] w-full max-w-3xl"
             >
-              {[0, intermediate_bp, go_bp].map((bp) => {
+              {[0, INTERMEDIATE_BP, at_least_bp].map((bp) => {
                 const y = yForBp(bp);
                 return (
                   <g key={bp}>
@@ -572,7 +581,8 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
   const live = filtered.map((row) => row.requirement).filter((requirement) => requirement.superseded === null);
 
   const today = tenderToday(now, desk.tender.confirmed?.deadline.tz);
-  const overall = desk.readiness.score === null ? "–" : formatPercent(desk.readiness.score.basis_points, lng);
+  const { readiness } = desk;
+  const score = decidingScore(readiness.rule, readiness.score?.basis_points ?? null, readiness.others_basis_points);
 
   return (
     <div className="flex flex-col gap-[var(--screen-gap)]">
@@ -582,12 +592,19 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
           <p className="text-ink-2 text-sm">{desk.tender.title}</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className="font-display font-semibold text-2xl tracking-tight">{overall}</span>
-          <VerdictChip score={desk.readiness.score} blocked={desk.readiness.blocked} />
+          <p className="flex items-baseline gap-2">
+            <span className="text-ink-2 text-xs">{t(`desk.tiles.score.${score.of}`)}</span>
+            <span className="font-display font-semibold text-2xl tracking-tight">
+              {score.basisPoints === null ? "–" : formatPercent(score.basisPoints, lng)}
+            </span>
+          </p>
+          <VerdictChip score={readiness.score} blocked={readiness.blocked} />
         </div>
       </header>
 
       <Countdown deadline={desk.tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
+      <BidRulesPanel tenderId={tenderId} desk={desk} />
+      <GateRegister tenderId={tenderId} desk={desk} />
       <ForecastAndAdvisory detail={detail} desk={desk} lng={lng} />
       <TrendChart detail={detail} desk={desk} lng={lng} />
 

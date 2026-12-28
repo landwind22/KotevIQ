@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{Team, hse_section, open_tender, unblock_all_gates};
+use common::{Team, hse_section, make_ready, open_tender};
 use kotev_crypto::SigningKey;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
@@ -23,7 +23,7 @@ fn fr_35_release_bid_seals_approval_writes_changelog_and_purges_release_on_shred
     let team = Team::enrolled();
     let wp = open_tender(&team);
     let authority = team.authority.app();
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     let released = authority.release_bid(wp).unwrap();
     assert_eq!(released.tender_status, TenderStatus::Approved);
     assert!(!released.blocked);
@@ -247,7 +247,7 @@ fn fr_98_outcome_success_log_overdue_n_09_critical_flag_and_signed_audit_export(
     let crit = authority.toggle_critical_flag_view(wp, true).unwrap();
     assert!(crit.critical);
     assert!(authority.record_outcome_view(wp, "won", "Too early", 140, 22).is_err());
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
     assert_eq!(authority.release_bid(wp).unwrap().tender_status, TenderStatus::Approved);
 
     let archived = authority.record_outcome_view(wp, "won", "Strong technical and HSE score", 140, 22).unwrap();

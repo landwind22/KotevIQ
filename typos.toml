@@ -31,6 +31,10 @@ certi = "certi"
 alikes = "alikes"
 # "Groupe Électrique Lyonnais", an invented French client name in the other-client test.
 groupe = "groupe"
+# "Garantie bancaire" and "registre de commerce", French documents in the tests of the mandatory components.
+garantie = "garantie"
+garanties = "garanties"
+registre = "registre"
 # French words in the test that rejects the retired privacy claims in both interface languages.
 copie = "copie"
 transferts = "transferts"

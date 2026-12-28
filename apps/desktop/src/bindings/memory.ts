@@ -3,6 +3,8 @@
 // The tender, people and organisations below are fictional.
 import { z } from "zod";
 import type { Transport } from "./api";
+import { counts, isGate } from "./gates";
+import { componentName, names, readComponents } from "./sample-components";
 import {
   buildSourcePage,
   sampleAlertsDelivery,
@@ -41,6 +43,7 @@ import type {
   WorkPackPlace,
   WorkpackSummary,
 } from "./schema";
+import { bandFor } from "./schema";
 
 type WireSession = z.input<typeof Session>;
 type WireSync = z.input<typeof SyncStatus>;
@@ -240,6 +243,8 @@ function req(
     kind: "requirement",
     mandatory: true,
     pass_fail: false,
+    listed_as: null,
+    gate_ruling: null,
     condition: null,
     weight: 1000,
     confidence: "high",
@@ -322,11 +327,6 @@ function line(
   return { req_id: reqId, weight, score, reason, blocks_gate: blocks };
 }
 
-function bandForBp(bp: number, thresholds: { go_bp: number; intermediate_bp: number }) {
-  if (bp >= thresholds.go_bp) return "go" as const;
-  return bp >= thresholds.intermediate_bp ? ("intermediate" as const) : ("no_go" as const);
-}
-
 function hasValidEvidence(requirement: WireRequirement, today: string): boolean {
   return requirement.evidence.some((e) => e.expires_on === null || e.expires_on >= today);
 }
@@ -340,10 +340,10 @@ function scoreLineFor(requirement: WireRequirement, today: string): WireLine {
       return line(requirement.req_id, requirement.weight, "full", "met_with_evidence", false);
     }
     const reason = requirement.evidence.length > 0 ? "met_but_evidence_expired" : "met_without_evidence";
-    return line(requirement.req_id, requirement.weight, "zero", reason, requirement.pass_fail);
+    return line(requirement.req_id, requirement.weight, "zero", reason, isGate(requirement));
   }
   if (requirement.status === "partly_met") {
-    return line(requirement.req_id, requirement.weight, "half", "partly_met", requirement.pass_fail);
+    return line(requirement.req_id, requirement.weight, "half", "partly_met", isGate(requirement));
   }
   const reason: WireLine["reason"] =
     requirement.status === "not_met"
@@ -351,51 +351,54 @@ function scoreLineFor(requirement: WireRequirement, today: string): WireLine {
       : requirement.status === "not_found"
         ? "not_found"
         : "not_answered_yet";
-  return line(requirement.req_id, requirement.weight, "zero", reason, requirement.pass_fail);
+  return line(requirement.req_id, requirement.weight, "zero", reason, isGate(requirement));
 }
 
 function halfPoints(score: WireLine["score"]): number {
   return score === "full" ? 2 : score === "half" ? 1 : 0;
 }
 
+interface Tally {
+  earned: number;
+  possible: number;
+}
+
+const share = ({ earned, possible }: Tally) => (possible === 0 ? null : Math.floor((earned * 10_000) / possible));
+
 /** Recomputes Compliance Rail readiness across every section (mirrors kotev_readiness::Rail). */
 export function recomputeWorldReadiness(world: MemoryWorld): void {
-  const { thresholds } = world.desk.readiness;
-  let totalEarned = 0;
-  let totalPossible = 0;
-  let totalGates = 0;
+  const { readiness } = world.desk;
+  const all: Tally = { earned: 0, possible: 0 };
+  const others: Tally = { earned: 0, possible: 0 };
+  const scoreOf = (total: Tally, rest: Tally) => {
+    const [basis_points, others_basis_points] = [share(total), share(rest)];
+    const band = basis_points === null ? null : bandFor(basis_points, others_basis_points, readiness.rule);
+    return { basis_points, others_basis_points, band };
+  };
 
-  world.desk.readiness.sections = world.desk.sections.map((sec) => {
-    const liveReqs = world.desk.requirements.filter(
-      (q) => q.section_id === sec.section_id && q.superseded === null && (q.mandatory || q.pass_fail),
-    );
-    const lines = liveReqs.map((q) => scoreLineFor(q, world.today));
-    let possible = 0;
-    let earned = 0;
-    for (let i = 0; i < liveReqs.length; i += 1) {
-      const q = liveReqs[i];
-      const l = lines[i];
-      if (q?.mandatory && l) {
-        possible += l.weight * 2;
-        earned += l.weight * halfPoints(l.score);
-      }
-    }
-    const gateOpen = lines.filter((l) => l.blocks_gate).length;
-    totalEarned += earned;
-    totalPossible += possible;
-    totalGates += gateOpen;
-    const basisPoints = possible === 0 ? null : Math.floor((earned * 10_000) / possible);
-    const band = basisPoints === null ? null : bandForBp(basisPoints, thresholds);
+  readiness.sections = world.desk.sections.map((sec) => {
+    const mine: Tally = { earned: 0, possible: 0 };
+    const mineOthers: Tally = { earned: 0, possible: 0 };
+    const lines = world.desk.requirements
+      .filter((q) => q.section_id === sec.section_id && q.superseded === null && counts(q))
+      .map((q) => {
+        const scored = scoreLineFor(q, world.today);
+        for (const tally of isGate(q) ? [all, mine] : [all, mine, others, mineOthers]) {
+          tally.possible += scored.weight * 2;
+          tally.earned += scored.weight * halfPoints(scored.score);
+        }
+        return scored;
+      });
     const sectionReadiness: WireSectionReadiness = {
       section_id: sec.section_id,
-      basis_points: basisPoints,
-      band,
-      gate_open: gateOpen,
+      ...scoreOf(mine, mineOthers),
+      gate_open: lines.filter((l) => l.blocks_gate).length,
       lines,
     };
     const ws = world.sections[sec.section_id];
     if (ws) {
       ws.section = { ...sec };
+      ws.rule = readiness.rule;
       ws.readiness = structuredClone(sectionReadiness);
       ws.requirements = world.desk.requirements.filter(
         (q) => q.section_id === sec.section_id || q.shared_with.includes(sec.section_id),
@@ -404,14 +407,19 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
     return sectionReadiness;
   });
 
-  const overallBp = totalPossible === 0 ? null : Math.floor((totalEarned * 10_000) / totalPossible);
-  world.desk.readiness.basis_points = overallBp;
-  world.desk.readiness.band = overallBp === null ? null : bandForBp(overallBp, thresholds);
-  world.desk.readiness.blocked = totalGates > 0;
-  world.finalPolish.blocked = totalGates > 0;
-  world.finalPolish.open_gates = totalGates;
-  world.finalPolish.overall_basis_points = overallBp;
-  world.finalPolish.overall_band = world.desk.readiness.band;
+  const openGates = readiness.sections.reduce((sum, sec) => sum + sec.gate_open, 0);
+  Object.assign(readiness, scoreOf(all, others));
+  readiness.blocked = openGates > 0;
+  readiness.ready = !readiness.blocked && readiness.band === "go";
+  Object.assign(world.finalPolish, {
+    blocked: readiness.blocked,
+    open_gates: openGates,
+    overall_basis_points: readiness.basis_points,
+    others_basis_points: readiness.others_basis_points,
+    overall_band: readiness.band,
+    ready: readiness.ready,
+    rule: readiness.rule,
+  });
 }
 
 type Item = WireDesk["missing_items"][number];
@@ -520,17 +528,20 @@ export function sampleWorld(): MemoryWorld {
     ]),
     section(s.legal, "legal_hr_national_content", k.legal, "drafting"),
   ];
-  const thresholds = { go_bp: 9900, intermediate_bp: 6000 };
+  const rule = { kind: "overall" as const, at_least_bp: 9_000 };
   const desk: WireDesk = {
     tender: theTender,
     readiness: {
       basis_points: null,
+      others_basis_points: null,
       band: null,
       blocked: false,
+      ready: false,
       computed_at: ms("2027-02-26T08:55:00Z"),
-      thresholds,
+      rule,
       sections: [],
     },
+    rules: { components: [], not_in_tender: [], changes: [], from_last_bid: null },
     sections: allSections,
     requirements: reqs,
     missing_items: [
@@ -567,8 +578,15 @@ export function sampleWorld(): MemoryWorld {
       tender: theTender,
       section: sec,
       my_sections: [],
-      readiness: { section_id: sec.section_id, basis_points: null, band: null, gate_open: 0, lines: [] },
-      thresholds,
+      readiness: {
+        section_id: sec.section_id,
+        basis_points: null,
+        others_basis_points: null,
+        band: null,
+        gate_open: 0,
+        lines: [],
+      },
+      rule,
       requirements: reqs.filter((q) => q.section_id === sec.section_id),
       documents: docs,
       material: materialByDept[sec.department],
@@ -773,6 +791,8 @@ const NEEDS_ENROLMENT = new Set([
   "hand_over_proven_set",
   "proven_set_archive",
   "override_requirement",
+  "set_bid_rules",
+  "rule_on_gate",
   "rate_heritage_match",
   "import_evaluator_scorecards",
   "import_eval_report",
@@ -1260,9 +1280,74 @@ function handleReviewRelease(world: MemoryWorld, args: Record<string, unknown> |
   return ws;
 }
 
+/** Holds every live requirement against the list of the Authority. */
+function applyComponents(world: MemoryWorld): void {
+  const { rules, requirements } = world.desk;
+  const live = requirements.filter((req) => req.superseded === null);
+  for (const req of live) {
+    const named = rules.components.find((entered) => names(req.quote, entered));
+    req.listed_as = named === undefined ? null : componentName(named);
+  }
+  rules.not_in_tender = rules.components
+    .filter((entered) => !live.some((req) => names(req.quote, entered)))
+    .map(componentName);
+  world.finalPolish.not_in_tender = rules.not_in_tender;
+}
+
+function handleSetBidRules(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const { desk, session } = world;
+  if (session.role !== "authority") throw refusal("not_allowed");
+  const components = readComponents((args?.components ?? []) as string[]);
+  const least = Number(args?.leastBp);
+  if (components === null || !Number.isInteger(least) || least < 7_000 || least > 10_000) throw refusal("invalid");
+  const release = { kind: args?.rule === "others" ? ("others" as const) : ("overall" as const), at_least_bp: least };
+  const saved = JSON.stringify([desk.readiness.rule.kind, desk.readiness.rule.at_least_bp, desk.rules.components]);
+  // The same rules again are no change.
+  if (desk.rules.changes.length > 0 && saved === JSON.stringify([release.kind, least, components])) return desk;
+  if (!BEFORE_RELEASE.has(desk.tender.status)) throw refusal("refused");
+  desk.readiness.rule = release;
+  desk.rules.components = components;
+  desk.rules.from_last_bid = null;
+  desk.rules.changes.push({ rules: { release, components }, changed_by: session.key_id, changed_at: SAMPLE_NOW });
+  applyComponents(world);
+  recomputeWorldReadiness(world);
+  return desk;
+}
+
+/** A requirement and every later wording of its clause, the oldest first. */
+function wordingsFrom(world: MemoryWorld, reqId: string): MemoryWorld["desk"]["requirements"] {
+  const wordings: MemoryWorld["desk"]["requirements"] = [];
+  for (let next: string | null = reqId; next !== null; ) {
+    const req = world.desk.requirements.find((q) => q.req_id === next);
+    if (!req) break;
+    wordings.push(req);
+    next = req.superseded !== null && req.superseded !== "withdrawn" ? req.superseded.replaced_by : null;
+  }
+  return wordings;
+}
+
+function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const { desk, session } = world;
+  const isGateNow = args?.isGate === true;
+  const reason = String(args?.reason ?? "").trim();
+  if (session.role === "department_lead" || (session.role === "bid_manager" && !isGateNow))
+    throw refusal("not_allowed");
+  if (!reason) throw refusal("invalid");
+  if (!(isGateNow ? BEFORE_SUBMISSION : BEFORE_RELEASE).has(desk.tender.status)) throw refusal("refused");
+  const wordings = wordingsFrom(world, String(args?.reqId));
+  // A new gate goes on to the latest words of its clause.
+  const target = isGateNow ? wordings.at(-1) : wordings[0];
+  if (!target) throw refusal("not_found");
+  if (target.superseded !== null) throw refusal("refused");
+  if (session.role === "bid_manager" && wordings.some((req) => req.gate_ruling !== null)) throw refusal("not_allowed");
+  target.gate_ruling = { is_gate: isGateNow, reason, ruled_by: session.key_id, ruled_at: SAMPLE_NOW };
+  recomputeWorldReadiness(world);
+  return desk;
+}
+
 function handleReleaseBid(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
-  if (world.finalPolish.open_gates > 0 || world.finalPolish.blocked) throw refusal("refused");
+  if (!world.finalPolish.ready) throw refusal("refused");
   releaseSampleBid(world);
   world.finalPolish.bid_pack = {
     file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,
@@ -1659,6 +1744,7 @@ async function handleIngestFile(
       created_at: SAMPLE_NOW,
     });
   }
+  applyComponents(world);
   recomputeWorldReadiness(world);
   return { doc_id: docId, file_name: fileName, requirements_added: added, superseded_count: 0, pages_unreadable: 0 };
 }
@@ -2756,6 +2842,14 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       const file = chosen.get(Number(args?.fileNo));
       chosen.delete(Number(args?.fileNo));
       return handleIngestFile(world, file, amends, nextSeq);
+    },
+    set_bid_rules: (args) => {
+      checkTenderId(world, args);
+      return handleSetBidRules(world, args);
+    },
+    rule_on_gate: (args) => {
+      checkTenderId(world, args);
+      return handleRuleOnGate(world, args);
     },
     override_requirement: (args) => {
       checkTenderId(world, args);

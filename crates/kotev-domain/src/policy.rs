@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::ids::{DeviceId, KeyId, WorkpackId};
-use crate::readiness::BandThresholds;
+use crate::state::BidRules;
 use crate::tender::{NonEmptyText, Sha256Hex};
 use crate::time::{PlainDate, UtcMillis};
 
@@ -112,7 +112,6 @@ pub struct OrgPolicy {
     pub mode_b_provider: Option<ModeBProvider>,
     /// The longest each kind of dated fact may be reused, in days.
     pub freshness_days: FreshnessLimits,
-    pub bands: BandThresholds,
     /// Whether team keys see the "With authority" status line (FR-87).
     pub with_authority_status_visible: bool,
     pub retention_days_after_close: u32,
@@ -122,6 +121,9 @@ pub struct OrgPolicy {
     /// before this field existed, and `None` until the Authority names one.
     #[serde(default)]
     pub standby_device: Option<DeviceId>,
+    /// The rules the Authority set last on this PC. The next bid starts with them.
+    #[serde(default)]
+    pub bid_rules: BidRules,
 }
 
 impl Default for OrgPolicy {
@@ -131,12 +133,12 @@ impl Default for OrgPolicy {
             mode_a_lock: false,
             mode_b_provider: None,
             freshness_days: FreshnessLimits::default(),
-            bands: BandThresholds::default(),
             with_authority_status_visible: true,
             retention_days_after_close: 90,
             sms_enabled: false,
             ownership_rule: OwnershipRule::default(),
             standby_device: None,
+            bid_rules: BidRules::default(),
         }
     }
 }

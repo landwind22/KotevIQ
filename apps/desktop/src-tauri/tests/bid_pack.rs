@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 
 use common::{
-    Team, answer, docx_text, finance_section, hse_section, open_tender, pack_parts, released_text, unblock_all_gates,
+    Team, answer, docx_text, finance_section, hse_section, make_ready, open_tender, pack_parts, released_text,
 };
 use kotev_desktop::ErrorCode;
 use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish, ReviewDecided};
@@ -25,7 +25,7 @@ fn ready_tender(team: &Team) -> WorkpackId {
     lead.publish_version(wp, hse_section(), PDF).unwrap();
     answer(&team.finance_lead, wp, finance_section(), "FINANCE-TEXT", &[]);
     team.sync_all();
-    unblock_all_gates(team, wp);
+    make_ready(team, wp);
     wp
 }
 
@@ -124,7 +124,7 @@ fn fr_36_a_section_draft_that_has_not_reached_this_pc_stops_the_release() {
     let aside = team.workpack_dir.with_file_name("not synced yet");
     fs::rename(&objects, &aside).unwrap();
     team.authority.app().sync().unwrap();
-    unblock_all_gates(&team, wp);
+    make_ready(&team, wp);
 
     let authority = team.authority.app();
     assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::Unavailable);

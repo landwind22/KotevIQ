@@ -94,14 +94,20 @@
       "line": "{{clause}}: {{quote}}"
     },
     "tiles": {
-      "overall": "Overall readiness",
+      "score": {
+        "overall": "Overall readiness",
+        "others": "Readiness without the gates"
+      },
       "gates": "Open mandatory gates",
       "missing": "Missing documents",
       "published": "Sections published",
       "publishedValue": "{{published}} of {{total}}",
       "computed": "Computed {{time}}",
       "show": {
-        "overall": "Overall readiness {{value}}: show the sections behind it",
+        "score": {
+          "overall": "Overall readiness {{value}}: show the sections behind it",
+          "others": "Readiness without the gates {{value}}: show the sections behind it"
+        },
         "gates": "Open mandatory gates {{value}}: show each gate",
         "missing": "Missing documents {{value}}: show who owns each one",
         "published": "Sections published {{value}}: show each section's status"
@@ -109,7 +115,10 @@
     },
     "sections": {
       "title": "Readiness by section",
-      "caption": "Readiness by section, with the 60% and 99% band lines marked on each bar",
+      "caption": {
+        "overall": "Readiness by section, with the {{low}} and {{go}} band lines marked on each bar",
+        "others": "Readiness by section, with the {{low}} and {{go}} band lines marked on each bar. A bar leaves the gates out, unless the section has nothing else."
+      },
       "section": "Section",
       "readiness": "Readiness",
       "score": "Score",
@@ -117,7 +126,9 @@
       "explain": "{{section}} {{score}}: show the requirements behind this score",
       "gates": "Open mandatory gates: {{n}}",
       "noRequirements": "No requirements assigned",
-      "unknown": "Unknown section"
+      "unknown": "Unknown section",
+      "others": "{{score}} without the gates",
+      "onlyGates": "Only gates, so the bar shows them"
     }
   },
   "explain": {
@@ -223,7 +234,7 @@
     "dueUnknown": "Everything here is due by the client’s submission deadline. Nobody has confirmed it yet.",
     "goneOut": "This bid has gone out or is closed, so nothing here is due any more.",
     "unmetRequirement": "Unmet requirement (no missing document logged yet)",
-    "scoreImpact": "+{{pct}} score impact"
+    "scoreImpact": "+{{pct}} on the score of all requirements"
   },
   "workspace": {
     "title": "{{section}} section",
@@ -312,7 +323,10 @@
   "readiness": {
     "title": "Readiness detail",
     "trendTitle": "Readiness over time",
-    "trendCaption": "Readiness percentages over time, with lines at 60% and 99%",
+    "trendCaption": {
+      "overall": "Score of all requirements over time, with lines at {{low}} and {{go}}",
+      "others": "Score without the gates over time, with lines at {{low}} and {{go}}"
+    },
     "trendEmpty": "No history yet.",
     "trendGateOpen_one": "{{n}} open gate",
     "trendGateOpen_other": "{{n}} open gates",
@@ -388,7 +402,7 @@
     },
     "advisoryHistoryCi": "{{rate}} won, from {{n}} past tenders (likely between {{low}} and {{high}})",
     "advisoryHistorySuppressed": "Shown after 5 past tenders. There are {{n}} so far.",
-    "advisoryCounterfactuals": "What would raise the score most",
+    "advisoryCounterfactuals": "What would raise the score of all requirements most",
     "expiringTitle": "Evidence that expires soon",
     "expiringEmpty": "No attached evidence expires within 30 days or before the submission deadline.",
     "expiringDays": "Expires {{date}} ({{days}} d)",
@@ -436,6 +450,81 @@
       "past": "This time has passed. Choose a later one.",
       "afterDeadline": "A milestone has to come before the submission deadline.",
       "failed": "The milestone was not saved. Sync, then try again."
+    },
+    "rules": {
+      "title": "Rules of this bid",
+      "ready": "Ready for release",
+      "notReady": "Not ready for release",
+      "now": {
+        "overall": "This bid is ready when every mandatory gate is closed and all its requirements together score at least {{least}}.",
+        "others": "This bid is ready when every mandatory gate is closed and the other requirements score at least {{least}}."
+      },
+      "figure": {
+        "gates": "Open mandatory gates",
+        "whole": "Score of all requirements",
+        "others": "Score without the gates"
+      },
+      "noComponents": "No component is on the list of this bid. The words of the tender make a mandatory gate, and so does a person who makes one by hand.",
+      "listed": "Mandatory for this bid: {{names}}.",
+      "fromLastBid": {
+        "draft": "Nobody has set the rules of this bid yet. The form below starts with those of your last bid. They count here once you save them or confirm the deadline.",
+        "open": "Nobody has set the rules of this bid yet. The form below starts with those of your last bid. They count here once you save them."
+      },
+      "notInTender": "No requirement that KotevIQ read from this tender names {{names}}. Look for it in the tender documents by hand. If the tender calls it something else, add those words to its line on the list, after a semicolon.",
+      "change": "Change the rules",
+      "history": "Who changed the rules",
+      "choose": "When may the bid be released?",
+      "option": {
+        "overall": "Every gate is closed, and all requirements together reach the least score",
+        "others": "Every gate is closed, and the other requirements reach the least score"
+      },
+      "least": "Least score, in percent",
+      "leastHint": "From 70 to 100.",
+      "components": "Components that the bid cannot do without",
+      "componentsHint": "One on each line. A clause that names one becomes a mandatory gate. Add other words for the same thing after semicolons, for example: Bid bond; bid security.",
+      "save": "Save the rules",
+      "saved": "The rules are saved. The next bid starts with them too.",
+      "savedEarlier": "The rules are saved as they were when you pressed the button. What you changed since then is not saved yet.",
+      "invalid": "The rules were not saved. Give a score from 70 to 100 and at most 100 components. Each needs a name, and 300 characters at most.",
+      "failed": "The rules were not saved. Sync, then try again."
+    },
+    "gates": {
+      "title": "Mandatory gates",
+      "count": "{{open}} open of {{total}}",
+      "none": "No clause is a mandatory gate yet.",
+      "column": {
+        "clause": "Clause",
+        "why": "Why it is a gate",
+        "owner": "Owner",
+        "state": "State"
+      },
+      "why": {
+        "tender": "The tender says that failing it loses the bid.",
+        "listed": "The clause names “{{name}}”, which is on the list of this bid.",
+        "byHand": "{{person}} made it a gate on {{at}}: {{reason}}",
+        "takenAway": "{{person}} said on {{at}} that it is not a gate: {{reason}}"
+      },
+      "state": {
+        "open": "Open",
+        "closed": "Closed",
+        "takenAway": "Not a gate"
+      },
+      "reason": "Your reason",
+      "failed": "Nothing was changed. Sync, then try again.",
+      "add": {
+        "open": "Make a requirement a gate",
+        "body": "An open gate keeps the bid from being released, whatever its score.",
+        "which": "Every requirement that is not a gate.",
+        "save": "Make it a gate",
+        "done": "Clause {{clause}} is now a mandatory gate."
+      },
+      "remove": {
+        "open": "Say that a requirement is not a gate",
+        "body": "The bid can then be released without it. Your name and your reason stay in this list.",
+        "which": "Every mandatory gate.",
+        "save": "Take the gate away",
+        "done": "Clause {{clause}} is no longer a mandatory gate."
+      }
     }
   },
   "polish": {
@@ -558,7 +647,7 @@
     },
     "releaseSection": "Release the bid",
     "releaseBlocked": "Open mandatory gates: {{n}}. Close them all before you release the bid.",
-    "releaseReady": "All mandatory gates are closed. Review accepted changes carefully before releasing the final bid pack.",
+    "releaseReady": "All mandatory gates are closed and the score is high enough. Review accepted changes carefully before releasing the final bid pack.",
     "releaseButton": "Approve & Release bid",
     "releaseFailed": "The bid was not released. Check for open gates, then try again.",
     "releaseUnavailable": "The bid pack was not put together, so nothing was released. Sync to get every section draft, then try again.",
@@ -579,7 +668,13 @@
       "saved": "Saved as {{file}}.",
       "failed": "The bid pack was not saved. Choose another folder and try again.",
       "elsewhere": "The bid pack is on the PC that released the bid. Open KotevIQ on that PC to save it."
-    }
+    },
+    "releaseUnscored": "No requirement is scored yet, so the bid cannot be released.",
+    "releaseBelow": {
+      "overall": "All mandatory gates are closed. All requirements together score {{score}}, and the rules of this bid ask for {{least}}.",
+      "others": "All mandatory gates are closed. The other requirements score {{score}}, and the rules of this bid ask for {{least}}."
+    },
+    "releaseNotInTender": "No requirement that KotevIQ read from this tender names {{names}}. The list of this bid says that the bid cannot do without it. Look for it in the tender documents before you release."
   },
   "alerts": {
     "title": "Alerts and reminders",

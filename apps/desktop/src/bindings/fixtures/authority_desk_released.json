@@ -26,13 +26,16 @@
     "created_at": 1801472400000
   },
   "readiness": {
-    "basis_points": 8000,
-    "band": "intermediate",
+    "basis_points": 10000,
+    "others_basis_points": 10000,
+    "band": "go",
     "blocked": false,
+    "ready": true,
     "sections": [
       {
         "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
         "basis_points": 10000,
+        "others_basis_points": 10000,
         "band": "go",
         "gate_open": 0,
         "lines": [
@@ -61,8 +64,9 @@
       },
       {
         "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
-        "basis_points": 5000,
-        "band": "no_go",
+        "basis_points": 10000,
+        "others_basis_points": 10000,
+        "band": "go",
         "gate_open": 0,
         "lines": [
           {
@@ -75,18 +79,24 @@
           {
             "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
             "weight": 1000,
-            "score": "zero",
-            "reason": "not_answered_yet",
+            "score": "full",
+            "reason": "met_by_authority_reason",
             "blocks_gate": false
           }
         ]
       }
     ],
     "computed_at": 1801569600000,
-    "thresholds": {
-      "go_bp": 9900,
-      "intermediate_bp": 6000
+    "rule": {
+      "kind": "overall",
+      "at_least_bp": 9000
     }
+  },
+  "rules": {
+    "components": [],
+    "not_in_tender": [],
+    "changes": [],
+    "from_last_bid": null
   },
   "sections": [
     {
@@ -124,6 +134,8 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": true,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
@@ -144,6 +156,8 @@
       "kind": "returnable_document",
       "mandatory": true,
       "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
@@ -172,6 +186,8 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
@@ -200,6 +216,8 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": true,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
@@ -220,11 +238,13 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": false,
+      "listed_as": null,
+      "gate_ruling": null,
       "condition": null,
       "weight": 1000,
       "confidence": "medium",
-      "status": "assigned",
-      "override_reason": null,
+      "status": "met",
+      "override_reason": "Verified against signed original on file",
       "evidence": [],
       "superseded": null,
       "extracted_at": 1801472400000

@@ -20,7 +20,6 @@ use kotev_domain::event::{
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::{VersionId, WorkpackId};
-use kotev_domain::readiness::BandThresholds;
 use kotev_domain::tender::Outcome;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{InAppAlert, NewMatchRating, SHREDDED, Store, SuccessLogEntry, TenderOutcome};
@@ -69,7 +68,7 @@ fn keep_a_page(store: &Store, world: &World, fold: &Fold) -> PortResult<()> {
         new_events: &[],
         upload: false,
         fold,
-        readiness: &common::Rail.compute(&fold.state, BandThresholds::default(), now()),
+        readiness: &common::Rail.compute(&fold.state, now()),
         audit: &[],
         held_at: now(),
         pages: Some(TenderPages {
@@ -286,7 +285,7 @@ fn a_tombstoned_work_pack_refuses_new_events_at_the_store_itself() {
     pc.receive(world.workpack_id, vec![shredded]).unwrap();
 
     let fold = world.fold();
-    let readiness = ReadinessCalculator::compute(&common::Rail, &fold.state, BandThresholds::default(), now());
+    let readiness = ReadinessCalculator::compute(&common::Rail, &fold.state, now());
     let commit = Commit {
         workpack_id: world.workpack_id,
         new_events: &world.events[..1],

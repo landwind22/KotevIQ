@@ -65,6 +65,8 @@ permissions = [
   "allow-hand-over-proven-set",
   "allow-proven-set-archive",
   "allow-override-requirement",
+  "allow-set-bid-rules",
+  "allow-rule-on-gate",
   "allow-rate-heritage-match",
   "allow-import-evaluator-scorecards",
   "allow-import-eval-report",

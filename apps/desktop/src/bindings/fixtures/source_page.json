@@ -16,24 +16,24 @@
       "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
       "clause_ref": "6.1",
       "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
-      "mandatory": true,
-      "pass_fail": true,
+      "counts": true,
+      "is_gate": true,
       "status": "partly_met"
     },
     {
       "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
       "clause_ref": "6.2",
       "quote": "The bidder shall submit a project HSE plan covering emergency response.",
-      "mandatory": true,
-      "pass_fail": false,
+      "counts": true,
+      "is_gate": false,
       "status": "met"
     },
     {
       "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
       "clause_ref": "6.3",
       "quote": "The bidder shall state lost time injury statistics for the last five years.",
-      "mandatory": true,
-      "pass_fail": false,
+      "counts": true,
+      "is_gate": false,
       "status": "met"
     }
   ],

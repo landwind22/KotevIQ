@@ -56,7 +56,7 @@ const MAX_GAP: usize = 3;
 const FRAMING_ACRONYMS: &[&str] = &["rfp", "itt", "rfq", "itb"];
 
 /// The content words of `text` in reading order, stemmed: what the confidence rule compares.
-fn content_words(text: &str) -> Vec<String> {
+pub(crate) fn content_words(text: &str) -> Vec<String> {
     words(text).into_iter().filter(|w| !VOCABULARY.stopwords.contains(w.as_str())).map(|w| stem(&w)).collect()
 }
 

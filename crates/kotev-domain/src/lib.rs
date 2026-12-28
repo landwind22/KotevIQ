@@ -13,6 +13,7 @@ pub mod audit;
 pub mod error;
 pub mod event;
 pub mod fold;
+pub mod gates;
 pub mod ids;
 pub mod names;
 pub mod notification;

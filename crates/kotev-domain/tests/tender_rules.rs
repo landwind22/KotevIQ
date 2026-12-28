@@ -6,13 +6,15 @@ use std::collections::BTreeSet;
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, ImportedForPolish, KeyEpochRotated,
-    ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived,
-    OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
-    SectionReassigned, ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
+    BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, GateRuled, ImportedForPolish,
+    KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved,
+    MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted,
+    ReviewDecided, SectionReassigned, ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Rejection;
+use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{EventId, MissingItemId, ReqId};
+use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::tender::{
     DocKind, MissingItemStatus, Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession,
     TenderStatus,
@@ -384,6 +386,114 @@ fn c_10_from_the_import_on_only_the_authority_moves_a_section_so_no_bid_manager_
     // The Authority still can: a lead who left must not hold the release up.
     w.write(w.authority, to(w.hse_section, w.finance_lead));
     w.write(w.finance_lead, review(w.hse_section));
+}
+
+#[test]
+fn c_10_only_the_authority_sets_the_rules_of_a_bid_and_takes_a_gate_away() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let rules = |list: &[&str]| {
+        let components = MandatoryComponents::new(list.iter().copied()).unwrap();
+        EventBody::BidRulesSet(BidRulesSet { release: ReleaseRule::default(), components })
+    };
+    let rule = |is_gate| EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate, reason: text("Clause 4 says so") });
+    for key in [w.hse_lead, w.bid_manager] {
+        assert_eq!(w.try_write(key, rules(&[])), Err(DomainError::NotAllowed));
+        assert_eq!(w.try_write(key, rule(false)), Err(DomainError::NotAllowed));
+    }
+    assert_eq!(w.try_write(w.hse_lead, rule(true)), Err(DomainError::NotAllowed));
+
+    w.write(w.bid_manager, rule(true));
+    let ruling = w.state().requirements[&hse_req].gate_ruling.clone().unwrap();
+    assert_eq!((ruling.is_gate, ruling.ruled_by, ruling.reason), (true, w.bid_manager, text("Clause 4 says so")));
+    w.write(w.authority, rules(&["Valid certificate"]));
+    w.write(w.authority, rule(false));
+    let req = w.state().requirements[&hse_req].clone();
+    assert!(req.listed_as.is_some() && !req.is_gate(), "the ruling stands above the list");
+    let undone = w.try_write(w.bid_manager, rule(true));
+    assert_eq!(undone, Err(DomainError::NotAllowed), "the Bid Manager does not undo a ruling of the Authority");
+    assert_eq!(w.state().rule_changes[0].changed_by, w.authority);
+}
+
+#[test]
+fn fr_41_a_gate_by_hand_stays_one_when_an_addendum_words_its_clause_anew() {
+    for (is_gate, by) in [(true, "bid manager"), (false, "authority")] {
+        let (mut w, hse_req, _) = two_section_tender();
+        let author = if is_gate { w.bid_manager } else { w.authority };
+        w.write(author, EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate, reason: text("Site visit") }));
+        let doc_id = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+        let replacement = w.new_requirement(ReqSpec::weighted(w.hse_section, 2_000));
+        let new_id = replacement.req_id;
+        let extracted = RequirementsExtracted {
+            doc_id,
+            requirements: vec![replacement],
+            superseded: vec![Superseded { req_id: hse_req, by: Supersession::ReplacedBy(new_id) }],
+        };
+        w.write(w.bid_manager, EventBody::RequirementsExtracted(extracted));
+        let kept = w.state().requirements[&new_id].gate_ruling.clone();
+        assert_eq!(kept.map(|ruling| ruling.ruled_by), is_gate.then_some(author), "ruled by the {by}");
+    }
+}
+
+/// The Bid Manager makes the gate on one PC while two addenda word the clause anew on another. No PC may lose it.
+#[test]
+fn fr_41_a_gate_made_on_words_that_an_addendum_replaced_meanwhile_goes_on_to_the_new_ones() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let mut latest = hse_req;
+    for addendum_no in 1..=2 {
+        let doc_id = w.add_document(DocKind::Addendum { addendum_no }, 6);
+        let replacement = w.new_requirement(ReqSpec::weighted(w.hse_section, 2_000));
+        let by = Supersession::ReplacedBy(replacement.req_id);
+        let superseded = vec![Superseded { req_id: std::mem::replace(&mut latest, replacement.req_id), by }];
+        let extracted = RequirementsExtracted { doc_id, requirements: vec![replacement], superseded };
+        w.write(w.authority, EventBody::RequirementsExtracted(extracted));
+    }
+    let rule = |is_gate| EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate, reason: text("Site visit") });
+    w.write(w.bid_manager, rule(true));
+    assert_eq!(w.state().requirements[&latest].gate_ruling.as_ref().unwrap().ruled_by, w.bid_manager);
+    assert_eq!(w.state().requirements[&hse_req].gate_ruling, None);
+    // The new words may ask for what the old ones did not, so nobody takes a gate away without having read them.
+    assert_eq!(w.try_write(w.authority, rule(false)), Err(DomainError::Superseded));
+}
+
+/// The Authority said that the clause is no gate, and read an addendum. The Bid Manager had heard of neither.
+#[test]
+fn fr_41_a_late_gate_does_not_get_around_what_the_authority_decided_before_the_addendum() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let rule = |req_id, is_gate| EventBody::GateRuled(GateRuled { req_id, is_gate, reason: text("Site visit") });
+    w.write(w.authority, rule(hse_req, false));
+    let doc_id = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    let replacement = w.new_requirement(ReqSpec::weighted(w.hse_section, 2_000));
+    let new_id = replacement.req_id;
+    let superseded = vec![Superseded { req_id: hse_req, by: Supersession::ReplacedBy(new_id) }];
+    let extracted = RequirementsExtracted { doc_id, requirements: vec![replacement], superseded };
+    w.write(w.authority, EventBody::RequirementsExtracted(extracted));
+    assert_eq!(w.try_write(w.bid_manager, rule(hse_req, true)), Err(DomainError::NotAllowed));
+    assert_eq!(w.state().requirements[&new_id].gate_ruling, None);
+    // Whoever has read the new words may make them a gate.
+    w.write(w.bid_manager, rule(new_id, true));
+    assert!(w.state().requirements[&new_id].is_gate());
+}
+
+#[test]
+fn fr_41_a_released_bid_keeps_its_rules_and_takes_a_gate_that_somebody_added_meanwhile() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, NotMet, vec![])]).unwrap();
+    w.import_for_polish();
+    let approval = w.approval_body(w.state().requirements.keys().copied().collect());
+    let approval_id = approval.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    let rules = BidRulesSet { release: ReleaseRule::default(), components: MandatoryComponents::default() };
+    let ruling = |is_gate| EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate, reason: text("late") });
+    for body in [EventBody::BidRulesSet(rules), ruling(false)] {
+        assert_eq!(w.try_write(w.authority, body), Err(DomainError::WrongTenderState));
+    }
+
+    // The Bid Manager made this gate on another PC while the Authority released the bid.
+    w.write(w.bid_manager, ruling(true));
+    let sent_back = ReviewDecided { approval_id, section_id: w.hse_section, decision: ReviewDecision::Corrected };
+    w.write(w.hse_lead, EventBody::ReviewDecided(sent_back));
+    assert_eq!(status(&w), TenderStatus::Open);
+    assert!(w.state().requirements[&hse_req].is_gate(), "the gate stands in the next round");
 }
 
 #[test]

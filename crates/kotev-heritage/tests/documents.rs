@@ -66,6 +66,8 @@ fn requirement(clause: Option<&str>, quote: &str) -> Requirement {
         kind: RequirementKind::ReturnableDocument,
         mandatory: true,
         pass_fail: true,
+        listed_as: None,
+        gate_ruling: None,
         condition: None,
         weight: Weight::ONE,
         confidence: Some(Confidence::High),

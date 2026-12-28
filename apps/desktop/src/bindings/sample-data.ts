@@ -3,6 +3,7 @@
 // All organisations, people, tenders and numbers are fictional; CPU benchmark rows mirror the
 // verified local runs recorded in governance/ai_risk_manifest.yaml.
 import type { z } from "zod";
+import { counts, isGate } from "./gates";
 import type {
   AlertsDelivery,
   Department,
@@ -22,6 +23,7 @@ type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
 type WireMaterial = z.input<typeof SectionWorkspace>["material"][number];
 type WireDocument = z.input<typeof SectionWorkspace>["documents"][number];
+type WireRequirement = z.input<typeof SectionWorkspace>["requirements"][number];
 
 const id = (n: number) => `01900000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
 const hash = (byte: string) => byte.repeat(32);
@@ -621,7 +623,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       historical_win_ci_high_bp: null,
       dimensions: [
         { code: "gate_compliance", status: "critical", value_bp: null, detail_count: 2 },
-        { code: "readiness_score", status: "caution", value_bp: 6470, detail_count: 9900 },
+        { code: "readiness_score", status: "caution", value_bp: 6470, detail_count: 9_000 },
         { code: "schedule_margin", status: "caution", value_bp: null, detail_count: 12 },
         { code: "evidence_freshness", status: "critical", value_bp: null, detail_count: 1 },
         { code: "historical_win_rate", status: "insufficient_data", value_bp: null, detail_count: 1 },
@@ -661,7 +663,11 @@ export function sampleFinalPolish(
     blocked: true,
     open_gates: 2,
     overall_basis_points: 6470,
+    others_basis_points: null,
     overall_band: "intermediate",
+    ready: false,
+    rule: { kind: "overall", at_least_bp: 9_000 },
+    not_in_tender: [],
     suggestions: [
       {
         suggestion_id: sg.routeSurvey,
@@ -1268,16 +1274,7 @@ export function samplePilotMetrics(): WirePilotMetrics {
 export function buildSourcePage(
   doc: WireDocument,
   page: number,
-  requirements: readonly {
-    req_id: string;
-    doc_id: string;
-    page: number;
-    clause_ref: string | null;
-    quote: string;
-    mandatory: boolean;
-    pass_fail: boolean;
-    status: SourcePage["clauses"][number]["status"];
-  }[],
+  requirements: readonly WireRequirement[],
 ): WireSourcePage {
   const clauses = requirements
     .filter((r) => r.doc_id === doc.doc_id && r.page === page)
@@ -1285,8 +1282,8 @@ export function buildSourcePage(
       req_id: r.req_id,
       clause_ref: r.clause_ref,
       quote: r.quote,
-      mandatory: r.mandatory,
-      pass_fail: r.pass_fail,
+      counts: counts(r),
+      is_gate: isGate(r),
       status: r.status,
     }));
   const header = `${doc.file_name} — Page ${page}`;
@@ -1296,7 +1293,7 @@ export function buildSourcePage(
           .map(
             (c) =>
               `Clause ${c.clause_ref ?? "—"}: "${c.quote}"\n` +
-              (c.pass_fail
+              (c.is_gate
                 ? "Compliance note: Mandatory pass/fail evaluation gate. Failure to enclose valid, unexpired documentary evidence results in automatic bid disqualification."
                 : "Compliance note: Weighted technical or commercial evaluation requirement scored by the Employer's tender board."),
           )

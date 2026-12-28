@@ -221,10 +221,12 @@ impl App {
         let at = UtcMillis::new(deadline_ms).map_err(|_| INVALID)?;
         let zone = TzName::parse(tz).map_err(|_| INVALID)?;
         let deadline = Deadline { at, tz: zone };
+        self.actor_after_first_pull(tender_id)?;
         let state = self.service.view(tender_id)?.state;
         let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
         if tender.confirmed.is_none() {
             let method = NonEmptyText::new(submission_method).map_err(|_| INVALID)?;
+            self.start_with_the_last_rules(tender_id)?;
             self.execute(
                 tender_id,
                 EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: method }),
