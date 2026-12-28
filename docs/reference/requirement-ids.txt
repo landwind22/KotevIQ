@@ -68,6 +68,8 @@ FR-103
 FR-104
 FR-105
 FR-106
+# Item 7 of the client's "Proposed Refinements and Clarifications" (28 Dec 2026).
+FR-107
 
 # Use cases
 UC-01

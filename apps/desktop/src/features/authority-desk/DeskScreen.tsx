@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { decidingScore } from "../../bindings/gates";
 import type { AuthorityDesk, TenderId } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
+import { OpenDoubtsNotice } from "../../shared/doubts";
 import { asLanguage, formatCount, formatPercent, formatRecent } from "../../shared/i18n/format";
 import { openItems } from "../../shared/missing-items";
 import { SentBackNotice } from "../../shared/release-reviews";
@@ -190,6 +191,7 @@ export function DeskScreen({ tenderId }: { tenderId: TenderId }) {
       <Countdown deadline={tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
       <SentBackNotice desk={desk} />
       {desk.readiness.blocked && <BlockedBanner desk={desk} />}
+      <OpenDoubtsNotice desk={desk} />
       <Tiles desk={desk} />
       <div className="grid grid-cols-1 gap-[var(--grid-gap)] xl:grid-cols-[3fr_2fr]">
         <Panel id={TARGET.sections} tabIndex={-1} title={t("desk.sections.title")}>

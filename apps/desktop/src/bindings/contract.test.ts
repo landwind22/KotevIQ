@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import { type Api, ContractError, CoreRefusal, createApi } from "./api";
 import { ids, leadWorld, type MemoryWorld, memoryCore, sampleWorld, unenrolledWorld } from "./memory";
+import { buildScenarioWorld } from "./sample-scenarios";
 import {
   AlertsDelivery,
   AppLockStatus,
@@ -80,7 +81,14 @@ describe("the bindings contract", () => {
     const world = sampleWorld();
     world.desk.readiness.ready = true;
     const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
-    expect(error.issues.map((i) => i.message)).toEqual(["ready disagrees with the gates and the band"]);
+    expect(error.issues.map((i) => i.message)).toEqual(["ready disagrees with the gates, the doubts and the band"]);
+  });
+
+  it("fr_107_refuses_a_bid_that_is_ready_with_an_open_flag_on_the_work_of_the_ai", async () => {
+    const { world } = buildScenarioWorld("ready_go", "authority");
+    world.desk.readiness.open_doubts = 1;
+    const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
+    expect(error.issues.map((i) => i.message)).toEqual(["ready disagrees with the gates, the doubts and the band"]);
   });
 
   it("fr_40_refuses_a_band_without_a_score", async () => {

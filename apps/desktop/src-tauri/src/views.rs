@@ -21,7 +21,7 @@ use kotev_domain::readiness::{Band, ReleaseRule, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Origin, SuggestionSource};
 use kotev_domain::tender::{
-    Channel, DocKind, EvidenceForm, MissingItem, NonEmptyText, PageNo, ReadabilityReport, Requirement,
+    Channel, DocKind, Doubt, EvidenceForm, MissingItem, NonEmptyText, PageNo, ReadabilityReport, Requirement,
     RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
@@ -138,6 +138,7 @@ pub struct ReadinessView {
     pub others_basis_points: Option<u16>,
     pub band: Option<Band>,
     pub blocked: bool,
+    pub open_doubts: u32,
     /// Whether the bid may be released.
     pub ready: bool,
     pub sections: Vec<SectionReadinessView>,
@@ -152,6 +153,7 @@ impl ReadinessView {
             others_basis_points: readiness.score.others.basis_points(),
             band: readiness.band,
             blocked: readiness.blocked,
+            open_doubts: readiness.open_doubts,
             ready: readiness.is_ready(),
             sections: readiness
                 .sections
@@ -181,6 +183,8 @@ pub struct AuthorityDeskView {
     pub requirements: Vec<Requirement>,
     pub missing_items: Vec<MissingItem>,
     pub key_holders: Vec<KeyHolder>,
+    /// What somebody called wrong in the AI's work, the settled ones included (FR-107).
+    pub doubts: Vec<Doubt>,
     /// None before the first release.
     pub release: Option<ReleaseReviewsView>,
 }
@@ -205,6 +209,8 @@ pub struct SectionWorkspaceView {
     pub material: Vec<Material>,
     /// The items of this section's own requirements, the closed ones included.
     pub missing_items: Vec<MissingItem>,
+    /// The open doubts about this section's requirements, so that nobody answers words that may be wrong.
+    pub doubts: Vec<Doubt>,
     /// None before the first release.
     pub release: Option<OwnReleaseView>,
 }
@@ -244,7 +250,9 @@ pub struct SourcePageView {
     pub total_pages: Option<u32>,
     pub readability: ReadabilityReport,
     pub clauses: Vec<SourceClauseView>,
-    pub page_excerpt: NonEmptyText,
+    /// The words of the page itself, against which a reading of the AI can be checked. `None` on a PC that did not read
+    /// the file, and for a lead, whose view of a page stops at the own clauses (C-11).
+    pub page_text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -354,6 +362,7 @@ pub struct FinalPolishView {
     pub round: u32,
     pub blocked: bool,
     pub open_gates: u32,
+    pub open_doubts: u32,
     pub overall_basis_points: Option<u16>,
     pub others_basis_points: Option<u16>,
     pub overall_band: Option<Band>,
@@ -575,6 +584,7 @@ impl App {
             requirements: state.requirements.values().cloned().collect(),
             missing_items: state.missing_items.values().cloned().collect(),
             key_holders: self.key_holders(&state)?,
+            doubts: state.doubts.values().cloned().collect(),
             release: release_reviews(&state),
         })
     }
@@ -600,6 +610,7 @@ impl App {
         let own_req =
             |req_id| state.requirements.get(req_id).is_some_and(|r: &Requirement| r.section_id == section.section_id);
         let missing_items = state.missing_items.values().filter(|item| own_req(&item.req_id)).cloned().collect();
+        let doubts = state.open_doubts().filter(|doubt| own_req(&doubt.req_id)).cloned().collect();
         let my_sections = owned_sections(&state, key_id)
             .map(|s| OwnedSectionView { section_id: s.section_id, department: s.department })
             .collect();
@@ -631,6 +642,7 @@ impl App {
             documents,
             material: Vec::new(),
             missing_items,
+            doubts,
         })
     }
 
@@ -681,7 +693,9 @@ impl App {
             .requirements
             .values()
             .filter(|r| {
-                r.doc_id == doc_id && r.page == page && allowed_reqs.as_ref().is_none_or(|ids| ids.contains(&r.req_id))
+                r.is_live()
+                    && (r.doc_id, r.page) == (doc_id, page)
+                    && allowed_reqs.as_ref().is_none_or(|ids| ids.contains(&r.req_id))
             })
             .map(|r| SourceClauseView {
                 req_id: r.req_id,
@@ -692,18 +706,7 @@ impl App {
                 status: r.status,
             })
             .collect();
-        let excerpt = if clauses.is_empty() {
-            format!("Page {} of {} (SHA-256 {}…)", page.get(), document.file_name, &document.sha256.as_str()[..12])
-        } else {
-            clauses
-                .iter()
-                .map(|c| {
-                    let prefix = c.clause_ref.as_deref().unwrap_or("Clause");
-                    format!("{prefix}: {}", c.quote)
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        };
+        let page_text = if actor.runs_the_bid() { self.store.tender_page(doc_id, page)? } else { None };
         let kind = match document.kind {
             DocKind::Main => "main",
             DocKind::Annex => "annex",
@@ -718,7 +721,7 @@ impl App {
             total_pages: document.pages,
             readability: document.readability,
             clauses,
-            page_excerpt: non_empty(&excerpt)?,
+            page_text,
         })
     }
 
@@ -849,6 +852,7 @@ impl App {
             round: polish_round(&state),
             blocked: readiness.blocked,
             open_gates,
+            open_doubts: readiness.open_doubts,
             overall_basis_points: readiness.basis_points,
             others_basis_points: readiness.others_basis_points,
             overall_band: readiness.band,
@@ -900,6 +904,9 @@ impl App {
         if accepted && (item.sources.is_empty() || !item.checks.all_passed()) {
             return Err(REFUSED);
         }
+        if state.found_wrong(item.req_id, &item.text) {
+            return Err(REFUSED);
+        }
         if accepted && no_proof(item, &self.whose_files(&own_files(item).collect())?).is_some() {
             return Err(REFUSED);
         }
@@ -912,14 +919,19 @@ impl App {
         self.final_polish(tender_id)
     }
 
-    /// The accepted texts that go into the bid. One for a clause that an addendum replaced stays out.
+    /// The accepted texts that go into the bid. One for a clause that an addendum replaced stays out, and so does
+    /// one that the Authority struck.
     fn accepted_texts(
         &self,
         tender_id: WorkpackId,
         state: &TenderState,
     ) -> Result<Vec<kotev_store::StoredSuggestion>, CommandError> {
         let mut stored = self.store.suggestions_for_tender(tender_id)?;
-        stored.retain(|s| s.decision == SuggestionDecision::Accepted && clause_stands(state, s.req_id));
+        stored.retain(|s| {
+            s.decision == SuggestionDecision::Accepted
+                && clause_stands(state, s.req_id)
+                && !state.found_wrong(s.req_id, &s.text)
+        });
         Ok(stored)
     }
 
@@ -1620,6 +1632,7 @@ fn build_suggestion_view(
     let no_proof = no_proof(&item, whose);
     let view_state = match item.decision {
         _ if !req.is_live() => "clause_replaced",
+        _ if state.found_wrong(item.req_id, &item.text) => "found_wrong",
         SuggestionDecision::Accepted if released => "released",
         SuggestionDecision::Accepted => "accepted",
         SuggestionDecision::Rejected => "rejected",

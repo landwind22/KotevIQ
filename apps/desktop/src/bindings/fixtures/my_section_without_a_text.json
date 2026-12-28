@@ -85,6 +85,7 @@
       "kind": "returnable_document",
       "mandatory": true,
       "pass_fail": false,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -115,6 +116,7 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": false,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -153,6 +155,7 @@
   ],
   "material": [],
   "missing_items": [],
+  "doubts": [],
   "release": {
     "approval_id": "01a0c45f-ae4a-724a-8000-0000000f424a",
     "round": 2,

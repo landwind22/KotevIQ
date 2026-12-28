@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use common::{
-    NextTime, Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender,
+    NextTime, Pc, Team, answer, finance_section, gate, hse_section, make_ready, open_tender, propose_text,
     released_text, requirements_of, started_with,
 };
 use kotev_desktop::change_trace::{ChangeTraceView, LeadPassage, TracedChangeView, TracedWhat};
@@ -19,35 +19,15 @@ use kotev_domain::event::{
 };
 use kotev_domain::ids::{DocId, ReqId, SectionId, SuggestionId, WorkpackId};
 use kotev_domain::org::Department;
-use kotev_domain::suggestion::{Checks, Insertion, Origin, Suggestion, SuggestionSource};
+use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, RequirementStatus, Supersession, TenderStatus};
-use kotev_testkit::fixtures::{date, id, sha, text, ts};
+use kotev_testkit::fixtures::{id, sha, text, ts};
 
 const INSERTED: &str = "We hold ISO 45001 certificate HS-4471.";
 const WHY: &str = "The draft names no certificate number";
 
-/// A text for the ISO 45001 clause that passed the checks and waits for the Authority.
 fn propose(authority: &Pc, wp: WorkpackId, req_id: ReqId, suggestion_id: SuggestionId) {
-    let mut suggestion = Suggestion::propose(
-        suggestion_id,
-        req_id,
-        1,
-        text(INSERTED),
-        text("Clause 6.1"),
-        Origin::OwnRecord,
-        vec![SuggestionSource {
-            source_ref: indexed_certificate(authority),
-            page: Some(PageNo::MIN),
-            doc_date: Some(date("2027-02-01")),
-            stale: false,
-            title: Some(text("iso-45001.txt")),
-            passage: Some(text("Certificate HS-4471")),
-        }],
-    );
-    suggestion
-        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
-        .unwrap();
-    authority.app().save_suggestion(wp, &suggestion).unwrap();
+    propose_text(authority, wp, req_id, suggestion_id, INSERTED);
 }
 
 /// As the app publishes a draft: without a word about the status of any clause.

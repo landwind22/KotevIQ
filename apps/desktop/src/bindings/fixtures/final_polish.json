@@ -5,6 +5,7 @@
   "round": 1,
   "blocked": true,
   "open_gates": 2,
+  "open_doubts": 0,
   "overall_basis_points": 5000,
   "others_basis_points": 6666,
   "overall_band": "no_go",

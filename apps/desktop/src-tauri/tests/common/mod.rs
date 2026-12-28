@@ -19,15 +19,16 @@ use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, RequirementOverridden, SectionSeed,
     TenderCreated,
 };
-use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, KeyId, ReqId, SectionId, SuggestionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Package, Role};
+use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{
     DocKind, NonEmptyText, PageNo, ReadabilityReport, Requirement, RequirementStatus, Score, Sha256Hex,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fakes::{ManualClock, SeqIds};
-use kotev_testkit::fixtures::{evidence, id, sha, text, ts, tz};
+use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts, tz};
 use tempfile::TempDir;
 
 /// A clock that does one thing the next time that somebody asks it for the time. So a test can put something in the
@@ -435,7 +436,11 @@ pub fn docx_text(bytes: &[u8]) -> String {
 
 /// The text of the bid document in the first release.
 pub fn released_text(app: &App, wp: WorkpackId) -> String {
-    let stored = app.release_file(wp, 1).unwrap().unwrap();
+    released_text_of(app, wp, 1)
+}
+
+pub fn released_text_of(app: &App, wp: WorkpackId, round: u32) -> String {
+    let stored = app.release_file(wp, round).unwrap().unwrap();
     let (name, bytes) = pack_parts(&stored.content).remove(0);
     if name == "Bid.docx" { docx_text(&bytes) } else { String::from_utf8(bytes).unwrap() }
 }
@@ -452,6 +457,30 @@ pub fn make_ready(team: &Team, wp: WorkpackId) {
         };
         authority.execute(wp, EventBody::RequirementOverridden(body)).unwrap();
     }
+}
+
+/// A text for the ISO 45001 clause that passed the checks and waits for the Authority.
+pub fn propose_text(authority: &Pc, wp: WorkpackId, req_id: ReqId, suggestion_id: SuggestionId, words: &str) {
+    let mut suggestion = Suggestion::propose(
+        suggestion_id,
+        req_id,
+        1,
+        text(words),
+        text("Clause 6.1"),
+        Origin::OwnRecord,
+        vec![SuggestionSource {
+            source_ref: indexed_certificate(authority),
+            page: Some(PageNo::MIN),
+            doc_date: Some(date("2027-02-01")),
+            stale: false,
+            title: Some(text("iso-45001.txt")),
+            passage: Some(text("Certificate HS-4471")),
+        }],
+    );
+    suggestion
+        .record_checks(Checks { freshness: true, confidentiality: true, consistency: true, coverage: true })
+        .unwrap();
+    authority.app().save_suggestion(wp, &suggestion).unwrap();
 }
 
 /// The certificate in this PC's index, as a suggestion cites it.

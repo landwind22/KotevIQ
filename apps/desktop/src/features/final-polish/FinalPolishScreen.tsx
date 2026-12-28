@@ -6,6 +6,7 @@ import { CoreRefusal } from "../../bindings/api";
 import type { AuthorityDesk, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
 import { ChangeTracePanel } from "../../shared/change-trace";
 import { useApi, useSession } from "../../shared/core";
+import { OpenDoubtsNotice } from "../../shared/doubts";
 import {
   asLanguage,
   formatCount,
@@ -58,6 +59,7 @@ const STATE_LOOK: Record<Suggestion["state"], ChipLook> = {
   rejected: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
   released: { icon: LockIcon, className: "text-go bg-go-wash border-go border-2" },
   clause_replaced: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
+  found_wrong: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
   source_not_ours: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
   source_gone: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
 };
@@ -68,9 +70,16 @@ function blockedReason(t: TFunction, item: Suggestion): string {
   return item.refusal_reason ?? t("polish.noSources");
 }
 
+const BLOCKED = new Set<Suggestion["state"]>(["source_not_ours", "source_gone", "found_wrong"]);
+
 /** The queue filter that shows a suggestion. One whose source is no proof is blocked too. */
-const filterOf = (item: Suggestion) =>
-  item.state === "source_not_ours" || item.state === "source_gone" ? "failed_checks" : item.state;
+const filterOf = (item: Suggestion) => (BLOCKED.has(item.state) ? "failed_checks" : item.state);
+
+/** Why nobody can decide on a suggestion any more, whatever becomes of the bid. */
+function whyOver(state: Suggestion["state"]) {
+  if (state === "clause_replaced") return "polish.clauseReplaced";
+  return state === "found_wrong" ? "polish.foundWrong" : null;
+}
 
 function canAccept(item: Suggestion): boolean {
   if (item.state !== "passed_checks" || item.decided !== null) return false;
@@ -79,7 +88,7 @@ function canAccept(item: Suggestion): boolean {
 }
 
 function canReject(item: Suggestion): boolean {
-  return item.decided === null && item.state !== "released" && item.state !== "clause_replaced";
+  return item.decided === null && item.state !== "released" && whyOver(item.state) === null;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -270,8 +279,8 @@ function SuggestionInspector({
   const session = useSession();
   const acceptable = canAccept(item);
   const rejectable = canReject(item);
-  const replaced = item.state === "clause_replaced";
-  const locked = item.decided !== null || item.state === "released" || replaced;
+  const over = whyOver(item.state);
+  const locked = item.decided !== null || item.state === "released" || over !== null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -339,9 +348,9 @@ function SuggestionInspector({
         </div>
       )}
 
-      {released || replaced ? (
+      {released || over !== null ? (
         <p className="max-w-[var(--prose-measure)] border-rule border-t pt-3 text-ink-2 text-sm">
-          {t(replaced ? "polish.clauseReplaced" : "polish.decisionsStand")}
+          {t(over ?? "polish.decisionsStand")}
         </p>
       ) : (
         <DecisionForm
@@ -392,7 +401,7 @@ function BidPackSave({ polish }: { polish: FinalPolish }) {
 function Standing({ polish }: { polish: FinalPolish }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const { rule, open_gates, ready } = polish;
+  const { rule, open_gates, open_doubts, ready } = polish;
   if (open_gates > 0) {
     return (
       <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
@@ -401,6 +410,8 @@ function Standing({ polish }: { polish: FinalPolish }) {
       </p>
     );
   }
+  // The notice about the flags says it then.
+  if (polish.overall_band === "go" && open_doubts > 0) return null;
   const score = rule.kind === "overall" ? polish.overall_basis_points : polish.others_basis_points;
   let text = t("polish.releaseReady");
   if (!ready && score === null) text = t("polish.releaseUnscored");
@@ -474,6 +485,7 @@ function ReleaseBar({
       ) : (
         <Standing polish={polish} />
       )}
+      <OpenDoubtsNotice desk={desk} />
       {!approved && polish.not_in_tender.length > 0 && (
         <p className="flex max-w-[var(--prose-measure)] items-start gap-2 text-mid text-sm">
           <AlertIcon />
@@ -644,7 +656,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
 
   // The keyboard walks the whole queue, so the row it stands on stays on show.
   const queue = useFirstRows(visible, { filter, atLeast: activeIndex + 1 });
-  const toDecide = polish.suggestions.filter((s) => s.state !== "clause_replaced");
+  const toDecide = polish.suggestions.filter((s) => whyOver(s.state) === null);
   const decidedCount = toDecide.filter((s) => s.decided !== null || s.state === "released").length;
   const overallScore =
     polish.overall_basis_points !== null && polish.overall_band !== null
@@ -839,7 +851,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         onRelease={() => releaseMutation.mutate()}
       />
 
-      <ChangeTracePanel tenderId={tenderId} />
+      <ChangeTracePanel tenderId={tenderId} desk={desk} />
     </div>
   );
 }

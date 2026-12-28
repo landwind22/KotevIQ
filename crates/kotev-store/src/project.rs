@@ -398,7 +398,8 @@ fn requirement_rows(tid: &str, state: &TenderState) -> PortResult<Vec<Row>> {
         let (superseded, superseded_by) = match r.superseded {
             None => (Value::Null, Value::Null),
             Some(Supersession::ReplacedBy(by)) => (text("replaced"), text(by)),
-            Some(Supersession::Withdrawn) => (text("withdrawn"), Value::Null),
+            // This table says only that the clause no longer counts. The events keep who struck it, and why.
+            Some(Supersession::Withdrawn | Supersession::Struck) => (text("withdrawn"), Value::Null),
         };
         Ok(vec![
             text(tid),

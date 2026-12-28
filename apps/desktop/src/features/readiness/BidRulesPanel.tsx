@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import type { AuthorityDesk, ReleaseRule, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
+import { useOpenDoubtsText } from "../../shared/doubts";
 import { asLanguage, formatCount, formatInstant, formatNames, formatPercent } from "../../shared/i18n/format";
 import { showReply } from "../../shared/reply";
 import { Button } from "../../shared/ui/button";
@@ -196,6 +197,7 @@ export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: Au
   const shown = (basisPoints: number | null | undefined) =>
     basisPoints == null ? t("band.unscored") : formatPercent(basisPoints, lng);
   const { status } = desk.tender;
+  const openDoubts = useOpenDoubtsText(desk);
   const canChange = role === "authority" && (status === "draft" || status === "open" || status === "with_authority");
   const [icon, tone] = blocked
     ? [BlockedIcon, "text-nogo bg-nogo-wash border-nogo"]
@@ -212,7 +214,7 @@ export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: Au
       }
     >
       <p className="max-w-[var(--prose-measure)] text-sm">
-        {t(`readiness.rules.now.${rule.kind}`, { least: formatPercent(rule.at_least_bp, lng) })}
+        {t(`readiness.rules.now.${rule.kind}`, { least: formatPercent(rule.at_least_bp, lng) })} {openDoubts}
       </p>
       <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         {(

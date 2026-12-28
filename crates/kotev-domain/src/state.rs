@@ -10,20 +10,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::event::{
-    ApprovalReleased, BidRulesSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody, GateRuled,
-    ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemResolved,
-    MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted,
-    ReviewDecided, SectionReassigned, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
+    ApprovalReleased, BidRulesSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, DoubtRaised, DoubtSettled,
+    EventBody, GateRuled, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened,
+    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned,
+    RequirementsExtracted, ReviewDecided, SectionReassigned, SectionVersionPublished, ShredReason, TenderCreated,
+    TenderShredRequested,
 };
 use crate::gates::MandatoryComponents;
-use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, VersionId, WorkpackId};
+use crate::ids::{
+    DeviceId, DocId, DoubtId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, VersionId, WorkpackId,
+};
 use crate::org::{Actor, Role};
 use crate::readiness::ReleaseRule;
 use crate::suggestion::Insertion;
 use crate::tender::{
-    Approval, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, GateRuling, HandChange, HandChangeKind,
-    LeadClaim, LeadDraft, LeadInput, Milestone, MissingItem, MissingItemStatus, NonEmptyText, Outcome, Requirement,
-    RequirementStatus, ReviewDecision, Section, SectionStatus, SectionVersion, Tender, TenderDocument, TenderStatus,
+    AiOutput, Approval, Binding, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, Doubt, DoubtOutcome,
+    DoubtSettlement, GateRuling, HandChange, HandChangeKind, LeadClaim, LeadDraft, LeadInput, Milestone, MissingItem,
+    MissingItemStatus, NonEmptyText, Outcome, Requirement, RequirementStatus, ReviewDecision, Section, SectionStatus,
+    SectionVersion, Supersession, Tender, TenderDocument, TenderStatus,
 };
 use crate::time::{PlainDate, UtcMillis};
 
@@ -72,6 +76,7 @@ pub struct TenderState {
     pub hand_changes: Vec<HandChange>,
     /// What the leads claimed, the oldest first.
     pub lead_claims: Vec<LeadClaim>,
+    pub doubts: BTreeMap<DoubtId, Doubt>,
     /// PCs a counted rotation or a take-over removed. The fold fills this in; `apply` never
     /// changes it.
     pub removed_devices: BTreeSet<DeviceId>,
@@ -148,6 +153,8 @@ impl TenderState {
             EventBody::SectionReassigned(e) => self.reassign_section(author, e),
             EventBody::BidRulesSet(e) => self.set_rules(author, at, e),
             EventBody::GateRuled(e) => self.rule_on_gate(author, at, e),
+            EventBody::DoubtRaised(e) => self.raise_doubt(author, at, e),
+            EventBody::DoubtSettled(e) => self.settle_doubt(author, at, e),
             EventBody::DeadlineConfirmed(e) => self.confirm_deadline(author, at, e),
             EventBody::DeadlineChanged(e) => self.change_deadline(author, at, e),
             EventBody::MilestoneSet(e) => self.set_milestone(author, e),
@@ -192,6 +199,13 @@ impl TenderState {
     /// The mandatory gates that are open today (FR-41).
     pub fn blocking_gaps(&self, today: PlainDate) -> BTreeSet<ReqId> {
         self.requirements.values().filter(|r| r.blocks_gate(today)).map(|r| r.req_id).collect()
+    }
+
+    /// The doubts that nobody has settled yet. A clause that no longer applies takes its doubts with it.
+    pub fn open_doubts(&self) -> impl Iterator<Item = &Doubt> {
+        self.doubts.values().filter(|doubt| {
+            doubt.settled.is_none() && self.requirements.get(&doubt.req_id).is_some_and(Requirement::is_live)
+        })
     }
 
     /// Today's date where the tender is: its confirmed zone, or UTC before confirmation.
@@ -249,6 +263,23 @@ impl TenderState {
     /// The requirement that stands for this one now, however often its clause was worded anew.
     pub fn successor_of(&self, req_id: ReqId) -> Result<ReqId, DomainError> {
         self.wordings_from(req_id).last().map(|req| req.req_id).ok_or(DomainError::UnknownReference)
+    }
+
+    /// The requirement as the Authority corrected it, or the same one when nobody did. None when it was struck. Words from
+    /// an addendum are another matter: whoever goes on from the old ones has to read them first.
+    fn corrected_reading(&self, mut req_id: ReqId) -> Result<Option<ReqId>, DomainError> {
+        loop {
+            let superseded = self.requirements.get(&req_id).ok_or(DomainError::UnknownReference)?.superseded;
+            match superseded {
+                Some(Supersession::ReplacedBy(by))
+                    if self.requirements.get(&by).is_some_and(Requirement::is_corrected) =>
+                {
+                    req_id = by;
+                }
+                Some(Supersession::Struck) => return Ok(None),
+                _ => return Ok(Some(req_id)),
+            }
+        }
     }
 
     /// A team key writes only into its own section (C-11).
@@ -366,29 +397,32 @@ impl TenderState {
                 return Err(DomainError::PageOutOfRange);
             }
         }
-        let mut retired = BTreeSet::new();
+        let mut retired = BTreeMap::new();
         for old in &e.superseded {
-            self.live_requirement(old.req_id)?;
-            if !retired.insert(old.req_id) {
-                return Err(DomainError::DuplicateId);
+            // Only the Authority strikes a requirement, when it settles a doubt (FR-107).
+            if old.by == Supersession::Struck {
+                return Err(DomainError::NotAllowed);
             }
-            if let crate::tender::Supersession::ReplacedBy(by) = old.by
+            if let Supersession::ReplacedBy(by) = old.by
                 && !new_ids.contains(&by)
             {
                 return Err(DomainError::UnknownReference);
             }
+            // The Authority may correct or strike a clause while somebody reads its addendum on another PC. The rest of
+            // the addendum must not be lost with it.
+            let Some(req_id) = self.corrected_reading(old.req_id)? else { continue };
+            self.live_requirement(req_id)?;
+            if retired.insert(req_id, old.by).is_some() {
+                return Err(DomainError::DuplicateId);
+            }
         }
 
-        // A clause that somebody made a gate stays one in its new wording. A gate that the Authority took away does
-        // not stay away: the new words may ask for it.
         let mut gates_by_hand = BTreeMap::new();
-        for old in &e.superseded {
-            if let Some(req) = self.requirements.get_mut(&old.req_id) {
-                req.superseded = Some(old.by);
-                if let (crate::tender::Supersession::ReplacedBy(by), Some(ruling)) = (old.by, &req.gate_ruling)
-                    && ruling.is_gate
-                {
-                    gates_by_hand.entry(by).or_insert_with(|| ruling.clone());
+        for (req_id, by) in retired {
+            if let Some(req) = self.requirements.get_mut(&req_id) {
+                req.superseded = Some(by);
+                if let (Supersession::ReplacedBy(by), Some(ruling)) = (by, req.gate_for_new_words()) {
+                    gates_by_hand.entry(by).or_insert(ruling);
                 }
             }
         }
@@ -412,6 +446,7 @@ impl TenderState {
                     kind: new.kind,
                     mandatory: new.mandatory,
                     pass_fail: new.pass_fail,
+                    read_before: Vec::new(),
                     listed_as: self.rules.components.named_in(new.quote.as_str()).cloned(),
                     gate_ruling: gates_by_hand.remove(&new.req_id),
                     condition: new.condition.clone(),
@@ -439,7 +474,9 @@ impl TenderState {
         }
         // A released bid takes no new draft, so the new owner could not answer it (UC-10).
         self.require_status(BEFORE_RELEASE)?;
-        let req = self.live_requirement(e.req_id)?;
+        // The Authority may correct the clause at the same time, and the corrected one is the one to move.
+        let req_id = self.corrected_reading(e.req_id)?.unwrap_or(e.req_id);
+        let req = self.live_requirement(req_id)?;
         let (moves, by_authority, dropped) =
             (req.section_id != e.to_section_id, req.override_reason.is_some(), req.status);
         // A move drops the status, and nobody else may undo one that the Authority set (C-10).
@@ -448,16 +485,16 @@ impl TenderState {
         }
         let to_key_id = self.sections.get(&e.to_section_id).ok_or(DomainError::UnknownReference)?.owner_key_id;
         // Sorting the clauses before anyone wrote is no change to the bid.
-        let has_draft = self.lead_input(e.req_id).is_some_and(|lead| lead.draft.is_some());
+        let has_draft = self.lead_input(req_id).is_some_and(|lead| lead.draft.is_some());
         if moves && (has_draft || by_authority) {
-            self.note(author, at, e.req_id, HandChangeKind::Moved { to: e.to_section_id, dropped }, None);
+            self.note(author, at, req_id, HandChangeKind::Moved { to: e.to_section_id, dropped }, None);
         }
-        if let Some(req) = self.requirements.get_mut(&e.req_id) {
+        if let Some(req) = self.requirements.get_mut(&req_id) {
             if req.section_id != e.to_section_id {
                 let from = self.sections.get(&req.section_id).map(|section| section.owner_key_id);
                 // An open gap follows the requirement: its owner no longer sees what it is about.
                 for item in self.missing_items.values_mut() {
-                    if item.req_id == e.req_id && item.status.is_open() && Some(item.owner_key_id) == from {
+                    if item.req_id == req_id && item.status.is_open() && Some(item.owner_key_id) == from {
                         item.owner_key_id = to_key_id;
                     }
                 }
@@ -481,7 +518,7 @@ impl TenderState {
         self.require_status(BEFORE_RELEASE)?;
         let rules = BidRules { release: e.release, components: e.components.clone() };
         for req in self.requirements.values_mut().filter(|req| req.is_live()) {
-            req.listed_as = rules.components.named_in(req.quote.as_str()).cloned();
+            req.listed_as = req.named_by(&rules.components);
         }
         self.rules = rules.clone();
         self.rule_changes.push(BidRulesChange { rules, changed_by: author.key_id, changed_at: at });
@@ -510,6 +547,181 @@ impl TenderState {
             let (was_gate, is_gate, reason) = (req.is_gate(), e.is_gate, e.reason.clone());
             req.gate_ruling = Some(GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at });
             self.note(author, at, req_id, HandChangeKind::GateSet { was_gate, is_gate }, Some(&e.reason));
+        }
+        Ok(())
+    }
+
+    /// The Bid Manager and the Authority alone say that the AI got something wrong (FR-107).
+    fn raise_doubt(&mut self, author: &Author, at: UtcMillis, e: &DoubtRaised) -> Result<(), DomainError> {
+        if !author.runs_the_bid() {
+            return Err(DomainError::NotAllowed);
+        }
+        self.require_status(BEFORE_SUBMISSION)?;
+        // Another doubt may have corrected the clause in the meantime, and nobody has answered this one yet.
+        let req_id = match e.about {
+            AiOutput::Reading => self.corrected_reading(e.req_id)?.unwrap_or(e.req_id),
+            AiOutput::InsertedText { .. } => e.req_id,
+        };
+        self.live_requirement(req_id)?;
+        if let AiOutput::InsertedText { accepted_at } = e.about {
+            let text = self.released_text(req_id, accepted_at).ok_or(DomainError::UnknownReference)?;
+            if self.found_wrong(req_id, text) {
+                return Err(DomainError::DoubtSettled);
+            }
+        }
+        if self.doubts.contains_key(&e.doubt_id) {
+            return Err(DomainError::DuplicateId);
+        }
+        self.doubts.insert(
+            e.doubt_id,
+            Doubt {
+                doubt_id: e.doubt_id,
+                req_id,
+                about: e.about,
+                kind: e.kind,
+                note: e.note.clone(),
+                raised_by: author.key_id,
+                raised_at: at,
+                settled: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// The Authority settles a doubt, because a struck requirement can lose the bid (C-10). Whoever raised it can
+    /// also take it back.
+    fn settle_doubt(&mut self, author: &Author, at: UtcMillis, e: &DoubtSettled) -> Result<(), DomainError> {
+        let doubt = self.doubts.get(&e.doubt_id).ok_or(DomainError::UnknownReference)?;
+        let (req_id, about) = (doubt.req_id, doubt.about);
+        if doubt.settled.is_some() {
+            return Err(DomainError::DoubtSettled);
+        }
+        if e.outcome != DoubtOutcome::Stands || doubt.raised_by != author.key_id || !author.runs_the_bid() {
+            require_authority(author)?;
+        }
+        self.require_status(BEFORE_SUBMISSION)?;
+        match (about, &e.outcome) {
+            (_, DoubtOutcome::Stands) => {}
+            (AiOutput::Reading, outcome) => {
+                let (by, what) = self.new_reading(at, req_id, outcome)?;
+                self.open_again(self.requirements.get(&req_id).map(|req| req.section_id))?;
+                if let Some(req) = self.requirements.get_mut(&req_id) {
+                    req.superseded = Some(by);
+                }
+                self.note(author, at, req_id, what, Some(&e.reason));
+                if let Supersession::ReplacedBy(new_id) = by {
+                    self.move_other_doubts(e.doubt_id, req_id, new_id);
+                }
+            }
+            (AiOutput::InsertedText { accepted_at }, DoubtOutcome::Struck) => {
+                // A release that no longer holds the text stays as it is.
+                if self.released_text(req_id, accepted_at).is_some() {
+                    self.open_again(None)?;
+                }
+            }
+            // A text is not corrected in place: the next round goes through Final Polish like any other.
+            (AiOutput::InsertedText { .. }, DoubtOutcome::Corrected { .. }) => {
+                return Err(DomainError::StatusNotAllowed);
+            }
+        }
+        if let Some(doubt) = self.doubts.get_mut(&e.doubt_id) {
+            doubt.settled = Some(DoubtSettlement {
+                outcome: e.outcome.clone(),
+                reason: e.reason.clone(),
+                settled_by: author.key_id,
+                settled_at: at,
+            });
+        }
+        Ok(())
+    }
+
+    /// The other open doubts about how a clause was read go on to its corrected words. One finding does not answer them.
+    /// The one that is answered stays with the words that were wrong.
+    fn move_other_doubts(&mut self, answered: DoubtId, from: ReqId, to: ReqId) {
+        let is_about_it = |doubt: &Doubt| doubt.req_id == from && doubt.about == AiOutput::Reading;
+        for doubt in self.doubts.values_mut() {
+            if doubt.doubt_id != answered && doubt.settled.is_none() && is_about_it(doubt) {
+                doubt.req_id = to;
+            }
+        }
+    }
+
+    /// Whether the Authority struck these words after a release. They stay out of the bid for this clause, however often
+    /// somebody accepts them again.
+    pub fn found_wrong(&self, req_id: ReqId, text: &NonEmptyText) -> bool {
+        let clause = self.successor_of(req_id);
+        let struck = self.doubts.values().filter(|doubt| {
+            doubt.settled.as_ref().is_some_and(|settled| settled.outcome == DoubtOutcome::Struck)
+                && self.successor_of(doubt.req_id) == clause
+        });
+        struck.filter_map(|doubt| self.text_of(doubt)).any(|wrong| wrong == text)
+    }
+
+    /// The text that a doubt is about, from the release that held it.
+    fn text_of(&self, doubt: &Doubt) -> Option<&NonEmptyText> {
+        let AiOutput::InsertedText { accepted_at } = doubt.about else { return None };
+        let made = self.approvals.iter().flat_map(|approval| &approval.insertions);
+        made.into_iter()
+            .find(|made| made.req_id == doubt.req_id && made.accepted_at == accepted_at)
+            .map(|made| &made.text)
+    }
+
+    /// The text that the last release holds from this decision.
+    fn released_text(&self, req_id: ReqId, accepted_at: UtcMillis) -> Option<&NonEmptyText> {
+        let made = self.approvals.last()?.insertions.iter();
+        made.into_iter().find(|made| made.req_id == req_id && made.accepted_at == accepted_at).map(|made| &made.text)
+    }
+
+    /// What becomes of a requirement that was read wrong. Corrected words are a new requirement, as after an
+    /// addendum: the lead answered the old ones.
+    fn new_reading(
+        &mut self,
+        at: UtcMillis,
+        req_id: ReqId,
+        outcome: &DoubtOutcome,
+    ) -> Result<(Supersession, HandChangeKind), DomainError> {
+        let old = self.live_requirement(req_id)?;
+        let DoubtOutcome::Corrected { req_id: new_id, quote, binding } = outcome else {
+            return Ok((Supersession::Struck, HandChangeKind::ReadingStruck));
+        };
+        if self.requirements.contains_key(new_id) {
+            return Err(DomainError::DuplicateId);
+        }
+        let was = old.read_as();
+        let corrected = Requirement {
+            req_id: *new_id,
+            quote: quote.clone(),
+            mandatory: *binding != Binding::Optional,
+            pass_fail: *binding == Binding::Gate,
+            read_before: old.read_before.iter().chain([&old.quote]).cloned().collect(),
+            gate_ruling: old.gate_for_new_words(),
+            // Somebody read this one.
+            confidence: Some(Confidence::High),
+            status: RequirementStatus::Assigned,
+            override_reason: None,
+            evidence: Vec::new(),
+            extracted_at: at,
+            ..old.clone()
+        };
+        let listed_as = corrected.named_by(&self.rules.components);
+        self.requirements.insert(*new_id, Requirement { listed_as, ..corrected });
+        Ok((
+            Supersession::ReplacedBy(*new_id),
+            HandChangeKind::ReadingCorrected { to: quote.clone(), was, binding: *binding },
+        ))
+    }
+
+    /// A released bid that holds something wrong needs another round, as after a review that sends it back (UC-10).
+    fn open_again(&mut self, section_id: Option<SectionId>) -> Result<(), DomainError> {
+        if self.require_status(&[TenderStatus::WithAuthority, TenderStatus::Approved]).is_err() {
+            return Ok(());
+        }
+        self.round_in_progress = None;
+        self.tender_mut()?.status = TenderStatus::Open;
+        if let Some(section) = section_id.and_then(|section_id| self.sections.get_mut(&section_id))
+            && matches!(section.status, SectionStatus::WithAuthority | SectionStatus::Reviewed)
+        {
+            section.status = SectionStatus::Published;
         }
         Ok(())
     }
@@ -885,6 +1097,10 @@ impl TenderState {
         // Approve is allowed with a blocking gap only when the Authority names it (UC-09).
         if !self.blocking_gaps(self.today(at)).is_subset(&e.acknowledged_gaps) {
             return Err(DomainError::GapsNotAcknowledged);
+        }
+        // A doubt that came while the bid pack was built. One that comes later stands beside the release.
+        if self.open_doubts().next().is_some() {
+            return Err(DomainError::OpenDoubt);
         }
         let stands_in = |made: &Insertion| Some((made.req_id, self.requirements.get(&made.req_id)?.section_id));
         let inserted_in =

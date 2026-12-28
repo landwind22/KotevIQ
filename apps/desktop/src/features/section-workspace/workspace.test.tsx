@@ -141,7 +141,7 @@ describe("Section workspace", () => {
     world.desk.tender.status = "open";
     await user.click(release.getByRole("button", { name: "Accept the release" }));
     expect(await release.findByText(/Your answer was not saved/)).toBeTruthy();
-    expect(await release.findByText(/Round 1 was sent back, so the bid is open again/)).toBeTruthy();
+    expect(await release.findByText(/Round 1 no longer counts, so the bid is open again/)).toBeTruthy();
   });
 
   it.each([

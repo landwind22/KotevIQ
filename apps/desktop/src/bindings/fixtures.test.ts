@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import alertsDelivery from "./fixtures/alerts_delivery.json";
 import authorityDesk from "./fixtures/authority_desk.json";
+import authorityDeskDoubted from "./fixtures/authority_desk_doubted.json";
 import authorityDeskReleased from "./fixtures/authority_desk_released.json";
 import changeTrace from "./fixtures/change_trace.json";
 import changeTraceBidManager from "./fixtures/change_trace_bid_manager.json";
@@ -10,6 +11,7 @@ import errors from "./fixtures/errors.json";
 import finalPolish from "./fixtures/final_polish.json";
 import heritageSearch from "./fixtures/heritage_search.json";
 import mySection from "./fixtures/my_section.json";
+import mySectionDoubted from "./fixtures/my_section_doubted.json";
 import mySectionReleased from "./fixtures/my_section_released.json";
 import mySectionWithoutAText from "./fixtures/my_section_without_a_text.json";
 import organisationNames from "./fixtures/organisation_names.json";
@@ -45,8 +47,10 @@ const replies: [string, z.ZodType, unknown][] = [
   ["session", Session, session],
   ["sync_status", SyncStatus, syncStatus],
   ["authority_desk", AuthorityDesk, authorityDesk],
+  ["authority_desk_doubted", AuthorityDesk, authorityDeskDoubted],
   ["authority_desk_released", AuthorityDesk, authorityDeskReleased],
   ["my_section", SectionWorkspace, mySection],
+  ["my_section_doubted", SectionWorkspace, mySectionDoubted],
   ["my_section_released", SectionWorkspace, mySectionReleased],
   ["my_section_without_a_text", SectionWorkspace, mySectionWithoutAText],
   ["this_pc", ThisPc, thisPc],

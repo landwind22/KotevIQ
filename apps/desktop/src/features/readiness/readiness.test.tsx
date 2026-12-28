@@ -69,7 +69,7 @@ describe("Readiness detail screen", () => {
 
     await user.selectOptions(screen.getByLabelText("Department"), "all");
     await user.selectOptions(screen.getByLabelText("Filter"), "superseded");
-    expect(matrix.textContent).toContain("Superseded (replaced by newer clause)");
+    expect(matrix.textContent).toContain("No longer applies (replaced by newer words)");
     expect(matrix.textContent).toContain("Withdrawn by addendum");
   });
 

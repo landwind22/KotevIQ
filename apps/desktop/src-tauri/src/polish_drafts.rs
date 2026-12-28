@@ -112,9 +112,11 @@ pub(crate) fn require_before_release(state: &TenderState) -> Result<(), CommandE
     }
 }
 
-/// Whether a requirement has a suggestion that is accepted or can be. Another one would put two texts in the bid.
-fn has_a_usable_one(stored: &[StoredSuggestion], req_id: ReqId) -> bool {
-    stored.iter().filter(|s| s.req_id == req_id).any(|s| match s.decision {
+/// Whether a requirement has a suggestion that is accepted or can be. Another one would put two texts in the bid. One
+/// that was found wrong after a release is in no bid any more.
+fn has_a_usable_one(state: &TenderState, stored: &[StoredSuggestion], req_id: ReqId) -> bool {
+    let usable = stored.iter().filter(|s| s.req_id == req_id && !state.found_wrong(req_id, &s.text));
+    usable.into_iter().any(|s| match s.decision {
         SuggestionDecision::Accepted => true,
         SuggestionDecision::Proposed => s.checks.all_passed() && !s.sources.is_empty(),
         SuggestionDecision::Rejected => false,
@@ -191,7 +193,7 @@ impl App {
             return Err(REFUSED);
         }
         // A rejected text may have been replaced since, and the bid takes one text for a requirement.
-        if item.decision == SuggestionDecision::Rejected && has_a_usable_one(&stored, item.req_id) {
+        if item.decision == SuggestionDecision::Rejected && has_a_usable_one(&state, &stored, item.req_id) {
             return Err(REFUSED);
         }
         self.record_step(&state, item, StepKind::TakenBack, None)?;
@@ -273,7 +275,7 @@ impl App {
         let (_, state) = self.tender(tender_id)?;
         require_before_release(&state)?;
         let requirement = state.requirements.get(&req_id).filter(|r| r.is_live()).cloned().ok_or(NOT_FOUND)?;
-        if has_a_usable_one(&self.store.suggestions_for_tender(tender_id)?, req_id) {
+        if has_a_usable_one(&state, &self.store.suggestions_for_tender(tender_id)?, req_id) {
             return Err(REFUSED);
         }
         Ok((state, requirement))

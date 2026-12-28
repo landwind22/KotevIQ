@@ -257,6 +257,7 @@ fn met(n: u64, clause: &str, quote: &str) -> Requirement {
         mandatory: true,
         pass_fail: false,
         listed_as: None,
+        read_before: Vec::new(),
         gate_ruling: None,
         condition: None,
         weight: Weight::ONE,

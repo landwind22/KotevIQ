@@ -162,7 +162,8 @@ impl App {
             .all(|document| held.contains(&document.doc_id) && document.readability.pages_unreadable == 0);
         let mut instructions = pages.join("\n");
         if instructions.trim().is_empty() {
-            instructions = state.requirements.values().map(|r| r.quote.as_str()).collect::<Vec<_>>().join("\n");
+            let live = state.requirements.values().filter(|r| r.is_live());
+            instructions = live.map(|r| r.quote.as_str()).collect::<Vec<_>>().join("\n");
         }
         let drafts = self.draft_texts(tender_id, &state)?;
         let release = drafts.texts.join("\n");

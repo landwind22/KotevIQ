@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { ChangeTrace, TenderId } from "../bindings/schema";
+import type { AuthorityDesk, ChangeTrace, TenderId } from "../bindings/schema";
 import { useApi, useSession } from "./core";
+import { FlagAsWrong } from "./doubts";
 import { asLanguage, formatCount, formatInstant, formatPlainDate } from "./i18n/format";
 import { LeadInputNote } from "./lead-input";
 import { Button } from "./ui/button";
@@ -27,6 +28,8 @@ const LOOK: Record<ReturnType<typeof kindOf>, ChipLook> = {
   gate_taken_away: PLAIN,
   left_out: { icon: NoGoIcon, className: "text-nogo border-nogo" },
   moved: PLAIN,
+  reading_corrected: PLAIN,
+  reading_struck: { icon: NoGoIcon, className: "text-nogo border-nogo" },
 };
 
 /** What the app does not ask a reason for, so that an empty one is no gap in the trace. */
@@ -136,12 +139,39 @@ function Changed({ what }: { what: What }) {
           })}
         </Row>
       );
+    case "reading_corrected":
+      return (
+        <>
+          <Row term={t("changeTrace.correctedTo")}>{what.to}</Row>
+          <Row term={t("changeTrace.binds")}>
+            {what.was === what.binding
+              ? t(`doubts.binding.name.${what.binding}`)
+              : t("changeTrace.fromTo", {
+                  from: t(`doubts.binding.name.${what.was}`),
+                  to: t(`doubts.binding.name.${what.binding}`),
+                })}
+          </Row>
+        </>
+      );
     case "gate_set":
       return <Row term={t("changeTrace.before")}>{t(`changeTrace.${what.was_gate ? "wasGate" : "wasNoGate"}`)}</Row>;
+    case "reading_struck":
+      return null;
   }
 }
 
-function ChangeEntry({ change }: { change: Change }) {
+/** Whether the last release put this text into the bid, for a requirement that still counts. */
+function isInLastRelease({ req_id, what }: Change, desk: AuthorityDesk) {
+  return (
+    what.kind === "text_decided" &&
+    what.decision === "accepted" &&
+    what.released_in !== null &&
+    what.released_in === desk.release?.round &&
+    desk.requirements.some((req) => req.req_id === req_id && req.superseded === null)
+  );
+}
+
+function ChangeEntry({ change, desk }: { change: Change; desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const session = useSession();
@@ -171,6 +201,11 @@ function ChangeEntry({ change }: { change: Change }) {
           <LeadInputNote lead={change.lead} />
         </Row>
       </dl>
+      {isInLastRelease(change, desk) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <FlagAsWrong desk={desk} reqId={change.req_id} acceptedAt={change.at} clause={change.clause_ref ?? "?"} />
+        </div>
+      )}
     </li>
   );
 }
@@ -191,7 +226,7 @@ function withKeys(changes: Change[]) {
   });
 }
 
-function ChangeList({ tenderId }: { tenderId: TenderId }) {
+function ChangeList({ tenderId, desk }: { tenderId: TenderId; desk: AuthorityDesk }) {
   const { t } = useTranslation();
   const api = useApi();
   const reader = useReader();
@@ -218,7 +253,7 @@ function ChangeList({ tenderId }: { tenderId: TenderId }) {
     <>
       <ol className="flex flex-col">
         {list.rows.map(({ key, change }) => (
-          <ChangeEntry key={key} change={change} />
+          <ChangeEntry key={key} change={change} desk={desk} />
         ))}
       </ol>
       <MoreRows list={list} />
@@ -227,14 +262,14 @@ function ChangeList({ tenderId }: { tenderId: TenderId }) {
 }
 
 /** Every change that somebody made by hand after the leads wrote, for the two people who run the bid (C-10). */
-export function ChangeTracePanel({ tenderId }: { tenderId: TenderId }) {
+export function ChangeTracePanel({ tenderId, desk }: { tenderId: TenderId; desk: AuthorityDesk }) {
   const { t } = useTranslation();
   const reader = useReader();
   return (
     <Panel title={t("changeTrace.title")}>
       <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t(`changeTrace.body.${reader}`)}</p>
       <Disclosure title={t("changeTrace.open")}>
-        <ChangeList tenderId={tenderId} />
+        <ChangeList tenderId={tenderId} desk={desk} />
       </Disclosure>
     </Panel>
   );

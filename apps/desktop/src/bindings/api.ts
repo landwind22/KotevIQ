@@ -11,6 +11,7 @@ import {
   AuthorityDesk,
   AuthorityStatus,
   BidPackSaved,
+  type Binding,
   CalendarIcs,
   CeremonyAck,
   ChangeTrace,
@@ -22,6 +23,8 @@ import {
   DiagnosticLog,
   DirectoryView,
   type DocId,
+  type Doubt,
+  type DoubtId,
   type ErrorCode,
   type EvidenceForm,
   type ExportFormat,
@@ -234,6 +237,22 @@ export interface Api {
     components: readonly string[];
   }): Promise<AuthorityDesk>;
   ruleOnGate(args: { tenderId: TenderId; reqId: ReqId; isGate: boolean; reason: string }): Promise<AuthorityDesk>;
+  /** `acceptedAt` names a text of the last release; without it the doubt is about the requirement as it was read. */
+  raiseDoubt(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    acceptedAt: UtcMillis | null;
+    kind: Doubt["kind"];
+    note: string;
+  }): Promise<AuthorityDesk>;
+  settleDoubt(args: {
+    tenderId: TenderId;
+    doubtId: DoubtId;
+    outcome: "stands" | "corrected" | "struck";
+    quote: string | null;
+    binding: Binding | null;
+    reason: string;
+  }): Promise<AuthorityDesk>;
   overrideRequirement(args: {
     tenderId: TenderId;
     reqId: ReqId;
@@ -501,6 +520,8 @@ export function createApi(raw: Transport): Api {
     ingestTenderFile: (args) => call(transport, IngestResult, "ingest_tender_file", args),
     setBidRules: (args) => call(transport, AuthorityDesk, "set_bid_rules", args),
     ruleOnGate: (args) => call(transport, AuthorityDesk, "rule_on_gate", args),
+    raiseDoubt: (args) => call(transport, AuthorityDesk, "raise_doubt", args),
+    settleDoubt: (args) => call(transport, AuthorityDesk, "settle_doubt", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
     rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
     importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),

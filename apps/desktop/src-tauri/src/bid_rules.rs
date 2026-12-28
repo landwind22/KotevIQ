@@ -8,7 +8,7 @@ use kotev_domain::ids::{ReqId, WorkpackId};
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::state::{BidRules, BidRulesChange, TenderState};
-use kotev_domain::tender::NonEmptyText;
+use kotev_domain::tender::{NonEmptyText, Requirement};
 use serde::Serialize;
 
 use crate::app::App;
@@ -35,7 +35,7 @@ pub struct BidRulesView {
 /// The components of the bid that no clause names.
 pub(crate) fn not_in_tender(state: &TenderState) -> Vec<NonEmptyText> {
     let live = state.requirements.values().filter(|req| req.is_live());
-    state.rules.components.named_in_none(live.map(|req| req.quote.as_str())).into_iter().cloned().collect()
+    state.rules.components.named_in_none(live.flat_map(Requirement::wordings)).into_iter().cloned().collect()
 }
 
 impl BidRulesView {

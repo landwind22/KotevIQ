@@ -24,7 +24,7 @@
       },
       "by_person": "Authority",
       "at": 1801569600001,
-      "reason": null,
+      "reason": "The register is right",
       "lead": {
         "owner": "HSE lead",
         "drafts": [
@@ -72,6 +72,53 @@
             "by_person": "HSE lead",
             "published_at": 1801558800000,
             "status": "partly_met",
+            "passage": {
+              "kind": "none_close"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
+      "clause_ref": "8.2",
+      "page": 2,
+      "quote": "The bidder shall quote all prices in Nigerian naira.",
+      "department": "finance",
+      "what": {
+        "kind": "reading_struck"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "It is an example",
+      "lead": {
+        "owner": "Finance lead",
+        "drafts": []
+      }
+    },
+    {
+      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+      "clause_ref": "6.3",
+      "page": 1,
+      "quote": "The bidder shall state lost time injury statistics for the last five years.",
+      "department": "hse",
+      "what": {
+        "kind": "reading_corrected",
+        "to": "The bidder shall state lost time injury statistics for the last three years.",
+        "was": "required",
+        "binding": "required"
+      },
+      "by_person": "Authority",
+      "at": 1801569600000,
+      "reason": "Read on the page",
+      "lead": {
+        "owner": "HSE lead",
+        "drafts": [
+          {
+            "seq": 1,
+            "by_person": "HSE lead",
+            "published_at": 1801558800000,
+            "status": "met",
             "passage": {
               "kind": "none_close"
             }

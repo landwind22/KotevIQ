@@ -45,6 +45,16 @@ const isOptUint = (value) => value === null || (Number.isInteger(value) && value
 const isUint = (value) => Number.isInteger(value) && value >= 0 && value <= 100_000;
 const isFileNo = (value) => Number.isInteger(value) && value >= 1 && value <= 0xffff_ffff;
 const isMillis = (value) => Number.isSafeInteger(value);
+const isOptMillis = (value) => value === null || isMillis(value);
+const DOUBT_KIND = new Set(["not_in_source", "wrong_words", "wrong_meaning", "weak_source"]);
+const DOUBT_OUTCOME = new Set(["stands", "corrected", "struck"]);
+const isDoubtKind = (value) => typeof value === "string" && DOUBT_KIND.has(value);
+const isDoubtOutcome = (value) => typeof value === "string" && DOUBT_OUTCOME.has(value);
+/** The words of a clause, which can be longer than a reason. */
+const isOptQuote = (value) =>
+  value === null || (typeof value === "string" && value.length <= 4_000 && !/[\p{Cc}]/u.test(value));
+const BINDING = new Set(["gate", "required", "optional"]);
+const isOptBinding = (value) => value === null || (typeof value === "string" && BINDING.has(value));
 const isOptId = (value) => value === null || isId(value);
 const isOptSha256Hex = (value) => value === null || isSha256Hex(value);
 const DEPARTMENT = new Set(["qa_qc", "hse", "finance", "core_technical", "legal_hr_national_content"]);
@@ -162,6 +172,21 @@ const ARGUMENTS = {
   proven_set_archive: {},
   set_bid_rules: { tenderId: isSha256Hex, rule: isReleaseRule, leastBp: isUint, components: isNameList },
   rule_on_gate: { tenderId: isSha256Hex, reqId: isId, isGate: isBool, reason: isNonEmptyShortText },
+  raise_doubt: {
+    tenderId: isSha256Hex,
+    reqId: isId,
+    acceptedAt: isOptMillis,
+    kind: isDoubtKind,
+    note: isNonEmptyShortText,
+  },
+  settle_doubt: {
+    tenderId: isSha256Hex,
+    doubtId: isId,
+    outcome: isDoubtOutcome,
+    quote: isOptQuote,
+    binding: isOptBinding,
+    reason: isNonEmptyShortText,
+  },
   override_requirement: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
   rate_heritage_match: {
     tenderId: isSha256Hex,

@@ -3,8 +3,9 @@
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult, TenderPages};
 use kotev_domain::ids::{DocId, KeyId, WorkpackId};
+use kotev_domain::tender::PageNo;
 use kotev_domain::time::UtcMillis;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{Store, db};
 
@@ -67,6 +68,19 @@ impl Store {
                 out.push((doc_id, text));
             }
             Ok(out)
+        })
+    }
+
+    /// The text of one page, on the PC that read its file.
+    pub fn tender_page(&self, doc_id: DocId, page: PageNo) -> PortResult<Option<String>> {
+        self.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT text FROM tender_page WHERE doc_id = ?1 AND page = ?2",
+                params![doc_id.to_string(), page.get()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db("read a tender page"))
         })
     }
 

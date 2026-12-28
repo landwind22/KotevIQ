@@ -229,7 +229,7 @@ stored.
 | C-05, a score is 0, 0.5 or 1 | `CHECK (score IN (0, 0.5, 1))` on `readiness_line` |
 | C-06, an open tender has a confirmed deadline | Table `CHECK` on `tender`, and T-04 |
 | C-08, one version per sequence number | `UNIQUE (section_id, seq)` on `section_version` |
-| C-16, a superseded requirement says how | `CHECK ((superseded IS 'replaced') = (superseded_by IS NOT NULL))` |
+| C-16, a superseded requirement says how | `CHECK ((superseded IS 'replaced') = (superseded_by IS NOT NULL))`. One that the Authority struck is stored as `withdrawn`, and the events say who struck it and why (ADR-0076) |
 | C-17, one open missing item per requirement | Partial unique index `one_open_missing` |
 | A missing item's status carries its details | `CHECK` that `resolved` has `resolved_at` and `resolved_evidence`, and `waived` has `waived_reason` and `waived_by` |
 

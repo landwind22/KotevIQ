@@ -92,6 +92,7 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": true,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -114,6 +115,7 @@
       "kind": "returnable_document",
       "mandatory": true,
       "pass_fail": false,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -144,6 +146,7 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": false,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -182,5 +185,6 @@
   ],
   "material": [],
   "missing_items": [],
+  "doubts": [],
   "release": null
 }

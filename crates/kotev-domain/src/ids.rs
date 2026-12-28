@@ -115,6 +115,8 @@ id_type!(
     DeadlineChangeId,
     /// One release round approved by the Authority.
     ApprovalId,
+    /// One doubt about something the AI wrote.
+    DoubtId,
     /// One Final Polish suggestion.
     SuggestionId,
     /// One planned notification.

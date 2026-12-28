@@ -7,9 +7,10 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
+use crate::gates::MandatoryComponents;
 use crate::ids::{
-    ApprovalId, DeadlineChangeId, DocId, EvidenceId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId, SectionId,
-    VersionId, WorkpackId,
+    ApprovalId, DeadlineChangeId, DocId, DoubtId, EvidenceId, KeyId, MilestoneId, MissingItemId, OrgId, ReqId,
+    SectionId, VersionId, WorkpackId,
 };
 use crate::org::Department;
 use crate::suggestion::Insertion;
@@ -324,6 +325,81 @@ impl EvidenceRef {
 pub enum Supersession {
     ReplacedBy(ReqId),
     Withdrawn,
+    /// The Authority found that the tender does not ask for it (FR-107).
+    Struck,
+}
+
+/// Something the AI wrote that a person can call wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiOutput {
+    /// The requirement as it was read from the tender.
+    Reading,
+    /// The text that went into the bid with the last release.
+    InsertedText { accepted_at: UtcMillis },
+}
+
+/// What somebody says is wrong with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoubtKind {
+    /// The source says nothing of the kind.
+    NotInSource,
+    /// Words or numbers differ from the source.
+    WrongWords,
+    /// The words are right, and the meaning drawn from them is not.
+    WrongMeaning,
+    /// The source is out of date, or nobody can rely on it.
+    WeakSource,
+}
+
+/// How binding a requirement is, as the Authority read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Binding {
+    /// The buyer rejects a bid without it.
+    Gate,
+    /// It counts in the score.
+    Required,
+    /// The tender only recommends it.
+    Optional,
+}
+
+/// What the Authority found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DoubtOutcome {
+    /// The AI was right.
+    Stands,
+    /// The tender says something else. The corrected words become a new requirement, so no answer to the old ones
+    /// counts for them.
+    Corrected {
+        req_id: ReqId,
+        quote: NonEmptyText,
+        binding: Binding,
+    },
+    Struck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoubtSettlement {
+    pub outcome: DoubtOutcome,
+    pub reason: NonEmptyText,
+    pub settled_by: KeyId,
+    pub settled_at: UtcMillis,
+}
+
+/// Someone who runs the bid says that the AI got something wrong (FR-107).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Doubt {
+    pub doubt_id: DoubtId,
+    pub req_id: ReqId,
+    pub about: AiOutput,
+    pub kind: DoubtKind,
+    pub note: NonEmptyText,
+    pub raised_by: KeyId,
+    pub raised_at: UtcMillis,
+    pub settled: Option<DoubtSettlement>,
 }
 
 /// What the lead of a section claimed for one requirement with a draft. A later claim stands beside it.
@@ -383,6 +459,13 @@ pub enum HandChangeKind {
         to: SectionId,
         dropped: RequirementStatus,
     },
+    /// The requirement was read wrong. These are the words that took its place.
+    ReadingCorrected {
+        to: NonEmptyText,
+        was: Binding,
+        binding: Binding,
+    },
+    ReadingStruck,
 }
 
 /// Someone who runs the bid read the clause and said whether it is a mandatory gate.
@@ -411,6 +494,8 @@ pub struct Requirement {
     pub mandatory: bool,
     /// The tender says that failing it disqualifies the bid.
     pub pass_fail: bool,
+    /// What the AI read here before somebody corrected it, the oldest first (FR-107).
+    pub read_before: Vec<NonEmptyText>,
     /// The component on the Authority's list that the clause names.
     pub listed_as: Option<NonEmptyText>,
     /// Stands above the two facts before it.
@@ -448,6 +533,37 @@ impl Requirement {
     /// Whether it is a mandatory gate: open, it can lose the bid on its own (FR-41).
     pub fn is_gate(&self) -> bool {
         self.gate_ruling.as_ref().map_or(self.pass_fail || self.listed_as.is_some(), |ruling| ruling.is_gate)
+    }
+
+    /// The component of the list that these words name, or the words that somebody corrected. Better words for the same
+    /// clause take no gate away. The Authority can, with a reason.
+    pub(crate) fn named_by(&self, components: &MandatoryComponents) -> Option<NonEmptyText> {
+        self.wordings().find_map(|words| components.named_in(words)).cloned()
+    }
+
+    /// Whether a person read it again and put these words in the place of others.
+    pub(crate) fn is_corrected(&self) -> bool {
+        !self.read_before.is_empty()
+    }
+
+    /// The words of the clause, and those that they replaced.
+    pub fn wordings(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.quote).chain(&self.read_before).map(NonEmptyText::as_str)
+    }
+
+    /// The ruling that new words of the clause keep. A clause that somebody made a gate stays one. A gate that the
+    /// Authority took away does not stay away: the new words may ask for it.
+    pub(crate) fn gate_for_new_words(&self) -> Option<GateRuling> {
+        self.gate_ruling.clone().filter(|ruling| ruling.is_gate)
+    }
+
+    /// How the tender was read to bind the bidder, before any ruling.
+    pub fn read_as(&self) -> Binding {
+        match (self.pass_fail, self.mandatory) {
+            (true, _) => Binding::Gate,
+            (false, true) => Binding::Required,
+            (false, false) => Binding::Optional,
+        }
     }
 
     /// Whether it enters the score. What the tender only asks for with "should" does not (FR-40).
@@ -624,6 +740,7 @@ mod tests {
             kind: RequirementKind::Requirement,
             mandatory: true,
             pass_fail: true,
+            read_before: Vec::new(),
             listed_as: None,
             gate_ruling: None,
             condition: None,

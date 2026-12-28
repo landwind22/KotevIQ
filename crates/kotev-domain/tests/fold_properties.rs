@@ -6,17 +6,17 @@
 use std::collections::BTreeSet;
 
 use kotev_domain::event::{
-    ApprovalReleased, BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, EventBody,
-    GateRuled, HandOver, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished, MilestoneSet,
-    MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded,
-    RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
+    ApprovalReleased, BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, DoubtRaised,
+    DoubtSettled, EventBody, GateRuled, HandOver, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished,
+    MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement,
+    OutcomeRecorded, RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
     SectionReassigned, SectionSeed, SectionVersionPublished, ShredConfirmed, ShredReason, Superseded, TakeOver,
     TenderCreated, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{
-    ApprovalId, DeadlineChangeId, DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
+    ApprovalId, DeadlineChangeId, DeviceId, DocId, DoubtId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
     VersionId, WorkpackId,
 };
 use kotev_domain::org::{Actor, Department, Role};
@@ -24,8 +24,9 @@ use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::state::{Author, Place, TenderState};
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    Confidence, DocKind, LeadDraft, LeadInput, Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport,
-    RequirementKind, RequirementStatus, ReviewDecision, Supersession, TenderStatus, Weight,
+    AiOutput, Binding, Confidence, DocKind, DoubtKind, DoubtOutcome, LeadDraft, LeadInput, Outcome, OutputFile,
+    OutputKind, PageNo, ReadabilityReport, RequirementKind, RequirementStatus, ReviewDecision, Supersession,
+    TenderStatus, Weight,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_testkit::fixtures::{self, event, evidence, id, sha, text, ts, tz};
@@ -85,7 +86,7 @@ fn ids<T: From<Uuid7>>(base: u64) -> [T; 2] {
     [id(base), id(base + 1)]
 }
 
-/// A longer history than `history()`, with a missing item, so later rules have something to act on.
+/// A longer history than `history()`, with a missing item and a flag, so later rules have something to act on.
 fn seeded() -> World {
     let mut w = history();
     let req_id = *w.state().requirements.keys().next().unwrap();
@@ -100,6 +101,14 @@ fn seeded() -> World {
         due_date: None,
     };
     w.write(w.hse_lead, EventBody::MissingItemOpened(opened));
+    let raised = DoubtRaised {
+        doubt_id: w.fresh(),
+        req_id,
+        about: AiOutput::Reading,
+        kind: DoubtKind::WrongWords,
+        note: text("Page 4 says 5 years"),
+    };
+    w.write(w.bid_manager, EventBody::DoubtRaised(raised));
     w
 }
 
@@ -128,6 +137,10 @@ fn item() -> BoxedStrategy<MissingItemId> {
 
 fn approval() -> BoxedStrategy<ApprovalId> {
     pick(seeded().state().approvals.iter().map(|a| a.approval_id).collect(), ids(600))
+}
+
+fn doubt_id() -> BoxedStrategy<DoubtId> {
+    pick(seeded().state().doubts.keys().copied().collect(), ids(900))
 }
 
 fn key() -> BoxedStrategy<KeyId> {
@@ -232,6 +245,27 @@ fn set_up() -> impl Strategy<Value = EventBody> {
         }),
         (req(), any::<bool>()).prop_map(|(req_id, is_gate)| {
             EventBody::GateRuled(GateRuled { req_id, is_gate, reason: text("The buyer said so") })
+        }),
+        (doubt_id(), req(), any::<bool>(), 0usize..4).prop_map(|(doubt_id, req_id, reading, kind)| {
+            let kinds = [DoubtKind::NotInSource, DoubtKind::WrongWords, DoubtKind::WrongMeaning, DoubtKind::WeakSource];
+            let about = if reading {
+                AiOutput::Reading
+            } else {
+                AiOutput::InsertedText { accepted_at: ts("2027-03-01T09:00:00Z") }
+            };
+            EventBody::DoubtRaised(DoubtRaised { doubt_id, req_id, about, kind: kinds[kind], note: text("Read again") })
+        }),
+        (doubt_id(), req(), 0u8..3, 0usize..3).prop_map(|(doubt_id, req_id, outcome, binding)| {
+            let outcome = match outcome {
+                0 => DoubtOutcome::Stands,
+                1 => DoubtOutcome::Corrected {
+                    req_id,
+                    quote: text("The bidder shall hold a permit."),
+                    binding: [Binding::Gate, Binding::Required, Binding::Optional][binding],
+                },
+                _ => DoubtOutcome::Struck,
+            };
+            EventBody::DoubtSettled(DoubtSettled { doubt_id, outcome, reason: text("Read on page 4") })
         }),
         deadline().prop_map(|deadline| {
             EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: text("written") })
@@ -356,9 +390,13 @@ fn body() -> impl Strategy<Value = EventBody> {
 }
 
 /// A state part-way through the seeded history, so random steps start from every stage of a bid.
+/// Any moment of the history. Half of them stand right before the release, right after it, or at the end with an open
+/// flag, because random events seldom lead there.
 fn starting_state() -> impl Strategy<Value = TenderState> {
     let w = seeded();
-    (0..=w.events.len()).prop_map(move |prefix| Fold::of(&w.events[..prefix]).state)
+    let release = w.events.iter().position(|e| matches!(e.payload.body, EventBody::ApprovalReleased(_))).unwrap();
+    prop_oneof![0..=w.events.len(), proptest::sample::select(vec![release, release + 1, w.events.len()])]
+        .prop_map(move |prefix| Fold::of(&w.events[..prefix]).state)
 }
 
 fn any_subset() -> impl Strategy<Value = Vec<RecordedEvent>> {
@@ -390,6 +428,10 @@ fn assert_invariants(state: &TenderState) -> Result<(), TestCaseError> {
         prop_assert!(req.status != RequirementStatus::Met || supported, "C-04: met with nothing behind it");
         prop_assert!(state.sections.contains_key(&req.section_id));
         prop_assert!(state.documents.contains_key(&req.doc_id));
+    }
+    for doubt in state.doubts.values().filter(|doubt| doubt.about == AiOutput::Reading) {
+        let changed = doubt.settled.as_ref().is_some_and(|settled| settled.outcome != DoubtOutcome::Stands);
+        prop_assert!(!changed || !state.requirements[&doubt.req_id].is_live(), "FR-107: a wrong reading still counts");
     }
     for section in state.sections.values() {
         for (index, version) in section.versions.iter().enumerate() {
@@ -458,13 +500,14 @@ proptest! {
 /// invariant property above would pass while checking nothing about it.
 #[test]
 fn the_random_sequences_get_every_event_type_accepted() {
+    const SEQUENCES: usize = 1_500;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
 
     let mut runner = TestRunner::deterministic();
     let sequences = (starting_state(), prop::collection::vec((actor(), body()), 60));
     let mut accepted = BTreeSet::new();
-    for _ in 0..600 {
+    for _ in 0..SEQUENCES {
         let (start, steps) = sequences.new_tree(&mut runner).unwrap().current();
         let mut state = start;
         for (step, (author, body)) in steps.iter().enumerate() {
@@ -481,6 +524,8 @@ fn the_random_sequences_get_every_event_type_accepted() {
         "SectionReassigned",
         "BidRulesSet",
         "GateRuled",
+        "DoubtRaised",
+        "DoubtSettled",
         "DeadlineConfirmed",
         "DeadlineChanged",
         "MilestoneSet",
@@ -504,7 +549,7 @@ fn the_random_sequences_get_every_event_type_accepted() {
         "ShredConfirmed",
     ];
     let never: Vec<_> = all.iter().filter(|name| !accepted.contains(*name)).collect();
-    assert!(never.is_empty(), "never accepted in 600 random sequences: {never:?}");
+    assert!(never.is_empty(), "never accepted in {SEQUENCES} random sequences: {never:?}");
 }
 
 fn field_paths(prefix: &str, value: &serde_json::Value, out: &mut BTreeSet<String>) {

@@ -8,7 +8,7 @@ use kotev_domain::org::{Department, Role};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    Approval, HandChangeKind, LeadDraft, LeadInput, NonEmptyText, PageNo, Requirement, RequirementStatus,
+    Approval, Binding, HandChangeKind, LeadDraft, LeadInput, NonEmptyText, PageNo, Requirement, RequirementStatus,
 };
 use kotev_domain::time::{PlainDate, UtcMillis};
 use kotev_store::{StepKind, StoredSuggestion, SuggestionStep};
@@ -81,6 +81,14 @@ pub enum TracedWhat {
         /// The status that the move dropped.
         dropped: RequirementStatus,
     },
+    /// The app had read the clause wrong. The corrected words are a requirement of their own.
+    ReadingCorrected {
+        to: NonEmptyText,
+        was: Binding,
+        binding: Binding,
+    },
+    /// The app had read something that the tender does not ask for.
+    ReadingStruck,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -327,6 +335,10 @@ impl App {
                     let to = state.sections.get(to).ok_or(NOT_FOUND)?.department;
                     TracedWhat::Moved { to, dropped: *dropped }
                 }
+                HandChangeKind::ReadingCorrected { to, was, binding } => {
+                    TracedWhat::ReadingCorrected { to: to.clone(), was: *was, binding: *binding }
+                }
+                HandChangeKind::ReadingStruck => TracedWhat::ReadingStruck,
             };
             let (by, lead) = (Some(made.changed_by), Some(made.lead));
             let made_then = Made { by, at: made.changed_at, reason: made.reason.as_ref(), lead };
