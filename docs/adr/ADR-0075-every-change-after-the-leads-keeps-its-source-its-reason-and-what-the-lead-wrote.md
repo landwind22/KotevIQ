@@ -30,7 +30,8 @@ Before this decision, an accepted text kept its source and the time of the decis
    The app says so when no paragraph comes close, when the draft is a file that it cannot quote (G-35), or when the
    draft has not arrived. A draft or a status that arrives while the screen is open appears within half a minute.
 3. **Each decision is a row of its own that nothing changes.** It holds who decided, when, why, and which draft of the
-   lead was the latest one on that PC at that moment. A draft that a lead wrote earlier and that arrived later is not
+   lead was the latest one on that PC at that moment. A change by hand holds the same: each event names the events that
+   its author had, so the list can tell. A draft or a status that a lead gave earlier and that arrived later is not
    said to have counted. A decision that was taken back stays in the list. So does one on a clause that an addendum
    replaced, also when a late event changes what the store holds of that clause.
 4. **The release carries the insertions to the team.** The signed event `ApprovalReleased` names the clause, the text,
@@ -62,6 +63,8 @@ Before this decision, an accepted text kept its source and the time of the decis
   pack and looks for the reason in it.
 - Good: `uc_08_a_draft_that_was_not_here_at_the_decision_is_not_said_to_have_counted` and
   `c_10_a_clause_that_moves_keeps_what_its_first_lead_had_claimed_in_the_trace` cover the late draft and the move.
+- Good: `c_10_a_change_by_hand_stands_beside_the_draft_and_the_claim_that_its_author_had_here` covers the same for a
+  gate that the Bid Manager sets without a network.
 - Good: `c_10_a_status_a_gate_and_a_waiver_set_by_hand_stand_in_the_trace_beside_what_the_lead_claimed` covers the
   changes by hand.
 - Bad: accepting a text takes one more step. The reason stays when the Authority looks at another suggestion and comes

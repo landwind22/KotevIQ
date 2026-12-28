@@ -199,12 +199,16 @@ impl App {
     }
 
     /// The time of a new decision on a clause. A release names the acceptance that it holds by clause and time, so two
-    /// decisions on one clause never share one, whatever the clock of this PC says.
-    fn time_of_step(&self, tender_id: WorkpackId, req_id: ReqId) -> Result<UtcMillis, CommandError> {
+    /// decisions on one clause never share one, whatever the clock of this PC says. Another PC of the Authority may have
+    /// made the last one, and only its release tells.
+    fn time_of_step(&self, state: &TenderState, req_id: ReqId) -> Result<UtcMillis, CommandError> {
+        let tender_id = state.tender.as_ref().ok_or(NOT_FOUND)?.tender_id;
         let (stored, steps) = self.store.suggestion_record(tender_id)?;
+        let released = state.approvals.iter().flat_map(|a| &a.insertions).filter(|i| i.req_id == req_id);
         let on_clause: BTreeSet<_> =
             stored.iter().filter(|item| item.req_id == req_id).map(|item| item.suggestion_id).collect();
-        let last = steps.iter().filter(|step| on_clause.contains(&step.suggestion_id)).map(|step| step.at).max();
+        let here = steps.iter().filter(|step| on_clause.contains(&step.suggestion_id)).map(|step| step.at);
+        let last = here.chain(released.map(|insertion| insertion.accepted_at)).max();
         let now = self.clock.now();
         Ok(last.map_or(Ok(now), |last| UtcMillis::new(last.get() + 1).map(|next| next.max(now)))?)
     }
@@ -217,11 +221,10 @@ impl App {
         kind: StepKind,
         reason: Option<NonEmptyText>,
     ) -> Result<(), CommandError> {
-        let tender_id = state.tender.as_ref().ok_or(NOT_FOUND)?.tender_id;
         let made = SuggestionStep {
             suggestion_id: item.suggestion_id,
             kind,
-            at: self.time_of_step(tender_id, item.req_id)?,
+            at: self.time_of_step(state, item.req_id)?,
             by: Some(self.actor()?.key_id),
             reason,
             lead: state.lead_input(item.req_id),

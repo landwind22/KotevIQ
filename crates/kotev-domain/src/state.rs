@@ -16,7 +16,7 @@ use crate::event::{
     ReviewDecided, SectionReassigned, SectionVersionPublished, ShredReason, TenderCreated, TenderShredRequested,
 };
 use crate::gates::MandatoryComponents;
-use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, WorkpackId};
+use crate::ids::{DeviceId, DocId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, VersionId, WorkpackId};
 use crate::org::{Actor, Role};
 use crate::readiness::ReleaseRule;
 use crate::tender::{
@@ -819,10 +819,41 @@ impl TenderState {
     /// What the lead of `section` claimed for a requirement as long as draft `seq` was the latest. A draft that says
     /// nothing about it leaves the claim as it was.
     pub fn claimed_with(&self, section: &Section, seq: u32, req_id: ReqId) -> Option<RequirementStatus> {
-        let by_then = |claim: &&LeadClaim| {
-            claim.req_id == req_id && section.versions.iter().any(|v| v.version_id == claim.version_id && v.seq <= seq)
+        self.claimed_of(section, seq, req_id, |_| true)
+    }
+
+    /// As [`Self::claimed_with`], from the entries of `lead_claims` that `held` names by their place.
+    fn claimed_of(
+        &self,
+        section: &Section,
+        seq: u32,
+        req_id: ReqId,
+        held: impl Fn(usize) -> bool,
+    ) -> Option<RequirementStatus> {
+        let by_then = |(place, claim): &(usize, &LeadClaim)| {
+            claim.req_id == req_id
+                && held(*place)
+                && section.versions.iter().any(|v| v.version_id == claim.version_id && v.seq <= seq)
         };
-        self.lead_claims.iter().rfind(by_then).map(|claim| claim.status)
+        self.lead_claims.iter().enumerate().rfind(by_then).map(|(_, claim)| claim.status)
+    }
+
+    /// Takes the drafts and the claims that their author did not hold out of the changes by hand from place `noted` on.
+    pub(crate) fn keep_what_was_held(
+        &mut self,
+        noted: usize,
+        draft_held: impl Fn(VersionId) -> bool,
+        claim_held: impl Fn(usize) -> bool,
+    ) {
+        for place in noted..self.hand_changes.len() {
+            let HandChange { req_id, lead, .. } = &self.hand_changes[place];
+            let latest = self.sections.get(&lead.section_id).and_then(|section| {
+                let version = section.versions.iter().rfind(|v| draft_held(v.version_id))?;
+                let status = self.claimed_of(section, version.seq, *req_id, &claim_held);
+                Some(LeadDraft { version_id: version.version_id, status })
+            });
+            self.hand_changes[place].lead.draft = latest;
+        }
     }
 
     fn next_round(&self) -> u32 {

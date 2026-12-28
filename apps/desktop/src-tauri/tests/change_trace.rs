@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use common::{
     Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender, released_text,
+    requirements_of,
 };
 use kotev_desktop::ErrorCode;
 use kotev_desktop::change_trace::{ChangeTraceView, LeadPassage, TracedChangeView, TracedWhat};
@@ -15,9 +16,9 @@ use kotev_desktop::release_review::DecidedWith;
 use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish};
 use kotev_domain::ids::{DocId, ReqId, SectionId, SuggestionId, WorkpackId};
 use kotev_domain::org::Department;
-use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
+use kotev_domain::suggestion::{Checks, Insertion, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{PageNo, RequirementStatus};
-use kotev_testkit::fixtures::{date, id, text};
+use kotev_testkit::fixtures::{date, id, text, ts};
 
 const INSERTED: &str = "We hold ISO 45001 certificate HS-4471.";
 const WHY: &str = "The draft names no certificate number";
@@ -201,6 +202,43 @@ fn uc_10_a_release_holds_one_of_two_decisions_that_were_made_at_the_same_time() 
     assert_eq!(decisions(&team.bid_manager, wp), [("accepted", Some(1))]);
 }
 
+/// The Authority released the first round on another PC, whose clock ran ahead of the one here.
+#[test]
+fn uc_10_a_decision_here_never_shares_its_time_with_one_that_another_pc_released() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    team.sync_all();
+    let authority = team.authority.app();
+    make_ready(&team, wp);
+    let now = "2027-02-10T09:00:00Z";
+    team.set_clocks(now);
+    let there = Insertion {
+        req_id,
+        text: text("Accepted on another PC."),
+        origin: Origin::OwnRecord,
+        reason: Some(text("First reason")),
+        accepted_at: ts(now),
+        lead: None,
+    };
+    let release = ApprovalReleased {
+        approval_id: id(940),
+        round: 1,
+        change_count: 1,
+        acknowledged_gaps: BTreeSet::new(),
+        outputs: Vec::new(),
+        insertions: vec![there],
+    };
+    authority.execute(wp, EventBody::ImportedForPolish(ImportedForPolish { round: 1 })).unwrap();
+    authority.execute(wp, EventBody::ApprovalReleased(release)).unwrap();
+    team.sync_all();
+    team.hse_lead.app().review_release(wp, hse_section(), id(940), false).unwrap();
+    team.sync_all();
+    propose(&team.authority, wp, req_id, id(930));
+    authority.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    assert_eq!(decisions(&team.authority, wp), [("accepted", None), ("accepted", Some(1))]);
+}
+
 /// An older build of the app wrote down only how many texts a release holds.
 #[test]
 fn uc_10_a_release_that_does_not_list_its_texts_says_so_and_claims_nothing_about_them() {
@@ -311,6 +349,47 @@ fn uc_08_a_draft_that_was_not_here_at_the_decision_is_not_said_to_have_counted()
     let [decided] = trace(&team.authority, wp).changes.try_into().unwrap();
     assert_eq!(seqs(&decided), [1], "the second draft is older than the decision, and nobody here had it");
     assert_eq!(seqs_now(&team.authority, wp), [2, 1]);
+}
+
+#[test]
+fn c_10_a_change_by_hand_stands_beside_the_draft_and_the_claim_that_its_author_had_here() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let clauses: Vec<_> = requirements_of(&team.hse_lead, hse_section()).iter().map(|req| req.req_id).collect();
+    let [first, second, ..] = clauses[..] else { panic!("two clauses for HSE") };
+    let (lead, bid_manager) = (team.hse_lead.app(), team.bid_manager.app());
+    let claim = |status| {
+        for clause in [first, second] {
+            lead.update_requirement_status(wp, clause, status).unwrap();
+        }
+    };
+    team.set_clocks("2027-02-02T09:00:00Z");
+    publish(&team.hse_lead, wp, hse_section(), "6.1 Our ISO 45001 certificate is being renewed.");
+    claim(RequirementStatus::PartlyMet);
+    team.sync_all();
+    // The lead goes on, and the Bid Manager has no network when the change is made.
+    team.set_clocks("2027-02-03T09:00:00Z");
+    claim(RequirementStatus::NotMet);
+    lead.sync().unwrap();
+    team.set_clocks("2027-02-03T10:00:00Z");
+    bid_manager.rule_on_gate(wp, first, true, text("Clause 4 says so")).unwrap();
+    team.sync_all();
+    team.set_clocks("2027-02-04T09:00:00Z");
+    publish(&team.hse_lead, wp, hse_section(), "6.1 We hold the ISO 45001 certificate since Monday.");
+    lead.sync().unwrap();
+    team.set_clocks("2027-02-04T10:00:00Z");
+    bid_manager.rule_on_gate(wp, second, true, text("The buyer confirmed it")).unwrap();
+    team.sync_all();
+    team.set_clocks("2027-02-05T09:00:00Z");
+    bid_manager.move_requirement(wp, second, finance_section()).unwrap();
+    team.sync_all();
+
+    for pc in [&team.authority, &team.bid_manager] {
+        let had: Vec<_> =
+            trace(pc, wp).changes.iter().map(|made| (seqs(made), made.lead.drafts[0].status.unwrap())).collect();
+        let (not_met, partly) = (RequirementStatus::NotMet, RequirementStatus::PartlyMet);
+        assert_eq!(had, [(vec![2], not_met), (vec![1], not_met), (vec![1], partly)], "the newest first");
+    }
 }
 
 /// The drafts beside the suggestion on the Final Polish screen.
