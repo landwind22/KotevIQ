@@ -73,6 +73,7 @@ FR-107
 # Item 8 of the same document: Submission Quality Learning and Winning History Intelligence.
 FR-108
 FR-109
+FR-110
 
 # Use cases
 UC-01

@@ -36,6 +36,7 @@ pub mod licence;
 pub mod mode_a;
 pub mod mode_b;
 pub mod navigation;
+pub mod offers;
 pub mod operations;
 pub mod organisation_names;
 pub mod owners;

@@ -66,6 +66,11 @@ pub(crate) struct FileOwnership {
 }
 
 impl FileOwnership {
+    /// `named` says whether anyone entered a name, by which the PC that read a file could tell.
+    pub(crate) fn new(named: bool, files: impl IntoIterator<Item = (Uuid7, Ownership)>) -> Self {
+        Self { named, files: files.into_iter().collect() }
+    }
+
     /// Unknown for a file that is not in the index any more, and for each one while there is no name.
     pub(crate) fn of(&self, file: Uuid7) -> Ownership {
         self.files.get(&file).copied().unwrap_or(Ownership::Unknown)

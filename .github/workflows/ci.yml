@@ -116,12 +116,10 @@ jobs:
         run: cargo clippy -p kotev-desktop --all-targets --features shell --locked -- -D warnings
       - name: Shell tests
         run: cargo test -p kotev-desktop --features shell --locked --no-fail-fast
-      # An empty password makes no login keyring, so the store would find no default collection.
       - name: Secret Service tests against a throwaway GNOME Keyring
         run: >-
-          dbus-run-session -- bash -c
-          "printf throwaway | gnome-keyring-daemon --unlock --components=secrets > /dev/null &&
-          cargo test -p kotev-desktop --features shell --locked --test secret_service -- --ignored"
+          dbus-run-session -- bash .github/scripts/with-throwaway-keyring.sh
+          cargo test -p kotev-desktop --features shell --locked --test secret_service -- --ignored
 
   # Reads typed, French, scanned and damaged PDFs with the models that ship, and once more through the
   # packaged worker (ADR-0067).

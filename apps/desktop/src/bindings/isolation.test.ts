@@ -140,6 +140,18 @@ describe("the isolation hook", () => {
       },
       { cmd: "pilot_metrics", payload: { tenderId } },
       { cmd: "heritage_search", payload: { tenderId, query: "ISO 45001" } },
+      { cmd: "offered_passages", payload: { tenderId } },
+      {
+        cmd: "offer_passage",
+        payload: {
+          tenderId,
+          reqId: docId,
+          contentHash: "b".repeat(64),
+          passageHash: "c".repeat(64),
+          note: "The latest one",
+        },
+      },
+      { cmd: "withdraw_offer", payload: { tenderId, offerId: docId } },
       { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "partly_met" } },
       {
         cmd: "attach_evidence",
@@ -170,6 +182,18 @@ describe("the isolation hook", () => {
       { cmd: "take_back_suggestion", payload: { tenderId } },
       { cmd: "update_requirement_status", payload: { tenderId, reqId: docId, status: "invented" } },
       { cmd: "heritage_search", payload: { tenderId, query: "ok\u0000bad" } },
+      { cmd: "withdraw_offer", payload: { tenderId } },
+      ...[{ passageHash: "iso-45001.pdf" }, { contentHash: undefined }, { note: "x".repeat(201) }].map((wrong) => ({
+        cmd: "offer_passage",
+        payload: {
+          tenderId,
+          reqId: docId,
+          contentHash: "b".repeat(64),
+          passageHash: "c".repeat(64),
+          note: null,
+          ...wrong,
+        },
+      })),
       { cmd: "log_missing_item", payload: { tenderId, reqId: docId, brief: "   " } },
       { cmd: "waive_missing_item", payload: { tenderId, itemId: docId, reason: " " } },
       { cmd: "set_milestone", payload: { tenderId, milestoneId: null, name: "Review", dueMs: "tomorrow" } },

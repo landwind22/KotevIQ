@@ -31,7 +31,9 @@ use kotev_readiness::{
     BidAdvisory, ExpiringEvidenceAlert, HistoricalOutcomeSample, Rail, ReadinessForecast, SnapshotSample, bid_advisory,
     expiring_evidence, forecast_readiness,
 };
-use kotev_store::{AiTelemetryEvent, InAppAlert, StepKind, SuggestionDecision, SuggestionStep, TenderOutcome};
+use kotev_store::{
+    AiTelemetryEvent, InAppAlert, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep, TenderOutcome,
+};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -44,6 +46,7 @@ use crate::bid_pack::BidPackView;
 use crate::bid_rules::{BidRulesView, not_in_tender};
 use crate::change_trace::{LeadInputView, can_carry};
 use crate::error::{CommandError, ErrorCode};
+use crate::offers::passage_hash;
 use crate::operations::InAppAlertView;
 use crate::organisation_names::{FileOwnership, ownership_code};
 use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
@@ -316,6 +319,8 @@ pub struct SuggestionSourceView {
     pub ownership: Option<&'static str>,
     /// The text that the suggestion was checked against. None for one that was saved before this was kept.
     pub passage: Option<NonEmptyText>,
+    /// The Bid Manager who offered it. None for a file of the Authority's own PC.
+    pub offered_by: Option<NonEmptyText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -522,6 +527,8 @@ pub struct HeritageHitView {
     pub lexical_rank: Option<u32>,
     pub semantic_rank: Option<u32>,
     pub content_hash: Sha256Hex,
+    /// Names the passage when the Bid Manager offers it to the Authority.
+    pub passage_hash: Sha256Hex,
     pub rated_useful: Option<bool>,
     pub rated_forgotten: Option<bool>,
 }
@@ -841,14 +848,15 @@ impl App {
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
         let (stored, steps) = self.store.suggestion_record(tender_id)?;
-        let whose = self.whose_files(&stored.iter().flat_map(own_files).collect())?;
+        let whose = self.whose_sources(tender_id, &state, &stored)?;
+        let offering = self.who_offered(&stored)?;
         let leads = self.lead_inputs(tender_id, &state, stored.iter().map(|item| item.req_id))?;
         let mut suggestions = Vec::with_capacity(stored.len());
         for item in stored {
             let decided = steps.iter().rfind(|step| step.suggestion_id == item.suggestion_id);
             let decided = decided.map(|step| self.decided_view(step)).transpose()?.flatten();
             let Some(lead) = leads.get(&item.req_id).cloned() else { continue };
-            suggestions.extend(build_suggestion_view(&state, item, decided, lead, released, &whose)?);
+            suggestions.extend(build_suggestion_view(&state, item, decided, lead, released, &whose, &offering)?);
         }
         let automation_hygiene = self.build_operational_analytics_view(tender_id)?.automation_hygiene;
         Ok(FinalPolishView {
@@ -872,6 +880,12 @@ impl App {
             unread_drafts: self.draft_texts(tender_id, &state)?.unread,
             organisation_named: !self.organisation_names()?.is_empty(),
         })
+    }
+
+    /// The people who offered a source of one of these suggestions.
+    fn who_offered(&self, items: &[StoredSuggestion]) -> Result<BTreeMap<KeyId, NonEmptyText>, CommandError> {
+        let keys: BTreeSet<KeyId> = items.iter().flat_map(|item| &item.sources).filter_map(|s| s.offered_by).collect();
+        keys.into_iter().map(|key| Ok((key, self.display_person(key, Role::BidManager, None)?))).collect()
     }
 
     /// The decision that stands, or none after it was taken back.
@@ -913,7 +927,7 @@ impl App {
         if state.found_wrong(item.req_id, &item.text) {
             return Err(REFUSED);
         }
-        if accepted && no_proof(item, &self.whose_files(&own_files(item).collect())?).is_some() {
+        if accepted && no_proof(item, &self.whose_sources(tender_id, &state, std::slice::from_ref(item))?).is_some() {
             return Err(REFUSED);
         }
         let reason = NonEmptyText::new(reason).ok();
@@ -1328,6 +1342,7 @@ impl App {
                 lexical_rank: entry.keyword_rank,
                 semantic_rank: entry.vector_rank,
                 content_hash: chunk.sha256.clone(),
+                passage_hash: passage_hash(&chunk.text)?,
                 rated_useful: rated.map(|(u, _)| u),
                 rated_forgotten: rated.map(|(_, f)| f),
             });
@@ -1599,8 +1614,8 @@ fn non_empty(text: &str) -> Result<NonEmptyText, CommandError> {
     NonEmptyText::new(text).map_err(|_| INVALID)
 }
 
-/// The files of this PC that a suggestion cites.
-fn own_files(item: &kotev_store::StoredSuggestion) -> impl Iterator<Item = Uuid7> {
+/// The files of this PC and the offered passages that a suggestion cites.
+pub(crate) fn own_files(item: &kotev_store::StoredSuggestion) -> impl Iterator<Item = Uuid7> {
     let own = item.origin == Origin::OwnRecord;
     item.sources.iter().filter(move |_| own).filter_map(|source| source.source_ref.as_str().parse().ok())
 }
@@ -1630,6 +1645,7 @@ fn build_suggestion_view(
     lead: LeadInputView,
     released: bool,
     whose: &FileOwnership,
+    offering: &BTreeMap<KeyId, NonEmptyText>,
 ) -> Result<Option<SuggestionView>, CommandError> {
     let Some(req) = state.requirements.get(&item.req_id) else { return Ok(None) };
     let Some(sec) = state.sections.get(&req.section_id) else { return Ok(None) };
@@ -1666,6 +1682,7 @@ fn build_suggestion_view(
                 doc_date: src.doc_date,
                 stale: src.stale,
                 passage: src.passage,
+                offered_by: src.offered_by.and_then(|key| offering.get(&key).cloned()),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

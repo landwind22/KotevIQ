@@ -11,6 +11,20 @@ const OWNERSHIP_LOOK: Record<HeritageHit["ownership"], ChipLook> = {
   unknown: { icon: UnscoredIcon, className: "border-rule-strong border-dashed text-ink-2" },
 };
 
+/** Whose document it is, by the names of the organisation. */
+export function OwnershipChip({ ownership }: { ownership: HeritageHit["ownership"] }) {
+  const { t } = useTranslation();
+  const { icon: Icon, className } = OWNERSHIP_LOOK[ownership];
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-semibold text-xs ${className}`}
+    >
+      <Icon />
+      {t(`workspace.ownership.${ownership}`)}
+    </span>
+  );
+}
+
 /** One passage from the documents that this PC has indexed, with whose it is and where it stands. */
 export function HeritageHitRow({
   hit,
@@ -24,7 +38,6 @@ export function HeritageHitRow({
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const OwnershipIcon = OWNERSHIP_LOOK[hit.ownership].icon;
   return (
     <li className="flex flex-col gap-1.5 border border-rule bg-paper p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -39,12 +52,7 @@ export function HeritageHitRow({
               {t("material.ownRecord")}
             </span>
           )}
-          <span
-            className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-semibold text-xs ${OWNERSHIP_LOOK[hit.ownership].className}`}
-          >
-            <OwnershipIcon />
-            {t(`workspace.ownership.${hit.ownership}`)}
-          </span>
+          <OwnershipChip ownership={hit.ownership} />
           {hit.stale && (
             <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
               <AlertIcon />
@@ -60,20 +68,21 @@ export function HeritageHitRow({
       <p className="font-semibold">{hit.title}</p>
       <p className="max-w-[var(--prose-measure)] text-ink-2 text-xs">{hit.excerpt}</p>
       <p className="text-ink-2 text-xs">
-        {hit.source && `${hit.source}`}
-        {hit.jurisdiction && ` · ${hit.jurisdiction}`}
-        {hit.effective_date && ` · ${t("material.effective", { date: formatPlainDate(hit.effective_date, lng) })}`}
-        {hit.doc_date && ` · ${t("explain.dated", { date: formatPlainDate(hit.doc_date, lng) })}`}
-        {hit.expires_on && ` · ${t("explain.expires", { date: formatPlainDate(hit.expires_on, lng) })}`}
-        {hit.lexical_rank !== null && hit.semantic_rank !== null && (
-          <>
-            {" · "}
-            {t("workspace.heritageRanks", {
+        {[
+          hit.source,
+          hit.jurisdiction,
+          hit.effective_date && t("material.effective", { date: formatPlainDate(hit.effective_date, lng) }),
+          hit.doc_date && t("explain.dated", { date: formatPlainDate(hit.doc_date, lng) }),
+          hit.expires_on && t("explain.expires", { date: formatPlainDate(hit.expires_on, lng) }),
+          hit.lexical_rank !== null &&
+            hit.semantic_rank !== null &&
+            t("workspace.heritageRanks", {
               lex: formatCount(hit.lexical_rank, lng),
               sem: formatCount(hit.semantic_rank, lng),
-            })}
-          </>
-        )}
+            }),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </p>
       {children}
     </li>

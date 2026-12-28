@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use kotev_app::ports::{Embedder, LocalPolicy as _};
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::{ReqId, SuggestionId, WorkpackId};
+use kotev_domain::ids::{KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::names::same_name;
 use kotev_domain::policy::DatedFact;
 use kotev_domain::state::TenderState;
@@ -17,7 +17,7 @@ use kotev_domain::time::UtcMillis;
 use kotev_heritage::Ownership;
 use kotev_polish::pipeline::MAX_CANDIDATES;
 use kotev_polish::{Candidate, Finding, GapReason, PolishError, PolishRequest, Polished, polish};
-use kotev_store::{IndexedChunk, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep};
+use kotev_store::{IndexedChunk, Offer, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -140,8 +140,7 @@ impl App {
         let model = self.generator_client(DRAFT_TIMEOUT).ok_or(UNAVAILABLE)?;
         let (state, requirement) = self.wants_a_suggestion(tender_id, req_id)?;
         let elsewhere = self.known_tenders(tender_id, &state)?;
-        let (passages, left_out) = self.own_passages(requirement.quote.as_str(), &elsewhere.documents)?;
-        let candidates = passages.iter().map(candidate).collect::<Result<Vec<_>, _>>()?;
+        let (candidates, left_out) = self.proofs(tender_id, &state, &requirement, &elsewhere.documents)?;
         let request = PolishRequest {
             req_id,
             round: polish_round(&state),
@@ -155,8 +154,10 @@ impl App {
         };
         let measured = TelemetryGenerator::new(&model, self);
         let outcome = match polish(&request, &measured, self.ids.as_ref()) {
-            // Minutes have passed. The index may be wiped by now, and a suggestion keeps passages of it.
-            Ok(Polished::Suggested(_)) if !self.still_indexed(&passages)? => GapReason::NoProvenContent.into(),
+            // Minutes have passed. The index may be wiped by now or an offer withdrawn, and a suggestion keeps passages.
+            Ok(Polished::Suggested(_)) if !self.still_there(tender_id, &candidates)? => {
+                GapReason::NoProvenContent.into()
+            }
             Ok(Polished::Suggested(suggestion)) => {
                 let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
                 // The bid may be released by now, or the same press came twice.
@@ -281,7 +282,11 @@ impl App {
         Ok((state, requirement))
     }
 
-    fn known_tenders(&self, tender_id: WorkpackId, state: &TenderState) -> Result<KnownTenders, CommandError> {
+    pub(crate) fn known_tenders(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+    ) -> Result<KnownTenders, CommandError> {
         let mut known = KnownTenders { documents: document_hashes(state), other_buyers: Vec::new() };
         let buyer = state.tender.as_ref().and_then(|t| t.buyer.as_deref());
         for other in self.workpacks()?.into_iter().filter(|id| *id != tender_id) {
@@ -323,12 +328,63 @@ impl App {
         Ok((own, left_out))
     }
 
-    /// Whether the files of these passages are in the index as they were. A file that was read again unchanged
-    /// has new passages and its old ID.
-    fn still_indexed(&self, passages: &[IndexedChunk]) -> Result<bool, CommandError> {
-        let files = passages.iter().map(|passage| passage.file_id).collect();
+    /// What a text for this requirement may rest on, and the names of the files that prove nothing about the
+    /// organisation. The passages that a Bid Manager offers for it come first: a person chose them.
+    fn proofs(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+        requirement: &Requirement,
+        tenders: &BTreeSet<Sha256Hex>,
+    ) -> Result<(Vec<Candidate>, BTreeSet<String>), CommandError> {
+        let whose = self.whose_offers(tender_id, state)?;
+        let (offered, no_proof): (Vec<_>, Vec<_>) = self
+            .offered_for(tender_id, state, requirement.req_id)?
+            .into_iter()
+            .partition(|(_, offer)| whose.may_prove(offer.offer_id));
+        let (mut own, mut left_out) = self.own_passages(requirement.quote.as_str(), tenders)?;
+        left_out.extend(no_proof.into_iter().map(|(_, offer)| offer.title.as_str().to_owned()));
+        let is_among = |had: &[Candidate], text: &str| had.iter().any(|one| one.text.trim() == text.trim());
+        let mut candidates = Vec::new();
+        for (by, offer) in offered {
+            // Two people may offer the same passage.
+            if !is_among(&candidates, offer.passage.as_str()) {
+                candidates.push(offered_candidate(by, offer)?);
+            }
+        }
+        // This PC may hold the same document. When it holds another one that fits, that one keeps a place: offered
+        // passages that do not answer the requirement must not shut it out.
+        own.retain(|passage| !is_among(&candidates, &passage.text));
+        candidates.truncate(MAX_CANDIDATES - usize::from(!own.is_empty()));
+        for passage in own {
+            if !is_among(&candidates, &passage.text) {
+                candidates.push(candidate(&passage)?);
+            }
+        }
+        candidates.truncate(MAX_CANDIDATES);
+        Ok((candidates, left_out))
+    }
+
+    /// Whether every file that these come from is in the index as it was, and every offered passage still offered. A
+    /// file that was read again unchanged has new passages and its old ID.
+    fn still_there(&self, tender_id: WorkpackId, candidates: &[Candidate]) -> Result<bool, CommandError> {
+        let offered: BTreeSet<_> = self.offered(tender_id)?.into_iter().map(|(_, offer)| offer.offer_id).collect();
+        let sources: BTreeSet<Uuid7> = candidates.iter().filter_map(|c| c.source_ref.as_str().parse().ok()).collect();
+        let files = sources.difference(&offered).copied().collect();
         Ok(self.store.files_where(&files, |_| true)?.len() == files.len())
     }
+}
+
+fn offered_candidate(by: KeyId, offer: Offer) -> Result<Candidate, CommandError> {
+    Ok(Candidate {
+        source_ref: NonEmptyText::new(&offer.offer_id.to_string()).map_err(|_| INVALID)?,
+        title: offer.title,
+        text: offer.passage.as_str().to_owned(),
+        page: offer.page,
+        doc_date: offer.doc_date,
+        origin: Origin::OwnRecord,
+        offered_by: Some(by),
+    })
 }
 
 fn candidate(passage: &IndexedChunk) -> Result<Candidate, CommandError> {
@@ -339,12 +395,13 @@ fn candidate(passage: &IndexedChunk) -> Result<Candidate, CommandError> {
         page: passage.page,
         doc_date: passage.doc_date,
         origin: Origin::OwnRecord,
+        offered_by: None,
     })
 }
 
 /// What the tenders on this PC say that a suggestion must not repeat.
-struct KnownTenders {
-    documents: BTreeSet<Sha256Hex>,
+pub(crate) struct KnownTenders {
+    pub documents: BTreeSet<Sha256Hex>,
     /// The confidentiality check looks for these. It knows no client that never had a tender on this PC.
     other_buyers: Vec<String>,
 }

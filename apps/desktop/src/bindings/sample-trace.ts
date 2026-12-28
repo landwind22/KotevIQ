@@ -105,7 +105,13 @@ export function decidedText(
   item: WireSuggestion,
   decision: "accepted" | "rejected" | "taken_back",
 ): WireChange["what"] {
-  const sources = item.sources.map(({ title, page, doc_date, passage }) => ({ title, page, doc_date, passage }));
+  const sources = item.sources.map(({ title, page, doc_date, passage, offered_by }) => ({
+    title,
+    page,
+    doc_date,
+    passage,
+    offered_by,
+  }));
   return { kind: "text_decided", decision, text: item.text, origin: item.origin, sources, released_in: null };
 }
 
@@ -182,7 +188,11 @@ export function wipeTracedSources(world: TracedWorld) {
   for (const { what } of world.trace) {
     if (what.kind !== "text_decided") continue;
     const title = (of: string | null) => (what.origin === "external" ? of : null);
-    what.sources = what.sources?.map((source) => ({ ...source, title: title(source.title), passage: null })) ?? null;
+    // What a Bid Manager offered comes from no file on this PC.
+    const left = what.sources?.map((source) =>
+      source.offered_by === null ? { ...source, title: title(source.title), passage: null } : source,
+    );
+    what.sources = left ?? null;
   }
 }
 

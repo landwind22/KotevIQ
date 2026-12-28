@@ -41,6 +41,7 @@ import type {
   Licence,
   LossReason,
   ModeBStatus,
+  OfferedPassages,
   OnlineDraftReason,
   OperationsOverview,
   PilotMetrics,
@@ -116,6 +117,12 @@ export interface MemoryWorld {
   /** The PCs a take-over proposal lists as first seen after the loss. */
   takeOverReview?: string[];
   heritageCorpus: Record<Department, WireHeritageHit[]>;
+  /** What the Bid Manager offers to the Authority, the latest first. */
+  offers?: z.input<typeof OfferedPassages>["offers"];
+  /** The shared folder is out of reach, so the Authority does not know of the last change. */
+  offersUnsent?: boolean;
+  /** With the hosted service the Bid Manager can offer nothing. */
+  isHosted?: boolean;
   /** Empty until the Authority enters them, and then nobody can tell whose a file is. */
   organisationNames: string[];
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
@@ -792,6 +799,9 @@ const NEEDS_ENROLMENT = new Set([
   "save_notification_settings",
   "pilot_metrics",
   "heritage_search",
+  "offered_passages",
+  "offer_passage",
+  "withdraw_offer",
   "update_requirement_status",
   "attach_evidence",
   "log_missing_item",
@@ -1135,6 +1145,22 @@ const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
   );
 
 /** The sample model repeats the title of a record that a department holds for the requirement. */
+/** What a draft rests on: a passage that a person chose for the requirement, before a record that the search finds. */
+function proofFor(world: MemoryWorld, reqId: string) {
+  const offer = world.offers?.find((one) => one.req_id === reqId && one.may_prove);
+  if (offer) {
+    const { title, page, doc_date, passage, by_person } = offer;
+    return { name: title, stale: false, source: { title, page, doc_date, passage, offered_by: by_person } };
+  }
+  for (const m of Object.values(world.sections).flatMap((ws) => ws.material)) {
+    if (m.req_id !== reqId || m.origin !== "own_record") continue;
+    const { title: name, page, doc_date, stale } = m;
+    const passage = `${name}. Approved for use in bids.`;
+    return { name, stale, source: { title: `${name}.pdf`, page, doc_date, passage, offered_by: null } };
+  }
+  return null;
+}
+
 function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
   requireAuthorityBeforeRelease(world);
   const polish = world.finalPolish;
@@ -1147,11 +1173,9 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     outcome: { result: "gap" as const, reason, findings },
     left_out: [],
   });
-  const record = Object.values(world.sections)
-    .flatMap((ws) => ws.material)
-    .find((m) => m.req_id === target.req_id && m.origin === "own_record");
-  if (record?.origin !== "own_record") return gap("no_matching_files");
-  if (record.stale) return gap("failed_checks", [{ kind: "old_certificate", words: record.title }]);
+  const proof = proofFor(world, target.req_id);
+  if (proof === null) return gap("no_matching_files");
+  if (proof.stale) return gap("failed_checks", [{ kind: "old_certificate", words: proof.name }]);
   const suggestionId = id(200 + nextSeq());
   polish.suggestions.push({
     suggestion_id: suggestionId,
@@ -1163,19 +1187,16 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     round: polish.round,
     anchor: `Clause ${target.clause_ref ?? "unnumbered"}`,
     original_excerpt: target.quote,
-    text: `We meet this requirement as recorded in ${record.title}.`,
+    text: `We meet this requirement as recorded in ${proof.name}.`,
     origin: "own_record",
     external_meta: null,
     sources: [
       {
         source_ref: suggestionId,
-        title: `${record.title}.pdf`,
         doc_id: null,
-        page: record.page,
-        doc_date: record.doc_date,
         stale: false,
         ownership: polish.organisation_named ? "ours" : "unknown",
-        passage: `${record.title}. Approved for use in bids.`,
+        ...proof.source,
       },
     ],
     checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
@@ -1196,7 +1217,9 @@ function undecidedState(world: MemoryWorld, item: WireSuggestion): WireSuggestio
   if (!(freshness && confidentiality && consistency && coverage) || item.sources.length === 0) return "failed_checks";
   const comesFrom = (ownership: string) => item.sources.some((source) => source.ownership === ownership);
   if (comesFrom("not_ours")) return "source_not_ours";
-  const isGone = world.finalPolish.organisation_named || world.heritageWiped;
+  // An offered passage comes from no file on this PC, so it outlasts the index.
+  const hasLeft = world.heritageWiped && item.sources.some((source) => source.offered_by === null);
+  const isGone = world.finalPolish.organisation_named || hasLeft;
   return isGone && comesFrom("unknown") ? "source_gone" : "passed_checks";
 }
 
@@ -1207,9 +1230,14 @@ function relabelSources(world: MemoryWorld, toldFrom: (ownership: string) => "ou
       ...source,
       ownership: source.ownership && toldFrom(source.ownership),
     }));
-    const isOver = item.state === "clause_replaced" || item.state === "found_wrong";
-    if (item.decided === null && !isOver) item.state = undecidedState(world, item);
+    restate(world, item);
   }
+}
+
+/** Works out again whether an undecided suggestion can be accepted. */
+function restate(world: MemoryWorld, item: WireSuggestion) {
+  const isOver = item.state === "clause_replaced" || item.state === "found_wrong";
+  if (item.decided === null && !isOver) item.state = undecidedState(world, item);
 }
 
 function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unknown> | undefined) {
@@ -1603,6 +1631,58 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
   const named = world.organisationNames.length > 0;
   const hits = named ? found : found.map((hit) => ({ ...hit, ownership: "unknown" as const }));
   return { engine: "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF", query: rawQuery, hits };
+}
+
+function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
+  if (world.session.role === "department_lead") throw refusal("not_allowed");
+  const status = world.finalPolish.tender_status;
+  const over = status === "closed" ? ("closed" as const) : ("released" as const);
+  const closed = world.isHosted ? ("hosted_service" as const) : null;
+  return {
+    closed: BEFORE_RELEASE.has(status) ? closed : over,
+    unsent: world.offersUnsent ?? false,
+    offers: world.offers ?? [],
+  };
+}
+
+function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  if (world.session.role !== "bid_manager") throw refusal("not_allowed");
+  const { closed, offers } = offersReply(world);
+  if (closed !== null) throw refusal(closed === "hosted_service" ? "unavailable" : "refused");
+  const clause = world.desk.requirements.find((q) => q.req_id === args?.reqId && q.superseded === null);
+  const hit = Object.values(world.heritageCorpus)
+    .flat()
+    .find((one) => one.content_hash === args?.contentHash && one.passage_hash === args?.passageHash);
+  if (!clause || !hit) throw refusal("not_found");
+  const ownership = world.organisationNames.length > 0 ? hit.ownership : "unknown";
+  if (ownership === "not_ours") throw refusal("refused");
+  const note = (args?.note ?? null) as string | null;
+  const isSame = (had: (typeof offers)[number]) => had.req_id === clause.req_id && had.passage === hit.excerpt;
+  if (offers.some(isSame)) {
+    const { title, page, doc_date } = hit;
+    const better = { title, page, doc_date, ownership, may_prove: true };
+    world.offers = offers.map((had) => (isSame(had) ? { ...had, ...better, note: note ?? had.note } : had));
+  } else {
+    const offer = {
+      offer_id: id(1200 + nextSeq()),
+      req_id: clause.req_id,
+      clause_ref: clause.clause_ref,
+      clause_page: clause.page,
+      quote: clause.quote,
+      stands: true,
+      title: hit.title,
+      passage: hit.excerpt,
+      page: hit.page,
+      doc_date: hit.doc_date,
+      ownership,
+      may_prove: true,
+      note,
+      by_person: world.session.person,
+      offered_at: SAMPLE_NOW,
+    };
+    world.offers = [offer, ...offers];
+  }
+  return offersReply(world);
 }
 
 function requireOwnedPublishedTarget(world: MemoryWorld, reqId: string): WireRequirement {
@@ -2467,6 +2547,7 @@ function handleGenerateOnlineDraft(
           stale: false,
           ownership: null,
           passage: null,
+          offered_by: null,
         },
       ],
       checks: { freshness: true, confidentiality: true, consistency: true, coverage: false },
@@ -2930,6 +3011,20 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       checkTenderId(world, args);
       return handleHeritageSearch(world, args);
     },
+    offered_passages: (args) => {
+      checkTenderId(world, args);
+      return offersReply(world);
+    },
+    offer_passage: (args) => {
+      checkTenderId(world, args);
+      return handleOfferPassage(world, args, nextSeq);
+    },
+    withdraw_offer: (args) => {
+      checkTenderId(world, args);
+      if (world.session.role !== "bid_manager") throw refusal("not_allowed");
+      world.offers = world.offers?.filter((offer) => offer.offer_id !== args?.offerId) ?? [];
+      return offersReply(world);
+    },
     update_requirement_status: (args) => {
       checkTenderId(world, args);
       return handleUpdateStatus(world, args);
@@ -3265,13 +3360,14 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     wipe_heritage_index: () => {
       world.heritageWiped = true;
       for (const item of world.finalPolish.suggestions) {
-        item.sources = item.sources.map((source) => ({
-          ...source,
-          title: source.source_ref,
-          passage: null,
-        }));
+        // What a Bid Manager offered comes from no file on this PC.
+        item.sources = item.sources.map((source) =>
+          source.offered_by === null
+            ? { ...source, title: source.source_ref, passage: null, ownership: source.ownership && "unknown" }
+            : source,
+        );
+        restate(world, item);
       }
-      relabelSources(world, () => "unknown");
       wipeTracedSources(world);
       return true;
     },

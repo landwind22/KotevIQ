@@ -44,6 +44,7 @@ import { ZoneInput } from "../../shared/ui/zone-input";
 import { BidTools } from "./BidTools";
 import { KeysAndRecovery } from "./KeysAndRecovery";
 import { type ChosenReason, LossReasonField } from "./LossReasonField";
+import { OwnOffers } from "./OwnOffers";
 import { PastBidSearch } from "./PastBidSearch";
 import { RepeatedTime } from "./repeated-time";
 import { SectionOwnersPanel } from "./SectionOwnersPanel";
@@ -899,6 +900,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
       </Panel>
 
       <PastBidSearch tenderId={tenderId} />
+
+      {session.role === "bid_manager" && <OwnOffers tenderId={tenderId} />}
 
       <HeritageFoldersSection overview={overview} lng={lng} onUpdated={invalidateAll} />
 

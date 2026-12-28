@@ -1,0 +1,23 @@
+{
+  "closed": null,
+  "unsent": false,
+  "offers": [
+    {
+      "offer_id": "01a0c46e-f08a-748a-8000-0000001e848a",
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "clause_ref": "6.1",
+      "clause_page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "stands": true,
+      "title": "iso-45001.txt",
+      "passage": "ISO 45001 certificate HS-4471 of Kestrel Marine, issued by Bureau Veritas.",
+      "page": 1,
+      "doc_date": null,
+      "ownership": "unknown",
+      "may_prove": false,
+      "note": "The latest certificate",
+      "by_person": "Bid Manager",
+      "offered_at": 1801476000000
+    }
+  ]
+}

@@ -11,12 +11,13 @@ use kotev_app::ports::{
     AuditLog, ChunkIndex, LocalPolicy, PortError, PortErrorKind, ReadinessCalculator, WorkPackStore,
 };
 use kotev_domain::audit::{AuditEntry, ChainBreak, verify_chain};
-use kotev_domain::ids::Uuid7;
+use kotev_domain::ids::{Uuid7, WorkpackId};
 use kotev_domain::names::OrganisationNames;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::tender::PageNo;
+use kotev_domain::time::UtcMillis;
 use kotev_store::{
-    EMBEDDING_DIM, NewChunk, ProvenSetHandover, ProvenSetItem, SignedNames, SourceFile, StatusSwitch, Store,
+    EMBEDDING_DIM, NewChunk, OfferList, ProvenSetHandover, ProvenSetItem, SignedNames, SourceFile, StatusSwitch, Store,
 };
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{id, sha, text, ts, uuid7};
@@ -569,6 +570,35 @@ fn fr_106_entered_names_and_their_audit_entry_are_saved_together_or_not_at_all()
         .unwrap();
     t.store.enter_organisation_names(&signed(1, "Kestrel Marine"), entry(1)).unwrap_err();
     assert_eq!(t.store.organisation_names().unwrap(), None);
+}
+
+#[test]
+fn fr_110_a_change_of_the_offered_passages_and_its_audit_entry_are_saved_together_or_not_at_all() {
+    let tender_id = WorkpackId::from_bytes([7; 32]);
+    let list = |at: i64| OfferList {
+        tender_id,
+        device_id: id(1),
+        offered_by: id(2),
+        written_at: UtcMillis::new(at).unwrap(),
+        sent_to: None,
+        offers: Vec::new(),
+    };
+    let t = temp_store();
+    assert!(t.store.change_offers(&list(5), entry(1)).unwrap());
+    assert!(!t.store.change_offers(&list(5), entry(2)).unwrap(), "an older list is not kept");
+    assert_eq!(t.store.records().unwrap().len(), 1);
+
+    // Only the list that was sent counts as sent.
+    t.store.offers_were_sent(&list(4), id(9)).unwrap();
+    assert_eq!(t.store.offers_for_tender(tender_id).unwrap(), [list(5)]);
+    t.store.offers_were_sent(&list(5), id(9)).unwrap();
+    assert_eq!(t.store.offers_for_tender(tender_id).unwrap()[0].sent_to, Some(id(9)));
+
+    raw(&t.path)
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    t.store.change_offers(&list(6), entry(3)).unwrap_err();
+    assert_eq!(t.store.offers_for_tender(tender_id).unwrap()[0].written_at, list(5).written_at);
 }
 
 #[test]

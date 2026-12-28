@@ -127,6 +127,15 @@ const ARGUMENTS = {
   },
   pilot_metrics: { tenderId: isSha256Hex },
   heritage_search: { tenderId: isSha256Hex, query: isShortText },
+  offered_passages: { tenderId: isSha256Hex },
+  offer_passage: {
+    tenderId: isSha256Hex,
+    reqId: isId,
+    contentHash: isSha256Hex,
+    passageHash: isSha256Hex,
+    note: isOptShortText,
+  },
+  withdraw_offer: { tenderId: isSha256Hex, offerId: isId },
   update_requirement_status: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus },
   attach_evidence: {
     tenderId: isSha256Hex,

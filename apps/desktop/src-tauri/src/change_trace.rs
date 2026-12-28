@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kotev_domain::ids::{KeyId, ReqId, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::state::TenderState;
-use kotev_domain::suggestion::{Insertion, Origin};
+use kotev_domain::suggestion::{Insertion, Origin, SuggestionSource};
 use kotev_domain::tender::{
     Approval, Binding, HandChangeKind, LeadDraft, LeadInput, NonEmptyText, PageNo, Requirement, RequirementStatus,
 };
@@ -98,6 +98,8 @@ pub struct TracedSourceView {
     pub page: Option<PageNo>,
     pub doc_date: Option<PlainDate>,
     pub passage: Option<NonEmptyText>,
+    /// The Bid Manager who offered it. None for a file of the Authority's own PC.
+    pub offered_by: Option<NonEmptyText>,
 }
 
 /// What the lead of the section had published about one requirement by the time somebody changed it.
@@ -274,17 +276,21 @@ fn outside_source(label: &NonEmptyText) -> NonEmptyText {
     rest.unwrap_or_else(|| label.clone())
 }
 
-fn decided_text(state: &TenderState, item: &StoredSuggestion, step: &SuggestionStep) -> TracedWhat {
-    let sources = item.sources.iter().map(|source| TracedSourceView {
-        title: source.title.clone().or_else(|| {
-            let is_outside = item.origin == Origin::External;
-            is_outside.then(|| outside_source(&source.source_ref))
-        }),
-        page: source.page,
-        doc_date: source.doc_date,
-        passage: source.passage.clone(),
-    });
-    TracedWhat::TextDecided {
+fn decided_text(leads: &Leads<'_>, item: &StoredSuggestion, step: &SuggestionStep) -> Result<TracedWhat, CommandError> {
+    let who = |key_id: Option<KeyId>| key_id.map(|key| leads.person(key, Role::BidManager, None)).transpose();
+    let source_of = |source: &SuggestionSource| -> Result<TracedSourceView, CommandError> {
+        Ok(TracedSourceView {
+            title: source.title.clone().or_else(|| {
+                let is_outside = item.origin == Origin::External;
+                is_outside.then(|| outside_source(&source.source_ref))
+            }),
+            page: source.page,
+            doc_date: source.doc_date,
+            passage: source.passage.clone(),
+            offered_by: who(source.offered_by)?,
+        })
+    };
+    Ok(TracedWhat::TextDecided {
         decision: match step.kind {
             StepKind::Accepted => "accepted",
             StepKind::Rejected => "rejected",
@@ -292,9 +298,11 @@ fn decided_text(state: &TenderState, item: &StoredSuggestion, step: &SuggestionS
         },
         text: item.text.clone(),
         origin: item.origin,
-        sources: Some(sources.collect()),
-        released_in: (step.kind == StepKind::Accepted).then(|| released_in(state, item.req_id, step.at)).flatten(),
-    }
+        sources: Some(item.sources.iter().map(source_of).collect::<Result<_, _>>()?),
+        released_in: (step.kind == StepKind::Accepted)
+            .then(|| released_in(leads.state, item.req_id, step.at))
+            .flatten(),
+    })
 }
 
 /// What a release tells a PC that did not make the decision.
@@ -358,7 +366,8 @@ impl App {
                 StepKind::Rejected => {}
             }
             let made = Made { by: step.by, at: step.at, reason: step.reason.as_ref(), lead: step.lead };
-            changes.extend(leads.change(item.req_id, decided_text(&state, item, step), &made)?);
+            let what = decided_text(&leads, item, step)?;
+            changes.extend(leads.change(item.req_id, what, &made)?);
         }
         // Another PC made these decisions. It shared them with the release.
         let mut seen = BTreeSet::new();

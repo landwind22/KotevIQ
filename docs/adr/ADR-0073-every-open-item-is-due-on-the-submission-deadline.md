@@ -71,7 +71,9 @@ calendar file carries them.
 - Bad: a lead can no longer note that a certificate must arrive by an earlier day. A milestone can say it.
 - Bad: a document that only the Bid Manager holds still cannot feed Final Polish. Its index stays on that PC, and
   suggestions are drafted from the files of the Authority
-  ([ADR-0070](ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md)).
+  ([ADR-0070](ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md)). Since
+  [ADR-0078](ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md)
+  the Bid Manager can offer single passages from it.
 
 ## Considered Options
 

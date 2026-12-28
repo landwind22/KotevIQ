@@ -549,7 +549,7 @@
     "oversightBody": "AI drafted each insertion below. Check its source before you accept it. Nothing enters the bid until you do, and a suggestion with a failed check or no source cannot be accepted.",
     "draft": {
       "title": "Ask for a suggestion",
-      "body": "The AI on this PC looks for the passages of your own files that fit a requirement and drafts one insertion from them. The documents of the tenders in KotevIQ are never used as proof.",
+      "body": "The AI on this PC looks for the passages that fit a requirement and drafts one insertion from them. It takes what the Bid Manager offers first, and then your own files. The documents of the tenders in KotevIQ are never used as proof.",
       "requirement": "Requirement",
       "button": "Draft a suggestion",
       "running": "{{place}}: the AI is drafting. This can take a few minutes, and you can go on working.",
@@ -612,7 +612,7 @@
     "checksClients": "The confidentiality check knows email addresses and the buyers of the other tenders in KotevIQ. Look for the names of other clients yourself.",
     "whoseDocument": "KotevIQ cannot tell whose document this is. Check that it is about your organisation and not a partner, a supplier or a client.",
     "ownDocument": "This document names your organisation. Check that the passage is about you and not about a partner that it names too.",
-    "sourceNotOurs": "its source does not name your organisation. Reject it and ask for another one, or add the name that the source uses on the Organisation screen.",
+    "sourceNotOurs": "its source is a tender document or does not name your organisation. Reject it and ask for another one. If the document is yours, add the name that it uses on the Organisation screen.",
     "sourceGone": "its source was changed or removed after the draft, so KotevIQ cannot tell whose document it was. Reject it and ask for another one.",
     "passageGone": "KotevIQ no longer has the text of this source.",
     "checksUnread": "The consistency check cannot read the drafts of {{sections}}, because they are files. Compare the text with them yourself.",
@@ -935,6 +935,7 @@
     "pastBids": {
       "title": "Search past bids",
       "body": "Finds passages in the documents that this PC has indexed. Nothing leaves this PC.",
+      "bodyOffer": "Finds passages in the documents that this PC has indexed. You can offer one to the Authority for a requirement. Nothing else leaves this PC.",
       "found": "Passages found",
       "empty": "Nothing in the documents on this PC matches."
     },
@@ -1838,6 +1839,49 @@
     "inRelease_other": "The released bid has {{n}} open flags on the work of the AI. Settle them before you submit the bid.",
     "foundWrong": "Found wrong. The next release leaves it out.",
     "clauseGone": "The clause no longer applies, so this flag holds nothing any more."
+  },
+  "offers": {
+    "button": "Offer to the Authority",
+    "buttonFor": "Offer to the Authority: {{what}}",
+    "requirement": "Requirement that it answers",
+    "choose": "Choose a requirement",
+    "whole": "The Authority gets the whole passage. It can be longer than the part that the search shows. Your list below shows all of it.",
+    "note": "Why it fits",
+    "noteHint": "You can leave this empty. The Authority reads it beside the passage.",
+    "send": "Offer the passage",
+    "why": "Why it fits:",
+    "sent": "Offered. It is in your list below, and the PC of the Authority takes it in when it next checks the shared folder.",
+    "refused": "This passage cannot be offered. It comes from a tender or from a document that does not name your organisation, the bid is released or closed, or you offered 100 passages already.",
+    "failed": "The passage was not offered. Search again, because the document may have changed, and offer it once more.",
+    "noRequirements": "The requirements of this tender could not be read. Close this form and open it again.",
+    "by": "Offered by {{person}}",
+    "clauseGone": "This requirement is no longer in the bid.",
+    "usedFirst": "The Bid Manager offered a passage for this requirement. The draft rests on it first.",
+    "withdraw": "Take back",
+    "withdrawOne": "Take back: {{what}}",
+    "withdrawn": "{{title}} is taken back. A text that the Authority accepted from it stays in the bid.",
+    "withdrawFailed": "The passage was not taken back. Try again.",
+    "mine": {
+      "title": "Offered to the Authority",
+      "body": "Only you and the Authority can read these passages. When the Authority asks for a text for the requirement, the draft rests on them first.",
+      "empty": "You have offered nothing for this tender. Search your past bids above, and offer a passage that the Authority may not have.",
+      "unsent": "The Authority does not have your last change yet. KotevIQ sends it by itself once it can write to the shared folder."
+    },
+    "theirs": {
+      "title": "Offered by the Bid Manager",
+      "body": "The Bid Manager chose these passages from documents on another PC. A draft for the requirement rests on them first, and you decide what goes into the bid."
+    },
+    "closed": {
+      "released": "The bid is released, so nothing more can be offered.",
+      "hosted_service": "Your organisation uses the hosted service, which cannot carry passages yet. They need a shared folder.",
+      "closed": "The tender is closed, so nothing more can be offered."
+    },
+    "sentLater": "Offered on this PC. The shared folder is out of reach, so the Authority gets the passage once KotevIQ can write to the folder again.",
+    "withdrawnLater": "{{title}} is taken back on this PC. The Authority can still use it until KotevIQ can write to the shared folder again.",
+    "noProof": "No draft rests on this passage for now. KotevIQ has not found the name of your organisation in its document.",
+    "fromTender": "No draft rests on this passage. It is from a tender document, which says what a bidder must hold and proves nothing about your organisation.",
+    "readFailed": "The list of offered passages could not be read. It loads again by itself.",
+    "ask": "The Bid Manager may have a document that answers it, and can offer a passage from it under Operations."
   },
   "learning": {
     "failed": "This could not be read. Try again later.",

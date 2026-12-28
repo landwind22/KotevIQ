@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::app::App;
 use crate::ceremonies::{KEY_RING_FILE, REVOKED_KEYS_FILE};
 use crate::error::{CommandError, ErrorCode};
+use crate::offers::offers_file_of;
 use crate::organisation_names::ORGANISATION_NAMES_FILE;
 use crate::reminders::{ALERT_ADDRESS_PREFIX, REMINDER_ATTEMPTS_PREFIX, STANDBY_DELIVERY_FILE, STANDBY_PC_FILE};
 use crate::team_files::{HANDOVER_PREFIX, STATUS_SWITCH_FILE};
@@ -177,6 +178,7 @@ fn is_signed_file(name: &str) -> bool {
         || is_of(HANDOVER_PREFIX)
         || is_of(ALERT_ADDRESS_PREFIX)
         || is_of(REMINDER_ATTEMPTS_PREFIX)
+        || offers_file_of(name).is_some()
 }
 
 /// Copies the signed files directly in `from` that `to` lacks. One already in `to` is the team's and

@@ -352,7 +352,7 @@ impl Store {
     pub fn wipe_heritage_index(&self) -> PortResult<()> {
         self.with_conn(|conn| {
             conn.execute_batch(
-                "UPDATE suggestion_source SET title = NULL, passage = NULL;
+                "UPDATE suggestion_source SET title = NULL, passage = NULL WHERE offered_by IS NULL;
                  DELETE FROM match;
                  DELETE FROM match_rating;
                  DELETE FROM source_file;",

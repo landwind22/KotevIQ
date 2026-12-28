@@ -14,13 +14,17 @@ use std::thread;
 use std::time::Duration;
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, make_ready, open_tender, released_text, requirements_of,
+    Pc, Team, answer, finance_section, gate, hse_section, index_files, make_ready, offer, open_tender, released_text,
+    requirements_of, sign_next,
 };
+use kotev_crypto::DeviceIdentity;
+use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
+use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::polish_drafts::{DraftFinding, DraftOutcome};
 use kotev_desktop::{App, ErrorCode};
 use kotev_domain::event::{DocumentAdded, EventBody, TenderCreated};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
-use kotev_domain::org::Department;
+use kotev_domain::org::{Department, Role};
 use kotev_domain::tender::{DocKind, ReadabilityReport, Sha256Hex};
 use kotev_testkit::fixtures::{id, text};
 use serde_json::{Value, json};
@@ -105,14 +109,7 @@ fn user_message(stream: &TcpStream) -> String {
 
 /// Indexes a folder with these files on the Authority's PC.
 fn own_files(team: &Team, files: &[(&str, &str)]) {
-    let folder = team.root.path().join("our-files");
-    std::fs::create_dir_all(&folder).unwrap();
-    for (name, content) in files {
-        std::fs::write(folder.join(name), content).unwrap();
-    }
-    let authority = team.authority.app();
-    authority.save_heritage_folder_view(folder.to_str().unwrap(), true).unwrap();
-    authority.run_heritage_index_view().unwrap();
+    index_files(&team.authority, &team.root.path().join("our-files"), files);
 }
 
 /// An open tender and its ISO 45001 requirement, with the certificate in the Authority's files.
@@ -183,6 +180,148 @@ fn uc_08_the_authority_gets_a_suggestion_from_an_own_file_takes_a_decision_back_
     let other = requirements_of(&team.hse_lead, hse_section()).iter().find(|r| r.req_id != req_id).unwrap().req_id;
     assert_eq!(refused(authority, wp, other), ErrorCode::Refused);
     assert_eq!(model.asked().len(), 1, "a refusal costs no minute of the model's time");
+}
+
+#[test]
+fn fr_110_a_draft_rests_on_the_passage_that_the_bid_manager_offers_first_and_says_who_offered_it() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    own_files(&team, &[("old-iso-45001.txt", "ISO 45001 certificate HS-1000, issued by Bureau Veritas in 2019.")]);
+    index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &[("iso-45001.txt", CERTIFICATE)]);
+    let offered = offer(&team, wp, req_id, "ISO 45001 certificate").unwrap().offers.remove(0);
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let authority = team.authority.app();
+    authority.offers(wp).unwrap();
+
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    let DraftOutcome::Suggested { suggestion_id } = drafted.outcome else { panic!("{:?}", drafted.outcome) };
+    let source = &drafted.polish.suggestions[0].sources[0];
+    assert_eq!((source.title.as_str(), source.offered_by.as_ref()), ("iso-45001.txt", Some(&offered.by_person)));
+    let asked = model.asked().remove(0);
+    let (first, second) = (asked.find("HS-4471").unwrap(), asked.find("HS-1000").unwrap());
+    assert!(first < second, "the passage that a person chose comes before what the search found");
+
+    // A withdrawn passage proves nothing any more, so nobody can put a text from it into the bid.
+    team.bid_manager.app().withdraw_offer(wp, offered.offer_id).unwrap();
+    authority.offers(wp).unwrap();
+    let state = |polish: &kotev_desktop::views::FinalPolishView| polish.suggestions[0].state;
+    assert_eq!(state(&authority.final_polish(wp).unwrap()), "source_gone");
+    let accept = || authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate");
+    assert_eq!(accept().unwrap_err().code, ErrorCode::Refused);
+    authority.decide_suggestion(wp, suggestion_id, false, "").unwrap();
+
+    // Offered again and accepted, it stays the source of the text, whatever becomes of the offer.
+    let again = offer(&team, wp, req_id, "ISO 45001 certificate").unwrap().offers.remove(0);
+    authority.offers(wp).unwrap();
+    let DraftOutcome::Suggested { suggestion_id } = authority.draft_suggestion(wp, req_id).unwrap().outcome else {
+        panic!("a second draft")
+    };
+    authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
+    team.bid_manager.app().withdraw_offer(wp, again.offer_id).unwrap();
+    authority.offers(wp).unwrap();
+    let trace = serde_json::to_value(authority.change_trace(wp).unwrap()).unwrap();
+    let accepted = trace["changes"].as_array().unwrap().iter().find(|c| c["what"]["decision"] == "accepted").unwrap();
+    assert_eq!(accepted["what"]["sources"][0]["offered_by"], offered.by_person.as_str());
+    assert_eq!(accepted["what"]["sources"][0]["passage"], CERTIFICATE);
+}
+
+/// The Bid Manager offered a passage, and the same document comes with an addendum later. A tender says what a bidder must
+/// hold, which proves nothing about this one.
+#[test]
+fn fr_110_an_offered_document_that_becomes_part_of_a_tender_proves_nothing_any_more() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &[("iso-45001.txt", CERTIFICATE)]);
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let authority = team.authority.app();
+    let shown = || authority.offers(wp).unwrap().offers.iter().map(|o| (o.ownership, o.may_prove)).collect::<Vec<_>>();
+    assert_eq!(shown(), [("unknown", true)]);
+    let DraftOutcome::Suggested { suggestion_id } = authority.draft_suggestion(wp, req_id).unwrap().outcome else {
+        panic!("a first draft")
+    };
+
+    let hits = team.bid_manager.app().heritage_search(wp, "ISO 45001 certificate").unwrap().hits;
+    let annex = DocumentAdded {
+        doc_id: id(77),
+        kind: DocKind::Annex,
+        file_name: text("Annex F.txt"),
+        sha256: hits[0].content_hash.clone(),
+        pages: Some(1),
+        readability: ReadabilityReport::default(),
+    };
+    authority.execute(wp, EventBody::DocumentAdded(annex)).unwrap();
+    assert_eq!(shown(), [("not_ours", false)]);
+    assert_eq!(authority.final_polish(wp).unwrap().suggestions[0].state, "source_not_ours");
+    let accepted = authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate");
+    assert_eq!(accepted.unwrap_err().code, ErrorCode::Refused);
+    authority.decide_suggestion(wp, suggestion_id, false, "").unwrap();
+    let again = authority.draft_suggestion(wp, req_id).unwrap().outcome;
+    assert!(matches!(again, DraftOutcome::Gap { .. }), "{again:?}");
+    assert_eq!(model.asked().len(), 1, "the model is not asked about a document of a tender");
+}
+
+/// Offered passages that miss the point must not hide the certificate that the Authority holds.
+#[test]
+fn fr_110_offered_passages_leave_a_place_for_the_files_of_the_authority() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let (wp, req_id) = tender_with_the_certificate(&team);
+    let folder = team.root.path().join("bid-manager");
+    let training = |word: &str| format!("{word} training of the crew for ISO 45001.");
+    // The Authority holds the last one too. It fits better, and must not take the place of the certificate.
+    own_files(&team, &[("training.txt", &training("Charlie"))]);
+    for word in ["Alpha", "Bravo", "Charlie"] {
+        index_files(&team.bid_manager, &folder, &[(&format!("{word}.txt"), &training(word))]);
+        offer(&team, wp, req_id, word).unwrap();
+    }
+    let model = ScriptedModel::says(ANSWER, &["S3"]).runs_on(&team.authority);
+    let authority = team.authority.app();
+    assert_eq!(authority.offers(wp).unwrap().offers.len(), 3);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);
+    let asked = model.asked().remove(0);
+    assert_eq!(asked.matches("training of the crew").count(), 2);
+    assert!(asked.contains("HS-4471"));
+}
+
+/// Two people run the bid and both offer the certificate.
+#[test]
+fn fr_110_a_passage_that_two_people_offer_is_one_source() {
+    if !loopback_is_up() {
+        return;
+    }
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &[("iso-45001.txt", CERTIFICATE)]);
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    let device = DeviceIdentity::generate(id(77), &SeededEntropy::new(77)).unwrap().public().unwrap();
+    let second = DirectoryEntry { device, key_id: id(78), role: Role::BidManager, status: DeviceStatus::Active };
+    team.listed.devices.push(second);
+    sign_next(team.authority.app(), &mut team.listed);
+    let (authority, store) = (team.authority.app(), team.authority.store());
+    authority.offers(wp).unwrap();
+    let mut theirs = store.offers_for_tender(wp).unwrap().remove(0);
+    (theirs.device_id, theirs.offered_by) = (device.device_id, second.key_id);
+    theirs.offers[0].offer_id = id(7_000);
+    store.keep_offers(&theirs).unwrap();
+    assert_eq!(authority.offers(wp).unwrap().offers.len(), 2);
+
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);
+    assert_eq!(model.asked().remove(0).matches("HS-4471").count(), 1);
 }
 
 #[test]

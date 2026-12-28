@@ -907,10 +907,11 @@ impl App {
         Ok(())
     }
 
-    /// The key ring as this PC last saved it. It knows a PC that was withdrawn also when the update of the directory
-    /// failed.
-    pub(crate) fn kept_key_ring(&self) -> kotev_app::ports::PortResult<Option<KeyRing>> {
-        crate::app::read_local_json(&self.data_dir().join(KEY_RING_FILE))
+    /// None while this PC cannot tell who was withdrawn, because it lost its key ring or cannot read what it knows.
+    pub(crate) fn withdrawn(&self) -> Option<Withdrawn> {
+        let ring = crate::app::read_local_json::<KeyRing>(&self.data_dir().join(KEY_RING_FILE)).ok()?;
+        let revoked = self.revoked_keys().ok()?;
+        (ring.is_some() || self.bootstrap_allowed()).then_some(Withdrawn { ring, revoked })
     }
 
     fn save_key_ring(&self, ring: &KeyRing) -> Result<(), CommandError> {
@@ -1012,6 +1013,20 @@ struct RevokedKeysFile {
     device_id: DeviceId,
     keys: Vec<KeyId>,
     signature: Signature,
+}
+
+/// The PCs and keys that were withdrawn, as the key ring says. It is saved before the directory, so it knows them also
+/// when the update of the directory failed or has not arrived.
+pub(crate) struct Withdrawn {
+    ring: Option<KeyRing>,
+    revoked: Vec<KeyId>,
+}
+
+impl Withdrawn {
+    pub(crate) fn holds(&self, entry: &DirectoryEntry) -> bool {
+        self.revoked.contains(&entry.key_id)
+            || self.ring.as_ref().is_some_and(|ring| ring.device_retired(entry.device.device_id))
+    }
 }
 
 fn key_ring_message(device_id: DeviceId, ring: &[u8]) -> Framed {

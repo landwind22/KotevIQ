@@ -622,6 +622,7 @@ impl App {
                 stale: false,
                 title: None,
                 passage: None,
+                offered_by: None,
             }],
         );
         suggestion

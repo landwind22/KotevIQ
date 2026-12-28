@@ -44,6 +44,7 @@ fn candidate(source_ref: &str, body: &str, doc_date: &str, origin: Origin) -> Ca
         page: PageNo::new(3),
         doc_date: Some(date(doc_date)),
         origin,
+        offered_by: None,
     }
 }
 
@@ -116,6 +117,7 @@ fn fr_34_a_checked_suggestion_carries_its_sources_and_passes_to_the_authority() 
             stale: false,
             title: Some(text("rates.pdf")),
             passage: Some(text(RATE)),
+            offered_by: None,
         }]
     );
     let authority = Actor { key_id: id(9), device_id: id(109), role: Role::Authority };

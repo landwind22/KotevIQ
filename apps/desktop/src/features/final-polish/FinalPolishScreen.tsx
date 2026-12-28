@@ -19,6 +19,7 @@ import {
   type Language,
 } from "../../shared/i18n/format";
 import { LeadInputNote } from "../../shared/lead-input";
+import { OffersForAuthority } from "../../shared/offers";
 import { isSentBack, ReleaseAnswers, SentBackNotice } from "../../shared/release-reviews";
 import { showReply } from "../../shared/reply";
 import { VerdictChip } from "../../shared/ui/band";
@@ -217,6 +218,7 @@ function ProvenancePanel({ item, lng }: { item: Suggestion; lng: Language }) {
                       {t("material.stale")}
                     </span>
                   )}
+                  {src.offered_by !== null && <span>{t("offers.by", { person: src.offered_by })}</span>}
                   {src.ownership === "not_ours" && (
                     <span className="inline-flex items-center gap-1 font-semibold text-mid">
                       <AlertIcon />
@@ -714,6 +716,8 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
           )}
         </section>
       )}
+
+      <OffersForAuthority tenderId={tenderId} />
 
       {!released && (
         <DraftSuggestionPanel

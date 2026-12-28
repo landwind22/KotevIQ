@@ -1,31 +1,30 @@
 # Code owners. The specification (section 9) requires both technical founders to review crypto,
 # sync, capabilities, licensing and the updater, so no security-critical change has one reviewer.
 #
-# Today only the repository owner's account is known, so every path names that account
-# (docs/adr/ADR-0018-code-ownership-until-a-founders-team-exists.md). The two-reviewer rule is
-# NOT met yet. When the second technical founder has access, add them to the security-critical
-# paths below and raise the required approving reviews to two in branch protection.
+# Every path names two accounts (docs/adr/ADR-0079-two-accounts-own-every-path.md). GitHub takes an
+# approval from either one, and a named account counts only with write access to the repository.
+# The two-reviewer rule is NOT met yet: it needs a branch protection that asks for two approvals.
 #
 # The last matching pattern wins, so the general rule comes first.
 
-*                                                   @mpairwe7
+*                                                   @landwind22 @mpairwe7
 
 # Security-critical paths: two approvals from code owners.
-/crates/kotev-crypto/                               @mpairwe7
-/crates/kotev-sync/                                 @mpairwe7
-/crates/kotev-licensing/                            @mpairwe7
-/crates/kotev-audit/                                @mpairwe7
-/apps/desktop/src-tauri/capabilities/               @mpairwe7
-/apps/desktop/src-tauri/permissions/                @mpairwe7
-/apps/desktop/src-tauri/tauri.conf.json             @mpairwe7
-/services/workpack-api/                             @mpairwe7
+/crates/kotev-crypto/                               @landwind22 @mpairwe7
+/crates/kotev-sync/                                 @landwind22 @mpairwe7
+/crates/kotev-licensing/                            @landwind22 @mpairwe7
+/crates/kotev-audit/                                @landwind22 @mpairwe7
+/apps/desktop/src-tauri/capabilities/               @landwind22 @mpairwe7
+/apps/desktop/src-tauri/permissions/                @landwind22 @mpairwe7
+/apps/desktop/src-tauri/tauri.conf.json             @landwind22 @mpairwe7
+/services/workpack-api/                             @landwind22 @mpairwe7
 
 # The gates themselves. Weakening a gate is a security change.
-/.github/                                           @mpairwe7
-/scripts/                                           @mpairwe7
-/.opengrep/                                         @mpairwe7
-/deny.toml                                          @mpairwe7
-/.gitleaks.toml                                     @mpairwe7
-/CODEOWNERS                                         @mpairwe7
-/governance/                                        @mpairwe7
-/docs/security/                                     @mpairwe7
+/.github/                                           @landwind22 @mpairwe7
+/scripts/                                           @landwind22 @mpairwe7
+/.opengrep/                                         @landwind22 @mpairwe7
+/deny.toml                                          @landwind22 @mpairwe7
+/.gitleaks.toml                                     @landwind22 @mpairwe7
+/CODEOWNERS                                         @landwind22 @mpairwe7
+/governance/                                        @landwind22 @mpairwe7
+/docs/security/                                     @landwind22 @mpairwe7

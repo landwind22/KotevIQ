@@ -25,6 +25,7 @@ const AlertId = uuid7.brand<"AlertId">();
 const DoubtId = uuid7.brand<"DoubtId">();
 const AttemptId = uuid7.brand<"AttemptId">();
 const HitId = uuid7.brand<"HitId">();
+const OfferId = uuid7.brand<"OfferId">();
 
 export const UtcMillis = z.int().brand<"UtcMillis">();
 
@@ -767,6 +768,8 @@ const SuggestionSource = z.strictObject({
   ownership: Ownership.nullable(),
   /** The text the suggestion was checked against. Null for one that was saved before this was kept. */
   passage: NonEmptyText.nullable(),
+  /** The Bid Manager who offered it. Null for a file of the Authority's own PC. */
+  offered_by: NonEmptyText.nullable(),
 });
 
 const ExternalMeta = z.strictObject({
@@ -818,6 +821,8 @@ const TracedWhat = z.discriminatedUnion("kind", [
           page: PageNo.nullable(),
           doc_date: PlainDate.nullable(),
           passage: NonEmptyText.nullable(),
+          /** The Bid Manager who offered it. Null for a file of the Authority's own PC. */
+          offered_by: NonEmptyText.nullable(),
         }),
       )
       .nullable(),
@@ -1218,6 +1223,8 @@ const HeritageHit = z
     lexical_rank: z.int().min(1).nullable(),
     semantic_rank: z.int().min(1).nullable(),
     content_hash: Sha256Hex,
+    /** Names the passage when the Bid Manager offers it to the Authority. */
+    passage_hash: Sha256Hex,
     rated_useful: z.boolean().nullable(),
     rated_forgotten: z.boolean().nullable(),
   })
@@ -1231,6 +1238,35 @@ export const HeritageSearch = z.strictObject({
   engine: NonEmptyText,
   query: z.string(),
   hits: z.array(HeritageHit),
+});
+
+const OfferedPassage = z.strictObject({
+  offer_id: OfferId,
+  /** The requirement as it is worded now. */
+  req_id: ReqId,
+  clause_ref: z.string().nullable(),
+  clause_page: PageNo,
+  quote: NonEmptyText,
+  /** False once the requirement left the bid. */
+  stands: z.boolean(),
+  title: DisplayName,
+  passage: NonEmptyText,
+  page: PageNo.nullable(),
+  doc_date: PlainDate.nullable(),
+  ownership: Ownership,
+  /** Whether a draft may rest on it: once the organisation has a name, the document has to hold it. */
+  may_prove: z.boolean(),
+  note: NonEmptyText.nullable(),
+  by_person: NonEmptyText,
+  offered_at: UtcMillis,
+});
+
+export const OfferedPassages = z.strictObject({
+  /** Why nobody can offer a passage now. Null while the Bid Manager can. */
+  closed: z.enum(["released", "closed", "hosted_service"]).nullable(),
+  /** The last change on this PC is not in the shared folder yet. */
+  unsent: z.boolean(),
+  offers: z.array(OfferedPassage),
 });
 
 export const TenderOutcome = z.enum(["won", "lost", "withdrawn", "no_bid"]);
@@ -1698,6 +1734,8 @@ export type ScheduledAlert = AlertsDelivery["schedule"][number];
 export type PilotMetrics = z.infer<typeof PilotMetrics>;
 export type HeritageSearch = z.infer<typeof HeritageSearch>;
 export type HeritageHit = HeritageSearch["hits"][number];
+export type OfferedPassages = z.infer<typeof OfferedPassages>;
+export type OfferedPassage = OfferedPassages["offers"][number];
 export type TenderOutcome = z.infer<typeof TenderOutcome>;
 export type LockAction = z.infer<typeof LockAction>;
 export type AppLockStatus = z.infer<typeof AppLockStatus>;

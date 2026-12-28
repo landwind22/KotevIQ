@@ -549,7 +549,7 @@
     "oversightBody": "L’IA a rédigé chaque insertion ci-dessous. Vérifiez sa source avant de l’accepter. Rien n’entre dans l’offre sans votre accord, et une suggestion dont un contrôle a échoué ou sans source ne peut pas être acceptée.",
     "draft": {
       "title": "Demander une suggestion",
-      "body": "L’IA de ce PC cherche dans vos propres fichiers les passages qui répondent à une exigence et en tire une insertion. Les documents des appels d’offres présents dans KotevIQ ne servent jamais de preuve.",
+      "body": "L’IA de ce PC cherche les passages qui répondent à une exigence et en tire une insertion. Elle prend d’abord ce que propose le Responsable d’offre, puis vos propres fichiers. Les documents des appels d’offres présents dans KotevIQ ne servent jamais de preuve.",
       "requirement": "Exigence",
       "button": "Rédiger une suggestion",
       "running": "{{place}} : l’IA rédige. Cela peut prendre quelques minutes ; vous pouvez continuer à travailler.",
@@ -612,7 +612,7 @@
     "checksClients": "Le contrôle de confidentialité connaît les adresses e-mail et les acheteurs des autres appels d’offres dans KotevIQ. Cherchez vous-même les noms d’autres clients.",
     "whoseDocument": "KotevIQ ne sait pas à qui appartient ce document. Vérifiez qu’il concerne votre organisation, et non un partenaire, un fournisseur ou un client.",
     "ownDocument": "Ce document cite votre organisation. Vérifiez que le passage parle bien de vous, et non d’un partenaire qu’il cite aussi.",
-    "sourceNotOurs": "sa source ne cite pas votre organisation. Rejetez-la et demandez-en une autre, ou ajoutez dans l’écran Organisation le nom que la source utilise.",
+    "sourceNotOurs": "sa source est un document d’appel d’offres ou ne cite pas votre organisation. Rejetez-la et demandez-en une autre. Si le document est à vous, ajoutez dans l’écran Organisation le nom qu’il utilise.",
     "sourceGone": "sa source a été modifiée ou supprimée après la rédaction : KotevIQ ne peut plus dire à qui elle appartenait. Rejetez-la et demandez-en une autre.",
     "passageGone": "KotevIQ n’a plus le texte de cette source.",
     "checksUnread": "Le contrôle de cohérence ne peut pas lire les brouillons de {{sections}}, car ce sont des fichiers. Comparez vous-même le texte avec eux.",
@@ -935,6 +935,7 @@
     "pastBids": {
       "title": "Rechercher dans les offres passées",
       "body": "Trouve des passages dans les documents indexés sur ce PC. Rien ne quitte ce PC.",
+      "bodyOffer": "Trouve des passages dans les documents indexés sur ce PC. Vous pouvez en proposer un à l’Autorité pour une exigence. Rien d’autre ne quitte ce PC.",
       "found": "Passages trouvés",
       "empty": "Rien ne correspond dans les documents de ce PC."
     },
@@ -1838,6 +1839,49 @@
     "inRelease_other": "L’offre diffusée a {{n}} signalements ouverts sur le travail de l’IA. Tranchez-les avant de déposer l’offre.",
     "foundWrong": "Jugé faux. La prochaine diffusion ne le contiendra pas.",
     "clauseGone": "La clause ne s’applique plus : ce signalement ne retient plus rien."
+  },
+  "offers": {
+    "button": "Proposer à l’Autorité",
+    "buttonFor": "Proposer à l’Autorité : {{what}}",
+    "requirement": "Exigence à laquelle il répond",
+    "choose": "Choisissez une exigence",
+    "whole": "L’Autorité reçoit le passage entier. Il peut être plus long que la partie affichée par la recherche. Votre liste ci-dessous le montre en entier.",
+    "note": "Pourquoi il convient",
+    "noteHint": "Vous pouvez laisser ce champ vide. L’Autorité le lit à côté du passage.",
+    "send": "Proposer le passage",
+    "why": "Pourquoi il convient :",
+    "sent": "Proposé. Il figure dans votre liste ci-dessous, et le PC de l’Autorité le reçoit à sa prochaine lecture du dossier partagé.",
+    "refused": "Ce passage ne peut pas être proposé. Il vient d’un appel d’offres ou d’un document qui ne nomme pas votre organisation, l’offre est diffusée ou close, ou vous avez déjà proposé 100 passages.",
+    "failed": "Le passage n’a pas été proposé. Relancez la recherche, car le document a pu changer, et proposez-le de nouveau.",
+    "noRequirements": "Les exigences de cet appel d’offres n’ont pas pu être lues. Fermez ce formulaire et ouvrez-le de nouveau.",
+    "by": "Proposé par {{person}}",
+    "clauseGone": "Cette exigence n’est plus dans l’offre.",
+    "usedFirst": "Le Responsable d’offre a proposé un passage pour cette exigence. Le projet de texte s’appuie d’abord sur lui.",
+    "withdraw": "Retirer",
+    "withdrawOne": "Retirer : {{what}}",
+    "withdrawn": "{{title}} est retiré. Un texte que l’Autorité en a tiré et accepté reste dans l’offre.",
+    "withdrawFailed": "Le passage n’a pas été retiré. Réessayez.",
+    "mine": {
+      "title": "Proposé à l’Autorité",
+      "body": "Vous et l’Autorité êtes les seuls à pouvoir lire ces passages. Quand l’Autorité demande un texte pour l’exigence, le projet s’appuie d’abord sur eux.",
+      "empty": "Vous n’avez rien proposé pour cet appel d’offres. Cherchez ci-dessus dans vos offres passées et proposez un passage que l’Autorité n’a peut-être pas.",
+      "unsent": "L’Autorité n’a pas encore votre dernière modification. KotevIQ l’envoie de lui-même dès qu’il peut écrire dans le dossier partagé."
+    },
+    "theirs": {
+      "title": "Proposé par le Responsable d’offre",
+      "body": "Le Responsable d’offre a choisi ces passages dans des documents d’un autre PC. Un projet de texte pour l’exigence s’appuie d’abord sur eux, et vous décidez de ce qui entre dans l’offre."
+    },
+    "closed": {
+      "released": "L’offre est diffusée, donc plus rien ne peut être proposé.",
+      "hosted_service": "Votre organisation utilise le service hébergé, qui ne peut pas encore transporter de passages. Il faut un dossier partagé.",
+      "closed": "L’appel d’offres est clos, donc plus rien ne peut être proposé."
+    },
+    "sentLater": "Proposé sur ce PC. Le dossier partagé est inaccessible : l’Autorité recevra le passage dès que KotevIQ pourra de nouveau y écrire.",
+    "withdrawnLater": "{{title}} est retiré sur ce PC. L’Autorité peut encore s’en servir tant que KotevIQ ne peut pas écrire dans le dossier partagé.",
+    "noProof": "Aucun projet de texte ne s’appuie sur ce passage pour l’instant. KotevIQ n’a pas trouvé le nom de votre organisation dans son document.",
+    "fromTender": "Aucun projet de texte ne s’appuie sur ce passage. Il vient d’un document d’appel d’offres, qui dit ce qu’un soumissionnaire doit détenir et ne prouve rien sur votre organisation.",
+    "readFailed": "La liste des passages proposés n’a pas pu être lue. Elle se recharge d’elle-même.",
+    "ask": "Le Responsable d’offre a peut-être un document qui y répond, et peut en proposer un passage dans Opérations."
   },
   "learning": {
     "failed": "Lecture impossible pour le moment. Réessayez plus tard.",

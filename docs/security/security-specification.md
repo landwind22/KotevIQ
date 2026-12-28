@@ -23,8 +23,10 @@ test fails if either phrase appears in the app's text.
 
 | Data | Where it goes | Readable by |
 |---|---|---|
-| The key holder's own files | Nowhere. The app reads only folders the user selects, read-only. | The OS user |
-| The search index (text chunks, embeddings) | Nowhere. It is never synced. | The OS user, through the app |
+| The key holder's own files | Nowhere, apart from a passage that a Bid Manager offers (next rows). The app reads only folders the user selects, read-only. | The OS user |
+| The Proven Set that a key holder hands over | One signed file in the shared folder, encrypted on the PC first. It holds the names of the files and the notes on them, never the files. | Every active PC of the organisation. Not the host, not KotevIQ. |
+| The search index (text chunks, embeddings) | Nowhere. It is never synced, and an offered passage is a copy of one chunk. | The OS user, through the app |
+| A passage that the Bid Manager offers for a requirement (FR-110) | One signed file for each tender in the shared folder, encrypted on the PC first. The Bid Manager sends each passage by hand, with the name of its file and never the file itself. | The Bid Manager and the Authority. Not a lead, not the host, not KotevIQ. |
 | Unpublished section drafts | Nowhere. A section is private until its owner marks it publishable (FR-86). This PC keeps each version, sealed and decrypted, in its encrypted local store, never in a plain file. | The section owner |
 | Published section versions and Work Pack events | The organisation's Work Pack host, encrypted on the PC first | Key holders whose devices hold the tender key. Not the host, not KotevIQ. |
 | Deadline reminders | The organisation's email account, its ntfy push server, and an SMS gateway if enabled | Those processors. The message holds only the tender title, the deadline and the days remaining (C-12). |

@@ -37,6 +37,9 @@ does the work.
 - Removal cannot reach into the lost PC. Whatever that PC synced before stays on its disk, with
   the keys it was granted. OS disk encryption (FR-101), the encrypted local store and the app
   lock protect it.
+- What a removed Bid Manager's PC offered to the Authority stops counting, and a draft that rests on
+  it can no longer be accepted. The Bid Manager offers those passages again from the new PC
+  ([ADR-0078](../adr/ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md)).
 - A removed PC does not come back. If the laptop is found, enrol it again as a new PC.
 - A tender is deleted after its retention period only when the PC that created it confirms the
   deletion. If the lost or departing PC created a tender, no other PC can take that place, and

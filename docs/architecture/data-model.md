@@ -61,6 +61,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 24 | `0024_what_a_release_needs.sql` | `tender_readiness_snapshot` keeps the score without the mandatory gates and how many gates were open (ADR-0074) |
 | 25 | `0025_why_a_suggestion_was_decided.sql` | `suggestion_decision`, each decision on a suggestion with who, when, why and the draft of the lead that counted (ADR-0075) |
 | 26 | `0026_what_a_release_was_weak_in.sql` | `submission_quality`, what each release was weak in, and `tender_analytics_stamp` drops the score and the open gates of the day of the outcome (ADR-0077) |
+| 27 | `0027_offered_passages.sql` | `offered_passages`, what a Bid Manager offers to the Authority, and `suggestion_source` keeps who offered a passage (ADR-0078) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -129,8 +130,9 @@ Nothing in these tables is synced.
 | Table | Key | Holds |
 |---|---|---|
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
-| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09), each source with its file name and passage |
+| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09), each source with its file name, its passage and, for a passage from the Bid Manager, who offered it |
 | `suggestion_decision` | `decision_no` | Each decision on a suggestion as it was made: who, when, why, and which draft of the lead counted (ADR-0075). A decision that is taken back stays |
+| `offered_passages` | `tender_id`, `device_id` | The passages that a Bid Manager's PC offers to the Authority, as one JSON list with the time it was written and the Authority's PC that it was last written for (`FR-110`, ADR-0078). They are on that PC and on the Authority's. A shred deletes them |
 | `notification` | `notification_id`; unique `dedupe_key` | One reminder row per slot and generation: the deadline it was planned for, its status, and `claimed_at` exactly when it is being sent or `retry_at` exactly when it failed. No message text: the message is built from the tender at send time (C-12, ADR-0029) |
 | `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address. The Authority PC and the named standby PC also publish those external attempts, signed, into the shared Work Pack folder |
 | `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app. A tick records each ntfy sequence ID and calendar UID, and a moved deadline withdraws them (`e_02_a_staged_copy_is_recorded_and_withdrawn_when_the_row_is_cancelled`) |

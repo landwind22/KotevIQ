@@ -424,7 +424,7 @@ describe("Final Polish screen", () => {
     const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
     expect(inspector.getByText("Source not ours")).toBeTruthy();
     expect(inspector.getByText("Not ours")).toBeTruthy();
-    expect(inspector.getByText(/its source does not name your organisation/)).toBeTruthy();
+    expect(inspector.getByText(/its source is a tender document or does not name your organisation/)).toBeTruthy();
     expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", true);
     fireEvent.keyDown(window, { key: "a" });
     expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
