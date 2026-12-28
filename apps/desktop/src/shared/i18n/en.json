@@ -1238,7 +1238,8 @@
     "title": "This screen could not load",
     "contract": "The core sent data that failed the interface's checks, so nothing is shown rather than something wrong. Restart KotevIQ. If it happens again, tell your IT administrator.",
     "generic": "Restart KotevIQ. If it happens again, tell your IT administrator.",
-    "retry": "Try again"
+    "retry": "Try again",
+    "notStored": "KotevIQ could not save this on this PC. Check that the PC has free disk space and that KotevIQ can write to its data folder. Then try again."
   },
   "noTender": {
     "title": "No open tender",

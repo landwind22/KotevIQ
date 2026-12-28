@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { type ComponentType, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
-import { type Api, CoreRefusal } from "../bindings/api";
+import { type Api, CoreRefusal, isDenied } from "../bindings/api";
 import { TenderId } from "../bindings/schema";
 import { DeskScreen } from "../features/authority-desk/DeskScreen";
 import { SectionWorkspaceScreen } from "../features/section-workspace/SectionWorkspaceScreen";
@@ -58,7 +58,7 @@ async function sessionGate(context: RouterContext): Promise<"ok" | "locked" | "n
     await loadSession({ context });
     return "ok";
   } catch (error) {
-    if (error instanceof CoreRefusal && error.code === "denied") return "locked";
+    if (isDenied(error)) return "locked";
     if (error instanceof CoreRefusal && error.code === "not_enrolled") return "not_enrolled";
     throw error;
   }

@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ContractError, CoreRefusal } from "../bindings/api";
+import { ContractError, isDenied } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
 import { CodeSymbols, type TenderId } from "../bindings/schema";
 import { ScreenLoading, useArrival } from "../shared/arrival";
@@ -695,7 +695,7 @@ export function ErrorScreen({ error }: ErrorComponentProps) {
   const router = useRouter();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const isLocked = error instanceof CoreRefusal && error.code === "denied";
+  const isLocked = isDenied(error);
   useEffect(() => {
     if (isLocked) {
       void queryClient.cancelQueries();

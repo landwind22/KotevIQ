@@ -1238,7 +1238,8 @@
     "title": "Cet écran n’a pas pu se charger",
     "contract": "Le cœur a envoyé des données qui n’ont pas passé les contrôles de l’interface : rien n’est affiché plutôt qu’une information fausse. Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
     "generic": "Redémarrez KotevIQ. Si cela se reproduit, prévenez votre administrateur informatique.",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "notStored": "KotevIQ n’a pas pu enregistrer ceci sur ce PC. Vérifiez que le PC a de l’espace disque libre et que KotevIQ peut écrire dans son dossier de données. Puis réessayez."
   },
   "noTender": {
     "title": "Aucun appel d’offres ouvert",

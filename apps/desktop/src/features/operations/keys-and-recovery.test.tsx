@@ -171,6 +171,24 @@ describe("Keys and recovery", () => {
     expect(sent(core, "recover_keys")).toMatchObject({ oldCode: CODE, firstShare: SHARES[0], secondShare: SHARES[1] });
   });
 
+  it("uc_13_says_when_the_disk_refused_to_keep_a_change_of_kit", async () => {
+    const user = userEvent.setup();
+    const { history } = await renderApp({
+      path: OPS,
+      around: (transport) => async (command, args) => {
+        if (command === "change_recovery_kit") throw { code: "denied", message: "" };
+        return transport(command, args);
+      },
+    });
+    const task = await openTask(user, "Change the recovery kit");
+    await user.type(task.getByLabelText("First printed share"), SHARES[0]);
+    await user.type(task.getByLabelText("Second printed share"), SHARES[1]);
+    await user.click(task.getByRole("button", { name: "Make a new kit" }));
+    await answer(user, "Make a new kit");
+    expect(await task.findByText(/could not save this on this PC/)).toBeTruthy();
+    expect(history.location.pathname).toBe(OPS);
+  });
+
   it("uc_13_shows_three_new_shares_after_a_change_of_kit_and_refuses_a_mistyped_one", async () => {
     const { user, core, task, typeShares } = await open({ title: "Change the recovery kit" });
     await typeShares("short", "also");

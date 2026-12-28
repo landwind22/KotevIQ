@@ -52,5 +52,6 @@ the version, so you cannot offer the old installer under a new number.
 Do not tell anybody to install the old version by hand. The first start of a new version can change the
 store on the PC, and an older version then refuses to open it. A copy of the data folder from before the
 update opens in the old version, but it lacks everything that the PC wrote since. The shared Work Pack
-does not hold what stands only on that PC, such as the texts that the Authority rejected (G-38). Step 4
-above finds such a fault before customers do, so do not leave it out.
+does not hold what stands only on that PC, such as the texts that the Authority rejected (G-38). So do
+not leave out step 4 above: it shows that the new version opens the store of the previous one. It does
+not show that a PC can go back.

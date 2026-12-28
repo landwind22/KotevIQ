@@ -415,6 +415,9 @@ export class CoreRefusal extends Error {
   }
 }
 
+/** The app has locked, and the lock screen takes over, or the disk refused what the core wanted to write. */
+export const isDenied = (error: unknown) => error instanceof CoreRefusal && error.code === "denied";
+
 async function call<S extends z.ZodType>(
   transport: Transport,
   schema: S,

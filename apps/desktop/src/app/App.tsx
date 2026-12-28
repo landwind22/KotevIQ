@@ -2,7 +2,7 @@ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@ta
 import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useState } from "react";
 import { I18nextProvider } from "react-i18next";
-import { type Api, CoreRefusal } from "../bindings/api";
+import { type Api, isDenied } from "../bindings/api";
 import type { SampleController } from "../bindings/sample-scenarios";
 import { CoreProvider } from "../shared/core";
 import { createI18n } from "../shared/i18n";
@@ -22,7 +22,7 @@ export function App({ api, language = "en", history, clock, sample, onMissingKey
   const [{ queryClient, router, i18n }] = useState(() => {
     let appRouter: ReturnType<typeof createAppRouter> | null = null;
     const onError = async (error: Error) => {
-      if (!(error instanceof CoreRefusal && error.code === "denied" && appRouter)) return;
+      if (!isDenied(error) || !appRouter) return;
       if (appRouter.state.location.pathname === "/locked") return;
       // The core gives the same answer for a disk that it may not write to. The screen says that itself.
       const lock = api.appLockAction({ action: "status", passcode: null, timeoutMinutes: null });

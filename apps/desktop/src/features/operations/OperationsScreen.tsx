@@ -2,7 +2,7 @@ import { useMutation, useQueryClient, useSuspenseQueries } from "@tanstack/react
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CoreRefusal } from "../../bindings/api";
+import { isDenied } from "../../bindings/api";
 import {
   type AuthorityDesk,
   type DocId,
@@ -82,7 +82,7 @@ function SecurityPostureSection({
     },
     onError: (err) => {
       setLockNotice(null);
-      if (!(err instanceof CoreRefusal && err.code === "denied")) setLockError(t("operations.lock.invalidPasscode"));
+      setLockError(t(isDenied(err) ? "error.notStored" : "operations.lock.invalidPasscode"));
     },
   });
 
@@ -230,11 +230,7 @@ function ModeBPolicyForm({
       setError(null);
       onSaved(t("modeB.policySaved"));
     },
-    onError: (err) => {
-      if (!(err instanceof CoreRefusal && err.code === "denied")) {
-        setError(t("modeB.policyFailed"));
-      }
-    },
+    onError: (err) => setError(t(isDenied(err) ? "error.notStored" : "modeB.policyFailed")),
   });
 
   const handleSubmit = (e: FormEvent) => {
@@ -825,9 +821,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
     },
     onError: (err) => {
       setOutcomeNotice(null);
-      if (!(err instanceof CoreRefusal && err.code === "denied")) {
-        setOutcomeError(t("operations.successLog.refusedNotice"));
-      }
+      setOutcomeError(t(isDenied(err) ? "error.notStored" : "operations.successLog.refusedNotice"));
     },
   });
 
