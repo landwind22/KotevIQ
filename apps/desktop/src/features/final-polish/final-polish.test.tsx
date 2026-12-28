@@ -176,10 +176,11 @@ describe("Final Polish screen", () => {
   it.each([
     ["invalid", /too long to send together/],
     ["refused", /something in the bid changed meanwhile/],
+    ["denied", /check that this PC has free disk space/],
   ])("uc_10_a_release_that_the_core_refuses_as_%s_says_what_to_do_and_reads_the_bid_again", async (code, says) => {
     const user = userEvent.setup();
     const { world, now } = buildScenarioWorld("ready_go", "authority");
-    const { core } = await renderApp({
+    const { core, history } = await renderApp({
       path: POLISH,
       world,
       now,
@@ -193,6 +194,7 @@ describe("Final Polish screen", () => {
     await answer(user, "Release the bid");
     expect(await release.findByText(says)).toBeTruthy();
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(history.location.pathname).toBe(POLISH);
   });
 
   it("uc_10_the_authority_sees_who_has_answered_and_releases_again_after_a_section_came_back", async () => {

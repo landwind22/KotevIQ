@@ -21,12 +21,14 @@ export interface AppProps {
 export function App({ api, language = "en", history, clock, sample, onMissingKey }: AppProps) {
   const [{ queryClient, router, i18n }] = useState(() => {
     let appRouter: ReturnType<typeof createAppRouter> | null = null;
-    const onError = (error: Error) => {
-      if (error instanceof CoreRefusal && error.code === "denied" && appRouter) {
-        if (appRouter.state.location.pathname === "/locked") return;
-        void queryClient.cancelQueries();
-        void appRouter.navigate({ to: "/locked", replace: true });
-      }
+    const onError = async (error: Error) => {
+      if (!(error instanceof CoreRefusal && error.code === "denied" && appRouter)) return;
+      if (appRouter.state.location.pathname === "/locked") return;
+      // The core gives the same answer for a disk that it may not write to. The screen says that itself.
+      const lock = api.appLockAction({ action: "status", passcode: null, timeoutMinutes: null });
+      if (!(await lock.then((status) => status.locked).catch(() => true))) return;
+      void queryClient.cancelQueries();
+      void appRouter.navigate({ to: "/locked", replace: true });
     };
     const queryClient = new QueryClient({
       queryCache: new QueryCache({ onError }),

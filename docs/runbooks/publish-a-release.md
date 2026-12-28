@@ -48,3 +48,9 @@ signed with that key only. If you lose it, every customer must install the next 
 
 Publish a higher version with the fix. An app never installs a lower version, and the signature names
 the version, so you cannot offer the old installer under a new number.
+
+Do not tell anybody to install the old version by hand. The first start of a new version can change the
+store on the PC, and an older version then refuses to open it. A copy of the data folder from before the
+update opens in the old version, but it lacks everything that the PC wrote since. The shared Work Pack
+does not hold what stands only on that PC, such as the texts that the Authority rejected (G-38). Step 4
+above finds such a fault before customers do, so do not leave it out.

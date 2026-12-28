@@ -77,17 +77,22 @@ describe("Tender documents", () => {
 
   it("fr_74_reads_no_further_file_once_the_app_has_locked", async () => {
     const user = userEvent.setup();
+    const world = sampleWorld();
     const { core, history } = await renderApp({
       path: OPS,
+      world,
       files: [file("A.md"), file("B.md"), file("C.md")],
       around: (transport) => async (command, args) => {
         const reply = await transport(command, args);
-        if (command === "ingest_tender_file" && args?.fileNo === 3) throw new CoreRefusal(command, "denied");
+        if (command === "ingest_tender_file" && args?.fileNo === 3) {
+          world.operations.app_lock.locked = true;
+          throw { code: "denied", message: "" };
+        }
         return reply;
       },
     });
     await user.click(await screen.findByRole("button", CHOOSE, COLD));
-    await waitFor(() => expect(history.location.pathname).not.toBe(OPS), COLD);
+    await waitFor(() => expect(history.location.pathname).toBe("/locked"), COLD);
     expect(core.calls.filter((call) => call.command === "ingest_tender_file")).toHaveLength(2);
   });
 

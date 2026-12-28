@@ -436,6 +436,7 @@ function ReleaseBar({
   const code = error instanceof CoreRefusal ? error.code : null;
   let failureMessage = error === null ? null : t("polish.releaseFailed");
   if (code === "unavailable") failureMessage = t("polish.releaseUnavailable");
+  if (code === "refused") failureMessage = t("polish.releaseRefused");
   if (code === "invalid") failureMessage = t("polish.releaseTooLong");
   // Accepted in a version of the app that did not ask why. The core releases no text without a reason.
   const unexplained = polish.suggestions.filter((s) => s.state === "accepted" && !s.decided?.reason);
