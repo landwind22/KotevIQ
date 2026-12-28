@@ -1,13 +1,17 @@
-const CACHE_NAME = "koteviq-shell-v1";
+const CACHE_NAME = "koteviq-shell-v2";
 const SHELL_URLS = ["/", "/index.html", "/manifest.webmanifest", "/theme-boot.js"];
 
+// ngrok puts a notice of its own in front of the first visit, with status 200. Kept, it would stand in for the app.
+const isFromTheApp = (response) => response.ok && !response.headers.has("ngrok-error-code");
+
+async function keepShell() {
+  const cache = await caches.open(CACHE_NAME);
+  const responses = await Promise.all(SHELL_URLS.map((url) => fetch(url, { cache: "reload" })));
+  if (responses.every(isFromTheApp)) await Promise.all(SHELL_URLS.map((url, n) => cache.put(url, responses[n])));
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_URLS))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(keepShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -30,7 +34,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response.ok && (url.pathname.startsWith("/assets/") || SHELL_URLS.includes(url.pathname))) {
+        if (isFromTheApp(response) && (url.pathname.startsWith("/assets/") || SHELL_URLS.includes(url.pathname))) {
           const copy = response.clone();
           void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }
