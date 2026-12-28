@@ -18,6 +18,9 @@ COPY apps/desktop ./apps/desktop
 
 RUN pnpm --dir apps/desktop run build:sample
 
+# Nginx sends these copies to browsers that accept gzip, and the plain files to all others.
+RUN find apps/desktop/dist/assets -type f \( -name '*.js' -o -name '*.css' \) -exec gzip -9 -k -n {} +
+
 FROM docker.io/nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 
 ARG VCS_REF=dev

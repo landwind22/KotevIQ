@@ -101,6 +101,14 @@ bar (or **Add to Home Screen** on mobile). The service worker caches only static
 restricts offline navigation fallbacks to `request.mode === "navigate"`, and bypasses `/v1/*`,
 `/healthz`, and `/metrics`.
 
+The `web` image holds a gzip copy of each script and style sheet, made when the image is built, and
+sends it to browsers that accept gzip. To check a running gateway, look for `Content-Encoding: gzip`:
+
+```bash
+script=$(curl -s http://127.0.0.1:8080/ | grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' | head -1)
+curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' "http://127.0.0.1:8080/$script"
+```
+
 ### Option B: Linux Native Desktop Installer (`.deb` / `.AppImage`)
 
 Build reproducible Linux installers inside Ubuntu 24.04 without installing WebKitGTK or PyInstaller
