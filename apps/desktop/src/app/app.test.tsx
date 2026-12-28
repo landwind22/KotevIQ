@@ -2,9 +2,11 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ids, sampleWorld } from "../bindings/memory";
+import { buildScenarioWorld } from "../bindings/sample-scenarios";
 import { startLanguage } from "../shared/i18n";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
 import { COLD, expectNoAxeViolations, renderApp } from "../test/render";
+import { SCREENS_BY_ROLE } from "./screens";
 
 const at = (screenPath: string) => `/tenders/${ids.tender}/${screenPath}`;
 
@@ -147,6 +149,26 @@ describe("App shell", () => {
       .map((link) => link.getAttribute("href"));
     expect(targets).toContain(at("final-polish"));
     expect(targets.filter((href) => href?.includes(newest))).toEqual([]);
+  });
+
+  it.each([
+    ["authority", [...SCREENS_BY_ROLE.authority].map(at)],
+    ["bid_manager", [...SCREENS_BY_ROLE.bid_manager].map(at)],
+  ] as const)("keeps_the_organisation_in_the_menu_of_the_%s_on_every_screen", async (role, paths) => {
+    const user = userEvent.setup();
+    const { history } = await renderApp({ world: buildScenarioWorld("ready_go", role).world, path: at("desk") });
+    const link = async () =>
+      within(await screen.findByRole("navigation", { name: "Screens" }, COLD)).getByRole("link", {
+        name: "Organisation",
+      });
+    for (const path of paths) {
+      history.push(path);
+      await waitFor(() => expect(history.location.pathname).toBe(path));
+      expect((await link()).getAttribute("href")).toBe("/organisation");
+    }
+    await user.click(await link());
+    expect(await screen.findByRole("heading", { level: 1, name: "Organisation" }, COLD)).toBeTruthy();
+    expect((await link()).getAttribute("aria-current")).toBe("page");
   });
 
   it("opens another tender from the same screen, and moves the focus to its heading", async () => {
