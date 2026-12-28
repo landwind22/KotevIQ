@@ -162,7 +162,8 @@
     "excerptHeading": "Text of the page",
     "clausesHeading": "Requirements cited on this page",
     "failed": "This page could not be opened. Sync, then try again.",
-    "openShort": "Open clause {{clause}}, p. {{page}}"
+    "openShort": "Open clause {{clause}}, p. {{page}}",
+    "noText": "This PC does not hold the text of this page. The requirements below are what the AI read. Compare them with the tender file."
   },
   "score": {
     "zero": "0",
@@ -311,7 +312,9 @@
     "filterAll": "All requirements",
     "filterMet": "Met",
     "search": "Search clause or text",
-    "noMatches": "No requirement matches. Change the filter or the search."
+    "noMatches": "No requirement matches. Change the filter or the search.",
+    "readingDoubted": "Flagged as read wrong: “{{note}}”. The Authority settles it. Check the page of the tender before you go on.",
+    "textDoubted": "The released text for this requirement is flagged as wrong: “{{note}}”. The Authority settles it."
   },
   "material": {
     "page": "page {{page}}",
@@ -351,8 +354,11 @@
     "colWeight": "Weight",
     "colScore": "Score",
     "colEvidence": "Reason and evidence",
-    "supersededReplaced": "Superseded (replaced by newer clause)",
-    "supersededWithdrawn": "Withdrawn by addendum",
+    "superseded": {
+      "replaced": "No longer applies (replaced by newer words)",
+      "withdrawn": "Withdrawn by addendum",
+      "struck": "Left out by the Authority"
+    },
     "documentsTitle": "Tender documents",
     "docName": "Document",
     "docKind": "Kind",
@@ -456,8 +462,8 @@
       "ready": "Ready for release",
       "notReady": "Not ready for release",
       "now": {
-        "overall": "This bid is ready when every mandatory gate is closed and all its requirements together score at least {{least}}.",
-        "others": "This bid is ready when every mandatory gate is closed and the other requirements score at least {{least}}."
+        "overall": "This bid is ready when every mandatory gate is closed, no flag on the work of the AI is open, and all its requirements together score at least {{least}}.",
+        "others": "This bid is ready when every mandatory gate is closed, no flag on the work of the AI is open, and the other requirements score at least {{least}}."
       },
       "figure": {
         "gates": "Open mandatory gates",
@@ -619,7 +625,8 @@
     "reject": "Reject insertion",
     "takeBack": "Take back the decision",
     "decisionsStand": "The bid is released, so its suggestions can no longer change.",
-    "clauseReplaced": "The tender replaced or withdrew this clause. The bid does not hold this text, and nothing is left to decide.",
+    "clauseReplaced": "This clause was replaced, withdrawn or left out. The bid does not hold this text, and nothing is left to decide.",
+    "foundWrong": "The Authority found this text wrong after a release. It stays out of the bid for this clause. Ask for another text above.",
     "decideFailed": "Your decision was not saved. Try again.",
     "takeBackFailed": "The decision was not taken back. The requirement may have another suggestion by now.",
     "decidedBy": "{{decision}} by {{person}} at {{time}}",
@@ -635,6 +642,7 @@
       "rejected": "Rejected",
       "released": "Released",
       "clause_replaced": "Clause replaced",
+      "found_wrong": "Found wrong",
       "source_not_ours": "Source not ours",
       "source_gone": "Source changed or removed"
     },
@@ -1678,7 +1686,7 @@
     "confirmButton": "Send it back",
     "sentBack": "You sent round {{n}} back. Publish your corrected draft below. The Authority then releases the bid again.",
     "sentBackWithDraft": "You sent round {{n}} back and published draft v{{seq}}. The Authority now releases the bid again.",
-    "reopened": "Round {{n}} was sent back, so the bid is open again. You will be asked again after the next release.",
+    "reopened": "Round {{n}} no longer counts, so the bid is open again. You will be asked again after the next release.",
     "failed": "Your answer was not saved. The release may have changed. Sync, then look at it again.",
     "draftsLocked": "The bid is released, so no new draft can be published. To change your section, send the release back first.",
     "sentBackBy": "Round {{n}} was sent back by {{sections}}. Its bid pack no longer counts, and the bid is open again.",
@@ -1689,7 +1697,9 @@
     "answerNone": "No answer yet",
     "answersOpen": "Wait for every answer before you send the bid to the buyer. An owner who finds a mistake sends the release back from their section.",
     "answersComplete": "Every owner has accepted this release.",
-    "leftOut": "The release before this one held the text below. This one does not:"
+    "leftOut": "The release before this one held the text below. This one does not:",
+    "flagWasRight": "Round {{n}} no longer counts. The Authority found a flag on it to be right, and the bid is open again.",
+    "afterFlag": "A corrected requirement needs a new answer from its lead. Then release the bid again."
   },
   "leadInput": {
     "title": "What the lead wrote",
@@ -1728,7 +1738,9 @@
       "gate_set": "Made a mandatory gate",
       "gate_taken_away": "No longer a mandatory gate",
       "left_out": "Text left out",
-      "moved": "Moved to another section"
+      "moved": "Moved to another section",
+      "reading_corrected": "Requirement corrected",
+      "reading_struck": "Requirement left out"
     },
     "by": "Changed by",
     "byAt": "{{person}}, {{time}}",
@@ -1751,6 +1763,88 @@
     "reason": "Reason",
     "noReason": "No reason was recorded.",
     "needsNone": "None was given. The app does not ask for one here.",
-    "lead": "What the lead wrote"
+    "lead": "What the lead wrote",
+    "correctedTo": "Corrected to",
+    "binds": "Binding"
+  },
+  "doubts": {
+    "title": "Errors of the AI",
+    "body": "The Bid Manager and the Authority can flag what the AI read or wrote wrong: a requirement in the table below, or an accepted text in the trace of changes. A department lead cannot. An open flag holds the release until the Authority settles it.",
+    "count_one": "{{n}} open flag",
+    "count_other": "{{n}} open flags",
+    "none": "No open flag.",
+    "waits": "The Authority settles this flag.",
+    "tooLate": "The bid takes no more changes, so this flag stays open.",
+    "flag": "Flag as wrong",
+    "flagReading": "Flag as wrong: clause {{clause}} as it was read",
+    "flagText": "Flag as wrong: the text for clause {{clause}}",
+    "flagged": "Flagged as wrong",
+    "kindLabel": "What is wrong?",
+    "chooseKind": "Choose one",
+    "kind": {
+      "not_in_source": "The source does not say this",
+      "wrong_words": "Words or numbers differ from the source",
+      "wrong_meaning": "The meaning is wrong",
+      "weak_source": "The source is outdated or not reliable"
+    },
+    "note": "What does the source say?",
+    "noteHint": "One sentence. Everyone who runs this bid and the lead of the section can read it.",
+    "save": "Save the flag",
+    "failed": "The flag was not saved. Try again.",
+    "about": {
+      "reading": "Requirement that the AI read from the tender",
+      "text": "Text in the released bid"
+    },
+    "raised": "{{person}}, {{time}}: “{{note}}”",
+    "settle": {
+      "choose": "What did you find in the source?",
+      "option": {
+        "reading": {
+          "stands": "The AI was right. Keep the requirement.",
+          "corrected": "The tender says something else. Correct the words, or how binding they are.",
+          "struck": "The tender does not ask for this. Leave the requirement out."
+        },
+        "text": {
+          "stands": "The text is right. Keep it.",
+          "struck": "The text is wrong. Leave it out of the next release."
+        }
+      },
+      "quote": "The words of the tender",
+      "quoteHint": "Correct them if the page says something else. The lead answers the corrected requirement again, because the old answer was to another one.",
+      "opensAgain": "The bid is released. This opens it again, and the next release needs a new round.",
+      "reason": "Reason",
+      "save": "Settle the flag",
+      "takeBack": "Take the flag back",
+      "failed": "The flag was not settled. Try again.",
+      "done": "The flag is settled."
+    },
+    "binding": {
+      "label": "How binding is it?",
+      "hint": "KotevIQ read it as: {{binding}}. A gate from the list of this bid, or one that somebody set, stays a gate.",
+      "option": {
+        "gate": "Mandatory gate. The buyer rejects a bid without it.",
+        "required": "Required. It counts in the score.",
+        "optional": "Recommended only. It does not count."
+      },
+      "name": {
+        "gate": "mandatory gate",
+        "required": "required",
+        "optional": "recommended only"
+      }
+    },
+    "settled": {
+      "stands": "{{person}}, {{time}}: the AI was right, so nothing changed. {{reason}}",
+      "takenBack": "{{person}}, {{time}}: took the flag back. {{reason}}",
+      "corrected": "{{person}}, {{time}}: corrected to “{{quote}}” ({{binding}}). {{reason}}",
+      "struck": "{{person}}, {{time}}: left out. {{reason}}"
+    },
+    "showSettled": "Show the earlier flags",
+    "holdRelease_one": "{{n}} open flag on the work of the AI holds the release.",
+    "holdRelease_other": "{{n}} open flags on the work of the AI hold the release.",
+    "see": "See the flags",
+    "inRelease_one": "The released bid has {{n}} open flag on the work of the AI. Settle it before you submit the bid.",
+    "inRelease_other": "The released bid has {{n}} open flags on the work of the AI. Settle them before you submit the bid.",
+    "foundWrong": "Found wrong. The next release leaves it out.",
+    "clauseGone": "The clause no longer applies, so this flag holds nothing any more."
   }
 }

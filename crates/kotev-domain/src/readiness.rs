@@ -210,14 +210,17 @@ pub struct TenderReadiness {
     pub band: Option<Band>,
     /// Any open mandatory gate blocks the tender whatever the percentage (FR-41).
     pub blocked: bool,
+    /// What somebody called wrong in the AI's work and the Authority has not settled (FR-107).
+    pub open_doubts: u32,
     pub sections: Vec<SectionReadiness>,
     pub computed_at: UtcMillis,
 }
 
 impl TenderReadiness {
-    /// Whether the bid may be released: every gate is closed and the score reaches the rule of the tender.
+    /// Whether the bid may be released: every gate is closed, every doubt is settled and the score reaches the rule
+    /// of the tender.
     pub fn is_ready(&self) -> bool {
-        !self.blocked && self.band == Some(Band::Go)
+        !self.blocked && self.open_doubts == 0 && self.band == Some(Band::Go)
     }
 }
 

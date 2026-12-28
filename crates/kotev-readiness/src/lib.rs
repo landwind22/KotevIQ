@@ -70,6 +70,7 @@ impl ReadinessCalculator for Rail {
             score,
             band: state.rules.release.band(&score),
             blocked: sections.iter().any(|s| s.gate_open > 0),
+            open_doubts: u32::try_from(state.open_doubts().count()).unwrap_or(u32::MAX),
             sections,
             computed_at: at,
         }

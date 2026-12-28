@@ -10,15 +10,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::gates::MandatoryComponents;
 use crate::ids::{
-    ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, EventId, KeyCommitment, KeyId, MilestoneId,
+    ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, DoubtId, EventId, KeyCommitment, KeyId, MilestoneId,
     MissingItemId, OrgId, ReqId, Salt, SectionId, VersionId, WorkpackId,
 };
 use crate::org::{Actor, Department, Role};
 use crate::readiness::ReleaseRule;
 use crate::suggestion::Insertion;
 use crate::tender::{
-    Channel, Confidence, DocKind, EvidenceRef, NonEmptyText, Outcome, OutputFile, PageNo, ReadabilityReport,
-    RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
+    AiOutput, Channel, Confidence, DocKind, DoubtKind, DoubtOutcome, EvidenceRef, NonEmptyText, Outcome, OutputFile,
+    PageNo, ReadabilityReport, RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
 };
 use crate::time::{Deadline, PlainDate, UtcMillis};
 
@@ -121,6 +121,8 @@ pub enum EventBody {
     SectionReassigned(SectionReassigned),
     BidRulesSet(BidRulesSet),
     GateRuled(GateRuled),
+    DoubtRaised(DoubtRaised),
+    DoubtSettled(DoubtSettled),
     DeadlineConfirmed(DeadlineConfirmed),
     DeadlineChanged(DeadlineChanged),
     MilestoneSet(MilestoneSet),
@@ -158,6 +160,8 @@ impl EventBody {
             Self::SectionReassigned(_) => "SectionReassigned",
             Self::BidRulesSet(_) => "BidRulesSet",
             Self::GateRuled(_) => "GateRuled",
+            Self::DoubtRaised(_) => "DoubtRaised",
+            Self::DoubtSettled(_) => "DoubtSettled",
             Self::DeadlineConfirmed(_) => "DeadlineConfirmed",
             Self::DeadlineChanged(_) => "DeadlineChanged",
             Self::MilestoneSet(_) => "MilestoneSet",
@@ -271,6 +275,23 @@ pub struct BidRulesSet {
 pub struct GateRuled {
     pub req_id: ReqId,
     pub is_gate: bool,
+    pub reason: NonEmptyText,
+}
+
+/// Someone who runs the bid says that the AI got something wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoubtRaised {
+    pub doubt_id: DoubtId,
+    pub req_id: ReqId,
+    pub about: AiOutput,
+    pub kind: DoubtKind,
+    pub note: NonEmptyText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoubtSettled {
+    pub doubt_id: DoubtId,
+    pub outcome: DoubtOutcome,
     pub reason: NonEmptyText,
 }
 

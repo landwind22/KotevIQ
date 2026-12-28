@@ -165,6 +165,8 @@ stateDiagram-v2
     Open --> WithAuthority: ImportedForPolish
     WithAuthority --> Approved: ApprovalReleased
     Approved --> Open: ReviewDecided, sent back
+    Approved --> Open: DoubtSettled, corrected or struck
+    WithAuthority --> Open: DoubtSettled, corrected or struck
     Approved --> Submitted: TenderSubmitted
     Submitted --> Closed: OutcomeRecorded
     Draft --> Closed: OutcomeRecorded, withdrawn
@@ -182,6 +184,10 @@ event stands on no PC, and the tender has the status it had before.
 After a release, each section owner accepts it or sends it back for their own section. One section sent
 back moves the tender to `Open`. Every owner can then publish a draft again, and the next release is the
 next round. Missing answers do not stop the Authority from saving the bid pack.
+
+The Bid Manager or the Authority can flag a requirement that the AI read wrong, or a text of the last release that is
+wrong. An open flag holds the next release. When the Authority corrects or strikes what was flagged, the tender goes back
+to `Open` ([ADR-0076](../adr/ADR-0076-only-the-two-who-run-the-bid-call-the-ais-work-wrong-and-an-open-flag-holds-the-release.md)).
 
 A closed tender is shredded in one of two ways.
 

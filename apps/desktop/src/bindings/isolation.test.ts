@@ -225,6 +225,21 @@ describe("the isolation hook", () => {
       },
       { cmd: "rule_on_gate", payload: { tenderId, reqId: docId, isGate: false, reason: "The buyer waived it" } },
       {
+        cmd: "raise_doubt",
+        payload: { tenderId, reqId: docId, acceptedAt: null, kind: "wrong_words", note: "The page says 14 days" },
+      },
+      {
+        cmd: "settle_doubt",
+        payload: {
+          tenderId,
+          doubtId: docId,
+          outcome: "corrected",
+          quote: `The bid bond stays valid for 14 days. ${"The guarantor signs each page. ".repeat(20)}`,
+          binding: "gate",
+          reason: "Read on the page",
+        },
+      },
+      {
         cmd: "override_requirement",
         payload: { tenderId, reqId: docId, status: "met", reason: "Verified signed original" },
       },
@@ -441,6 +456,35 @@ describe("the isolation hook", () => {
     }
 
     for (const bad of [
+      ...[
+        { acceptedAt: "now" },
+        { kind: "boring" },
+        { note: " " },
+        { note: "a\nb" },
+        { note: "x".repeat(201) },
+        { acceptedAt: undefined },
+      ].map((wrong) => ({
+        cmd: "raise_doubt",
+        payload: { tenderId, reqId: docId, acceptedAt: null, kind: "wrong_words", note: "14 days", ...wrong },
+      })),
+      ...[
+        { outcome: "maybe" },
+        { quote: "a\u0000b" },
+        { quote: "x".repeat(4_001) },
+        { binding: "maybe" },
+        { reason: "" },
+      ].map((wrong) => ({
+        cmd: "settle_doubt",
+        payload: {
+          tenderId,
+          doubtId: docId,
+          outcome: "corrected",
+          quote: "14 days",
+          binding: "required",
+          reason: "Page 3",
+          ...wrong,
+        },
+      })),
       {
         cmd: "record_outcome",
         payload: {

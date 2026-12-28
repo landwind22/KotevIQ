@@ -23,6 +23,7 @@ pub mod ceremonies;
 pub mod change_trace;
 pub mod diagnostics;
 pub mod disk_encryption;
+pub mod doubts;
 pub mod enrolment;
 pub mod error;
 pub mod files;

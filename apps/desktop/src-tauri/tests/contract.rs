@@ -11,18 +11,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender, tender_id,
+    Pc, Team, answer, finance_section, gate, hse_section, indexed_certificate, make_ready, open_tender,
+    requirements_of, tender_id,
 };
+use kotev_desktop::change_trace::TracedWhat;
+use kotev_desktop::doubts::Finding as Found;
 use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::views::SyncStatusView;
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
-use kotev_domain::ids::ReqId;
+use kotev_domain::ids::{DoubtId, ReqId};
 use kotev_domain::policy::DatedFact;
 use kotev_domain::readiness::ScoreReason;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{NonEmptyText, PageNo, RequirementStatus};
+use kotev_domain::tender::{AiOutput, Binding, DoubtKind, NonEmptyText, PageNo, RequirementStatus};
 use kotev_polish::{Finding, GapReason, Verdict};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
@@ -164,6 +167,10 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     make_ready(&team, workpack_id);
     authority.release_bid(tender_id()).unwrap();
     team.sync_all();
+    let released = team.bid_manager.app().change_trace(tender_id()).unwrap().changes;
+    let accepted_at = released.iter().find(|c| matches!(c.what, TracedWhat::TextDecided { .. })).unwrap().at;
+    let about = AiOutput::InsertedText { accepted_at };
+    let old_date = doubt(&team, hse_gate, about, DoubtKind::WeakSource, "The register has another date");
     let release = lead.my_section(tender_id(), None).unwrap().release.unwrap();
     let mine = lead.review_release(tender_id(), hse_section(), release.approval_id, false).unwrap();
     team.sync_all();
@@ -172,17 +179,45 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("authority_desk_released", pretty(&authority.authority_desk(tender_id()).unwrap())),
     ]);
     // The next round goes without the text, and a clause has moved.
-    authority.take_back_suggestion(tender_id(), id(910)).unwrap();
+    settle(&team, old_date, Found::Struck, "The register is right");
     authority.move_requirement(tender_id(), hse_req.req_id, finance_section()).unwrap();
     make_ready(&team, workpack_id);
     authority.release_bid(tender_id()).unwrap();
     team.sync_all();
-    views.extend([
-        ("my_section_without_a_text", pretty(&lead.my_section(tender_id(), None).unwrap())),
+    views.push(("my_section_without_a_text", pretty(&lead.my_section(tender_id(), None).unwrap())));
+    views.extend(views_of_doubts(&team));
+    views
+}
+
+/// The Bid Manager calls something wrong.
+fn doubt(team: &Team, req_id: ReqId, about: AiOutput, kind: DoubtKind, note: &str) -> DoubtId {
+    team.bid_manager.app().raise_doubt(tender_id(), req_id, about, kind, text(note)).unwrap();
+    team.sync_all();
+    team.authority.app().authority_desk(tender_id()).unwrap().doubts.last().unwrap().doubt_id
+}
+
+fn settle(team: &Team, doubt_id: DoubtId, found: Found, reason: &str) {
+    team.authority.app().settle_doubt(tender_id(), doubt_id, found, &text(reason)).unwrap();
+}
+
+/// One requirement is corrected, one is struck, and one doubt is still open.
+fn views_of_doubts(team: &Team) -> [(&'static str, String); 4] {
+    let hse = requirements_of(&team.hse_lead, hse_section());
+    let prices = requirements_of(&team.finance_lead, finance_section()).last().unwrap().req_id;
+    let reading = |req_id, kind, note| doubt(team, req_id, AiOutput::Reading, kind, note);
+    let years = reading(hse[1].req_id, DoubtKind::WrongWords, "The page says three years");
+    let quote = text("The bidder shall state lost time injury statistics for the last three years.");
+    settle(team, years, Found::Corrected { quote, binding: Binding::Required }, "Read on the page");
+    let currency = reading(prices, DoubtKind::NotInSource, "The page names no currency");
+    settle(team, currency, Found::Struck, "It is an example");
+    reading(hse[0].req_id, DoubtKind::WrongMeaning, "The page asks for an outline only");
+    let authority = team.authority.app();
+    [
+        ("authority_desk_doubted", pretty(&authority.authority_desk(tender_id()).unwrap())),
+        ("my_section_doubted", pretty(&team.hse_lead.app().my_section(tender_id(), None).unwrap())),
         ("change_trace", pretty(&authority.change_trace(tender_id()).unwrap())),
         ("change_trace_bid_manager", pretty(&team.bid_manager.app().change_trace(tender_id()).unwrap())),
-    ]);
-    views
+    ]
 }
 
 /// A suggestion from the certificate that the HSE lead holds, past every check.

@@ -11,7 +11,7 @@ use kotev_app::ports::{
     GenerationRequest, ParsedDocument, ParsedPage, PortError, PortErrorKind, PortResult, TextGenerator,
 };
 use kotev_desktop::ErrorCode;
-use kotev_domain::tender::{DocKind, NonEmptyText, ReadabilityReport, Sha256Hex};
+use kotev_domain::tender::{DocKind, NonEmptyText, PageNo, ReadabilityReport, Sha256Hex};
 use sha2::{Digest as _, Sha256};
 
 #[test]
@@ -100,6 +100,26 @@ fn fr_80_a_page_that_cannot_be_read_is_counted_in_the_answer_and_on_the_document
     let detail = team.authority.app().readiness_detail(wp).unwrap();
     let document = detail.documents.iter().find(|d| d.doc_id == result.doc_id).unwrap();
     assert_eq!((document.pages, document.readability.pages_unreadable), (Some(3), 1));
+}
+
+#[test]
+fn fr_107_the_words_of_a_page_are_shown_on_the_pc_that_read_it() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.md");
+    let printed = "The site is on Bonny Island.\n4.1 The contractor shall submit a valid ISO 14001 certificate.\n";
+    fs::write(&path, printed).unwrap();
+    let app = team.authority.app();
+    let doc_id = app.ingest_tender_file_view(wp, &path, None).unwrap().doc_id;
+    let page = PageNo::new(1).unwrap();
+    // What the AI passed over is what somebody who doubts it has to read.
+    let here = app.source_page(doc_id, page).unwrap();
+    assert!(here.page_text.unwrap().contains("Bonny Island"));
+    assert!(here.clauses.iter().all(|clause| !clause.quote.as_str().contains("Bonny Island")));
+    team.sync_all();
+    let there = team.bid_manager.app().source_page(doc_id, page).unwrap();
+    assert_eq!((there.page_text, there.clauses.len()), (None, here.clauses.len()), "only one PC holds the text");
 }
 
 /// The whole way from a PDF to requirements. It needs a worker with Docling and its models:

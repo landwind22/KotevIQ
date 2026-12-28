@@ -162,7 +162,8 @@
     "excerptHeading": "Texte de la page",
     "clausesHeading": "Exigences citées sur cette page",
     "failed": "Cette page n’a pas pu être ouverte. Synchronisez, puis réessayez.",
-    "openShort": "Ouvrir clause {{clause}}, p. {{page}}"
+    "openShort": "Ouvrir clause {{clause}}, p. {{page}}",
+    "noText": "Ce PC ne contient pas le texte de cette page. Les exigences ci-dessous sont ce que l’IA a lu. Comparez-les avec le fichier de l’appel d’offres."
   },
   "score": {
     "zero": "0",
@@ -311,7 +312,9 @@
     "filterAll": "Toutes les exigences",
     "filterMet": "Satisfaites",
     "search": "Rechercher une clause ou un texte",
-    "noMatches": "Aucune exigence ne correspond. Modifiez le filtre ou la recherche."
+    "noMatches": "Aucune exigence ne correspond. Modifiez le filtre ou la recherche.",
+    "readingDoubted": "Signalée comme mal lue : « {{note}} ». L’Autorité tranche. Vérifiez la page de l’appel d’offres avant de continuer.",
+    "textDoubted": "Le texte diffusé pour cette exigence est signalé comme faux : « {{note}} ». L’Autorité tranche."
   },
   "material": {
     "page": "page {{page}}",
@@ -351,8 +354,11 @@
     "colWeight": "Poids",
     "colScore": "Note",
     "colEvidence": "Motif et preuves",
-    "supersededReplaced": "Remplacée par une clause plus récente",
-    "supersededWithdrawn": "Retirée par additif",
+    "superseded": {
+      "replaced": "Ne s’applique plus (remplacée par des mots plus récents)",
+      "withdrawn": "Retirée par additif",
+      "struck": "Écartée par l’Autorité"
+    },
     "documentsTitle": "Documents de l’appel d’offres",
     "docName": "Document",
     "docKind": "Type",
@@ -456,8 +462,8 @@
       "ready": "Prête à diffuser",
       "notReady": "Pas encore prête à diffuser",
       "now": {
-        "overall": "Cette offre est prête quand chaque condition obligatoire est close et que toutes ses exigences ensemble atteignent au moins {{least}}.",
-        "others": "Cette offre est prête quand chaque condition obligatoire est close et que les autres exigences atteignent au moins {{least}}."
+        "overall": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucun signalement sur le travail de l’IA n’est ouvert et que toutes ses exigences ensemble atteignent au moins {{least}}.",
+        "others": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucun signalement sur le travail de l’IA n’est ouvert et que les autres exigences atteignent au moins {{least}}."
       },
       "figure": {
         "gates": "Conditions obligatoires ouvertes",
@@ -619,7 +625,8 @@
     "reject": "Rejeter l’insertion",
     "takeBack": "Revenir sur la décision",
     "decisionsStand": "L’offre est diffusée : ses suggestions ne peuvent plus changer.",
-    "clauseReplaced": "L’appel d’offres a remplacé ou retiré cette clause. L’offre ne contient pas ce texte, et il n’y a plus rien à trancher.",
+    "clauseReplaced": "Cette clause a été remplacée, retirée ou écartée. L’offre ne contient pas ce texte, et il n’y a plus rien à trancher.",
+    "foundWrong": "L’Autorité a trouvé ce texte faux après une diffusion. Il reste hors de l’offre pour cette clause. Demandez un autre texte plus haut.",
     "decideFailed": "Votre décision n’a pas été enregistrée. Réessayez.",
     "takeBackFailed": "La décision n’a pas été annulée. L’exigence a peut-être déjà une autre suggestion.",
     "decidedBy": "{{decision}} par {{person}} à {{time}}",
@@ -635,6 +642,7 @@
       "rejected": "Rejetée",
       "released": "Diffusée",
       "clause_replaced": "Clause remplacée",
+      "found_wrong": "Trouvé faux",
       "source_not_ours": "Source hors organisation",
       "source_gone": "Source modifiée ou supprimée"
     },
@@ -1678,7 +1686,7 @@
     "confirmButton": "Renvoyer",
     "sentBack": "Vous avez renvoyé le tour {{n}}. Publiez votre brouillon corrigé plus bas. L’Autorité diffuse ensuite l’offre de nouveau.",
     "sentBackWithDraft": "Vous avez renvoyé le tour {{n}} et publié le brouillon v{{seq}}. L’Autorité diffuse maintenant l’offre de nouveau.",
-    "reopened": "Le tour {{n}} a été renvoyé, l’offre est donc rouverte. Votre réponse sera de nouveau demandée après la prochaine diffusion.",
+    "reopened": "Le tour {{n}} ne compte plus, l’offre est donc rouverte. Votre réponse sera de nouveau demandée après la prochaine diffusion.",
     "failed": "Votre réponse n’a pas été enregistrée. La diffusion a peut-être changé. Synchronisez, puis regardez-la de nouveau.",
     "draftsLocked": "L’offre est diffusée, aucun nouveau brouillon ne peut donc être publié. Pour modifier votre section, renvoyez d’abord la diffusion.",
     "sentBackBy": "Le tour {{n}} a été renvoyé par {{sections}}. Son dossier d’offre ne compte plus et l’offre est rouverte.",
@@ -1689,7 +1697,9 @@
     "answerNone": "Pas encore de réponse",
     "answersOpen": "Attendez toutes les réponses avant d’envoyer l’offre à l’acheteur. Un responsable qui trouve une erreur renvoie la diffusion depuis sa section.",
     "answersComplete": "Tous les responsables ont accepté cette diffusion.",
-    "leftOut": "La diffusion précédente contenait le texte ci-dessous. Celle-ci ne le contient plus :"
+    "leftOut": "La diffusion précédente contenait le texte ci-dessous. Celle-ci ne le contient plus :",
+    "flagWasRight": "Le tour {{n}} ne compte plus. L’Autorité a donné raison à un signalement, et l’offre est rouverte.",
+    "afterFlag": "Une exigence corrigée demande une nouvelle réponse de son responsable. Ensuite, diffusez de nouveau l’offre."
   },
   "leadInput": {
     "title": "Ce que le responsable a écrit",
@@ -1728,7 +1738,9 @@
       "gate_set": "Devenue condition obligatoire",
       "gate_taken_away": "N’est plus une condition obligatoire",
       "left_out": "Texte retiré",
-      "moved": "Déplacée vers une autre section"
+      "moved": "Déplacée vers une autre section",
+      "reading_corrected": "Exigence corrigée",
+      "reading_struck": "Exigence écartée"
     },
     "by": "Modifié par",
     "byAt": "{{person}}, {{time}}",
@@ -1751,6 +1763,88 @@
     "reason": "Motif",
     "noReason": "Aucun motif n’a été enregistré.",
     "needsNone": "Aucun n’a été donné. L’application n’en demande pas ici.",
-    "lead": "Ce que le responsable a écrit"
+    "lead": "Ce que le responsable a écrit",
+    "correctedTo": "Corrigée en",
+    "binds": "Caractère"
+  },
+  "doubts": {
+    "title": "Erreurs de l’IA",
+    "body": "Le responsable d’offre et l’Autorité peuvent signaler ce que l’IA a mal lu ou mal écrit : une exigence du tableau ci-dessous, ou un texte accepté dans la trace des modifications. Un responsable de département ne le peut pas. Un signalement ouvert empêche la diffusion de l’offre jusqu’à ce que l’Autorité le tranche.",
+    "count_one": "{{n}} signalement ouvert",
+    "count_other": "{{n}} signalements ouverts",
+    "none": "Aucun signalement ouvert.",
+    "waits": "L’Autorité tranche ce signalement.",
+    "tooLate": "L’offre n’accepte plus de changement : ce signalement reste ouvert.",
+    "flag": "Signaler une erreur",
+    "flagReading": "Signaler une erreur : lecture de la clause {{clause}}",
+    "flagText": "Signaler une erreur : texte de la clause {{clause}}",
+    "flagged": "Erreur signalée",
+    "kindLabel": "Qu’est-ce qui est faux ?",
+    "chooseKind": "Choisissez",
+    "kind": {
+      "not_in_source": "La source ne dit pas cela",
+      "wrong_words": "Les mots ou les chiffres diffèrent de la source",
+      "wrong_meaning": "Le sens est faux",
+      "weak_source": "La source est dépassée ou peu fiable"
+    },
+    "note": "Que dit la source ?",
+    "noteHint": "Une phrase. Tous ceux qui dirigent cette offre et le responsable de la section peuvent la lire.",
+    "save": "Enregistrer le signalement",
+    "failed": "Le signalement n’a pas été enregistré. Réessayez.",
+    "about": {
+      "reading": "Exigence que l’IA a lue dans l’appel d’offres",
+      "text": "Texte de l’offre diffusée"
+    },
+    "raised": "{{person}}, {{time}} : « {{note}} »",
+    "settle": {
+      "choose": "Qu’avez-vous trouvé dans la source ?",
+      "option": {
+        "reading": {
+          "stands": "L’IA avait raison. Garder l’exigence.",
+          "corrected": "L’appel d’offres dit autre chose. Corriger les mots ou leur caractère obligatoire.",
+          "struck": "L’appel d’offres ne le demande pas. Écarter l’exigence."
+        },
+        "text": {
+          "stands": "Le texte est juste. Le garder.",
+          "struck": "Le texte est faux. L’écarter de la prochaine diffusion."
+        }
+      },
+      "quote": "Les mots de l’appel d’offres",
+      "quoteHint": "Corrigez-les si la page dit autre chose. Le responsable répond de nouveau à l’exigence corrigée, car l’ancienne réponse portait sur une autre.",
+      "opensAgain": "L’offre est diffusée. Ce choix la rouvre, et la prochaine diffusion demande un nouveau tour.",
+      "reason": "Motif",
+      "save": "Trancher le signalement",
+      "takeBack": "Retirer le signalement",
+      "failed": "Le signalement n’a pas été tranché. Réessayez.",
+      "done": "Le signalement est réglé."
+    },
+    "binding": {
+      "label": "Quel est son caractère obligatoire ?",
+      "hint": "KotevIQ l’a lue comme : {{binding}}. Une condition obligatoire de la liste de cette offre, ou fixée par quelqu’un, le reste.",
+      "option": {
+        "gate": "Condition obligatoire. L’acheteur rejette une offre sans elle.",
+        "required": "Exigée. Elle compte dans le score.",
+        "optional": "Seulement recommandée. Elle ne compte pas."
+      },
+      "name": {
+        "gate": "condition obligatoire",
+        "required": "exigée",
+        "optional": "seulement recommandée"
+      }
+    },
+    "settled": {
+      "stands": "{{person}}, {{time}} : l’IA avait raison, rien n’a changé. {{reason}}",
+      "takenBack": "{{person}}, {{time}} : signalement retiré. {{reason}}",
+      "corrected": "{{person}}, {{time}} : corrigé en « {{quote}} » ({{binding}}). {{reason}}",
+      "struck": "{{person}}, {{time}} : écarté. {{reason}}"
+    },
+    "showSettled": "Afficher les signalements précédents",
+    "holdRelease_one": "{{n}} signalement ouvert sur le travail de l’IA empêche la diffusion de l’offre.",
+    "holdRelease_other": "{{n}} signalements ouverts sur le travail de l’IA empêchent la diffusion de l’offre.",
+    "see": "Voir les signalements",
+    "inRelease_one": "L’offre diffusée a {{n}} signalement ouvert sur le travail de l’IA. Tranchez-le avant de déposer l’offre.",
+    "inRelease_other": "L’offre diffusée a {{n}} signalements ouverts sur le travail de l’IA. Tranchez-les avant de déposer l’offre.",
+    "foundWrong": "Jugé faux. La prochaine diffusion ne le contiendra pas.",
+    "clauseGone": "La clause ne s’applique plus : ce signalement ne retient plus rien."
   }
 }

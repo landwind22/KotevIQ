@@ -65,7 +65,8 @@ risks:
       body or client, and at least half the key words of every claim must appear in a cited
       source. A dated fact from an old or undated source is flagged as stale. Only a suggestion
       that passed every check can be accepted (C-09). The check is rule-based and cannot read
-      meaning (ADR-0025).
+      meaning (ADR-0025). The Bid Manager and the Authority can flag a released text, and an open
+      flag holds the next release (ADR-0076).
     verified_by:
       - fr_34_a_body_or_client_named_in_no_cited_source_fails_coverage
       - fr_34_a_claim_whose_key_words_are_in_no_cited_source_fails_coverage
@@ -75,6 +76,7 @@ risks:
       - c_09_a_suggestion_that_failed_a_check_is_never_accepted
       - c_09_a_suggestion_with_no_source_or_a_source_it_was_not_given_is_discarded
       - fr_34_a_suggestion_whose_figure_is_not_in_its_source_fails_coverage
+      - fr_107_a_text_that_the_bid_manager_finds_wrong_after_the_release_is_not_in_the_next_one
     status: mitigated in code for figures, names and key words; meaning is checked by the approver
 
   - id: AIR-04
@@ -85,11 +87,14 @@ risks:
     severity: high
     control: >-
       Each quote must appear word for word on its cited page (C-03). A failing quote is dropped,
-      never repaired. Low-confidence items go to the Bid Manager.
+      never repaired. Low-confidence items go to the Bid Manager. The Bid Manager and the
+      Authority can flag a requirement that was read wrong, the Authority corrects or strikes it,
+      and an open flag holds the release (ADR-0076).
     verified_by:
       - c_03_a_candidate_whose_quote_is_not_on_its_page_is_dropped_not_repaired
       - c_03_a_candidate_that_cites_the_wrong_page_is_dropped
       - uc_14_low_confidence_is_marked_for_review
+      - fr_107_a_requirement_that_was_read_wrong_holds_the_release_until_the_authority_corrects_it
     status: mitigated in code; recall of mandatory requirements not measured
 
   - id: AIR-05

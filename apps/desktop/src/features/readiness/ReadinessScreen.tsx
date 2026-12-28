@@ -14,6 +14,7 @@ import {
 } from "../../bindings/schema";
 import { ChangeTracePanel } from "../../shared/change-trace";
 import { useApi, useNow, useSession } from "../../shared/core";
+import { FlagAsWrong } from "../../shared/doubts";
 import {
   asLanguage,
   formatCount,
@@ -40,12 +41,16 @@ import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { ScrollFrame } from "../../shared/ui/scroll";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 import { BidRulesPanel } from "./BidRulesPanel";
+import { DoubtsPanel } from "./DoubtsPanel";
 import { GateRegister } from "./GateRegister";
 import { MilestoneForm } from "./MilestoneForm";
 import { MoveRequirementPanel } from "./MoveRequirementPanel";
 import { OverridePanel } from "./OverridePanel";
 
 type FocusFilter = "all" | "gates" | "expired" | "needs_action" | "met" | "superseded";
+
+const superseding = (superseded: NonNullable<Requirement["superseded"]>) =>
+  typeof superseded === "string" ? superseded : ("replaced" as const);
 
 interface MatrixRow {
   requirement: Requirement;
@@ -175,7 +180,17 @@ function matchesFocus(row: MatrixRow, focus: FocusFilter): boolean {
   return row.line?.score !== "full";
 }
 
-function MatrixTableRow({ row, today, lng }: { row: MatrixRow; today: PlainDate; lng: Language }) {
+function MatrixTableRow({
+  row,
+  desk,
+  today,
+  lng,
+}: {
+  row: MatrixRow;
+  desk: AuthorityDesk;
+  today: PlainDate;
+  lng: Language;
+}) {
   const { t } = useTranslation();
   const { requirement, department, ownerName, line } = row;
   const blocks = line?.blocks_gate === true;
@@ -206,8 +221,11 @@ function MatrixTableRow({ row, today, lng }: { row: MatrixRow; today: PlainDate;
             {superseded !== null && (
               <span className="inline-flex items-center gap-1 rounded-sm border border-mid bg-mid-wash px-1.5 py-0.5 font-semibold text-mid text-xs">
                 <AlertIcon />
-                {superseded === "withdrawn" ? t("readiness.supersededWithdrawn") : t("readiness.supersededReplaced")}
+                {t(`readiness.superseded.${superseding(superseded)}`)}
               </span>
+            )}
+            {superseded === null && (
+              <FlagAsWrong desk={desk} reqId={requirement.req_id} clause={requirement.clause_ref ?? "?"} />
             )}
           </div>
           <p className="max-w-[var(--prose-measure)]">{requirement.quote}</p>
@@ -606,7 +624,8 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
       <Countdown deadline={desk.tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
       <BidRulesPanel tenderId={tenderId} desk={desk} />
       <GateRegister tenderId={tenderId} desk={desk} />
-      <ChangeTracePanel tenderId={tenderId} />
+      <DoubtsPanel desk={desk} />
+      <ChangeTracePanel tenderId={tenderId} desk={desk} />
       <ForecastAndAdvisory detail={detail} desk={desk} lng={lng} />
       <TrendChart detail={detail} desk={desk} lng={lng} />
 
@@ -678,7 +697,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
             </thead>
             <tbody>
               {list.rows.map((row) => (
-                <MatrixTableRow key={row.requirement.req_id} row={row} today={today} lng={lng} />
+                <MatrixTableRow key={row.requirement.req_id} row={row} desk={desk} today={today} lng={lng} />
               ))}
             </tbody>
           </DataTable>

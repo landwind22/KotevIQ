@@ -1,9 +1,11 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk } from "../bindings/schema";
+import { DoubtsLink } from "./doubts";
 import { asLanguage, formatCount, formatNames } from "./i18n/format";
 import { AlertIcon, GoIcon, UnscoredIcon } from "./ui/icons";
 
-/** An owner sent the latest round back, and the next one is not out yet (UC-10). */
+/** An owner or a flag that was right undid the latest round, and the next one is not out yet (UC-10, FR-107). */
 export const isSentBack = (desk: AuthorityDesk): boolean =>
   desk.release !== null && (desk.tender.status === "open" || desk.tender.status === "with_authority");
 
@@ -19,23 +21,32 @@ export function SentBackNotice({ desk }: { desk: AuthorityDesk }) {
     );
   const sentBack = desk.release.sections.filter((s) => s.review !== null && s.review !== "accepted");
   const waiting = sentBack.filter((s) => !s.new_draft);
+  const n = formatCount(desk.release.round, lng);
+  if (sentBack.length === 0) {
+    return (
+      <OpenAgain title={t("releaseReview.flagWasRight", { n })}>
+        {t("releaseReview.afterFlag")} <DoubtsLink tenderId={desk.tender.tender_id} />
+      </OpenAgain>
+    );
+  }
+  return (
+    <OpenAgain title={t("releaseReview.sentBackBy", { n, sections: names(sentBack.map((s) => s.department)) })}>
+      {waiting.length > 0
+        ? t("releaseReview.noNewDraft", { sections: names(waiting.map((s) => s.department)) })
+        : t("releaseReview.newDrafts")}
+    </OpenAgain>
+  );
+}
+
+function OpenAgain({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div role="status" className="flex items-start gap-2 border border-mid bg-mid-wash px-4 py-3 text-ink text-sm">
       <span className="mt-0.5 text-mid">
         <AlertIcon />
       </span>
       <div className="flex max-w-[var(--prose-measure)] flex-col gap-1">
-        <p className="font-semibold">
-          {t("releaseReview.sentBackBy", {
-            n: formatCount(desk.release.round, lng),
-            sections: names(sentBack.map((s) => s.department)),
-          })}
-        </p>
-        <p>
-          {waiting.length > 0
-            ? t("releaseReview.noNewDraft", { sections: names(waiting.map((s) => s.department)) })
-            : t("releaseReview.newDrafts")}
-        </p>
+        <p className="font-semibold">{title}</p>
+        <p>{children}</p>
       </div>
     </div>
   );

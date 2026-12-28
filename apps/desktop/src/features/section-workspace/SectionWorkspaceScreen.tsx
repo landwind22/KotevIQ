@@ -396,6 +396,17 @@ function RequirementRow({
       />
 
       <p className="max-w-[var(--prose-measure)]">{requirement.quote}</p>
+      {workspace.doubts
+        .filter((doubt) => doubt.req_id === requirement.req_id)
+        .map((doubt) => (
+          <p
+            key={doubt.doubt_id}
+            className="flex max-w-[var(--prose-measure)] items-start gap-2 break-words text-mid text-sm"
+          >
+            <AlertIcon />
+            {t(doubt.about === "reading" ? "workspace.readingDoubted" : "workspace.textDoubted", { note: doubt.note })}
+          </p>
+        ))}
 
       <EvidenceSummary requirement={requirement} today={today} />
 

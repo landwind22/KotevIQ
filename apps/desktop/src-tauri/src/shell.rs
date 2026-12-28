@@ -6,10 +6,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use kotev_domain::ids::{
-    ApprovalId, DeviceId, DocId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, VersionId, WorkpackId,
+    ApprovalId, DeviceId, DocId, DoubtId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, VersionId,
+    WorkpackId,
 };
 use kotev_domain::readiness::{ReleaseRule, Threshold};
-use kotev_domain::tender::{EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex};
+use kotev_domain::tender::{
+    AiOutput, Binding, DoubtKind, EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex,
+};
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
 use serde::{Deserialize, Serialize};
@@ -22,6 +25,7 @@ use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt as _};
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::diagnostics::{Diagnostics, Event, command_name};
+use crate::doubts::Finding;
 use crate::error::{CommandError, ErrorCode};
 use crate::mode_a::ModelServers;
 use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftReason};
@@ -408,6 +412,25 @@ fn parse_req_status(value: &str) -> Result<RequirementStatus, CommandError> {
         "partly_met" => Ok(RequirementStatus::PartlyMet),
         "not_met" => Ok(RequirementStatus::NotMet),
         "not_found" => Ok(RequirementStatus::NotFound),
+        _ => Err(INVALID),
+    }
+}
+
+fn parse_doubt_kind(value: &str) -> Result<DoubtKind, CommandError> {
+    match value {
+        "not_in_source" => Ok(DoubtKind::NotInSource),
+        "wrong_words" => Ok(DoubtKind::WrongWords),
+        "wrong_meaning" => Ok(DoubtKind::WrongMeaning),
+        "weak_source" => Ok(DoubtKind::WeakSource),
+        _ => Err(INVALID),
+    }
+}
+
+fn parse_binding(value: &str) -> Result<Binding, CommandError> {
+    match value {
+        "gate" => Ok(Binding::Gate),
+        "required" => Ok(Binding::Required),
+        "optional" => Ok(Binding::Optional),
         _ => Err(INVALID),
     }
 }
@@ -855,6 +878,52 @@ async fn rule_on_gate(
     let req_id: ReqId = parse(&req_id)?;
     let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
     on_core(core, move |app| app.rule_on_gate(tender_id, req_id, is_gate, reason)).await
+}
+
+/// Without `accepted_at` the doubt is about the requirement as it was read, and with it about the text of the last
+/// release that was accepted at that moment.
+#[tauri::command]
+async fn raise_doubt(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    accepted_at: Option<WireMillis>,
+    kind: String,
+    note: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let accepted_at = accepted_at.map(|at| UtcMillis::new(at.0)).transpose().map_err(|_| INVALID)?;
+    let about = accepted_at.map_or(AiOutput::Reading, |accepted_at| AiOutput::InsertedText { accepted_at });
+    let kind = parse_doubt_kind(&kind)?;
+    let note = NonEmptyText::new(&note).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.raise_doubt(tender_id, req_id, about, kind, note)).await
+}
+
+/// `quote` holds the words that the tender really has and `binding` how binding they are, for the outcome `corrected` alone.
+#[tauri::command]
+async fn settle_doubt(
+    core: State<'_, Core>,
+    tender_id: String,
+    doubt_id: String,
+    outcome: String,
+    quote: Option<String>,
+    binding: Option<String>,
+    reason: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let doubt_id: DoubtId = parse(&doubt_id)?;
+    let finding = match (outcome.as_str(), quote, binding) {
+        ("stands", None, None) => Finding::Stands,
+        ("struck", None, None) => Finding::Struck,
+        ("corrected", Some(quote), Some(binding)) => Finding::Corrected {
+            quote: NonEmptyText::new(&quote).map_err(|_| INVALID)?,
+            binding: parse_binding(&binding)?,
+        },
+        _ => return Err(INVALID),
+    };
+    let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.settle_doubt(tender_id, doubt_id, finding, &reason)).await
 }
 
 #[tauri::command]
@@ -1567,6 +1636,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         override_requirement,
         set_bid_rules,
         rule_on_gate,
+        raise_doubt,
+        settle_doubt,
         rate_heritage_match,
         import_evaluator_scorecards,
         import_eval_report,
@@ -1772,6 +1843,8 @@ mod tests {
             "set_milestone",
             "set_bid_rules",
             "rule_on_gate",
+            "raise_doubt",
+            "settle_doubt",
             "draft_suggestion",
             "take_back_suggestion",
             "change_trace",
@@ -1942,7 +2015,7 @@ mod tests {
         assert_eq!(page, serde_json::to_value(&expected).unwrap());
         assert_eq!(page["file_name"], "ITT Volume 1.pdf");
         assert_eq!(page["page"], 1);
-        assert!(page["page_excerpt"].as_str().unwrap().contains("ISO 45001"), "{page}");
+        assert!(page["clauses"][0]["quote"].as_str().unwrap().contains("ISO 45001"), "{page}");
         assert!(page.get("path").is_none(), "{page}");
 
         let refused = invoke(&webview, "open_source", serde_json::json!({ "docId": doc_id, "page": 0 })).unwrap_err();

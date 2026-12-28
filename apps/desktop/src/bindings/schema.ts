@@ -22,6 +22,7 @@ export const SuggestionId = uuid7.brand<"SuggestionId">();
 const ApprovalId = uuid7.brand<"ApprovalId">();
 const MilestoneId = uuid7.brand<"MilestoneId">();
 const AlertId = uuid7.brand<"AlertId">();
+const DoubtId = uuid7.brand<"DoubtId">();
 const AttemptId = uuid7.brand<"AttemptId">();
 const HitId = uuid7.brand<"HitId">();
 
@@ -129,8 +130,8 @@ const EvidenceRef = z.strictObject({
   expires_on: PlainDate.nullable(),
 });
 
-// serde's external tagging: {"replaced_by": "<id>"} or "withdrawn".
-const Supersession = z.union([z.strictObject({ replaced_by: ReqId }), z.literal("withdrawn")]);
+// serde's external tagging: {"replaced_by": "<id>"}, "withdrawn" by an addendum, or "struck" by the Authority.
+const Supersession = z.union([z.strictObject({ replaced_by: ReqId }), z.enum(["withdrawn", "struck"])]);
 
 const GateRuling = z.strictObject({
   is_gate: z.boolean(),
@@ -152,6 +153,8 @@ const Requirement = z.strictObject({
   mandatory: z.boolean(),
   /** The tender says that failing it disqualifies the bid. */
   pass_fail: z.boolean(),
+  /** The words that a correction replaced, the oldest first. A component on the list may be named in them only. */
+  read_before: z.array(NonEmptyText),
   /** The component on the Authority's list that the clause names. */
   listed_as: NonEmptyText.nullable(),
   /** Stands above the two facts before it. */
@@ -165,6 +168,35 @@ const Requirement = z.strictObject({
   superseded: Supersession.nullable(),
   extracted_at: UtcMillis,
 });
+
+/** How binding a requirement is, as the Authority read it. The bid loses without a gate, and only a gate or a required one counts. */
+const Binding = z.enum(["gate", "required", "optional"]);
+export type Binding = z.infer<typeof Binding>;
+
+/** Something that the Bid Manager or the Authority called wrong in the AI's work (FR-107). */
+const Doubt = z.strictObject({
+  doubt_id: DoubtId,
+  req_id: ReqId,
+  /** The requirement as it was read, or the text of the last release that was accepted at this moment. */
+  about: z.union([z.literal("reading"), z.strictObject({ inserted_text: z.strictObject({ accepted_at: UtcMillis }) })]),
+  kind: z.enum(["not_in_source", "wrong_words", "wrong_meaning", "weak_source"]),
+  note: NonEmptyText,
+  raised_by: KeyId,
+  raised_at: UtcMillis,
+  settled: z
+    .strictObject({
+      outcome: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.enum(["stands", "struck"]) }),
+        z.strictObject({ kind: z.literal("corrected"), req_id: ReqId, quote: NonEmptyText, binding: Binding }),
+      ]),
+      reason: NonEmptyText,
+      settled_by: KeyId,
+      settled_at: UtcMillis,
+    })
+    .nullable(),
+});
+export type Doubt = z.infer<typeof Doubt>;
+export type DoubtId = Doubt["doubt_id"];
 
 const ReadabilityReport = z.strictObject({
   pages_scanned: z.int().min(0),
@@ -255,6 +287,7 @@ const TenderReadinessWire = z.strictObject({
   others_basis_points: BasisPoints.nullable(),
   band: Band.nullable(),
   blocked: z.boolean(),
+  open_doubts: z.int().min(0),
   ready: z.boolean(),
   sections: z.array(SectionReadinessWire),
   computed_at: UtcMillis,
@@ -310,11 +343,11 @@ const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
   if (raw.blocked !== raw.sections.some((s) => s.gate_open > 0)) {
     return refuse(ctx, raw, "blocked disagrees with open gates");
   }
-  if (raw.ready !== (!raw.blocked && raw.band === "go")) {
-    return refuse(ctx, raw, "ready disagrees with the gates and the band");
+  if (raw.ready !== (!raw.blocked && raw.open_doubts === 0 && raw.band === "go")) {
+    return refuse(ctx, raw, "ready disagrees with the gates, the doubts and the band");
   }
-  const { others_basis_points, blocked, ready, computed_at, rule } = raw;
-  return { score: overall, others_basis_points, blocked, ready, sections, computed_at, rule };
+  const { others_basis_points, blocked, open_doubts, ready, computed_at, rule } = raw;
+  return { score: overall, others_basis_points, blocked, open_doubts, ready, sections, computed_at, rule };
 });
 
 // Material offered for a requirement. External material (the Reference Library) carries its
@@ -411,6 +444,8 @@ export const AuthorityDesk = z.strictObject({
   requirements: z.array(Requirement),
   missing_items: z.array(MissingItem),
   key_holders: z.array(KeyHolder),
+  /** The settled ones included. */
+  doubts: z.array(Doubt),
   release: ReleaseReviews.nullable(),
 });
 
@@ -427,6 +462,8 @@ export const SectionWorkspace = z
     material: z.array(Material),
     /** The items of this section's own requirements, the closed ones included. */
     missing_items: z.array(MissingItem),
+    /** The open doubts about this section's own requirements. */
+    doubts: z.array(Doubt),
     release: OwnRelease.nullable(),
   })
   .transform((raw, ctx) => {
@@ -562,7 +599,8 @@ export const SourcePage = z.strictObject({
   total_pages: z.int().min(1).nullable(),
   readability: ReadabilityReport,
   clauses: z.array(SourceClause),
-  page_excerpt: NonEmptyText,
+  /** The words of the page itself. Null on a PC that did not read the file, and for a lead (C-11). */
+  page_text: z.string().nullable(),
 });
 
 const MilestoneView = z.strictObject({
@@ -665,6 +703,7 @@ const SuggestionState = z.enum([
   "rejected",
   "released",
   "clause_replaced",
+  "found_wrong",
   "source_not_ours",
   "source_gone",
 ]);
@@ -752,6 +791,8 @@ const TracedWhat = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("item_waived"), brief: NonEmptyText, was_requested: z.boolean() }),
   z.strictObject({ kind: z.literal("gate_set"), was_gate: z.boolean(), is_gate: z.boolean() }),
   z.strictObject({ kind: z.literal("moved"), to: Department, dropped: RequirementStatus }),
+  z.strictObject({ kind: z.literal("reading_corrected"), to: NonEmptyText, was: Binding, binding: Binding }),
+  z.strictObject({ kind: z.literal("reading_struck") }),
 ]);
 
 /** Every change that somebody made by hand after the leads wrote, the newest first. */
@@ -835,6 +876,7 @@ export const FinalPolish = z
     round: z.int().min(1),
     blocked: z.boolean(),
     open_gates: z.int().min(0),
+    open_doubts: z.int().min(0),
     overall_basis_points: BasisPoints.nullable(),
     others_basis_points: BasisPoints.nullable(),
     overall_band: Band.nullable(),
@@ -860,8 +902,8 @@ export const FinalPolish = z
     if ((view.overall_basis_points === null) !== (view.overall_band === null)) {
       ctx.addIssue({ code: "custom", message: "overall_basis_points and overall_band must both be present or null" });
     }
-    if (view.ready !== (!view.blocked && view.overall_band === "go")) {
-      ctx.addIssue({ code: "custom", message: "ready must match the gates and the band" });
+    if (view.ready !== (!view.blocked && view.open_doubts === 0 && view.overall_band === "go")) {
+      ctx.addIssue({ code: "custom", message: "ready must match the gates, the doubts and the band" });
     }
   });
 

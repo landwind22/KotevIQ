@@ -661,6 +661,7 @@ export function sampleFinalPolish(
     round: 1,
     blocked: true,
     open_gates: 2,
+    open_doubts: 0,
     overall_basis_points: 6470,
     others_basis_points: null,
     overall_band: "intermediate",
@@ -1279,9 +1280,10 @@ export function buildSourcePage(
   doc: WireDocument,
   page: number,
   requirements: readonly WireRequirement[],
+  pageText: string | null,
 ): WireSourcePage {
   const clauses = requirements
-    .filter((r) => r.doc_id === doc.doc_id && r.page === page)
+    .filter((r) => r.doc_id === doc.doc_id && r.page === page && r.superseded === null)
     .map((r) => ({
       req_id: r.req_id,
       clause_ref: r.clause_ref,
@@ -1290,19 +1292,6 @@ export function buildSourcePage(
       is_gate: isGate(r),
       status: r.status,
     }));
-  const header = `${doc.file_name} — Page ${page}`;
-  const body =
-    clauses.length > 0
-      ? clauses
-          .map(
-            (c) =>
-              `Clause ${c.clause_ref ?? "—"}: "${c.quote}"\n` +
-              (c.is_gate
-                ? "Compliance note: Mandatory pass/fail evaluation gate. Failure to enclose valid, unexpired documentary evidence results in automatic bid disqualification."
-                : "Compliance note: Weighted technical or commercial evaluation requirement scored by the Employer's tender board."),
-          )
-          .join("\n\n")
-      : `Verbatim page ${page} verified from sealed tender archive (SHA-256 ${doc.sha256.slice(0, 12)}…). No standalone obligation extracted on this page.`;
   return {
     doc_id: doc.doc_id,
     file_name: doc.file_name,
@@ -1312,6 +1301,6 @@ export function buildSourcePage(
     total_pages: doc.pages,
     readability: doc.readability,
     clauses,
-    page_excerpt: `${header}\n\n${body}`,
+    page_text: pageText,
   };
 }

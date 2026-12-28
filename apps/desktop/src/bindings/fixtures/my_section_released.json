@@ -92,6 +92,7 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": true,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -114,6 +115,7 @@
       "kind": "returnable_document",
       "mandatory": true,
       "pass_fail": false,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -144,6 +146,7 @@
       "kind": "requirement",
       "mandatory": true,
       "pass_fail": false,
+      "read_before": [],
       "listed_as": null,
       "gate_ruling": null,
       "condition": null,
@@ -182,6 +185,22 @@
   ],
   "material": [],
   "missing_items": [],
+  "doubts": [
+    {
+      "doubt_id": "01a0c46e-f086-7486-8000-0000001e8486",
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "about": {
+        "inserted_text": {
+          "accepted_at": 1801569600000
+        }
+      },
+      "kind": "weak_source",
+      "note": "The register has another date",
+      "raised_by": "01a0c450-6c02-7002-8000-000000000002",
+      "raised_at": 1801569600000,
+      "settled": null
+    }
+  ],
   "release": {
     "approval_id": "01a0c45f-ae46-7246-8000-0000000f4246",
     "round": 1,

@@ -68,6 +68,8 @@ permissions = [
   "allow-override-requirement",
   "allow-set-bid-rules",
   "allow-rule-on-gate",
+  "allow-raise-doubt",
+  "allow-settle-doubt",
   "allow-rate-heritage-match",
   "allow-import-evaluator-scorecards",
   "allow-import-eval-report",

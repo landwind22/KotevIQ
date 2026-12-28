@@ -1,24 +1,25 @@
 //! The tender rules, exercised the way a bid runs: key holders write events, and the
 //! domain allows or refuses each one.
-#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "a panic in a test is a failed assertion")]
 
 use std::collections::BTreeSet;
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, EventBody, GateRuled, ImportedForPolish,
-    KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved,
-    MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted,
-    ReviewDecided, SectionReassigned, ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
+    BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DoubtRaised, DoubtSettled, EventBody, GateRuled,
+    ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested,
+    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned,
+    RequirementsExtracted, ReviewDecided, SectionReassigned, ShredConfirmed, ShredReason, Superseded,
+    TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Rejection;
 use kotev_domain::gates::MandatoryComponents;
-use kotev_domain::ids::{EventId, MissingItemId, ReqId};
+use kotev_domain::ids::{DoubtId, EventId, KeyId, MissingItemId, ReqId};
 use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    DocKind, HandChangeKind, LeadDraft, LeadInput, MissingItemStatus, Outcome, RequirementStatus, ReviewDecision,
-    Score, SectionStatus, Supersession, TenderStatus,
+    AiOutput, Binding, DocKind, DoubtKind, DoubtOutcome, HandChangeKind, LeadDraft, LeadInput, MissingItemStatus,
+    Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession, TenderStatus,
 };
 use kotev_domain::time::Deadline;
 use kotev_testkit::fixtures::{date, evidence, id, text, ts, tz};
@@ -594,6 +595,251 @@ fn fr_41_a_released_bid_keeps_its_rules_and_takes_a_gate_that_somebody_added_mea
     w.write(w.hse_lead, EventBody::ReviewDecided(sent_back));
     assert_eq!(status(&w), TenderStatus::Open);
     assert!(w.state().requirements[&hse_req].is_gate(), "the gate stands in the next round");
+}
+
+fn raise(w: &mut World, by: KeyId, req_id: ReqId, about: AiOutput) -> Result<DoubtId, DomainError> {
+    let doubt_id: DoubtId = w.fresh();
+    let raised =
+        DoubtRaised { doubt_id, req_id, about, kind: DoubtKind::WrongWords, note: text("Page 4 says 5 years") };
+    w.try_write(by, EventBody::DoubtRaised(raised)).map(|_| doubt_id)
+}
+
+fn reads(w: &mut World, quote: &str) -> DoubtOutcome {
+    DoubtOutcome::Corrected { req_id: w.fresh(), quote: text(quote), binding: Binding::Required }
+}
+
+fn corrected_id(outcome: &DoubtOutcome) -> ReqId {
+    let DoubtOutcome::Corrected { req_id, .. } = outcome else { panic!("{outcome:?}") };
+    *req_id
+}
+
+fn settle(doubt_id: DoubtId, outcome: DoubtOutcome) -> EventBody {
+    EventBody::DoubtSettled(DoubtSettled { doubt_id, outcome, reason: text("I read page 4") })
+}
+
+#[test]
+fn fr_107_only_those_who_run_the_bid_doubt_the_ai_and_only_the_authority_changes_what_it_read() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (lead, bid_manager, authority) = (w.hse_lead, w.bid_manager, w.authority);
+    assert_eq!(raise(&mut w, lead, hse_req, AiOutput::Reading), Err(DomainError::NotAllowed));
+    let doubt = raise(&mut w, bid_manager, hse_req, AiOutput::Reading).unwrap();
+    assert_eq!(w.state().open_doubts().map(|open| open.raised_by).collect::<Vec<_>>(), [bid_manager]);
+
+    let corrected = reads(&mut w, "Hold a licence for 5 years");
+    for outcome in [DoubtOutcome::Struck, corrected, DoubtOutcome::Stands] {
+        assert_eq!(w.try_write(lead, settle(doubt, outcome.clone())), Err(DomainError::NotAllowed));
+        if outcome != DoubtOutcome::Stands {
+            assert_eq!(w.try_write(bid_manager, settle(doubt, outcome)), Err(DomainError::NotAllowed));
+        }
+    }
+    w.write(bid_manager, settle(doubt, DoubtOutcome::Stands));
+    assert_eq!(w.state().open_doubts().count(), 0, "whoever raised a doubt takes it back");
+    assert_eq!(w.try_write(authority, settle(doubt, DoubtOutcome::Struck)), Err(DomainError::DoubtSettled));
+
+    let own = raise(&mut w, authority, hse_req, AiOutput::Reading).unwrap();
+    assert_eq!(w.try_write(bid_manager, settle(own, DoubtOutcome::Stands)), Err(DomainError::NotAllowed));
+}
+
+#[test]
+fn fr_107_corrected_words_are_a_new_requirement_and_no_old_answer_counts_for_them() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (bid_manager, authority) = (w.bid_manager, w.authority);
+    w.write(bid_manager, EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate: true, reason: text("Clause 4") }));
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![evidence(1, None)])]).unwrap();
+    let doubt = raise(&mut w, bid_manager, hse_req, AiOutput::Reading).unwrap();
+    let corrected = reads(&mut w, "Hold a licence for 5 years");
+    let (new_id, quote) = (corrected_id(&corrected), text("Hold a licence for 5 years"));
+    w.write(authority, settle(doubt, corrected));
+
+    let state = w.state();
+    let (old, new) = (&state.requirements[&hse_req], &state.requirements[&new_id]);
+    assert_eq!((old.superseded, old.status), (Some(Supersession::ReplacedBy(new_id)), Met), "C-16: the old row stays");
+    assert_eq!((&new.quote, new.status, new.evidence.len()), (&quote, RequirementStatus::Assigned, 0));
+    assert_eq!((new.section_id, new.page, new.doc_id), (old.section_id, old.page, old.doc_id));
+    assert!(new.is_gate(), "a gate by hand stays one");
+    let last = state.hand_changes.last().unwrap();
+    assert_eq!(
+        (last.req_id, &last.what),
+        (hse_req, &HandChangeKind::ReadingCorrected { to: quote, was: Binding::Required, binding: Binding::Required })
+    );
+    assert_eq!((last.changed_by, last.reason.as_ref().unwrap().as_str()), (authority, "I read page 4"));
+}
+
+/// The Authority and the Bid Manager worked at the same time on two PCs. What the Bid Manager wrote comes after the
+/// finding, and still names the clause as it was read first.
+#[test]
+fn fr_107_what_others_wrote_while_the_authority_corrected_a_clause_is_not_lost() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (bid_manager, authority) = (w.bid_manager, w.authority);
+    let first = raise(&mut w, authority, hse_req, AiOutput::Reading).unwrap();
+    let second = raise(&mut w, bid_manager, hse_req, AiOutput::Reading).unwrap();
+    let corrected = reads(&mut w, "Hold a licence for 5 years");
+    let new_id = corrected_id(&corrected);
+    w.write(authority, settle(first, corrected));
+    let third = raise(&mut w, bid_manager, hse_req, AiOutput::Reading).unwrap();
+    let open: Vec<_> = w.state().open_doubts().map(|doubt| (doubt.doubt_id, doubt.req_id)).collect();
+    assert_eq!(open, [(second, new_id), (third, new_id)], "one finding answers one doubt");
+    assert_eq!(w.state().doubts[&first].req_id, hse_req, "and it stays with the words that were wrong");
+
+    let to = RequirementReassigned { req_id: hse_req, to_section_id: w.finance_section };
+    w.write(bid_manager, EventBody::RequirementReassigned(to));
+    assert_eq!(w.state().requirements[&new_id].section_id, w.finance_section);
+
+    let doc_id = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    let mut amended = w.new_requirement(ReqSpec::pass_fail(w.finance_section));
+    amended.quote = text("Hold a licence for 6 years");
+    let by = Supersession::ReplacedBy(amended.req_id);
+    let replaced = vec![Superseded { req_id: hse_req, by }];
+    let read = RequirementsExtracted { doc_id, requirements: vec![amended], superseded: replaced };
+    w.write(bid_manager, EventBody::RequirementsExtracted(read));
+    let state = w.state();
+    assert_eq!(state.requirements[&new_id].superseded, Some(by));
+    assert_eq!(state.open_doubts().count(), 0, "an addendum has other words, so the doubts go with the old ones");
+}
+
+#[test]
+fn fr_107_an_addendum_is_kept_when_the_authority_struck_one_of_its_clauses_meanwhile() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (bid_manager, authority) = (w.bid_manager, w.authority);
+    let doubt = raise(&mut w, authority, hse_req, AiOutput::Reading).unwrap();
+    w.write(authority, settle(doubt, DoubtOutcome::Struck));
+    let doc_id = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    let amended = w.new_requirement(ReqSpec::pass_fail(w.hse_section));
+    let new_id = amended.req_id;
+    let superseded = vec![Superseded { req_id: hse_req, by: Supersession::ReplacedBy(new_id) }];
+    let read = RequirementsExtracted { doc_id, requirements: vec![amended], superseded };
+    w.write(bid_manager, EventBody::RequirementsExtracted(read));
+    let state = w.state();
+    assert!(state.requirements[&new_id].is_live(), "the addendum asks for it now");
+    assert_eq!(state.requirements[&hse_req].superseded, Some(Supersession::Struck));
+    assert_eq!(raise(&mut w, bid_manager, hse_req, AiOutput::Reading), Err(DomainError::Superseded));
+}
+
+#[test]
+fn fr_107_the_authority_says_how_binding_a_corrected_requirement_is() {
+    for (binding, counts, is_gate) in
+        [(Binding::Gate, true, true), (Binding::Required, true, false), (Binding::Optional, false, false)]
+    {
+        let (mut w, hse_req, _) = two_section_tender();
+        let authority = w.authority;
+        let doubt = raise(&mut w, authority, hse_req, AiOutput::Reading).unwrap();
+        let (new_id, quote): (ReqId, _) = (w.fresh(), w.state().requirements[&hse_req].quote.clone());
+        w.write(authority, settle(doubt, DoubtOutcome::Corrected { req_id: new_id, quote, binding }));
+        let new = &w.state().requirements[&new_id];
+        assert_eq!((new.counts(), new.is_gate()), (counts, is_gate), "{binding:?}");
+    }
+}
+
+#[test]
+fn fr_107_a_gate_from_the_list_of_components_stays_one_when_the_corrected_words_do_not_name_it() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let authority = w.authority;
+    let components = MandatoryComponents::new(["Valid certificate"]).unwrap();
+    let rules = |components| EventBody::BidRulesSet(BidRulesSet { release: ReleaseRule::default(), components });
+    w.write(authority, rules(components.clone()));
+    assert!(w.state().requirements[&hse_req].listed_as.is_some(), "only the list makes it a gate");
+    let doubt = raise(&mut w, authority, hse_req, AiOutput::Reading).unwrap();
+    let corrected = reads(&mut w, "120 days of tender security");
+    let new_id = corrected_id(&corrected);
+    w.write(authority, settle(doubt, corrected));
+    assert!(w.state().requirements[&new_id].is_gate());
+    w.write(authority, rules(components));
+    assert!(w.state().requirements[&new_id].is_gate(), "the same list again changes nothing");
+    w.write(authority, rules(MandatoryComponents::default()));
+    assert!(!w.state().requirements[&new_id].is_gate(), "without the component on the list there is no gate");
+}
+
+#[test]
+fn fr_107_a_doubt_that_comes_while_the_release_is_made_holds_it() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (bid_manager, authority) = (w.bid_manager, w.authority);
+    for (lead, section) in [(w.hse_lead, w.hse_section), (w.finance_lead, w.finance_section)] {
+        w.publish(lead, section);
+    }
+    w.import_for_polish();
+    let release = EventBody::ApprovalReleased(w.approval_body(BTreeSet::new()));
+    let doubt = raise(&mut w, bid_manager, hse_req, AiOutput::Reading).unwrap();
+    assert_eq!(w.try_write(authority, release.clone()).map(drop), Err(DomainError::OpenDoubt));
+    w.write(authority, settle(doubt, DoubtOutcome::Stands));
+    w.write(authority, release);
+}
+
+#[test]
+fn fr_107_no_addendum_strikes_a_requirement() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let doc_id = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    for (by, verdict) in [(Supersession::Struck, Err(DomainError::NotAllowed)), (Supersession::Withdrawn, Ok(()))] {
+        let superseded = vec![Superseded { req_id: hse_req, by }];
+        let read = RequirementsExtracted { doc_id, requirements: Vec::new(), superseded };
+        assert_eq!(w.try_write(w.bid_manager, EventBody::RequirementsExtracted(read)).map(drop), verdict);
+    }
+}
+
+/// A released bid whose HSE requirement holds a text that the Authority accepted.
+fn released_with_text() -> (World, ReqId, AiOutput) {
+    let (mut w, hse_req, _) = two_section_tender();
+    for (lead, section) in [(w.hse_lead, w.hse_section), (w.finance_lead, w.finance_section)] {
+        w.publish(lead, section);
+    }
+    w.import_for_polish();
+    let accepted_at = w.now;
+    let mut approval = w.approval_body(BTreeSet::new());
+    approval.insertions = vec![Insertion {
+        req_id: hse_req,
+        text: text("We hold a licence."),
+        origin: Origin::External,
+        reason: Some(text("The register says so")),
+        accepted_at,
+        lead: None,
+    }];
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    (w, hse_req, AiOutput::InsertedText { accepted_at })
+}
+
+#[test]
+fn fr_107_a_released_text_that_is_wrong_opens_the_bid_again() {
+    let (mut w, hse_req, about) = released_with_text();
+    let (bid_manager, authority) = (w.bid_manager, w.authority);
+    let unknown = AiOutput::InsertedText { accepted_at: ts("2020-01-01T00:00:00Z") };
+    assert_eq!(raise(&mut w, bid_manager, hse_req, unknown), Err(DomainError::UnknownReference));
+
+    let doubt = raise(&mut w, bid_manager, hse_req, about).unwrap();
+    assert_eq!(status(&w), TenderStatus::Approved, "a doubt alone changes no release");
+    let rewrite = reads(&mut w, "We hold none.");
+    assert_eq!(w.try_write(authority, settle(doubt, rewrite)), Err(DomainError::StatusNotAllowed));
+    w.write(authority, settle(doubt, DoubtOutcome::Struck));
+    assert_eq!(status(&w), TenderStatus::Open);
+    assert!(w.state().requirements[&hse_req].is_live(), "the requirement itself stands");
+    assert!(w.state().found_wrong(hse_req, &text("We hold a licence.")), "however often somebody accepts it again");
+    assert!(!w.state().found_wrong(hse_req, &text("We hold a licence since 2020.")));
+    assert_eq!(
+        raise(&mut w, bid_manager, hse_req, about),
+        Err(DomainError::DoubtSettled),
+        "it was found wrong already"
+    );
+    w.import_for_polish();
+    assert_eq!(w.state().round_in_progress.unwrap().round, 2);
+}
+
+#[test]
+fn fr_107_a_wrong_reading_after_the_release_gives_the_section_back_to_its_lead() {
+    for (outcome, reopened) in [(DoubtOutcome::Stands, false), (DoubtOutcome::Struck, true)] {
+        let (mut w, hse_req, _) = released_with_text();
+        let (bid_manager, authority) = (w.bid_manager, w.authority);
+        let doubt = raise(&mut w, bid_manager, hse_req, AiOutput::Reading).unwrap();
+        w.write(authority, settle(doubt, outcome));
+        assert_eq!(status(&w) == TenderStatus::Open, reopened);
+        let state = w.state();
+        assert_eq!(state.sections[&w.hse_section].status == SectionStatus::Published, reopened);
+        assert_eq!(state.sections[&w.finance_section].status, SectionStatus::WithAuthority);
+        assert_eq!(state.requirements[&hse_req].superseded, reopened.then_some(Supersession::Struck));
+    }
+    let (mut w, hse_req, about) = released_with_text();
+    let (bid_manager, authority) = (w.bid_manager, w.authority);
+    w.write(authority, EventBody::TenderSubmitted(TenderSubmitted {}));
+    for about in [AiOutput::Reading, about] {
+        assert_eq!(raise(&mut w, bid_manager, hse_req, about), Err(DomainError::WrongTenderState));
+    }
 }
 
 #[test]

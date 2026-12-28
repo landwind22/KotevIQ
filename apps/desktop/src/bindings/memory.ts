@@ -3,7 +3,7 @@
 // The tender, people and organisations below are fictional.
 import { z } from "zod";
 import type { Transport } from "./api";
-import { counts, isGate } from "./gates";
+import { counts, isGate, readAs } from "./gates";
 import { componentName, names, readComponents } from "./sample-components";
 import {
   buildSourcePage,
@@ -32,6 +32,7 @@ import {
 import type {
   AlertsDelivery,
   AuthorityDesk,
+  Binding,
   Department,
   ErrorCode,
   EvidenceForm,
@@ -260,6 +261,7 @@ function req(
     kind: "requirement",
     mandatory: true,
     pass_fail: false,
+    read_before: [],
     listed_as: null,
     gate_ruling: null,
     condition: null,
@@ -427,10 +429,13 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
   const openGates = readiness.sections.reduce((sum, sec) => sum + sec.gate_open, 0);
   Object.assign(readiness, scoreOf(all, others));
   readiness.blocked = openGates > 0;
-  readiness.ready = !readiness.blocked && readiness.band === "go";
+  const live = new Set(world.desk.requirements.filter((q) => q.superseded === null).map((q) => q.req_id));
+  readiness.open_doubts = world.desk.doubts.filter((d) => d.settled === null && live.has(d.req_id)).length;
+  readiness.ready = !readiness.blocked && readiness.open_doubts === 0 && readiness.band === "go";
   Object.assign(world.finalPolish, {
     blocked: readiness.blocked,
     open_gates: openGates,
+    open_doubts: readiness.open_doubts,
     overall_basis_points: readiness.basis_points,
     others_basis_points: readiness.others_basis_points,
     overall_band: readiness.band,
@@ -555,6 +560,7 @@ export function sampleWorld(): MemoryWorld {
       others_basis_points: null,
       band: null,
       blocked: false,
+      open_doubts: 0,
       ready: false,
       computed_at: ms("2027-02-26T08:55:00Z"),
       rule,
@@ -588,6 +594,7 @@ export function sampleWorld(): MemoryWorld {
       keyHolder(k.core, "Emeka Obi", "department_lead", "core_technical"),
       keyHolder(k.legal, "Zainab Musa", "department_lead", "legal_hr_national_content"),
     ],
+    doubts: [],
     release: null,
   };
 
@@ -610,6 +617,7 @@ export function sampleWorld(): MemoryWorld {
       documents: docs,
       material: materialByDept[sec.department],
       missing_items: [],
+      doubts: [],
       release: null,
     };
   }
@@ -816,6 +824,8 @@ const NEEDS_ENROLMENT = new Set([
   "override_requirement",
   "set_bid_rules",
   "rule_on_gate",
+  "raise_doubt",
+  "settle_doubt",
   "rate_heritage_match",
   "import_evaluator_scorecards",
   "import_eval_report",
@@ -1068,6 +1078,8 @@ function ownWorkspace(world: MemoryWorld, asked: unknown = null): WireSection {
   if (!ws) throw refusal("not_found");
   const own = new Set(ws.requirements.filter((q) => q.section_id === ws.section.section_id).map((q) => q.req_id));
   ws.missing_items = world.desk.missing_items.filter((item) => own.has(item.req_id));
+  const live = new Set(ws.requirements.filter((q) => q.superseded === null).map((q) => q.req_id));
+  ws.doubts = world.desk.doubts.filter((d) => d.settled === null && own.has(d.req_id) && live.has(d.req_id));
   ws.my_sections = mine.map(({ section_id, department }) => ({ section_id, department }));
   return ws;
 }
@@ -1092,9 +1104,12 @@ function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | un
     const mine = ownSections(world).flatMap((sec) => ownWorkspace(world, sec.section_id).requirements);
     if (mine.length === 0) throw refusal("not_found");
     if (!mine.some((q) => q.doc_id === docId && q.page === page)) throw refusal("not_allowed");
-    return buildSourcePage(doc, page, mine);
+    return buildSourcePage(doc, page, mine, null);
   }
-  return buildSourcePage(doc, page, world.desk.requirements);
+  // The page keeps its own words, whatever the Authority corrects in the requirements.
+  const printed = sampleWorld().desk.requirements.filter((r) => r.doc_id === docId && r.page === page);
+  const text = printed.map((r) => `${r.clause_ref ?? ""} ${r.quote}`.trim()).join("\n\n");
+  return buildSourcePage(doc, page, world.desk.requirements, text || null);
 }
 
 const BEFORE_RELEASE = new Set<string>(["draft", "open", "with_authority"]);
@@ -1185,7 +1200,8 @@ function relabelSources(world: MemoryWorld, toldFrom: (ownership: string) => "ou
       ...source,
       ownership: source.ownership && toldFrom(source.ownership),
     }));
-    if (item.decided === null && item.state !== "clause_replaced") item.state = undecidedState(world, item);
+    const isOver = item.state === "clause_replaced" || item.state === "found_wrong";
+    if (item.decided === null && !isOver) item.state = undecidedState(world, item);
   }
 }
 
@@ -1207,7 +1223,7 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
   const accepted = Boolean(args?.accepted);
   const item = world.finalPolish.suggestions.find((sg) => sg.suggestion_id === suggestionId);
   if (!item) throw refusal("not_found");
-  if (item.decided !== null || item.state === "released") throw refusal("refused");
+  if (item.decided !== null || item.state === "released" || item.state === "found_wrong") throw refusal("refused");
   if (accepted) {
     if (undecidedState(world, item) !== "passed_checks") throw refusal("refused");
   }
@@ -1307,25 +1323,34 @@ function handleReviewRelease(world: MemoryWorld, args: Record<string, unknown> |
     ws.section.status = "reviewed";
     return ws;
   }
+  openAgain(world);
+  return ws;
+}
+
+/** A released bid goes back to work, and the next round starts with the texts of this one. */
+function openAgain(world: MemoryWorld) {
   for (const other of Object.values(world.sections)) other.tender.status = "open";
   world.desk.tender.status = "open";
   world.finalPolish.tender_status = "open";
   world.finalPolish.round += 1;
   world.finalPolish.bid_pack = null;
   for (const item of world.finalPolish.suggestions) if (item.state === "released") item.state = "accepted";
-  return ws;
 }
+
+/** What a clause says now, and what it said before somebody corrected it. */
+const wordsOf = (req: WireRequirement): string[] => [req.quote, ...req.read_before];
 
 /** Holds every live requirement against the list of the Authority. */
 function applyComponents(world: MemoryWorld): void {
   const { rules, requirements } = world.desk;
   const live = requirements.filter((req) => req.superseded === null);
   for (const req of live) {
-    const named = rules.components.find((entered) => names(req.quote, entered));
+    // Better words for the same clause take no gate away.
+    const named = wordsOf(req).flatMap((words) => rules.components.filter((entered) => names(words, entered)))[0];
     req.listed_as = named === undefined ? null : componentName(named);
   }
   rules.not_in_tender = rules.components
-    .filter((entered) => !live.some((req) => names(req.quote, entered)))
+    .filter((entered) => !live.some((req) => wordsOf(req).some((words) => names(words, entered))))
     .map(componentName);
   world.finalPolish.not_in_tender = rules.not_in_tender;
 }
@@ -1357,7 +1382,7 @@ function wordingsFrom(world: MemoryWorld, reqId: string): MemoryWorld["desk"]["r
     const req = world.desk.requirements.find((q) => q.req_id === next);
     if (!req) break;
     wordings.push(req);
-    next = req.superseded !== null && req.superseded !== "withdrawn" ? req.superseded.replaced_by : null;
+    next = req.superseded === null || typeof req.superseded === "string" ? null : req.superseded.replaced_by;
   }
   return wordings;
 }
@@ -1381,6 +1406,125 @@ function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | un
   recordChange(world, { reqId: target.req_id, what, reason, at: SAMPLE_NOW });
   recomputeWorldReadiness(world);
   return desk;
+}
+
+type WireDoubt = WireDesk["doubts"][number];
+
+const acceptedAtOf = ({ about }: WireDoubt) => (about === "reading" ? null : about.inserted_text.accepted_at);
+
+function handleRaiseDoubt(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  const { desk, session, finalPolish } = world;
+  if (session.role === "department_lead") throw refusal("not_allowed");
+  const target = desk.requirements.find((q) => q.req_id === args?.reqId);
+  const acceptedAt = (args?.acceptedAt ?? null) as number | null;
+  const isReleased = finalPolish.suggestions.some(
+    (item) => item.state === "released" && item.req_id === target?.req_id && item.decided?.at === acceptedAt,
+  );
+  if (!target || (acceptedAt !== null && !isReleased)) throw refusal("not_found");
+  const note = String(args?.note ?? "").trim();
+  if (!note) throw refusal("invalid");
+  if (target.superseded !== null || !BEFORE_SUBMISSION.has(desk.tender.status)) throw refusal("refused");
+  desk.doubts.push({
+    doubt_id: id(850 + nextSeq()),
+    req_id: target.req_id,
+    about: acceptedAt === null ? "reading" : { inserted_text: { accepted_at: acceptedAt } },
+    kind: args?.kind as WireDoubt["kind"],
+    note,
+    raised_by: session.key_id,
+    raised_at: SAMPLE_NOW,
+    settled: null,
+  });
+  recomputeWorldReadiness(world);
+  return desk;
+}
+
+/** What the Authority found about a requirement as it was read: other words, or none at all. */
+function changeReading(
+  world: MemoryWorld,
+  old: WireRequirement,
+  corrected: { req_id: string; quote: string; binding: Binding } | null,
+  reason: string,
+) {
+  const what = corrected
+    ? { kind: "reading_corrected" as const, to: corrected.quote, was: readAs(old), binding: corrected.binding }
+    : { kind: "reading_struck" as const };
+  recordChange(world, { reqId: old.req_id, what, reason, at: SAMPLE_NOW });
+  old.superseded = corrected ? { replaced_by: corrected.req_id } : "struck";
+  if (corrected) {
+    world.desk.requirements.push({
+      ...old,
+      req_id: corrected.req_id,
+      quote: corrected.quote,
+      mandatory: corrected.binding !== "optional",
+      pass_fail: corrected.binding === "gate",
+      read_before: [...old.read_before, old.quote],
+      gate_ruling: old.gate_ruling?.is_gate ? old.gate_ruling : null,
+      confidence: "high",
+      status: "assigned",
+      override_reason: null,
+      evidence: [],
+      superseded: null,
+      extracted_at: SAMPLE_NOW,
+    });
+    // One finding does not answer the other flags on the clause.
+    for (const doubt of world.desk.doubts) {
+      const isOther = doubt.settled === null && doubt.about === "reading" && doubt.req_id === old.req_id;
+      if (isOther) doubt.req_id = corrected.req_id;
+    }
+  }
+  applyComponents(world);
+}
+
+/** The words and how binding they are, which belong together. */
+function correctionIn(args: Record<string, unknown> | undefined) {
+  const quote = String(args?.quote ?? "").trim();
+  const binding = (args?.binding ?? null) as Binding | null;
+  return quote.length > 0 && binding !== null ? { quote, binding } : null;
+}
+
+/** Who may settle a doubt, and with what. The Authority alone finds; whoever raised it can take it back. */
+function checkedFinding(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const { desk, session } = world;
+  const doubt = desk.doubts.find((d) => d.doubt_id === args?.doubtId);
+  const outcome = args?.outcome as "stands" | "corrected" | "struck";
+  const isTakenBack = session.role === "bid_manager" && outcome === "stands" && doubt?.raised_by === session.key_id;
+  if (session.role !== "authority" && !isTakenBack) throw refusal("not_allowed");
+  const target = desk.requirements.find((q) => q.req_id === doubt?.req_id);
+  if (!doubt || !target) throw refusal("not_found");
+  const reason = String(args?.reason ?? "").trim();
+  const corrected = correctionIn(args);
+  if (!reason || (outcome === "corrected") !== (corrected !== null)) throw refusal("invalid");
+  const isOpen = doubt.settled === null && BEFORE_SUBMISSION.has(desk.tender.status);
+  if (!isOpen || (acceptedAtOf(doubt) !== null && outcome === "corrected")) throw refusal("refused");
+  return { doubt, target, outcome, corrected, reason };
+}
+
+/** The next release goes without the text that was accepted at this moment. */
+function leaveTextOut(world: MemoryWorld, acceptedAt: number, reason: string) {
+  const wrong = world.finalPolish.suggestions.find((item) => item.decided?.at === acceptedAt);
+  if (!wrong) return;
+  wrong.decided = null;
+  wrong.state = "found_wrong";
+  recordChange(world, { reqId: wrong.req_id, what: decidedText(wrong, "taken_back"), reason, at: SAMPLE_NOW });
+}
+
+function handleSettleDoubt(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
+  const { doubt, target, outcome, corrected: found, reason } = checkedFinding(world, args);
+  const acceptedAt = acceptedAtOf(doubt);
+  const corrected = found && { req_id: id(870 + nextSeq()), ...found };
+  doubt.settled = {
+    outcome: corrected ? { kind: "corrected", ...corrected } : { kind: outcome === "struck" ? "struck" : "stands" },
+    reason,
+    settled_by: world.session.key_id,
+    settled_at: SAMPLE_NOW,
+  };
+  if (outcome !== "stands") {
+    if (world.desk.tender.status === "approved") openAgain(world);
+    if (acceptedAt === null) changeReading(world, target, corrected, reason);
+    else leaveTextOut(world, acceptedAt, reason);
+  }
+  recomputeWorldReadiness(world);
+  return world.desk;
 }
 
 function handleReleaseBid(world: MemoryWorld) {
@@ -2908,6 +3052,14 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     rule_on_gate: (args) => {
       checkTenderId(world, args);
       return handleRuleOnGate(world, args);
+    },
+    raise_doubt: (args) => {
+      checkTenderId(world, args);
+      return handleRaiseDoubt(world, args, nextSeq);
+    },
+    settle_doubt: (args) => {
+      checkTenderId(world, args);
+      return handleSettleDoubt(world, args, nextSeq);
     },
     override_requirement: (args) => {
       checkTenderId(world, args);

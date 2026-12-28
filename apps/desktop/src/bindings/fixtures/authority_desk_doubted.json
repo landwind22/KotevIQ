@@ -1,0 +1,421 @@
+{
+  "tender": {
+    "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+    "org_id": "01a0c450-6c05-7005-8000-000000000005",
+    "title": "Gas Pipeline EPC, Lot 2",
+    "buyer": "National Energy Authority",
+    "reference_no": "NEA/2027/014",
+    "jurisdiction": "NG",
+    "status": "open",
+    "critical": false,
+    "confirmed": {
+      "deadline": {
+        "at": 1804690800000,
+        "tz": "Africa/Lagos"
+      },
+      "submission_method": "electronicSubmission",
+      "confirmed_by": "01a0c450-6c01-7001-8000-000000000001",
+      "confirmed_at": 1801476000000
+    },
+    "outcome": null,
+    "submitted_at": null,
+    "closed_at": null,
+    "retention_until": null,
+    "shredded_at": null,
+    "key_epoch": 1,
+    "created_at": 1801472400000
+  },
+  "readiness": {
+    "basis_points": 7500,
+    "others_basis_points": 5000,
+    "band": "intermediate",
+    "blocked": false,
+    "open_doubts": 1,
+    "ready": false,
+    "sections": [
+      {
+        "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+        "basis_points": 5000,
+        "others_basis_points": 5000,
+        "band": "no_go",
+        "gate_open": 0,
+        "lines": [
+          {
+            "req_id": "01a0c45f-ae4e-724e-8000-0000000f424e",
+            "weight": 1000,
+            "score": "zero",
+            "reason": "not_answered_yet",
+            "blocks_gate": false
+          },
+          {
+            "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+            "weight": 1000,
+            "score": "full",
+            "reason": "met_with_evidence",
+            "blocks_gate": false
+          }
+        ]
+      },
+      {
+        "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
+        "basis_points": 10000,
+        "others_basis_points": null,
+        "band": "go",
+        "gate_open": 0,
+        "lines": [
+          {
+            "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+            "weight": 1000,
+            "score": "full",
+            "reason": "met_by_authority_reason",
+            "blocks_gate": false
+          },
+          {
+            "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
+            "weight": 1000,
+            "score": "full",
+            "reason": "met_by_authority_reason",
+            "blocks_gate": false
+          }
+        ]
+      }
+    ],
+    "computed_at": 1801569600000,
+    "rule": {
+      "kind": "overall",
+      "at_least_bp": 9000
+    }
+  },
+  "rules": {
+    "components": [],
+    "not_in_tender": [],
+    "changes": [],
+    "from_last_bid": null
+  },
+  "sections": [
+    {
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "department": "hse",
+      "owner_key_id": "01a0c450-6c03-7003-8000-000000000003",
+      "status": "published",
+      "versions": [
+        {
+          "version_id": "1f2903a24acda2d165350a3d5abb394426c28b6385fcbc773647055832db77e2",
+          "seq": 1,
+          "author_key_id": "01a0c450-6c03-7003-8000-000000000003",
+          "parent_version_id": null,
+          "created_at": 1801558800000
+        }
+      ]
+    },
+    {
+      "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
+      "department": "finance",
+      "owner_key_id": "01a0c450-6c04-7004-8000-000000000004",
+      "status": "not_started",
+      "versions": []
+    }
+  ],
+  "requirements": [
+    {
+      "req_id": "01a0c45f-ae4e-724e-8000-0000000f424e",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "shared_with": [],
+      "clause_ref": "6.3",
+      "page": 1,
+      "quote": "The bidder shall state lost time injury statistics for the last three years.",
+      "kind": "requirement",
+      "mandatory": true,
+      "pass_fail": false,
+      "read_before": [
+        "The bidder shall state lost time injury statistics for the last five years."
+      ],
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "high",
+      "status": "assigned",
+      "override_reason": null,
+      "evidence": [],
+      "superseded": null,
+      "extracted_at": 1801569600000
+    },
+    {
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
+      "shared_with": [],
+      "clause_ref": "6.1",
+      "page": 1,
+      "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
+      "kind": "requirement",
+      "mandatory": true,
+      "pass_fail": true,
+      "read_before": [],
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": "Verified against signed original on file",
+      "evidence": [],
+      "superseded": null,
+      "extracted_at": 1801472400000
+    },
+    {
+      "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "shared_with": [],
+      "clause_ref": "6.2",
+      "page": 1,
+      "quote": "The bidder shall submit a project HSE plan covering emergency response.",
+      "kind": "returnable_document",
+      "mandatory": true,
+      "pass_fail": false,
+      "read_before": [],
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": null,
+      "evidence": [
+        {
+          "evidence_id": "01a0c450-8f2a-732a-8000-00000000232a",
+          "form": "whole_file",
+          "content_hash": "0202020202020202020202020202020202020202020202020202020202020202",
+          "doc_date": null,
+          "expires_on": null
+        }
+      ],
+      "superseded": null,
+      "extracted_at": 1801472400000
+    },
+    {
+      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+      "shared_with": [],
+      "clause_ref": "6.3",
+      "page": 1,
+      "quote": "The bidder shall state lost time injury statistics for the last five years.",
+      "kind": "requirement",
+      "mandatory": true,
+      "pass_fail": false,
+      "read_before": [],
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": null,
+      "evidence": [
+        {
+          "evidence_id": "01a0c450-8f2b-732b-8000-00000000232b",
+          "form": "whole_file",
+          "content_hash": "0303030303030303030303030303030303030303030303030303030303030303",
+          "doc_date": null,
+          "expires_on": null
+        }
+      ],
+      "superseded": {
+        "replaced_by": "01a0c45f-ae4e-724e-8000-0000000f424e"
+      },
+      "extracted_at": 1801472400000
+    },
+    {
+      "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
+      "shared_with": [],
+      "clause_ref": "8.1",
+      "page": 2,
+      "quote": "The bidder shall submit a bid security of two percent of the tender price, or the bid will be rejected.",
+      "kind": "requirement",
+      "mandatory": true,
+      "pass_fail": true,
+      "read_before": [],
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": "Verified against signed original on file",
+      "evidence": [],
+      "superseded": null,
+      "extracted_at": 1801472400000
+    },
+    {
+      "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
+      "doc_id": "01a0c450-6c0b-700b-8000-00000000000b",
+      "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
+      "shared_with": [],
+      "clause_ref": "8.2",
+      "page": 2,
+      "quote": "The bidder shall quote all prices in Nigerian naira.",
+      "kind": "requirement",
+      "mandatory": true,
+      "pass_fail": false,
+      "read_before": [],
+      "listed_as": null,
+      "gate_ruling": null,
+      "condition": null,
+      "weight": 1000,
+      "confidence": "medium",
+      "status": "met",
+      "override_reason": "Verified against signed original on file",
+      "evidence": [],
+      "superseded": "struck",
+      "extracted_at": 1801472400000
+    }
+  ],
+  "missing_items": [
+    {
+      "item_id": "01a0c450-6f20-7320-8000-000000000320",
+      "req_id": "01a0c46e-f084-7484-8000-0000001e8484",
+      "brief": "Bank-issued bid security, 2% of the tender price",
+      "required_format": "PDF",
+      "standard_ref": null,
+      "source_hint": "Ask the bank's trade finance desk",
+      "owner_key_id": "01a0c450-6c04-7004-8000-000000000004",
+      "status": "open"
+    }
+  ],
+  "key_holders": [
+    {
+      "key_id": "01a0c450-6c01-7001-8000-000000000001",
+      "person": "Authority",
+      "role": "authority",
+      "department": null,
+      "status": "active",
+      "device_id": "01a0c45f-ae40-7240-8000-0000000f4240",
+      "activated_at": null,
+      "revoked_at": null
+    },
+    {
+      "key_id": "01a0c450-6c02-7002-8000-000000000002",
+      "person": "Bid Manager",
+      "role": "bid_manager",
+      "department": null,
+      "status": "active",
+      "device_id": "01a0c46e-f080-7480-8000-0000001e8480",
+      "activated_at": null,
+      "revoked_at": null
+    },
+    {
+      "key_id": "01a0c450-6c03-7003-8000-000000000003",
+      "person": "HSE lead",
+      "role": "department_lead",
+      "department": "hse",
+      "status": "active",
+      "device_id": "01a0c47e-32c0-76c0-8000-0000002dc6c0",
+      "activated_at": null,
+      "revoked_at": null
+    },
+    {
+      "key_id": "01a0c450-6c04-7004-8000-000000000004",
+      "person": "Finance lead",
+      "role": "department_lead",
+      "department": "finance",
+      "status": "active",
+      "device_id": "01a0c48d-7500-7900-8000-0000003d0900",
+      "activated_at": null,
+      "revoked_at": null
+    }
+  ],
+  "doubts": [
+    {
+      "doubt_id": "01a0c46e-f086-7486-8000-0000001e8486",
+      "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
+      "about": {
+        "inserted_text": {
+          "accepted_at": 1801569600000
+        }
+      },
+      "kind": "weak_source",
+      "note": "The register has another date",
+      "raised_by": "01a0c450-6c02-7002-8000-000000000002",
+      "raised_at": 1801569600000,
+      "settled": {
+        "outcome": {
+          "kind": "struck"
+        },
+        "reason": "The register is right",
+        "settled_by": "01a0c450-6c01-7001-8000-000000000001",
+        "settled_at": 1801569600000
+      }
+    },
+    {
+      "doubt_id": "01a0c46e-f087-7487-8000-0000001e8487",
+      "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
+      "about": "reading",
+      "kind": "wrong_words",
+      "note": "The page says three years",
+      "raised_by": "01a0c450-6c02-7002-8000-000000000002",
+      "raised_at": 1801569600000,
+      "settled": {
+        "outcome": {
+          "kind": "corrected",
+          "req_id": "01a0c45f-ae4e-724e-8000-0000000f424e",
+          "quote": "The bidder shall state lost time injury statistics for the last three years.",
+          "binding": "required"
+        },
+        "reason": "Read on the page",
+        "settled_by": "01a0c450-6c01-7001-8000-000000000001",
+        "settled_at": 1801569600000
+      }
+    },
+    {
+      "doubt_id": "01a0c46e-f088-7488-8000-0000001e8488",
+      "req_id": "01a0c46e-f085-7485-8000-0000001e8485",
+      "about": "reading",
+      "kind": "not_in_source",
+      "note": "The page names no currency",
+      "raised_by": "01a0c450-6c02-7002-8000-000000000002",
+      "raised_at": 1801569600000,
+      "settled": {
+        "outcome": {
+          "kind": "struck"
+        },
+        "reason": "It is an example",
+        "settled_by": "01a0c450-6c01-7001-8000-000000000001",
+        "settled_at": 1801569600000
+      }
+    },
+    {
+      "doubt_id": "01a0c46e-f089-7489-8000-0000001e8489",
+      "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
+      "about": "reading",
+      "kind": "wrong_meaning",
+      "note": "The page asks for an outline only",
+      "raised_by": "01a0c450-6c02-7002-8000-000000000002",
+      "raised_at": 1801569600000,
+      "settled": null
+    }
+  ],
+  "release": {
+    "round": 2,
+    "released_at": 1801569600000,
+    "sections": [
+      {
+        "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
+        "department": "hse",
+        "review": null,
+        "new_draft": false
+      },
+      {
+        "section_id": "01a0c450-6c1f-701f-8000-00000000001f",
+        "department": "finance",
+        "review": null,
+        "new_draft": false
+      }
+    ]
+  }
+}

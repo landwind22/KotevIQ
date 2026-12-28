@@ -69,6 +69,10 @@ pub enum DomainError {
     MissingItemAlreadyOpen,
     #[error("the missing item is already closed")]
     MissingItemClosed,
+    #[error("the doubt is already settled (FR-107)")]
+    DoubtSettled,
+    #[error("an open doubt about the AI's work holds the release (FR-107)")]
+    OpenDoubt,
     #[error("the round number does not follow the last round")]
     WrongRound,
     #[error("every blocking gap must be acknowledged before Approve (FR-41)")]

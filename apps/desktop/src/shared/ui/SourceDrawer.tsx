@@ -113,9 +113,13 @@ export function SourceClauseButton({
                 <h3 id={excerptId} className="font-semibold text-sm">
                   {t("sourceViewer.excerptHeading")}
                 </h3>
-                <pre className="whitespace-pre-wrap border border-rule-strong bg-paper p-4 font-sans text-sm leading-relaxed">
-                  {pageView.page_excerpt}
-                </pre>
+                {pageView.page_text === null ? (
+                  <p className="max-w-[var(--prose-measure)] text-sm">{t("sourceViewer.noText")}</p>
+                ) : (
+                  <pre className="whitespace-pre-wrap border border-rule-strong bg-paper p-4 font-sans text-sm leading-relaxed">
+                    {pageView.page_text}
+                  </pre>
+                )}
               </section>
               {pageView.clauses.length > 0 && (
                 <section aria-labelledby={clausesId} className="flex flex-col gap-2">
