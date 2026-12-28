@@ -26,6 +26,7 @@ use kotev_domain::tender::{
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
 use kotev_heritage::{Ownership, RRF_K};
+use kotev_readiness::quality::Recurring;
 use kotev_readiness::{
     BidAdvisory, ExpiringEvidenceAlert, HistoricalOutcomeSample, Rail, ReadinessForecast, SnapshotSample, bid_advisory,
     expiring_evidence, forecast_readiness,
@@ -211,6 +212,8 @@ pub struct SectionWorkspaceView {
     pub missing_items: Vec<MissingItem>,
     /// The open doubts about this section's requirements, so that nobody answers words that may be wrong.
     pub doubts: Vec<Doubt>,
+    /// What this department's answers were weak in before, more than once (FR-108).
+    pub recurring: Vec<Recurring>,
     /// None before the first release.
     pub release: Option<OwnReleaseView>,
 }
@@ -629,6 +632,8 @@ impl App {
         {
             section.status = kotev_domain::tender::SectionStatus::Published;
         }
+        let mut recurring = self.quality_learning(tender_id, &state)?.recurring;
+        recurring.retain(|found| found.department == section.department);
         let ReadinessView { sections, rule, .. } = self.readiness(&state);
         let readiness = sections.into_iter().find(|s| s.section_id == section.section_id).ok_or(NOT_FOUND)?;
         Ok(SectionWorkspaceView {
@@ -643,6 +648,7 @@ impl App {
             material: Vec::new(),
             missing_items,
             doubts,
+            recurring,
         })
     }
 

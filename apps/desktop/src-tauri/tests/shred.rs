@@ -32,7 +32,7 @@ fn a_back_dated_close_by_the_sequencer_does_not_get_this_pcs_confirmation() {
     let workpack_id = open_tender(&team);
     let authority = team.authority.app();
     team.authority.set_clock(ts("2026-10-24T10:00:00Z"));
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 90 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 90 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
     team.set_clocks("2027-02-01T11:00:00Z");
     authority.request_retention_shred(workpack_id).unwrap();
@@ -62,7 +62,7 @@ fn closed_and_requested(team: &Team) -> WorkpackId {
     let workpack_id = open_tender(team);
     let authority = team.authority.app();
     team.authority.set_clock(ts("2026-10-24T10:00:00Z"));
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 90 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 90 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
     team.set_clocks("2027-02-01T11:00:00Z");
     authority.request_retention_shred(workpack_id).unwrap();
@@ -104,7 +104,7 @@ fn fr_88_an_early_shred_with_two_shares_purges_on_every_pc_and_one_without_them_
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
     let authority = team.authority.app();
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 3650 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 3650 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
 
     // Without the kit: a request no recovery key attested, as a stolen Authority PC could write.
@@ -242,7 +242,7 @@ fn a_retried_retention_request_is_written_once() {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
     let authority = team.authority.app();
-    let close = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let close = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(close)).unwrap();
     authority.request_retention_shred(workpack_id).unwrap();
     authority.request_retention_shred(workpack_id).unwrap();

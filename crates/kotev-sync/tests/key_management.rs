@@ -591,7 +591,7 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_hold
     };
 
     team.set_clocks(later(&team, 60));
-    let withdrawn = OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 };
+    let withdrawn = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 0 };
     team.write(team.world.authority, EventBody::OutcomeRecorded(withdrawn));
     team.set_clocks(later(&team, 120));
     let shred = TenderShredRequested { reason: ShredReason::RetentionReached };

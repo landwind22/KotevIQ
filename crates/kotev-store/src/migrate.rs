@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0023_one_due_date.sql"),
     include_str!("../migrations/0024_what_a_release_needs.sql"),
     include_str!("../migrations/0025_why_a_suggestion_was_decided.sql"),
+    include_str!("../migrations/0026_what_a_release_was_weak_in.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {

@@ -576,14 +576,14 @@ describe("Operations and governance screen", () => {
     await user.type(actualInput, "52");
     await user.type(screen.getByLabelText("Contract value band (optional)"), "$25M-$50M");
     await user.type(screen.getByLabelText("Currency (optional)"), "USD");
-    await user.type(screen.getByLabelText("Reason, if lost or not bid (optional)"), "capacity");
+    await user.selectOptions(screen.getByLabelText("Reason, if lost or not bid (optional)"), "capacity");
     await user.type(screen.getByLabelText("What you learned"), "Declined due to EPC vessel conflict");
     await user.click(screen.getByRole("button", { name: "Record outcome" }));
     await answer(user, "Record outcome");
 
     expect(await screen.findByText("-12 h overrun")).toBeTruthy();
     expect(screen.getByRole("cell", { name: "No bid / No decision" })).toBeTruthy();
-    expect(screen.getByText("$25M-$50M · USD · capacity")).toBeTruthy();
+    expect(screen.getByText("$25M-$50M · USD · No capacity on our side")).toBeTruthy();
   });
 
   it("c_13_a_standard_build_shows_nothing_of_online_drafting_and_its_core_refuses_it", async () => {
@@ -652,7 +652,6 @@ describe("Operations and governance screen", () => {
     await expect(api.installedLibrary()).resolves.toEqual({ version: 0, sources: [] });
     await expect(api.provenSet()).resolves.toEqual({ items: [] });
     await expect(api.provenSetArchive()).resolves.toEqual([]);
-    await expect(api.learning()).resolves.toMatchObject({ ready: false });
     await expect(api.searchMailArchive({ query: "ISO 14001" })).resolves.toEqual(
       expect.arrayContaining([expect.objectContaining({ subject: "Pipeline IT clarifications" })]),
     );
@@ -662,6 +661,8 @@ describe("Operations and governance screen", () => {
     await expect(leadApi.setWithAuthorityVisible({ visible: false })).rejects.toThrow(/not_allowed/);
     await expect(leadApi.draftWinThemes({ tenderId })).rejects.toThrow(/not_allowed/);
     await expect(leadApi.layoutCheck({ tenderId })).rejects.toThrow(/not_allowed/);
+    await expect(leadApi.winningHistory({ tenderId })).rejects.toThrow(/not_allowed/);
+    await expect(leadApi.submissionQuality({ tenderId })).rejects.toThrow(/not_allowed/);
     await expect(leadApi.installLibraryFile()).rejects.toThrow(/not_allowed/);
     await expect(api.saveProvenSetItem({ fileName: "", note: "no" })).rejects.toThrow(/invalid/);
     await expect(api.saveProvenSetItem({ fileName: "folder\\secret.pdf", note: "no" })).rejects.toThrow(/invalid/);

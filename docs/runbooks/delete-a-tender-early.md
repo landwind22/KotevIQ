@@ -32,6 +32,10 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
 
 - Get the client's request in writing, and check that the tender's Success Log entry exists if it
   was closed.
+- Tell the client what stays. The PCs of the Authority and the Bid Manager keep one line about the
+  tender: its name, buyer, country, outcome, reason and score. Counts of what the bid was weak in
+  stay too, without words of the tender
+  ([ADR-0077](../adr/ADR-0077-our-own-quality-and-the-buyers-verdict-are-learned-from-apart-by-counting-on-the-pc.md)).
 - You need the Authority's PC, synced, and two share holders with their shares.
 
 ## Delete the tender

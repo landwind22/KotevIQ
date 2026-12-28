@@ -46,7 +46,7 @@ If any digest differs, stop and do not install.
 ## 2. Check SLSA v1.2 build provenance (online)
 
 ```sh
-gh attestation verify KotevIQ_<version>_x64-setup.exe --repo mpairwe7/kotevIQ
+gh attestation verify KotevIQ_<version>_x64-setup.exe --repo landwind22/KotevIQ
 ```
 
 Confirm that the repository, commit SHA, workflow path (`.github/workflows/release-build.yml`),

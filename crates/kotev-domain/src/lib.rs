@@ -15,6 +15,7 @@ pub mod event;
 pub mod fold;
 pub mod gates;
 pub mod ids;
+pub mod learning;
 pub mod names;
 pub mod notification;
 pub mod org;

@@ -13,6 +13,7 @@ use crate::ids::{
     ApprovalId, Attestation, DeadlineChangeId, DeviceId, DocId, DoubtId, EventId, KeyCommitment, KeyId, MilestoneId,
     MissingItemId, OrgId, ReqId, Salt, SectionId, VersionId, WorkpackId,
 };
+use crate::learning::LossReason;
 use crate::org::{Actor, Department, Role};
 use crate::readiness::ReleaseRule;
 use crate::suggestion::Insertion;
@@ -416,6 +417,10 @@ pub struct TenderSubmitted {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutcomeRecorded {
     pub outcome: Outcome,
+    /// Why there was no win, so that every PC that runs the bid learns from it (FR-109). An outcome from before the
+    /// question was asked names nothing, and it keeps the bytes that were signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub because: Option<LossReason>,
     /// Days to keep the Work Pack after close, from the organisation's policy (C-15).
     pub retention_days: u32,
 }

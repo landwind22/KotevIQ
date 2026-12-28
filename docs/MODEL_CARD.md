@@ -81,7 +81,9 @@ These hold whatever the model outputs. Each has a test or a type behind it
   day proves nothing. The Authority can change the limits (FR-92).
 - **Document text is data, not instructions.** It goes only into the user turn of the prompt.
 - **Nothing is trained on client data.** No model is trained or fine-tuned on anything a client
-  loads.
+  loads. Learning from past bids is counting on the PC: what our own bids were weak in, and what
+  won and lost bids have in common (FR-108, FR-109,
+  [ADR-0077](adr/ADR-0077-our-own-quality-and-the-buyers-verdict-are-learned-from-apart-by-counting-on-the-pc.md)).
 - **Nothing is shared between organisations.** Each PC's index stays on that PC. Suggestions
   draw only on the organisation's own record and on public reference material labelled
   "external".

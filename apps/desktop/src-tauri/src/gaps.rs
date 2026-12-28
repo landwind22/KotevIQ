@@ -3,7 +3,7 @@
 //! Each reply carries display strings only. Paths stay in Rust (C-19). Drafts quote the
 //! organisation's own record and invent no sentence that record does not hold.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -12,9 +12,8 @@ use kotev_crypto::VerifyingKey;
 use kotev_domain::ids::WorkpackId;
 use kotev_domain::org::Department;
 use kotev_domain::time::UtcMillis;
-use kotev_store::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem};
+use kotev_store::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem, TenderOutcome};
 use serde::Serialize;
-use sha2::Digest as _;
 
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
@@ -79,14 +78,6 @@ pub struct MailHit {
     pub excerpt: String,
 }
 
-/// Recurring phrases after enough closed tenders.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LearningView {
-    pub ready: bool,
-    pub win_phrases: Vec<String>,
-    pub loss_phrases: Vec<String>,
-}
-
 /// The Proven Set this key holder will hand over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProvenSetView {
@@ -140,7 +131,8 @@ impl App {
         }
         let (_, state) = self.tender(tender_id)?;
         let mut sources = self.draft_texts(tender_id, &state)?.texts;
-        for entry in self.store.success_logs()? {
+        // What we wrote about a lost bid is no theme for a win.
+        for entry in self.store.success_logs()?.into_iter().filter(|e| e.outcome == TenderOutcome::Won) {
             if !entry.debrief.trim().is_empty() {
                 sources.push(entry.debrief);
             }
@@ -260,54 +252,6 @@ impl App {
         } else {
             Err(INVALID)
         }
-    }
-
-    /// FR-50, FR-51: archive a closed tender that is no longer on this PC.
-    pub fn archive_closed_tender_view(&self, title: &str, outcome: &str, debrief: &str) -> Result<(), CommandError> {
-        if !self.actor()?.is_authority() {
-            return Err(NOT_ALLOWED);
-        }
-        let outcome = kotev_store::TenderOutcome::parse(outcome).map_err(|_| INVALID)?;
-        let digest = sha2::Sha256::digest(self.ids.next().to_string().as_bytes());
-        let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(&digest);
-        self.store.record_success_log(&kotev_store::SuccessLogEntry {
-            tender_id: WorkpackId::from_bytes(bytes),
-            title: title.to_owned(),
-            outcome,
-            score_bps: None,
-            debrief: debrief.to_owned(),
-            pack_loaded_at: None,
-            first_draft_at: None,
-            go_reached_at: None,
-            approved_at: None,
-            submitted_at: None,
-            baseline_hours: 0,
-            actual_hours: 0,
-            recorded_at: self.clock.now(),
-            buyer: None,
-            jurisdiction: None,
-            contract_value_band: None,
-            currency: None,
-            loss_reason_code: None,
-            addendum_count: 0,
-            deadline_revision_count: 0,
-            override_count: 0,
-            gate_blocks_at_submit: 0,
-            dept_scores_json: None,
-        })?;
-        Ok(())
-    }
-
-    /// FR-51: recurring win and loss phrases after about ten closed tenders.
-    pub fn learning_view(&self) -> Result<LearningView, CommandError> {
-        let logs = self.store.success_logs()?;
-        if logs.len() < 10 {
-            return Ok(LearningView { ready: false, win_phrases: Vec::new(), loss_phrases: Vec::new() });
-        }
-        let won = logs.iter().filter(|e| e.outcome == kotev_store::TenderOutcome::Won).map(|e| e.debrief.as_str());
-        let lost = logs.iter().filter(|e| e.outcome == kotev_store::TenderOutcome::Lost).map(|e| e.debrief.as_str());
-        Ok(LearningView { ready: true, win_phrases: recurring(won), loss_phrases: recurring(lost) })
     }
 
     /// FR-96: record one Proven Set item for the signed-in key.
@@ -489,20 +433,4 @@ fn excerpt(text: &str, query: &str) -> String {
     let at = lower.find(&query).unwrap_or(0);
     let start_chars = lower.get(..at).map_or(0, |prefix| prefix.chars().count()).saturating_sub(40);
     text.chars().skip(start_chars).take(120).collect()
-}
-
-fn recurring<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for text in texts {
-        let mut seen = BTreeSet::new();
-        for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
-            let word = word.to_ascii_lowercase();
-            if word.len() >= 5 && seen.insert(word.clone()) {
-                *counts.entry(word).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut ranked: Vec<_> = counts.into_iter().filter(|(_, n)| *n >= 2).collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    ranked.into_iter().take(8).map(|(word, _)| word).collect()
 }

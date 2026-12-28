@@ -55,7 +55,7 @@ fn fr_50_and_fr_98_success_log_records_outcome_timestamps_and_hours_saved() {
         dept_scores_json: Some(r#"{"hse":9900}"#.into()),
     };
     t.store.record_success_log(&entry).unwrap();
-    assert!(t.store.has_success_log(workpack(10)).unwrap());
+    assert!(t.store.success_log(workpack(10)).unwrap().is_some());
     let logs = t.store.success_logs().unwrap();
     assert_eq!(logs, vec![entry]);
 }

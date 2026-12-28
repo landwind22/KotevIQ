@@ -23,6 +23,7 @@ import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
 import { InAppAlerts } from "../../shared/in-app-alerts";
 import { AskedForButton, isBeforeSubmission, isOpenItem, openItems, SharedDueDate } from "../../shared/missing-items";
 import { ProvenSetPanel } from "../../shared/proven-set";
+import { RecurringWeaknesses } from "../../shared/recurring-weaknesses";
 import { showReply } from "../../shared/reply";
 import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
@@ -1032,6 +1033,11 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
       {/* Nothing typed for one section may stay on show for the next. */}
       <Fragment key={sectionId}>
         <ReleaseReviewPanel tenderId={tenderId} sectionKey={sectionKey} workspace={workspace} />
+        {workspace.recurring.length > 0 && (
+          <Panel title={t("learning.quality.ownTitle")}>
+            <RecurringWeaknesses found={workspace.recurring} />
+          </Panel>
+        )}
         <RequirementsPanel
           tenderId={tenderId}
           sectionKey={sectionKey}

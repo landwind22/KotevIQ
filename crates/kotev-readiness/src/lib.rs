@@ -4,6 +4,9 @@
 //! holds only ciphertext. The model never decides that a requirement is met: a "met" claim
 //! counts only with unexpired evidence or the Authority's logged reason.
 
+pub mod quality;
+pub mod winning;
+
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 

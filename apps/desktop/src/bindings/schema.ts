@@ -87,6 +87,40 @@ const ConfirmedDeadline = z.strictObject({
   confirmed_at: UtcMillis,
 });
 
+export const LossReason = z.enum([
+  "price",
+  "technical_score",
+  "not_conforming",
+  "track_record",
+  "local_content",
+  "delivery_time",
+  "capacity",
+  "buyer_stopped",
+  "other",
+]);
+
+const Weakness = z.enum([
+  "unanswered",
+  "not_met",
+  "partly_met",
+  "no_evidence",
+  "expired_evidence",
+  "met_by_reason",
+  "changed_at_the_end",
+  "ai_was_wrong",
+]);
+
+/** What a department's answers were weak in, in `submissions` of its latest `of` releases (FR-108). */
+const Recurring = z.strictObject({
+  department: Department,
+  weakness: Weakness,
+  submissions: z.int().min(2),
+  of: z.int().min(2),
+  trend: z.enum(["more_often", "less_often", "same", "unknown"]),
+  /** How many requirements of the open bid have it now. */
+  in_this_bid: z.int().min(0),
+});
+
 const Tender = z.strictObject({
   tender_id: TenderId,
   org_id: OrgId,
@@ -98,6 +132,8 @@ const Tender = z.strictObject({
   critical: z.boolean(),
   confirmed: ConfirmedDeadline.nullable(),
   outcome: Outcome.nullable(),
+  /** Why there was no win, when the Authority said so (FR-109). */
+  lost_because: LossReason.nullable(),
   submitted_at: UtcMillis.nullable(),
   closed_at: UtcMillis.nullable(),
   retention_until: UtcMillis.nullable(),
@@ -464,6 +500,8 @@ export const SectionWorkspace = z
     missing_items: z.array(MissingItem),
     /** The open doubts about this section's own requirements. */
     doubts: z.array(Doubt),
+    /** What this department's answers were weak in before, more than once. */
+    recurring: z.array(Recurring),
     release: OwnRelease.nullable(),
   })
   .transform((raw, ctx) => {
@@ -1576,10 +1614,42 @@ export const LibraryInstall = z.strictObject({
   sources: z.array(LibrarySource),
 });
 export const MailHit = z.strictObject({ subject: z.string(), excerpt: z.string() });
-export const Learning = z.strictObject({
-  ready: z.boolean(),
-  win_phrases: z.array(z.string()),
-  loss_phrases: z.array(z.string()),
+export const QualityLearning = z.strictObject({
+  submissions: z.int().min(0),
+  recurring: z.array(Recurring),
+});
+
+const WinShare = z.strictObject({
+  won: z.int().min(0),
+  bids: z.int().min(0),
+  rate_bp: BasisPoints,
+  /** The 95% interval that so few bids leave open. */
+  low_bp: BasisPoints,
+  high_bp: BasisPoints,
+});
+const compared = {
+  with: WinShare,
+  without: WinShare,
+  /** False when chance alone can explain the difference. */
+  clear: z.boolean(),
+  in_this_bid: z.boolean(),
+};
+const Pattern = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.enum(["buyer", "country", "value"]), name: NonEmptyText, ...compared }),
+  z.strictObject({
+    kind: z.enum(["ready_at_release", "open_gate", "met_by_reason", "addenda", "deadline_moved"]),
+    ...compared,
+  }),
+]);
+export const WinningHistory = z.strictObject({
+  decided: z.int().min(0),
+  won: z.int().min(0),
+  /** Null while too few bids are decided. */
+  share: WinShare.nullable(),
+  patterns: z.array(Pattern),
+  lost_because: z.array(z.strictObject({ reason: LossReason, bids: z.int().min(1) })),
+  /** Null until enough of the bids have a debrief. */
+  words: z.strictObject({ won: z.array(z.string()), lost: z.array(z.string()) }).nullable(),
 });
 const ProvenSetItem = z.strictObject({ file_name: NonEmptyText, note: z.string() });
 export const ProvenSet = z.strictObject({ items: z.array(ProvenSetItem) });
@@ -1595,7 +1665,10 @@ export type WinDraft = z.infer<typeof WinDraft>;
 export type LayoutCheck = z.infer<typeof LayoutCheck>;
 export type LibraryInstall = z.infer<typeof LibraryInstall>;
 export type MailHit = z.infer<typeof MailHit>;
-export type Learning = z.infer<typeof Learning>;
+export type LossReason = z.infer<typeof LossReason>;
+export type Recurring = z.infer<typeof Recurring>;
+export type QualityLearning = z.infer<typeof QualityLearning>;
+export type WinningHistory = z.infer<typeof WinningHistory>;
 export type ProvenSet = z.infer<typeof ProvenSet>;
 export type HandedOver = z.infer<typeof HandedOver>;
 export type ExportFormat = "csv" | "json";

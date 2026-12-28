@@ -100,8 +100,8 @@ counts a requirement as covered when a test names it, and those tests call the c
 
 ```
 gh run list --workflow release.yml
-gh api repos/mpairwe7/kotevIQ/environments --jq .total_count
-gh api repos/mpairwe7/kotevIQ/branches/main/protection
+gh api repos/landwind22/KotevIQ/environments --jq .total_count
+gh api repos/landwind22/KotevIQ/branches/main/protection
 cargo run -p kotev-eval -- --set full
 ```
 

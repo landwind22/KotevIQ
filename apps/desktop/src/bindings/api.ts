@@ -44,10 +44,10 @@ import {
   type KeyId,
   KeyRing,
   LayoutCheck,
-  Learning,
   LibraryInstall,
   Licence,
   type LockAction,
+  type LossReason,
   MailHit,
   MatchRatingAck,
   type MilestoneId,
@@ -66,6 +66,7 @@ import {
   PilotMetrics,
   type PlainDate,
   ProvenSet,
+  QualityLearning,
   ReadinessDetail,
   Recovered,
   type ReleaseRule,
@@ -95,6 +96,7 @@ import {
   type UtcMillis,
   type VersionId,
   WinDraft,
+  WinningHistory,
   WorkPackPlace,
   WorkpackSummary,
   WorkpackSyncResult,
@@ -103,6 +105,18 @@ import {
 
 /** Sends one named command to the core and resolves with its raw JSON reply. */
 export type Transport = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+/** A bid that was decided before the app was in use. */
+interface PastTender {
+  /** The entry that this one replaces, with every field of it. */
+  corrects: TenderId | null;
+  title: string;
+  outcome: "won" | "lost";
+  buyer: string | null;
+  contractValueBand: string | null;
+  lostBecause: LossReason | null;
+  debrief: string;
+}
 
 /** One section, named by its department, and the key it is given to. */
 export interface SectionOwner {
@@ -217,7 +231,7 @@ export interface Api {
     actualHours: number;
     contractValueBand?: string | null;
     currency?: string | null;
-    lossReasonCode?: string | null;
+    lostBecause?: LossReason | null;
   }): Promise<OperationsOverview>;
   toggleCriticalFlag(args: { tenderId: TenderId; critical: boolean }): Promise<OperationsOverview>;
   appLockAction(args: {
@@ -408,7 +422,10 @@ export interface Api {
   installedLibrary(): Promise<LibraryInstall>;
   installLibraryFile(): Promise<LibraryInstall | null>;
   searchMailArchive(args: { query: string }): Promise<MailHit[] | null>;
-  learning(): Promise<Learning>;
+  submissionQuality(args: { tenderId: TenderId }): Promise<QualityLearning>;
+  winningHistory(args: { tenderId: TenderId }): Promise<WinningHistory>;
+  /** The same title again replaces the entry. */
+  addPastTender(args: PastTender): Promise<null>;
   provenSet(): Promise<ProvenSet>;
   saveProvenSetItem(args: { fileName: string; note: string }): Promise<ProvenSet>;
   handOverProvenSet(): Promise<ProvenSet>;
@@ -512,7 +529,7 @@ export function createApi(raw: Transport): Api {
         actualHours: args.actualHours,
         contractValueBand: args.contractValueBand ?? null,
         currency: args.currency ?? null,
-        lossReasonCode: args.lossReasonCode ?? null,
+        lostBecause: args.lostBecause ?? null,
       }),
     toggleCriticalFlag: (args) => call(transport, OperationsOverview, "toggle_critical_flag", args),
     appLockAction: (args) => call(transport, AppLockStatus, "app_lock_action", args),
@@ -601,7 +618,9 @@ export function createApi(raw: Transport): Api {
     installedLibrary: () => call(transport, LibraryInstall, "installed_library"),
     installLibraryFile: () => call(transport, LibraryInstall.nullable(), "install_library_file"),
     searchMailArchive: (args) => call(transport, z.array(MailHit).nullable(), "search_mail_archive", args),
-    learning: () => call(transport, Learning, "learning"),
+    submissionQuality: (args) => call(transport, QualityLearning, "submission_quality", args),
+    winningHistory: (args) => call(transport, WinningHistory, "winning_history", args),
+    addPastTender: (args) => call(transport, z.null(), "add_past_tender", { ...args }),
     provenSet: () => call(transport, ProvenSet, "proven_set"),
     saveProvenSetItem: (args) => call(transport, ProvenSet, "save_proven_set_item", args),
     handOverProvenSet: () => call(transport, ProvenSet, "hand_over_proven_set"),

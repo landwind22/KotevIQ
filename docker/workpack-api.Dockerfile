@@ -14,7 +14,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /src
 
-COPY Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml ./
+# A layer of its own, so that a change in the code does not download the toolchain again.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
+
+COPY Cargo.toml Cargo.lock clippy.toml ./
 COPY crates ./crates
 COPY services/workpack-api ./services/workpack-api
 COPY eval ./eval
@@ -36,7 +40,7 @@ ARG BUILD_DATE=unknown
 
 LABEL org.opencontainers.image.title="KotevIQ Hosted Work Pack API" \
       org.opencontainers.image.description="Ciphertext-only hosted Work Pack sync API (FR-103, ADR-0056)." \
-      org.opencontainers.image.source="https://github.com/mpairwe7/kotevIQ" \
+      org.opencontainers.image.source="https://github.com/landwind22/KotevIQ" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${BUILD_DATE}"
 

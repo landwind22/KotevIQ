@@ -70,6 +70,9 @@ FR-105
 FR-106
 # Item 7 of the client's "Proposed Refinements and Clarifications" (28 Dec 2026).
 FR-107
+# Item 8 of the same document: Submission Quality Learning and Winning History Intelligence.
+FR-108
+FR-109
 
 # Use cases
 UC-01

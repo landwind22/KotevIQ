@@ -19,6 +19,7 @@ use kotev_domain::ids::{
     ApprovalId, DeadlineChangeId, DeviceId, DocId, DoubtId, KeyId, MilestoneId, MissingItemId, ReqId, SectionId, Uuid7,
     VersionId, WorkpackId,
 };
+use kotev_domain::learning::LossReason;
 use kotev_domain::org::{Actor, Department, Role};
 use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::state::{Author, Place, TenderState};
@@ -368,9 +369,10 @@ fn rounds_and_close() -> impl Strategy<Value = EventBody> {
             EventBody::ReviewDecided(ReviewDecided { approval_id, section_id, decision })
         }),
         Just(EventBody::TenderSubmitted(TenderSubmitted {})),
-        (any::<bool>(), 0u32..3).prop_map(|(withdrawn, retention_days)| {
+        (any::<bool>(), 0u32..3, any::<bool>()).prop_map(|(withdrawn, retention_days, says_why)| {
             let outcome = if withdrawn { Outcome::Withdrawn } else { Outcome::Lost };
-            EventBody::OutcomeRecorded(OutcomeRecorded { outcome, retention_days })
+            let because = says_why.then_some(LossReason::Price);
+            EventBody::OutcomeRecorded(OutcomeRecorded { because, outcome, retention_days })
         }),
         (1u32..4, prop::collection::btree_set(device(), 0..2))
             .prop_map(|(new_epoch, removed)| EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch, removed })),

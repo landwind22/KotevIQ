@@ -40,6 +40,7 @@ use kotev_domain::event::{
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::learning::LossReason;
 use kotev_domain::org::{Actor, Package};
 use kotev_domain::suggestion::Suggestion;
 use kotev_domain::tender::{DocKind, NonEmptyText, Outcome, ReadabilityReport, Sha256Hex, TenderStatus};
@@ -393,6 +394,8 @@ pub struct App {
     pub(crate) intake: Mutex<()>,
     /// Held while a pass reads the alert addresses of the listed PCs, and while another PC takes the place of one.
     pub(crate) alert_addresses: Mutex<()>,
+    /// Held while a line of the archive is read and written.
+    pub(crate) archive: Mutex<()>,
     worker_command: Option<WorkerCommand>,
     files_without_text: FilesWithoutText,
     require_disk_encryption: bool,
@@ -528,6 +531,7 @@ impl App {
             bid_text: Mutex::new(()),
             intake: Mutex::new(()),
             alert_addresses: Mutex::new(()),
+            archive: Mutex::new(()),
             worker_command,
             files_without_text: FilesWithoutText::default(),
             require_disk_encryption,
@@ -1682,7 +1686,7 @@ impl App {
         actual_hours: u32,
         contract_value_band: Option<String>,
         currency: Option<String>,
-        loss_reason_code: Option<String>,
+        because: Option<LossReason>,
     ) -> Result<SuccessLogEntry, AppError> {
         let state = self.service.view(workpack_id)?.state;
         let tender = state
@@ -1690,10 +1694,6 @@ impl App {
             .as_ref()
             .ok_or_else(|| AppError::Port(PortError::new(PortErrorKind::NotFound, "tender not found")))?;
         let policy = self.store.org_policy()?;
-        let live_rail = {
-            use kotev_app::ports::ReadinessCalculator as _;
-            Rail.compute(&state, self.clock.now())
-        };
         let domain_outcome = match outcome {
             TenderOutcome::Won => Outcome::Won,
             TenderOutcome::Lost => Outcome::Lost,
@@ -1706,68 +1706,10 @@ impl App {
         if tender.status == TenderStatus::Approved && matches!(outcome, TenderOutcome::Won | TenderOutcome::Lost) {
             let _ = self.execute(workpack_id, EventBody::TenderSubmitted(TenderSubmitted {}))?;
         }
-        let stamp = self.store.tender_analytics_stamp(workpack_id)?;
         let retention_days = policy.retention_days_after_close;
-        let _ = self.execute(
-            workpack_id,
-            EventBody::OutcomeRecorded(OutcomeRecorded { outcome: domain_outcome, retention_days }),
-        )?;
-        let refreshed = self.service.view(workpack_id)?.state;
-        let refreshed_tender = refreshed.tender.as_ref().unwrap_or(tender);
-        let now = self.clock.now();
-        let first_draft_at = refreshed.sections.values().flat_map(|s| s.versions.iter().map(|v| v.created_at)).min();
-        let go_reached_at = stamp.as_ref().and_then(|s| s.first_go_at);
-        let score_bps =
-            stamp.as_ref().and_then(|s| s.submitted_score_bps).or_else(|| live_rail.score.all.basis_points());
-        let gate_blocks_at_submit = stamp
-            .as_ref()
-            .map_or_else(|| live_rail.sections.iter().map(|s| s.gate_open).sum(), |s| s.submitted_gate_blocks);
-        let dept_scores_json = stamp.and_then(|s| s.submitted_dept_scores_json).or_else(|| {
-            let mut map: BTreeMap<String, Option<u16>> = BTreeMap::new();
-            for sr in &live_rail.sections {
-                if let Some(sec) = state.sections.get(&sr.section_id)
-                    && let Ok(serde_json::Value::String(name)) = serde_json::to_value(sec.department)
-                {
-                    map.insert(name, sr.score.all.basis_points());
-                }
-            }
-            serde_json::to_string(&map).ok()
-        });
-        let addendum_count =
-            u32::try_from(refreshed.documents.values().filter(|d| matches!(d.kind, DocKind::Addendum { .. })).count())
-                .unwrap_or(u32::MAX);
-        let deadline_revision_count = u32::try_from(refreshed.deadline_changes.len()).unwrap_or(u32::MAX);
-        let override_count = u32::try_from(
-            refreshed.requirements.values().filter(|r| r.is_live() && r.override_reason.is_some()).count(),
-        )
-        .unwrap_or(u32::MAX);
-        let entry = SuccessLogEntry {
-            tender_id: workpack_id,
-            title: refreshed_tender.title.as_str().to_owned(),
-            outcome,
-            score_bps,
-            debrief,
-            pack_loaded_at: Some(refreshed_tender.created_at),
-            first_draft_at,
-            go_reached_at,
-            approved_at: refreshed.approvals.iter().map(|a| a.approved_at).max(),
-            submitted_at: refreshed_tender.submitted_at,
-            baseline_hours,
-            actual_hours,
-            recorded_at: now,
-            buyer: refreshed_tender.buyer.clone(),
-            jurisdiction: refreshed_tender.jurisdiction.clone(),
-            contract_value_band,
-            currency,
-            loss_reason_code,
-            addendum_count,
-            deadline_revision_count,
-            override_count,
-            gate_blocks_at_submit,
-            dept_scores_json,
-        };
-        self.store.record_success_log(&entry)?;
-        Ok(entry)
+        self.close_tender(workpack_id, OutcomeRecorded { outcome: domain_outcome, because, retention_days }, |line| {
+            SuccessLogEntry { debrief, baseline_hours, actual_hours, contract_value_band, currency, ..line }
+        })
     }
 
     /// Opens a fresh tender for the pinned organisation with the supplied section assignments.

@@ -60,6 +60,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 23 | `0023_one_due_date.sql` | Drops `missing_item.due_date`: every open item is due on the submission deadline of its tender (ADR-0073) |
 | 24 | `0024_what_a_release_needs.sql` | `tender_readiness_snapshot` keeps the score without the mandatory gates and how many gates were open (ADR-0074) |
 | 25 | `0025_why_a_suggestion_was_decided.sql` | `suggestion_decision`, each decision on a suggestion with who, when, why and the draft of the lead that counted (ADR-0075) |
+| 26 | `0026_what_a_release_was_weak_in.sql` | `submission_quality`, what each release was weak in, and `tender_analytics_stamp` drops the score and the open gates of the day of the outcome (ADR-0077) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -134,12 +135,13 @@ Nothing in these tables is synced.
 | `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address. The Authority PC and the named standby PC also publish those external attempts, signed, into the shared Work Pack folder |
 | `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app. A tick records each ntfy sequence ID and calendar UID, and a moved deadline withdraws them (`e_02_a_staged_copy_is_recorded_and_withdrawn_when_the_row_is_cancelled`) |
 | `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). `Store` implements `kotev_app::ports::ExternalSendLog` over this table (`crates/kotev-store/src/pilot.rs`) |
-| `success_log` | `tender_id` | Closed tender outcomes, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `UC-15`) |
+| `success_log` | `tender_id` | Closed tender outcomes with the reason for a loss, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `FR-109`, `UC-15`). It outlives the tender. The PC of the Bid Manager holds the outcome without the debrief and the hours |
+| `submission_quality` | `tender_id` | What the last release of a tender was weak in, as counts for each department (`FR-108`, ADR-0077). It outlives the tender and holds no words of it. The PC of a lead holds only the own department |
 | `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event |
 | `heritage_folder` | `folder_path` | Local read-only folder allow/exclude rules (`FR-10`, `UC-03`) — never leaves this PC |
 | `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`), purged per tender on shred after rolling numeric counts into `dept_roi_rollup` |
 | `tender_readiness_snapshot` | `snapshot_id` | Per-tender persisted readiness trend snapshots appended when overall score, band, or open gates change |
-| `tender_analytics_stamp` | `tender_id` | Frozen tender milestones (`first_go_at`, `submitted_score_bps`, `submitted_gate_blocks`, `submitted_dept_scores_json`) |
+| `tender_analytics_stamp` | `tender_id` | When the tender was GO for the first time (`first_go_at`) |
 | `evaluator_scorecard` | `tender_label` | Imported blind evaluator scorecards (`FR-100`, CSV/JSON, zero tender prose or paths) |
 | `eval_run_ledger` | `run_id` | Persisted `kotev-eval` run summaries with provenance (`synthetic` vs `pilot`) and calibration metrics (Brier, ECE, macro-F1) |
 | `ai_telemetry_ring` | `telemetry_id` | Bounded (2,000 rows) OTel GenAI `gen_ai.*` local inference/embedding ring buffer (zero prompts/prose) |

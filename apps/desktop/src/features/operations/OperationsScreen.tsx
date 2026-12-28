@@ -8,6 +8,7 @@ import {
   type DocId,
   type IndexSummary,
   type InterrogationAnswer,
+  LossReason,
   type ModeBStatus,
   type OperationsOverview,
   type TenderId,
@@ -42,10 +43,12 @@ import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/tab
 import { ZoneInput } from "../../shared/ui/zone-input";
 import { BidTools } from "./BidTools";
 import { KeysAndRecovery } from "./KeysAndRecovery";
+import { type ChosenReason, LossReasonField } from "./LossReasonField";
 import { PastBidSearch } from "./PastBidSearch";
 import { RepeatedTime } from "./repeated-time";
 import { SectionOwnersPanel } from "./SectionOwnersPanel";
 import { TenderFilesPanel } from "./TenderFilesPanel";
+import { WinningHistoryPanel } from "./WinningHistoryPanel";
 
 function SecurityPostureSection({
   overview,
@@ -745,7 +748,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const [actualHours, setActualHours] = useState("");
   const [contractValueBand, setContractValueBand] = useState("");
   const [currency, setCurrency] = useState("");
-  const [lossReasonCode, setLossReasonCode] = useState("");
+  const [lostBecause, setLostBecause] = useState<ChosenReason>("");
   const [outcomeNotice, setOutcomeNotice] = useState<string | null>(null);
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
   const [closing, setClosing] = useState<{ base: number; actual: number } | null>(null);
@@ -776,6 +779,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
         ["readiness-detail", tenderId],
         ["mode-b-status"],
         ["workpacks"],
+        ["winning-history", tenderId],
       ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
     );
   const headerFailed = () => {
@@ -806,14 +810,14 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
         actualHours: actual,
         contractValueBand: contractValueBand.trim() || null,
         currency: currency.trim() || null,
-        lossReasonCode: lossReasonCode.trim() || null,
+        lostBecause: outcome === "won" ? null : lostBecause || null,
       }),
     onSuccess: () => {
       setOutcomeError(null);
       setDebrief("");
       setContractValueBand("");
       setCurrency("");
-      setLossReasonCode("");
+      setLostBecause("");
       setBaselineHours("");
       setActualHours("");
       void invalidateAll();
@@ -937,6 +941,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
               <Field label={t("operations.successLog.debriefLabel")} className="min-w-[min(100%,13rem)] flex-1">
                 <TextInput
                   type="text"
+                  maxLength={200}
                   value={debrief}
                   onChange={(e) => setDebrief(e.target.value)}
                   placeholder={t("operations.successLog.debriefPlaceholder")}
@@ -1004,15 +1009,13 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
                   placeholder="USD"
                 />
               </Field>
-              <Field label={t("operations.successLog.lossReasonLabel")}>
-                <TextInput
-                  type="text"
-                  maxLength={60}
-                  value={lossReasonCode}
-                  onChange={(e) => setLossReasonCode(e.target.value)}
-                  placeholder="price_gap / capacity"
+              {outcome !== "won" && (
+                <LossReasonField
+                  label={t("operations.successLog.lossReasonLabel")}
+                  value={lostBecause}
+                  onChange={setLostBecause}
                 />
-              </Field>
+              )}
             </div>
             <InlineAlert message={outcomeError} />
           </form>
@@ -1051,6 +1054,8 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
         )}
       </Panel>
 
+      <WinningHistoryPanel tenderId={tenderId} archive={overview.success_log} />
+
       <KeysAndRecovery tenderId={tenderId} tender={desk.tender} onUpdated={invalidateAll} />
     </div>
   );
@@ -1078,16 +1083,36 @@ function RetentionNote({ retention, lng }: { retention: OperationsOverview["rete
   );
 }
 
-function SuccessLogRow({ row, lng }: { row: OperationsOverview["success_log"][number]; lng: Language }) {
+type LogRow = OperationsOverview["success_log"][number];
+
+function HoursCell({ row, lng }: { row: LogRow; lng: Language }) {
   const { t } = useTranslation();
-  const deltaClass = row.hours_delta > 0 ? "text-go" : row.hours_delta < 0 ? "text-nogo" : "text-ink-2";
-  const deltaText =
-    row.hours_delta > 0
-      ? t("operations.successLog.hoursSaved", { h: formatCount(row.hours_delta, lng) })
-      : row.hours_delta < 0
-        ? t("operations.successLog.hoursOverrun", { h: formatCount(Math.abs(row.hours_delta), lng) })
-        : t("operations.successLog.hoursZero");
-  const metaParts = [row.contract_value_band, row.currency, row.loss_reason_code].filter(Boolean);
+  const hours = row.hours_delta;
+  const h = formatCount(Math.abs(hours), lng);
+  if (hours === 0) {
+    // Nobody typed hours for a tender that came from another PC or from before the app was in use.
+    return (
+      <td className={`${TD_CLASS} text-right`}>
+        {row.baseline_hours > 0 ? t("operations.successLog.hoursZero") : "—"}
+      </td>
+    );
+  }
+  return (
+    <td className={`${TD_CLASS} text-right font-semibold ${hours > 0 ? "text-go" : "text-nogo"}`}>
+      <span className="inline-flex items-center justify-end gap-1">
+        {hours > 0 ? <GoIcon /> : <NoGoIcon />}
+        {t(hours > 0 ? "operations.successLog.hoursSaved" : "operations.successLog.hoursOverrun", { h })}
+      </span>
+    </td>
+  );
+}
+
+function SuccessLogRow({ row, lng }: { row: LogRow; lng: Language }) {
+  const { t } = useTranslation();
+  // Words from before there was a list stand as they were typed.
+  const listed = LossReason.safeParse(row.loss_reason_code);
+  const reason = listed.success ? t(`learning.reason.${listed.data}`) : row.loss_reason_code;
+  const metaParts = [row.contract_value_band, row.currency, reason].filter(Boolean);
 
   return (
     <tr className="border-rule border-b align-top">
@@ -1096,12 +1121,7 @@ function SuccessLogRow({ row, lng }: { row: OperationsOverview["success_log"][nu
       </th>
       <td className={TD_CLASS}>{t(`operations.successLog.outcome.${row.outcome}`)}</td>
       <td className={`${TD_CLASS} text-right`}>{row.score_bps === null ? "—" : formatPercent(row.score_bps, lng)}</td>
-      <td className={`${TD_CLASS} text-right font-semibold ${deltaClass}`}>
-        <span className="inline-flex items-center justify-end gap-1">
-          {row.hours_delta > 0 ? <GoIcon /> : row.hours_delta < 0 ? <NoGoIcon /> : null}
-          {deltaText}
-        </span>
-      </td>
+      <HoursCell row={row} lng={lng} />
       <td className={`${TD_CLASS} text-ink-2`}>
         <span>{row.debrief || "—"}</span>
         {metaParts.length > 0 && <span className="block font-mono text-xs">{metaParts.join(" · ")}</span>}

@@ -9,12 +9,14 @@ use kotev_domain::ids::{
     ApprovalId, DeviceId, DocId, DoubtId, MilestoneId, MissingItemId, ReqId, SectionId, SuggestionId, VersionId,
     WorkpackId,
 };
+use kotev_domain::learning::LossReason;
 use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::tender::{
     AiOutput, Binding, DoubtKind, EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex,
 };
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
+use kotev_store::TenderOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::plugin::TauriPlugin;
@@ -27,6 +29,7 @@ use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
 use crate::diagnostics::{Diagnostics, Event, command_name};
 use crate::doubts::Finding;
 use crate::error::{CommandError, ErrorCode};
+use crate::learning::PastTender;
 use crate::mode_a::ModelServers;
 use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftReason};
 use crate::navigation::is_app_url;
@@ -426,6 +429,21 @@ fn parse_doubt_kind(value: &str) -> Result<DoubtKind, CommandError> {
     }
 }
 
+fn parse_loss_reason(value: &str) -> Result<LossReason, CommandError> {
+    match value {
+        "price" => Ok(LossReason::Price),
+        "technical_score" => Ok(LossReason::TechnicalScore),
+        "not_conforming" => Ok(LossReason::NotConforming),
+        "track_record" => Ok(LossReason::TrackRecord),
+        "local_content" => Ok(LossReason::LocalContent),
+        "delivery_time" => Ok(LossReason::DeliveryTime),
+        "capacity" => Ok(LossReason::Capacity),
+        "buyer_stopped" => Ok(LossReason::BuyerStopped),
+        "other" => Ok(LossReason::Other),
+        _ => Err(INVALID),
+    }
+}
+
 fn parse_binding(value: &str) -> Result<Binding, CommandError> {
     match value {
         "gate" => Ok(Binding::Gate),
@@ -634,9 +652,10 @@ async fn record_outcome(
     actual_hours: u32,
     contract_value_band: Option<String>,
     currency: Option<String>,
-    loss_reason_code: Option<String>,
+    lost_because: Option<String>,
 ) -> Result<WireReply, CommandError> {
     let tender_id: WorkpackId = parse(&tender_id)?;
+    let lost_because = lost_because.as_deref().map(parse_loss_reason).transpose()?;
     on_core(core, move |app| {
         app.record_outcome_detailed_view(
             tender_id,
@@ -646,7 +665,7 @@ async fn record_outcome(
             actual_hours,
             contract_value_band.as_deref(),
             currency.as_deref(),
-            loss_reason_code.as_deref(),
+            lost_because,
         )
     })
     .await
@@ -766,8 +785,34 @@ async fn search_mail_archive(
 }
 
 #[tauri::command]
-async fn learning(core: State<'_, Core>) -> Result<WireReply, CommandError> {
-    on_core(core, App::learning_view).await
+async fn submission_quality(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.submission_quality_view(tender_id)).await
+}
+
+#[tauri::command]
+async fn winning_history(core: State<'_, Core>, tender_id: String) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    on_core(core, move |app| app.winning_history_view(tender_id)).await
+}
+
+#[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "Tauri IPC command fields map directly from JS payload")]
+async fn add_past_tender(
+    core: State<'_, Core>,
+    corrects: Option<String>,
+    title: String,
+    outcome: String,
+    buyer: Option<String>,
+    contract_value_band: Option<String>,
+    lost_because: Option<String>,
+    debrief: String,
+) -> Result<WireReply, CommandError> {
+    let outcome = TenderOutcome::parse(&outcome).map_err(|_| INVALID)?;
+    let corrects = corrects.as_deref().map(parse).transpose()?;
+    let lost_because = lost_because.as_deref().map(parse_loss_reason).transpose()?;
+    let past = PastTender { corrects, title, outcome, buyer, contract_value_band, lost_because, debrief };
+    on_core(core, move |app| app.add_past_tender_view(past)).await
 }
 
 #[tauri::command]
@@ -1628,7 +1673,9 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         installed_library,
         install_library_file,
         search_mail_archive,
-        learning,
+        submission_quality,
+        winning_history,
+        add_past_tender,
         proven_set,
         save_proven_set_item,
         hand_over_proven_set,

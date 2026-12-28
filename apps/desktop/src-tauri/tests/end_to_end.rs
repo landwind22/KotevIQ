@@ -197,7 +197,7 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     team.sync_all();
     let authority = team.authority.app();
     authority.execute(workpack_id, EventBody::TenderSubmitted(TenderSubmitted {})).unwrap();
-    let outcome = OutcomeRecorded { outcome: Outcome::Won, retention_days: 0 };
+    let outcome = OutcomeRecorded { because: None, outcome: Outcome::Won, retention_days: 0 };
     authority.execute(workpack_id, EventBody::OutcomeRecorded(outcome)).unwrap();
     authority.request_retention_shred(workpack_id).unwrap();
     assert!(authority.holds_key(workpack_id, 1).unwrap(), "a request alone shreds nothing");

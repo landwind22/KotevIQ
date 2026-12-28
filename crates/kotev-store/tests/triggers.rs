@@ -159,7 +159,7 @@ fn c_06_a_draft_withdrawn_before_it_opens_closes_without_a_deadline() {
     world.create_tender();
     world.write(
         world.authority,
-        EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 30 }),
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 30 }),
     );
     let t = temp_store();
     service(t.store.clone(), ts("2027-01-11T09:00:00Z")).receive(world.workpack_id, world.events.clone()).unwrap();

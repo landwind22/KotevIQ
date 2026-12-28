@@ -219,6 +219,20 @@ impl Fold {
         Graph::build(held.into_values().collect()).fold(true)
     }
 
+    /// The tender as its last release left it. `events` are the ones of this fold. What came later, such as an addendum or
+    /// a section that was reworked, is not in it. `None` before the first release.
+    pub fn as_released(&self, events: &[RecordedEvent]) -> Option<TenderState> {
+        let releases: BTreeSet<_> = events
+            .iter()
+            .filter(|event| matches!(event.payload.body, EventBody::ApprovalReleased(_)))
+            .map(|event| event.meta.event_id)
+            .collect();
+        let last = self.judged.iter().rposition(|j| j.verdict.is_ok() && releases.contains(&j.event_id))?;
+        // An event of a removed device changes nothing, but what others built on it waits without it.
+        let until = self.closure(self.judged.iter().take(last + 1).map(|j| j.event_id));
+        Some(Self::of(events.iter().filter(|event| until.contains(&event.meta.event_id))).state)
+    }
+
     pub fn applied(&self) -> impl Iterator<Item = EventId> + '_ {
         self.judged.iter().filter(|j| j.verdict.is_ok()).map(|j| j.event_id)
     }

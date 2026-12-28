@@ -21,6 +21,17 @@ const isDeviceList = (value) => Array.isArray(value) && value.length <= 64 && va
 const isByte = (value) => Number.isInteger(value) && value >= 0 && value <= 255;
 const isDirectory = (value) => Array.isArray(value) && value.length <= MAX_DIRECTORY_BYTES && value.every(isByte);
 const OUTCOME = new Set(["won", "lost", "withdrawn", "no_bid"]);
+const LOSS_REASON = new Set([
+  "price",
+  "technical_score",
+  "not_conforming",
+  "track_record",
+  "local_content",
+  "delivery_time",
+  "capacity",
+  "buyer_stopped",
+  "other",
+]);
 const LOCK_ACTION = new Set(["status", "lock", "unlock", "configure"]);
 const EXPORT_FORMAT = new Set(["csv", "json"]);
 const DATASET_KIND = new Set(["synthetic", "pilot"]);
@@ -67,6 +78,7 @@ const isOwner = (value) =>
   isId(value.keyId);
 const isOwners = (value) => Array.isArray(value) && value.length <= DEPARTMENT.size && value.every(isOwner);
 const isOutcome = (value) => typeof value === "string" && OUTCOME.has(value);
+const isOptLossReason = (value) => value === null || (typeof value === "string" && LOSS_REASON.has(value));
 const isLockAction = (value) => typeof value === "string" && LOCK_ACTION.has(value);
 const isExportFormat = (value) => typeof value === "string" && EXPORT_FORMAT.has(value);
 const isDatasetKind = (value) => typeof value === "string" && DATASET_KIND.has(value);
@@ -150,7 +162,7 @@ const ARGUMENTS = {
     actualHours: isUint,
     contractValueBand: isOptShortText,
     currency: isOptShortText,
-    lossReasonCode: isOptShortText,
+    lostBecause: isOptLossReason,
   },
   toggle_critical_flag: { tenderId: isSha256Hex, critical: isBool },
   app_lock_action: { action: isLockAction, passcode: isOptPasscode, timeoutMinutes: isOptUint },
@@ -165,7 +177,17 @@ const ARGUMENTS = {
   installed_library: {},
   install_library_file: {},
   search_mail_archive: { query: isNonEmptyShortText },
-  learning: {},
+  submission_quality: { tenderId: isSha256Hex },
+  winning_history: { tenderId: isSha256Hex },
+  add_past_tender: {
+    corrects: isOptSha256Hex,
+    title: isNonEmptyShortText,
+    outcome: isOutcome,
+    buyer: isOptShortText,
+    contractValueBand: isOptShortText,
+    lostBecause: isOptLossReason,
+    debrief: isShortText,
+  },
   proven_set: {},
   save_proven_set_item: { fileName: isNonEmptyShortText, note: isShortText },
   hand_over_proven_set: {},

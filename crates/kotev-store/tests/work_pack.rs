@@ -168,7 +168,11 @@ fn t_07_a_supersession_refused_after_a_late_event_is_undone_without_an_update() 
     let withdraw = w
         .draft(
             w.authority,
-            EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 30 }),
+            EventBody::OutcomeRecorded(OutcomeRecorded {
+                because: None,
+                outcome: Outcome::Withdrawn,
+                retention_days: 30,
+            }),
         )
         .unwrap();
     let retire = w
@@ -396,7 +400,11 @@ fn the_store_keeps_the_attested_copy_of_a_name_whichever_copy_arrived_first() {
         } else {
             w.write(
                 w.authority,
-                EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Withdrawn, retention_days: 0 }),
+                EventBody::OutcomeRecorded(OutcomeRecorded {
+                    because: None,
+                    outcome: Outcome::Withdrawn,
+                    retention_days: 0,
+                }),
             );
             let base = w.events.clone();
             let early = TenderShredRequested { reason: ShredReason::ClientRequested };

@@ -312,7 +312,10 @@ pub(crate) fn scripted_tender() -> World {
         );
     }
     w.write(authority, EventBody::TenderSubmitted(TenderSubmitted {}));
-    w.write(authority, EventBody::OutcomeRecorded(OutcomeRecorded { outcome: Outcome::Won, retention_days: 90 }));
+    w.write(
+        authority,
+        EventBody::OutcomeRecorded(OutcomeRecorded { because: None, outcome: Outcome::Won, retention_days: 90 }),
+    );
     let rotation = World::rotation(2, [w.device(finance)]);
     w.write(authority, EventBody::KeyEpochRotated(rotation));
     w

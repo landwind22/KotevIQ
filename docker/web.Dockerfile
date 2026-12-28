@@ -28,7 +28,7 @@ ARG BUILD_DATE=unknown
 
 LABEL org.opencontainers.image.title="KotevIQ Web Gateway & PWA" \
       org.opencontainers.image.description="Unprivileged Nginx reverse proxy and installable KotevIQ PWA frontend." \
-      org.opencontainers.image.source="https://github.com/mpairwe7/kotevIQ" \
+      org.opencontainers.image.source="https://github.com/landwind22/KotevIQ" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${BUILD_DATE}"
 

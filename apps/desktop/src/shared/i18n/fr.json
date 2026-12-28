@@ -1026,14 +1026,6 @@
         "found_one": "{{count}} message correspond.",
         "found_other": "{{count}} messages correspondent.",
         "failed": "La recherche n’a pas eu lieu. Fermez la boîte dans votre messagerie, puis choisissez un fichier .mbox ou .pst."
-      },
-      "learning": {
-        "title": "Formules des appels d’offres clos",
-        "body": "Liste les mots qui reviennent dans vos notes sur les appels d’offres remportés et perdus.",
-        "wait": "Cela commence après dix appels d’offres clos.",
-        "won": "Dans les appels d’offres remportés",
-        "lost": "Dans les appels d’offres perdus",
-        "none": "Rien ne revient pour le moment."
       }
     },
     "keys": {
@@ -1846,5 +1838,126 @@
     "inRelease_other": "L’offre diffusée a {{n}} signalements ouverts sur le travail de l’IA. Tranchez-les avant de déposer l’offre.",
     "foundWrong": "Jugé faux. La prochaine diffusion ne le contiendra pas.",
     "clauseGone": "La clause ne s’applique plus : ce signalement ne retient plus rien."
+  },
+  "learning": {
+    "failed": "Lecture impossible pour le moment. Réessayez plus tard.",
+    "reason": {
+      "unknown": "Inconnu",
+      "price": "Prix",
+      "technical_score": "Note technique",
+      "not_conforming": "Offre non conforme",
+      "track_record": "Expérience et références",
+      "local_content": "Contenu local",
+      "delivery_time": "Délai de livraison",
+      "capacity": "Capacité insuffisante de notre côté",
+      "buyer_stopped": "Appel d’offres arrêté par l’acheteur",
+      "other": "Autre motif"
+    },
+    "quality": {
+      "title": "Qualité des offres : les points faibles qui reviennent",
+      "body": "KotevIQ examine chaque offre telle qu’elle a été diffusée, quel que soit le gagnant, et montre ce qui revient. Le calcul se fait sur ce PC, et aucun modèle d’IA n’est entraîné avec vos offres.",
+      "tooFew_one": "{{n}} autre offre a été diffusée. L’analyse commence à la deuxième.",
+      "tooFew_other": "Aucune autre offre n’a encore été diffusée. L’analyse commence à la deuxième.",
+      "nothing": "Rien n’est revenu dans les {{n}} dernières offres.",
+      "often": "Dans {{n}} des {{of}} dernières offres.",
+      "trend": {
+        "more_often": "Plus souvent ces derniers temps.",
+        "less_often": "Moins souvent ces derniers temps.",
+        "same": "Aussi souvent qu’avant."
+      },
+      "now_one": "Cette offre est concernée, pour {{n}} exigence",
+      "now_other": "Cette offre est concernée, pour {{n}} exigences",
+      "ownTitle": "Les points faibles de votre département jusqu’ici"
+    },
+    "weakness": {
+      "unanswered": {
+        "name": "Exigences sans réponse",
+        "todo": "Répondez à chaque exigence dès la première semaine, même par « Non satisfaite ». Les manques apparaissent alors tôt."
+      },
+      "not_met": {
+        "name": "Exigences non satisfaites",
+        "todo": "Signalez l’élément manquant dès que vous le voyez, pour que le Responsable d’offre puisse trouver un partenaire ou interroger le client."
+      },
+      "partly_met": {
+        "name": "Exigences partiellement satisfaites",
+        "todo": "Notez ce qui manque pour le score complet, et qui l’apporte."
+      },
+      "no_evidence": {
+        "name": "Réponses sans preuve",
+        "todo": "Joignez le fichier quand vous indiquez le statut, et non à la fin."
+      },
+      "expired_evidence": {
+        "name": "Preuves expirées",
+        "todo": "Vérifiez les dates des certificats dès le premier jour. Un renouvellement peut durer plus longtemps que l’appel d’offres."
+      },
+      "met_by_reason": {
+        "name": "Exigences satisfaites par une simple justification de l’Autorité",
+        "todo": "Cherchez une vraie preuve avant que le prochain appel d’offres ne la redemande."
+      },
+      "changed_at_the_end": {
+        "name": "Textes modifiés à la dernière étape",
+        "todo": "Comparez l’offre diffusée avec le brouillon, et reprenez le meilleur texte dans votre prochain brouillon."
+      },
+      "ai_was_wrong": {
+        "name": "Résultats de l’IA reconnus faux",
+        "todo": "Ouvrez la page source avant d’utiliser une exigence ou un texte proposé."
+      }
+    },
+    "history": {
+      "title": "Historique des résultats : ce que les offres gagnées et perdues ont en commun",
+      "body": "Seules comptent les offres gagnées ou perdues, jamais la façon dont un brouillon a été écrit. Le calcul se fait sur ce PC, et aucun modèle d’IA n’est entraîné avec ces données.",
+      "count": "{{won}} offres gagnées sur {{decided}} offres jugées.",
+      "tooFew": "La comparaison commence à la cinquième offre jugée.",
+      "range": "Avec ce nombre d’offres, le taux réel peut encore se situer entre {{low}} et {{high}}.",
+      "compared": "Comparaison des offres gagnées",
+      "col": {
+        "what": "Particularité des offres",
+        "with": "Avec",
+        "without": "Sans",
+        "reading": "Fiabilité"
+      },
+      "share": "{{won}} sur {{bids}} gagnées ({{rate}})",
+      "inThisBid": "Cet appel d’offres est concerné",
+      "clear": "Différence nette",
+      "hint": "Un indice. C’est peut-être le hasard.",
+      "nothing": "Aucune différence n’apparaît encore entre les offres gagnées et perdues.",
+      "factor": {
+        "buyer": "Acheteur : {{name}}",
+        "country": "Pays : {{name}}",
+        "value": "Valeur du contrat : {{name}}",
+        "ready_at_release": "Un score de 90 % ou plus",
+        "open_gate": "Une condition obligatoire non remplie",
+        "met_by_reason": "Une exigence satisfaite par une simple justification",
+        "addenda": "Des additifs à l’appel d’offres",
+        "deadline_moved": "Une date limite déplacée"
+      },
+      "lostBecause": "Pourquoi des offres ont été perdues",
+      "reasonCount_one": "{{reason}} : {{n}} offre",
+      "reasonCount_other": "{{reason}} : {{n}} offres",
+      "wordsLater": "Quand dix offres jugées auront un bilan, leurs mots seront comparés aussi.",
+      "words": {
+        "won": "Mots propres aux bilans des offres gagnées",
+        "lost": "Mots propres aux bilans des offres perdues",
+        "none": "Rien ne revient encore."
+      }
+    },
+    "past": {
+      "title": "Ajouter ou corriger un appel d’offres antérieur à KotevIQ",
+      "body": "La comparaison s’améliore avec chaque offre jugée.",
+      "entry": "Que voulez-vous saisir ?",
+      "entryNew": "Un nouvel appel d’offres",
+      "entryCorrect": "Corriger « {{title}} »",
+      "name": "Nom de l’appel d’offres",
+      "buyer": "Acheteur (facultatif)",
+      "reason": "Motif de la perte (facultatif)",
+      "debrief": "Ce que vous avez appris (facultatif)",
+      "save": "Ajouter l’appel d’offres",
+      "saveCorrection": "Enregistrer la correction",
+      "saved": "L’appel d’offres a été ajouté.",
+      "corrected": "L’entrée a été corrigée.",
+      "taken": "Un appel d’offres porte déjà ce nom. Si vous l’avez saisi, choisissez-le en haut pour le corriger. S’il s’agit d’un autre, ajoutez l’année au nom.",
+      "failed": "L’appel d’offres n’a pas été ajouté. Réessayez.",
+      "notCorrected": "La correction n’a pas été enregistrée. Réessayez."
+    }
   }
 }

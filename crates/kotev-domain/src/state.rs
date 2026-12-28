@@ -332,6 +332,7 @@ impl TenderState {
             critical: false,
             confirmed: None,
             outcome: None,
+            lost_because: None,
             submitted_at: None,
             closed_at: None,
             retention_until: None,
@@ -1156,6 +1157,7 @@ impl TenderState {
         let tender = self.tender_mut()?;
         tender.status = TenderStatus::Closed;
         tender.outcome = Some(e.outcome);
+        tender.lost_because = e.because.filter(|_| e.outcome != Outcome::Won);
         tender.closed_at = Some(at);
         tender.retention_until = Some(at.plus_days(e.retention_days));
         Ok(())
