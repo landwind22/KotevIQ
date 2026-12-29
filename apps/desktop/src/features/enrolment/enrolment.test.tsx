@@ -239,7 +239,7 @@ describe("enrolling a new PC", () => {
     const { core } = await open(world);
     await reachTheKit(user);
     await user.click(screen.getByRole("button", { name: "I have the three sheets" }));
-    delete world.firstKit;
+    delete world.waitingKit;
     await user.type(screen.getByLabelText("One recovery sheet"), SHEETS[0]);
     await user.type(screen.getByLabelText("Another recovery sheet"), SHEETS[1]);
     await user.click(screen.getByRole("button", { name: "Start the organisation" }));

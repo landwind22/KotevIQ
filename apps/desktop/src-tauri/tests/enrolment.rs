@@ -26,6 +26,7 @@ fn register(team: &Team, public_keys: &str) -> Vec<u8> {
         serial: 2,
         recovery_public: held.recovery_public(),
         recovery_change: held.recovery_change(),
+        earlier_recovery_changes: Vec::new(),
         devices,
     };
     authority.sign_directory(&listed, Package::Core).unwrap()
@@ -101,6 +102,7 @@ fn adr_0015_a_pc_that_trusts_one_authority_refuses_another_authoritys_key() {
         serial: 1,
         recovery_public: recovery.public().unwrap(),
         recovery_change: None,
+        earlier_recovery_changes: Vec::new(),
         devices: [
             (rival.app().device_public().unwrap(), id(8), Role::Authority),
             (lead.device_public().unwrap(), id(3), Role::DepartmentLead),

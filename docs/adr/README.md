@@ -98,6 +98,7 @@ it.
 | [ADR-0088](ADR-0088-the-slow-tests-run-every-night-and-their-findings-open-an-issue.md) | The slow tests run every night, and their findings open an issue | accepted | not reviewed |
 | [ADR-0089](ADR-0089-the-installer-carries-the-notices-of-everything-from-outside.md) | The installer carries the notices of everything from outside | accepted | not reviewed |
 | [ADR-0087](ADR-0087-a-trial-build-walks-the-path-of-a-release-before-anybody-pushes-a-tag.md) | A trial build walks the path of a release before anybody pushes a tag | accepted | not reviewed |
+| [ADR-0085](ADR-0085-a-new-recovery-kit-counts-only-once-it-is-on-paper-and-an-interrupted-key-change-ends-itself.md) | A new recovery kit counts only once it is on paper, and an interrupted key change ends itself | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

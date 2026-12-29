@@ -373,6 +373,10 @@ pub trait Transport: Send + Sync {
     fn set_aside(&self, _workpack_id: WorkpackId, _name: &ObjectName, _seen: &[u8]) -> PortResult<()> {
         Err(CANNOT_SET_ASIDE)
     }
+
+    /// Takes `name` out as [`Transport::set_aside`] does and keeps no copy, for an object that somebody who should
+    /// not can still open. No default: a wrapper that forgot it would keep a copy without saying so.
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()>;
 }
 
 /// One page of a parsed document. The text comes from the file or from OCR, never from a model.

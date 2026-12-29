@@ -106,6 +106,8 @@ These limits are admitted in a record and no code closes them yet.
 | A clock hours ahead goes unnoticed on a tender whose writers write further apart than that | ADR-0048 |
 | A tender whose creating PC is gone, or ever held the sequencer role in it, is deleted after retention only with two shares. A tender that the Authority's own PC created is one | ADR-0044 |
 | A stolen Authority PC cannot change the recovery kit, because a directory changes the recovery key only when the current kit attests the change | ADR-0034 |
+| Whoever holds two sheets of an old recovery kit and an older copy of the Work Pack can still open what that copy holds | ADR-0085 |
+| On the hosted Work Pack, a thief holding the Authority's PC can take out the recovery grants until the operator removes that PC from the registry | ADR-0085 |
 | On the hosted Work Pack, a creating PC that uploads its creation sealed under a key of its own making leaves the tender unreadable on every other PC | ADR-0050 |
 | On the hosted Work Pack a team PC cannot grant a later key to a new Authority PC, which gets it from the recovery slot alone | ADR-0053 |
 | After the thief hands the role to a PC it listed, the take-over must keep the event before the fork | ADR-0053 |

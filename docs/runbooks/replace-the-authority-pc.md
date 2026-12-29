@@ -97,8 +97,7 @@ If the old PC stops working before step 5, continue with the next section.
 You need:
 
 - two of the three people who hold a share of the recovery kit, each with their share;
-- the new PC, with OS disk encryption on, KotevIQ installed, the Authority key activated
-  with a licence for that PC, and its clock set right;
+- the new PC, with OS disk encryption on, KotevIQ installed, and its clock set right;
 - one team PC that is still enrolled and synced each open tender before the loss, with its key
   holder on the call: the take-over starts there;
 - a phone call or a meeting with each key holder.
@@ -123,12 +122,12 @@ If the old PC is lost or stolen, tell your IT team first and ask them to lock or
 
 ### Take the tender keys back
 
-1. On the new PC, open KotevIQ. On **Set up this PC**, select **Replace a lost Authority PC**, then select
-   **Choose and install a signed licence** if this PC has no licence yet. Then choose the last
-   signed directory, type the old Authority code a team PC reads aloud, type two recovery
+1. On the new PC, open KotevIQ. On **Set up this PC**, select **Replace a lost Authority PC**. The new PC
+   needs no licence for the keys the organisation has. It needs its own before it adds another
+   beyond five. Then choose the last signed directory, type the old Authority code a team PC reads aloud, type two recovery
    shares, and select **List this PC as the Authority**
    (`uc_13_a_replacement_authority_pc_lists_itself_with_the_recovery_kit`,
-   `uc_13_a_replacement_authority_pc_needs_its_own_extended_licence_to_list_a_sixth_key`).
+   `uc_13_a_replacement_authority_pc_lists_six_keys_without_a_licence_and_needs_one_for_a_seventh`).
 2. For each Work Pack, take back the keys with the old directory, the code read on the team PC,
    and two share holders typing their shares as
    [how to recover with the recovery kit](recover-with-the-recovery-kit.md) describes. The
@@ -264,12 +263,19 @@ from its own clock, which a thief cannot set
    this tender** again.
 7. If a share of the kit was exposed or a share holder has left, change the kit on the
    Authority's PC while that PC still works. Two holders of the current kit type their shares
-   on the Operations screen under **Change the recovery kit** and select **Make a new kit**. The app
-   shows three new shares once. Give those shares to the holders you choose, and destroy the
-   old shares. Sync every team PC so each adopts the new directory. If the app says that
-   some tenders still open with the old kit, select **Finish the change of kit**. After the change,
-   the old kit no longer opens a tender key
-   (`uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it`). A stolen
+   on the Operations screen under **Change the recovery kit** and select **Make a new kit**. Print
+   the three new sheets, then select **I have the three new sheets**. Type two of the new sheets
+   from the paper and select **Start using the new kit**. The old kit works until then, also when
+   the PC stops in between
+   (`uc_13_a_new_kit_counts_only_once_two_of_its_shares_are_typed_back`). Keep the old sheets while
+   the app says that some tenders still open only with the old kit. Each sync moves the tenders that
+   are left, and **Check the kit in use** says when none is. It names the kit by the code of five
+   characters on its sheets. Then destroy the sheets with another code, give
+   each new sheet to a different person, and sync every team PC so each adopts the new directory.
+   After the change, no grant in the Work Pack opens with the old kit
+   (`uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it`). An older copy
+   of the Work Pack, such as a backup, still opens with it. If somebody may have seen two old sheets,
+   also change the key of each open tender as step 6 describes. A stolen
    Authority PC cannot swap the kit, because a directory changes the recovery key only when
    the current kit attests that change
    (`uc_13_a_directory_changes_the_recovery_key_only_when_the_current_kit_attests_the_change`,

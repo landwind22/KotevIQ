@@ -380,6 +380,10 @@ impl Transport for MemoryTransport {
         }
         Ok(())
     }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.set_aside(workpack_id, name, seen)
+    }
 }
 
 /// One simulated PC: a `WorkPackService` wired to fakes the test can reach.

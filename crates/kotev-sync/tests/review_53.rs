@@ -587,10 +587,11 @@ fn r53_f1_with_no_key_the_surviving_rotation_commits_to_the_take_over_is_refused
 
 /// Finding 1 without the fork. ADR-0048 already refused the swapped recovery grant, because the
 /// one rotation of epoch 2 does not commit to it. That left the new PC with no key of epoch 2 and a
-/// take-over it could not seal. Now a team PC grants the key to the new PC, whose pull takes it,
-/// and after the take-over the swapped grant is set aside and the new PC fills the slot again.
+/// take-over it could not seal. Now a team PC grants the key to the new PC, whose pull takes it. The
+/// next pull finds that nothing contests that key, so the new PC, which is the Authority's now,
+/// makes the grant in the recovery slot anew (ADR-0085).
 #[test]
-fn r53_f1_without_the_fork_the_thiefs_recovery_grant_is_refused_then_set_aside_and_granted_again() {
+fn r53_f1_without_the_fork_the_thiefs_recovery_grant_is_refused_then_granted_again() {
     let mut s = lost(Thief { swaps_the_recovery_grant: true, ..Thief::default() }, false);
     let wp = s.wp;
     let c = new_pc(&mut s.team, s.thief.device_id());
@@ -602,12 +603,21 @@ fn r53_f1_without_the_fork_the_thiefs_recovery_grant_is_refused_then_set_aside_a
     c.successor.pull(wp);
     assert_eq!(s.whose(&c.successor), HONEST, "the new PC's pull takes the key a team PC granted it");
     c.take_over(wp, body).unwrap();
-    assert!(
-        !s.transport.list(wp).unwrap().contains(&ObjectName::recovery_grant(2)),
-        "the take-over sets aside the recovery grant of a key its epoch's rotation does not commit to"
-    );
     c.finish(&s).assert_the_team_is_whole();
     assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key), "the new Authority PC grants the recovery slot again");
+}
+
+/// While two rotations contest an epoch, the grant that the lost PC made can be the one of the right
+/// key. A new PC that holds the other key leaves it for the take-over.
+#[test]
+fn adr_0085_a_new_pc_that_holds_the_thiefs_key_leaves_the_recovery_grant_of_the_honest_one() {
+    let mut s = lost(Thief { forks: true, ..Thief::default() }, false);
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    c.successor.store.store(s.thiefs_key.as_ref().unwrap()).unwrap();
+    assert_eq!(s.whose(&c.successor), THIEFS);
+    c.successor.pull(s.wp);
+    c.successor.pull(s.wp);
+    assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));
 }
 
 /// Finding 1, where the lost PC wrote on under the new key after its rotation, as an Authority
@@ -908,6 +918,10 @@ impl Transport for Denying {
 
     fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         self.inner.set_aside(workpack_id, name, seen)
+    }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.inner.destroy(workpack_id, name, seen)
     }
 }
 

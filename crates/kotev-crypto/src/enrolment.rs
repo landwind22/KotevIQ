@@ -178,22 +178,13 @@ pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, Ver
 
 /// Entries never change once listed, so every PC reads an event's author the same: `verified`
 /// lists every device of the pinned directory with the same keys, licence key and office.
-/// The recovery key stays the same unless the current kit attested the change, so a stolen
+/// The recovery key stays the same unless each kit since attested the next, so a stolen
 /// Authority PC cannot list a kit of its own.
 fn keeps_every_entry(pinned: &Pinned, verified: &VerifiedDirectory) -> PortResult<()> {
     let held = directory::verify(&pinned.directory, &pinned.authority, 0)?;
-    if held.recovery_public() != verified.recovery_public() {
-        let attested = verified.recovery_change().is_some_and(|change| {
-            change.previous == held.recovery_public()
-                && held.recovery_public().attests_key_change(
-                    verified.org_id(),
-                    &verified.recovery_public(),
-                    &change.signature,
-                )
-        });
-        if !attested {
-            return Err(RECOVERY_KEY_CHANGED);
-        }
+    let kit = held.recovery_public();
+    if kit != verified.recovery_public() && !verified.follows_from(&kit) {
+        return Err(RECOVERY_KEY_CHANGED);
     }
     let unchanged = |old: &DirectoryEntry| {
         verified.entries().iter().any(|new| (new.device, new.key_id, new.role) == (old.device, old.key_id, old.role))
@@ -246,6 +237,7 @@ mod tests {
             serial: 1,
             recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: vec![entry(&authority, 1, Role::Authority), entry(&lead, 3, Role::DepartmentLead)],
         };
         Org { authority, directory }
@@ -479,6 +471,36 @@ mod tests {
         });
         let (kept, verified) = adopt(&changed, &org.signed(3)).expect("a later directory may keep the change");
         assert_eq!((kept.serial, verified.recovery_public()), (3, next));
+    }
+
+    /// Only the newest directory reaches a PC. One that missed two changes follows both, and each needs its own kit's word.
+    #[test]
+    fn uc_13_a_pc_that_missed_two_changes_of_the_recovery_key_follows_both() {
+        let mut org = org(150);
+        let kits: Vec<RecoveryKey> =
+            (151..155).map(|seed| RecoveryKey::generate(&SeededEntropy::new(seed)).unwrap()).collect();
+        let public = |n: usize| kits[n].public().unwrap();
+        let org_id = org.directory.org_id;
+        let change = |from: usize, to: usize, by: usize| RecoveryChange {
+            previous: public(from),
+            signature: kits[by].attest_key_change(org_id, &public(from), &public(to)),
+        };
+        org.directory.recovery_public = public(0);
+        let pinned = org.pinned(1);
+        org.directory.recovery_public = public(2);
+        org.directory.recovery_change = Some(change(1, 2, 1));
+        assert_eq!(
+            adopt(&pinned, &org.signed(2)).map(|_| ()),
+            Err(RECOVERY_KEY_CHANGED),
+            "the first change is missing"
+        );
+        for (earlier, why) in [(change(0, 1, 3), "another kit's word"), (change(0, 3, 0), "a word on another kit")] {
+            org.directory.earlier_recovery_changes = vec![earlier];
+            assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "{why}");
+        }
+        org.directory.earlier_recovery_changes = vec![change(0, 1, 0)];
+        let (_, verified) = adopt(&pinned, &org.signed(2)).expect("each kit attested the next");
+        assert_eq!(verified.recovery_public(), public(2));
     }
 
     #[test]

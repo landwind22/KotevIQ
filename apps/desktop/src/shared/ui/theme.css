@@ -162,6 +162,11 @@
   :root[data-theme] {
     color-scheme: light;
   }
+
+  /* While something on the page is to be printed alone, only it and what holds it stay. */
+  :root:has([data-print-alone]) body :not(:has([data-print-alone]), [data-print-alone], [data-print-alone] *) {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

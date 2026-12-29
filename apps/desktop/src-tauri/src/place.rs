@@ -61,6 +61,10 @@ impl Transport for SharedFolder {
     fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         self.folder()?.set_aside(workpack_id, name, seen)
     }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.folder()?.destroy(workpack_id, name, seen)
+    }
 }
 
 #[derive(Clone)]
@@ -115,6 +119,10 @@ impl Transport for WorkPackPlace {
 
     fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         self.held().transport.set_aside(workpack_id, name, seen)
+    }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.held().transport.destroy(workpack_id, name, seen)
     }
 }
 

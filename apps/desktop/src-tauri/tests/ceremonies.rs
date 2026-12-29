@@ -3,15 +3,25 @@
 
 mod common;
 
-use common::{Pc, Team, open_tender, sign_next};
-use kotev_crypto::SigningKey;
+use std::collections::BTreeSet;
+
+use common::{Pc, Team, copy_dir, open_tender, sign_next, tender};
+use kotev_app::ports::ObjectName;
+use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
+use kotev_crypto::grant::{self, GrantTo};
+use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare};
+use kotev_crypto::rotation::rotate;
+use kotev_crypto::vault::KeyVault as _;
+use kotev_crypto::{ContentKey, DeviceIdentity, SigningKey};
 use kotev_desktop::ErrorCode;
 use kotev_desktop::licence::LicenceState;
 use kotev_desktop::reminders::Addresses;
+use kotev_desktop::secrets::{SecretName, SecretStore as _};
 use kotev_domain::event::{EventBody, OutcomeRecorded};
+use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
 use kotev_domain::org::{Package, Role};
 use kotev_domain::tender::{Channel, Outcome};
 use kotev_licensing::{ActivationChallenge, DeviceHash, Licence, issue};
@@ -102,16 +112,256 @@ fn uc_13_recover_keys_view_refuses_a_mistyped_share() {
     assert_eq!(error.code, ErrorCode::CodeMistyped);
 }
 
+/// Makes a new kit with two shares of the team's, types two of the new ones back, and says whether every tender
+/// opens with it.
+fn change_kit(team: &Team) -> (Vec<String>, bool) {
+    let app = team.authority.app();
+    let shares = app.next_recovery_kit_view(&team.kit[0].to_printable(), &team.kit[1].to_printable()).unwrap().shares;
+    let every_tender = app.change_recovery_kit_view(&shares[1], &shares[0]).unwrap().every_tender;
+    (shares, every_tender)
+}
+
+fn listed_kit(team: &Team) -> RecoveryPublic {
+    let signed = team.authority.app().sign_directory_view().unwrap().signed;
+    directory::verify(&signed, &directory::claimed_authority(&signed).unwrap(), 0).unwrap().recovery_public()
+}
+
+/// The recovery grants of the shared folder that a kit opens, and how many files the folder keeps beside them.
+fn grants_for(team: &Team, wp: WorkpackId, listed: &RecoveryPublic, kit: [&str; 2]) -> (usize, usize) {
+    let [first, second] = kit.map(|share| RecoveryShare::parse(share).unwrap());
+    let recovery = RecoveryKey::recover_listed(&first, &second, listed).unwrap();
+    let authority = directory::claimed_authority(&team.directory).unwrap();
+    let directory = directory::verify(&team.directory, &authority, 0).unwrap();
+    let keys = team.workpack_dir.join(wp.to_string()).join("keys");
+    let (mut opened, mut set_aside) = (0, 0);
+    for file in std::fs::read_dir(keys).unwrap() {
+        let file = file.unwrap();
+        let Some(name) = ObjectName::parse(&format!("keys/{}", file.file_name().to_str().unwrap())) else {
+            set_aside += 1;
+            continue;
+        };
+        let bytes = std::fs::read(file.path()).unwrap();
+        opened += usize::from(grant::accept_with_recovery(&bytes, &name, wp, &directory, &recovery).is_ok());
+    }
+    (opened, set_aside)
+}
+
+#[test]
+fn uc_13_a_new_kit_counts_only_once_two_of_its_shares_are_typed_back() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let (old_first, old_second) = (team.kit[0].to_printable().to_string(), team.kit[1].to_printable().to_string());
+    let app = team.authority.app();
+    let serial = app.directory_view().unwrap().serial;
+    let refused = |first: &str, second: &str| app.change_recovery_kit_view(first, second).unwrap_err().code;
+    assert_eq!(refused(&old_first, &old_second), ErrorCode::NotFound, "no kit is waiting");
+
+    let replaced = app.next_recovery_kit_view(&old_first, &old_second).unwrap().shares;
+    let kit = app.next_recovery_kit_view(&old_first, &old_second).unwrap().shares;
+    assert_eq!(refused(&old_first, &old_second), ErrorCode::CodeMismatch, "the kit in force proves nothing");
+    assert_eq!(refused(&replaced[0], &replaced[1]), ErrorCode::CodeMismatch, "an earlier kit");
+    assert_eq!(refused(&kit[1], &kit[1]), ErrorCode::CodeMismatch, "one share twice");
+    assert_eq!(refused("not a share", &kit[1]), ErrorCode::CodeMistyped);
+    assert_eq!(app.directory_view().unwrap().serial, serial, "nothing was signed");
+
+    // The PC stops while the shares are on the screen.
+    team.authority.restart();
+    let app = team.authority.app();
+    assert_eq!(app.change_recovery_kit_view(&kit[0], &kit[1]).unwrap_err().code, ErrorCode::NotFound);
+    app.sync().unwrap();
+    assert_eq!(
+        grants_for(&team, wp, &team.listed.recovery_public, [&old_first, &old_second]).0,
+        1,
+        "the old kit still opens the tender"
+    );
+    assert!(change_kit(&team).1);
+}
+
+/// A PC that never saw the kit in between must still be able to follow, or it would refuse every later directory.
+#[test]
+fn uc_13_a_pc_that_heard_of_neither_of_two_changes_of_the_kit_follows_both() {
+    let team = Team::enrolled();
+    let app = team.authority.app();
+    let (kit, _) = change_kit(&team);
+    let next = app.next_recovery_kit_view(&kit[0], &kit[2]).unwrap();
+    let in_force = app.change_recovery_kit_view(&next.shares[0], &next.shares[1]).unwrap();
+    assert_eq!((in_force.code, in_force.every_tender), (next.code, true));
+    let wp = app.open_work_pack(tender(app.device_id())).unwrap();
+    app.sync().unwrap();
+    let report = team.bid_manager.app().sync().unwrap();
+    assert!(report.pulled[&wp].refused.is_empty(), "{report:?}");
+    let serial = |pc: &Pc| pc.app().directory_view().unwrap().serial;
+    assert_eq!(serial(&team.bid_manager), serial(&team.authority));
+}
+
+/// A tender still waits for the new kit when the Authority's PC is lost. The app said to keep the old sheets for that.
+#[test]
+fn uc_13_the_old_sheets_get_back_the_keys_of_a_tender_that_a_change_of_kit_did_not_reach() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let away = team.root.path().join("away");
+    std::fs::rename(&team.workpack_dir, &away).unwrap();
+    let (kit, every_tender) = change_kit(&team);
+    assert!(!every_tender);
+    let changed = team.authority.app().sign_directory_view().unwrap().signed;
+    let code = team.authority.app().fingerprint_code().unwrap();
+    std::fs::rename(&away, &team.workpack_dir).unwrap();
+
+    let successor =
+        Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+    successor.app().replace_authority_pc_view(&changed, &code, &kit[0], &kit[1]).unwrap();
+    let old = [team.kit[1].to_printable(), team.kit[2].to_printable()];
+    let recovered = successor.app().recover_keys_view(wp, &changed, &code, &old[0], &old[1]).unwrap();
+    assert!(recovered.epochs.starts_with(&[1]), "{recovered:?}");
+}
+
+/// A grant that another PC made can arrive after the change of the kit, or win over the Authority's in a folder that a
+/// sync tool copies. It is sealed to the kit that PC knew.
+#[test]
+fn uc_13_a_grant_for_the_old_kit_that_another_pc_brings_back_does_not_stay() {
+    let team = Team::enrolled();
+    let wp = team.bid_manager.app().open_work_pack(tender(team.authority.app().device_id())).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    let grant = team.workpack_dir.join(wp.to_string()).join("keys").join("1-recovery.json");
+    let by_the_bid_manager = std::fs::read(&grant).unwrap();
+    team.authority.app().sync().unwrap();
+    let (kit, every_tender) = change_kit(&team);
+    assert!(every_tender);
+    std::fs::write(&grant, by_the_bid_manager).unwrap();
+    team.authority.app().sync().unwrap();
+    assert_eq!(grants_for(&team, wp, &listed_kit(&team), [&kit[0], &kit[2]]), (1, 0));
+}
+
+/// Whoever can write to the folder and is listed can sign a grant for a key that nobody ever made.
+#[test]
+fn uc_13_a_grant_for_a_key_that_no_rotation_names_does_not_hold_a_tender_back() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority.app().sync().unwrap();
+    let stored = team.hse_lead.secrets.load(SecretName::DeviceIdentity).unwrap().unwrap();
+    let identity =
+        DeviceIdentity::from_keystore_bytes(team.hse_lead.app().device_id(), stored[16..].try_into().unwrap());
+    let entropy = SeededEntropy::new(900);
+    let first_key = team.hse_lead.store().load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
+    let authority = directory::claimed_authority(&team.directory).unwrap();
+    let listed = directory::verify(&team.directory, &authority, 0).unwrap();
+    let key = rotate(&first_key, 99, &listed, BTreeSet::new(), &entropy).unwrap().next_key;
+    let kit = team.listed.recovery_public;
+    let planted = grant::issue(&key, GrantTo::Recovery(&kit), &identity, None, &entropy).unwrap();
+    let keys = team.workpack_dir.join(wp.to_string()).join("keys");
+    std::fs::write(keys.join("99-recovery.json"), planted.bytes).unwrap();
+    std::fs::write(keys.join("98-recovery.json"), vec![b'x'; 1024 * 1024]).unwrap();
+    assert!(change_kit(&team).1, "every key of the tender opens with the new kit");
+}
+
+/// After a fork that no take-over settled, the Authority's PC can hold a key that is not the one of the tender. The
+/// grant in the slot is then the only way back to the right one.
+#[test]
+fn uc_13_a_change_of_kit_never_replaces_the_only_grant_of_the_right_key() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority.app().sync().unwrap();
+    let first = ContentKeyId { workpack_id: wp, epoch: 1 };
+    let vault = team.authority.store();
+    vault.delete(first).unwrap();
+    vault.store(&ContentKey::from_keystore_bytes(first, &[9; 32])).unwrap();
+    let slot = team.workpack_dir.join(wp.to_string()).join("keys").join("1-recovery.json");
+    let of_the_right_key = std::fs::read(&slot).unwrap();
+    assert!(!change_kit(&team).1, "the tender still needs the old kit");
+    assert_eq!(std::fs::read(&slot).unwrap(), of_the_right_key);
+}
+
+#[test]
+fn uc_13_the_next_sync_moves_the_tenders_that_a_change_of_kit_could_not_reach() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority.app().sync().unwrap();
+    let old = [team.kit[0].to_printable().to_string(), team.kit[1].to_printable().to_string()];
+    let away = team.root.path().join("away");
+    std::fs::rename(&team.workpack_dir, &away).unwrap();
+    let (kit, every_tender) = change_kit(&team);
+    assert!(!every_tender, "the folder is out of reach");
+    assert!(!team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
+
+    std::fs::rename(&away, &team.workpack_dir).unwrap();
+    team.authority.restart();
+    assert_eq!(grants_for(&team, wp, &team.listed.recovery_public, [&old[0], &old[1]]).0, 1);
+    team.authority.app().sync().unwrap();
+    let opened = grants_for(&team, wp, &listed_kit(&team), [&kit[1], &kit[2]]);
+    assert_eq!(opened, (1, 0), "the new kit opens the tender");
+    assert_eq!(
+        grants_for(&team, wp, &team.listed.recovery_public, [&old[0], &old[1]]),
+        (0, 0),
+        "nothing for the old kit is left in the folder"
+    );
+    assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
+}
+
+/// A PC that was restored from a backup can meet the grant of a later key before the event that names it. That grant
+/// still opens with the old kit.
+#[test]
+fn uc_13_a_tender_waits_while_the_folder_holds_a_grant_that_the_pc_cannot_move() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority.app().sync().unwrap();
+    let (backup, later) = (team.root.path().join("backup"), team.root.path().join("later"));
+    let events = team.workpack_dir.join(wp.to_string()).join("events");
+    copy_dir(&events, &later);
+    team.authority.app = None;
+    copy_dir(&team.authority.data_dir, &backup);
+    team.authority.restart();
+    team.authority.app().rotate_key_view(wp, &[]).unwrap();
+    team.authority.app().sync().unwrap();
+
+    team.authority.app = None;
+    std::fs::remove_dir_all(&team.authority.data_dir).unwrap();
+    copy_dir(&backup, &team.authority.data_dir);
+    std::fs::rename(&events, team.root.path().join("whole")).unwrap();
+    std::fs::rename(&later, &events).unwrap();
+    team.authority.restart();
+    assert!(!change_kit(&team).1, "the old sheets are still needed");
+
+    copy_dir(&team.root.path().join("whole"), &events);
+    assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
+}
+
+/// Two changes that start from the same directory would both sign the next serial, and one would be lost.
+#[test]
+fn uc_13_changes_of_the_directory_at_the_same_time_each_count() {
+    let team = Team::enrolled();
+    let app = team.authority.app();
+    let before = app.directory_view().unwrap().serial;
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| (0..10).for_each(|_| drop(app.sign_directory_view().unwrap())));
+        }
+    });
+    assert_eq!(app.directory_view().unwrap().serial, before + 40);
+}
+
+#[test]
+fn uc_13_a_tender_that_a_pc_opened_before_it_heard_of_the_new_kit_moves_to_it_too() {
+    let team = Team::enrolled();
+    let (kit, every_tender) = change_kit(&team);
+    assert!(every_tender, "there is none yet");
+    let old = [team.kit[0].to_printable().to_string(), team.kit[1].to_printable().to_string()];
+    let wp = team.bid_manager.app().open_work_pack(tender(team.authority.app().device_id())).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    assert_eq!(grants_for(&team, wp, &team.listed.recovery_public, [&old[0], &old[1]]).0, 1, "sealed for the old kit");
+
+    team.authority.app().sync().unwrap();
+    assert_eq!(grants_for(&team, wp, &team.listed.recovery_public, [&old[0], &old[1]]), (0, 0));
+    assert_eq!(grants_for(&team, wp, &listed_kit(&team), [&kit[0], &kit[2]]), (1, 0));
+}
+
 #[test]
 fn uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it() {
     let mut team = Team::enrolled();
     let wp = open_tender(&team);
-    let first = team.kit[0].to_printable();
-    let second = team.kit[1].to_printable();
-    let changed = team.authority.app().change_recovery_kit_view(&first, &second).unwrap();
-    assert_eq!(changed.shares.len(), 3);
-    assert!(changed.grants_rewritten, "{changed:?}");
-    assert!(team.authority.app().rewrite_recovery_grants_view().unwrap());
+    let (shares, every_tender) = change_kit(&team);
+    assert_eq!(shares.len(), 3);
+    assert!(every_tender);
+    assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
     team.sync_all();
 
     let signed = team.authority.app().sign_directory_view().unwrap().signed;
@@ -133,10 +383,7 @@ fn uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_i
     let old = successor.app().recover_keys_view(wp, &old_directory, &old_code, &old_first, &old_second).unwrap_err();
     assert_eq!(old.code, ErrorCode::Corrupt);
 
-    let recovered = successor
-        .app()
-        .recover_keys_view(wp, &old_directory, &old_code, &changed.shares[0], &changed.shares[2])
-        .unwrap();
+    let recovered = successor.app().recover_keys_view(wp, &old_directory, &old_code, &shares[0], &shares[2]).unwrap();
     assert!(recovered.epochs.starts_with(&[1]), "{recovered:?}");
     assert_eq!(recovered.refused_count, 0);
 }
@@ -146,10 +393,8 @@ fn uc_13_changing_the_recovery_kit_rewrites_the_grant_of_a_rotated_epoch() {
     let mut team = Team::enrolled();
     let wp = open_tender(&team);
     team.authority.app().rotate_key_view(wp, &[]).unwrap();
-    let first = team.kit[0].to_printable();
-    let second = team.kit[1].to_printable();
-    let changed = team.authority.app().change_recovery_kit_view(&first, &second).unwrap();
-    assert!(changed.grants_rewritten, "{changed:?}");
+    let (shares, every_tender) = change_kit(&team);
+    assert!(every_tender);
     team.sync_all();
 
     let signed = team.authority.app().sign_directory_view().unwrap().signed;
@@ -166,10 +411,7 @@ fn uc_13_changing_the_recovery_kit_rewrites_the_grant_of_a_rotated_epoch() {
     let old_directory = team.directory.clone();
     let old_code = team.authority.app().fingerprint_code().unwrap();
     let successor = successor_after_loss(&mut team);
-    let recovered = successor
-        .app()
-        .recover_keys_view(wp, &old_directory, &old_code, &changed.shares[0], &changed.shares[2])
-        .unwrap();
+    let recovered = successor.app().recover_keys_view(wp, &old_directory, &old_code, &shares[0], &shares[2]).unwrap();
     assert!(recovered.epochs.contains(&1) && recovered.epochs.contains(&2), "{recovered:?}");
     assert_eq!(recovered.refused_count, 0);
 }
@@ -179,14 +421,15 @@ fn uc_13_a_department_lead_cannot_change_the_recovery_kit() {
     let team = Team::enrolled();
     let first = team.kit[0].to_printable();
     let second = team.kit[1].to_printable();
-    let error = team.hse_lead.app().change_recovery_kit_view(&first, &second).unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotAllowed);
+    let lead = team.hse_lead.app();
+    assert_eq!(lead.next_recovery_kit_view(&first, &second).unwrap_err().code, ErrorCode::NotAllowed);
+    assert_eq!(lead.change_recovery_kit_view(&first, &second).unwrap_err().code, ErrorCode::NotAllowed);
 }
 
 #[test]
-fn uc_13_change_recovery_kit_view_refuses_a_mistyped_share() {
+fn uc_13_next_recovery_kit_view_refuses_a_mistyped_share() {
     let team = Team::enrolled();
-    let error = team.authority.app().change_recovery_kit_view("short", "also-short").unwrap_err();
+    let error = team.authority.app().next_recovery_kit_view("short", "also-short").unwrap_err();
     assert_eq!(error.code, ErrorCode::CodeMistyped);
 }
 
@@ -371,6 +614,56 @@ fn uc_16_the_authority_reassigns_a_key_to_a_named_successor() {
         && holder.status == "issued"));
     let listed = team.authority.app().directory_view().unwrap();
     assert!(listed.devices.iter().any(|row| row.key_id == key && row.status == "inactive"));
+}
+
+/// The key ring that a removal wrote, beside a directory that still lists the PC: what a crash between the two leaves.
+fn cut_short(team: &mut Team) -> DeviceId {
+    let removed = team.hse_lead.app().device_id();
+    team.listed.serial = team.authority.app().directory_view().unwrap().serial;
+    sign_next(team.authority.app(), &mut team.listed);
+    assert!(is_active(team, removed));
+    removed
+}
+
+fn is_active(team: &Team, device_id: DeviceId) -> bool {
+    let listed = team.authority.app().directory_view().unwrap().devices;
+    listed.iter().any(|row| row.device_id == device_id.to_string() && row.status == "active")
+}
+
+#[test]
+fn uc_13_the_next_sync_ends_a_revoke_or_a_hand_over_that_was_cut_short() {
+    for successor in [None, Some("Successor")] {
+        let mut team = Team::enrolled();
+        let key = team.hse_lead.key_id.to_string();
+        let app = team.authority.app();
+        match successor {
+            None => app.revoke_key_view(&key).unwrap(),
+            Some(person) => app.reassign_key_view(&key, person).unwrap(),
+        };
+        let removed = cut_short(&mut team);
+        team.hse_lead.app().sync().unwrap();
+        assert!(is_active(&team, removed), "only the Authority's PC ends it");
+        team.authority.app().sync().unwrap();
+        assert!(!is_active(&team, removed), "{successor:?}");
+        let serial = team.authority.app().directory_view().unwrap().serial;
+        team.authority.app().sync().unwrap();
+        assert_eq!(team.authority.app().directory_view().unwrap().serial, serial, "once is enough");
+    }
+}
+
+#[test]
+fn uc_13_a_key_ring_that_the_lost_pc_left_in_the_folder_removes_nobody_by_itself() {
+    let mut team = Team::enrolled();
+    team.authority.app().revoke_key_view(&team.hse_lead.key_id.to_string()).unwrap();
+    let listed_again = cut_short(&mut team);
+    let successor = successor_after_loss(&mut team);
+    successor.app().key_ring_view().unwrap();
+    successor.app().sync().unwrap();
+    let listed = successor.app().directory_view().unwrap().devices;
+    assert!(
+        listed.iter().any(|row| row.device_id == listed_again.to_string() && row.status == "active"),
+        "the thief with the lost PC can write such a file, so only a person acts on it"
+    );
 }
 
 #[test]
@@ -977,7 +1270,7 @@ fn uc_13_a_replacement_authority_pc_lists_itself_with_the_recovery_kit() {
 }
 
 #[test]
-fn uc_13_a_replacement_authority_pc_needs_its_own_extended_licence_to_list_a_sixth_key() {
+fn uc_13_a_replacement_authority_pc_lists_six_keys_without_a_licence_and_needs_one_for_a_seventh() {
     let team = Team::enrolled();
     let authority = team.authority.app();
     let entropy = SeededEntropy::new(77);
@@ -1013,8 +1306,28 @@ fn uc_13_a_replacement_authority_pc_needs_its_own_extended_licence_to_list_a_six
         Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
     let first = team.kit[0].to_printable();
     let second = team.kit[2].to_printable();
-    let refused = successor.app().replace_authority_pc_view(&directory, &old_code, &first, &second);
-    assert!(refused.is_err(), "a replacement PC with no Extended licence must not sign a sixth active key");
+    successor.app().replace_authority_pc_view(&directory, &old_code, &first, &second).unwrap();
+    let active = || {
+        let listed = successor.app().directory_view().unwrap().devices;
+        listed.iter().filter(|row| row.status == "active").map(|row| row.device_id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(active().len(), 6, "an organisation keeps the keys it has when it loses the PC with the licence");
+    assert!(active().contains(&successor.app().device_id().to_string()));
+
+    let seventh = Pc::new(team.root.path(), "seventh-lead", id(11), Role::DepartmentLead, &team.workpack_dir, 11);
+    let public = seventh.app().this_pc().unwrap();
+    let add = || {
+        let (keys, code) = (&public.public_keys, &public.fingerprint_code);
+        successor.app().add_directory_device_view(
+            keys,
+            Some(&id::<KeyId>(11).to_string()),
+            None,
+            "department_lead",
+            code,
+        )
+    };
+    assert_eq!(add().unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(active().len(), 6);
     let successor_licence = Licence {
         licence_id: id::<kotev_domain::ids::Uuid7>(502).into(),
         org_id: id(5),
@@ -1025,11 +1338,10 @@ fn uc_13_a_replacement_authority_pc_needs_its_own_extended_licence_to_list_a_six
     };
     let successor_signed = issue(&successor_licence, &vendor).unwrap();
     successor.app().install_licence(&successor_signed, &vendor.verifying_key()).unwrap().unwrap();
-    successor.app().replace_authority_pc_view(&directory, &old_code, &first, &second).unwrap();
-    let listed = successor.app().directory_view().unwrap();
-    let successor_id = successor.app().device_id().to_string();
-    assert!(listed.devices.iter().any(|row| row.device_id == successor_id && row.status == "active"));
-    assert_eq!(listed.devices.iter().filter(|row| row.status == "active").count(), 6);
+    add().unwrap();
+    assert_eq!(active().len(), 7);
+    successor.app().mark_directory_inactive_view(seventh.app().device_id()).unwrap();
+    assert_eq!(active().len(), 6);
 }
 
 #[test]

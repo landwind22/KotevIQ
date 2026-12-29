@@ -14,6 +14,7 @@ use std::time::Duration;
 use kotev_app::ports::{ObjectKind, ObjectName, WorkPackStore as _};
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
+use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::vault::KeyVault as _;
 use kotev_crypto::{ContentKey, ContentKeyId, names, rotation};
 use kotev_domain::event::{DocumentAdded, EventBody};
@@ -169,6 +170,25 @@ fn adr_0050_a_later_key_the_counted_rotation_does_not_commit_to_does_not_block_t
 }
 
 #[test]
+fn adr_0085_the_authoritys_pc_replaces_a_recovery_grant_and_nobody_else_does() {
+    let (team, _server) = tender_on_server();
+    let wp = team.workpack_id();
+    let (authority, hse) = (team.peer(team.world.authority), team.peer(team.world.hse_lead));
+    let slot = ObjectName::recovery_grant(1);
+    let old = authority.sync.transport.get(wp, &slot).unwrap();
+    assert_eq!(hse.sync.transport.destroy(wp, &slot, &old), Err(NOT_AUTHORISED));
+
+    let key = authority.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
+    let next_kit = RecoveryKey::generate(&SeededEntropy::new(77)).unwrap().public().unwrap();
+    let to_the_kit = GrantTo::Recovery(&next_kit);
+    let new = grant::issue(&key, to_the_kit, &authority.identity, None, team.entropy.as_ref()).unwrap();
+    assert_eq!(authority.sync.transport.put(wp, &slot, &new.bytes), Err(SERVER_CONFLICT));
+    assert_eq!(authority.sync.transport.destroy(wp, &slot, &old), Ok(()));
+    assert_eq!(authority.sync.transport.put(wp, &slot, &new.bytes), Ok(()));
+    assert_eq!(hse.sync.transport.get(wp, &slot), Ok(new.bytes));
+}
+
+#[test]
 fn adr_0050_only_the_pc_a_grant_is_sealed_to_sets_it_aside_and_only_the_bytes_it_saw() {
     let (team, _server) = tender_on_server();
     let wp = team.workpack_id();
@@ -180,7 +200,10 @@ fn adr_0050_only_the_pc_a_grant_is_sealed_to_sets_it_aside_and_only_the_bytes_it
     assert!(stored.iter().any(|(name, _)| matches!(name.kind(), Some(ObjectKind::Directory { .. }))));
     for pc in team.peers.values() {
         for (name, bytes) in &stored {
-            if name.kind() != Some(ObjectKind::KeyGrant { epoch: 1, device_id: pc.device_id() }) {
+            let own_slot = name.kind() == Some(ObjectKind::KeyGrant { epoch: 1, device_id: pc.device_id() });
+            let the_kits = matches!(name.kind(), Some(ObjectKind::RecoveryGrant { .. }));
+            let may = own_slot || the_kits && pc.device_id() == authority.device_id();
+            if !may {
                 let refused = pc.sync.transport.set_aside(wp, name, bytes);
                 assert_eq!(refused, Err(NOT_AUTHORISED), "{} sets aside {}", pc.key_id, name.as_str());
             }

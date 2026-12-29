@@ -373,6 +373,10 @@ describe("the isolation hook", () => {
         },
       },
       {
+        cmd: "next_recovery_kit",
+        payload: { firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" },
+      },
+      {
         cmd: "change_recovery_kit",
         payload: { firstShare: "AAAAA-BBBBB-CCCCC-DDDDD", secondShare: "EEEEE-FFFFF-GGGGG-HHHHH" },
       },
@@ -656,6 +660,14 @@ describe("the isolation hook", () => {
           firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
           secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
           path: "/home/lead/directory.json",
+        },
+      },
+      {
+        cmd: "next_recovery_kit",
+        payload: {
+          firstShare: "AAAAA-BBBBB-CCCCC-DDDDD",
+          secondShare: "EEEEE-FFFFF-GGGGG-HHHHH",
+          path: "/tmp",
         },
       },
       {

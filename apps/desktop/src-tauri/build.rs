@@ -94,6 +94,7 @@ const COMMANDS: &[&str] = &[
     "set_section_owners",
     "join_workpack",
     "recover_keys",
+    "next_recovery_kit",
     "change_recovery_kit",
     "rewrite_recovery_grants",
     "take_over_proposal",

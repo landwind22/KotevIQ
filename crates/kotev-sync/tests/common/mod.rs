@@ -81,6 +81,10 @@ impl<T: Transport> Transport for Flaky<T> {
     fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
         self.inner.get(workpack_id, name)
     }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.inner.destroy(workpack_id, name, seen)
+    }
 }
 
 /// A transport that counts the reads of each name.
@@ -116,6 +120,10 @@ impl<T: Transport> Transport for Counted<T> {
 
     fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         self.inner.set_aside(workpack_id, name, seen)
+    }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.inner.destroy(workpack_id, name, seen)
     }
 }
 
@@ -263,6 +271,7 @@ impl Team {
             serial: 0,
             recovery_public: recovery.public().unwrap(),
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: vec![],
         };
         let world_workpack = world.workpack_id;

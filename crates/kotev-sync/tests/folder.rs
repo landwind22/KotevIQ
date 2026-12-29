@@ -147,6 +147,25 @@ fn c_19_a_hostile_listed_name_or_link_cannot_reach_outside_the_folder() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 2, "nothing was written outside");
 }
 
+#[test]
+fn adr_0085_a_destroyed_object_leaves_no_copy_and_other_bytes_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let (pack, name) = (WorkpackId::from_bytes([7; 32]), ObjectName::recovery_grant(1));
+    let files = || -> Vec<Vec<u8>> {
+        let keys = dir.path().join(pack.to_string()).join("keys");
+        std::fs::read_dir(keys).unwrap().map(|file| std::fs::read(file.unwrap().path()).unwrap()).collect()
+    };
+    folder.put(pack, &name, b"to the old kit").unwrap();
+    folder.set_aside(pack, &name, b"to the old kit").unwrap();
+    folder.put(pack, &name, b"to the old kit").unwrap();
+    assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()));
+    assert_eq!(files(), Vec::<Vec<u8>>::new(), "nor the copy that was set aside before");
+    folder.put(pack, &name, b"to the new kit").unwrap();
+    assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()), "again, for the bytes that are gone");
+    assert_eq!(files(), [b"to the new kit"]);
+}
+
 /// ADR-0048: a set-aside file is named by its bytes, so bytes set aside again, by this PC or
 /// another, leave one file, and two PCs never collide on a name.
 #[test]

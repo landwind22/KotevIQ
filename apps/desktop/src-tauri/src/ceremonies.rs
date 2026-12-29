@@ -12,7 +12,7 @@ use kotev_crypto::Framed;
 use kotev_crypto::directory::{
     self, DeviceStatus, Directory, DirectoryEntry, MAX_DIRECTORY_BYTES, RecoveryChange, VerifiedDirectory,
 };
-use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
+use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare};
 use kotev_crypto::signature::Signature;
 use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
 use kotev_domain::org::{KeyHolder, KeyRing, KeyStatus, Package, Role};
@@ -26,7 +26,7 @@ const KEY_RING_ACCEPTED: &str = "key-ring.accepted";
 pub(crate) const REVOKED_KEYS_FILE: &str = "revoked-keys.json";
 const REVOKED_KEYS_PURPOSE: &str = "KotevIQ/revoked-keys/v1";
 
-use crate::app::{App, keep_code, keep_from_code};
+use crate::app::{App, keep_code, keep_from_code, with_key_of};
 use crate::error::{CommandError, ErrorCode};
 
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -54,15 +54,14 @@ pub struct CeremonyAck {
     pub event_id: String,
 }
 
-/// The three printed shares of a new recovery kit, and whether every recovery grant was rewritten.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NewRecoveryKitView {
-    pub shares: Vec<String>,
-    pub grants_rewritten: bool,
-}
-
 fn parse_share(text: &str) -> Result<RecoveryShare, CommandError> {
     RecoveryShare::parse(text).map_err(|_| CODE_MISTYPED)
+}
+
+fn earlier_changes(directory: &VerifiedDirectory) -> Vec<RecoveryChange> {
+    let mut changes = directory.recovery_changes();
+    changes.pop();
+    changes
 }
 
 fn parse_devices(ids: &[String]) -> Result<BTreeSet<DeviceId>, CommandError> {
@@ -79,16 +78,40 @@ fn directory_read_aloud(signed: &[u8], code: &str) -> Result<VerifiedDirectory, 
     directory::verify(signed, &authority, 0).map_err(refused)
 }
 
-/// The three printed shares of a new organisation's recovery kit.
+/// The three shares of a recovery kit that is made and not yet in force, for paper.
 #[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct FirstRecoveryKitView {
+pub struct RecoveryKitView {
+    /// Tells its sheets from those of another kit ([`RecoveryPublic::kit_code`]).
+    pub code: String,
     pub shares: Vec<String>,
 }
 
-impl std::fmt::Debug for FirstRecoveryKitView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("FirstRecoveryKitView(<redacted>)")
+impl RecoveryKitView {
+    fn of(kit: &RecoveryPublic, shares: &[RecoveryShare]) -> Self {
+        let shares = shares.iter().map(|share| share.to_printable().to_string()).collect();
+        Self { code: kit.kit_code(), shares }
     }
+}
+
+impl std::fmt::Debug for RecoveryKitView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RecoveryKitView(<redacted>)")
+    }
+}
+
+/// The kit in force, and whether every tender of this PC opens with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KitInForceView {
+    pub code: String,
+    pub every_tender: bool,
+}
+
+/// What this PC remembers of a kit that is on paper only, until two of its shares are typed back. No secret.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WaitingKit {
+    public: RecoveryPublic,
+    /// What two shares of the kit in force attested, for a kit that takes its place.
+    change: Option<RecoveryChange>,
 }
 
 impl App {
@@ -96,19 +119,29 @@ impl App {
     /// Authority to write down. Nothing is stored: this PC keeps only the kit's public half, in
     /// memory, until [`App::start_organisation_view`] is given two of the shares. Asking again
     /// makes another kit, and the one before it stops counting.
-    pub fn first_recovery_kit_view(&self) -> Result<FirstRecoveryKitView, CommandError> {
+    pub fn first_recovery_kit_view(&self) -> Result<RecoveryKitView, CommandError> {
         self.refuse_when_enrolled()?;
         let key = RecoveryKey::generate(self.entropy.as_ref())?;
         let shares = key.split(self.entropy.as_ref())?;
-        *self.lock_first_kit() = Some(key.public()?);
-        Ok(FirstRecoveryKitView { shares: shares.iter().map(|share| share.to_printable().to_string()).collect() })
+        let public = key.public()?;
+        *self.lock_waiting_kit() = Some(WaitingKit { public, change: None });
+        Ok(RecoveryKitView::of(&public, &shares))
+    }
+
+    /// The waiting kit, once two of its shares are typed back. That proves that it is on paper before anything
+    /// depends on it, because it can never be shown again.
+    fn proven_kit(&self, first_share: &str, second_share: &str) -> Result<WaitingKit, CommandError> {
+        let first = parse_share(first_share)?;
+        let second = parse_share(second_share)?;
+        // A restart forgets the kit. Shares of a kit this PC no longer knows prove nothing.
+        let kit = (*self.lock_waiting_kit()).ok_or(CommandError::new(ErrorCode::NotFound))?;
+        with_key_of(&[kit.public], &first, &second, |_| Ok(()))
+            .map_err(|_| CommandError::new(ErrorCode::CodeMismatch))?;
+        Ok(kit)
     }
 
     /// Starts an organisation with this PC as its Authority: signs its first device directory and
-    /// pins this PC's own key (ADR-0060).
-    ///
-    /// Two shares typed back from the kit come first. After this call a lost kit cannot be made
-    /// again, so the kit has to be proven to be on paper before anything depends on it.
+    /// pins this PC's own key (ADR-0060). Two shares typed back from the kit come first.
     pub fn start_organisation_view(
         &self,
         person: &str,
@@ -119,18 +152,14 @@ impl App {
         if person.trim().is_empty() {
             return Err(INVALID);
         }
-        let first = parse_share(first_share)?;
-        let second = parse_share(second_share)?;
-        // A restart forgets the kit. Shares of a kit this PC no longer knows prove nothing.
-        let recovery_public = (*self.lock_first_kit()).ok_or(CommandError::new(ErrorCode::NotFound))?;
-        RecoveryKey::recover_listed(&first, &second, &recovery_public)
-            .map_err(|_| CommandError::new(ErrorCode::CodeMismatch))?;
+        let kit = self.proven_kit(first_share, second_share)?;
         let key_id = KeyId::from(self.ids.next());
         let listed = Directory {
             org_id: self.ids.next().into(),
             serial: 1,
-            recovery_public,
+            recovery_public: kit.public,
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: vec![DirectoryEntry {
                 device: self.device_public()?,
                 key_id,
@@ -139,7 +168,7 @@ impl App {
             }],
         };
         self.sign_directory(&listed, self.package_for_signing()?)?;
-        *self.lock_first_kit() = None;
+        *self.lock_waiting_kit() = None;
         // The organisation exists from here on, so a name that cannot be saved is no failure of
         // this call. The Authority can name the key again under People and PCs.
         let _ = self.rename_key_view(&key_id.to_string(), person);
@@ -165,7 +194,7 @@ impl App {
         let verified = directory_read_aloud(old_directory, old_code)?;
         let first = parse_share(first_share)?;
         let second = parse_share(second_share)?;
-        RecoveryKey::recover_listed(&first, &second, &verified.recovery_public()).map_err(|_| CODE_MISTYPED)?;
+        with_key_of(&[verified.recovery_public()], &first, &second, |_| Ok(())).map_err(|_| CODE_MISTYPED)?;
         let Some(authority) = verified
             .entries()
             .iter()
@@ -193,59 +222,79 @@ impl App {
             serial: verified.serial().saturating_add(1),
             recovery_public: verified.recovery_public(),
             recovery_change: verified.recovery_change(),
+            earlier_recovery_changes: earlier_changes(&verified),
             devices,
         };
-        let signed = self.sign_directory(&next, self.package_for_signing()?).map_err(CommandError::from)?;
+        let signed = self.sign_directory(&next, self.package_to_list(verified.entries(), &next.devices)?)?;
         Ok(SignedDirectoryView { serial: next.serial, signed })
     }
 
-    /// UC-13: replace the recovery kit when two shares of the current kit attest the change.
-    pub fn change_recovery_kit_view(
+    /// UC-13: makes the kit that will take the place of the one in force, once two shares of that one attest it.
+    /// Nothing changes until [`App::change_recovery_kit_view`] is given two of the new shares: a PC that stops
+    /// before then leaves the old kit in force.
+    pub fn next_recovery_kit_view(
         &self,
         first_share: &str,
         second_share: &str,
-    ) -> Result<NewRecoveryKitView, CommandError> {
+    ) -> Result<RecoveryKitView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
         let first = parse_share(first_share)?;
         let second = parse_share(second_share)?;
         let current = self.org.current()?;
-        RecoveryKey::recover_listed(&first, &second, &current.recovery_public()).map_err(|_| CODE_MISTYPED)?;
-        let package = self.package_for_signing()?;
-        let (shares, grants_rewritten) = self.with_recovery_key(&first, &second, |old| {
+        with_key_of(&[current.recovery_public()], &first, &second, |_| Ok(())).map_err(|_| CODE_MISTYPED)?;
+        let (kit, shares) = self.with_recovery_key(&first, &second, |old| {
             let previous = old.public()?;
-            let next_key = RecoveryKey::generate(self.entropy.as_ref())?;
-            let next = next_key.public()?;
-            let shares = next_key.split(self.entropy.as_ref())?;
-            let listed = Directory {
-                org_id: current.org_id(),
-                serial: current.serial().saturating_add(1),
-                recovery_public: next,
-                recovery_change: Some(RecoveryChange {
-                    previous,
-                    signature: old.attest_key_change(current.org_id(), &previous, &next),
-                }),
-                devices: current.entries().to_vec(),
-            };
-            self.sign_directory(&listed, package)?;
-            let rewritten = self.sync().is_ok() && self.rewrite_held_recovery_grants().is_ok();
-            Ok((shares, rewritten))
+            let key = RecoveryKey::generate(self.entropy.as_ref())?;
+            let public = key.public()?;
+            let signature = old.attest_key_change(current.org_id(), &previous, &public);
+            let change = Some(RecoveryChange { previous, signature });
+            Ok((WaitingKit { public, change }, key.split(self.entropy.as_ref())?))
         })?;
-        Ok(NewRecoveryKitView {
-            shares: shares.iter().map(|share| share.to_printable().to_string()).collect(),
-            grants_rewritten,
-        })
+        *self.lock_waiting_kit() = Some(kit);
+        Ok(RecoveryKitView::of(&kit.public, &shares))
     }
 
-    /// Rewrites recovery grants to the recovery key now listed, without issuing another kit.
-    pub fn rewrite_recovery_grants_view(&self) -> Result<bool, CommandError> {
+    /// UC-13: puts the waiting kit in force, once two of its shares are typed back from paper (ADR-0085). Each sync
+    /// moves the tenders that are left, and until then those need the old kit.
+    pub fn change_recovery_kit_view(
+        &self,
+        first_share: &str,
+        second_share: &str,
+    ) -> Result<KitInForceView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
+        let kit = self.proven_kit(first_share, second_share)?;
+        // An earlier try can have put it in force before something else failed.
+        if self.org.current()?.recovery_public() != kit.public {
+            self.change_list(|listed| {
+                // A kit that another change overtook was attested by a kit that is no longer in force.
+                let change = kit.change.filter(|change| change.previous == listed.recovery_public);
+                let change = change.ok_or(CommandError::new(ErrorCode::NotFound))?;
+                listed.earlier_recovery_changes.extend(listed.recovery_change.replace(change));
+                listed.recovery_public = kit.public;
+                self.every_tender_waits_for_the_kit().map_err(CommandError::from)
+            })?;
+        }
+        *self.lock_waiting_kit() = None;
+        self.kit_in_force_after_a_sync()
+    }
+
+    fn kit_in_force_after_a_sync(&self) -> Result<KitInForceView, CommandError> {
         let _ = self.sync();
-        self.rewrite_held_recovery_grants()?;
-        Ok(true)
+        let every_tender = self.lock_local()?.waits_for_the_kit.is_empty();
+        Ok(KitInForceView { code: self.org.current()?.recovery_public().kit_code(), every_tender })
+    }
+
+    /// Rewrites the recovery grants of every tender to the recovery key now listed, without another kit.
+    pub fn rewrite_recovery_grants_view(&self) -> Result<KitInForceView, CommandError> {
+        if !self.actor()?.is_authority() {
+            return Err(NOT_ALLOWED);
+        }
+        self.every_tender_waits_for_the_kit()?;
+        self.kit_in_force_after_a_sync()
     }
 
     /// UC-13: take the tender keys back with two printed shares and the last directory the
@@ -437,20 +486,21 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         self.refuse_a_new_key_past_the_package(key_id)?;
-        let mut listed = self.listed_directory()?;
-        for entry in &mut listed.devices {
-            if entry.key_id == key_id && entry.status == DeviceStatus::Active {
-                entry.status = DeviceStatus::Inactive;
-            }
-        }
-        listed.devices.push(DirectoryEntry { device, key_id, role, status: DeviceStatus::Active });
         // The address came from the PC that this one replaces. The new one leaves its own, whatever its clock says. A pass
         // that still knows the old PC must not write its address back.
         let turn = self.alert_addresses.lock().unwrap_or_else(PoisonError::into_inner);
         if key_id != actor.key_id {
             self.store.forget_notification_address(key_id)?;
         }
-        self.sign_listed(&listed)?;
+        self.change_list(|listed| {
+            for entry in &mut listed.devices {
+                if entry.key_id == key_id && entry.status == DeviceStatus::Active {
+                    entry.status = DeviceStatus::Inactive;
+                }
+            }
+            listed.devices.push(DirectoryEntry { device, key_id, role, status: DeviceStatus::Active });
+            Ok(())
+        })?;
         drop(turn);
         if let Some(person) = person {
             self.rename_key_view(&key_id.to_string(), person)?;
@@ -463,13 +513,14 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let mut listed = self.listed_directory()?;
-        let entry = listed.devices.iter_mut().find(|entry| entry.device.device_id == device_id).ok_or(INVALID)?;
-        if entry.role == Role::Authority {
-            return Err(NOT_ALLOWED);
-        }
-        entry.status = DeviceStatus::Inactive;
-        self.sign_listed(&listed)?;
+        self.change_list(|listed| {
+            let entry = listed.devices.iter_mut().find(|entry| entry.device.device_id == device_id).ok_or(INVALID)?;
+            if entry.role == Role::Authority {
+                return Err(NOT_ALLOWED);
+            }
+            entry.status = DeviceStatus::Inactive;
+            Ok(())
+        })?;
         self.directory_view()
     }
 
@@ -478,9 +529,8 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let listed = self.listed_directory()?;
-        let signed = self.sign_listed(&listed)?;
-        Ok(SignedDirectoryView { serial: listed.serial.saturating_add(1), signed })
+        let (serial, signed) = self.change_list(|_| Ok(()))?;
+        Ok(SignedDirectoryView { serial, signed })
     }
 
     fn listed_directory(&self) -> Result<Directory, CommandError> {
@@ -490,14 +540,31 @@ impl App {
             serial: current.serial(),
             recovery_public: current.recovery_public(),
             recovery_change: current.recovery_change(),
+            earlier_recovery_changes: earlier_changes(&current),
             devices: current.entries().to_vec(),
         })
     }
 
-    fn sign_listed(&self, listed: &Directory) -> Result<Vec<u8>, CommandError> {
-        let mut next = listed.clone();
+    /// Signs the next directory, changed by `change`, and returns its serial and its bytes. One change at a time: each
+    /// starts from the directory in force, so two at once would sign the same serial and the last would undo the other.
+    fn change_list(
+        &self,
+        change: impl FnOnce(&mut Directory) -> Result<(), CommandError>,
+    ) -> Result<(u64, Vec<u8>), CommandError> {
+        let _turn = self.lock_directory_change();
+        let mut next = self.listed_directory()?;
+        change(&mut next)?;
         next.serial = next.serial.saturating_add(1);
-        self.sign_directory(&next, self.package_for_signing()?).map_err(CommandError::from)
+        let package = self.package_to_list(self.org.current()?.entries(), &next.devices)?;
+        Ok((next.serial, self.sign_directory(&next, package)?))
+    }
+
+    /// C-01 limits the keys an organisation adds. A list without one more active PC than the list `before` needs
+    /// no licence, so an organisation can replace its lost Authority PC, or stop using a PC, whatever became of
+    /// the licence.
+    fn package_to_list(&self, before: &[DirectoryEntry], next: &[DirectoryEntry]) -> Result<Package, CommandError> {
+        let active = |list: &[DirectoryEntry]| list.iter().filter(|e| e.status == DeviceStatus::Active).count();
+        if active(next) <= active(before) { Ok(Package::Extended) } else { self.package_for_signing() }
     }
 
     pub(crate) fn package_for_signing(&self) -> Result<Package, CommandError> {
@@ -545,15 +612,51 @@ impl App {
         let change = ring.revoke(key_id, self.clock.now()).map_err(CommandError::from)?;
         let removed = change.removed_device.or(self.listed_device_for_key(key_id)?);
         self.retire_listed_devices(&mut ring, key_id)?;
+        self.note_removals(key_id)?;
         // First, so that no failure after it leaves the address behind. If the key stays, the next pass reads it again.
         self.store.forget_notification_address(key_id)?;
         self.save_revoked_keys(&ring)?;
         self.save_key_ring(&ring)?;
-        if let Some(device_id) = removed {
-            self.mark_directory_inactive_if_active(device_id)?;
-        }
+        self.take_off_the_list()?;
         self.raise_key_change_alert("A person was removed");
         Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
+    }
+
+    /// Notes the PCs that leave with this key, before anything else changes. The key ring changes before the
+    /// directory does, so a crash between the two would leave them active in the directory.
+    fn note_removals(&self, key_id: KeyId) -> Result<(), CommandError> {
+        let leave = self.org.current()?;
+        let leave = leave.entries().iter().filter(|entry| entry.key_id == key_id).map(|entry| entry.device.device_id);
+        self.remember_removals(leave).map_err(CommandError::from)
+    }
+
+    /// Ends a revoke or a hand-over that was cut short. Each sync does this. It goes only by what a person did on this
+    /// PC: a new Authority PC takes over the lost one's key ring, and whoever has the lost PC can sign such a file.
+    pub(crate) fn finish_removals(&self) -> Result<(), CommandError> {
+        if self.actor()?.is_authority() && self.take_off_the_list()? {
+            self.raise_key_change_alert("A person was removed");
+        }
+        Ok(())
+    }
+
+    /// Marks each PC inactive that a person removed here. True when one was still active.
+    fn take_off_the_list(&self) -> Result<bool, CommandError> {
+        let removed = self.removals()?;
+        let still_active = |entry: &DirectoryEntry| {
+            entry.status == DeviceStatus::Active
+                && entry.role != Role::Authority
+                && removed.contains(&entry.device.device_id)
+        };
+        if !self.org.current()?.entries().iter().any(still_active) {
+            return Ok(false);
+        }
+        self.change_list(|listed| {
+            for entry in listed.devices.iter_mut().filter(|entry| still_active(entry)) {
+                entry.status = DeviceStatus::Inactive;
+            }
+            Ok(())
+        })?;
+        Ok(true)
     }
 
     /// UC-16: hand a key to a named successor. The old PC is marked inactive.
@@ -570,11 +673,10 @@ impl App {
         let change = ring.reassign(key_id, successor).map_err(CommandError::from)?;
         let removed = change.removed_device.or(self.listed_device_for_key(key_id)?);
         self.retire_listed_devices(&mut ring, key_id)?;
+        self.note_removals(key_id)?;
         self.store.forget_notification_address(key_id)?;
         self.save_key_ring(&ring)?;
-        if let Some(device_id) = removed {
-            self.mark_directory_inactive_if_active(device_id)?;
-        }
+        self.take_off_the_list()?;
         self.raise_key_change_alert("A key passed to someone else");
         Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
     }
@@ -705,7 +807,7 @@ impl App {
             return Ok(());
         }
         let live = ring.holders().filter(|holder| holder.status != KeyStatus::Revoked).count();
-        if live >= ring.package().key_limit() {
+        if live >= self.package_for_signing()?.key_limit() {
             return Err(CommandError::from(kotev_domain::DomainError::KeyLimitReached));
         }
         Ok(())
@@ -746,18 +848,6 @@ impl App {
             if entry.key_id == key_id {
                 ring.retire_device(entry.device.device_id, key_id);
             }
-        }
-        Ok(())
-    }
-
-    fn mark_directory_inactive_if_active(&self, device_id: DeviceId) -> Result<(), CommandError> {
-        let current = self.org.current().map_err(CommandError::from)?;
-        if current
-            .entries()
-            .iter()
-            .any(|entry| entry.device.device_id == device_id && entry.status == DeviceStatus::Active)
-        {
-            self.mark_directory_inactive_view(device_id)?;
         }
         Ok(())
     }

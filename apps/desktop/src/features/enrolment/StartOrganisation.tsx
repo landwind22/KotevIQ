@@ -1,13 +1,16 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
+import type { RecoveryKit } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { Button } from "../../shared/ui/button";
 import { CodeInput, Field, TextInput } from "../../shared/ui/field";
 import { InlineAlert } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
+import { RecoverySheets } from "../../shared/ui/recovery-sheets";
+import { useStepFocus } from "../../shared/ui/steps";
 
 type Step = "name" | "kit" | "prove";
 
@@ -22,19 +25,13 @@ export function StartOrganisation() {
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>("name");
   const [person, setPerson] = useState("");
-  const [kit, setKit] = useState<string[]>([]);
+  const [kit, setKit] = useState<RecoveryKit | null>(null);
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const errorId = useId();
   const refusedBy = problem === null ? undefined : errorId;
-  const top = useRef<HTMLDivElement>(null);
-  const shown = useRef(step);
-  useEffect(() => {
-    if (shown.current === step) return;
-    shown.current = step;
-    top.current?.focus();
-  }, [step]);
+  const top = useStepFocus(step);
   const go = (next: Step) => {
     setProblem(null);
     setStep(next);
@@ -42,8 +39,8 @@ export function StartOrganisation() {
 
   const makeKit = useMutation({
     mutationFn: () => api.firstRecoveryKit(),
-    onSuccess: ({ shares }) => {
-      setKit(shares);
+    onSuccess: (made) => {
+      setKit(made);
       go("kit");
     },
     onError: () => setProblem(t("enrol.start.failed")),
@@ -52,7 +49,7 @@ export function StartOrganisation() {
     mutationFn: () =>
       api.startOrganisation({ person: person.trim(), firstShare: first.trim(), secondShare: second.trim() }),
     onSuccess: () => {
-      setKit([]);
+      setKit(null);
       queryClient.removeQueries({ queryKey: ["session"] });
       return navigate({ to: "/" });
     },
@@ -61,7 +58,7 @@ export function StartOrganisation() {
       if (refused === "code_mistyped") setProblem(t("enrol.start.mistyped"));
       else if (refused === "code_mismatch") setProblem(t("enrol.start.mismatch"));
       else if (refused === "not_found") {
-        setKit([]);
+        setKit(null);
         setStep("name");
         setProblem(t("enrol.start.forgotten"));
       } else setProblem(t("enrol.start.failed"));
@@ -71,7 +68,7 @@ export function StartOrganisation() {
   const submitName = (event: FormEvent) => {
     event.preventDefault();
     if (person.trim() === "") setProblem(t("enrol.start.nameMissing"));
-    else if (kit.length > 0) go("kit");
+    else if (kit !== null) go("kit");
     else makeKit.mutate();
   };
   const submitProof = (event: FormEvent) => {
@@ -104,23 +101,11 @@ export function StartOrganisation() {
           </form>
         </Panel>
       )}
-      {step === "kit" && (
+      {step === "kit" && kit !== null && (
         <Panel title={t("enrol.start.kitTitle")}>
-          <p className="max-w-[var(--prose-measure)] text-sm print:hidden">{t("enrol.start.kitBody")}</p>
-          <ol className="flex flex-col gap-3">
-            {kit.map((share, index) => (
-              <li
-                key={share}
-                className="flex flex-col gap-1 border border-rule-strong bg-paper p-3 print:break-after-page print:border-0 print:last:break-after-auto"
-              >
-                <h3 className="font-semibold text-sm">{t("enrol.start.sheet", { n: index + 1 })}</h3>
-                <p className="wrap-anywhere font-mono text-lg tracking-wider">{share}</p>
-                <p className="text-ink-2 text-sm">{t("enrol.start.sheetUse")}</p>
-              </li>
-            ))}
-          </ol>
-          <div className="flex flex-wrap gap-3 print:hidden">
-            <Button onClick={() => window.print()}>{t("enrol.start.print")}</Button>
+          <p className="max-w-[var(--prose-measure)] text-sm">{t("enrol.start.kitBody")}</p>
+          <RecoverySheets kit={kit} />
+          <div className="flex flex-wrap gap-3">
             <Button onClick={() => go("prove")}>{t("enrol.start.kitDone")}</Button>
             <Button onClick={() => go("name")}>{t("enrol.start.back")}</Button>
           </div>

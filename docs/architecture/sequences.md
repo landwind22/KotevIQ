@@ -561,6 +561,10 @@ sequenceDiagram
 The server never opens a grant and holds no content key. It reads the clear fields it already
 checked and compares a hash.
 
+When the recovery kit changes, the Authority's PC takes each recovery grant out in the same way, with the hash of the
+bytes it saw, and stores one for the new kit. The server lets no other PC do this
+([ADR-0085](../adr/ADR-0085-a-new-recovery-kit-counts-only-once-it-is-on-paper-and-an-interrupted-key-change-ends-itself.md)).
+
 The server's rule is narrower than a PC's in one case. A PC keeps a later key that any active
 device granted to the Authority device's own slot. The server answers 403 to that grant, and the
 PC that sent it lists it as refused and goes on. So on the hosted Work Pack a new Authority PC

@@ -17,15 +17,17 @@ async function listedPcs(world: MemoryWorld) {
   return { authority: authority.device_id, hse: hse.device_id, directory: world.directory };
 }
 
-async function open({ world = sampleWorld(), title }: { world?: MemoryWorld; title: string }) {
+type Options = Omit<NonNullable<Parameters<typeof renderApp>[0]>, "path">;
+
+async function open({ title, ...options }: Options & { title: string }) {
   const user = userEvent.setup();
-  const { core } = await renderApp({ world, path: OPS });
+  const { core, history } = await renderApp({ path: OPS, ...options });
   const task = await openTask(user, title);
   const typeShares = async (first: string = SHARES[0], second: string = SHARES[1]) => {
     await user.type(task.getByLabelText("First printed share"), first);
     await user.type(task.getByLabelText("Second printed share"), second);
   };
-  return { user, core, task, typeShares };
+  return { user, core, history, task, typeShares };
 }
 
 /** Chooses a file. The form then skips its own check, because jsdom cannot see a file that user-event chose. */
@@ -171,44 +173,131 @@ describe("Keys and recovery", () => {
     expect(sent(core, "recover_keys")).toMatchObject({ oldCode: CODE, firstShare: SHARES[0], secondShare: SHARES[1] });
   });
 
+  it("uc_13_says_when_some_keys_did_not_come_back", async () => {
+    const { user, task, typeShares } = await open({
+      title: "Get back the keys of this tender",
+      around: (transport) => async (command, args) =>
+        command === "recover_keys" ? { epochs: [1], refused_count: 1 } : transport(command, args),
+    });
+    await chooseFile(user, task.getByLabelText("Last signed directory of the old PC"));
+    await user.type(task.getByLabelText("Code of the old Authority"), CODE);
+    await typeShares();
+    await user.click(task.getByRole("button", { name: "Get the keys back" }));
+    expect(await task.findByText(/try again with two sheets of the other kit/)).toBeTruthy();
+    expect(task.queryByText(/The keys are back/)).toBeNull();
+  });
+
+  const SHEETS = ["AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK"] as const;
+
+  /** Makes the new kit and goes on to typing two of its sheets back. */
+  async function newKit(running: Awaited<ReturnType<typeof open>>) {
+    const { user, task, typeShares } = running;
+    await typeShares();
+    await user.click(task.getByRole("button", { name: "Make a new kit" }));
+    await user.click(await task.findByRole("button", { name: "I have the three new sheets" }));
+  }
+
   it("uc_13_says_when_the_disk_refused_to_keep_a_change_of_kit", async () => {
-    const user = userEvent.setup();
-    const { history } = await renderApp({
-      path: OPS,
+    const running = await open({
+      title: "Change the recovery kit",
       around: (transport) => async (command, args) => {
         if (command === "change_recovery_kit") throw { code: "denied", message: "" };
         return transport(command, args);
       },
     });
-    const task = await openTask(user, "Change the recovery kit");
-    await user.type(task.getByLabelText("First printed share"), SHARES[0]);
-    await user.type(task.getByLabelText("Second printed share"), SHARES[1]);
-    await user.click(task.getByRole("button", { name: "Make a new kit" }));
-    await answer(user, "Make a new kit");
+    const { user, task, typeShares, history } = running;
+    await newKit(running);
+    await typeShares(...SHEETS);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
     expect(await task.findByText(/could not save this on this PC/)).toBeTruthy();
     expect(history.location.pathname).toBe(OPS);
   });
 
-  it("uc_13_shows_three_new_shares_after_a_change_of_kit_and_refuses_a_mistyped_one", async () => {
+  it("uc_13_a_new_kit_is_used_only_after_two_of_its_sheets_are_typed_back", async () => {
     const { user, core, task, typeShares } = await open({ title: "Change the recovery kit" });
     await typeShares("short", "also");
     await user.click(task.getByRole("button", { name: "Make a new kit" }));
-    await answer(user, "Make a new kit");
     expect(await task.findByText(/typing error/)).toBeTruthy();
-    expect(task.queryByText("New share 1")).toBeNull();
 
     await user.clear(task.getByLabelText("First printed share"));
     await user.clear(task.getByLabelText("Second printed share"));
     await typeShares();
     await user.click(task.getByRole("button", { name: "Make a new kit" }));
-    await answer(user, "Make a new kit");
-    expect(await task.findByText(/Print or write down the three new shares now/)).toBeTruthy();
-    expect(task.queryByText(/typing error/)).toBeNull();
-    expect(task.getByText("New share 1").nextElementSibling?.textContent).toBe("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE");
-    expect(task.getByText("New share 3")).toBeTruthy();
-    await user.click(task.getByRole("button", { name: "Finish the change of kit" }));
-    expect(await task.findByText("Every tender on this PC now uses the new kit.")).toBeTruthy();
-    expect(core.calls.some((call) => call.command === "rewrite_recovery_grants")).toBe(true);
+    expect(await task.findByRole("heading", { name: "KotevIQ recovery sheet 3 of 3" })).toBeTruthy();
+    expect(task.getByText(SHEETS[0])).toBeTruthy();
+    expect(task.getAllByText("Kit 7K3QF")).toHaveLength(3);
+    expect(task.getByText(/Keep the old sheets until the change is finished/)).toBeTruthy();
+    expect(sent(core, "change_recovery_kit")).toBeUndefined();
+
+    await user.click(task.getByRole("button", { name: "I have the three new sheets" }));
+    expect(task.queryByText(SHEETS[0])).toBeNull();
+    await typeShares(SHEETS[0], SHEETS[0]);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/These are not two different sheets of this kit/)).toBeTruthy();
+    await user.click(task.getByRole("button", { name: "Show the sheets again" }));
+    expect(task.getByText(SHEETS[1])).toBeTruthy();
+    expect(task.queryByText(/These are not two different sheets/)).toBeNull();
+    await user.click(task.getByRole("button", { name: "I have the three new sheets" }));
+
+    await user.clear(task.getByLabelText("Second printed share"));
+    await user.type(task.getByLabelText("Second printed share"), SHEETS[1]);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/Kit 7K3QF is in use, and every tender on this PC opens with it/)).toBeTruthy();
+    expect(task.getByRole("button", { name: "Make a new kit" })).toBeTruthy();
+    expect(task.queryByText(SHEETS[0])).toBeNull();
+    expect(core.calls.filter((call) => call.command === "next_recovery_kit")).toHaveLength(2);
+  });
+
+  it("uc_13_says_to_keep_the_old_sheets_while_a_tender_still_needs_them", async () => {
+    const world = sampleWorld();
+    world.kitCannotReach = true;
+    const running = await open({ world, title: "Change the recovery kit" });
+    const { user, task, typeShares } = running;
+    await newKit(running);
+    await typeShares(...SHEETS);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/some tenders still open only with the old one. Keep the old sheets/)).toBeTruthy();
+    await user.click(task.getByRole("button", { name: "Check the kit in use" }));
+    expect(await task.findByText(/do not open with it yet, so keep the sheets of both kits/)).toBeTruthy();
+    delete world.kitCannotReach;
+    await user.click(task.getByRole("button", { name: "Check the kit in use" }));
+    expect(await task.findByText(/opens with kit 7K3QF. Keep the sheets that show this code/)).toBeTruthy();
+    expect(task.queryByText(/keep the sheets of both kits/)).toBeNull();
+    expect(task.queryByText(/Keep the old sheets for now/)).toBeNull();
+  });
+
+  it("uc_13_says_nothing_of_the_last_change_beside_the_sheets_of_the_next", async () => {
+    const running = await open({ title: "Change the recovery kit" });
+    const { user, task, typeShares } = running;
+    await newKit(running);
+    await typeShares(...SHEETS);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/destroy the sheets of the old kit/)).toBeTruthy();
+    await typeShares();
+    await user.click(task.getByRole("button", { name: "Make a new kit" }));
+    expect(await task.findByRole("heading", { name: "KotevIQ recovery sheet 1 of 3" })).toBeTruthy();
+    expect(task.queryByText(/destroy the sheets of the old kit/)).toBeNull();
+  });
+
+  /** The new kit is made and printed, and then the window is closed before two of its sheets are typed back. */
+  it("uc_13_the_check_names_the_kit_in_use_and_tells_nobody_to_destroy_a_sheet", async () => {
+    const { user, task } = await open({ title: "Change the recovery kit" });
+    await user.click(task.getByRole("button", { name: "Check the kit in use" }));
+    expect(await task.findByText(/opens with kit 4M9XD. Keep the sheets that show this code/)).toBeTruthy();
+    expect(task.queryByText(/destroy/i)).toBeNull();
+  });
+
+  it("uc_13_a_kit_that_a_restart_forgot_leaves_the_old_one_in_use", async () => {
+    const world = sampleWorld();
+    const running = await open({ world, title: "Change the recovery kit" });
+    const { user, task, typeShares } = running;
+    await newKit(running);
+    delete world.waitingKit;
+    await typeShares(...SHEETS);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/The old sheets still work, so keep them/)).toBeTruthy();
+    expect(task.getByRole("button", { name: "Make a new kit" })).toBeTruthy();
+    expect(task.getByLabelText<HTMLInputElement>("First printed share").value).toBe("");
   });
 
   it("fr_88_deletes_a_tender_early_only_after_the_confirmation_names_it", async () => {

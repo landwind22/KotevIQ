@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
-import type { AuthorityDesk, TakeOverProposal, TenderId } from "../../bindings/schema";
+import type { AuthorityDesk, RecoveryKit, TakeOverProposal, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatInstant, readWallTime, zoneCity } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
@@ -11,6 +11,8 @@ import { Disclosure } from "../../shared/ui/disclosure";
 import { CodeInput, Field, FileInput, TextInput } from "../../shared/ui/field";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
+import { RecoverySheets } from "../../shared/ui/recovery-sheets";
+import { useStepFocus } from "../../shared/ui/steps";
 import { type ListedPc, PcChecklist, PcPicker, splitIds, useListedPcs, usePcName } from "./pcs";
 import { RepeatedTime } from "./repeated-time";
 
@@ -46,23 +48,41 @@ function useProblemText(): (error: unknown) => string {
   };
 }
 
-/** One act of the core. `finish` clears what was typed and says what happened. */
-function useTask<Reply>(act: () => Promise<Reply>, finish: (reply: Reply) => string | null) {
+/** What an act came to. A problem is something the person still has to deal with. */
+interface Said {
+  notice: string | null;
+  problem: string | null;
+}
+const good = (notice: string | null): Said => ({ notice, problem: null });
+const bad = (problem: string): Said => ({ notice: null, problem });
+
+/**
+ * One act of the core. `finish` clears what was typed and says what happened. `refused` has its own words for some of
+ * the refusals.
+ */
+function useTask<Reply>(
+  act: () => Promise<Reply>,
+  finish: (reply: Reply) => string | null | Said,
+  refused: (code: string) => string | null = () => null,
+) {
   const problemText = useProblemText();
-  const [outcome, setOutcome] = useState<{ notice: string | null; problem: string | null }>({
-    notice: null,
-    problem: null,
-  });
+  const [outcome, setOutcome] = useState(good(null));
   const { mutate, isPending } = useMutation({
     mutationFn: act,
-    onMutate: () => setOutcome({ notice: null, problem: null }),
-    onSuccess: (reply) => setOutcome({ notice: finish(reply), problem: null }),
-    onError: (error) => setOutcome({ notice: null, problem: problemText(error) }),
+    onMutate: () => setOutcome(good(null)),
+    onSuccess: (reply) => {
+      const said = finish(reply);
+      setOutcome(typeof said === "object" && said !== null ? said : good(said));
+    },
+    onError: (error) => {
+      const own = error instanceof CoreRefusal ? refused(error.code) : null;
+      setOutcome(bad(own ?? problemText(error)));
+    },
   });
-  return { start: () => mutate(), pending: isPending, ...outcome };
+  return { start: () => mutate(), pending: isPending, clear: () => setOutcome(good(null)), ...outcome };
 }
 
-function Outcome({ notice, problem }: { notice: string | null; problem: string | null }) {
+function Outcome({ notice, problem }: Said) {
   return (
     <>
       <StatusRegion tone="go" message={notice} />
@@ -216,10 +236,12 @@ function RecoverKeysTask({ tenderId, onUpdated }: TaskProps) {
       const oldDirectory = await file.arrayBuffer();
       return api.recoverKeys({ tenderId, oldDirectory, oldCode: code.trim(), ...typed(shares) });
     },
-    () => {
+    ({ epochs, refused_count }) => {
       setShares(NO_SHARES);
       onUpdated();
-      return t("operations.keys.recover.done");
+      return epochs.length > 0 && refused_count === 0
+        ? t("operations.keys.recover.done")
+        : bad(t("operations.keys.recover.partly"));
     },
   );
   return (
@@ -419,61 +441,115 @@ function HandOverTask({ tenderId, onUpdated }: TaskProps) {
   );
 }
 
+/** The old kit stays in force until two sheets of the new one are typed back from paper (ADR-0085). */
 function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
   const { t } = useTranslation();
   const api = useApi();
+  const [step, setStep] = useState<"old" | "kit" | "prove">("old");
   const [shares, setShares] = useState(NO_SHARES);
-  const [printed, setPrinted] = useState<string[]>([]);
-  const [asking, setAsking] = useState(false);
+  const [kit, setKit] = useState<RecoveryKit | null>(null);
+  const top = useStepFocus(step);
+  const startAgain = () => {
+    setShares(NO_SHARES);
+    setKit(null);
+    setStep("old");
+  };
+  const make = useTask(
+    () => api.nextRecoveryKit(typed(shares)),
+    (next) => {
+      setShares(NO_SHARES);
+      setKit(next);
+      setStep("kit");
+      return null;
+    },
+  );
   const change = useTask(
     () => api.changeRecoveryKit(typed(shares)),
-    (kit) => {
-      setShares(NO_SHARES);
-      setPrinted(kit.shares);
+    ({ code, every_tender }) => {
+      startAgain();
       onUpdated();
-      return t(kit.grants_rewritten ? "operations.keys.kit.done" : "operations.keys.kit.doneUnfinished");
+      return every_tender
+        ? t("operations.keys.kit.done", { code })
+        : bad(t("operations.keys.kit.doneUnfinished", { code }));
+    },
+    (code) => {
+      if (code === "code_mismatch") return t("enrol.start.mismatch");
+      if (code !== "not_found") return null;
+      startAgain();
+      return t("operations.keys.kit.forgotten");
     },
   );
   const rewrite = useTask(
     () => api.rewriteRecoveryGrants(),
-    () => {
+    ({ code, every_tender }) => {
       onUpdated();
-      return t("operations.keys.kit.rewritten");
+      return every_tender
+        ? t("operations.keys.kit.rewritten", { code })
+        : bad(t("operations.keys.kit.notRewritten", { code }));
     },
   );
+  // Each act says which sheets to keep, so what an earlier one said must not stand beside it.
+  const only = (act: { start: () => void }) => () => {
+    for (const task of [make, change, rewrite]) task.clear();
+    act.start();
+  };
   return (
     <Disclosure title={t("operations.keys.kit.title")}>
-      <When>{t("operations.keys.kit.when")}</When>
-      <TaskForm onSubmit={() => setAsking(true)}>
-        <ShareFields shares={shares} onChange={setShares} />
-        <ConfirmSubmit
-          open={asking}
-          onClose={() => setAsking(false)}
-          title={t("operations.keys.kit.confirmTitle")}
-          body={t("operations.keys.kit.confirmBody")}
-          confirmLabel={t("operations.keys.kit.button")}
-          onConfirm={change.start}
-          disabled={change.pending}
-        >
-          {t("operations.keys.kit.button")}
-        </ConfirmSubmit>
-      </TaskForm>
-      <Outcome {...change} />
-      {printed.length > 0 && (
-        <dl className="flex flex-col gap-2 text-sm">
-          {printed.map((share, index) => (
-            <div key={share}>
-              <dt className="font-medium text-ink-2 text-xs">{t("operations.keys.kit.share", { n: index + 1 })}</dt>
-              <dd className="wrap-anywhere font-mono">{share}</dd>
+      <div ref={top} tabIndex={-1} className="flex flex-col gap-3 focus:outline-none">
+        {step === "old" && (
+          <>
+            <When>{t("operations.keys.kit.when")}</When>
+            <TaskForm onSubmit={only(make)}>
+              <ShareFields shares={shares} onChange={setShares} />
+              <Button type="submit" disabled={make.pending}>
+                {t("operations.keys.kit.button")}
+              </Button>
+            </TaskForm>
+            <Outcome {...make} />
+          </>
+        )}
+        {step === "kit" && kit !== null && (
+          <>
+            <When>{t("operations.keys.kit.kitBody")}</When>
+            <RecoverySheets kit={kit} />
+            <div className="flex flex-wrap gap-3">
+              <Button onClick={() => setStep("prove")}>{t("operations.keys.kit.kitDone")}</Button>
+              <Button onClick={startAgain}>{t("operations.keys.kit.keepOld")}</Button>
             </div>
-          ))}
-        </dl>
+          </>
+        )}
+        {step === "prove" && (
+          <>
+            <When>{t("operations.keys.kit.proveBody")}</When>
+            <TaskForm onSubmit={only(change)}>
+              <ShareFields shares={shares} onChange={setShares} />
+              <div className="flex flex-wrap gap-3">
+                <Button type="submit" disabled={change.pending}>
+                  {t("operations.keys.kit.proveSubmit")}
+                </Button>
+                <Button
+                  onClick={() => {
+                    change.clear();
+                    setStep("kit");
+                  }}
+                >
+                  {t("enrol.start.backToKit")}
+                </Button>
+              </div>
+            </TaskForm>
+          </>
+        )}
+        <Outcome {...change} />
+      </div>
+      {step === "old" && (
+        <>
+          <When>{t("operations.keys.kit.rewriteWhen")}</When>
+          <Button onClick={only(rewrite)} disabled={rewrite.pending}>
+            {t("operations.keys.kit.rewrite")}
+          </Button>
+          <Outcome {...rewrite} />
+        </>
       )}
-      <When>{t("operations.keys.kit.rewriteWhen")}</When>
-      <Button onClick={rewrite.start} disabled={rewrite.pending}>
-        {t("operations.keys.kit.rewrite")}
-      </Button>
-      <Outcome {...rewrite} />
     </Disclosure>
   );
 }

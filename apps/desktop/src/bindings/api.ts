@@ -31,7 +31,6 @@ import {
   type ExportFormat,
   FinalPolish,
   FingerprintCode,
-  FirstRecoveryKit,
   HandedOver,
   HeritageScope,
   HeritageSearch,
@@ -44,6 +43,7 @@ import {
   KeyChange,
   type KeyId,
   KeyRing,
+  KitInForce,
   LayoutCheck,
   LibraryInstall,
   Licence,
@@ -55,7 +55,6 @@ import {
   MissingItem,
   type MissingItemId,
   ModeBStatus,
-  NewRecoveryKit,
   NotificationRoutes,
   NotificationSettings,
   type OfferedPassage,
@@ -72,6 +71,7 @@ import {
   QualityLearning,
   ReadinessDetail,
   Recovered,
+  RecoveryKit,
   type ReleaseRule,
   type ReqId,
   type RequirementStatus,
@@ -141,7 +141,7 @@ export interface Api {
   pinAuthority(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
   confirmRepin(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
   /** Makes a recovery kit for an organisation this PC has not started yet. Each call makes another. */
-  firstRecoveryKit(): Promise<FirstRecoveryKit>;
+  firstRecoveryKit(): Promise<RecoveryKit>;
   /** Makes this PC the Authority of a new organisation, once two shares of its kit are typed back. */
   startOrganisation(args: { person: string; firstShare: string; secondShare: string }): Promise<void>;
   workPackPlace(): Promise<WorkPackPlace>;
@@ -363,8 +363,11 @@ export interface Api {
     firstShare: string;
     secondShare: string;
   }): Promise<Recovered>;
-  changeRecoveryKit(args: { firstShare: string; secondShare: string }): Promise<NewRecoveryKit>;
-  rewriteRecoveryGrants(): Promise<boolean>;
+  /** Makes the next kit with two shares of the one in force, and changes nothing yet. */
+  nextRecoveryKit(args: { firstShare: string; secondShare: string }): Promise<RecoveryKit>;
+  /** Puts the next kit in force with two of its own shares. */
+  changeRecoveryKit(args: { firstShare: string; secondShare: string }): Promise<KitInForce>;
+  rewriteRecoveryGrants(): Promise<KitInForce>;
   takeOverProposal(args: {
     tenderId: TenderId;
     lost: string;
@@ -499,7 +502,7 @@ export function createApi(raw: Transport): Api {
     myInAppAlerts: (args) => call(transport, InAppAlertList, "my_in_app_alerts", args),
     openSource: (args) => call(transport, SourcePage, "open_source", args),
     thisPc: () => call(transport, ThisPc, "this_pc"),
-    firstRecoveryKit: () => call(transport, FirstRecoveryKit, "first_recovery_kit"),
+    firstRecoveryKit: () => call(transport, RecoveryKit, "first_recovery_kit"),
     startOrganisation: async (args) => {
       await transport("start_organisation", args);
     },
@@ -589,8 +592,9 @@ export function createApi(raw: Transport): Api {
         firstShare: args.firstShare,
         secondShare: args.secondShare,
       }),
-    changeRecoveryKit: (args) => call(transport, NewRecoveryKit, "change_recovery_kit", args),
-    rewriteRecoveryGrants: () => call(transport, z.boolean(), "rewrite_recovery_grants"),
+    nextRecoveryKit: (args) => call(transport, RecoveryKit, "next_recovery_kit", args),
+    changeRecoveryKit: (args) => call(transport, KitInForce, "change_recovery_kit", args),
+    rewriteRecoveryGrants: () => call(transport, KitInForce, "rewrite_recovery_grants"),
     takeOverProposal: (args) => call(transport, TakeOverProposal, "take_over_proposal", args),
     takeOver: (args) => call(transport, CeremonyAck, "take_over", args),
     rotateKey: (args) => call(transport, CeremonyAck, "rotate_key", args),

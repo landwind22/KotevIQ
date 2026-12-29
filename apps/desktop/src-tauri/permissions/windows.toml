@@ -94,6 +94,7 @@ permissions = [
   "allow-set-section-owners",
   "allow-join-workpack",
   "allow-recover-keys",
+  "allow-next-recovery-kit",
   "allow-change-recovery-kit",
   "allow-rewrite-recovery-grants",
   "allow-take-over-proposal",

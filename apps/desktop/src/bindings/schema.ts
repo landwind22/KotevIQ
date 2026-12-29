@@ -1401,13 +1401,17 @@ export const Recovered = z.strictObject({
   refused_count: z.int().min(0),
 });
 
-export const NewRecoveryKit = z.strictObject({
+/** A kit that is made and not yet in force. The core shows it once. */
+export const RecoveryKit = z.strictObject({
+  /** Stands on each of its sheets, and tells them from the sheets of another kit. */
+  code: NonEmptyText,
   shares: z.array(NonEmptyText).length(3),
-  grants_rewritten: z.boolean(),
 });
 
-export const FirstRecoveryKit = z.strictObject({
-  shares: z.array(NonEmptyText).length(3),
+/** The kit in force, and whether every tender on this PC opens with it. */
+export const KitInForce = z.strictObject({
+  code: NonEmptyText,
+  every_tender: z.boolean(),
 });
 
 /** Where this PC keeps Work Packs. It carries the folder's name, never its path (C-19). */
@@ -1845,8 +1849,8 @@ export type LockAction = z.infer<typeof LockAction>;
 export type AppLockStatus = z.infer<typeof AppLockStatus>;
 export type HeritageScope = z.infer<typeof HeritageScope>;
 export type Recovered = z.infer<typeof Recovered>;
-export type NewRecoveryKit = z.infer<typeof NewRecoveryKit>;
-export type FirstRecoveryKit = z.infer<typeof FirstRecoveryKit>;
+export type RecoveryKit = z.infer<typeof RecoveryKit>;
+export type KitInForce = z.infer<typeof KitInForce>;
 export type WorkPackPlace = z.infer<typeof WorkPackPlace>;
 export type TakeOverProposal = z.infer<typeof TakeOverProposal>;
 export type CeremonyAck = z.infer<typeof CeremonyAck>;

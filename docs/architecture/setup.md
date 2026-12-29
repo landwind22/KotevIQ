@@ -62,7 +62,7 @@ A failed start says why on stderr and in a native message box
 |---|---|---|
 | `kotev.db` | The encrypted store: events, read models, content keys, the pinned Authority key, section files, reminders and the audit log. The [data model](data-model.md) lists its tables | `kotev-store` |
 | `settings.json` | The Work Pack folder `workpack_dir`, an optional hosted URL `workpack_url`, optional model URLs, an optional worker command, and `require_disk_encryption`. A file that does not parse is refused, never replaced | `Config::load_or_create`, then `App::use_work_pack_folder` when the person chooses the shared folder, or the operator who points the PC at the hosted API |
-| `local.json` | The Work Packs this PC takes part in, and when a sync last reached the Work Pack folder | `App` |
+| `local.json` | The Work Packs this PC takes part in, when a sync last reached the Work Pack folder, and which tenders a change of the recovery kit has not reached yet | `App` |
 | `key-ring.json` | The organisation key ring on the Authority PC. The same ring is also written, signed, into the shared Work Pack folder so a replacement Authority PC can read revoked keys | `App` |
 | `revoked-keys.json` | The revoked key IDs, signed by the Authority PC. A copy stays in the shared Work Pack folder so a rebuild can keep those keys revoked after both ring files are gone | `App` |
 | `key-ring.accepted` | A local mark that this Authority PC has already read the key ring. After that mark, a shared ring signed by an inactive Authority PC is ignored | `App` |
@@ -105,7 +105,7 @@ built from identifiers, never from user text (C-19).
 | `events/{event_id}.json` | One signed, encrypted event. Its name is the hash of its content | The PC that wrote the event. Any PC that holds it puts it back when it goes missing |
 | `objects/{version_id}.bin` | One sealed section version. Its name is the hash of its sealed bytes | The section's owner, before the event that publishes it |
 | `keys/{epoch}-{device_id}.json` | The content key of one epoch, sealed to one device | For epoch 1, the PC that created the tender or the Authority's PC. For a later epoch, the Authority's PC. Any other PC writes a later epoch's key to one slot only, the Authority's PC's own ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)) |
-| `keys/{epoch}-recovery.json` | The same key, sealed to the organisation's recovery key | For epoch 1, the PC that created the tender or the Authority's PC. For a later epoch, the Authority's PC only. After a kit change, the Authority's PC sets the old grant aside and writes a grant sealed to the new recovery key |
+| `keys/{epoch}-recovery.json` | The same key, sealed to the organisation's recovery key | For epoch 1, the PC that created the tender, until the Authority's PC makes its own (ADR-0085). For a later epoch, the Authority's PC only. After a kit change, the Authority's PC destroys the old grant and writes a grant sealed to the new recovery key |
 | `directory/{serial}.json` | One serial of the signed device directory | The Authority's PC. Any PC that holds it puts it back |
 | `key-ring.json` | The signed organisation key ring | The Authority's PC |
 | `revoked-keys.json` | The signed revoked key IDs | The Authority's PC |

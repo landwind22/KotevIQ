@@ -531,6 +531,13 @@ impl WorkPackSync {
         Ok((fold, contested))
     }
 
+    /// Whether this PC holds the key that the start of `epoch` commits to, and nothing contests that start.
+    pub fn holds_committed_key(&self, workpack_id: WorkpackId, epoch: u32) -> PortResult<bool> {
+        let Some(key) = self.vault.load(ContentKeyId { workpack_id, epoch })? else { return Ok(false) };
+        let (fold, contested) = self.fold_and_contests(workpack_id)?;
+        Ok(!contested.contains(&epoch) && fold.key_commitment(epoch) == Some(key.commitment()))
+    }
+
     /// F9: this PC, the sequencer, restored from a backup that lacks its last own event, which
     /// no PC and no folder holds any more, takes over from itself with the recovery key rebuilt
     /// from two shares, keeping the spine tip it holds. It is offered when
@@ -633,6 +640,12 @@ impl WorkPackSync {
             let (fold, contested) = self.fold_and_contests(workpack_id)?;
             let mut took = false;
             for epoch in epochs {
+                // This PC made the grant itself once it held the key, so the old directory no longer vouches for it.
+                let held = self.vault.load(ContentKeyId { workpack_id, epoch })?;
+                if held.is_some_and(|key| fold.key_commitment(epoch) == Some(key.commitment())) {
+                    recovered.epochs.push(epoch);
+                    continue;
+                }
                 let name = ObjectName::recovery_grant(epoch);
                 let kept = self
                     .transport
@@ -1048,7 +1061,10 @@ impl WorkPackSync {
     /// fill ([`Self::grant_held`]). The epochs are the first and each one a rotation this PC holds
     /// names, so an epoch a rotation skipped (ADR-0044) leaves no key behind it ungranted. The
     /// Authority's PC first sets aside each recovery grant that no device of its directory signed
-    /// for its slot: nothing else reads those until the day the recovery kit is needed.
+    /// for its slot: nothing else reads those until the day the recovery kit is needed. For the same
+    /// reason it makes each one itself when another PC did, once it holds the key that the start of
+    /// the epoch commits to. That PC may not have heard of the kit in force (ADR-0085). While the
+    /// start is contested, the other grant can be the one of the right key, so it stays.
     fn grant_again(
         &self,
         workpack_id: WorkpackId,
@@ -1067,6 +1083,12 @@ impl WorkPackSync {
                     match grant::verify(&bytes, &name, workpack_id, directory) {
                         Err(error) if DAMAGED_RECOVERY_GRANT.contains(&error) => {
                             self.transport.set_aside(workpack_id, &name, &bytes).map(|()| false)
+                        }
+                        Ok(meta)
+                            if meta.granted_by != self.identity.device_id()
+                                && self.holds_committed_key(workpack_id, meta.epoch)? =>
+                        {
+                            self.transport.destroy(workpack_id, &name, &bytes).map(|()| false)
                         }
                         _ => Ok(true),
                     }

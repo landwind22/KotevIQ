@@ -153,13 +153,33 @@ impl Transport for FolderTransport {
             read => read.map(|_| ())?,
         }
         // Named by the bytes, so the same bytes set aside twice, by this PC or another, leave one file.
-        let target = dir.join(format!(".set-aside.{}", Sha256Digest.sha256(seen).as_str()));
+        let target = dir.join(set_aside_name(seen));
         let moved = if target.exists() { fs::remove_file(&path) } else { fs::rename(&path, &target) };
         match moved {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             moved => moved.map_err(|_| FOLDER_UNAVAILABLE),
         }
     }
+
+    /// Deletes the file under its own name, since a crash would leave a renamed one for good. A copy that was set aside
+    /// before goes first, so a try that is cut short leaves the object listed and the next one ends it.
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        let (dir, path) = self.locate(workpack_id, name, false)?;
+        let delete = |path: &Path| match fs::remove_file(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(inside(&e)),
+            _ => Ok(()),
+        };
+        delete(&dir.join(set_aside_name(seen)))?;
+        match read_bounded(&path, limit(name)) {
+            Err(e) if e == OBJECT_MISSING => Ok(()),
+            Ok(stored) if stored != seen => Ok(()),
+            read => read.and_then(|_| delete(&path)),
+        }
+    }
+}
+
+fn set_aside_name(bytes: &[u8]) -> String {
+    format!(".set-aside.{}", Sha256Digest.sha256(bytes).as_str())
 }
 
 /// The largest file of each kind this build reads. Key grants are small JSON, bounded like envelopes.

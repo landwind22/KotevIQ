@@ -306,6 +306,10 @@ const ARGUMENTS = {
     firstShare: isShare,
     secondShare: isShare,
   },
+  next_recovery_kit: {
+    firstShare: isShare,
+    secondShare: isShare,
+  },
   change_recovery_kit: {
     firstShare: isShare,
     secondShare: isShare,

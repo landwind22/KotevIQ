@@ -14,7 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 use common::{Team, scripted};
-use kotev_app::ports::{ObjectName, Transport};
+use kotev_app::ports::{Digest as _, ObjectName, Transport};
+use kotev_crypto::Sha256Digest;
 use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
@@ -191,6 +192,13 @@ fn respond(
             reply(201, Vec::new())
         }
         ("GET", Some(held)) => reply(200, held.clone()),
+        ("DELETE", held) => {
+            let digest = held.map(|held| Sha256Digest.sha256(held));
+            if digest.is_some_and(|digest| query.strip_prefix("seen=") == Some(digest.as_str())) {
+                state.objects.remove(path);
+            }
+            reply(204, Vec::new())
+        }
         _ => reply(404, Vec::new()),
     }
 }

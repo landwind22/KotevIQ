@@ -27,8 +27,7 @@ use kotev_crypto::directory::{self, Directory, VerifiedDirectory};
 use kotev_crypto::enrolment::{self, Pinned, RePin};
 use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::object::seal_object_chunked;
-use kotev_crypto::recovery::RecoveryPublic;
-use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
+use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare, WRONG_FINGERPRINT};
 use kotev_crypto::{
     DeviceIdentity, DevicePublic, Entropy, KeyVault as _, OsEntropy, Sha256Digest, Sha256Names, VerifyingKey, envelope,
     readable,
@@ -56,13 +55,14 @@ use kotev_sectionalizer::{
 };
 use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
 use kotev_sync::hosted::HostedTransport;
-use kotev_sync::round::UNREACHABLE_AFTER_MS;
+use kotev_sync::round::{EPOCH_CONTESTED, UNREACHABLE_AFTER_MS};
 use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
 use kotev_worker_client::{WorkerClient, WorkerCommand};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_passcode};
+use crate::ceremonies::WaitingKit;
 use crate::diagnostics::Diagnostics;
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::error::{CommandError, ErrorCode};
@@ -308,6 +308,12 @@ pub(crate) struct LocalState {
     workpacks: BTreeSet<WorkpackId>,
     /// When a round last pushed and pulled without the Work Pack folder failing.
     last_synced_at: Option<UtcMillis>,
+    /// The Work Packs whose recovery grants a change of the recovery kit has not reached yet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) waits_for_the_kit: BTreeSet<WorkpackId>,
+    /// The PCs whose key a person revoked or handed over on this PC. Each stays inactive in the directory.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed_here: BTreeSet<DeviceId>,
 }
 
 /// Anyone who can write to the shared folder can make folders without a tender; this keeps them
@@ -422,7 +428,9 @@ pub struct App {
     last_clock_offset_ms: Mutex<Option<i64>>,
     last_sync_offline: Mutex<bool>,
     /// The public half of a recovery kit made on this PC for an organisation it has not started yet.
-    first_kit: Mutex<Option<RecoveryPublic>>,
+    waiting_kit: Mutex<Option<WaitingKit>>,
+    /// Held while the next directory is made and signed.
+    directory_change: Mutex<()>,
     passcode_lock: Mutex<AppLockState>,
     #[cfg(feature = "mode-b")]
     pub(crate) pending_mode_b_preview: Mutex<Option<crate::mode_b::PendingModeBPreview>>,
@@ -486,15 +494,11 @@ impl App {
         };
         let service = WorkPackService::new(deps, Bus::default());
         let settings = read_local_json::<Settings>(&config.data_dir.join(SETTINGS_FILE))?;
-        let hosted: Option<Arc<dyn Transport>> = match settings.as_ref().and_then(|s| s.workpack_url.as_deref()) {
-            Some(url) => Some(Arc::new(HostedTransport::new(
-                url,
-                identity.clone(),
-                platform.clock.clone(),
-                Duration::from_secs(30),
-            )?)),
-            None => None,
-        };
+        let hosted = settings
+            .as_ref()
+            .and_then(|s| s.workpack_url.as_deref())
+            .map(|url| HostedTransport::new(url, identity.clone(), platform.clock.clone(), Duration::from_secs(30)));
+        let hosted = hosted.transpose()?.map(|hosted| Arc::new(hosted) as Arc<dyn Transport>);
         let place = Arc::new(WorkPackPlace::new(config.workpack_dir.clone(), hosted));
         let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
         let generator_url = settings
@@ -558,7 +562,8 @@ impl App {
             last_pass: Mutex::default(),
             last_clock_offset_ms: Mutex::default(),
             last_sync_offline: Mutex::default(),
-            first_kit: Mutex::default(),
+            waiting_kit: Mutex::default(),
+            directory_change: Mutex::default(),
             passcode_lock: Mutex::new(lock_state),
             #[cfg(feature = "mode-b")]
             pending_mode_b_preview: Mutex::default(),
@@ -752,8 +757,13 @@ impl App {
     /// Each pull also puts back what the folder lost. After the pulls this PC writes each
     /// retention confirmation that has come due and pushes it, and measures its clock against
     /// the PCs that wrote in the last day (N-19).
+    ///
+    /// The Authority's PC also ends what a crash or an outage cut short: the removal of a PC, and
+    /// a change of the recovery kit (ADR-0085).
     pub fn sync(&self) -> Result<SyncReport, AppError> {
         let now = self.clock.now();
+        // First, so this sync carries the directory to the team. A failure waits for the next one.
+        let _ = self.finish_removals();
         let mut report = SyncReport { pushed: self.sync.push(), ..SyncReport::default() };
         report.offline = report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable);
         let remembered = self.lock_local()?.workpacks.clone();
@@ -802,6 +812,7 @@ impl App {
             }
         }
         drop(without_a_tender);
+        self.move_tenders_to_the_kit(&report.pulled)?;
         let held: Vec<WorkpackId> = self.lock_local()?.workpacks.iter().copied().collect();
         report.clock_offset_ms = self.service.clock_offset(&held, self.device_id())?;
         if self.confirm_due_shreds(report.pulled.keys().copied())? {
@@ -917,7 +928,8 @@ impl App {
     /// the recovery kit. `old_directory` is the last directory the lost PC signed, from the Work
     /// Pack or a team PC, and `old_code` the code of the Authority key a team PC has pinned, read
     /// aloud: a key is kept only from a grant that directory allows. The rebuilt recovery key
-    /// lives only for this call.
+    /// lives only for this call. Sheets of an earlier kit count too, because a tender that a change of the kit did
+    /// not reach opens only with them.
     pub fn recover_keys(
         &self,
         workpack_id: WorkpackId,
@@ -931,10 +943,16 @@ impl App {
             return Err(enrolment::CODE_MISMATCH.into());
         }
         let granted_under = directory::verify(old_directory, &old_authority, 0)?;
-        self.with_recovery_key(first, second, |recovery| {
+        let listed = self.org.current()?;
+        let mut kits = vec![listed.recovery_public()];
+        kits.extend(listed.recovery_changes().into_iter().rev().map(|change| change.previous));
+        with_key_of(&kits, first, second, |recovery| {
             // Held across the keys' arrival, so a sync under way cannot then record this folder.
             let mut without_a_tender = self.lock_without_a_tender()?;
             let recovered = self.sync.recover_keys(workpack_id, recovery, &granted_under)?;
+            if recovered.epochs.is_empty() && recovery.public()? != listed.recovery_public() {
+                return Err(WRONG_FINGERPRINT.into());
+            }
             without_a_tender.listings.remove(&workpack_id);
             Ok(recovered)
         })
@@ -1049,55 +1067,108 @@ impl App {
         Ok(anchor)
     }
 
-    /// The key is wiped when the ceremony ends, and so is the stack the ceremony ran on, where
-    /// the rebuild leaves copies of the key that nothing else wipes.
+    /// Runs `ceremony` with the key of the kit in force ([`with_key_of`]).
     pub(crate) fn with_recovery_key<T>(
         &self,
         first: &RecoveryShare,
         second: &RecoveryShare,
         ceremony: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
-        let done = self.recovery_ceremony(first, second, ceremony);
-        zeroize::zeroize_stack::<{ 64 * 1024 }>();
-        done
+        with_key_of(&[self.org.current()?.recovery_public()], first, second, ceremony)
     }
 
-    /// In a frame of its own below the caller's, so the wipe that follows can reach its copies.
-    #[inline(never)]
-    fn recovery_ceremony<T>(
-        &self,
-        first: &RecoveryShare,
-        second: &RecoveryShare,
-        ceremony: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
-    ) -> Result<T, AppError> {
-        let recovery = RecoveryKey::recover_listed(first, second, &self.org.current()?.recovery_public())?;
-        ceremony(&recovery)
+    /// Notes, before the kit changes, that every tender has to follow. A crash after that loses no tender.
+    pub(crate) fn every_tender_waits_for_the_kit(&self) -> PortResult<()> {
+        let mut local = self.lock_local()?;
+        let LocalState { workpacks, waits_for_the_kit, .. } = &mut *local;
+        waits_for_the_kit.clone_from(workpacks);
+        save_local(&self.data_dir, &local)
     }
 
-    /// Rewrites every held epoch's recovery grant to the recovery key the directory now lists.
-    /// A grant already in the slot is set aside first, because a taken name refuses different bytes.
-    pub(crate) fn rewrite_held_recovery_grants(&self) -> Result<(), AppError> {
-        let directory = self.org.current()?;
-        let recovery = directory.recovery_public();
-        for workpack_id in self.workpacks()? {
-            if self.store.shredded(workpack_id)?.is_some() {
+    /// The PCs that a person removed on this PC.
+    pub(crate) fn removals(&self) -> PortResult<BTreeSet<DeviceId>> {
+        Ok(self.lock_local()?.removed_here.clone())
+    }
+
+    pub(crate) fn remember_removals(&self, devices: impl Iterator<Item = DeviceId>) -> PortResult<()> {
+        let mut local = self.lock_local()?;
+        local.removed_here.extend(devices);
+        save_local(&self.data_dir, &local)
+    }
+
+    /// Moves each tender that waits for the kit, and that this sync could read, to the kit now in force.
+    fn move_tenders_to_the_kit(&self, pulled: &BTreeMap<WorkpackId, PullReport>) -> PortResult<()> {
+        let waiting = self.lock_local()?.waits_for_the_kit.clone();
+        if waiting.is_empty() || !self.actor()?.is_authority() {
+            return Ok(());
+        }
+        for workpack_id in waiting {
+            let moved_to = if self.store.shredded(workpack_id)?.is_some() {
+                None
+            } else if let Some(kit) =
+                pulled.get(&workpack_id).and_then(|_| self.rewrite_recovery_grants_of(workpack_id).ok())
+            {
+                Some(kit)
+            } else {
                 continue;
-            }
-            self.sync.pull(workpack_id)?;
-            let listed = self.sync.transport.list(workpack_id)?;
-            let mut epochs = BTreeSet::from([ContentKeyId::FIRST_EPOCH]);
-            for event in self.store.events_of_type(workpack_id, "KeyEpochRotated")? {
-                if let EventBody::KeyEpochRotated(rotated) = &event.payload.body {
-                    epochs.insert(rotated.new_epoch);
-                }
-            }
-            for epoch in epochs {
-                self.rewrite_one_recovery_grant(workpack_id, epoch, &listed, &directory, &recovery)?;
+            };
+            // Another change of the kit can come in between, and then the tender waits for that one.
+            let _turn = self.lock_directory_change();
+            if moved_to.is_none_or(|kit| self.org.current().is_ok_and(|listed| listed.recovery_public() == kit)) {
+                let mut local = self.lock_local()?;
+                local.waits_for_the_kit.remove(&workpack_id);
+                save_local(&self.data_dir, &local)?;
             }
         }
         Ok(())
     }
 
+    /// Rewrites each epoch's recovery grant to the recovery key the directory now lists, and returns that key. One
+    /// epoch that cannot be moved holds none of the others back.
+    fn rewrite_recovery_grants_of(&self, workpack_id: WorkpackId) -> Result<RecoveryPublic, AppError> {
+        let directory = self.org.current()?;
+        let recovery = directory.recovery_public();
+        let listed = self.sync.transport.list(workpack_id)?;
+        let fold = self.service.view(workpack_id)?;
+        let mut epochs = BTreeSet::from([ContentKeyId::FIRST_EPOCH]);
+        for event in self.store.events_of_type(workpack_id, "KeyEpochRotated")? {
+            if let EventBody::KeyEpochRotated(rotated) = &event.payload.body
+                && fold.key_commitment(rotated.new_epoch).is_some()
+            {
+                epochs.insert(rotated.new_epoch);
+            }
+        }
+        let mut moved = Ok(recovery);
+        // The old kit also opens a grant this PC made whose event it does not hold, after a restore. A grant of
+        // another PC for a key that no rotation names proves nothing, and must not hold the tender back. Nor does
+        // anything that is no grant at all, such as a folder or a huge file under the name of one.
+        for name in &listed {
+            let Some(ObjectKind::RecoveryGrant { epoch }) = name.kind() else { continue };
+            if epochs.contains(&epoch) {
+                continue;
+            }
+            match self.sync.transport.get(workpack_id, name) {
+                Ok(bytes) => {
+                    let made_here = grant::verify(&bytes, name, workpack_id, &directory)
+                        .is_ok_and(|meta| meta.granted_by == self.device_id());
+                    if made_here {
+                        epochs.insert(epoch);
+                    }
+                }
+                Err(error) if error.kind == PortErrorKind::Unavailable => moved = Err(error.into()),
+                Err(_) => {}
+            }
+        }
+        for epoch in epochs {
+            if let Err(error) = self.rewrite_one_recovery_grant(workpack_id, epoch, &listed, &directory, &recovery) {
+                moved = Err(error);
+            }
+        }
+        moved
+    }
+
+    /// A grant already in the slot is destroyed first, because a taken name refuses different bytes and because the
+    /// old kit opens it. A PC that stops between the two leaves an empty slot, which the next pull fills.
     fn rewrite_one_recovery_grant(
         &self,
         workpack_id: WorkpackId,
@@ -1117,13 +1188,19 @@ impl App {
             }
             return Ok(());
         };
-        let creation = existing
-            .as_ref()
-            .and_then(|bytes| grant::verify(bytes, &name, workpack_id, directory).ok().and_then(|meta| meta.creation));
-        if let Some(bytes) = existing {
-            self.sync.transport.set_aside(workpack_id, &name, &bytes)?;
+        let signed = existing.as_ref().and_then(|bytes| grant::verify(bytes, &name, workpack_id, directory).ok());
+        // While the start of an epoch is contested, the grant in the slot can be the only one of the right key. After a
+        // restore this PC can lack the event that names the key, and then its own grant is of the key it holds.
+        let made_here = signed.as_ref().is_some_and(|meta| meta.granted_by == self.device_id());
+        let unnamed = made_here && self.service.view(workpack_id)?.key_commitment(epoch).is_none();
+        if existing.is_some() && !unnamed && !self.sync.holds_committed_key(workpack_id, epoch)? {
+            return Err(EPOCH_CONTESTED.into());
         }
+        let creation = signed.and_then(|meta| meta.creation);
         let issued = grant::issue(&key, GrantTo::Recovery(recovery), &self.identity, creation, self.entropy.as_ref())?;
+        if let Some(bytes) = existing {
+            self.sync.transport.destroy(workpack_id, &name, &bytes)?;
+        }
         self.sync.transport.put(workpack_id, &issued.name, &issued.bytes)?;
         Ok(())
     }
@@ -1770,8 +1847,12 @@ impl App {
         self.last_pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn lock_first_kit(&self) -> MutexGuard<'_, Option<RecoveryPublic>> {
-        self.first_kit.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn lock_waiting_kit(&self) -> MutexGuard<'_, Option<WaitingKit>> {
+        self.waiting_kit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_directory_change(&self) -> MutexGuard<'_, ()> {
+        self.directory_change.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn lock_last_clock_offset(&self) -> MutexGuard<'_, Option<i64>> {
@@ -1821,13 +1902,53 @@ impl App {
         }
     }
 
+    /// The PC that opened the tender may not have heard of the last change of the kit, so the Authority's PC then
+    /// moves the tender to the kit in force.
     fn remember(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        // A change of the kit marks the tenders it knows and only then takes effect, so it must not fall in between.
+        let _turn = self.lock_directory_change();
+        let directory = self.org.current()?;
+        let follows_a_change =
+            directory.recovery_change().is_some() && directory.authority_device() == Some(self.identity.device_id());
         let mut local = self.lock_local()?;
         if local.workpacks.insert(workpack_id) {
+            if follows_a_change {
+                local.waits_for_the_kit.insert(workpack_id);
+            }
             save_local(&self.data_dir, &local)?;
         }
         Ok(())
     }
+}
+
+/// Runs `ceremony` with the key that two shares rebuild, when it is the key of one of `kits`. The key is wiped when
+/// the ceremony ends, and so is the stack that the rebuild ran on, where it leaves copies that nothing else wipes.
+pub(crate) fn with_key_of<T>(
+    kits: &[RecoveryPublic],
+    first: &RecoveryShare,
+    second: &RecoveryShare,
+    ceremony: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let done = recovery_ceremony(kits, first, second, ceremony);
+    zeroize::zeroize_stack::<{ 64 * 1024 }>();
+    done
+}
+
+/// In a frame of its own below the caller's, so the wipe that follows can reach its copies.
+#[inline(never)]
+fn recovery_ceremony<T>(
+    kits: &[RecoveryPublic],
+    first: &RecoveryShare,
+    second: &RecoveryShare,
+    ceremony: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    for kit in kits {
+        match RecoveryKey::recover_listed(first, second, kit) {
+            Err(error) if error == WRONG_FINGERPRINT => {}
+            rebuilt => return ceremony(&rebuilt?),
+        }
+    }
+    Err(WRONG_FINGERPRINT.into())
 }
 
 /// This PC's own-history record in the operating system's secret store, and the Work Packs

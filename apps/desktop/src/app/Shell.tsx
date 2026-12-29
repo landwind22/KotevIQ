@@ -399,7 +399,7 @@ function Nav() {
 export function Shell() {
   const { t } = useTranslation();
   return (
-    <div className="grid min-h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] md:grid-cols-[var(--shell-rail-w)_1fr] md:grid-rows-none">
+    <div className="grid min-h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] md:grid-cols-[var(--shell-rail-w)_1fr] md:grid-rows-none print:block">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[var(--z-skip)] focus:bg-sheet focus:p-2"

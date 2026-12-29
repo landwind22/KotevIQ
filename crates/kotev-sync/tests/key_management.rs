@@ -528,7 +528,8 @@ fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_
     // A recovery key from another kit opens nothing.
     let another = RecoveryKey::generate(team.entropy.as_ref()).unwrap();
     let empty_pc = team.new_pc(authority, id(302));
-    let nothing = empty_pc.sync.recover_keys(wp, &another, &old_directory).unwrap();
+    // The new PC has made the recovery grants anew, so its own directory is the one that lists their maker.
+    let nothing = empty_pc.sync.recover_keys(wp, &another, &new_pc.org.current().unwrap()).unwrap();
     assert_eq!(nothing.epochs, Vec::<u32>::new());
     assert_eq!(nothing.refused.iter().map(|(_, error)| *error).collect::<Vec<_>>(), vec![grant::SEALED_KEY; 3]);
     assert!(!empty_pc.holds_key(wp, 1));

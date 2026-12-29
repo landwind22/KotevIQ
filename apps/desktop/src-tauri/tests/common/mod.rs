@@ -229,6 +229,7 @@ impl Team {
             serial: 1,
             recovery_public: recovery.public().unwrap(),
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: [&authority, &bid_manager, &hse_lead, &finance_lead]
                 .iter()
                 .map(|pc| DirectoryEntry {

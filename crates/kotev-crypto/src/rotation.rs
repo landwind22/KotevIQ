@@ -106,6 +106,7 @@ mod tests {
             serial: 2,
             recovery_public: RecoveryKey::generate(entropy).unwrap().public().unwrap(),
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: vec![
                 DirectoryEntry {
                     device: authority.public().unwrap(),

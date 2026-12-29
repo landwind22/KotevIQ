@@ -122,6 +122,9 @@ pub struct Directory {
     /// stays canonical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_change: Option<RecoveryChange>,
+    /// The changes before that one, oldest first, so a PC that missed several can follow them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_recovery_changes: Vec<RecoveryChange>,
     /// Every device ever registered. [`sign`] puts them in order of device ID.
     pub devices: Vec<DirectoryEntry>,
 }
@@ -152,7 +155,7 @@ fn signed_message(directory: &Directory) -> Framed {
         directory.serial.to_be_bytes().to_vec(),
         directory.recovery_public.agreement().to_bytes().to_vec(),
         directory.recovery_public.attesting().to_bytes().to_vec(),
-        recovery_change_bytes(directory.recovery_change.as_ref()),
+        recovery_change_bytes(directory),
         count.to_be_bytes().to_vec(),
     ];
     for entry in &directory.devices {
@@ -178,20 +181,17 @@ fn signed_message(directory: &Directory) -> Framed {
     Framed::new(SIGNATURE_DOMAIN, &fields)
 }
 
-/// The signed form of a recovery-key change. Absent is one zero byte, so adding or stripping
-/// the JSON field changes the Authority's signature.
-fn recovery_change_bytes(change: Option<&RecoveryChange>) -> Vec<u8> {
-    match change {
-        None => vec![0],
-        Some(change) => {
-            let mut bytes = Vec::with_capacity(1 + 32 + 32 + 64);
-            bytes.push(1);
-            bytes.extend_from_slice(&change.previous.agreement().to_bytes());
-            bytes.extend_from_slice(&change.previous.attesting().to_bytes());
-            bytes.extend_from_slice(&change.signature.to_bytes());
-            bytes
-        }
+/// The signed form of the recovery-key changes: whether there is a last one, that one, and then the earlier ones.
+/// Each has the same length, so no two lists share a form, and adding or stripping a JSON field changes the
+/// Authority's signature.
+fn recovery_change_bytes(directory: &Directory) -> Vec<u8> {
+    let mut bytes = vec![u8::from(directory.recovery_change.is_some())];
+    for change in directory.recovery_change.iter().chain(&directory.earlier_recovery_changes) {
+        bytes.extend_from_slice(&change.previous.agreement().to_bytes());
+        bytes.extend_from_slice(&change.previous.attesting().to_bytes());
+        bytes.extend_from_slice(&change.signature.to_bytes());
     }
+    bytes
 }
 
 /// The rules about the list itself. The Authority's PC checks them before it signs, and
@@ -312,6 +312,23 @@ impl VerifiedDirectory {
         self.0.recovery_change
     }
 
+    /// Every recovery-key change this directory carries, oldest first.
+    pub fn recovery_changes(&self) -> Vec<RecoveryChange> {
+        self.0.earlier_recovery_changes.iter().copied().chain(self.0.recovery_change).collect()
+    }
+
+    /// Whether each recovery key from `held` to the one now listed attested the next.
+    pub(crate) fn follows_from(&self, held: &RecoveryPublic) -> bool {
+        let changes = self.recovery_changes();
+        let Some(first) = changes.iter().rposition(|change| change.previous == *held) else { return false };
+        let missed = &changes[first..];
+        let next = missed.iter().skip(1).map(|change| change.previous).chain([self.recovery_public()]);
+        missed
+            .iter()
+            .zip(next)
+            .all(|(change, next)| change.previous.attests_key_change(self.org_id(), &next, &change.signature))
+    }
+
     /// Every listed device, active or not, in order of device ID.
     pub fn entries(&self) -> &[DirectoryEntry] {
         &self.0.devices
@@ -403,6 +420,7 @@ mod tests {
             serial: 1,
             recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: vec![
                 entry(&authority, 1, Role::Authority),
                 entry(&bid_manager, 2, Role::BidManager),

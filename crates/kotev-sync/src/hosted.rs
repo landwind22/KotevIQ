@@ -237,6 +237,11 @@ pub mod client {
                 status => Err(status_error(status)),
             }
         }
+
+        /// The server keeps no copy of what it sets aside.
+        fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+            self.set_aside(workpack_id, name, seen)
+        }
     }
 
     fn status_error(status: StatusCode) -> PortError {

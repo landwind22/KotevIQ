@@ -165,6 +165,10 @@ impl Transport for Unmovable {
     fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         self.inner.set_aside(workpack_id, name, seen)
     }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.inner.destroy(workpack_id, name, seen)
+    }
 }
 
 /// An outage is the one failure at a key slot that still stops the push: the rotation waits in the

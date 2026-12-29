@@ -1164,7 +1164,8 @@
         "codeLabel": "Code de l’ancienne Autorité",
         "codeHint": "Un collègue le lit à voix haute en haut de sa fenêtre KotevIQ.",
         "button": "Récupérer les clés",
-        "done": "Les clés sont récupérées. Ce PC peut ouvrir l’appel d’offres."
+        "done": "Les clés sont récupérées. Ce PC peut ouvrir l’appel d’offres.",
+        "partly": "Certaines clés de cet appel d’offres ne sont pas revenues. Si le kit de récupération a été changé, réessayez avec deux feuilles de l’autre kit."
       },
       "takeOver": {
         "title": "Prendre la suite du PC perdu",
@@ -1205,16 +1206,20 @@
       },
       "kit": {
         "title": "Changer le kit de récupération",
-        "when": "À utiliser quand une feuille imprimée a été perdue ou vue, ou quand une personne qui en a une s’en va.",
+        "when": "À utiliser quand une feuille imprimée a été perdue ou vue, ou quand une personne qui en a une s’en va. Les feuilles actuelles restent valables jusqu’à ce que vous retapiez deux des nouvelles.",
         "button": "Créer un nouveau kit",
-        "confirmTitle": "Créer un nouveau kit de récupération ?",
-        "confirmBody": "Les trois feuilles actuelles ne serviront plus. KotevIQ n’affiche les trois nouvelles qu’une seule fois.",
-        "share": "Nouvelle part {{n}}",
-        "done": "Le kit a été changé. Imprimez ou notez maintenant les trois nouvelles parts : KotevIQ ne les affiche qu’une fois.",
-        "rewrite": "Terminer le changement de kit",
-        "rewriteWhen": "À utiliser si le changement s’est arrêté en route. Tous les appels d’offres de ce PC passent au nouveau kit.",
-        "rewritten": "Tous les appels d’offres de ce PC utilisent maintenant le nouveau kit.",
-        "doneUnfinished": "Le kit a été changé. Imprimez ou notez maintenant les trois nouvelles parts : KotevIQ ne les affiche qu’une fois. Certains appels d’offres s’ouvrent encore avec l’ancien kit : terminez le changement ci-dessous."
+        "kitBody": "Imprimez maintenant ces trois nouvelles feuilles : KotevIQ ne pourra plus les afficher après le changement. Gardez les anciennes feuilles jusqu’à la fin du changement.",
+        "kitDone": "J’ai les trois nouvelles feuilles",
+        "keepOld": "Garder l’ancien kit",
+        "proveBody": "Tapez deux des nouvelles feuilles à partir du papier. Cela prouve qu’elles sont lisibles. Les anciennes feuilles ne serviront alors plus.",
+        "proveSubmit": "Utiliser le nouveau kit",
+        "forgotten": "KotevIQ a été fermé après la création de ces nouvelles feuilles : elles ne fonctionnent pas. Détruisez-les et créez un nouveau kit. Les anciennes feuilles restent valables : gardez-les.",
+        "done": "Le kit {{code}} est utilisé, et chaque appel d’offres de ce PC s’ouvre avec lui. Donnez chacune de ses feuilles à une personne différente, et détruisez les feuilles de l’ancien kit.",
+        "doneUnfinished": "Le kit {{code}} est utilisé, mais certains appels d’offres ne s’ouvrent encore qu’avec l’ancien. Gardez les anciennes feuilles pour l’instant. KotevIQ déplace les autres appels d’offres à la synchronisation.",
+        "rewriteWhen": "À utiliser pour voir avec quel kit vos appels d’offres s’ouvrent, et pour déplacer ceux qu’un changement de kit n’a pas atteints.",
+        "rewrite": "Vérifier le kit utilisé",
+        "rewritten": "Chaque appel d’offres de ce PC s’ouvre avec le kit {{code}}. Gardez les feuilles qui portent ce code.",
+        "notRewritten": "Le kit {{code}} est utilisé, mais certains appels d’offres ne s’ouvrent pas encore avec lui : gardez les feuilles des deux kits. Vérifiez que l’emplacement des Work Packs est accessible, puis réessayez."
       },
       "reanchor": {
         "title": "Continuer après la restauration de ce PC",
@@ -1418,6 +1423,7 @@
       "kitTitle": "Imprimer le kit de récupération",
       "kitBody": "Deux de ces trois feuilles suffisent pour retrouver vos appels d’offres si ce PC est perdu. Imprimez-les maintenant : KotevIQ ne pourra plus les afficher après la configuration. Donnez chaque feuille à une personne différente, et n’en gardez aucune avec ce PC.",
       "sheet": "Feuille de récupération KotevIQ {{n}} sur 3",
+      "kitCode": "Kit {{code}}",
       "sheetUse": "Gardez cette feuille sur papier en lieu sûr. Ne la photographiez pas et ne la tapez nulle part, sauf quand l’Autorité vous le demande en personne.",
       "print": "Imprimer les trois feuilles",
       "kitDone": "J’ai les trois feuilles",
@@ -1641,7 +1647,7 @@
     "signed": "L’annuaire signé a été téléchargé.",
     "authorityCode": "Votre code",
     "authorityCodeHelp": "Lisez-le à voix haute quand la personne tape le code de l’Autorité sur son PC. Ne l’envoyez pas avec le fichier.",
-    "failed": "La modification a été refusée. Vérifiez que l’emplacement des Work Packs est accessible, puis réessayez.",
+    "failed": "La modification a été refusée ou n’est pas terminée. Vérifiez que l’emplacement des Work Packs est accessible, puis revenez ici. KotevIQ termine un retrait de lui-même à la synchronisation.",
     "problem": {
       "name": "Tapez le nom de la personne.",
       "nameTaken": "Une personne de la liste porte déjà ce nom. Tapez un nom qui les distingue.",

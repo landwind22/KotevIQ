@@ -1276,6 +1276,15 @@ async fn recover_keys(
 }
 
 #[tauri::command]
+async fn next_recovery_kit(
+    core: State<'_, Core>,
+    first_share: String,
+    second_share: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.next_recovery_kit_view(&first_share, &second_share)).await
+}
+
+#[tauri::command]
 async fn change_recovery_kit(
     core: State<'_, Core>,
     first_share: String,
@@ -1787,6 +1796,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         set_section_owners,
         join_workpack,
         recover_keys,
+        next_recovery_kit,
         change_recovery_kit,
         rewrite_recovery_grants,
         take_over_proposal,
@@ -2066,6 +2076,7 @@ mod tests {
             serial: 1,
             recovery_public: recovery.public().unwrap(),
             recovery_change: None,
+            earlier_recovery_changes: Vec::new(),
             devices: vec![DirectoryEntry {
                 device: app.device_public().unwrap(),
                 key_id: id(1),

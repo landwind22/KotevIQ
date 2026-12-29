@@ -1164,7 +1164,8 @@
         "codeLabel": "Code of the old Authority",
         "codeHint": "A colleague reads it aloud from the top of their KotevIQ window.",
         "button": "Get the keys back",
-        "done": "The keys are back. This PC can open the tender."
+        "done": "The keys are back. This PC can open the tender.",
+        "partly": "Some keys of this tender did not come back. If the recovery kit was changed, try again with two sheets of the other kit."
       },
       "takeOver": {
         "title": "Take over from the lost PC",
@@ -1205,16 +1206,20 @@
       },
       "kit": {
         "title": "Change the recovery kit",
-        "when": "Use this when a printed sheet was lost or seen, or when someone who holds one leaves.",
+        "when": "Use this when a printed sheet was lost or seen, or when someone who holds one leaves. The sheets you have now keep working until you type two of the new ones back.",
         "button": "Make a new kit",
-        "confirmTitle": "Make a new recovery kit?",
-        "confirmBody": "The three sheets you have now stop working. KotevIQ shows the three new ones only once.",
-        "share": "New share {{n}}",
-        "done": "The kit was changed. Print or write down the three new shares now: KotevIQ shows them only once.",
-        "rewrite": "Finish the change of kit",
-        "rewriteWhen": "Use this if the change stopped part of the way. It moves every tender on this PC to the new kit.",
-        "rewritten": "Every tender on this PC now uses the new kit.",
-        "doneUnfinished": "The kit was changed. Print or write down the three new shares now: KotevIQ shows them only once. Some tenders still open with the old kit, so finish the change below."
+        "kitBody": "Print these three new sheets now, because KotevIQ cannot show them again after the change. Keep the old sheets until the change is finished.",
+        "kitDone": "I have the three new sheets",
+        "keepOld": "Keep the old kit",
+        "proveBody": "Type two of the new sheets from the paper. This proves that they can be read. The old sheets then stop working.",
+        "proveSubmit": "Start using the new kit",
+        "forgotten": "KotevIQ was closed after it made these new sheets, so they do not work. Destroy them and make a new kit. The old sheets still work, so keep them.",
+        "done": "Kit {{code}} is in use, and every tender on this PC opens with it. Give each of its sheets to a different person, and destroy the sheets of the old kit.",
+        "doneUnfinished": "Kit {{code}} is in use, but some tenders still open only with the old one. Keep the old sheets for now. KotevIQ moves the other tenders when it syncs.",
+        "rewriteWhen": "Use this to see which kit your tenders open with, and to move the ones that a change of the kit has not reached.",
+        "rewrite": "Check the kit in use",
+        "rewritten": "Every tender on this PC opens with kit {{code}}. Keep the sheets that show this code.",
+        "notRewritten": "Kit {{code}} is in use, but some tenders do not open with it yet, so keep the sheets of both kits. Check that the place where Work Packs are kept can be reached, then try again."
       },
       "reanchor": {
         "title": "Continue after this PC was restored from a backup",
@@ -1418,6 +1423,7 @@
       "kitTitle": "Print the recovery kit",
       "kitBody": "Any two of these three sheets bring your tenders back if this PC is lost. Print them now, because KotevIQ cannot show them again after set-up. Give each sheet to a different person, and keep none of them with this PC.",
       "sheet": "KotevIQ recovery sheet {{n}} of 3",
+      "kitCode": "Kit {{code}}",
       "sheetUse": "Keep this sheet on paper in a safe place. Do not photograph it or type it anywhere, except when the Authority asks you to in person.",
       "print": "Print the three sheets",
       "kitDone": "I have the three sheets",
@@ -1641,7 +1647,7 @@
     "signed": "The signed directory was downloaded.",
     "authorityCode": "Your code",
     "authorityCodeHelp": "Read this aloud when they type the Authority's code on their PC. Do not send it with the file.",
-    "failed": "The change was refused. Check that the place where Work Packs are kept can be reached, then try again.",
+    "failed": "The change was refused or is not finished. Check that the place where Work Packs are kept can be reached, then look here again. KotevIQ ends a removal by itself when it syncs.",
     "problem": {
       "name": "Type the person's name.",
       "nameTaken": "Someone on the list already has this name. Type a name that tells them apart.",

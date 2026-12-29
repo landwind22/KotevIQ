@@ -183,7 +183,7 @@ take-over is attested by two share holders, so only the take-over settles which 
   the thief's key),
   `r53_f1_with_no_key_the_surviving_rotation_commits_to_the_take_over_is_refused_and_nothing_is_written`
   (red: the take-over was written),
-  `r53_f1_without_the_fork_the_thiefs_recovery_grant_is_refused_then_set_aside_and_granted_again`
+  `r53_f1_without_the_fork_the_thiefs_recovery_grant_is_refused_then_granted_again`
   and `r53_f1_the_take_over_keeps_what_the_lost_pc_wrote_under_the_contested_key`.
 - For the second problem:
   `r53_f2_a_recovery_grant_deleted_after_the_loss_is_made_up_by_a_team_pcs_grant_to_the_new_pc`,

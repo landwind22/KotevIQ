@@ -55,6 +55,7 @@ const AGREEMENT_DOMAIN: &str = "KotevIQ/recovery-key/agreement/v1";
 const ATTESTING_DOMAIN: &str = "KotevIQ/recovery-key/attesting/v1";
 const ATTESTATION_DOMAIN: &str = "KotevIQ/recovery-attestation/v1";
 const KEY_CHANGE_DOMAIN: &str = "KotevIQ/recovery-key-change/v1";
+const KIT_CODE_PURPOSE: &str = "KotevIQ/recovery-kit/code/v1";
 
 /// The key could not be split into shares that recombine.
 pub const SPLIT_FAILED: PortError = PortError::new(PortErrorKind::Unavailable, "recovery split");
@@ -183,6 +184,12 @@ impl RecoveryPublic {
 
     pub(crate) const fn attesting(&self) -> &VerifyingKey {
         &self.attesting
+    }
+
+    /// Five characters that tell the sheets of one kit from those of another. It is no check of the key.
+    pub fn kit_code(&self) -> String {
+        let fields = [&self.agreement.to_bytes()[..], &self.attesting.to_bytes()[..]];
+        readable::fingerprint(KIT_CODE_PURPOSE, &fields).chars().take(5).collect()
     }
 
     /// Whether `attestation` is this recovery key's word on the event named `event_id`.

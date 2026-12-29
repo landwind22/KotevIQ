@@ -165,8 +165,12 @@ export interface MemoryWorld {
       fingerprint_code: string;
     }[];
   };
-  /** Set while this PC holds a recovery kit for an organisation it has not started. */
-  firstKit?: string[];
+  /** Set while this PC holds a recovery kit that is made and not yet in force. */
+  waitingKit?: string[];
+  /** The code of the kit in force. */
+  kitCode?: string;
+  /** Set while the Work Pack folder is away, so a change of the kit cannot reach every tender. */
+  kitCannotReach?: boolean;
   /** What each tender file that was read here holds, so the same one is not added twice. */
   ingestedTexts?: string[];
   place?: z.input<typeof WorkPackPlace>;
@@ -933,6 +937,7 @@ const NEEDS_ENROLMENT = new Set([
   "set_section_owners",
   "join_workpack",
   "recover_keys",
+  "next_recovery_kit",
   "change_recovery_kit",
   "rewrite_recovery_grants",
   "take_over_proposal",
@@ -982,6 +987,21 @@ const SAMPLE_KIT = [
   "FFFFF-GGGGG-HHHHH-JJJJJ-KKKKK",
   "LLLLL-MMMMM-NNNNN-PPPPP-QQQQQ",
 ] as const;
+
+const SAMPLE_KIT_CODE = "7K3QF";
+
+const kitInForce = (world: MemoryWorld) => ({
+  code: world.kitCode ?? "4M9XD",
+  every_tender: !world.kitCannotReach,
+});
+
+/** Two different shares of the kit that waits, as the core asks for them. */
+function checkWaitingKit(world: MemoryWorld, typed: string[]) {
+  if (!world.waitingKit) throw refusal("not_found");
+  if (typed[0] === typed[1] || !typed.every((share) => world.waitingKit?.includes(share))) {
+    throw refusal("code_mismatch");
+  }
+}
 
 const authorityDevice = (person: string) => ({
   device_id: id(90),
@@ -3041,20 +3061,18 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     },
     first_recovery_kit: () => {
       if (!world.enrolment) throw refusal("already_pinned");
-      world.firstKit = [...SAMPLE_KIT];
-      return { shares: world.firstKit };
+      world.waitingKit = [...SAMPLE_KIT];
+      return { code: SAMPLE_KIT_CODE, shares: world.waitingKit };
     },
     start_organisation: (args) => {
       if (!world.enrolment) throw refusal("already_pinned");
       const person = String(args?.person ?? "").trim();
       const typed = [String(args?.firstShare ?? ""), String(args?.secondShare ?? "")];
       if (person === "") throw refusal("invalid");
-      if (!world.firstKit) throw refusal("not_found");
-      if (typed[0] === typed[1] || !typed.every((share) => world.firstKit?.includes(share))) {
-        throw refusal("code_mismatch");
-      }
+      checkWaitingKit(world, typed);
       delete world.enrolment;
-      delete world.firstKit;
+      delete world.waitingKit;
+      world.kitCode = SAMPLE_KIT_CODE;
       world.place = { kind: "private_folder", folder_name: null, reachable: true };
       world.directory = { ...directoryOf(world), devices: [authorityDevice(person)] };
       delete world.keyRing;
@@ -3421,19 +3439,24 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
       return { epochs: [1], refused_count: 0 };
     },
-    change_recovery_kit: (args) => {
+    next_recovery_kit: (args) => {
       if (world.session.role !== "authority") throw refusal("not_allowed");
       const first = String(args?.firstShare ?? "");
       const second = String(args?.secondShare ?? "");
       if (first.length < 8 || second.length < 8) throw refusal("code_mistyped");
-      return {
-        shares: [...SAMPLE_KIT],
-        grants_rewritten: true,
-      };
+      world.waitingKit = [...SAMPLE_KIT];
+      return { code: SAMPLE_KIT_CODE, shares: world.waitingKit };
+    },
+    change_recovery_kit: (args) => {
+      if (world.session.role !== "authority") throw refusal("not_allowed");
+      checkWaitingKit(world, [String(args?.firstShare ?? ""), String(args?.secondShare ?? "")]);
+      delete world.waitingKit;
+      world.kitCode = SAMPLE_KIT_CODE;
+      return kitInForce(world);
     },
     rewrite_recovery_grants: () => {
       if (world.session.role !== "authority") throw refusal("not_allowed");
-      return true;
+      return kitInForce(world);
     },
     take_over_proposal: (args) => {
       checkTenderId(world, args);

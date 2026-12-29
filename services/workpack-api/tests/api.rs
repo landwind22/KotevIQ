@@ -474,11 +474,9 @@ async fn adr_0050_a_device_sets_aside_only_a_grant_in_its_own_slot_and_only_the_
     let wp = team_workpack();
     let (hse, creation) = (Some(&org.hse_lead), Some(org.creation()));
     let (to_hse, by_creator) = org.grant_proving(wp, 1, &org.bid_manager, hse, creation);
-    let (recovery, by_authority) = org.grant(wp, 2, &org.authority, None);
     let event = org.first_event();
     let held = [
         (to_hse.clone(), by_creator.clone()),
-        (recovery, by_authority),
         (event_path(wp, event.meta.event_id), org.seal(&event)),
         (format!("/v1/workpacks/{wp}/directory/1"), org.directory(1, &org.authority)),
     ];
