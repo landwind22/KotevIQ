@@ -69,6 +69,30 @@ fn fr_95_closed_gates_release_a_bid_only_when_its_score_reaches_the_rule_that_th
     assert_eq!(authority.set_bid_rules(wp, overall(7_000), Vec::new()).unwrap_err().code, ErrorCode::Refused);
 }
 
+/// The score climbs with every gate that closes, and the bid waits for the last gate and not for a score.
+#[test]
+fn an_15_a_bid_that_only_gates_hold_names_no_day_on_which_it_can_go() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    for name in ["6.2", "6.3", "8.2"] {
+        let req_id = clause(&team.authority, wp, name).req_id;
+        authority.rule_on_gate(wp, req_id, true, text("The buyer said so")).unwrap();
+    }
+    for (day, name) in [(2, "6.1"), (3, "6.2"), (4, "6.3")] {
+        team.set_clocks(&format!("2027-02-0{day}T09:00:00Z"));
+        decide(&team, wp, &[name], RequirementStatus::Met);
+    }
+    let desk = authority.authority_desk(wp).unwrap();
+    assert_eq!((desk.readiness.basis_points, desk.readiness.others_basis_points), (Some(6_000), None));
+    let forecast = || authority.readiness_detail(wp).unwrap().forecast;
+    assert!(desk.readiness.blocked && forecast().velocity_bp_per_day.unwrap() > 0);
+    assert_eq!(forecast().estimated_days_to_go, None);
+
+    decide(&team, wp, &["8.1", "8.2"], RequirementStatus::Met);
+    assert_eq!(forecast().estimated_days_to_go, Some(0));
+}
+
 #[test]
 fn fr_41_a_listed_component_makes_its_clause_a_gate_on_every_pc_and_what_no_clause_names_is_said() {
     let team = Team::enrolled();

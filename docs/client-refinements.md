@@ -10,7 +10,7 @@ does now, what it does not do, and what only the client can decide. It describes
 | 3 | Which components are mandatory gates? You wrote that you will send a list | **Open.** Until then the words of the tender decide: "disqualified", "rejected", "non-responsive" and similar. The Authority enters your list on the Readiness screen, and it applies to the next bids too |
 | 4 | One threshold of 90%, or the dual one? | **Decided on 29 December 2026: the dual one.** Every mandatory gate is closed, and everything else scores at least 80% |
 | 5 | Which French word? | **Open, to be checked later.** "Stopper" in English, "Point bloquant" in French until then |
-| 7 | What do you mean by "open sources"? | **Decided on 29 December 2026:** libraries, models and public resources that are free to use and belong to no commercial product |
+| 7 | What do you mean by "open sources"? | **Decided on 29 December 2026:** libraries, models and public resources that anybody may use for free |
 
 "Mandatory" has two meanings in a tender. A **mandatory gate** can disqualify the bid by itself. A **mandatory
 requirement** is every clause with "shall" or "must". KotevIQ reads your word as the first meaning. The second would hold
@@ -55,12 +55,13 @@ Record: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandator
 ### 4. Ready for release: gates at 100%, everything else at 80%
 
 A bid is ready when every mandatory gate is closed and everything else scores at least 80%. The app refuses a release that
-misses either. The Authority can set another score, or 90% over everything, for a single bid. Public buyers work the same
+misses either. The Authority can set another score, or 90% over everything. The next bids then start with that rule, and
+the Authority can change it for each one. Public buyers work the same
 way: they check mandatory criteria first, each as met or not met, and give points to
 the rest
 ([Treasury Board of Canada](https://www.canada.ca/en/treasury-board-secretariat/corporate/organization/professional-audit-support-services/evaluation-criteria.html),
 [World Bank](https://www.worldbank.org/ext/en/what-we-do/project-procurement/rated-criteria)). That is why we recommend the
-dual rule, and it is the rule of every new bid now. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100%
+dual rule, and it is the default now. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100%
 under both rules.
 
 Records: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md),

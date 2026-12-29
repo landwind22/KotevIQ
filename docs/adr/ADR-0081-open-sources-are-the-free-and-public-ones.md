@@ -30,8 +30,9 @@ project needs, and that cost nothing.
 
 4. **What costs money is optional and off until somebody sets it up:** an online assistant, an SMS gateway, and hosted
    storage in place of a shared folder.
-5. **"Not commercial" describes the supplier and not the licence.** A licence that forbids commercial use, such as CC BY-NC,
-   stays out, because the companies that use KotevIQ are commercial.
+5. **"Not commercial" means that nobody has to pay, whoever made it.** A company can publish an open source: Alibaba Cloud
+   gives Qwen3-8B away under Apache-2.0. What the same company sells, such as an online assistant, is not one. A licence that
+   forbids commercial use, such as CC BY-NC, stays out, because the companies that use KotevIQ are commercial.
 
 ### Consequences
 

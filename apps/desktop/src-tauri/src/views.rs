@@ -812,8 +812,10 @@ impl App {
             })
             .collect();
         let deadline_at = state.tender.as_ref().and_then(|t| t.confirmed.as_ref()).map(|c| c.deadline.at);
-        let forecast =
-            forecast_readiness(&samples, score_now, rule.threshold().get(), readiness.blocked, deadline_at, now);
+        // Where nothing but gates counts, no score has to be reached, and no score says when a gate closes.
+        let only_gates = matches!(rule, ReleaseRule::Others(_)) && readiness.others_basis_points.is_none();
+        let target_bp = if only_gates { 0 } else { rule.threshold().get() };
+        let forecast = forecast_readiness(&samples, score_now, target_bp, readiness.blocked, deadline_at, now);
         let history: Vec<HistoricalOutcomeSample> = self
             .store
             .success_logs()?
