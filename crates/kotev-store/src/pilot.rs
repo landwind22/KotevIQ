@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kotev_app::ports::{ExternalSendLog, ExternalSendRecord, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{KeyId, Uuid7, WorkpackId};
 use kotev_domain::time::UtcMillis;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{Store, db};
 
@@ -366,15 +366,6 @@ impl Store {
         })
     }
 
-    pub fn remove_heritage_folder_by_id(&self, folder_id: &str) -> PortResult<bool> {
-        self.with_conn(|conn| {
-            let deleted = conn
-                .execute("DELETE FROM heritage_folder WHERE folder_id = ?1 OR folder_path = ?1", [folder_id])
-                .map_err(db("remove a heritage folder rule"))?;
-            Ok(deleted > 0)
-        })
-    }
-
     pub fn heritage_folders(&self) -> PortResult<Vec<HeritageFolderRule>> {
         self.with_conn(|conn| {
             let mut stmt = conn
@@ -690,14 +681,14 @@ impl Store {
         let size = i64::try_from(size).map_err(|_| PortError::new(PortErrorKind::Invalid, "file size overflow"))?;
         let placeholder_sha = "0".repeat(64);
         self.with_conn(|conn| {
-            conn.execute(
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db("record a locked source file"))?;
+            // The text that the index holds under this path is from before the file was locked.
+            tx.execute("DELETE FROM source_file WHERE path = ?1", [path]).map_err(db("record a locked source file"))?;
+            tx.execute(
                 "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at, locked, indexed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)
-                 ON CONFLICT (path) DO UPDATE SET
-                   size = excluded.size,
-                   modified_at = excluded.modified_at,
-                   locked = 1,
-                   indexed_at = excluded.indexed_at",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
                 params![
                     file_id.to_string(),
                     folder_id,
@@ -709,7 +700,7 @@ impl Store {
                 ],
             )
             .map_err(db("record a locked source file"))?;
-            Ok(())
+            tx.commit().map_err(db("record a locked source file"))
         })
     }
 

@@ -235,6 +235,8 @@ describe("the isolation hook", () => {
       { cmd: "export_calendar_ics", payload: { tenderId } },
       { cmd: "export_audit_log", payload: {} },
       { cmd: "save_heritage_folder", payload: { allow: true } },
+      { cmd: "remove_heritage_folder", payload: { scopeId: sectionId } },
+      { cmd: "remove_heritage_folder", payload: { scopeId: "scope-0123456789abcdef" } },
       { cmd: "run_heritage_index", payload: {} },
       {
         cmd: "record_outcome",
@@ -571,6 +573,7 @@ describe("the isolation hook", () => {
       ),
       { cmd: "app_lock_action", payload: { action: "bypass", passcode: null, timeoutMinutes: null } },
       { cmd: "save_heritage_folder", payload: { folderPath: "PastBids/2026", allow: true } },
+      { cmd: "remove_heritage_folder", payload: { scopeId: "/home/lead/PastBids" } },
       { cmd: "interrogate_tender", payload: { tenderId, question: "bad\u0000query" } },
       { cmd: "export_audit_log", payload: { extra: 1 } },
       { cmd: "export_analytics_bundle", payload: { tenderId, format: "xml" } },

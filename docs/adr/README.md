@@ -94,6 +94,7 @@ it.
 | [ADR-0081](ADR-0081-open-sources-are-the-free-and-public-ones.md) | "Open sources" are the free and public ones, and KotevIQ needs nothing else | accepted | owner |
 | [ADR-0082](ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md) | Readiness counts the answer and its document, and shows its sums | accepted; item 4 replaced by ADR-0083 | the client and the owner; details not reviewed |
 | [ADR-0083](ADR-0083-a-bid-is-ready-from-90-percent-and-good-from-80.md) | A bid is ready from 90%, and good from 80% | accepted | owner |
+| [ADR-0084](ADR-0084-the-index-holds-only-what-the-allowed-files-show-now.md) | The index holds only what the allowed files show now | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

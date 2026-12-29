@@ -235,6 +235,7 @@ export interface Api {
   exportCalendarIcs(args: { tenderId: TenderId }): Promise<string>;
   exportAuditLog(): Promise<string>;
   saveHeritageFolder(args: { allow: boolean }): Promise<HeritageScope[] | null>;
+  removeHeritageFolder(args: { scopeId: string }): Promise<HeritageScope[]>;
   runHeritageIndex(): Promise<IndexSummary>;
   recordOutcome(args: {
     tenderId: TenderId;
@@ -541,6 +542,7 @@ export function createApi(raw: Transport): Api {
     exportCalendarIcs: (args) => call(transport, CalendarIcs, "export_calendar_ics", args),
     exportAuditLog: () => call(transport, AuditLogJson, "export_audit_log"),
     saveHeritageFolder: (args) => call(transport, z.array(HeritageScope).nullable(), "save_heritage_folder", args),
+    removeHeritageFolder: (args) => call(transport, z.array(HeritageScope), "remove_heritage_folder", args),
     runHeritageIndex: () => call(transport, IndexSummary, "run_heritage_index"),
     recordOutcome: (args) =>
       call(transport, OperationsOverview, "record_outcome", {

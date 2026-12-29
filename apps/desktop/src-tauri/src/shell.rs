@@ -660,6 +660,36 @@ async fn save_heritage_folder(
     on_core(core, move |app| app.save_heritage_folder_view(&path.to_string_lossy(), allow)).await
 }
 
+#[tauri::command]
+async fn remove_heritage_folder(
+    window: tauri::WebviewWindow,
+    core: State<'_, Core>,
+    scope_id: String,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| {
+        app.remove_heritage_folder_view(&scope_id, |path| {
+            let question = format!("KotevIQ can read and search it from now on:\n{path}");
+            let yes = ask(&window, "Stop leaving this folder out?", question)?;
+            // The lock can close while the dialog waits, and the dialog stays on the screen.
+            app.check_unlocked().map(|()| yes)
+        })
+    })
+    .await
+}
+
+/// Asks a yes-or-no question in a native dialog, which the web view can neither draw nor answer.
+fn ask(window: &tauri::WebviewWindow, title: &'static str, question: String) -> Result<bool, CommandError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let dialog = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(title);
+            let answer = dialog.set_description(question).set_buttons(rfd::MessageButtons::YesNo).show();
+            let _ = tx.send(answer == rfd::MessageDialogResult::Yes);
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    rx.recv().map_err(|_| UNAVAILABLE)
+}
+
 /// Opens the native folder dialog on the window thread. The path stays in Rust (C-19).
 fn pick_folder(window: &tauri::WebviewWindow, title: &'static str) -> Result<Option<std::path::PathBuf>, CommandError> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1711,6 +1741,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         export_calendar_ics,
         export_audit_log,
         save_heritage_folder,
+        remove_heritage_folder,
         run_heritage_index,
         record_outcome,
         toggle_critical_flag,

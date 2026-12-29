@@ -164,6 +164,65 @@ fn hybrid_index_finds_chunks_by_keyword_and_by_vector() {
     assert_eq!(t.store.vector_search(&axis(0), 0).unwrap().len(), 0);
 }
 
+/// The rows of the word index as SQLite stores them. Words stand here in small letters, without the text around them.
+fn word_index_holds(store: &common::TempStore, word: &str) -> bool {
+    let conn = raw(&store.path);
+    let mut stmt = conn.prepare("SELECT block FROM chunk_fts_data").unwrap();
+    let blocks: Vec<Vec<u8>> = stmt.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    blocks.iter().any(|block| block.windows(word.len()).any(|w| w == word.as_bytes()))
+}
+
+#[test]
+fn a_file_that_leaves_the_index_leaves_no_word_and_no_vector_of_it_behind() {
+    let t = temp_store();
+    index(&t.store, uuid7(800), "/bids/kept.pdf", &["Quality certificate of the organisation"]);
+    index(&t.store, uuid7(801), "/bids/salaries.pdf", &["quillfeather salary of each director"]);
+    assert!(word_index_holds(&t, "quillfeather"), "the test looks in the right place");
+
+    t.store.remove_file(uuid7(801)).unwrap();
+    assert!(!t.store.tidy_word_index(&|| true).unwrap(), "a person came back after the first step");
+    assert!(t.store.tidy_word_index(&|| false).unwrap());
+    assert!(!word_index_holds(&t, "quillfeather"), "a word of a removed file is still in the store");
+    assert!(word_index_holds(&t, "certificate"));
+    assert_eq!(t.store.keyword_search("certificate", 10).unwrap().len(), 1);
+
+    index(&t.store, uuid7(802), "/bids/zanzibar.pdf", &["zanzibar rates"]);
+    t.store.wipe_heritage_index().unwrap();
+    assert!(!word_index_holds(&t, "zanzibar") && !word_index_holds(&t, "certificate"));
+    assert_eq!(common::wal_len(&t.path), 0, "the log still holds the pages as they were");
+    let vectors: Vec<Vec<u8>> = raw(&t.path)
+        .prepare("SELECT vectors FROM chunk_vec_vector_chunks00")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(vectors.iter().flatten().all(|byte| *byte == 0), "a vector of a removed file is still in the store");
+}
+
+#[test]
+fn a_file_replaced_by_a_locked_one_loses_the_text_that_it_no_longer_shows() {
+    let t = temp_store();
+    index(&t.store, uuid7(800), "/bids/rates.docx", &["zanzibar rates"]);
+    let now = ts("2027-01-10T09:00:00Z");
+    t.store.record_locked_file(uuid7(801), &uuid7(900).to_string(), "/bids/rates.docx", 4_096, now, now).unwrap();
+    assert_eq!(t.store.keyword_search("zanzibar", 10).unwrap(), []);
+    assert_eq!(t.store.locked_file_names().unwrap(), ["rates.docx"]);
+    assert_eq!(t.store.indexed_file_stamp("/bids/rates.docx").unwrap(), Some((now.get(), 4_096)));
+}
+
+#[test]
+fn only_the_files_that_a_rule_names_leave_the_index() {
+    let t = temp_store();
+    index(&t.store, uuid7(800), "/bids/2025/iso.pdf", &["iso certificate"]);
+    index(&t.store, uuid7(801), "/bids/2026/iso.pdf", &["iso certificate"]);
+    let gone = t.store.remove_files_where(|path| path.starts_with("/bids/2025")).unwrap();
+    assert_eq!(gone, 1);
+    assert_eq!(t.store.indexed_file_stamp("/bids/2025/iso.pdf").unwrap(), None);
+    assert_eq!(t.store.keyword_search("iso", 10).unwrap().len(), 1);
+    assert_eq!(t.store.remove_files_where(|_| false).unwrap(), 0);
+}
+
 #[test]
 fn keyword_search_reads_fts5_syntax_in_user_text_as_plain_words() {
     let t = temp_store();

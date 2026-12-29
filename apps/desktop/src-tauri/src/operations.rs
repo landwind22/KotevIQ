@@ -144,7 +144,7 @@ impl App {
         }
         let state = self.service.view(tender_id)?.state;
         let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
-        let heritage_scopes = self.store.heritage_folders()?.into_iter().map(heritage_scope_view).collect();
+        let heritage_scopes = self.store.heritage_folders()?.iter().map(heritage_scope_view).collect();
         let in_app_alerts = self
             .alerts_that_hold(tender_id, &state)?
             .into_iter()
@@ -310,7 +310,26 @@ impl App {
         let scope_id = self.ids.next().to_string();
         let rule = if allow { FolderRuleKind::Allow } else { FolderRuleKind::Exclude };
         self.store.save_heritage_folder_with_id(Some(&scope_id), &canonical, rule, self.clock.now())?;
-        Ok(self.store.heritage_folders()?.into_iter().map(heritage_scope_view).collect())
+        self.apply_heritage_rules()?;
+        Ok(self.store.heritage_folders()?.iter().map(heritage_scope_view).collect())
+    }
+
+    /// Takes a folder off the list of past bids, and its files out of the index unless another rule still allows
+    /// them. The files themselves stay (FR-10). A folder that was left out can be read from then on, so
+    /// `search_again` asks the person outside the web view, which can widen the search in no way (C-19). The list
+    /// stays as it is when the answer is no.
+    pub fn remove_heritage_folder_view(
+        &self,
+        scope_id: &str,
+        search_again: impl FnOnce(&str) -> Result<bool, CommandError>,
+    ) -> Result<Vec<HeritageScopeView>, CommandError> {
+        let rule = self.store.heritage_folders()?.into_iter().find(|rule| scope_id_of(rule) == scope_id);
+        let rule = rule.ok_or(CommandError::new(ErrorCode::NotFound))?;
+        if rule.rule == FolderRuleKind::Allow || search_again(&rule.folder_path)? {
+            self.store.remove_heritage_folder(&rule.folder_path)?;
+            self.apply_heritage_rules()?;
+        }
+        Ok(self.store.heritage_folders()?.iter().map(heritage_scope_view).collect())
     }
 
     /// Runs incremental read-only Heritage indexing over configured folders (FR-11, UC-03, N-15).
@@ -573,12 +592,21 @@ impl App {
     }
 }
 
-fn heritage_scope_view(rule: kotev_store::HeritageFolderRule) -> HeritageScopeView {
-    let display_name =
-        rule.folder_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Folder").to_owned();
-    let scope_id = rule.folder_id.unwrap_or_else(|| {
+/// A rule from before rules had an ID is known by a hash of its path, because the path stays in Rust (C-19).
+fn scope_id_of(rule: &kotev_store::HeritageFolderRule) -> String {
+    rule.folder_id.clone().unwrap_or_else(|| {
         let digest = hex::encode(Sha256::digest(rule.folder_path.as_bytes()));
         format!("scope-{}", &digest[..16])
-    });
-    HeritageScopeView { scope_id, display_name, rule: rule.rule.as_str(), updated_at: rule.updated_at }
+    })
+}
+
+fn heritage_scope_view(rule: &kotev_store::HeritageFolderRule) -> HeritageScopeView {
+    let display_name =
+        rule.folder_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Folder").to_owned();
+    HeritageScopeView {
+        scope_id: scope_id_of(rule),
+        display_name,
+        rule: rule.rule.as_str(),
+        updated_at: rule.updated_at,
+    }
 }

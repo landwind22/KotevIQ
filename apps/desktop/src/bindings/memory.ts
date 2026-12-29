@@ -888,6 +888,7 @@ const NEEDS_ENROLMENT = new Set([
   "export_calendar_ics",
   "export_audit_log",
   "save_heritage_folder",
+  "remove_heritage_folder",
   "run_heritage_index",
   "record_outcome",
   "toggle_critical_flag",
@@ -1762,7 +1763,8 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
     world.session.role === "department_lead"
       ? ownSections(world).map((sec) => world.heritageCorpus[sec.department] ?? [])
       : Object.values(world.heritageCorpus);
-  const corpus = world.heritageWiped ? [] : indexed.flat();
+  const searched = world.operations.heritage_scopes.some((scope) => scope.rule === "allow");
+  const corpus = world.heritageWiped || !searched ? [] : indexed.flat();
   const terms = rawQuery
     .toLowerCase()
     .split(/\s+/)
@@ -3274,6 +3276,12 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         });
       }
       return world.operations.heritage_scopes;
+    },
+    remove_heritage_folder: (args) => {
+      const kept = world.operations.heritage_scopes.filter((scope) => scope.scope_id !== args?.scopeId);
+      if (kept.length === world.operations.heritage_scopes.length) throw refusal("not_found");
+      world.operations.heritage_scopes = kept;
+      return kept;
     },
     run_heritage_index: () => {
       const allowedCount = world.operations.heritage_scopes.filter((f) => f.rule === "allow").length;

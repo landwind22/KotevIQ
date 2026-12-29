@@ -8,6 +8,8 @@ interface Question {
   body: string;
   confirmLabel: string;
   onConfirm: () => void;
+  /** Takes the focus after the act, for an act that removes the row of its own button. */
+  landing?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -19,6 +21,7 @@ function QuestionDialog({
   body,
   confirmLabel,
   onConfirm,
+  landing,
   opener,
 }: Question & { opener: RefObject<HTMLButtonElement | null> }) {
   const { t } = useTranslation();
@@ -54,7 +57,8 @@ function QuestionDialog({
           <Dialog.Close asChild>
             <Button
               onClick={() => {
-                home.current = opener.current?.closest("li") ?? opener.current?.parentElement ?? null;
+                home.current =
+                  landing?.current ?? opener.current?.closest("li") ?? opener.current?.parentElement ?? null;
                 onConfirm();
               }}
             >

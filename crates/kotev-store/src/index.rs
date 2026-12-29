@@ -94,7 +94,7 @@ impl Store {
         })
     }
 
-    /// Drops a file from the index, as when its folder leaves the whitelist.
+    /// Drops a file from the index.
     pub fn remove_file(&self, file_id: Uuid7) -> PortResult<()> {
         self.with_conn(|conn| {
             conn.execute("DELETE FROM source_file WHERE file_id = ?1", [file_id.to_string()])
@@ -103,38 +103,84 @@ impl Store {
         })
     }
 
-    /// Removes indexed rows under `folder_id` absent from `seen_paths` and returns the deleted row count.
-    pub fn prune_missing_files_for_folder(&self, folder_id: &str, seen_paths: &BTreeSet<String>) -> PortResult<u64> {
-        self.with_conn(|conn| {
+    /// Drops what was indexed at `path`: a file, or every file of a folder that is gone.
+    pub fn remove_path(&self, path: &Path) -> PortResult<()> {
+        let Some(path) = path.to_str() else { return Ok(()) };
+        let gone = self.with_read_conn(|conn| {
             let mut stmt = conn
-                .prepare_cached("SELECT file_id, path FROM source_file WHERE folder_id = ?1")
-                .map_err(db("list indexed files for pruning"))?;
-            let existing: Vec<(String, String)> = stmt
-                .query_map([folder_id], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(db("list indexed files for pruning"))?
-                .collect::<Result<_, _>>()
-                .map_err(db("read indexed file for pruning"))?;
-            drop(stmt);
-            let stale: Vec<String> = existing
-                .into_iter()
-                .filter(|(_, path)| !seen_paths.contains(path))
-                .map(|(file_id, _)| file_id)
-                .collect();
-            if stale.is_empty() {
-                return Ok(0);
+                .prepare_cached(
+                    "SELECT file_id FROM source_file WHERE path = ?1 OR (path > ?1 || ?2 AND path < ?1 || ?3)",
+                )
+                .map_err(db("find an indexed file"))?;
+            // Every path in the folder stands between its separator and the character after that one.
+            let (from, to) = if std::path::MAIN_SEPARATOR == '\\' { ("\\", "]") } else { ("/", "0") };
+            let rows = stmt.query_map([path, from, to], |row| row.get(0)).map_err(db("find an indexed file"))?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(db("find an indexed file"))
+        })?;
+        self.remove_files(&gone)
+    }
+
+    /// Drops every file whose path `leaves` names, and says how many there were.
+    pub fn remove_files_where(&self, leaves: impl Fn(&Path) -> bool) -> PortResult<u64> {
+        let files = self.with_read_conn(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT file_id, path FROM source_file").map_err(db("list indexed files"))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .map_err(db("list indexed files"))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db("list indexed files"))
+        })?;
+        let gone: Vec<String> =
+            files.into_iter().filter(|(_, path)| leaves(Path::new(path))).map(|(file_id, _)| file_id).collect();
+        self.remove_files(&gone)?;
+        u64::try_from(gone.len()).map_err(|_| encoding_error())
+    }
+
+    /// A few files a write, so other work goes on between two. Whoever removes files removes the rest on the next
+    /// run when this one ends early.
+    fn remove_files(&self, file_ids: &[String]) -> PortResult<()> {
+        const FILES_A_WRITE: usize = 25;
+        for some in file_ids.chunks(FILES_A_WRITE) {
+            self.with_conn(|conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(db("begin removing files"))?;
+                for file_id in some {
+                    tx.execute("DELETE FROM source_file WHERE file_id = ?1", [file_id])
+                        .map_err(db("remove an indexed file"))?;
+                }
+                tx.commit().map_err(db("commit removing files"))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Takes the words of removed files out of the word index. A delete only marks them, and a merge into the oldest
+    /// part of the index drops them. Each step is a short write of its own, so other work goes on between two, and
+    /// an index with nothing to drop costs one look. False when `stop` ended it, and the next call goes on.
+    ///
+    /// FTS5 can drop a word with the delete itself (`secure-delete`). That took 77 seconds for 10,000 passages, in
+    /// one write, where marking them and merging takes 5.
+    pub fn tidy_word_index(&self, stop: &dyn Fn() -> bool) -> PortResult<bool> {
+        const PAGES_A_STEP: i32 = 500;
+        // A negative first step makes one part of all the parts there are. FTS5 says "done" with under two changes.
+        let merges_more = |pages: i32| {
+            self.with_conn(|conn| {
+                let changes = || conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0));
+                let before = changes().map_err(db("tidy the word index"))?;
+                conn.execute("INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('merge', ?1)", [pages])
+                    .map_err(db("tidy the word index"))?;
+                Ok(changes().map_err(db("tidy the word index"))? - before >= 2)
+            })
+        };
+        let mut pages = -PAGES_A_STEP;
+        while merges_more(pages)? {
+            pages = PAGES_A_STEP;
+            if stop() {
+                return Ok(false);
             }
-            let tx =
-                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin pruning files"))?;
-            let mut removed = 0u64;
-            for file_id in &stale {
-                let count = tx
-                    .execute("DELETE FROM source_file WHERE file_id = ?1", [file_id])
-                    .map_err(db("prune an indexed file"))?;
-                removed = removed.saturating_add(u64::try_from(count).unwrap_or(0));
-            }
-            tx.commit().map_err(db("commit pruning files"))?;
-            Ok(removed)
-        })
+        }
+        Ok(true)
     }
 
     /// Loads safe display metadata for indexed chunk rowids.
@@ -351,13 +397,19 @@ impl Store {
     /// departing key holder uses this so a later search on this PC finds nothing (threat model, index wipe).
     pub fn wipe_heritage_index(&self) -> PortResult<()> {
         self.with_conn(|conn| {
-            conn.execute_batch(
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db("wipe the heritage index"))?;
+            tx.execute_batch(
                 "UPDATE suggestion_source SET title = NULL, passage = NULL WHERE offered_by IS NULL;
                  DELETE FROM match;
                  DELETE FROM match_rating;
-                 DELETE FROM source_file;",
+                 DELETE FROM source_file;
+                 INSERT INTO chunk_fts(chunk_fts) VALUES ('rebuild');",
             )
-            .map_err(db("wipe the heritage index"))
+            .map_err(db("wipe the heritage index"))?;
+            tx.commit().map_err(db("wipe the heritage index"))?;
+            self.empty_the_log_quiesced(conn)
         })
     }
 

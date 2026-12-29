@@ -19,7 +19,7 @@ built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feat
 | `cipher_log_level` | `NONE` | SQLCipher otherwise writes failed page checks to stderr. |
 | `foreign_keys` | `ON` | |
 | `journal_mode` | `WAL` | |
-| `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key, or a row the purge deletes, would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. |
+| `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key, or a row the purge deletes, would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. It does not reach the words in `chunk_fts`, which `tidy_word_index` merges away (ADR-0084). |
 | `cache_size` | `-1048576` (1 GiB) on the writer and the reader | SQLCipher's default 2 MiB cache made every 200,000-chunk vector query decrypt the same pages again. Proved by `search_p95_over_200_000_vector_chunks_stays_under_one_second`. |
 | Extensions | sqlite-vec, registered on the store's own connection only | `vec.rs` holds the crate's only `unsafe` call. |
 
@@ -63,6 +63,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 26 | `0026_what_a_release_was_weak_in.sql` | `submission_quality`, what each release was weak in, and `tender_analytics_stamp` drops the score and the open gates of the day of the outcome (ADR-0077) |
 | 27 | `0027_offered_passages.sql` | `offered_passages`, what a Bid Manager offers to the Authority, and `suggestion_source` keeps who offered a passage (ADR-0078) |
 | 28 | `0028_how_a_requirement_counts.sql` | Drops trigger T-03; `readiness_line` takes the score 0.25, the new reasons, and whether the line is a gate and needs a document; both snapshot tables keep the number of the formula and six counts, and `tender_readiness_snapshot` also what moved the score (ADR-0082) |
+| 29 | `0029_the_index_forgets.sql` | Deletes the text of files that are locked now, and writes the word index anew without the words of files that left it (ADR-0084) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`

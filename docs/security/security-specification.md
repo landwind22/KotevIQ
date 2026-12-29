@@ -249,8 +249,9 @@ listed in the client's copy of this document.
   ([ADR-0066](../adr/ADR-0066-the-authoritys-pc-asks-for-a-due-deletion-by-itself-after-a-week-of-warning.md)).
   A tender that the Authority's own PC opened goes only with two shares of the recovery kit.
 - The Success Log is kept at least 5 years. The audit log is kept as long as the Success Log.
-- The local index lasts until a person wipes it. A single folder cannot be removed yet
-  ([production gaps](../production-gaps.md), G-21).
+- The local index holds the text of the files that the chosen folders show now. A folder that is taken off the list or
+  left out loses its text at once, and a file that was deleted or can no longer be read loses it with the next run
+  ([ADR-0084](../adr/ADR-0084-the-index-holds-only-what-the-allowed-files-show-now.md)). A wipe removes all of it.
 
 ## Logging
 

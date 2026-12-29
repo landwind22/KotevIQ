@@ -67,7 +67,9 @@ use crate::diagnostics::Diagnostics;
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::error::{CommandError, ErrorCode};
 use crate::files::write_atomically;
-use crate::indexer::{FilesWithoutText, IndexSummary, RunLimits, index_selected_folders, indexing_paused_on_battery};
+use crate::indexer::{
+    FilesWithoutText, IndexSummary, RunLimits, forget_files_outside, index_selected_folders, indexing_paused_on_battery,
+};
 use crate::owners::{owned_sections, visible_requirements};
 use crate::place::WorkPackPlace;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
@@ -1378,20 +1380,23 @@ impl App {
     fn index_folders_until(&self, stop: &dyn Fn() -> bool) -> PortResult<IndexSummary> {
         let now = self.clock.now();
         let rules = self.store.heritage_folders()?;
+        // Also finishes a removal that a crash cut short.
+        forget_files_outside(&self.store, &rules)?;
         if !rules.iter().any(|rule| rule.rule == kotev_store::FolderRuleKind::Allow) {
+            self.store.tidy_word_index(stop)?;
             return Ok(IndexSummary::default());
         }
         let worker = self.worker_client();
         let embedder = self.embedder_client();
         let summary = index_selected_folders(
             self.store.as_ref(),
-            &rules,
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
             &RunLimits { stop, without_text: &self.files_without_text },
         )?;
+        self.store.tidy_word_index(stop)?;
         if summary.ended_early {
             return Ok(summary);
         }
@@ -1415,12 +1420,10 @@ impl App {
     /// Re-indexes one changed heritage file and re-runs matches for open requirements (E-08).
     pub fn index_changed_heritage_file(&self, path: &std::path::Path) -> PortResult<IndexSummary> {
         let now = self.clock.now();
-        let rules = self.store.heritage_folders()?;
         let worker = self.worker_client();
         let embedder = self.embedder_client();
         let summary = crate::indexer::index_changed_file(
             self.store.as_ref(),
-            &rules,
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
@@ -1447,6 +1450,14 @@ impl App {
                 let stored: Vec<(i64, f64)> = hits.iter().map(|hit| (hit.chunk_rowid, hit.score)).collect();
                 self.store.replace_requirement_matches(&req.req_id.to_string(), &stored)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Makes the index hold no file that the rules leave out, down to the words of it (FR-10, FR-16).
+    pub(crate) fn apply_heritage_rules(&self) -> PortResult<()> {
+        if forget_files_outside(&self.store, &self.store.heritage_folders()?)? > 0 {
+            self.store.tidy_word_index(&|| false)?;
         }
         Ok(())
     }

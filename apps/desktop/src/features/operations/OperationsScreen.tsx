@@ -6,6 +6,7 @@ import { isDenied } from "../../bindings/api";
 import {
   type AuthorityDesk,
   type DocId,
+  type HeritageScope,
   type IndexSummary,
   type InterrogationAnswer,
   LossReason,
@@ -33,7 +34,7 @@ import { InAppAlerts } from "../../shared/in-app-alerts";
 import { ProvenSetPanel } from "../../shared/proven-set";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
-import { ConfirmSubmit } from "../../shared/ui/confirm";
+import { ConfirmButton, ConfirmSubmit } from "../../shared/ui/confirm";
 import { CheckboxField, Field, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, GoIcon, NoGoIcon, SearchIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
@@ -626,6 +627,9 @@ function HeritageFoldersSection({
 }) {
   const { t } = useTranslation();
   const api = useApi();
+  const queryClient = useQueryClient();
+  const rowId = useId();
+  const list = useRef<HTMLUListElement>(null);
   const [allow, setAllow] = useState(true);
   const [lastIndex, setLastIndex] = useState<IndexSummary | null>(null);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
@@ -643,7 +647,22 @@ function HeritageFoldersSection({
       setErrorMsg(null);
       setLastIndex(null);
       onUpdated();
+      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
       setFolderNotice(t("operations.heritage.savedNotice"));
+    },
+    onError: fail,
+  });
+
+  const removeFolder = useMutation({
+    mutationFn: (scope: HeritageScope) => api.removeHeritageFolder({ scopeId: scope.scope_id }),
+    onSuccess: (scopes, scope) => {
+      setErrorMsg(null);
+      // The person said no in the dialog of the desktop app, so the folder is still left out.
+      if (scopes.some((kept) => kept.scope_id === scope.scope_id)) return;
+      setLastIndex(null);
+      onUpdated();
+      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
+      setFolderNotice(t("operations.heritage.removedNotice", { folder: scope.display_name }));
     },
     onError: fail,
   });
@@ -654,6 +673,7 @@ function HeritageFoldersSection({
       setErrorMsg(null);
       setLastIndex(summary);
       onUpdated();
+      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
     },
     onError: fail,
   });
@@ -703,13 +723,15 @@ function HeritageFoldersSection({
         }
       />
       <InlineAlert message={errorMsg} />
-      <ul className="text-sm">
+      <ul ref={list} aria-label={t("operations.heritage.title")} className="text-sm">
         {overview.heritage_scopes.map((scope) => (
           <li
             key={scope.scope_id}
             className="flex flex-wrap items-center justify-between gap-2 border-rule border-b py-2.5 last:border-b-0"
           >
-            <span className="font-mono text-xs">{scope.display_name}</span>
+            <span id={`${rowId}-${scope.scope_id}`} className="mr-auto font-mono text-xs">
+              {scope.display_name}
+            </span>
             <Chip
               look={
                 scope.rule === "allow"
@@ -719,6 +741,19 @@ function HeritageFoldersSection({
             >
               {scope.rule === "allow" ? t("operations.heritage.searched") : t("operations.heritage.leftOut")}
             </Chip>
+            <ConfirmButton
+              describedBy={`${rowId}-${scope.scope_id}`}
+              disabled={removeFolder.isPending}
+              title={t("operations.heritage.removeTitle", { folder: scope.display_name })}
+              body={t(
+                scope.rule === "allow" ? "operations.heritage.removeSearched" : "operations.heritage.removeLeftOut",
+              )}
+              confirmLabel={t("operations.heritage.removeButton")}
+              landing={list}
+              onConfirm={() => removeFolder.mutate(scope)}
+            >
+              {t("operations.heritage.removeButton")}
+            </ConfirmButton>
           </li>
         ))}
       </ul>
