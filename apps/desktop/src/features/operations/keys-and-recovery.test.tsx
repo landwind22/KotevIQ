@@ -231,6 +231,14 @@ describe("Keys and recovery", () => {
     await typeShares(...SHEETS);
     await user.click(task.getByRole("button", { name: "Start using the new kit" }));
     expect(await task.findByText(/Keep the sheets of both kits/)).toBeTruthy();
+    // The new kit is in force and no kit waits, so the core knows two old sheets no more.
+    await user.clear(task.getByLabelText("First printed share"));
+    await user.clear(task.getByLabelText("Second printed share"));
+    await typeShares();
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/not from the kit in use/)).toBeTruthy();
+    expect(task.getByText(/Keep the sheets of both kits/)).toBeTruthy();
+    expect(task.queryByText(/Destroy them/)).toBeNull();
     await user.click(task.getByRole("button", { name: "Show the sheets again" }));
     expect(task.queryByRole("button", { name: "Keep the old kit" })).toBeNull();
   });

@@ -162,8 +162,17 @@ fn adr_0085_a_destroyed_object_leaves_no_copy_and_other_bytes_stay() {
     let keys = dir.path().join(pack.to_string()).join("keys");
     fs::hard_link(keys.join("1-recovery.json"), keys.join(".kotev-7-0-1.tmp")).unwrap();
     fs::write(keys.join(".kotev-7-1-2.tmp"), b"to the old kit, sealed once more").unwrap();
+    // Damaged on the way, set aside for that, and granted again. The old kit still opens it.
+    folder.set_aside(pack, &name, b"to the old kit").unwrap();
+    folder.put(pack, &name, b"to the old kit\n").unwrap();
+    folder.set_aside(pack, &name, b"to the old kit\n").unwrap();
+    folder.put(pack, &name, b"to the old kit").unwrap();
+    let next = ObjectName::recovery_grant(2);
+    folder.put(pack, &next, b"of another key").unwrap();
+    folder.set_aside(pack, &next, b"of another key").unwrap();
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()));
-    assert_eq!(files(), Vec::<Vec<u8>>::new(), "nor what a put left when it was cut short, before or after its link");
+    assert_eq!(files(), [b"of another key"], "nor a damaged one, nor what a put left when it was cut short");
+    fs::remove_file(fs::read_dir(&keys).unwrap().next().unwrap().unwrap().path()).unwrap();
     folder.put(pack, &name, b"to the new kit").unwrap();
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()), "again, for the bytes that are gone");
     assert_eq!(files(), [b"to the new kit"]);
@@ -199,7 +208,7 @@ fn adr_0085_a_left_over_goes_whatever_it_is_and_a_pipe_holds_nothing_up() {
     assert_eq!(folder.get(pack, &name), Err(NOT_PLAIN), "at once, and not when somebody writes to the pipe");
 }
 
-/// ADR-0048: a set-aside file is named by its bytes, so bytes set aside again, by this PC or
+/// ADR-0048: a set-aside file is named by its slot and its bytes, so bytes set aside again, by this PC or
 /// another, leave one file, and two PCs never collide on a name.
 #[test]
 fn the_same_bytes_set_aside_twice_leave_one_file() {

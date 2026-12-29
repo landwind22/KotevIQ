@@ -864,9 +864,10 @@ names the earlier entry it changes.
     a stranger's, so they exchange the directory on each sync until both have re-pinned, with at
     most two set-aside files (76). Pinned by
     `r44_d1_two_honest_pcs_pinned_to_two_authority_keys_stop_undoing_each_other_once_both_re_pin`.
-76. **Set-aside files are named by their bytes.** `.set-aside.<SHA-256 of the bytes>`: the same
-    bytes set aside again, by this PC or another, leave one file, and the process-and-counter name
-    two PCs could share is gone.
+76. **Set-aside files are named by their slot and their bytes.** `.set-aside.<file name>.<SHA-256 of
+    the bytes>`: the same bytes set aside again, by this PC or another, leave one file, and the
+    process-and-counter name two PCs could share is gone. The file name says which copies go when a
+    recovery grant is destroyed (ADR-0085).
 77. **N-19 needs more than half of the devices (finding N1; changes 44).** For an even count the
     median is the middle value nearer zero, and zero when the two lie on either side of it, not
     their mean. One colleague who wrote offline and uploaded hours late no longer raises it.

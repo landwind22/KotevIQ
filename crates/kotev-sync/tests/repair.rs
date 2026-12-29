@@ -132,7 +132,8 @@ fn a_deleted_or_overwritten_directory_is_put_back_by_a_pc_that_holds_it() {
 
 /// Suspected in the unit 2b review: a deleted or overwritten recovery grant left an epoch the
 /// recovery kit could not reopen, found out only on the day the Authority's PC is lost. The
-/// Authority's PC grants a missing slot again, and sets aside one no device signed first.
+/// Authority's PC grants a missing slot again, and first takes out one that no device signed. It keeps no copy of that
+/// one, because a kit that is no longer in force may still open it (ADR-0085).
 #[test]
 fn a_deleted_or_overwritten_recovery_grant_is_granted_again_before_the_kit_is_needed() {
     for overwrite in [false, true] {
@@ -150,6 +151,9 @@ fn a_deleted_or_overwritten_recovery_grant_is_granted_again_before_the_kit_is_ne
         }
 
         assert!(team.peer(authority).pull(wp).put_back.contains(&slot), "overwrite {overwrite}");
+        let names = fs::read_dir(file.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name());
+        let kept: Vec<_> = names.filter(|name| name.to_string_lossy().starts_with(".set-aside")).collect();
+        assert!(kept.is_empty(), "{kept:?}");
         let recovery = RecoveryKey::recover(&team.kit[0], &team.kit[1], &team.recovery_fingerprint).unwrap();
         let granted_under = team.peer(authority).org.current().unwrap();
         let new_pc = team.peer(team.world.bid_manager);

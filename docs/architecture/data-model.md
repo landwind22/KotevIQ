@@ -438,4 +438,4 @@ only while this PC does not remember it yet, to learn whether it now holds the t
   in a directory it enrolled with or adopted, by its own clock then. A row is written once and never
   changed. It belongs to the organisation, so no purge deletes it. The take-over proposal reads it
   (`WorkPackSync::take_over_proposal`).
-- A set-aside file in the shared folder is named `.set-aside.<SHA-256 of its bytes>`.
+- A set-aside file in the shared folder is named `.set-aside.<its file name>.<SHA-256 of its bytes>`.

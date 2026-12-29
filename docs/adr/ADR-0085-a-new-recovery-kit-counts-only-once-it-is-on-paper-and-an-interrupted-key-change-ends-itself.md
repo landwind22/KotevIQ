@@ -61,12 +61,15 @@ For the licence limit during a replacement:
    have heard of the kit in force. The Authority's PC replaces it at its next pull, and again if a sync tool brings it
    back.
 4. **A replaced recovery grant is destroyed.** `Transport::destroy` takes out exactly the bytes that were seen, and leaves
-   no copy in the Work Pack. The folder deletes the file under its own name, since a crash would leave a renamed one. Every transport has to say how it does this, so none keeps a copy by default. The new grant
-   is made before the old one goes, so only the upload can fail in between. The next pull fills an empty slot. A pull
-   does not fill the slot of an epoch that no event on this PC names, which a restore can leave. `local.json` notes that
-   epoch before its grant goes, and the next sync writes the new one. The folder cannot compare and delete in one step.
-   Only the Authority's PC destroys objects, and there a lock keeps two overlapping syncs from doing it at once. Other
-   objects are still set aside, because their bytes are evidence.
+   no copy in the Work Pack: not what was set aside from the same slot either, because an old kit can still open a grant
+   that was refused for a changed byte. A damaged grant is destroyed too when the Authority's PC holds the key, and set
+   aside when it does not, because it may be the only copy of that key. The folder deletes the file under its own name,
+   since a crash would leave a renamed one. Every transport has to say how it does this, so none keeps a copy by default.
+   The new grant is made before the old one goes, so only the upload can fail in between. The next pull fills an empty
+   slot. A pull does not fill the slot of an epoch that no event on this PC names, which a restore can leave.
+   `local.json` notes that epoch before its grant goes, and the next sync writes the new one. The folder cannot compare
+   and delete in one step. Only the Authority's PC destroys objects, and there a lock keeps two overlapping syncs from
+   doing it at once. Other objects are still set aside, because their bytes are evidence.
 5. **The hosted service lets the Authority's PC of a tender take out its recovery grants**, and nobody else.
 6. **A directory needs a licence only when it lists more active PCs than the one before.** The limit is for keys that an
    organisation adds. Replacing a PC, revoking a key and changing the kit add none.
@@ -121,5 +124,7 @@ were rejected, because people change a kit when a sheet was seen, and the seen s
 - `uc_13_the_next_sync_ends_a_revoke_or_a_hand_over_that_was_cut_short` and
   `uc_13_a_key_ring_that_the_lost_pc_left_in_the_folder_removes_nobody_by_itself`.
 - `uc_13_a_replacement_authority_pc_lists_six_keys_without_a_licence_and_needs_one_for_a_seventh`.
+- `a_deleted_or_overwritten_recovery_grant_is_granted_again_before_the_kit_is_needed`, which leaves no copy of the
+  damaged one.
 - `adr_0085_a_destroyed_object_leaves_no_copy_and_other_bytes_stay` (folder) and
   `adr_0085_the_authoritys_pc_replaces_a_recovery_grant_and_nobody_else_does` (hosted service).

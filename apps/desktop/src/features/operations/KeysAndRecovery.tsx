@@ -442,7 +442,7 @@ function HandOverTask({ tenderId, onUpdated }: TaskProps) {
 }
 
 /** The core gives these before it changes anything. After any other error the new kit can be in force already. */
-const SHEETS_REFUSED: ReadonlySet<string> = new Set(["code_mismatch", "code_mistyped"]);
+const SHEETS_REFUSED: ReadonlySet<string> = new Set(["code_mismatch", "code_mistyped", "not_found"]);
 
 /** The old kit stays in force until two sheets of the new one are typed back from paper (ADR-0085). */
 function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
@@ -485,6 +485,8 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
     (code) => {
       if (code === "code_mismatch") return t("enrol.start.mismatch");
       if (code !== "not_found") return null;
+      // An earlier try may have put the new kit in force. Then these can be two sheets of the old one.
+      if (maybeInForce) return t("operations.keys.kit.notInUse");
       startAgain();
       return t("operations.keys.kit.forgotten");
     },

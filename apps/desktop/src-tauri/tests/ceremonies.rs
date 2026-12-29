@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{Pc, Team, copy_dir, open_tender, sign_next, tender};
-use kotev_app::ports::{Digest as _, ObjectName};
+use kotev_app::ports::ObjectName;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
@@ -15,7 +15,7 @@ use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare};
 use kotev_crypto::rotation::rotate;
 use kotev_crypto::vault::KeyVault as _;
-use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Digest, SigningKey};
+use kotev_crypto::{ContentKey, DeviceIdentity, SigningKey};
 use kotev_desktop::ErrorCode;
 use kotev_desktop::licence::LicenceState;
 use kotev_desktop::reminders::Addresses;
@@ -353,12 +353,12 @@ fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_
 
     // A folder under the name of the copy that would go first stops the deletion, as an outage would.
     let grant = pack.join("keys").join("2-recovery.json");
-    let copy = format!(".set-aside.{}", Sha256Digest.sha256(&std::fs::read(&grant).unwrap()).as_str());
-    std::fs::create_dir(pack.join("keys").join(&copy)).unwrap();
+    let copy = ".set-aside.2-recovery.json.copy";
+    std::fs::create_dir(pack.join("keys").join(copy)).unwrap();
     let (kit, every_tender) = change_kit(&team);
     assert!(!every_tender);
     // Now as if the PC had stopped right after the deletion.
-    std::fs::remove_dir(pack.join("keys").join(&copy)).unwrap();
+    std::fs::remove_dir(pack.join("keys").join(copy)).unwrap();
     std::fs::remove_file(&grant).unwrap();
     team.authority.restart();
     assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);

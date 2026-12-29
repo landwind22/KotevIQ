@@ -158,7 +158,7 @@ impl Transport for FolderTransport {
             read => read.map(|_| ())?,
         }
         // Named by the bytes, so the same bytes set aside twice, by this PC or another, leave one file.
-        let target = dir.join(set_aside_name(seen));
+        let target = dir.join(format!("{}{}", set_aside_prefix(name)?, Sha256Digest.sha256(seen).as_str()));
         let moved = if target.exists() { fs::remove_file(&path) } else { fs::rename(&path, &target) };
         match moved {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -167,9 +167,11 @@ impl Transport for FolderTransport {
     }
 
     /// Deletes the file under its own name, since a crash would leave a renamed one for good. Every copy goes first, so a
-    /// try that is cut short leaves the object listed and the next one ends it: what was set aside before, and whatever a
-    /// put left under a temporary name when it stopped. That may be the same key in other bytes, because each sealing
-    /// gives new ones. If another PC is just writing there, its put fails and its next sync repeats it.
+    /// try that is cut short leaves the object listed and the next one ends it: whatever was set aside from this name, and
+    /// whatever a put left in the folder under a temporary name when it stopped. Each may be the same key in other bytes,
+    /// because each sealing gives new ones and a damaged grant can still open. What was set aside from another name stays:
+    /// it may be the only copy of another key. If another PC is just writing there, its put fails and its next sync
+    /// repeats it.
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         let (dir, path) = self.locate(workpack_id, name, false)?;
         let delete = |path: &Path| match fs::remove_file(path) {
@@ -177,10 +179,12 @@ impl Transport for FolderTransport {
             _ => Ok(()),
         };
         let _turn = lock_replacing();
-        delete(&dir.join(set_aside_name(seen)))?;
+        let copy_of = set_aside_prefix(name)?;
         for entry in fs::read_dir(&dir).map_err(|e| inside(&e))? {
             let left = entry.map_err(|e| inside(&e))?;
-            if is_temp_name(&left.file_name()) && !left.file_type().map_err(|e| inside(&e))?.is_dir() {
+            let file = left.file_name();
+            let is_copy = file.to_str().is_some_and(|file| file.starts_with(&copy_of));
+            if is_copy || (is_temp_name(&file) && !left.file_type().map_err(|e| inside(&e))?.is_dir()) {
                 delete(&left.path())?;
             }
         }
@@ -200,8 +204,9 @@ fn lock_replacing() -> MutexGuard<'static, ()> {
     REPLACING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn set_aside_name(bytes: &[u8]) -> String {
-    format!(".set-aside.{}", Sha256Digest.sha256(bytes).as_str())
+/// How the names begin under which the bytes that were set aside from `name` lie.
+fn set_aside_prefix(name: &ObjectName) -> PortResult<String> {
+    Ok(format!(".set-aside.{}.", FolderTransport::file_name(name)?))
 }
 
 /// The largest file of each kind this build reads. Key grants are small JSON, bounded like envelopes.

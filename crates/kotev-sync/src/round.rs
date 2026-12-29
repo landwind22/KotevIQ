@@ -1065,8 +1065,9 @@ impl WorkPackSync {
     /// Grants again every key this PC holds that the listing lacks a grant of, in each slot it may
     /// fill ([`Self::grant_held`]). The epochs are the first and each one a rotation this PC holds
     /// names, so an epoch a rotation skipped (ADR-0044) leaves no key behind it ungranted. The
-    /// Authority's PC first sets aside each recovery grant that no device of its directory signed
-    /// for its slot: nothing else reads those until the day the recovery kit is needed. For the same
+    /// Authority's PC first takes out each recovery grant that no device of its directory signed
+    /// for its slot: nothing else reads those until the day the recovery kit is needed. It keeps no copy
+    /// when it holds the key, because an old kit can still open a damaged grant. For the same
     /// reason it makes each one itself when another PC did, once it holds the key that the start of
     /// the epoch commits to. That PC may not have heard of the kit in force (ADR-0085). While the
     /// start is contested, the other grant can be the one of the right key, so it stays.
@@ -1078,16 +1079,23 @@ impl WorkPackSync {
         report: &mut PullReport,
     ) -> Result<(), AppError> {
         if directory.authority_device() == Some(self.identity.device_id()) {
-            let recovery: Vec<ObjectName> = listed
+            let recovery: Vec<(ObjectName, u32)> = listed
                 .iter()
-                .filter(|name| matches!(name.kind(), Some(ObjectKind::RecoveryGrant { .. })))
-                .cloned()
+                .filter_map(|name| match name.kind() {
+                    Some(ObjectKind::RecoveryGrant { epoch }) => Some((name.clone(), epoch)),
+                    _ => None,
+                })
                 .collect();
-            for name in recovery {
+            for (name, epoch) in recovery {
                 let checked = self.transport.get(workpack_id, &name).and_then(|bytes| {
                     match grant::verify(&bytes, &name, workpack_id, directory) {
                         Err(error) if DAMAGED_RECOVERY_GRANT.contains(&error) => {
-                            self.transport.set_aside(workpack_id, &name, &bytes).map(|()| false)
+                            let taken_out = if self.holds_committed_key(workpack_id, epoch)? {
+                                self.transport.destroy(workpack_id, &name, &bytes)
+                            } else {
+                                self.transport.set_aside(workpack_id, &name, &bytes)
+                            };
+                            taken_out.map(|()| false)
                         }
                         Ok(meta)
                             if meta.granted_by != self.identity.device_id()

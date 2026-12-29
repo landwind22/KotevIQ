@@ -323,8 +323,9 @@ fn a_directory_under_a_key_no_pc_pinned_is_repaired_whatever_the_folder_says_was
     }
     let junk = directory::sign(&listed, &stranger, Package::Core).unwrap();
     let folder = dir.path().join(wp.to_string()).join("directory");
-    let planted = folder
-        .join(format!(".set-aside.{}", kotev_app::ports::Digest::sha256(&kotev_crypto::Sha256Digest, &junk).as_str()));
+    let hash = kotev_app::ports::Digest::sha256(&kotev_crypto::Sha256Digest, &junk);
+    let slot = name.as_str().rsplit('/').next().unwrap();
+    let planted = folder.join(format!(".set-aside.{slot}.{}", hash.as_str()));
     std::fs::write(&planted, &junk).unwrap();
     for _ in 0..2 {
         std::fs::remove_file(dir.path().join(wp.to_string()).join(name.as_str())).unwrap();
