@@ -241,13 +241,13 @@ fn append_event(conn: &Connection, event: &RecordedEvent, held_at: UtcMillis) ->
         )
         .map_err(db("take an attested copy"))?;
     }
-    if event.attested() {
+    if event.attested() && event.is_the_kits_to_attest() {
         note_attested(conn, event.meta.event_id, true)?;
     }
     Ok(added == 1)
 }
 
-fn note_attested(conn: &Connection, event_id: EventId, opened: bool) -> PortResult<()> {
+pub(crate) fn note_attested(conn: &Connection, event_id: EventId, opened: bool) -> PortResult<()> {
     conn.execute(
         "INSERT INTO attested_event (event_id, opened) VALUES (?1, ?2)
          ON CONFLICT (event_id) DO UPDATE SET opened = max(opened, excluded.opened)",
@@ -258,11 +258,6 @@ fn note_attested(conn: &Connection, event_id: EventId, opened: bool) -> PortResu
 }
 
 impl Store {
-    /// Remembers events that the recovery kit attested and that this PC cannot open.
-    pub fn note_attested(&self, events: &BTreeSet<EventId>) -> PortResult<()> {
-        self.with_conn(|conn| events.iter().try_for_each(|event_id| note_attested(conn, *event_id, false)))
-    }
-
     /// The events that a recovery kit of the organisation attested, the newest first, also those of deleted tenders:
     /// the ones that this PC `opened`, or the others.
     pub fn attested_events(&self, opened: bool, limit: usize) -> PortResult<Vec<EventId>> {

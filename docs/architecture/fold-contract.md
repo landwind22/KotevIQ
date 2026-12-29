@@ -476,7 +476,9 @@ red runs on main, the variants they ran and the mutation check: `../../unit-2b/`
     name does not arise from honest software, and pull still skips a held name (brief item 9,
     first half: closed by this, not by a second fetch path). A host sees that an envelope
     carries one. A forged or missing attestation opens the event unattested; it is not refused.
-36. **`open` reads the recovery key through `Offices::recovery`**, a trait method whose default
+    Since [ADR-0091](../adr/ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md), a
+    pull opens a held take-over or deletion again while it counts as unattested.
+36. **`open` asks `Offices::attested` for the kit's word on an event**, a trait method whose default
     is `None`; only `VerifiedDirectory` answers. A bare list of devices attests nothing. In
     production only `open` gives another PC's event an attestation.
 37. **`RecordedEvent::attested: bool` is `attestation: Option<Attestation>`** (a 64-byte value in

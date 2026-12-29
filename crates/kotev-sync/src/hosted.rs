@@ -71,7 +71,7 @@ pub mod client {
     pub const SERVER_CONFLICT: PortError =
         PortError::new(PortErrorKind::Conflict, "work pack server holds other bytes");
     /// The server refused the upload as too large (413), or its reply is larger than this client reads.
-    pub const TOO_LARGE: PortError = PortError::new(PortErrorKind::Invalid, "work pack object too large");
+    pub const TOO_LARGE: PortError = crate::folder::OBJECT_TOO_LARGE;
     /// The server refused the request as malformed (400) or with another client error.
     pub const REFUSED: PortError = PortError::new(PortErrorKind::Invalid, "work pack server refused the request");
     /// The server does not accept this device's signature (401 or 403).

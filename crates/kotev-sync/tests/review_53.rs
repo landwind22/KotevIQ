@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use common::{DISK_FULL, Flaky, Peer, Team, scripted, shared_folder, team_on};
 use kotev_app::ports::{
-    EventNames as _, ObjectName, PortError, PortErrorKind, PortResult, Transport, WorkPackStore as _,
+    Envelopes, EventNames as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, Transport,
+    WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry, VerifiedDirectory};
@@ -25,7 +26,7 @@ use kotev_crypto::{ContentKey, ContentKeyId, DeviceIdentity, Sha256Digest, Sha25
 use kotev_domain::DomainError;
 use kotev_domain::event::{
     CriticalFlagSet, DocumentAdded, Draft, EventBody, EventPayload, HandOver, KeyEpochRotated, RULES_VERSION,
-    RecordedEvent, TakeOver,
+    RecordedEvent, TakeOver, TenderCreated,
 };
 use kotev_domain::ids::{DeviceId, EventId, KeyCommitment, KeyId, Salt, WorkpackId};
 use kotev_domain::org::{Package, Role};
@@ -34,6 +35,7 @@ use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_store::Store;
 use kotev_sync::FolderTransport;
+use kotev_sync::folder::{NO_ACCESS, NOT_PLAIN, OBJECT_TOO_LARGE};
 use kotev_sync::round::{EPOCH_CONTESTED, KEY_NOT_COMMITTED, Recovered, TAKE_OVER_UNSEALABLE};
 use kotev_testkit::fakes::{ManualClock, MemoryOwnHistory, SeqIds};
 use kotev_testkit::fixtures::{id, sha, text};
@@ -1442,4 +1444,213 @@ fn uc_13_a_key_that_the_last_pull_contests_is_not_reported_as_back() {
     let c = misled(&mut s);
     let again = c.successor.sync.recover_keys(s.wp, &c.recovery, &granted_under).unwrap();
     assert_eq!((again.epochs, again.refused), (vec![1], vec![(ObjectName::recovery_grant(2), EPOCH_CONTESTED)]));
+}
+
+/// Puts an event into the Work Pack that `by` wrote under a key that nobody else has.
+fn plant_unreadable_by(s: &Scene, by: &Peer, directory: &VerifiedDirectory, wp: WorkpackId) {
+    let own = ContentKey::first(wp, &SeededEntropy::new(708)).unwrap();
+    let key = rotation::rotate(&own, 9, directory, BTreeSet::new(), &SeededEntropy::new(709)).unwrap().next_key;
+    let mut event = s.thief.store.events(s.wp).unwrap().pop().unwrap();
+    event.payload.author_key_id = by.key_id;
+    let named =
+        Sha256Names.name(Draft { workpack_id: wp, key_epoch: 9, device_id: by.device_id(), payload: event.payload });
+    let sealed = envelope::seal(&named, &key, &by.identity, s.team.entropy.as_ref()).unwrap();
+    s.transport.put(wp, &ObjectName::event(named.meta.event_id), &sealed).unwrap();
+}
+
+fn plant_unreadable(s: &Scene, by: &Peer, wp: WorkpackId) {
+    plant_unreadable_by(s, by, &by.org.current().unwrap(), wp);
+}
+
+/// Whoever can write to the folder could otherwise keep a tender on an exposed kit for ever.
+#[test]
+fn adr_0085_only_an_unread_event_that_can_count_as_a_rotation_holds_up_the_recovery_grants() {
+    let mut s = lost(Thief::default(), false);
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    let lacks = || c.successor.sync.may_lack_a_rotation(s.wp, &c.successor.pull(s.wp)).unwrap();
+    assert!(!lacks());
+
+    let huge = s.pack().join(ObjectName::event(EventId::from_bytes([7; 32])).as_str());
+    std::fs::File::create(huge).unwrap().set_len(envelope::MAX_ENVELOPE_BYTES as u64 + 1).unwrap();
+    assert!(!lacks(), "no event is that large");
+    plant_unreadable(&s, s.team.peer(s.team.world.bid_manager), s.wp);
+    assert!(!lacks(), "a Bid Manager's PC writes no rotation");
+    plant_unreadable(&s, &s.thief, s.wp);
+    assert!(lacks(), "the lost PC can have written it before the loss");
+
+    c.take_over(s.wp, c.proposed(&s)).unwrap();
+    assert!(!lacks(), "the take-over keeps nothing of that PC that nobody could read");
+}
+
+/// The kit's word on a key must not go because a virus scanner held a file open.
+#[test]
+fn adr_0085_a_rotation_that_this_pc_may_not_read_saves_the_recovery_grant() {
+    let mut s = lost(Thief::default(), false);
+    let mut c = new_pc(&mut s.team, s.thief.device_id());
+    let folder = Arc::new(Flaky::new(FolderTransport::clone(&s.transport)));
+    c.successor.sync.transport = folder.clone();
+    plant_unreadable(&s, s.team.peer(s.team.world.bid_manager), s.wp);
+    let listed = s.transport.list(s.wp).unwrap();
+    let planted = listed.into_iter().find(|name| {
+        matches!(name.kind(), Some(ObjectKind::Event(id)) if c.successor.store.events(s.wp).unwrap().iter().all(|e| e.meta.event_id != id))
+    });
+    let planted = planted.unwrap();
+    for (error, lacks) in [(NOT_PLAIN, true), (NO_ACCESS, true), (OBJECT_TOO_LARGE, false)] {
+        *folder.refused_reads.lock().unwrap() = Some((planted.clone(), error));
+        let report = c.successor.pull(s.wp);
+        assert_eq!(c.successor.sync.may_lack_a_rotation(s.wp, &report).unwrap(), lacks, "{error}");
+    }
+}
+
+/// A removal that the thief wrote on its branch of a fork settles nothing about the PC that it removes.
+#[test]
+fn adr_0085_a_removal_on_a_forked_chain_hides_no_unread_rotation() {
+    let (mut s, _) = handed_to_an_heir();
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    let lacks = || c.successor.sync.may_lack_a_rotation(s.wp, &c.successor.pull(s.wp)).unwrap();
+    assert!(c.successor.fold(s.wp).state.removed_devices.contains(&s.thief.device_id()), "control");
+    plant_unreadable(&s, &s.thief, s.wp);
+    assert!(lacks());
+
+    let before_the_fork = s.before_the_rotation.last().map(|event| event.meta.event_id);
+    c.take_over(s.wp, TakeOver { keep: before_the_fork, ..c.proposed(&s) }).unwrap();
+    assert!(!lacks(), "the take-over cut the fork");
+}
+
+/// This PC's store on a full disk.
+struct KeepsNothing(Arc<Store>);
+
+impl Envelopes for KeepsNothing {
+    fn envelope(&self, workpack_id: WorkpackId, event_id: EventId) -> PortResult<Option<Vec<u8>>> {
+        self.0.envelope(workpack_id, event_id)
+    }
+
+    fn keep_envelope(&self, _: WorkpackId, _: EventId, _: &[u8]) -> PortResult<()> {
+        Err(DISK_FULL)
+    }
+
+    fn note_attested(&self, _: EventId) -> PortResult<()> {
+        Err(DISK_FULL)
+    }
+}
+
+/// The folder gave the bytes, and this PC could still not take the event.
+#[test]
+fn adr_0085_a_rotation_that_this_pc_cannot_keep_saves_the_recovery_grant() {
+    let mut s = lost(Thief { forks: true, ..Thief::default() }, false);
+    let mut c = misled(&mut s);
+    let store = c.successor.store.clone();
+    c.successor.sync.envelopes = Arc::new(KeepsNothing(store.clone()));
+    let report = c.successor.pull(s.wp);
+    assert!(c.successor.sync.may_lack_a_rotation(s.wp, &report).unwrap(), "{report:?}");
+    assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));
+
+    c.successor.sync.envelopes = store;
+    c.successor.pull(s.wp);
+    assert!(c.successor.store.event_ids(s.wp).unwrap().contains(&s.honest_rotation), "the next sync takes it");
+    assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));
+}
+
+/// The honest rotation of the lost PC is late, so this PC sees one chain and no fork. The removal on it is the thief's.
+#[test]
+fn adr_0085_a_removal_that_neither_the_kit_nor_this_pc_wrote_hides_no_unread_rotation() {
+    let (mut s, _) = handed_to_an_heir();
+    std::fs::remove_file(s.pack().join(ObjectName::event(s.honest_rotation).as_str())).unwrap();
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    let fold = c.successor.fold(s.wp);
+    assert!(fold.state.removed_devices.contains(&s.thief.device_id()) && fold.reports.anchor_forked.is_empty());
+    let lacks = || c.successor.sync.may_lack_a_rotation(s.wp, &c.successor.pull(s.wp)).unwrap();
+    assert!(!lacks());
+    plant_unreadable(&s, &s.thief, s.wp);
+    assert!(lacks(), "the lost PC had charge of the tender, and can have rotated its key");
+}
+
+/// The directory names every PC that was ever the Authority's, and one of them can be stolen long after it was replaced.
+#[test]
+fn adr_0085_a_pc_that_never_had_charge_of_a_tender_holds_up_nothing_in_it() {
+    let mut s = lost(Thief::default(), false);
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    let pc = &c.successor;
+    let created = s.before_the_rotation.iter().find_map(|event| match &event.payload.body {
+        EventBody::TenderCreated(tender) => Some(tender.clone()),
+        _ => None,
+    });
+    let tender = TenderCreated { sequencer: pc.device_id(), ..created.unwrap() };
+    let later = pc.sync.open_work_pack(&pc.actor(), tender).unwrap();
+    assert_eq!(pc.sync.push().stopped, None);
+    let lacks = || pc.sync.may_lack_a_rotation(later, &pc.pull(later)).unwrap();
+    plant_unreadable(&s, &s.thief, later);
+    assert_eq!(pc.pull(later).unread.len(), 1, "control");
+    assert!(!lacks());
+    let unknown = ObjectName::event(EventId::from_bytes([8; 32]));
+    let folder = s.dir.path().join(later.to_string()).join(unknown.as_str());
+    std::fs::write(folder, b"{").unwrap();
+    assert!(!lacks(), "a damaged file is set aside");
+}
+
+/// The hand-over to a PC and its rotation are late, and a later event of it is here. Nothing that this PC holds names it.
+#[test]
+fn adr_0085_an_unread_event_of_a_pc_that_can_have_been_given_charge_saves_the_recovery_grant() {
+    let mut s = lost(Thief::default(), false);
+    let other = s.team.new_pc(s.team.world.authority, id(403));
+    s.team.listed.devices.push(DirectoryEntry {
+        device: other.identity.public().unwrap(),
+        key_id: s.team.world.authority,
+        role: Role::Authority,
+        status: DeviceStatus::Inactive,
+    });
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    assert!(!c.successor.fold(s.wp).had_charge().contains(&other.device_id()), "control");
+    let lacks = || c.successor.sync.may_lack_a_rotation(s.wp, &c.successor.pull(s.wp)).unwrap();
+    assert!(!lacks());
+    let own = c.successor.org.current().unwrap();
+    plant_unreadable_by(&s, &other, &own, s.wp);
+    assert!(lacks());
+    let mut settles = c.proposed(&s);
+    settles.removed.remove(&other.device_id());
+    c.take_over(s.wp, settles).unwrap();
+    assert!(!c.successor.fold(s.wp).state.removed_devices.contains(&other.device_id()), "control");
+    assert!(!lacks(), "the kit settled who has charge");
+
+    // What this PC could read of it counts for as long, and again while this PC may have handed the charge on itself.
+    let of_a_missing_one = [EventId::from_bytes([9; 32])];
+    let after_the_loss = |minute| later(&s.team, minute);
+    let own_key =
+        rotation::rotate(&s.first_key(), 2, &own, BTreeSet::new(), &SeededEntropy::new(710)).unwrap().next_key;
+    let rotated = EventBody::KeyEpochRotated(KeyEpochRotated { new_epoch: 2, removed: BTreeSet::new() });
+    let by_other = (other.device_id(), other.key_id, Role::Authority);
+    let rotation =
+        hand_made(s.wp, by_other, &of_a_missing_one, after_the_loss(40), 60, rotated, Some(own_key.commitment()));
+    s.put_sealed(&rotation, &other.identity);
+    assert!(!lacks());
+    assert!(c.successor.fold(s.wp).waiting.contains(&rotation.meta.event_id), "control");
+    let me = (c.successor.device_id(), c.successor.key_id, Role::Authority);
+    let handed = EventBody::HandOver(HandOver { to: other.device_id() });
+    let hand_over = hand_made(s.wp, me, &of_a_missing_one, after_the_loss(41), 61, handed, None);
+    s.put_sealed(&hand_over, &c.successor.identity);
+    assert!(lacks());
+}
+
+/// The newer directory lists the PC that wrote the event, and this PC cannot read that directory yet.
+#[test]
+fn adr_0085_an_event_of_a_pc_that_an_unread_directory_can_list_saves_the_recovery_grant() {
+    let mut s = lost(Thief::default(), false);
+    let mut c = new_pc(&mut s.team, s.thief.device_id());
+    let folder = Arc::new(Flaky::new(FolderTransport::clone(&s.transport)));
+    c.successor.sync.transport = folder.clone();
+    let other = s.team.new_pc(s.team.world.authority, id(404));
+    plant_unreadable_by(&s, &other, &c.successor.org.current().unwrap(), s.wp);
+    let lacks = || c.successor.sync.may_lack_a_rotation(s.wp, &c.successor.pull(s.wp)).unwrap();
+    assert!(!lacks(), "nobody lists that PC, and anybody could have written this");
+
+    let newer = ObjectName::directory(c.successor.org.current().unwrap().serial() + 1);
+    s.transport.put(s.wp, &newer, b"not a directory").unwrap();
+    assert!(!lacks(), "whoever can write to the folder must not hold a tender up with this");
+    *folder.unreadable.lock().unwrap() = Some(newer);
+    assert!(lacks());
+
+    let current = c.successor.org.current().unwrap().serial();
+    let own = s.transport.get(s.wp, &ObjectName::directory(current)).unwrap();
+    s.transport.put(s.wp, &ObjectName::directory(current + 2), &own).unwrap();
+    assert!(lacks(), "a copy of the directory that this PC has says nothing about the one that it could not read");
 }

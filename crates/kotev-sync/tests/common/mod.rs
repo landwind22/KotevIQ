@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kotev_app::ports::{Commit, ObjectName, PortError, PortErrorKind, PortResult, Tombstone, Transport, WorkPackStore};
@@ -50,21 +50,38 @@ impl Files {
 }
 
 /// A transport whose puts start failing after a budget, as a connection that drops would, and whose reads of one
-/// object fail until it is there, as those of a file that a sync client still fetches.
+/// object fail until it is there, as those of a file that a sync client still fetches. It can also refuse the puts of one
+/// object, and leave every object where it is that it was asked to destroy.
 #[derive(Debug)]
 pub struct Flaky<T> {
     pub inner: T,
     puts_left: AtomicUsize,
+    lists_left: AtomicUsize,
     pub unreadable: Mutex<Option<ObjectName>>,
+    pub refused_reads: Mutex<Option<(ObjectName, PortError)>>,
+    pub refused: Mutex<Option<ObjectName>>,
+    pub keeps_all: AtomicBool,
 }
 
 impl<T> Flaky<T> {
     pub const fn new(inner: T) -> Self {
-        Self { inner, puts_left: AtomicUsize::new(usize::MAX), unreadable: Mutex::new(None) }
+        Self {
+            inner,
+            puts_left: AtomicUsize::new(usize::MAX),
+            lists_left: AtomicUsize::new(usize::MAX),
+            unreadable: Mutex::new(None),
+            refused_reads: Mutex::new(None),
+            refused: Mutex::new(None),
+            keeps_all: AtomicBool::new(false),
+        }
     }
 
     pub fn allow_puts(&self, puts: usize) {
         self.puts_left.store(puts, Ordering::SeqCst);
+    }
+
+    pub fn allow_lists(&self, lists: usize) {
+        self.lists_left.store(lists, Ordering::SeqCst);
     }
 }
 
@@ -73,10 +90,16 @@ impl<T: Transport> Transport for Flaky<T> {
         if self.puts_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
             return Err(PortError::new(PortErrorKind::Unavailable, "connection dropped"));
         }
+        if self.refused.lock().unwrap().as_ref() == Some(name) {
+            return Err(PortError::new(PortErrorKind::Denied, "not this one"));
+        }
         self.inner.put(workpack_id, name, bytes)
     }
 
     fn list(&self, workpack_id: WorkpackId) -> PortResult<Vec<ObjectName>> {
+        if self.lists_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+            return Err(PortError::new(PortErrorKind::Unavailable, "connection dropped"));
+        }
         self.inner.list(workpack_id)
     }
 
@@ -84,10 +107,18 @@ impl<T: Transport> Transport for Flaky<T> {
         if self.unreadable.lock().unwrap().as_ref() == Some(name) {
             return Err(PortError::new(PortErrorKind::Unavailable, "not fetched yet"));
         }
+        if let Some((refused, error)) = self.refused_reads.lock().unwrap().as_ref()
+            && refused == name
+        {
+            return Err(*error);
+        }
         self.inner.get(workpack_id, name)
     }
 
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        if self.keeps_all.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.inner.destroy(workpack_id, name, seen)
     }
 }

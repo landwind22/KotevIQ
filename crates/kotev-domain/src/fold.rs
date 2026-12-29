@@ -357,6 +357,11 @@ impl Fold {
         })
     }
 
+    /// Every device that ever held the sequencer role, on the branch that this fold picked.
+    pub fn had_charge(&self) -> BTreeSet<DeviceId> {
+        self.holders.iter().copied().collect()
+    }
+
     /// Each device's last own event that does not wait, and is not removed unless `with_removed`: of its own tips,
     /// the latest in time, then the larger name.
     fn tips(&self, with_removed: bool) -> BTreeMap<DeviceId, EventId> {

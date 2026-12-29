@@ -41,7 +41,9 @@ Chosen option: each PC takes out its own.
    a cut-off write left under a temporary name, and the conflict copies of a sync client.
    It lists and deletes in one folder that it holds open, so nobody can put a link in its place and cost the PC the files
    that the link points to.
-2. **The tender stays on the PC's list until no grant is left**, and each sync goes on with it. An active PC takes out its
+2. **The tender stays on the PC's list until no grant is left**, and no file of the tender on this PC either. Each PC lists
+   the Work Pack again to see that, because a transport says nothing of an object that changed under it. Each sync goes
+   on with the tender. An active PC takes out its
    own grant only after it has read the deletion, so nobody stops looking before every active PC has read it. When a
    backup or a sync client brings sealed keys back into the folder later, the next sync takes them out again.
 3. **A pull reads the events before it puts missing grants back.** It used to do that first, so a PC that was about to read
@@ -50,7 +52,8 @@ Chosen option: each PC takes out its own.
 5. **The hosted service lets the Authority's PC take out a grant of a PC that the registry does not list** for that Work
    Pack. That PC cannot ask for it itself. There the Authority's PC asks for every grant, and the service refuses those
    of the PCs that it lists. Once after each start a PC also asks for its share of every tender that it deleted, because
-   the service shows a PC no Work Pack that it does not name.
+   the service shows a PC no Work Pack that it does not name. The service notes the stored copy for deletion in the step
+   that takes the grant's name out, so a crash leaves no copy that nothing names.
 6. **Two shares of the kit always delete.** Only a deletion that is already final makes the request superfluous.
 
 The Authority's PC does not take out the grant of an active PC, because a PC that never had the latest key needs its grant
@@ -78,4 +81,8 @@ restored from a backup would then put its old copy back and never hear of the de
 - `fr_23_fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_in_the_folder` has one PC away and one that left.
 - `fr_88_two_shares_delete_a_tender_whose_retention_request_nobody_confirms`.
 - `fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service`.
+- `adr_0086_a_sealed_key_that_is_still_there_is_not_reported_as_gone`,
+  `fr_88_a_release_file_that_could_not_be_deleted_goes_with_a_later_sync`,
+  `fr_88_what_keeps_a_sealed_key_in_the_folder_is_reported` and, for the hosted service,
+  `adr_0086_a_crash_before_the_unpin_leaves_no_sealed_key_that_nothing_names`.
 - `adr_0086_the_authoritys_pc_takes_out_a_grant_of_a_pc_that_the_registry_no_longer_lists` (hosted service).

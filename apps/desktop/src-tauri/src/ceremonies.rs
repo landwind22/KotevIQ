@@ -284,7 +284,7 @@ impl App {
             // The key of the new kit is here only now, so the list of what the earlier ones attested cannot wait.
             let _ = self.sync();
             let (first, second) = (parse_share(first_share)?, parse_share(second_share)?);
-            let earlier = with_key_of(&[kit.public], &first, &second, |key| self.earlier_attested(key))?;
+            let alone = self.kit_change.write().unwrap_or_else(PoisonError::into_inner);
             self.change_list(|listed| {
                 if listed.recovery_public == kit.public {
                     // The same sheets were typed twice at once, and the other try was first.
@@ -295,9 +295,12 @@ impl App {
                 let change = change.ok_or(CommandError::new(ErrorCode::NotFound))?;
                 listed.earlier_recovery_changes.extend(listed.recovery_change.replace(change));
                 listed.recovery_public = kit.public;
+                // Under the lock that whoever writes an attested event takes, so the list misses none of this PC.
+                let earlier = with_key_of(&[kit.public], &first, &second, |key| self.earlier_attested(key))?;
                 listed.earlier_attested = Some(earlier);
                 self.every_tender_waits_for_the_kit().map_err(CommandError::from)
             })?;
+            drop(alone);
         }
         *self.lock_waiting_kit() = None;
         self.kit_in_force_after_a_sync()

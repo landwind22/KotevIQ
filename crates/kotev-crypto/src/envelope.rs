@@ -341,7 +341,7 @@ where
 /// directory's side of the event: [`WRONG_AUTHOR`] and [`NOT_AN_AUTHORITY_DEVICE`].
 ///
 /// An attestation the envelope carries is kept on the event only when the directory's recovery kit stands
-/// behind it ([`Offices::attests`]). A forged or missing one opens the event unattested, so a
+/// behind it ([`Offices::attested`]). A forged or missing one opens the event unattested, so a
 /// take-over or an early deletion it claims counts for nothing. This is the only place an
 /// event from another PC gains an attestation.
 pub fn open<D, V>(
@@ -384,18 +384,29 @@ where
         return Err(BAD_LINKS);
     }
     listed_as_written(devices, &meta, &payload)?;
-    let attestation = attestation.filter(|a| devices.attests(meta.event_id, a));
+    let attestation = devices.attested(meta.event_id, attestation);
     Ok(RecordedEvent { meta, payload, attestation })
 }
 
-/// Whether the recovery kit attested the event of this envelope. The event's name stands for its content, so this
-/// needs no key of the tender.
-pub fn is_attested<D>(bytes: &[u8], workpack_id: WorkpackId, event_id: EventId, devices: &D) -> bool
+/// An event that a PC of the Authority wrote and that this PC cannot open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unopened {
+    pub device_id: DeviceId,
+    /// Whether the recovery kit attested it.
+    pub is_attested: bool,
+}
+
+/// What an envelope tells without a key, because the event's name stands for its content. `None` when no PC of the
+/// Authority wrote the event.
+pub fn of_the_authority<D>(bytes: &[u8], workpack_id: WorkpackId, event_id: EventId, devices: &D) -> Option<Unopened>
 where
     D: Offices + ?Sized,
 {
-    signed(bytes, workpack_id, event_id, devices)
-        .is_ok_and(|envelope| envelope.attestation.is_some_and(|a| devices.attests(event_id, &a)))
+    let Signed { meta: EventMeta { device_id, .. }, attestation, .. } =
+        signed(bytes, workpack_id, event_id, devices).ok()?;
+    let (_, office) = devices.office(device_id).ok()??;
+    let is_attested = devices.attested(event_id, attestation).is_some();
+    (office == Role::Authority).then_some(Unopened { device_id, is_attested })
 }
 
 #[cfg(test)]
@@ -820,8 +831,8 @@ mod tests {
             self.0.office(device_id)
         }
 
-        fn attests(&self, event_id: EventId, attestation: &Attestation) -> bool {
-            self.1.attests(event_id, attestation)
+        fn attested(&self, event_id: EventId, attached: Option<Attestation>) -> Option<Attestation> {
+            attached.filter(|word| self.1.attests(event_id, word))
         }
     }
 
@@ -848,6 +859,10 @@ mod tests {
         let opened = scene.open_listed(&attested, &recovery).unwrap();
         assert_eq!(opened.attestation, Some(recovery.attest(name)), "the listed key's word on this event");
         assert!(scene.open_listed(&scene.sealed(), &recovery).unwrap().attestation.is_none(), "none claimed");
+        let listed = Listed(&scene.devices, recovery.public().unwrap());
+        let bytes = serde_json::to_vec(&attested).unwrap();
+        let told = of_the_authority(&bytes, attested.workpack_id, name, &listed);
+        assert_eq!(told, None, "the kit's word counts for nothing on what a Bid Manager's PC wrote");
         let cases = [
             ("another kit's word", scene.sealed_with(Some(other_kit.attest(name))), &recovery),
             (

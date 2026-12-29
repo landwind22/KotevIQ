@@ -7,13 +7,18 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use common::{Peer, Team, scripted, shared_folder, team_on};
+use common::{Flaky, Peer, Team, scripted, shared_folder, team_on};
 use kotev_app::AppError;
-use kotev_app::ports::{AuditLog as _, EventNames as _, ObjectKind, ObjectName, Transport as _, WorkPackStore as _};
+use kotev_app::ports::{
+    AuditLog as _, EventNames as _, ObjectKind, ObjectName, PortError, PortErrorKind, Transport as _,
+    WorkPackStore as _,
+};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::{self, PinStore as _, RePin};
+use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::{ContentKey, DeviceIdentity, KeyVault as _, Sha256Names, envelope, readable, rotation};
@@ -702,4 +707,133 @@ fn fr_23_fr_88_after_a_shred_a_pull_cannot_decrypt_the_work_pack_and_the_pc_hold
     dir.close().unwrap();
     assert_eq!(authority.sync.pull(wp), Ok(PullReport::default()));
     assert_eq!(hse.sync.pull(wp), Ok(PullReport::default()));
+}
+
+/// The fold does not count a rotation that waits for an event before it, and still that rotation can say which key of its
+/// epoch is the right one. So no recovery grant is replaced until it counts, also at the pulls after the first.
+#[test]
+fn adr_0085_a_rotation_that_waits_for_another_event_may_name_the_right_key() {
+    let (dir, _transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority, hse) = (team.workpack_id(), team.world.authority, team.world.hse_lead);
+    team.round(authority);
+    let old_pc = team.hand_over(hse, id(203));
+    let before = team.write(authority, EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }));
+    let peer = team.peer(authority);
+    peer.sync.rotate_key(wp, &peer.actor(), [old_pc.device_id()].into()).unwrap();
+    assert_eq!(peer.sync.push().stopped, None);
+    let late = stored_file(&dir, &team, &ObjectName::event(before));
+    let held_back = fs::read(&late).unwrap();
+    fs::remove_file(&late).unwrap();
+
+    let bid_manager = team.peer(team.world.bid_manager);
+    for _ in 0..2 {
+        let report = bid_manager.pull(wp);
+        assert!(report.waiting.is_empty() && report.failed.is_empty(), "{report:?}");
+        assert_eq!(bid_manager.sync.may_lack_a_rotation(wp, &report), Ok(true));
+    }
+    fs::write(&late, held_back).unwrap();
+    let report = bid_manager.pull(wp);
+    assert_eq!(bid_manager.sync.may_lack_a_rotation(wp, &report), Ok(false));
+}
+
+/// A transport may leave an object that changed under it, and says nothing of it. The tender stays on the list then.
+#[test]
+fn adr_0086_a_sealed_key_that_is_still_there_is_not_reported_as_gone() {
+    let (_dir, transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    let stubborn = Arc::new(Flaky::new(FolderTransport::clone(&transport)));
+    stubborn.keeps_all.store(true, Ordering::SeqCst);
+    let peer = team.peers.get_mut(&authority).unwrap();
+    peer.sync.transport = stubborn.clone();
+    assert_eq!(peer.sync.destroy_grants(wp, true), Ok(false));
+    stubborn.keeps_all.store(false, Ordering::SeqCst);
+    assert_eq!(peer.sync.destroy_grants(wp, true), Ok(true));
+}
+
+/// What this PC should have taken out and could not is told, and it takes out the others all the same.
+#[test]
+fn adr_0086_a_sealed_key_that_this_pc_cannot_take_out_is_reported() {
+    let (_dir, transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    let folder = Arc::new(Flaky::new(FolderTransport::clone(&transport)));
+    let of_the_kit = ObjectName::recovery_grant(1);
+    let held_open = PortError::new(PortErrorKind::Denied, "another program holds this file open");
+    *folder.refused_reads.lock().unwrap() = Some((of_the_kit.clone(), held_open));
+    let peer = team.peers.get_mut(&authority).unwrap();
+    peer.sync.transport = folder.clone();
+    assert_eq!(peer.sync.destroy_grants(wp, true), Err(held_open));
+    let mut keys = transport.list(wp).unwrap();
+    keys.retain(|name| matches!(name.kind(), Some(ObjectKind::KeyGrant { .. } | ObjectKind::RecoveryGrant { .. })));
+    assert_eq!(keys, vec![of_the_kit.clone()]);
+
+    // Another PC of the Authority took it out in the meantime.
+    let seen = transport.get(wp, &of_the_kit).unwrap();
+    transport.destroy(wp, &of_the_kit, &seen).unwrap();
+    assert_eq!(peer.sync.destroy_grants(wp, true), Ok(true));
+}
+
+/// Two keys can claim one epoch, and this PC can have the other one. What the kit attested is noted all the same, also
+/// when a recovery with the kit reads it and then loses the folder.
+#[test]
+fn adr_0091_an_attested_event_is_noted_whichever_key_this_pc_lacks() {
+    let (_dir, transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    team.round(authority);
+    let granted_under = team.peer(authority).org.current().unwrap();
+    let recovery = RecoveryKey::recover(&team.kit[0], &team.kit[1], &team.recovery_fingerprint).unwrap();
+    let another = ContentKey::first(wp, &SeededEntropy::new(708)).unwrap();
+    let later = rotation::rotate(&another, 9, &granted_under, BTreeSet::new(), &SeededEntropy::new(709)).unwrap();
+    let attested: BTreeSet<EventId> = [(1, another), (9, later.next_key)]
+        .map(|(key_epoch, key)| {
+            let author = team.peer(authority);
+            let mut payload = author.store.events(wp).unwrap().pop().unwrap().payload;
+            payload.body =
+                EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
+            let mut event =
+                Sha256Names.name(Draft { workpack_id: wp, key_epoch, device_id: author.device_id(), payload });
+            event.attestation = Some(recovery.attest(event.meta.event_id));
+            let sealed = envelope::seal(&event, &key, &author.identity, team.entropy.as_ref()).unwrap();
+            transport.put(wp, &ObjectName::event(event.meta.event_id), &sealed).unwrap();
+            event.meta.event_id
+        })
+        .into();
+
+    let noted = |pc: &common::Peer| pc.store.attested_events(false, 9).unwrap().into_iter().collect::<BTreeSet<_>>();
+    let bid_manager = team.peer(team.world.bid_manager);
+    bid_manager.pull(wp);
+    assert_eq!(noted(bid_manager), attested);
+    let mut new_pc = successor_of_the_lost_authority(&mut team);
+    let folder = Arc::new(Flaky::new(FolderTransport::clone(&transport)));
+    folder.allow_lists(2);
+    new_pc.sync.transport = folder.clone();
+    let recover = || new_pc.sync.recover_keys(wp, &recovery, &granted_under);
+    assert_eq!(recover().map_err(|error| error.kind), Err(PortErrorKind::Unavailable));
+    assert_eq!(noted(&new_pc), attested, "the recovery reads the folder once more after its pull");
+    folder.allow_lists(usize::MAX);
+    assert_eq!(recover().unwrap().epochs, vec![1]);
+}
+
+/// The directory goes before a deletion, because it can name a new kit. A folder that refuses it does not stop the
+/// deletion.
+#[test]
+fn adr_0091_a_deletion_goes_out_although_the_directory_cannot_be_put_first() {
+    let (dir, transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    let recovery = RecoveryKey::recover_listed(
+        &team.kit[0],
+        &team.kit[2],
+        &team.peer(authority).org.current().unwrap().recovery_public(),
+    )
+    .unwrap();
+    let withdrawn = OutcomeRecorded { because: None, outcome: Outcome::Withdrawn, retention_days: 3650 };
+    team.write(authority, EventBody::OutcomeRecorded(withdrawn));
+    let directory = ObjectName::directory(team.peer(authority).org.current().unwrap().serial());
+    let _ = fs::remove_file(stored_file(&dir, &team, &directory));
+    let refusing = Arc::new(Flaky::new(FolderTransport::clone(&transport)));
+    *refusing.refused.lock().unwrap() = Some(directory);
+    let peer = team.peers.get_mut(&authority).unwrap();
+    peer.sync.transport = refusing;
+    let deletion = peer.sync.request_early_shred(wp, &peer.actor(), &recovery).unwrap();
+    assert_eq!(peer.sync.push().stopped, None);
+    assert!(transport.list(wp).unwrap().contains(&ObjectName::event(deletion)));
 }

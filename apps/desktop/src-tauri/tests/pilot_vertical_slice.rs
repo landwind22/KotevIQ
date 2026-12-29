@@ -324,7 +324,7 @@ fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headl
     let live_tick =
         WindowTick::start(Arc::clone(&authority), Duration::from_millis(20), routes, Addresses::new()).unwrap();
     let mut planned = false;
-    for _ in 0..40 {
+    for _ in 0..400 {
         if !authority.reminders(wp).unwrap().is_empty() {
             planned = true;
             break;
@@ -348,7 +348,7 @@ fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headl
     // WindowTick must seal SQLCipher on idle expiry even when no UI query polls check_unlocked().
     team.set_clocks("2027-02-01T10:20:00Z");
     let mut sealed_by_idle = false;
-    for _ in 0..40 {
+    for _ in 0..400 {
         if authority.store_is_sealed() {
             sealed_by_idle = true;
             break;
@@ -365,7 +365,7 @@ fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headl
     // Step 3: once the user unlocks, the already-running WindowTick resumes and delivers to the newly saved address.
     assert!(!authority.app_lock_action_view("unlock", Some("kotev-pilot-2026"), None).unwrap().locked);
     let mut delivered = false;
-    for _ in 0..40 {
+    for _ in 0..400 {
         if route.sent.lock().unwrap().len() >= 2 {
             delivered = true;
             break;

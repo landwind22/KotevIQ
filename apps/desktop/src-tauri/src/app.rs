@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient};
@@ -330,8 +330,8 @@ struct WithoutATender {
 pub struct SyncReport {
     pub pushed: PushReport,
     pub pulled: BTreeMap<WorkpackId, PullReport>,
-    /// Work Packs whose pull failed for a reason other than an unreachable folder. The round went
-    /// on with the others. Each raises N-17, and the next round tries it again.
+    /// Work Packs whose pull failed for a reason other than an unreachable folder, and deleted ones of which this PC
+    /// could not delete a file. The round went on with the others. Each raises N-17, and the next round tries it again.
     pub failed: BTreeMap<WorkpackId, AppError>,
     /// The Work Pack folder could not be reached this round.
     pub offline: bool,
@@ -343,6 +343,16 @@ pub struct SyncReport {
     /// Pulls made since the last round outside one, before a first write or to confirm a shred.
     /// What they found is raised with this round.
     pub earlier_pulls: Vec<(WorkpackId, PullReport)>,
+}
+
+/// How far this PC got with what a deleted tender left behind.
+struct Cleared {
+    /// The files on this PC.
+    files: PortResult<()>,
+    /// What lies among the sealed keys and no listing shows.
+    unlisted: PortResult<()>,
+    /// The sealed keys: whether none is left, for this PC or another.
+    listed: PortResult<bool>,
 }
 
 impl SyncReport {
@@ -434,6 +444,10 @@ pub struct App {
     waiting_kit: Mutex<Option<WaitingKit>>,
     /// Held while the next directory is made and signed.
     directory_change: Mutex<()>,
+    /// Shared by those who read events from a Work Pack. A change of the kit holds it alone, and takes it before
+    /// `directory_change`: an event that a pull has checked and not yet stored would miss the list that the new kit
+    /// signs (ADR-0091).
+    pub(crate) kit_change: RwLock<()>,
     passcode_lock: Mutex<AppLockState>,
     #[cfg(feature = "mode-b")]
     pub(crate) pending_mode_b_preview: Mutex<Option<crate::mode_b::PendingModeBPreview>>,
@@ -568,6 +582,7 @@ impl App {
             asked_for_the_deleted: AtomicBool::new(false),
             waiting_kit: Mutex::default(),
             directory_change: Mutex::default(),
+            kit_change: RwLock::default(),
             passcode_lock: Mutex::new(lock_state),
             #[cfg(feature = "mode-b")]
             pending_mode_b_preview: Mutex::default(),
@@ -655,7 +670,7 @@ impl App {
             self.leave_shredded(workpack_id)?;
             return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
         }
-        let pulled = self.sync.pull(workpack_id)?;
+        let pulled = self.take_in(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
             self.leave_shredded(workpack_id)?;
             return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
@@ -790,7 +805,7 @@ impl App {
             if listing.is_some() && listing.as_ref() == without_a_tender.listings.get(&workpack_id) {
                 continue;
             }
-            let read_everything = match self.sync.pull(workpack_id) {
+            let read_everything = match self.take_in(workpack_id) {
                 Ok(pulled) => {
                     let read = !pulled.waiting.iter().any(|(_, error)| error.kind == PortErrorKind::Unavailable);
                     report.pulled.insert(workpack_id, pulled);
@@ -816,9 +831,6 @@ impl App {
             }
         }
         drop(without_a_tender);
-        for pulled in report.pulled.values() {
-            self.store.note_attested(&pulled.attested_unopened)?;
-        }
         self.move_tenders_to_the_kit(&report.pulled)?;
         let held: Vec<WorkpackId> = self.lock_local()?.workpacks.iter().copied().collect();
         report.clock_offset_ms = self.service.clock_offset(&held, self.device_id())?;
@@ -831,10 +843,14 @@ impl App {
         let mut look_at: BTreeSet<WorkpackId> = held.into_iter().collect();
         look_at.extend(report.pulled.keys().copied().filter(|id| self.place.has_key_files(*id)));
         // The hosted service lists no Work Pack by itself, so this PC asks once after each start.
-        if self.place.is_hosted() && !self.asked_for_the_deleted.swap(true, Ordering::Relaxed) {
+        let asks_for_the_deleted = self.place.is_hosted() && !self.asked_for_the_deleted.load(Ordering::Relaxed);
+        if asks_for_the_deleted {
             look_at.extend(self.store.shredded_work_packs()?);
         }
-        self.leave_those_shredded(look_at)?;
+        self.leave_those_shredded(look_at, &mut report)?;
+        if asks_for_the_deleted {
+            self.asked_for_the_deleted.store(true, Ordering::Relaxed);
+        }
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
         if report.offline || report.pushed.stopped.is_some() {
@@ -896,10 +912,11 @@ impl App {
         first: &RecoveryShare,
         second: &RecoveryShare,
     ) -> Result<(), AppError> {
-        self.with_recovery_key(first, second, |recovery| {
-            self.request_shred(workpack_id, |actor, _| {
-                self.sync.request_early_shred(workpack_id, actor, recovery).map(|_| ())
-            })
+        // Wrong sheets are refused first, whatever became of the tender.
+        self.with_recovery_key(first, second, |_| Ok(()))?;
+        self.request_shred(workpack_id, |actor, _| {
+            self.attest(first, second, |recovery| self.sync.request_early_shred(workpack_id, actor, recovery))
+                .map(|_| ())
         })
     }
 
@@ -951,7 +968,10 @@ impl App {
         with_key_of(&kits, first, second, |recovery| {
             // Held across the keys' arrival, so a sync under way cannot then record this folder.
             let mut without_a_tender = self.lock_without_a_tender()?;
-            let recovered = self.sync.recover_keys(workpack_id, recovery, &granted_under)?;
+            let recovered = {
+                let _reading = self.reading_events();
+                self.sync.recover_keys(workpack_id, recovery, &granted_under)?
+            };
             if recovered.epochs.is_empty() && recovery.public()? != listed.recovery_public() {
                 return Err(WRONG_FINGERPRINT.into());
             }
@@ -987,7 +1007,7 @@ impl App {
         if from == actor.device_id {
             return Err(ALREADY_THE_SEQUENCER.into());
         }
-        let take_over = self.with_recovery_key(first, second, |recovery| {
+        let take_over = self.attest(first, second, |recovery| {
             self.sync.take_over_removing(workpack_id, &actor, TakeOver { from, keep, removed }, recovery)
         })?;
         self.push()?;
@@ -1066,10 +1086,21 @@ impl App {
         second: &RecoveryShare,
     ) -> Result<EventId, AppError> {
         let actor = self.actor_after_first_pull(workpack_id)?;
-        let anchor =
-            self.with_recovery_key(first, second, |recovery| self.sync.reanchor(workpack_id, &actor, recovery))?;
+        let anchor = self.attest(first, second, |recovery| self.sync.reanchor(workpack_id, &actor, recovery))?;
         self.push()?;
         Ok(anchor)
+    }
+
+    /// Runs `write`, which writes an attested event, with the key of the kit in force. No change of the kit comes in
+    /// between, because an event of the kit before that is not on the list of the new one counts nowhere (ADR-0091).
+    fn attest<T>(
+        &self,
+        first: &RecoveryShare,
+        second: &RecoveryShare,
+        write: impl FnOnce(&RecoveryKey) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let _turn = self.lock_directory_change();
+        self.with_recovery_key(first, second, write)
     }
 
     /// Runs `ceremony` with the key of the kit in force ([`with_key_of`]).
@@ -1115,8 +1146,12 @@ impl App {
             // too, a grant for the kit before could take the place of the one for the kit in force.
             let _turn = self.lock_directory_change();
             let Some(epochs) = self.lock_local()?.waits_for_the_kit.get(&workpack_id).cloned() else { continue };
+            // A rotation that this PC has not read can say that another key of its epoch is the right one, and that
+            // key can be left in the grant alone.
+            let read_all = |report| self.sync.may_lack_a_rotation(workpack_id, report).is_ok_and(|lacks| !lacks);
             let moved = self.store.shredded(workpack_id)?.is_some()
-                || pulled.contains_key(&workpack_id) && self.rewrite_recovery_grants_of(workpack_id, epochs).is_ok();
+                || pulled.get(&workpack_id).is_some_and(read_all)
+                    && self.rewrite_recovery_grants_of(workpack_id, epochs).is_ok();
             if moved {
                 let mut local = self.lock_local()?;
                 local.waits_for_the_kit.remove(&workpack_id);
@@ -1232,8 +1267,17 @@ impl App {
         Ok(self.actor()?)
     }
 
+    fn take_in(&self, workpack_id: WorkpackId) -> Result<PullReport, AppError> {
+        let _reading = self.reading_events();
+        self.sync.pull(workpack_id)
+    }
+
+    fn reading_events(&self) -> RwLockReadGuard<'_, ()> {
+        self.kit_change.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn pull(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
-        let pulled = self.sync.pull(workpack_id)?;
+        let pulled = self.take_in(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
             self.leave_shredded(workpack_id)?;
         }
@@ -1660,16 +1704,20 @@ impl App {
         Ok(status)
     }
 
-    /// Deletes the files a shredded tender left on this PC, and the sealed copies of its keys. The tender stays on
-    /// this PC's list for as long as the Work Pack holds a sealed key, so each sync goes on with it.
-    ///
-    /// A file that another program holds open is an error at the end, once the keys are gone.
+    /// [`Self::clear_shredded`]. A file on this PC that another program holds open is an error. What stands in the way of
+    /// a sealed key is not: the next sync goes on with it, and reports it.
     fn leave_shredded(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        self.clear_shredded(workpack_id)?.files
+    }
+
+    /// Deletes the files a shredded tender left on this PC, and the sealed copies of its keys. The tender stays on
+    /// this PC's list for as long as one of them is left, so each sync goes on with it.
+    fn clear_shredded(&self, workpack_id: WorkpackId) -> PortResult<Cleared> {
         let files = purge_release_files(&self.data_dir, workpack_id);
         let unlisted = self.place.destroy_unlisted_keys(workpack_id);
         let listed = self.sync.destroy_grants(workpack_id, self.place.is_hosted());
         let mut local = self.lock_local()?;
-        let changed = if listed == Ok(true) && unlisted.is_ok() {
+        let changed = if listed == Ok(true) && unlisted.is_ok() && files.is_ok() {
             local.workpacks.remove(&workpack_id)
         } else {
             local.workpacks.insert(workpack_id)
@@ -1677,18 +1725,28 @@ impl App {
         if changed {
             save_local(&self.data_dir, &local)?;
         }
-        files
+        Ok(Cleared { files, unlisted, listed })
     }
 
-    /// [`Self::leave_shredded`] for each of these that was deleted. The first failure is returned after all of them.
-    fn leave_those_shredded(&self, workpacks: BTreeSet<WorkpackId>) -> PortResult<()> {
-        let mut outcome = Ok(());
+    /// [`Self::clear_shredded`] for each of these that was deleted. The report gets what failed, but not the keys that
+    /// wait for another PC. An operator takes a deleted tender off the hosted service, which then refuses every PC, so a
+    /// refusal there is no failure.
+    fn leave_those_shredded(&self, workpacks: BTreeSet<WorkpackId>, report: &mut SyncReport) -> PortResult<()> {
         for workpack_id in workpacks {
-            if self.store.shredded(workpack_id)?.is_some() {
-                outcome = outcome.and(self.leave_shredded(workpack_id));
+            if self.store.shredded(workpack_id)?.is_none() {
+                continue;
+            }
+            let cleared = self.clear_shredded(workpack_id).and_then(|Cleared { files, unlisted, listed }| {
+                let is_away = listed.is_err_and(|error| error.kind == PortErrorKind::Unavailable);
+                report.offline |= is_away;
+                let keys = if is_away || self.place.is_hosted() { Ok(()) } else { unlisted.and(listed.map(|_| ())) };
+                files.and(keys)
+            });
+            if let Err(error) = cleared {
+                report.failed.insert(workpack_id, error.into());
             }
         }
-        outcome
+        Ok(())
     }
 
     /// Answers a free-text question over live tender state (FR-97, UC-14) without fabricating status.

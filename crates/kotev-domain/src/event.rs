@@ -89,6 +89,13 @@ impl RecordedEvent {
         self.attestation.is_some()
     }
 
+    /// Whether this is one of the two events on which the kit's word counts, written by the PC that may write them.
+    pub fn is_the_kits_to_attest(&self) -> bool {
+        let body = &self.payload.body;
+        self.payload.office == Role::Authority
+            && matches!(body, EventBody::TakeOver(_) | EventBody::TenderShredRequested(_))
+    }
+
     pub fn author(&self) -> Actor {
         Actor { key_id: self.payload.author_key_id, device_id: self.meta.device_id, role: self.payload.office }
     }

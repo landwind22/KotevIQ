@@ -20,6 +20,7 @@ use kotev_domain::event::{
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::ids::{EventId, VersionId, WorkpackId};
+use kotev_domain::org::Role;
 use kotev_domain::tender::Outcome;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{InAppAlert, NewMatchRating, SHREDDED, Store, SuccessLogEntry, TenderOutcome};
@@ -338,6 +339,20 @@ fn f4_the_real_store_purges_only_on_a_set_every_superset_shreds_so_the_pulls_do_
     assert_eq!(dump(&raw(&one_pull.path)), dump(&raw(&two_pulls.path)), "the same events leave the same rows");
 }
 
+/// Whoever saw two sheets of a kit can attest any event with them, also from another PC of the team. Such events never
+/// take the places on the list, because the kit's word counts only on what the Authority's PC writes.
+#[test]
+fn adr_0091_only_a_take_over_or_a_deletion_of_the_authoritys_pc_is_noted_as_attested() {
+    let mut w = scripted_tender();
+    let mut of_another_pc = shred(&mut w);
+    of_another_pc.payload.office = Role::BidManager;
+    *w.events.last_mut().unwrap() = of_another_pc;
+    w.events[0].attestation = Some(fixtures::attestation());
+    let temp = temp_store();
+    service(temp.store.clone(), now()).receive(w.workpack_id, w.events.clone()).unwrap();
+    assert_eq!(temp.store.attested_events(true, 9).unwrap(), vec![]);
+}
+
 /// ADR-0091: a change of the recovery kit needs the attested events of deleted tenders too, and tells the ones that this
 /// PC checked from the ones that it only heard of.
 #[test]
@@ -353,12 +368,13 @@ fn adr_0091_an_attested_event_outlives_its_tender_and_counts_as_opened_once_this
 
     let deletion = deletion.meta.event_id;
     let [first, second] = [21, 22].map(|n| EventId::from_bytes([n; 32]));
-    temp.store.note_attested(&[deletion, first].into()).unwrap();
-    temp.store.note_attested(&[second].into()).unwrap();
+    for attested in [deletion, first, second] {
+        temp.store.note_attested(attested).unwrap();
+    }
     assert_eq!((events(true, 9), events(false, 1)), (vec![], vec![second]), "the newest first");
 
     pc.receive(w.workpack_id, vec![w.events.last().unwrap().clone()]).unwrap();
-    temp.store.note_attested(&[deletion].into()).unwrap();
+    temp.store.note_attested(deletion).unwrap();
     assert!(temp.store.shredded(w.workpack_id).unwrap().is_some());
     assert_eq!((events(true, 9), events(false, 9)), (vec![deletion], vec![second, first]));
 }

@@ -141,11 +141,11 @@ pub trait Offices: DeviceDirectory {
     /// `None` when no device with this ID was ever registered.
     fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>>;
 
-    /// Whether `attestation` is the word of the organisation's recovery kit on the event: of the kit in force, or of
-    /// an earlier one for an event that the kit in force lists ([`crate::directory::EarlierAttested`]). A bare list of
-    /// devices has no kit, so nothing opens attested against it.
-    fn attests(&self, _event_id: EventId, _attestation: &Attestation) -> bool {
-        false
+    /// The word of the organisation's recovery kit on the event, of whose envelope `attached` is a part: `attached`
+    /// when it is of the kit in force, or the kit's word on the list of events that earlier kits attested
+    /// ([`crate::directory::EarlierAttested`]). A bare list of devices has no kit, so nothing opens attested against it.
+    fn attested(&self, _event_id: EventId, _attached: Option<Attestation>) -> Option<Attestation> {
+        None
     }
 }
 

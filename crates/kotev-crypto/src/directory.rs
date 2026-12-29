@@ -433,10 +433,15 @@ impl Offices for VerifiedDirectory {
         self.0.devices.office(device_id)
     }
 
-    fn attests(&self, event_id: EventId, attestation: &Attestation) -> bool {
-        let listed = || self.earlier_attested().is_some_and(|earlier| earlier.events.binary_search(&event_id).is_ok());
-        let by_an_earlier_kit = || self.recovery_changes().iter().any(|c| c.previous.attests(event_id, attestation));
-        self.0.recovery_public.attests(event_id, attestation) || (listed() && by_an_earlier_kit())
+    /// An event on the list counts whatever its envelope carries. Its author can sign the same event again without the
+    /// attestation, so a thief with an Authority's PC could otherwise take the word of the kit off it in the Work Pack.
+    fn attested(&self, event_id: EventId, attached: Option<Attestation>) -> Option<Attestation> {
+        if let Some(word) = attached.filter(|word| self.0.recovery_public.attests(event_id, word)) {
+            return Some(word);
+        }
+        let earlier = self.earlier_attested()?;
+        earlier.events.binary_search(&event_id).ok()?;
+        Some(attached.unwrap_or(Attestation::from_bytes(earlier.signature.to_bytes())))
     }
 }
 
@@ -690,19 +695,22 @@ mod tests {
 
         org.directory.earlier_attested = Some(EarlierAttested::by(&now, org_id, names(&[])));
         let none = org.verify(&org.signed()).unwrap();
-        assert!(!none.attests(event(1), &earlier.attest(event(1))), "the list names no event");
+        let word = |kit: &RecoveryKey, n: u8| Some(kit.attest(event(n)));
+        assert_eq!(none.attested(event(1), word(&earlier, 1)), None, "the list names no event");
         org.directory.earlier_attested = Some(EarlierAttested::by(&now, org_id, names(&[3, 1])));
         let listed = org.verify(&org.signed()).unwrap();
-        for (n, kit, counts, why) in [
-            (1, &earlier, true, "listed"),
-            (3, &earlier, true, "listed"),
-            (2, &earlier, false, "attested with sheets of the earlier kit after the change"),
-            (2, &now, true, "the kit in force needs no list"),
-            (1, &stranger, false, "a kit that was never in force"),
+        for (n, attached, counts, why) in [
+            (1, word(&earlier, 1), true, "listed"),
+            (3, word(&earlier, 3), true, "listed"),
+            (3, None, true, "listed, and its author signed it again without the attestation"),
+            (2, word(&earlier, 2), false, "attested with sheets of the earlier kit after the change"),
+            (2, word(&now, 2), true, "the kit in force needs no list"),
+            (2, word(&now, 1), false, "the word on another event"),
+            (2, word(&stranger, 2), false, "a kit that was never in force"),
+            (2, None, false, "nobody attested it"),
         ] {
-            assert_eq!(listed.attests(event(n), &kit.attest(event(n))), counts, "{why}");
+            assert_eq!(listed.attested(event(n), attached).is_some(), counts, "{why}");
         }
-        assert!(!listed.attests(event(1), &earlier.attest(event(3))), "the word on another event");
 
         let too_many: Vec<EventId> = (0..=u16::try_from(MAX_EARLIER_ATTESTED).unwrap())
             .map(|n| {

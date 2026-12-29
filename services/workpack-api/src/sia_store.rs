@@ -286,6 +286,15 @@ impl<C: SiaBlobClient> fmt::Debug for SiaStore<C> {
     }
 }
 
+fn queue_unpin(conn: &Connection, obj_ref: &SiaObjectRef) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO pending_unpins (sia_id, size, content_sha256, descriptor) VALUES (?1, ?2, ?3, ?4)",
+        params![obj_ref.id.as_str(), to_sql_i64(obj_ref.size)?, obj_ref.content_sha256.as_str(), obj_ref.descriptor],
+    )
+    .map_err(|e| map_sql_err(&e))?;
+    Ok(())
+}
+
 fn map_sql_err(error: &rusqlite::Error) -> StoreError {
     match error {
         rusqlite::Error::SqliteFailure(err, _)
@@ -386,20 +395,17 @@ impl<C: SiaBlobClient> SiaStore<C> {
     }
 
     fn enqueue_pending_unpin(&self, obj_ref: &SiaObjectRef) {
-        let _ = self.with_conn(|conn| {
-            conn.execute(
-                "INSERT OR IGNORE INTO pending_unpins (sia_id, size, content_sha256, descriptor)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    obj_ref.id.as_str(),
-                    to_sql_i64(obj_ref.size)?,
-                    obj_ref.content_sha256.as_str(),
-                    obj_ref.descriptor
-                ],
-            )
-            .map_err(|e| map_sql_err(&e))?;
-            Ok(())
-        });
+        let _ = self.with_conn(|conn| queue_unpin(conn, obj_ref));
+    }
+
+    /// Unpins a blob that is in the queue already. What fails here, the next drain repeats.
+    fn unpin_queued(&self, obj_ref: &SiaObjectRef) {
+        if self.client.delete(obj_ref).is_ok() {
+            let _ = self.with_conn(|conn| {
+                conn.execute("DELETE FROM pending_unpins WHERE sia_id = ?1", params![obj_ref.id.as_str()])
+                    .map_err(|e| map_sql_err(&e))
+            });
+        }
     }
 
     fn unpin_or_enqueue(&self, obj_ref: &SiaObjectRef) {
@@ -726,19 +732,22 @@ impl<C: SiaBlobClient> Store for SiaStore<C> {
             let Some((size, sha, sia_id, descriptor)) = row else {
                 return Ok(None);
             };
-            tx.execute("DELETE FROM objects WHERE workpack_id = ?1 AND name = ?2", params![&wp_key, &name_str])
-                .map_err(|e| map_sql_err(&e))?;
-            tx.commit().map_err(|e| map_sql_err(&e))?;
-            Ok(Some(SiaObjectRef {
+            let removed = SiaObjectRef {
                 id: Sha256Hex::parse(&sia_id).map_err(|_| StoreError(ErrorKind::InvalidData))?,
                 size: from_sql_u64(size)?,
                 content_sha256: Sha256Hex::parse(&sha).map_err(|_| StoreError(ErrorKind::InvalidData))?,
                 descriptor,
-            }))
+            };
+            tx.execute("DELETE FROM objects WHERE workpack_id = ?1 AND name = ?2", params![&wp_key, &name_str])
+                .map_err(|e| map_sql_err(&e))?;
+            // In one step with the deletion, or a crash before the unpin would leave a sealed key that nothing names.
+            queue_unpin(&tx, &removed)?;
+            tx.commit().map_err(|e| map_sql_err(&e))?;
+            Ok(Some(removed))
         })?;
 
         if let Some(obj_ref) = removed_ref {
-            self.unpin_or_enqueue(&obj_ref);
+            self.unpin_queued(&obj_ref);
         }
         Ok(())
     }

@@ -33,6 +33,7 @@ use kotev_app::ports::{
 use kotev_app::{AppError, NOT_SYNCED_BEFORE_THE_LOSS, TakeOverProposal, WorkPackService};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, VerifiedDirectory};
+use kotev_crypto::envelope::Unopened;
 use kotev_crypto::grant::{GrantMeta, GrantTo};
 use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::vault::MemoryKeyVault;
@@ -47,6 +48,7 @@ use kotev_domain::org::{Actor, Role};
 use kotev_domain::time::UtcMillis;
 
 use crate::directory::OrgDirectory;
+use crate::folder::OBJECT_TOO_LARGE;
 
 /// N-17 fires when no round has succeeded for longer than this.
 pub const UNREACHABLE_AFTER_MS: i64 = 60 * 60 * 1000;
@@ -213,8 +215,8 @@ pub struct PullReport {
     pub removed: Vec<EventId>,
     /// What the fold reports that it did not before this pull.
     pub reports: Reports,
-    /// Events that the recovery kit attested and that this PC holds no key for.
-    pub attested_unopened: BTreeSet<EventId>,
+    /// Listed events that this PC could not read or keep, and that can be a rotation. With each, what its envelope tells.
+    pub unread: BTreeMap<EventId, Option<Unopened>>,
 }
 
 impl PullReport {
@@ -225,15 +227,6 @@ impl PullReport {
         if clears_later { self.waiting.push((name, error)) } else { self.refused.push((name, error)) }
     }
 
-    /// Whether the Work Pack lists an event that this PC did not take in, and that may still count. It can be the
-    /// rotation that says which key of an epoch is the right one.
-    fn lacks_an_event(&self) -> bool {
-        let is_event = |name: &ObjectName| matches!(name.kind(), Some(ObjectKind::Event(_)));
-        !self.failed.is_empty()
-            || self.waiting.iter().any(|(name, _)| is_event(name))
-            || self.refused.iter().any(|(_, error)| *error == envelope::UNKNOWN_SCHEMA)
-    }
-
     /// A conflict means another PC put the same object back first.
     fn put_back(&mut self, name: ObjectName, put: PortResult<()>) {
         match put {
@@ -242,6 +235,11 @@ impl PullReport {
             Err(error) => self.not_taken(name, error),
         }
     }
+}
+
+/// The error of a put that the next try can repeat with success. Any other is for the PC that reads the slot to report.
+fn outage(put: PortResult<()>) -> PortResult<()> {
+    put.or_else(|error| if error.kind == PortErrorKind::Unavailable { Err(error) } else { Ok(()) })
 }
 
 /// Moves one PC's Work Pack data through a transport. The shell builds one per PC.
@@ -591,7 +589,8 @@ impl WorkPackSync {
 
     /// Destroys the sealed copies of the keys of a tender that this PC has purged, because each one still opens with a
     /// PC's own key or with the recovery kit (ADR-0086). This PC takes out its own. The Authority's PC also takes out
-    /// those of the kit, and of PCs that the directory no longer lists as active. True when none is left.
+    /// those of the kit, and of PCs that the directory no longer lists as active. True when none is left, and an error
+    /// when one is left that this PC should have taken out and could not.
     ///
     /// Another PC's stays until that PC has read the deletion, since it may need its grant to read it. The encrypted
     /// events stay for the same reason: a PC restored from a backup learns of the deletion from them.
@@ -602,19 +601,24 @@ impl WorkPackSync {
         let directory = self.directory.current()?;
         let me = self.identity.device_id();
         let is_authority = directory.authority_device() == Some(me);
-        let mut none_left = true;
-        for name in self.transport.list(workpack_id)? {
-            let mine = match name.kind() {
-                Some(ObjectKind::KeyGrant { device_id, .. }) => {
-                    device_id == me || is_authority && (hosted || !directory.is_active(device_id))
-                }
-                Some(ObjectKind::RecoveryGrant { .. }) => is_authority,
-                _ => continue,
-            };
-            let destroy = || self.transport.destroy(workpack_id, &name, &self.transport.get(workpack_id, &name)?);
-            none_left &= mine && destroy().is_ok();
+        let is_mine = |name: &ObjectName| match name.kind() {
+            Some(ObjectKind::KeyGrant { device_id, .. }) => {
+                device_id == me || is_authority && (hosted || !directory.is_active(device_id))
+            }
+            Some(ObjectKind::RecoveryGrant { .. }) => is_authority,
+            _ => false,
+        };
+        let mut stays = BTreeMap::new();
+        for name in self.transport.list(workpack_id)?.into_iter().filter(is_mine) {
+            let read = self.transport.get(workpack_id, &name);
+            if let Err(error) = read.and_then(|seen| self.transport.destroy(workpack_id, &name, &seen)) {
+                stays.insert(name, error);
+            }
         }
-        Ok(none_left)
+        let mut left = self.transport.list(workpack_id)?;
+        left.retain(|name| matches!(name.kind(), Some(ObjectKind::KeyGrant { .. } | ObjectKind::RecoveryGrant { .. })));
+        // Another PC can have taken out what this one could not.
+        left.iter().find_map(|name| stays.remove(name)).map_or(Ok(left.is_empty()), Err)
     }
 
     /// Finishes a shred this PC has applied and not yet carried out, because events of the
@@ -815,10 +819,6 @@ impl WorkPackSync {
     /// cannot move, does not hold the event back from the PCs whose slots took their grant. The PCs
     /// that may fill the slot try it again on every pull and report it.
     pub fn deliver_keys(&self, workpack_id: WorkpackId, latest_epoch: u32) -> PortResult<()> {
-        let outage = |put: PortResult<()>| match put {
-            Err(error) if error.kind == PortErrorKind::Unavailable => Err(error),
-            _ => Ok(()),
-        };
         let listed: BTreeSet<ObjectName> = self.transport.list(workpack_id)?.into_iter().collect();
         outage(self.publish_directory(workpack_id, &listed, &self.directory.current()?))?;
         for (_, put) in self.grant_missing(workpack_id, &listed, latest_epoch)? {
@@ -958,7 +958,7 @@ impl WorkPackSync {
 
     /// Puts what an event depends on before the event itself: a version's section file, and
     /// the grants of a key the event brings into use. So a peer that holds the event can
-    /// always find the file and already holds the key.
+    /// always find the file and already holds the key. Before an attested event goes the directory, which names the kit.
     fn upload(&self, event: &RecordedEvent) -> PortResult<()> {
         let workpack_id = event.meta.workpack_id;
         match &event.payload.body {
@@ -969,6 +969,11 @@ impl WorkPackSync {
             }
             EventBody::TenderCreated(_) => self.deliver_keys(workpack_id, event.meta.key_epoch)?,
             EventBody::KeyEpochRotated(rotated) => self.deliver_keys(workpack_id, rotated.new_epoch)?,
+            // The kit can be a new one that no other PC has heard of. After a deletion this PC writes nothing here again.
+            // A directory that cannot be put there must not stop the deletion: each PC decides again once it has one.
+            _ if event.attested() => {
+                outage(self.publish_directory(workpack_id, &BTreeSet::new(), &self.directory.current()?))?;
+            }
             _ => {}
         }
         let key_id = ContentKeyId { workpack_id, epoch: event.meta.key_epoch };
@@ -1015,10 +1020,18 @@ impl WorkPackSync {
             return Ok(report);
         }
         let listed = self.transport.list(workpack_id)?;
-        let directory = self.take_directories(workpack_id, &listed, &mut report)?;
+        let (directory, is_behind) = self.take_directories(workpack_id, &listed, &mut report)?;
         let mut not_taken = BTreeMap::new();
         self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
         let (held, latest_epoch) = self.take_events(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
+        if is_behind {
+            // The directory that this PC could not read can list the PC as one of the Authority.
+            let unknown = not_taken.iter().filter(|(_, error)| **error == envelope::UNKNOWN_DEVICE);
+            report.unread.extend(unknown.filter_map(|(name, _)| match name.kind() {
+                Some(ObjectKind::Event(event_id)) => Some((event_id, None)),
+                _ => None,
+            }));
+        }
         for (name, error) in not_taken {
             report.not_taken(name, error);
         }
@@ -1049,6 +1062,26 @@ impl WorkPackSync {
         Ok(report)
     }
 
+    /// The held take-overs and deletions that nobody had attested as far as this PC knew, and that the directory now
+    /// says the kit attested. The event can arrive before the directory that names its kit, and a PC that joined under
+    /// an old directory learns of the list of earlier attestations later.
+    fn newly_attested(
+        &self,
+        workpack_id: WorkpackId,
+        directory: &VerifiedDirectory,
+    ) -> Result<Vec<RecordedEvent>, AppError> {
+        let mut found = Vec::new();
+        for event_type in ["TakeOver", "TenderShredRequested"] {
+            let held = self.store.events_of_type(workpack_id, event_type)?;
+            for event_id in held.iter().filter(|event| !event.attested()).map(|event| event.meta.event_id) {
+                let Some(kept) = self.envelopes.envelope(workpack_id, event_id)? else { continue };
+                let opened = envelope::open(&kept, workpack_id, event_id, directory, self.vault.as_ref());
+                found.extend(opened.ok().filter(RecordedEvent::attested));
+            }
+        }
+        Ok(found)
+    }
+
     /// Opens and stores the listed events this PC does not hold, in passes. Returns the events held
     /// afterwards and an epoch at or above every key of the Work Pack this PC may hold.
     fn take_events(
@@ -1061,23 +1094,38 @@ impl WorkPackSync {
     ) -> Result<(BTreeSet<EventId>, u32), AppError> {
         let mut held = self.store.event_ids(workpack_id)?;
         let mut latest_epoch = 1;
+        let mut newly_attested = self.newly_attested(workpack_id, directory)?;
         loop {
-            let mut opened = Vec::new();
+            let mut opened = std::mem::take(&mut newly_attested);
             for name in listed {
                 if let Some(ObjectKind::Event(event_id)) = name.kind()
                     && !held.contains(&event_id)
                 {
-                    let event = self.transport.get(workpack_id, name).and_then(|bytes| {
-                        let event = envelope::open(&bytes, workpack_id, event_id, directory, self.vault.as_ref())
-                            .map_err(|error| {
-                                if error == envelope::UNKNOWN_EPOCH
-                                    && envelope::is_attested(&bytes, workpack_id, event_id, directory)
-                                {
-                                    report.attested_unopened.insert(event_id);
+                    report.unread.remove(&event_id);
+                    let bytes = self.transport.get(workpack_id, name).inspect_err(|error| {
+                        // Without the bytes nobody knows whose event it is, but no event is too large.
+                        if *error != OBJECT_TOO_LARGE {
+                            report.unread.insert(event_id, None);
+                        }
+                    });
+                    let event = bytes.and_then(|bytes| {
+                        let opened = envelope::open(&bytes, workpack_id, event_id, directory, self.vault.as_ref());
+                        let event = opened.or_else(|error| {
+                            // Only a PC of the Authority writes a rotation. What another PC wrote must not hold up a
+                            // change of the kit.
+                            let unopened = envelope::of_the_authority(&bytes, workpack_id, event_id, directory);
+                            if let Some(unopened) = unopened {
+                                report.unread.insert(event_id, Some(unopened));
+                                if unopened.is_attested {
+                                    // At once, whatever else of this pull fails.
+                                    self.envelopes.note_attested(event_id)?;
                                 }
-                                self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error)
-                            })?;
-                        self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
+                            }
+                            Err(self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))
+                        })?;
+                        self.envelopes.keep_envelope(workpack_id, event_id, &bytes).inspect_err(|_| {
+                            report.unread.insert(event_id, None);
+                        })?;
                         Ok(event)
                     });
                     match event {
@@ -1119,7 +1167,7 @@ impl WorkPackSync {
     /// reason it makes each one itself when another PC did, once it holds the key that the start of
     /// the epoch commits to. That PC may not have heard of the kit in force (ADR-0085). While the
     /// start is contested, the other grant can be the one of the right key, so it stays. It also stays
-    /// while a listed event waits, because that event can contest the start.
+    /// while this PC may lack a rotation, because that one can contest the start.
     fn grant_again(
         &self,
         workpack_id: WorkpackId,
@@ -1128,7 +1176,7 @@ impl WorkPackSync {
         report: &mut PullReport,
     ) -> Result<(), AppError> {
         if directory.authority_device() == Some(self.identity.device_id()) {
-            let read_all = !report.lacks_an_event();
+            let read_all = !self.may_lack_a_rotation(workpack_id, report)?;
             let recovery: Vec<(ObjectName, u32)> = listed
                 .iter()
                 .filter_map(|name| match name.kind() {
@@ -1174,6 +1222,53 @@ impl WorkPackSync {
             report.put_back(name, put);
         }
         Ok(())
+    }
+
+    /// Whether the grants of this tender for the recovery kit must stay as they are, because a rotation can be in an
+    /// event that this PC could not read or store, or in one that it holds and that waits for an event before it. Such a
+    /// rotation can say that another key of its epoch is the right one.
+    ///
+    /// Only a PC that had charge of the tender can have written one, and it counts no more once the kit or this PC shut
+    /// its writer out. Any other removal can be the work of a lost PC, on a branch that this PC does not see as one yet.
+    /// Once every PC that had charge is this one or shut out, no other can have been given it, unless a hand-over of this
+    /// PC still waits.
+    pub fn may_lack_a_rotation(&self, workpack_id: WorkpackId, report: &PullReport) -> Result<bool, AppError> {
+        let rotations = self.store.events_of_type(workpack_id, "KeyEpochRotated")?;
+        if !report.failed.is_empty() || rotations.is_empty() && report.unread.is_empty() {
+            return Ok(!report.failed.is_empty());
+        }
+        let fold = self.service.view(workpack_id)?;
+        let mut shut_out = BTreeSet::new();
+        for event in rotations.iter().chain(&self.store.events_of_type(workpack_id, "TakeOver")?) {
+            if fold.verdict(event.meta.event_id).is_some_and(|judged| judged.verdict.is_ok()) {
+                match &event.payload.body {
+                    EventBody::TakeOver(take_over) => {
+                        shut_out.extend(take_over.removed.iter().chain([&take_over.from]));
+                    }
+                    EventBody::KeyEpochRotated(own) if event.meta.device_id == self.identity.device_id() => {
+                        shut_out.extend(&own.removed);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        shut_out.retain(|device_id| fold.state.removed_devices.contains(device_id));
+        let me = self.identity.device_id();
+        let waits = |event: &RecordedEvent| fold.waiting.contains(&event.meta.event_id);
+        let hand_overs = self.store.events_of_type(workpack_id, "HandOver")?;
+        let had_charge = fold.had_charge();
+        let is_settled = fold.reports.anchor_forked.is_empty()
+            && !had_charge.is_empty()
+            && had_charge.iter().all(|device_id| *device_id == me || shut_out.contains(device_id))
+            && !hand_overs.iter().any(|event| event.meta.device_id == me && waits(event));
+        let counts = |event: &Unopened| {
+            event.is_attested || event.device_id == me || !(is_settled || shut_out.contains(&event.device_id))
+        };
+        Ok(report.unread.values().any(|event| event.as_ref().is_none_or(counts))
+            || rotations.iter().any(|event| {
+                let written = Unopened { device_id: event.meta.device_id, is_attested: false };
+                waits(event) && event.payload.office == Role::Authority && counts(&written)
+            }))
     }
 
     /// Reports [`KEY_NOT_GRANTED`] when this PC, active and not removed from the tender, lacks
@@ -1328,12 +1423,14 @@ impl WorkPackSync {
     /// adopted, and the round goes on with the directory this PC trusts.
     ///
     /// The name only says where to look. What counts is the serial the Authority signed.
+    ///
+    /// Also says whether a newer one is there that this PC could not read.
     fn take_directories(
         &self,
         workpack_id: WorkpackId,
         listed: &[ObjectName],
         report: &mut PullReport,
-    ) -> Result<VerifiedDirectory, AppError> {
+    ) -> Result<(VerifiedDirectory, bool), AppError> {
         let mut current = self.directory.current()?;
         let mut newer: Vec<u64> = listed
             .iter()
@@ -1343,15 +1440,21 @@ impl WorkPackSync {
             })
             .collect();
         newer.sort_unstable();
+        let mut unread = 0;
         for serial in newer {
             let name = ObjectName::directory(serial);
-            match self.transport.get(workpack_id, &name).and_then(|bytes| self.directory.adopt(&bytes)) {
+            let bytes = self.transport.get(workpack_id, &name);
+            if bytes.as_ref().is_err_and(|error| *error != OBJECT_TOO_LARGE) {
+                unread = serial;
+            }
+            match bytes.and_then(|bytes| self.directory.adopt(&bytes)) {
                 Ok(adopted) => current = adopted,
                 Err(error) => report.not_taken(name, error),
             }
         }
         self.keep_directory(workpack_id, listed, report)?;
-        Ok(current)
+        let is_behind = unread > current.serial();
+        Ok((current, is_behind))
     }
 
     /// Every PC keeps the directory it holds in the Work Pack, so a PC that has not taken it

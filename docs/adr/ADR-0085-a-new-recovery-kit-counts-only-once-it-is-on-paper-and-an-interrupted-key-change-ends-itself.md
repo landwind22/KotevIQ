@@ -59,8 +59,16 @@ For the licence limit during a replacement:
    any earlier one that the directory names, because a tender that still waits opens only with those.
 3. **The Authority's PC makes each recovery grant itself.** The PC that opens a tender makes the first one, and it may not
    have heard of the kit in force. The Authority's PC replaces it at its next pull, and again if a sync tool brings it
-   back. It first reads every event that the Work Pack lists, and leaves the grant of another PC where it is while one of
-   them cannot be read. That event can be a second rotation, and then the other grant can hold the only right key.
+   back. It first reads every event that the Work Pack lists. While one that can be a rotation cannot be read, or a
+   rotation waits for an event before it, it leaves the grant of another PC where it is and moves the tender to no new
+   kit: a second rotation can say that the other grant holds the only right key. Only a PC of the Authority writes
+   rotations, and only while it has charge of the tender. So an unreadable event holds nothing up when the kit or this PC
+   shut its writer out, or when every PC that had charge is this one or shut out in that way: then no other PC can have
+   been given charge, unless a hand-over of this PC still waits. A removal that any other PC wrote is no proof, because a
+   thief can have written it on a branch that this PC does not see as one yet. An event of a PC that the directory does
+   not list counts only while a newer directory is there that this PC could not read: anybody can write one under a made-up
+   name. A file that is too large for an event holds nothing up either, and a damaged one is set aside. Every other file
+   that cannot be read, opened or kept counts as a possible rotation.
 4. **A replaced recovery grant is destroyed.** `Transport::destroy` takes out exactly the bytes that were seen, and leaves
    no copy in the Work Pack: not what was set aside from the same slot either, because an old kit can still open a grant
    that was refused for a changed byte. A damaged grant is destroyed too when the Authority's PC holds the key, and set
@@ -125,7 +133,16 @@ were rejected, because people change a kit when a sheet was seen, and the seen s
 - `uc_13_the_next_sync_ends_a_revoke_or_a_hand_over_that_was_cut_short` and
   `uc_13_a_key_ring_that_the_lost_pc_left_in_the_folder_removes_nobody_by_itself`.
 - `adr_0085_a_rotation_that_arrives_with_a_pull_saves_the_recovery_grant_of_its_key`,
-  `adr_0085_an_event_that_cannot_be_read_yet_saves_the_recovery_grant` and
+  `adr_0085_an_event_that_cannot_be_read_yet_saves_the_recovery_grant`,
+  `adr_0085_a_rotation_that_waits_for_another_event_may_name_the_right_key`,
+  `adr_0085_a_rotation_that_this_pc_may_not_read_saves_the_recovery_grant`,
+  `adr_0085_a_rotation_that_this_pc_cannot_keep_saves_the_recovery_grant`,
+  `adr_0085_a_removal_on_a_forked_chain_hides_no_unread_rotation`,
+  `adr_0085_a_removal_that_neither_the_kit_nor_this_pc_wrote_hides_no_unread_rotation`,
+  `adr_0085_a_pc_that_never_had_charge_of_a_tender_holds_up_nothing_in_it`,
+  `adr_0085_an_unread_event_of_a_pc_that_can_have_been_given_charge_saves_the_recovery_grant`,
+  `adr_0085_an_event_of_a_pc_that_an_unread_directory_can_list_saves_the_recovery_grant`,
+  `adr_0085_only_an_unread_event_that_can_count_as_a_rotation_holds_up_the_recovery_grants` and
   `uc_13_a_key_that_the_last_pull_contests_is_not_reported_as_back`.
 - `uc_13_a_replacement_authority_pc_lists_six_keys_without_a_licence_and_needs_one_for_a_seventh`.
 - `a_deleted_or_overwritten_recovery_grant_is_granted_again_before_the_kit_is_needed`, which leaves no copy of the

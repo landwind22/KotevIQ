@@ -193,17 +193,21 @@ impl Transport for FolderTransport {
     /// it may be the only copy of another key. If another PC is just writing there, its put fails and its next sync
     /// repeats it.
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
-        let (dir, path) = self.locate(workpack_id, name, false)?;
+        let (_, path) = self.locate(workpack_id, name, false)?;
         let _turn = lock_replacing();
         let copies = set_aside_prefix(name)?;
         let (kind, _) = name.as_str().split_once('/').ok_or(NOT_PLAIN)?;
         let is_copy =
             |file: Option<&str>| file.is_some_and(|file| file.starts_with(&copies) || file.starts_with(TEMP_PREFIX));
-        delete_files(&self.root.join(workpack_id.to_string()), kind, is_copy)?;
+        let pack = self.root.join(workpack_id.to_string());
+        delete_files(&pack, kind, is_copy)?;
         match read_bounded(&path, limit(name)) {
             Err(e) if e == OBJECT_MISSING => Ok(()),
             Ok(stored) if stored != seen => Ok(()),
-            read => read.and_then(|_| remove_in(&dir, Self::file_name(name)?)),
+            read => read.and_then(|_| {
+                let own = Self::file_name(name)?;
+                delete_files(&pack, kind, |file| file == Some(own))
+            }),
         }
     }
 }
@@ -326,10 +330,12 @@ fn open_nofollow(path: &Path) -> PortResult<File> {
     }
     #[cfg(not(unix))]
     {
-        OpenOptions::new()
-            .read(true)
-            .open(path)
-            .map_err(|error| if error.kind() == ErrorKind::NotFound { OBJECT_MISSING } else { NOT_PLAIN })
+        OpenOptions::new().read(true).open(path).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => OBJECT_MISSING,
+            // Another program holds it open for itself, such as a virus scanner or the folder's own client.
+            _ if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) => FOLDER_UNAVAILABLE,
+            _ => NOT_PLAIN,
+        })
     }
 }
 

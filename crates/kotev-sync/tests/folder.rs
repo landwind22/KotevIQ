@@ -335,3 +335,20 @@ fn a_keys_folder_swapped_for_a_link_while_a_deletion_runs_costs_no_file_behind_t
         assert_eq!(outcome, Ok(()), "a folder that is gone or a link holds no key of the tender");
     }
 }
+
+/// A virus scanner or the folder's own client can hold an object open for itself. The next sync reads it.
+#[cfg(windows)]
+#[test]
+fn adr_0085_an_object_that_another_program_holds_open_is_away_and_not_damaged() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let (pack, name): (WorkpackId, _) = (workpack(50), ObjectName::event(event(1)));
+    folder.put(pack, &name, b"sealed").unwrap();
+    let path = dir.path().join(pack.to_string()).join(name.as_str());
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+    assert_eq!(folder.get(pack, &name), Err(FOLDER_UNAVAILABLE));
+    drop(held);
+    assert_eq!(folder.get(pack, &name).unwrap(), b"sealed");
+}

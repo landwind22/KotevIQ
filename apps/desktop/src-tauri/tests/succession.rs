@@ -125,7 +125,7 @@ fn uc_13_a_take_over_from_the_sequencer_this_pc_sees_cuts_a_thiefs_hand_over_to_
     }
 }
 
-/// A person changes the kit once a take-over used its sheets. A PC that joins the team afterwards never held the kit
+/// A person changes the kit once a take-over used its sheets, here twice. A PC that joins the team afterwards never held the kit
 /// before, and still sees the tender that the others see.
 #[test]
 fn uc_13_a_pc_that_joins_after_a_take_over_and_a_change_of_the_kit_sees_the_same_tender() {
@@ -142,9 +142,12 @@ fn uc_13_a_pc_that_joins_after_a_take_over_and_a_change_of_the_kit_sees_the_same
     let pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
     sync_each(&pcs);
 
-    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
-    let sheets = successor.app().next_recovery_kit_view(&first, &second).unwrap().shares;
-    successor.app().change_recovery_kit_view(&sheets[0], &sheets[2]).unwrap();
+    let mut sheets = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    for _ in 0..2 {
+        let next = successor.app().next_recovery_kit_view(&sheets[0], &sheets[1]).unwrap().shares;
+        successor.app().change_recovery_kit_view(&next[0], &next[2]).unwrap();
+        sheets = [next[0].clone().into(), next[2].clone().into()];
+    }
     sync_each(&pcs);
 
     let newcomer = Pc::new(team.root.path(), "newcomer", id(9), Role::BidManager, &team.workpack_dir, 9);

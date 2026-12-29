@@ -214,6 +214,30 @@ mod tests {
     }
 
     #[test]
+    fn migration_0030_lists_the_take_overs_and_deletions_that_the_kit_attested_already() {
+        let mut conn = connection();
+        to_version(&mut conn, 29).unwrap();
+        let add = |id: &str, event_type: &str, office: &str, attestation: &str| {
+            let event = format!(r#"{{"payload":{{"office":"{office}"}},"attestation":{attestation}}}"#);
+            conn.execute(
+                "INSERT INTO sync_event (event_id, workpack_id, device_id, event_type, event, first_held_at)
+                 VALUES (?1, 'w1', 'd1', ?2, ?3, 1)",
+                [id, event_type, &event],
+            )
+            .unwrap();
+        };
+        add("e1", "TakeOver", "authority", r#""word""#);
+        add("e2", "TakeOver", "authority", "null");
+        add("e3", "TakeOver", "bid_manager", r#""word""#);
+        add("e4", "TenderClosed", "authority", r#""word""#);
+        add("e5", "TenderShredRequested", "authority", r#""word""#);
+        to_latest(&mut conn).unwrap();
+        let mut listed = conn.prepare("SELECT event_id FROM attested_event WHERE opened = 1 ORDER BY seq").unwrap();
+        let listed: Vec<String> = listed.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(listed, ["e1", "e5"]);
+    }
+
+    #[test]
     fn migration_0028_keeps_the_saved_scores_as_those_of_the_first_formula() {
         let mut conn = connection();
         to_version(&mut conn, 27).unwrap();

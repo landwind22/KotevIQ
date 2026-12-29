@@ -4,10 +4,11 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc;
 use std::time::Duration;
 
-use common::{Pc, Team, open_tender, sign_next, tender, tender_id};
+use common::{NextTime, Pc, Team, copy_dir, open_tender, sign_next, started_with, tender, tender_id};
 use kotev_app::AppError;
 use kotev_app::ports::{ObjectName, Transport as _, WorkPackStore as _};
 use kotev_crypto::directory::DeviceStatus;
@@ -239,6 +240,255 @@ fn fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_delete
         let own = away.device_id().to_string();
         assert!(!sealed_keys(&team, workpack_id).iter().any(|name| name.contains(&own)));
     }
+}
+
+/// Another program can hold a file of the tender open. The PC deletes it at a later sync, as it does with a sealed key.
+#[test]
+fn fr_88_a_release_file_that_could_not_be_deleted_goes_with_a_later_sync() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let releases = team.hse_lead.data_dir.join("releases");
+    // `remove_file` refuses a folder on every system, as it refuses a file in use on Windows.
+    let in_use = releases.join(format!("{workpack_id}-round-1.docx"));
+    std::fs::create_dir_all(&in_use).unwrap();
+    team.authority.app().request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    team.finance_lead.app().sync().unwrap();
+    let app = team.hse_lead.app();
+    let report = app.sync().unwrap();
+    assert!(report.failed.contains_key(&workpack_id) && report.raises_n_17(), "{report:?}");
+    assert_eq!(sealed_keys(&team, workpack_id), Vec::<String>::new());
+    assert!(!app.holds_key(workpack_id, 1).unwrap());
+    assert!(app.workpacks().unwrap().contains(&workpack_id));
+    std::fs::remove_dir(&in_use).unwrap();
+    std::fs::write(&in_use, "the text of the bid").unwrap();
+    assert_eq!(app.sync().unwrap().failed, BTreeMap::new());
+    assert!(!in_use.exists());
+    assert!(!app.workpacks().unwrap().contains(&workpack_id));
+}
+
+/// The two sheets that `authority` typed back, of a kit that it put in force with `sheets` of the one before.
+fn change_the_kit(authority: &Pc, sheets: [&str; 2]) -> [String; 2] {
+    let next = authority.app().next_recovery_kit_view(sheets[0], sheets[1]).unwrap().shares;
+    authority.app().change_recovery_kit_view(&next[0], &next[1]).unwrap();
+    [next[0].clone(), next[1].clone()]
+}
+
+/// The shared folder was out of reach during the change of the kit, so the deletion is the first thing that the new kit
+/// attests for the other PCs.
+#[test]
+fn fr_88_a_deletion_with_a_kit_that_no_other_pc_knows_yet_deletes_on_every_pc() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    let away = team.root.path().join("away");
+    std::fs::rename(&team.workpack_dir, &away).unwrap();
+    let [first, second] = change_the_kit(&team.authority, [&first, &second]);
+    std::fs::rename(&away, &team.workpack_dir).unwrap();
+    team.authority.app().request_early_shred_view(workpack_id, &first, &second).unwrap();
+    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
+        pc.app().sync().unwrap();
+        assert!(!pc.app().holds_key(workpack_id, 1).unwrap(), "{:?} still holds the tender", pc.role);
+    }
+}
+
+/// A sync client can bring the deletion before the directory that names the new kit, and whoever can write to the folder
+/// can hold the directory back. The PC decides again once it knows the kit.
+#[test]
+fn fr_88_a_pc_that_reads_the_deletion_before_the_new_kit_deletes_once_it_knows_the_kit() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    let [first, second] = change_the_kit(&team.authority, [&first, &second]);
+    team.authority.app().request_early_shred_view(workpack_id, &first, &second).unwrap();
+    let directories = team.workpack_dir.join(workpack_id.to_string()).join("directory");
+    let held_back = team.root.path().join("held-back");
+    std::fs::rename(&directories, &held_back).unwrap();
+    let away = team.hse_lead.app();
+    away.sync().unwrap();
+    assert!(away.holds_key(workpack_id, 1).unwrap(), "it cannot tell the new kit from one of a stranger");
+
+    for file in std::fs::read_dir(&held_back).unwrap().map(Result::unwrap) {
+        std::fs::create_dir_all(&directories).unwrap();
+        std::fs::copy(file.path(), directories.join(file.file_name())).unwrap();
+    }
+    away.sync().unwrap();
+    assert!(!away.holds_key(workpack_id, 1).unwrap());
+}
+
+/// The new PC of the Authority never saw the deletion, not even its sealed event. The list that it was handed names it.
+#[test]
+fn adr_0091_a_second_change_of_the_kit_keeps_what_only_the_list_before_names() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    team.authority.app().request_early_shred_view(workpack_id, &first, &second).unwrap();
+    let [first, second] = change_the_kit(&team.authority, [&first, &second]);
+    let signed = team.authority.app().sign_directory_view().unwrap().signed;
+    let code = team.authority.app().fingerprint_code().unwrap();
+
+    let away = team.root.path().join("away");
+    std::fs::rename(&team.workpack_dir, &away).unwrap();
+    let successor =
+        Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+    successor.set_clock(ts("2027-02-01T12:00:00Z"));
+    successor.app().replace_authority_pc_view(&signed, &code, &first, &second).unwrap();
+    change_the_kit(&successor, [&first, &second]);
+    if team.workpack_dir.exists() {
+        std::fs::remove_dir_all(&team.workpack_dir).unwrap();
+    }
+    std::fs::rename(&away, &team.workpack_dir).unwrap();
+
+    let late = team.hse_lead.app();
+    let signed = successor.app().sign_directory_view().unwrap().signed;
+    late.enrol(&signed, &successor.app().fingerprint_code().unwrap(), RePin::Confirmed).unwrap();
+    late.sync().unwrap();
+    assert!(!late.holds_key(workpack_id, 1).unwrap());
+}
+
+/// A pull has opened the deletion and not yet stored it when the folder goes out of reach and the kit changes. A list that
+/// is signed at that moment would miss the deletion for ever.
+#[test]
+fn adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    let code = team.authority.app().fingerprint_code().unwrap();
+    let before = team.root.path().join("before");
+    copy_dir(&team.workpack_dir, &before);
+    team.authority.app().request_early_shred_view(workpack_id, &first, &second).unwrap();
+
+    let after = team.root.path().join("after");
+    swap(&team.workpack_dir, &after);
+    swap(&before, &team.workpack_dir);
+    let mut successor =
+        Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+    successor.set_clock(ts("2027-02-01T12:00:00Z"));
+    let new_pc = successor.app();
+    new_pc.replace_authority_pc_view(&team.directory, &code, &first, &second).unwrap();
+    new_pc.recover_keys(workpack_id, &team.directory, &code, &team.kit[0], &team.kit[1]).unwrap();
+    swap(&after, &team.workpack_dir);
+    successor.app = None;
+    let clock = NextTime::at("2027-02-01T12:00:00Z");
+    let new_pc = started_with(&successor, &clock);
+
+    let next = new_pc.next_recovery_kit_view(&first, &second).unwrap().shares;
+    let (window, folder, away) = (new_pc.clone(), team.workpack_dir.clone(), team.root.path().join("away"));
+    let (tell, change) = mpsc::channel();
+    let (hand_out, later) = mpsc::channel();
+    clock.then(move || {
+        swap(&folder, &away);
+        std::thread::spawn(move || tell.send(window.change_recovery_kit_view(&next[0], &next[1]).map(|_| ())));
+        let at_once = change.recv_timeout(Duration::from_secs(3)).ok();
+        swap(&away, &folder);
+        hand_out.send((at_once, change)).unwrap();
+    });
+    new_pc.join_work_pack(workpack_id).unwrap_err();
+    assert!(!new_pc.holds_key(workpack_id, 1).unwrap(), "it read the deletion");
+    let (at_once, change) = later.recv().unwrap();
+    at_once.unwrap_or_else(|| change.recv().unwrap()).unwrap();
+
+    let late = team.hse_lead.app();
+    let signed = new_pc.sign_directory_view().unwrap().signed;
+    late.enrol(&signed, &new_pc.fingerprint_code().unwrap(), RePin::Confirmed).unwrap();
+    late.sync().unwrap();
+    assert!(!late.holds_key(workpack_id, 1).unwrap());
+}
+
+/// Puts a folder in the place of another one, which a sync can have made again.
+fn swap(from: &std::path::Path, to: &std::path::Path) {
+    if to.exists() {
+        std::fs::remove_dir_all(to).unwrap();
+    }
+    std::fs::rename(from, to).unwrap();
+}
+
+/// The new PC of the Authority asks for the tender by its name, gets no key for it, and changes the kit with the folder out
+/// of reach. All that it saw of the deletion is the sealed event.
+#[test]
+fn adr_0091_a_pc_that_could_not_join_a_deleted_tender_still_hands_its_deletion_on() {
+    a_deletion_that_the_new_pc_cannot_open(|_, successor, workpack_id| {
+        successor.app().join_work_pack(workpack_id).unwrap_err();
+    });
+}
+
+/// The same, when that PC recovers the tender with the kit and the shared folder gives it only the key of the first epoch.
+#[test]
+fn adr_0091_a_pc_that_recovered_an_early_key_of_a_deleted_tender_still_hands_its_deletion_on() {
+    a_deletion_that_the_new_pc_cannot_open(|team, successor, workpack_id| {
+        let code = team.authority.app().fingerprint_code().unwrap();
+        let (first, second) = (&team.kit[0], &team.kit[1]);
+        let recovered = successor.app().recover_keys(workpack_id, &team.directory, &code, first, second).unwrap();
+        assert_eq!(recovered.epochs, vec![1]);
+    });
+}
+
+fn a_deletion_that_the_new_pc_cannot_open(meet: impl Fn(&Team, &Pc, WorkpackId)) {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let early_key = team.workpack_dir.join(workpack_id.to_string()).join(ObjectName::recovery_grant(1).as_str());
+    let kept = std::fs::read(&early_key).unwrap();
+    team.authority.app().rotate_key_view(workpack_id, &[]).unwrap();
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    team.authority.app().request_early_shred_view(workpack_id, &first, &second).unwrap();
+    let code = team.authority.app().fingerprint_code().unwrap();
+
+    let away = team.root.path().join("away");
+    swap(&team.workpack_dir, &away);
+    let successor =
+        Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+    successor.set_clock(ts("2027-02-01T12:00:00Z"));
+    successor.app().replace_authority_pc_view(&team.directory, &code, &first, &second).unwrap();
+    swap(&away, &team.workpack_dir);
+    // A sync client can bring a deleted file back.
+    std::fs::write(&early_key, kept).unwrap();
+    meet(&team, &successor, workpack_id);
+    swap(&team.workpack_dir, &away);
+    change_the_kit(&successor, [&first, &second]);
+    swap(&away, &team.workpack_dir);
+
+    let late = team.hse_lead.app();
+    let signed = successor.app().sign_directory_view().unwrap().signed;
+    late.enrol(&signed, &successor.app().fingerprint_code().unwrap(), RePin::Confirmed).unwrap();
+    late.sync().unwrap();
+    assert!(!late.holds_key(workpack_id, 1).unwrap());
+}
+
+/// The PC knows of the deletion, and a sealed key of another PC is left. What keeps it from the keys is told, and a
+/// folder that is out of reach is no failure of the deletion.
+#[test]
+fn fr_88_what_keeps_a_sealed_key_in_the_folder_is_reported() {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    let authority = team.authority.app();
+    authority.request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+    let report = authority.sync().unwrap();
+    assert!(report.failed.is_empty() && !report.offline, "the other PCs still need theirs: {report:?}");
+
+    let away = team.root.path().join("away");
+    std::fs::rename(&team.workpack_dir, &away).unwrap();
+    let report = authority.sync().unwrap();
+    assert!(report.failed.is_empty() && report.offline, "{report:?}");
+    std::fs::write(&team.workpack_dir, "no folder").unwrap();
+    let report = authority.sync().unwrap();
+    assert!(report.failed.contains_key(&workpack_id) && report.raises_n_17() && !report.offline, "{report:?}");
+    std::fs::remove_file(&team.workpack_dir).unwrap();
+    std::fs::rename(&away, &team.workpack_dir).unwrap();
+    assert_eq!(authority.sync().unwrap().failed, BTreeMap::new());
 }
 
 /// One pass of the open window on each PC, twice, so what one PC writes reaches the others.

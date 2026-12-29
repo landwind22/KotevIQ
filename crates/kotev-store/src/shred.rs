@@ -17,6 +17,7 @@ use kotev_domain::ids::{EventId, VersionId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::work_pack::note_attested;
 use crate::{Store, db};
 
 /// Whether an event of the Work Pack still waits to be uploaded.
@@ -225,5 +226,9 @@ impl Envelopes for Store {
             .map_err(db("keep an envelope"))?;
             Ok(())
         })
+    }
+
+    fn note_attested(&self, event_id: EventId) -> PortResult<()> {
+        self.with_conn(|conn| note_attested(conn, event_id, false))
     }
 }

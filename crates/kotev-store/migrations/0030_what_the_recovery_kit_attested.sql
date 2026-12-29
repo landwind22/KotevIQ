@@ -6,4 +6,7 @@ CREATE TABLE attested_event (
     opened   INTEGER NOT NULL     -- 0 when this PC had no key to open it
 ) STRICT;
 INSERT INTO attested_event (event_id, opened)
-    SELECT event_id, 1 FROM sync_event WHERE json_extract(event, '$.attestation') IS NOT NULL ORDER BY seq;
+    SELECT event_id, 1 FROM sync_event
+    WHERE event_type IN ('TakeOver', 'TenderShredRequested') AND json_extract(event, '$.payload.office') = 'authority'
+        AND json_extract(event, '$.attestation') IS NOT NULL
+    ORDER BY seq;

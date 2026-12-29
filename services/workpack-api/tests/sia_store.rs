@@ -9,6 +9,7 @@ mod pcs;
 
 use std::io::ErrorKind;
 use std::net::TcpListener;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
@@ -344,4 +345,39 @@ fn adr_0056_failed_set_aside_unpin_is_queued_in_sqlite_wal_and_reclaimed_after_r
     assert_eq!(reopened.drain_pending_unpins().unwrap(), 1);
     assert_eq!(reopened.pending_unpins_count().unwrap(), 0);
     assert_eq!(client.stats().pinned_objects, 0, "durable pending_unpins queue reclaimed the orphaned Sia blob");
+}
+
+#[derive(Debug)]
+struct StopsAtTheUnpin(Arc<InMemorySiaClient>);
+
+impl SiaBlobClient for StopsAtTheUnpin {
+    fn upload_and_pin(&self, bytes: &[u8]) -> Result<SiaObjectRef, StoreError> {
+        self.0.upload_and_pin(bytes)
+    }
+
+    fn download(&self, object: &SiaObjectRef) -> Result<Vec<u8>, StoreError> {
+        self.0.download(object)
+    }
+
+    fn delete(&self, _object: &SiaObjectRef) -> Result<(), StoreError> {
+        std::panic::resume_unwind(Box::new("the process stops here"))
+    }
+}
+
+/// The process stops between the deletion of the name and the unpin, here because the client panics.
+#[test]
+fn adr_0086_a_crash_before_the_unpin_leaves_no_sealed_key_that_nothing_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Arc::new(InMemorySiaClient::new(SiaConfig::default()));
+    let grant = ObjectName::KeyGrant { epoch: 1, device_id: id(104) };
+    {
+        let store = SiaStore::open(dir.path(), Arc::new(StopsAtTheUnpin(Arc::clone(&client)))).unwrap();
+        assert_eq!(store.put(wp(98), grant, b"sealed-key", NOW).unwrap(), Put::Created);
+        let stopped = std::panic::catch_unwind(AssertUnwindSafe(|| store.set_aside(wp(98), grant, b"sealed-key")));
+        assert!(stopped.is_err());
+    }
+    let reopened = SiaStore::open(dir.path(), Arc::clone(&client)).unwrap();
+    assert_eq!(reopened.get(wp(98), grant).unwrap(), None);
+    assert_eq!(reopened.drain_pending_unpins().unwrap(), 1);
+    assert_eq!(client.stats().pinned_objects, 0);
 }
