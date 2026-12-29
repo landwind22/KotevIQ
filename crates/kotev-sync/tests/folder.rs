@@ -198,10 +198,14 @@ fn adr_0085_a_left_over_goes_whatever_it_is_and_a_pipe_holds_nothing_up() {
     pipe(".kotev-7-0-2.tmp");
     fs::write(keys.join(".kotev-7-0-3.tmp"), b"to the old kit").unwrap();
     fs::set_permissions(keys.join(".kotev-7-0-3.tmp"), fs::Permissions::from_mode(0o000)).unwrap();
-    fs::create_dir(keys.join(".kotev-7-0-4.tmp")).unwrap();
+    let folders = [".kotev-7-0-4.tmp", ".set-aside.1-recovery.json.0"];
+    for name in folders {
+        fs::create_dir(keys.join(name)).unwrap();
+    }
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()));
-    let left: Vec<_> = fs::read_dir(&keys).unwrap().map(|file| file.unwrap().file_name()).collect();
-    assert_eq!(left, [".kotev-7-0-4.tmp"], "a folder holds no key");
+    let mut left: Vec<_> = fs::read_dir(&keys).unwrap().map(|file| file.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, folders, "a folder holds no key");
     assert_eq!(fs::read(&elsewhere).unwrap(), b"not ours", "the link went and not its target");
 
     pipe("1-recovery.json");

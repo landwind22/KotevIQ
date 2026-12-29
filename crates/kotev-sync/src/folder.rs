@@ -183,8 +183,9 @@ impl Transport for FolderTransport {
         for entry in fs::read_dir(&dir).map_err(|e| inside(&e))? {
             let left = entry.map_err(|e| inside(&e))?;
             let file = left.file_name();
-            let is_copy = file.to_str().is_some_and(|file| file.starts_with(&copy_of));
-            if is_copy || (is_temp_name(&file) && !left.file_type().map_err(|e| inside(&e))?.is_dir()) {
+            let is_copy = is_temp_name(&file) || file.to_str().is_some_and(|file| file.starts_with(&copy_of));
+            // Nothing here makes a folder under such a name, and one that somebody planted must not stop a change of kit.
+            if is_copy && !left.file_type().map_err(|e| inside(&e))?.is_dir() {
                 delete(&left.path())?;
             }
         }

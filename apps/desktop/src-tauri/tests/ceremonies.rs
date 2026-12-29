@@ -328,6 +328,7 @@ fn uc_13_a_tender_waits_while_the_folder_holds_a_grant_that_the_pc_cannot_move()
 
 /// After a restore this PC can hold a later key and its own grant of it, but not the event that names it. Once that
 /// grant is deleted, only this PC's own note tells the next sync that a grant for the new kit is still to be written.
+#[cfg(unix)]
 #[test]
 fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_after_deleting_the_old_one() {
     let mut team = Team::enrolled();
@@ -351,15 +352,16 @@ fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_
     team.authority.restart();
     team.authority.store().store(&key).unwrap();
 
-    // A folder under the name of the copy that would go first stops the deletion, as an outage would.
-    let grant = pack.join("keys").join("2-recovery.json");
-    let copy = ".set-aside.2-recovery.json.copy";
-    std::fs::create_dir(pack.join("keys").join(copy)).unwrap();
+    // Nothing can be deleted for now.
+    let may_write = |mode| {
+        std::fs::set_permissions(pack.join("keys"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    };
+    may_write(0o500);
     let (kit, every_tender) = change_kit(&team);
+    may_write(0o700);
     assert!(!every_tender);
     // Now as if the PC had stopped right after the deletion.
-    std::fs::remove_dir(pack.join("keys").join(copy)).unwrap();
-    std::fs::remove_file(&grant).unwrap();
+    std::fs::remove_file(pack.join("keys").join("2-recovery.json")).unwrap();
     team.authority.restart();
     assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
     assert_eq!(
@@ -367,6 +369,19 @@ fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_
         (2, 0),
         "both keys open with the new kit"
     );
+}
+
+/// A grant that was damaged and set aside may still open with the old kit, also when nothing has taken its place yet.
+#[test]
+fn uc_13_a_grant_that_was_set_aside_before_the_change_of_kit_does_not_outlive_it() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority.app().sync().unwrap();
+    let keys = team.workpack_dir.join(wp.to_string()).join("keys");
+    std::fs::rename(keys.join("1-recovery.json"), keys.join(".set-aside.1-recovery.json.0")).unwrap();
+    let (kit, every_tender) = change_kit(&team);
+    assert!(every_tender);
+    assert_eq!(grants_for(&team, wp, &listed_kit(&team), [&kit[0], &kit[1]]), (1, 0));
 }
 
 /// The answer can be lost after the change took effect. The same sheets typed again must not be refused as sheets of
