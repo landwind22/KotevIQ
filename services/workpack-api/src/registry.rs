@@ -9,10 +9,14 @@
 //!     { "device_id": "<uuid>", "ed25519_public": "<base64>", "x25519_public": "<base64>" }
 //!   ],
 //!   "workpacks": [
-//!     { "workpack_id": "<uuid>", "authority_device_id": "<uuid>", "team_device_ids": ["<uuid>"] }
+//!     { "workpack_id": "<64 hex digits>", "authority_device_id": "<uuid>", "team_device_ids": ["<uuid>"],
+//!       "former_device_ids": ["<uuid>"] }
 //!   ]
 //! }
 //! ```
+//!
+//! `former_device_ids` may be left out. It names the PCs that left the team. They may send nothing,
+//! and after a restore the others may put back the events that those PCs wrote.
 //!
 //! A device entry is the `DevicePublic` each PC registers. The server checks request and
 //! envelope signatures with its Ed25519 key and never uses the X25519 key.
@@ -51,6 +55,8 @@ pub enum RegistryError {
     DuplicateWorkpack,
     #[error("registry names a device it does not list")]
     UnknownDevice,
+    #[error("registry names a device as a member and as a former member of one work pack")]
+    MemberAndFormer,
 }
 
 #[derive(Deserialize)]
@@ -66,12 +72,15 @@ struct WorkpackFile {
     workpack_id: WorkpackId,
     authority_device_id: DeviceId,
     team_device_ids: Vec<DeviceId>,
+    #[serde(default)]
+    former_device_ids: Vec<DeviceId>,
 }
 
 #[derive(Debug)]
 struct Members {
     authority: DeviceId,
     team: HashSet<DeviceId>,
+    former: HashSet<DeviceId>,
 }
 
 /// The registered devices and their Work Packs.
@@ -93,13 +102,17 @@ impl Registry {
         }
         let mut workpacks = HashMap::new();
         for workpack in file.workpacks {
-            let named = std::iter::once(&workpack.authority_device_id).chain(&workpack.team_device_ids);
-            if !named.into_iter().all(|device_id| devices.contains_key(device_id)) {
+            let members = || std::iter::once(&workpack.authority_device_id).chain(&workpack.team_device_ids);
+            if !members().chain(&workpack.former_device_ids).all(|device_id| devices.contains_key(device_id)) {
                 return Err(RegistryError::UnknownDevice);
+            }
+            if members().any(|device_id| workpack.former_device_ids.contains(device_id)) {
+                return Err(RegistryError::MemberAndFormer);
             }
             let members = Members {
                 authority: workpack.authority_device_id,
                 team: workpack.team_device_ids.into_iter().collect(),
+                former: workpack.former_device_ids.into_iter().collect(),
             };
             if workpacks.insert(workpack.workpack_id, members).is_some() {
                 return Err(RegistryError::DuplicateWorkpack);
@@ -135,19 +148,30 @@ impl Registry {
 pub struct WorkpackDevices<'a> {
     registry: &'a Registry,
     workpack_id: WorkpackId,
+    with_former: bool,
 }
 
 impl Registry {
     /// The devices of one Work Pack. A device registered only for another Work Pack is not among them.
     pub fn members(&self, workpack_id: WorkpackId) -> WorkpackDevices<'_> {
-        WorkpackDevices { registry: self, workpack_id }
+        WorkpackDevices { registry: self, workpack_id, with_former: false }
+    }
+
+    /// The devices whose events the Work Pack takes: its members, and those that left it.
+    pub fn authors(&self, workpack_id: WorkpackId) -> WorkpackDevices<'_> {
+        WorkpackDevices { with_former: true, ..self.members(workpack_id) }
+    }
+
+    fn was_member(&self, workpack_id: WorkpackId, device_id: DeviceId) -> bool {
+        self.workpacks.get(&workpack_id).is_some_and(|members| members.former.contains(&device_id))
     }
 }
 
 impl DeviceDirectory for WorkpackDevices<'_> {
     fn device(&self, device_id: DeviceId) -> PortResult<Option<DevicePublic>> {
-        let member = self.registry.role(self.workpack_id, device_id).is_some();
-        Ok(self.registry.device(device_id).filter(|_| member).copied())
+        let listed = self.registry.role(self.workpack_id, device_id).is_some()
+            || (self.with_former && self.registry.was_member(self.workpack_id, device_id));
+        Ok(self.registry.device(device_id).filter(|_| listed).copied())
     }
 }
 

@@ -28,6 +28,9 @@ pub use client::HostedTransport;
 pub const DEVICE_HEADER: &str = "X-Kotev-Device";
 /// The signing time in UTC epoch milliseconds, in decimal.
 pub const TIMESTAMP_HEADER: &str = "X-Kotev-Timestamp";
+/// The SHA-256 of the body as 64 lowercase hex characters. The server checks the signature with
+/// it before it reads the body.
+pub const CONTENT_SHA256_HEADER: &str = "X-Kotev-Content-Sha256";
 /// Base64 (standard alphabet, padded) of the 64-byte Ed25519 signature over the request message.
 pub const SIGNATURE_HEADER: &str = "X-Kotev-Signature";
 
@@ -42,7 +45,7 @@ pub mod client {
     use kotev_app::ports::{
         Clock, Digest as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, Transport,
     };
-    use kotev_crypto::request::request_message;
+    use kotev_crypto::request::request_message_for;
     use kotev_crypto::{DeviceIdentity, Sha256Digest};
     use kotev_domain::ids::WorkpackId;
     use reqwest::blocking::{Client, Response};
@@ -50,7 +53,7 @@ pub mod client {
     use reqwest::{Method, StatusCode, Url};
     use serde::Deserialize;
 
-    use super::{DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
+    use super::{CONTENT_SHA256_HEADER, DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
     use crate::max_bytes;
 
     /// The largest index page this client reads.
@@ -58,6 +61,9 @@ pub mod client {
     /// The most index pages one listing follows. A server that keeps answering with a cursor
     /// would otherwise hold the client for ever.
     const MAX_INDEX_PAGES: usize = 10_000;
+    /// Bytes a second of the slowest link on which a large upload still succeeds. The server
+    /// gives an upload the same time.
+    const SLOWEST_UPLOAD: usize = 64 * 1024;
 
     /// The base URL is not https, or http on a loopback address, or it carries credentials, a
     /// query or a fragment.
@@ -87,6 +93,7 @@ pub mod client {
         client: Client,
         identity: Arc<DeviceIdentity>,
         clock: Arc<dyn Clock>,
+        timeout: Duration,
     }
 
     impl std::fmt::Debug for HostedTransport {
@@ -110,8 +117,8 @@ pub mod client {
     impl HostedTransport {
         /// `base_url` is the API root, such as `https://workpack.example.org`. It must be
         /// https, except on a loopback address. `identity` is this PC, whose public part the
-        /// server has registered. `timeout` bounds the connection and each whole request, so it
-        /// must allow for the largest section file on the slowest link.
+        /// server has registered. `timeout` bounds the connection, the wait for each answer and each
+        /// read of it. An upload gets one more second for every 64 KiB.
         pub fn new(
             base_url: &str,
             identity: Arc<DeviceIdentity>,
@@ -132,7 +139,7 @@ pub mod client {
                 .redirect(Policy::none())
                 .build()
                 .map_err(|_| CLIENT_UNAVAILABLE)?;
-            Ok(Self { base: base_url_of(base_url)?, client, identity, clock })
+            Ok(Self { base: base_url_of(base_url)?, client, identity, clock, timeout })
         }
 
         fn url(&self, workpack_id: WorkpackId, tail: &[&str]) -> PortResult<Url> {
@@ -158,30 +165,36 @@ pub mod client {
             }
         }
 
-        fn send(&self, method: Method, url: Url, body: Option<&[u8]>) -> PortResult<Response> {
+        fn send(&self, method: Method, url: Url, body: &[u8]) -> PortResult<Response> {
             let path_and_query = match url.query() {
                 Some(query) => format!("{}?{query}", url.path()),
                 None => url.path().to_owned(),
             };
             let (timestamp, device_id) = (self.clock.now(), self.identity.device_id());
-            let message =
-                request_message(method.as_str(), &path_and_query, body.unwrap_or_default(), timestamp, device_id);
+            let sha256 = Sha256Digest.sha256(body);
+            let message = request_message_for(method.as_str(), &path_and_query, &sha256, timestamp, device_id);
+            let upload_time = Duration::from_secs(u64::try_from(body.len() / SLOWEST_UPLOAD).unwrap_or(u64::MAX));
+            let carries_body = method == Method::PUT;
             let request = self
                 .client
                 .request(method, url)
                 .header(DEVICE_HEADER, device_id.to_string())
                 .header(TIMESTAMP_HEADER, timestamp.get().to_string())
+                .header(CONTENT_SHA256_HEADER, sha256.as_str())
                 .header(SIGNATURE_HEADER, String::from(self.identity.sign(&message)));
-            let request = match body {
-                Some(bytes) => request.header("Content-Type", "application/octet-stream").body(bytes.to_vec()),
-                None => request,
+            let request = if carries_body {
+                // Not for a download: a time set here ends the whole reply, and the one of the client ends one read of it.
+                let request = request.timeout(self.timeout.saturating_add(upload_time));
+                request.header("Content-Type", "application/octet-stream").body(body.to_vec())
+            } else {
+                request
             };
             // A reqwest error's text names the URL, so it is mapped and never formatted.
             request.send().map_err(|_| SERVER_UNAVAILABLE)
         }
 
         fn get_bounded(&self, url: Url, limit: usize) -> PortResult<Vec<u8>> {
-            let response = self.send(Method::GET, url, None)?;
+            let response = self.send(Method::GET, url, &[])?;
             if response.status() != StatusCode::OK {
                 return Err(status_error(response.status()));
             }
@@ -197,7 +210,7 @@ pub mod client {
 
     impl Transport for HostedTransport {
         fn put(&self, workpack_id: WorkpackId, name: &ObjectName, bytes: &[u8]) -> PortResult<()> {
-            let response = self.send(Method::PUT, self.object_url(workpack_id, name)?, Some(bytes))?;
+            let response = self.send(Method::PUT, self.object_url(workpack_id, name)?, bytes)?;
             match response.status() {
                 StatusCode::CREATED | StatusCode::OK => Ok(()),
                 status => Err(status_error(status)),
@@ -233,7 +246,7 @@ pub mod client {
         fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
             let mut url = self.object_url(workpack_id, name)?;
             url.query_pairs_mut().append_pair("seen", Sha256Digest.sha256(seen).as_str());
-            match self.send(Method::DELETE, url, None)?.status() {
+            match self.send(Method::DELETE, url, &[])?.status() {
                 StatusCode::NO_CONTENT => Ok(()),
                 status => Err(status_error(status)),
             }

@@ -44,7 +44,6 @@ It describes 27 December 2026: `main` with the pull requests
 | G-17 | **Counsel has not answered** how Article 50 of the EU AI Act and the EU Cyber Resilience Act apply | [Model card](MODEL_CARD.md), [disclosure policy](security/disclosure-policy.md) | Owner with counsel | The answers are recorded |
 | G-18 | **No second person approves a change to `main`.** Since 29 December 2026 a merge or a push needs the nine CI jobs to pass, for administrators too, and nobody can force-push or delete the branch | The protection of `main` on GitHub names the nine jobs and requires no approval. [`CODEOWNERS`](../CODEOWNERS) names two accounts | Owner | `main` also requires a review by a second person |
 | G-19 | **One laptop of three is measured.** The 16 GB laptop wrote 5.43 tokens a second, below the estimate of 8 to 15. The 8 GB and 32 GB laptops are not measured | [AI risk manifest](../governance/ai_risk_manifest.yaml) | Engineering, with the laptops | All three are measured, and each supported size has a pinned model or a statement that it has none |
-| G-20 | **The hosted Work Pack has no operations guide.** The one deployment guide uses an ngrok tunnel. Nothing covers backup, restore or alerts. The server program keeps everything in memory when `KOTEV_STORE` is not set; the container image sets it | [Docker and ngrok](runbooks/docker-and-ngrok.md), `services/workpack-api/src/main.rs` | Engineering | A guide covers these, a restore has been tried, and the server refuses to start without a named store. A pilot on a shared folder does not need this |
 | G-22 | **Accessibility is checked by tools only.** No test with a screen reader, in the Windows web view, or with text at 200% in the current layout is on record | [ADR-0059](adr/ADR-0059-the-window-reads-a-time-in-its-own-zone-asks-before-an-act-it-cannot-take-back-and-asks-the-core-before-every-screen.md) | Engineering | A person has finished the main tasks with NVDA on Windows, in English and in French |
 | G-23 | **A French window still shows some English**: details of alerts, layout findings and win themes | [ADR-0064](adr/ADR-0064-rare-acts-name-people-and-files-shared-by-the-team-carry-a-signature.md) | Engineering | The core sends codes, and the window words them |
 | G-24 | **No user guide.** The runbooks cover setup, recovery and incidents, not a key holder's daily work | [Documentation index](README.md) | Engineering | A guide takes a new key holder through their first tender |
@@ -106,6 +105,8 @@ When a gap closes, delete its row in the pull request that closes it, and keep t
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
 G-21 (a folder of past bids could not leave the list) and G-33 (the index kept the old text of a file that can no longer be
 read) are closed by [ADR-0084](adr/ADR-0084-the-index-holds-only-what-the-allowed-files-show-now.md),
+G-20 (the hosted Work Pack had no operations guide) is closed by
+[ADR-0090](adr/ADR-0090-the-hosted-work-pack-comes-back-whole-from-a-backup-and-refuses-work-it-cannot-finish.md),
 G-34 (a suggestion could be saved without its audit entry) is closed by
 [ADR-0075](adr/ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md),
 G-31 (every file was labelled "Ours") by

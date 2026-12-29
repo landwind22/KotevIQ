@@ -1,0 +1,192 @@
+# How to operate the hosted Work Pack
+
+Use this guide when you run the hosted Work Pack for a client: to set it up, back it up, restore it, watch it and update
+it. The client's PCs sync through this server when they do not share a folder. To try the containers on your own PC, use
+[Docker and ngrok](docker-and-ngrok.md).
+
+The server holds sealed data only. It sees identifiers, sizes and times, and no words of a tender. You cannot read a
+tender, and you cannot recover one: a lost key is a matter for the client's
+[recovery kit](recover-with-the-recovery-kit.md).
+
+**Status.** Built and tested on a server program with the `fs` store. The restore below was tried in containers on
+29 December 2026. Nobody has run the service for a client yet. This guide does not cover the `sia-s3d` store: its backup,
+its restore and its check for a full disk are not built or tried, so do not use it for a client.
+
+## Before you start
+
+- A Linux server in the region that the client chose, with Docker Compose or Podman, and an encrypted disk (ext4 or XFS).
+- A host name with a TLS certificate, and a proxy on the server that ends TLS. The app refuses an address without
+  `https`. The containers listen on `127.0.0.1` only.
+- A second place for the backups, in the same region, that the server cannot delete from.
+- From the client's Authority: the device entry of each PC, and the ID of each Work Pack.
+
+Agree with the client in writing on these numbers. The third one limits how long a deleted tender lives on in a backup.
+
+| What | Suggested |
+|---|---|
+| How often you back up | every day |
+| How long the service may be away | one working day. The PCs work without it and sync later |
+| How long you keep a backup | 30 days |
+
+## Set it up
+
+1. Copy the settings and create a folder for the registry, outside the repository:
+
+   ```bash
+   install -m 0600 .env.example .env
+   sudo install -d -m 0755 /etc/koteviq && sudo install -m 0644 docker/config/registry.json /etc/koteviq/
+   ```
+
+2. In `.env`, set `KOTEV_CONFIG_DIR=/etc/koteviq` and a `KOTEV_METRICS_TOKEN` from `openssl rand -hex 24`. Leave
+   `KOTEV_STORE=fs`. The value `sia-sim` is for tests: it loses everything when the server stops.
+3. List the PCs and the Work Packs in `registry.json`
+   ([the format](../../services/workpack-api/src/registry.rs)). The server reads the file again when it changes. Write a
+   new file beside it and rename it, so that the server never reads half a file:
+
+   ```bash
+   sudo cp /etc/koteviq/registry.json /etc/koteviq/next.json   # edit next.json
+   python3 -m json.tool /etc/koteviq/next.json > /dev/null && sudo mv /etc/koteviq/next.json /etc/koteviq/registry.json
+   ```
+
+4. Start the service with `bash scripts/install-stack.sh`.
+5. Point the TLS proxy at `http://127.0.0.1:8080`. It has to pass the path and the query on unchanged, because each
+   request is signed over them. It also has to take bodies of 130 MB without storing them first, and to wait 2,200 seconds
+   for the server. A shorter time cuts off large files on slow links. The settings to copy are in
+   [the gateway's own file](../../docker/nginx/default.conf).
+6. Check both answers from outside. Each is `200`:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' https://workpack.example.org/healthz
+   curl -s -o /dev/null -w '%{http_code}\n' https://workpack.example.org/readyz
+   ```
+
+   `/healthz` says that the program runs. `/readyz` says that an upload would be stored now.
+
+## When a PC joins or leaves
+
+The client's Authority tells you about each change. The server does not read the client's own list of PCs.
+
+- **A PC joins:** add its entry to `devices`, and its ID to `team_device_ids` of each Work Pack.
+- **A PC leaves or is lost:** move its ID from `team_device_ids` to `former_device_ids`. Leave its entry in `devices`.
+  It is refused from then on. The events that it wrote still count, so they come back after a restore.
+- **The Authority's PC is replaced:** put the new ID in `authority_device_id` and the old one in `former_device_ids`. Do
+  this at once: until then the lost PC can delete the client's Work Packs from the server.
+
+## Back it up
+
+Copy the volume and the registry each day. The server can go on running: an object never changes once it is stored.
+
+```bash
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+docker run --rm -v koteviq_workpack_data:/data:ro docker.io/library/nginx:1.30-alpine \
+  tar -C /data -cf - workpacks deleted > "workpacks-$stamp.tar" &&
+  tar -tf "workpacks-$stamp.tar" | grep '^workpacks/.*/events/' > /dev/null &&
+  sha256sum "workpacks-$stamp.tar" > "workpacks-$stamp.tar.sha256" &&
+  sudo cp /etc/koteviq/registry.json "registry-$stamp.json" &&
+  echo "backup $stamp is complete"
+```
+
+The backup is good only if the last line appears. An archive without events is not a backup: the name of the volume can be
+wrong, or the disk is new and waits for its restore. If a deletion happens at that moment, `tar` says that a file is gone.
+Run it again.
+
+Then copy the files to the second place, and delete the ones that are older than you agreed. A backup holds the sealed keys
+of the tenders that the client deleted after it, so this number of days is a promise to the client.
+
+## Restore it
+
+Do this when the disk is lost or damaged. Try it once before the first client uses the service, and then twice a year.
+
+1. Stop the service, and check the backup:
+
+   ```bash
+   docker compose stop
+   sha256sum -c workpacks-20270105T010000Z.tar.sha256
+   ```
+
+2. Put the objects back:
+
+   ```bash
+   docker run --rm -i -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine \
+     sh -c 'rm -rf /data/workpacks && tar -C /data -xf - && chown -R 65532:65532 /data' < workpacks-20270105T010000Z.tar
+   ```
+
+3. Put `registry.json` back if it is lost too. Then list in `former_device_ids` every PC that left since the first event
+   of a Work Pack. Without that, the server refuses the events of those PCs.
+4. Start the service with `docker compose up -d`, and check that `/readyz` answers `200`.
+5. Ask the client to close KotevIQ on every PC, start it again and sync, the Authority's PC first. Each PC puts back what
+   the backup lacks and it still holds
+   (`adr_0090_after_a_restore_one_sync_brings_back_what_the_backup_lacks_also_from_a_pc_that_is_gone`). It also takes out
+   the sealed keys of the tenders that were deleted since the backup. It looks for those once after each start.
+6. Ask the Authority to open **Operations**, **Keys and recovery**, **Change the recovery kit**, and to select **Check the
+   kit in use**. If the kit was changed after the backup, the keys on the server are sealed for the old kit again, and only
+   this step moves them. No PC reports it.
+7. List the tenders that have a sealed key on the server, and ask the Authority whether they still have each of them. The
+   app shows the ID of a tender under **Copy the tender ID**:
+
+   ```bash
+   docker run --rm -v koteviq_workpack_data:/data:ro docker.io/library/nginx:1.30-alpine \
+     sh -c 'cd /data/workpacks && find . -path "*/keys/*" -type f | cut -d/ -f2 | sort -u'
+   ```
+
+   A tender that the Authority deleted is on the list while a PC of its team has not synced yet. Until that PC does, the
+   deletion is not finished.
+8. Ask the client whether a PC was lost since the backup, before it synced with another PC. What only that PC held is
+   gone.
+
+## Watch it
+
+Ask `/readyz` from outside each minute, and call somebody when it fails five times in a row. The numbers are at `/metrics`
+inside the container network only. Read them by hand like this:
+
+```bash
+TOKEN=$(sed -n 's/^KOTEV_METRICS_TOKEN=//p' .env)
+docker compose exec web sh -c 'wget -qO- --header "Authorization: Bearer $0" http://workpack-api:8080/metrics' "$TOKEN"
+```
+
+A Prometheus server joins the network `koteviq_kotev_internal` and reads `workpack-api:8080` with the same token.
+
+| Call somebody when | What it means | What to do |
+|---|---|---|
+| `kotev_workpack_store_free_bytes < 5e9` | The disk is nearly full. Below 512 MiB, uploads get `507` | Make the disk larger. Never delete an object by hand |
+| `increase(kotev_workpack_store_errors_total[10m]) > 0` | The disk failed | Read the log and the system's disk messages. Restore if files are damaged |
+| `increase(kotev_workpack_registry_reload_errors_total[10m]) > 0` | The new `registry.json` was refused. The one before is still in force, so a PC that you removed still gets in | Correct the file at once |
+| The last backup is older than 26 hours | The daily copy failed | Run it by hand, then find out why |
+
+Look at these once a week:
+
+| Number | What a rise means |
+|---|---|
+| `kotev_workpack_auth_failed_total` | A PC with a wrong clock, a PC that left, or somebody trying keys |
+| `kotev_workpack_concurrency_rejected_total`, `kotev_workpack_request_timeouts_total` | More PCs or slower links than the server has room for |
+
+The log of the server has the method, the status and the time of each request, and no path. The log of the gateway does
+have the path, with the IDs of the Work Pack and the object. Each log keeps 50 MB at most.
+
+## Update it
+
+1. Back up first.
+2. Get the new version, build it on the newest base images, and start it. Do this each month even without a new version,
+   for the fixes in the base images. The gateway restarts last, because it looks up the address of the server only when it
+   starts:
+
+   ```bash
+   docker compose build --pull && docker compose up -d && docker compose restart web
+   ```
+
+3. Check `/readyz`, and ask one person to sync.
+
+The server finishes the uploads that run before it stops, for up to 20 seconds. An upload that is cut off is sent again
+at the next sync.
+
+## If something goes wrong
+
+- **`readyz` answers `503` and `healthz` answers `200`.** The disk is full, or it takes no writes. A restart does not help.
+- **Every request answers `502` and the server runs.** The server has a new address in the container network. Restart the
+  gateway with `docker compose restart web`.
+- **The server does not start.** The log names the setting that is missing or the file that it cannot read.
+- **Every PC says that the server refused it.** Compare the server's clock with the real time. A request counts for five
+  minutes only.
+- **One PC says that the server refused it.** Look for its ID in `registry.json`, then at the clock of that PC.
+- **Somebody else may have had access to the server.** They have sealed data, and no key of a tender. Tell the client all
+  the same: they saw the IDs of the PCs that work on each Work Pack, and when. Replace the token and the server.

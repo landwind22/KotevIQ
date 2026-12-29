@@ -15,12 +15,11 @@ use std::time::Duration;
 
 use common::{Team, scripted};
 use kotev_app::ports::{Digest as _, ObjectName, Transport};
-use kotev_crypto::Sha256Digest;
 use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
 use kotev_crypto::request::request_message;
-use kotev_crypto::{DeviceIdentity, DevicePublic, Signature};
+use kotev_crypto::{DeviceIdentity, DevicePublic, Sha256Digest, Signature};
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::hosted::HostedTransport;
@@ -43,6 +42,10 @@ struct Canned {
 
 #[derive(Debug, Default)]
 struct State {
+    /// How long the server takes before it answers.
+    delay: Duration,
+    /// How long it takes before each quarter of the reply's body.
+    trickle: Duration,
     devices: Vec<DevicePublic>,
     /// Stored bytes by request path.
     objects: BTreeMap<String, Vec<u8>>,
@@ -85,8 +88,12 @@ impl FakeServer {
     }
 
     fn client(&self, identity: &Arc<DeviceIdentity>) -> HostedTransport {
+        self.client_that_waits(identity, Duration::from_secs(10))
+    }
+
+    fn client_that_waits(&self, identity: &Arc<DeviceIdentity>, timeout: Duration) -> HostedTransport {
         let clock = Arc::new(ManualClock::at(ts("2027-01-10T09:00:00Z")));
-        HostedTransport::new(&self.base, identity.clone(), clock, Duration::from_secs(10)).unwrap()
+        HostedTransport::new(&self.base, identity.clone(), clock, timeout).unwrap()
     }
 }
 
@@ -106,6 +113,8 @@ fn serve(stream: TcpStream, state: &Mutex<State>) {
     let length = headers.get("content-length").map_or(0, |v| v.parse().unwrap());
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
+    let delay = state.lock().unwrap().delay;
+    thread::sleep(delay);
 
     let Canned { with_length, status, headers: extra, body: reply } = respond(state, &method, &target, &headers, &body);
     let mut head = format!("HTTP/1.1 {status} X\r\nConnection: close\r\n");
@@ -118,7 +127,12 @@ fn serve(stream: TcpStream, state: &Mutex<State>) {
     head.push_str("\r\n");
     let mut stream = stream;
     // The client may hang up early on a reply it refuses to read.
-    let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&reply));
+    let _ = stream.write_all(head.as_bytes());
+    let trickle = state.lock().unwrap().trickle;
+    for part in reply.chunks(reply.len().div_ceil(4).max(1)) {
+        thread::sleep(trickle);
+        let _ = stream.write_all(part);
+    }
 }
 
 fn signed_by_a_registered_device(
@@ -135,6 +149,9 @@ fn signed_by_a_registered_device(
         return false;
     };
     let Ok(signature) = Signature::try_from(header("x-kotev-signature")) else { return false };
+    if header("x-kotev-content-sha256") != Sha256Digest.sha256(body).as_str() {
+        return false;
+    }
     device.ed25519_public.verify(&request_message(method, target, body, timestamp, device_id), &signature).is_ok()
 }
 
@@ -301,6 +318,34 @@ fn status_codes_map_to_the_refusals_the_contract_names() {
     assert_eq!(client.get(workpack(50), &name), Err(NOT_ON_SERVER));
     server.reply_always(200, Vec::new(), b"{\"items\":[{\"name\":7}],\"next\":null}".to_vec());
     assert_eq!(client.list(workpack(50)), Err(BAD_INDEX));
+}
+
+/// A section file of 128 MiB needs half an hour on a slow link. A small object that takes as long is an outage.
+#[test]
+fn adr_0090_a_large_upload_has_more_time_than_a_small_one() {
+    let server = FakeServer::start();
+    let device = one_device();
+    server.register(&[device.public().unwrap()]);
+    server.state.lock().unwrap().delay = Duration::from_millis(1200);
+    let client = server.client_that_waits(&device, Duration::from_millis(400));
+    server.reply_always(201, Vec::new(), Vec::new());
+    let name = ObjectName::section_version(version(1));
+    assert_eq!(client.put(workpack(50), &name, &vec![7; 4 * 64 * 1024]), Ok(()));
+    assert_eq!(client.put(workpack(50), &name, b"x"), Err(SERVER_UNAVAILABLE));
+}
+
+#[test]
+fn adr_0090_a_download_may_take_long_as_long_as_something_arrives() {
+    let server = FakeServer::start();
+    let device = one_device();
+    server.register(&[device.public().unwrap()]);
+    let name = ObjectName::section_version(version(1));
+    server.reply_always(200, Vec::new(), vec![7; 4000]);
+    let client = server.client_that_waits(&device, Duration::from_secs(2));
+    server.state.lock().unwrap().trickle = Duration::from_millis(700);
+    assert_eq!(client.get(workpack(50), &name), Ok(vec![7; 4000]), "2.8 seconds, and never two without a byte");
+    server.state.lock().unwrap().trickle = Duration::from_secs(5);
+    assert_eq!(client.get(workpack(50), &name), Err(SERVER_UNAVAILABLE), "nothing for longer than that");
 }
 
 #[test]

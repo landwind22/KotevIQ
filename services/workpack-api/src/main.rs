@@ -5,14 +5,18 @@
 //! - `KOTEV_DATA_DIR`: the folder that holds the stored ciphertext (or the Sia index). Required.
 //! - `KOTEV_REGISTRY`: the registry JSON file (see `kotev_workpack_api::registry`). Required.
 //! - `KOTEV_LISTEN`: the address to listen on. Default `127.0.0.1:8080`.
-//! - `KOTEV_STORE`: storage backend (`sia` / `sia-s3d` for production Sia `S3d`/`renterd` gateway
-//!   behind `SiaStore`, `sia-sim` for the deterministic local Sia simulator, or `fs` for local
-//!   filesystem storage, ADR-0056).
+//! - `KOTEV_STORE`: storage backend. Required. `fs` for a local folder, `sia` / `sia-s3d` for a Sia
+//!   `S3d`/`renterd` gateway behind `SiaStore`, or `sia-sim` for the local Sia simulator, which
+//!   keeps everything in memory and loses it when the server stops (ADR-0056).
+//! - `RUST_LOG`: `off`, `error`, `warn` or `info`. Default `info`, which is also the most it shows,
+//!   because the finer messages of a library can name a path.
 //! - When `KOTEV_STORE=sia` or `sia-s3d`: `KOTEV_SIA_ENDPOINT`, `KOTEV_SIA_BUCKET`,
 //!   `KOTEV_SIA_ACCESS_KEY`, `KOTEV_SIA_SECRET_KEY` (and optional `KOTEV_SIA_REGION`, `KOTEV_SIA_PREFIX`).
 //!
 //! The server speaks plain HTTP. Run it behind a reverse proxy that terminates TLS, and pass
 //! the request path and query through unchanged, because the signature covers them.
+//!
+//! On `SIGTERM` it takes no new request and gives those that run [`DRAIN_TIME`] to end.
 
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs as _};
@@ -27,9 +31,15 @@ use kotev_workpack_api::{
     App, FsStore, InMemorySiaClient, RegistrySource, SiaConfig, SiaS3dClient, SiaS3dConfig, SiaStore, Store,
     StoreError, router,
 };
+use tokio::sync::oneshot;
+use tracing_subscriber::filter::LevelFilter;
 
 const PENDING_UNPIN_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the running requests may go on after the order to stop. A PC repeats one that is cut off.
+const DRAIN_TIME: Duration = Duration::from_secs(20);
+/// How long the storage calls of the requests that were cut off may still take.
+const STORE_TIME: Duration = Duration::from_secs(5);
 
 fn healthcheck_target(listen: &str) -> Option<SocketAddr> {
     let addr = listen.parse::<SocketAddr>().ok().or_else(|| listen.to_socket_addrs().ok()?.next())?;
@@ -122,7 +132,7 @@ enum StartError {
 }
 
 fn required(name: &'static str) -> Result<PathBuf, StartError> {
-    std::env::var_os(name).map(PathBuf::from).ok_or(StartError::Missing(name))
+    std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from).ok_or(StartError::Missing(name))
 }
 
 fn system_clock() -> u64 {
@@ -132,7 +142,46 @@ fn system_clock() -> u64 {
 async fn serve(app: App, listen: String, backend: String) -> Result<(), StartError> {
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|error| StartError::Serve(error.kind()))?;
     tracing::info!(%listen, %backend, "work pack api listening");
-    axum::serve(listener, router(app)).await.map_err(|error| StartError::Serve(error.kind()))
+    let (stopping, stopped) = oneshot::channel();
+    let server = axum::serve(listener, router(app)).with_graceful_shutdown(async move {
+        stop_requested().await;
+        tracing::info!("stopping: no new requests");
+        let _ = stopping.send(());
+    });
+    let time_is_up = async {
+        let _ = stopped.await;
+        tokio::time::sleep(DRAIN_TIME).await;
+    };
+    tokio::select! {
+        result = server.into_future() => result.map_err(|error| StartError::Serve(error.kind())),
+        () = time_is_up => {
+            tracing::warn!("requests were still running and were cut off");
+            Ok(())
+        }
+    }
+}
+
+/// Waits for `SIGTERM`, with which a container is stopped, or for Ctrl+C. As the first process of a
+/// container the server must handle the signal itself, or it is killed in the middle of its work.
+async fn stop_requested() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signals) => drop(signals.recv().await),
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
+    }
 }
 
 fn run() -> Result<(), StartError> {
@@ -140,7 +189,7 @@ fn run() -> Result<(), StartError> {
     let registry_file = required("KOTEV_REGISTRY")?;
     let listen = std::env::var("KOTEV_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
 
-    let backend = std::env::var("KOTEV_STORE").unwrap_or_else(|_| "sia-sim".to_owned());
+    let backend = required("KOTEV_STORE")?.to_string_lossy().into_owned();
     // Construct blocking HTTP clients outside Tokio so reqwest::blocking neither initializes
     // nor drops an inner runtime on a Tokio worker thread.
     let (store, sia_gc): (Arc<dyn Store>, Option<Arc<SiaStore<SiaS3dClient>>>) = match backend.as_str() {
@@ -151,7 +200,10 @@ fn run() -> Result<(), StartError> {
             let sia_gc = Arc::clone(&sia_store);
             (sia_store, Some(sia_gc))
         }
-        "sia-sim" => (Arc::new(SiaStore::in_memory(Arc::new(InMemorySiaClient::new(SiaConfig::default())))?), None),
+        "sia-sim" => {
+            tracing::warn!("the simulator keeps everything in memory: all of it is lost when the server stops");
+            (Arc::new(SiaStore::in_memory(Arc::new(InMemorySiaClient::new(SiaConfig::default())))?), None)
+        }
         "fs" => (Arc::new(FsStore::open(&data_dir)?), None),
         _ => return Err(StartError::UnknownStore),
     };
@@ -180,7 +232,7 @@ fn run() -> Result<(), StartError> {
         .map(|sia_store| SiaUnpinSweeper::start(Arc::clone(sia_store), PENDING_UNPIN_SWEEP_INTERVAL))
         .transpose()?;
     let result = rt.block_on(serve(app.clone(), listen, backend));
-    drop(rt);
+    rt.shutdown_timeout(STORE_TIME);
     if let Some(sweeper) = unpin_sweeper {
         sweeper.stop();
     }
@@ -195,7 +247,9 @@ fn main() -> ExitCode {
         let listen = std::env::var("KOTEV_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
         return if check_health(&listen) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
-    tracing_subscriber::fmt().with_target(false).init();
+    let level = std::env::var("RUST_LOG").ok().and_then(|text| text.parse::<LevelFilter>().ok());
+    let level = level.unwrap_or(LevelFilter::INFO).min(LevelFilter::INFO);
+    tracing_subscriber::fmt().with_target(false).with_max_level(level).init();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

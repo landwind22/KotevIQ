@@ -22,7 +22,8 @@ pub const REQUEST_TAG: &str = "kotev-api-v1";
 /// 1. the method in upper case, such as `PUT`;
 /// 2. the path with its query, as on the request line, such as
 ///    `/v1/workpacks/{id}/index?after=abc`; no query means no `?`;
-/// 3. the SHA-256 of the body as 64 lowercase hex characters; an empty body hashes the empty string;
+/// 3. the SHA-256 of the body as 64 lowercase hex characters, as in the content header; an empty
+///    body hashes the empty string;
 /// 4. the signing time in UTC epoch milliseconds, in decimal, as in the timestamp header;
 /// 5. the device ID as a hyphenated lowercase UUID, as in the device header.
 pub fn request_message(
@@ -32,20 +33,19 @@ pub fn request_message(
     timestamp: UtcMillis,
     device_id: DeviceId,
 ) -> Framed {
-    request_message_with_sha256(method, path_and_query, body, timestamp, device_id).0
+    request_message_for(method, path_and_query, &Sha256Digest.sha256(body), timestamp, device_id)
 }
 
-/// Same as [`request_message`], also returning the computed body SHA-256 so callers can reuse
-/// it for content checks and storage without hashing large bodies a second time.
-pub fn request_message_with_sha256(
+/// Same as [`request_message`], for a body of which only the SHA-256 is known. The server checks
+/// a signature with it before it reads the body.
+pub fn request_message_for(
     method: &str,
     path_and_query: &str,
-    body: &[u8],
+    body_sha256: &Sha256Hex,
     timestamp: UtcMillis,
     device_id: DeviceId,
-) -> (Framed, Sha256Hex) {
-    let body_sha256 = Sha256Digest.sha256(body);
-    let framed = Framed::new(
+) -> Framed {
+    Framed::new(
         REQUEST_TAG,
         &[
             method.as_bytes(),
@@ -54,8 +54,7 @@ pub fn request_message_with_sha256(
             timestamp.get().to_string().as_bytes(),
             device_id.to_string().as_bytes(),
         ],
-    );
-    (framed, body_sha256)
+    )
 }
 
 #[cfg(test)]

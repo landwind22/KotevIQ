@@ -219,6 +219,8 @@ What works today, and what does not:
   the Authority's PC grants the slot again, as on the shared folder; only the PC a grant is sealed
   to can set it aside
   ([ADR-0050](docs/adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md)).
+  A restore from a backup loses no event that a PC still holds
+  ([ADR-0090](docs/adr/ADR-0090-the-hosted-work-pack-comes-back-whole-from-a-backup-and-refuses-work-it-cannot-finish.md)).
   A first-run `settings.json` names a private folder on the PC, and the person chooses the shared
   one in the window
   ([ADR-0060](docs/adr/ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md)). `App::open` uses `HostedTransport` when `settings.json` names `workpack_url`

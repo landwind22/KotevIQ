@@ -138,9 +138,14 @@ every route, limit and refusal.
 | Setting | Meaning |
 |---|---|
 | `KOTEV_DATA_DIR` | The folder that holds the stored objects. Required |
-| `KOTEV_REGISTRY` | The registry file: the devices of each Work Pack, and which one is the Authority's. Required. It is read at start |
+| `KOTEV_REGISTRY` | The registry file: the devices of each Work Pack, and which one is the Authority's. Required. It is read at start and again when it changes |
 | `KOTEV_LISTEN` | The address to listen on. The default is `127.0.0.1:8080` |
-| `KOTEV_STORE` | Storage backend: `fs`, `sia-s3d`, or `sia-sim`, an in-memory simulator that loses everything when the server stops. The container image sets `fs`. **The program itself uses `sia-sim` when this is not set** ([ADR-0056](../adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md)) |
+| `KOTEV_STORE` | Storage backend: `fs`, `sia-s3d`, or `sia-sim`, an in-memory simulator that loses everything when the server stops. The container image sets `fs`. The program does not start when this is not set ([ADR-0056](../adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md), [ADR-0090](../adr/ADR-0090-the-hosted-work-pack-comes-back-whole-from-a-backup-and-refuses-work-it-cannot-finish.md)) |
+
+A request signs the hash of its body. The server refuses work that it cannot finish: a body over the limit, an upload that
+stalls, and any upload when the disk is nearly full.
+[How to operate the hosted Work Pack](../runbooks/operate-the-hosted-work-pack.md) covers the registry, backups, a restore
+and the numbers to watch.
 
 The server stores a key grant only from a device that may grant its epoch. It lets the device a
 grant is sealed to take it out, and the Authority's device that of the recovery kit and that of a

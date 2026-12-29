@@ -302,6 +302,9 @@ fn map_sql_err(error: &rusqlite::Error) -> StoreError {
         {
             StoreError(ErrorKind::InvalidData)
         }
+        rusqlite::Error::SqliteFailure(err, _) if err.code == rusqlite::ErrorCode::DiskFull => {
+            StoreError(ErrorKind::StorageFull)
+        }
         rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::FromSqlConversionFailure(..) => {
             StoreError(ErrorKind::InvalidData)
         }
@@ -613,6 +616,27 @@ impl<C: SiaBlobClient> Store for SiaStore<C> {
         now: u64,
     ) -> Result<Put, StoreError> {
         self.put_inner(workpack_id, name, bytes, content_sha256, now)
+    }
+
+    fn size(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<u64>, StoreError> {
+        let size: Option<i64> = self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT o.size
+                 FROM objects o
+                 JOIN workpacks w ON w.workpack_id = o.workpack_id
+                 WHERE o.workpack_id = ?1 AND o.name = ?2 AND w.deleted = 0",
+                params![workpack_id.to_string(), name.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| map_sql_err(&e))
+        })?;
+        size.map(from_sql_u64).transpose()
+    }
+
+    /// The index answers. The gateway is not asked, because a monitor may call this every few seconds.
+    fn ready(&self) -> Result<(), StoreError> {
+        self.pending_unpins_count().map(drop)
     }
 
     fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {

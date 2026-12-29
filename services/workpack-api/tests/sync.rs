@@ -8,8 +8,9 @@ mod pcs;
 
 use std::collections::BTreeSet;
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use kotev_app::ports::{ObjectKind, ObjectName, WorkPackStore as _};
 use kotev_crypto::entropy::SeededEntropy;
@@ -18,14 +19,14 @@ use kotev_crypto::recovery::RecoveryKey;
 use kotev_crypto::vault::KeyVault as _;
 use kotev_crypto::{ContentKey, ContentKeyId, names, rotation};
 use kotev_domain::event::{DocumentAdded, EventBody};
-use kotev_domain::ids::WorkpackId;
+use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_domain::tender::{DocKind, ReadabilityReport};
 use kotev_sync::hosted::HostedTransport;
 use kotev_sync::hosted::client::{NOT_AUTHORISED, REFUSED, SERVER_CONFLICT};
 use kotev_sync::round::KEY_NOT_COMMITTED;
 use kotev_testkit::fakes::ManualClock;
 use kotev_testkit::fixtures::{id, sha, text};
-use kotev_workpack_api::{App, MemoryStore, Registry, router};
+use kotev_workpack_api::{App, FsStore, MemoryStore, Registry, Store, router};
 use pcs::{Team, scripted};
 use tokio::runtime::Runtime;
 
@@ -40,16 +41,33 @@ fn team_on_server(listener: &TcpListener) -> Team {
 
 #[must_use = "the server stops when its runtime is dropped"]
 fn serve(listener: TcpListener, team: &Team, workpack_id: WorkpackId) -> Runtime {
+    serve_from(listener, team, workpack_id, Arc::new(MemoryStore::new()), &[])
+}
+
+/// The PCs in `former` have left the Work Pack.
+fn serve_from(
+    listener: TcpListener,
+    team: &Team,
+    workpack_id: WorkpackId,
+    store: Arc<dyn Store>,
+    former: &[DeviceId],
+) -> Runtime {
     let authority = team.peer(team.world.authority).device_id();
     let devices: Vec<_> = team.peers.values().map(|pc| pc.identity.public().unwrap()).collect();
-    let others: Vec<_> = devices.iter().map(|d| d.device_id).filter(|id| *id != authority).collect();
+    let mut others: Vec<_> = devices.iter().map(|d| d.device_id).filter(|id| *id != authority).collect();
+    others.retain(|id| !former.contains(id));
     let registry = serde_json::json!({
         "devices": devices,
-        "workpacks": [{ "workpack_id": workpack_id, "authority_device_id": authority, "team_device_ids": others }],
+        "workpacks": [{
+            "workpack_id": workpack_id,
+            "authority_device_id": authority,
+            "team_device_ids": others,
+            "former_device_ids": former,
+        }],
     });
     let registry = Registry::from_json(&serde_json::to_vec(&registry).unwrap()).unwrap();
     let now = u64::try_from(team.world.now.get()).unwrap();
-    let app = App::new(registry, Arc::new(MemoryStore::new()), Arc::new(move || now));
+    let app = App::new(registry, store, Arc::new(move || now));
     let runtime = Runtime::new().unwrap();
     listener.set_nonblocking(true).unwrap();
     let listener = runtime.block_on(async { tokio::net::TcpListener::from_std(listener) }).unwrap();
@@ -243,4 +261,60 @@ fn adr_0046_a_team_pc_puts_back_the_directory_it_holds_before_the_authoritys_pc_
 
     assert!(report.refused.is_empty(), "{report:?}");
     assert_eq!(report.put_back, [ObjectName::directory(1)]);
+}
+
+/// A copy as a backup tool takes it that keeps whole seconds only.
+fn back_up(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            back_up(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+            let time = entry.metadata().unwrap().modified().unwrap();
+            let seconds = time.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+            let file = std::fs::File::options().write(true).open(&target).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+        }
+    }
+}
+
+/// The restore of docs/runbooks/operate-the-hosted-work-pack.md. The disk of the server is lost after the last backup,
+/// and so is a PC that wrote since then. One sync of one other PC brings everything back.
+#[test]
+fn adr_0090_after_a_restore_one_sync_brings_back_what_the_backup_lacks_also_from_a_pc_that_is_gone() {
+    let disk = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let team = team_on_server(&listener);
+    let history = team.world.events.clone();
+    team.set_clocks(history[0].payload.written_at);
+    team.write(history[0].payload.author_key_id, history[0].payload.body.clone());
+    let wp = team.workpack_id();
+    let open = |name: &str| Arc::new(FsStore::open(&disk.path().join(name)).unwrap());
+    let names = |store: &FsStore| -> BTreeSet<String> {
+        store.index(wp, None, 10_000).unwrap().iter().map(|entry| entry.name.to_string()).collect()
+    };
+
+    let lost = open("lost");
+    let server = serve_from(listener, &team, wp, lost.clone(), &[]);
+    team.round(history[0].payload.author_key_id);
+    team.replay(&history[1..history.len() / 2]);
+    back_up(&disk.path().join("lost"), &disk.path().join("restored"));
+    team.replay(&history[history.len() / 2..]);
+    let gone = team.peer(team.world.finance_lead);
+    let written = team.write_on(gone, team.next_version(gone, team.world.finance_section, 1));
+    team.round(gone.key_id);
+    let before = names(&lost);
+    assert!(before.contains(&format!("events/{written}.json")), "{before:?}");
+    drop(server);
+
+    let restored = open("restored");
+    assert!(names(&restored).len() + 3 < before.len(), "the backup is older");
+    let _server = serve_from(TcpListener::bind(address).unwrap(), &team, wp, restored.clone(), &[gone.device_id()]);
+    let report = team.peer(team.world.hse_lead).pull(wp);
+    assert_eq!((report.refused, report.failed), (vec![], vec![]));
+    assert_eq!(names(&restored), before);
 }

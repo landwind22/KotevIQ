@@ -100,6 +100,7 @@ it.
 | [ADR-0087](ADR-0087-a-trial-build-walks-the-path-of-a-release-before-anybody-pushes-a-tag.md) | A trial build walks the path of a release before anybody pushes a tag | accepted | not reviewed |
 | [ADR-0088](ADR-0088-the-slow-tests-run-every-night-and-their-findings-open-an-issue.md) | The slow tests run every night, and their findings open an issue | accepted | not reviewed |
 | [ADR-0089](ADR-0089-the-installer-carries-the-notices-of-everything-from-outside.md) | The installer carries the notices of everything from outside | accepted | not reviewed |
+| [ADR-0090](ADR-0090-the-hosted-work-pack-comes-back-whole-from-a-backup-and-refuses-work-it-cannot-finish.md) | The hosted Work Pack comes back whole from a backup, and refuses work it cannot finish | accepted | AI agent; owner review pending |
 | [ADR-0091](ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md) | A new recovery kit vouches for what the earlier ones attested | accepted | AI agent; owner review pending |
 | [ADR-0092](ADR-0092-a-search-warns-of-a-file-before-its-words-are-used-again-and-a-person-lifts-the-warning.md) | A search warns of a file before its words are used again, and a person lifts the warning | accepted | AI agent; owner review pending |
 

@@ -1,5 +1,7 @@
 # Docker, ngrok Tunneling, and Installable Packaging Runbook
 
+To run the service for a client, use [How to operate the hosted Work Pack](operate-the-hosted-work-pack.md) instead.
+
 This runbook covers running KotevIQ in hardened multi-stage OCI containers, exposing the stack
 behind a single **ngrok** HTTPS tunnel, installing the Progressive Web App (PWA), and building
 reproducible Linux and Windows desktop installers.
@@ -12,8 +14,9 @@ API (`workpack-api`, UID `65532`, zero shell) on an isolated internal container 
 - `GET /` — KotevIQ web/demo UI and installable PWA (`manifest.webmanifest` + static-shell `sw.js`).
 - `PUT/GET/DELETE /v1/workpacks/...` — forwarded byte-for-byte (raw URI and query string intact)
   to `workpack-api:8080` so device Ed25519 request signatures verify cleanly, with request
-  buffering disabled and `125s` proxy timeouts for sealed section uploads up to `128 MiB`.
+  buffering disabled for sealed section uploads up to `128 MiB`. The API ends a request that takes too long.
 - `GET /healthz` — liveness probe forwarded to `workpack-api`.
+- `GET /readyz` — whether an upload would be stored now, forwarded to `workpack-api`.
 - `GET /metrics` — blocked (`403`) at the public gateway; Prometheus metrics remain internal and
   optionally bearer-token-gated via `KOTEV_METRICS_TOKEN`.
 
@@ -160,12 +163,12 @@ built automatically on version tags by [release-build.yml](../../.github/workflo
 - **Distroless runtime:** `workpack-api` runs on `gcr.io/distroless/cc-debian12:nonroot` (UID
   `65532`, no shell) using its built-in `--healthcheck` probe in
   [main.rs](../../services/workpack-api/src/main.rs).
-- **Unprivileged gateway:** `web` runs on `docker.io/nginxinc/nginx-unprivileged:1.27-alpine`
-  (UID `101`), applying browser CSP/security headers only to static UI routes so proxied
+- **Unprivileged gateway:** `web` runs on `docker.io/library/nginx:1.30-alpine` as UID `101`, with
+  [nginx.conf](../../docker/nginx/nginx.conf) writing to `/tmp` only, applying browser CSP/security headers only to static UI routes so proxied
   `/v1/workpacks/` responses keep `workpack-api`'s stricter `default-src 'none'` policy without
   duplicates.
 - **Least privilege:** Every service uses fully-qualified OCI image references, `read_only: true`,
   `cap_drop: [ALL]`, `no-new-privileges:true`, `mode=1777` bounded `tmpfs` mounts, writable `/tmp`
-  home/XDG paths for `ngrok`, and CPU/memory resource limits.
+  home/XDG paths for `ngrok`, CPU/memory resource limits, and logs of 50 MB at most.
 - **No baked secrets:** `.dockerignore` excludes `.env*`, `*.key`, `*.pem`, `.git`, and local
   worker resources; secrets enter only at runtime via `.env` (mode `0600`) or read-only mounts.

@@ -1,12 +1,22 @@
 name: koteviq
 
+# Without a limit the logs of a server that runs for months fill its disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   workpack-api:
     build:
       context: .
       dockerfile: docker/workpack-api.Dockerfile
     image: koteviq/workpack-api:${KOTEV_TAG:-local}
+    # The server finishes the uploads that run: 20 seconds for them and 5 for the store.
+    stop_grace_period: 30s
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
@@ -50,6 +60,7 @@ services:
       dockerfile: docker/web.Dockerfile
     image: koteviq/web:${KOTEV_TAG:-local}
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
@@ -57,8 +68,6 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
-      - /var/cache/nginx:size=64m,mode=1777,noexec,nosuid,nodev
-      - /var/run:size=4m,mode=1777,noexec,nosuid,nodev
     ports:
       - "${KOTEV_BIND_HOST:-127.0.0.1}:${KOTEV_HTTP_PORT:-8080}:8080"
     depends_on:
@@ -82,6 +91,7 @@ services:
     profiles: ["ngrok"]
     image: docker.io/ngrok/ngrok:3-alpine
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL

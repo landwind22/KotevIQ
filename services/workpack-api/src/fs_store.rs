@@ -11,12 +11,15 @@
 //! a reader sees a whole object or none. An object's modification time is its `stored_at`.
 //! Every path is built from a [`WorkpackId`] and an [`ObjectName`], never from request text.
 //!
+//! A marker in `deleted` is stronger than a folder in `workpacks`. The store deletes a Work Pack that has
+//! both when it opens.
+//!
 //! The server needs a filesystem with millisecond file times (ext4, XFS) and Unix
 //! directory flushing.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -24,11 +27,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kotev_domain::ids::WorkpackId;
 
+use crate::canonical;
 use crate::store::{IndexEntry, ObjectName, Put, Store, StoreError, next_stored_at};
 
 const TMP: &str = "tmp";
 const WORKPACKS: &str = "workpacks";
 const DELETED: &str = "deleted";
+/// How much of a stored object is read at a time to compare it with an upload.
+const COMPARE_PIECE: usize = 64 * 1024;
+/// Uploads are refused below this much free space. A deletion then still has room for its marker,
+/// and the operator has time to act.
+pub const MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Default)]
 struct WorkpackCommitState {
@@ -41,11 +50,12 @@ pub struct FsStore {
     root: PathBuf,
     commit_locks: Mutex<HashMap<WorkpackId, Weak<Mutex<WorkpackCommitState>>>>,
     next_temp: AtomicU64,
+    min_free: u64,
 }
 
 impl FsStore {
     /// Opens the store at `root`, creating its folders. Temporary files left by a write that
-    /// never committed are removed.
+    /// never committed are removed, and so are the objects of a Work Pack that has a marker.
     pub fn open(root: &Path) -> Result<Self, StoreError> {
         for folder in [TMP, WORKPACKS, DELETED] {
             fs::create_dir_all(root.join(folder))?;
@@ -53,7 +63,30 @@ impl FsStore {
         for leftover in fs::read_dir(root.join(TMP))? {
             fs::remove_file(leftover?.path())?;
         }
-        Ok(Self { root: root.to_path_buf(), commit_locks: Mutex::new(HashMap::new()), next_temp: AtomicU64::new(0) })
+        for marker in fs::read_dir(root.join(DELETED))? {
+            let marker = marker?.file_name();
+            if marker.to_str().and_then(canonical::<WorkpackId>).is_some() {
+                remove_dir_if_there(&root.join(WORKPACKS).join(marker))?;
+            }
+        }
+        sync_dir(&root.join(WORKPACKS))?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            commit_locks: Mutex::new(HashMap::new()),
+            next_temp: AtomicU64::new(0),
+            min_free: MIN_FREE_BYTES,
+        })
+    }
+
+    /// The same store with another limit than [`MIN_FREE_BYTES`].
+    #[must_use]
+    pub fn with_min_free(self, min_free: u64) -> Self {
+        Self { min_free, ..self }
+    }
+
+    fn has_room_for(&self, length: usize) -> io::Result<bool> {
+        let needed = self.min_free.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        Ok(free_space(&self.root.join(TMP))?.is_none_or(|free| free >= needed))
     }
 
     fn workpack_lock(&self, workpack_id: WorkpackId) -> Arc<Mutex<WorkpackCommitState>> {
@@ -124,7 +157,14 @@ impl FsStore {
                 entries.push(IndexEntry { name, size: metadata.len(), stored_at: millis(metadata.modified()?) });
             }
         }
-        entries.sort_by_key(|entry| entry.stored_at);
+        // A backup that keeps whole seconds only gives several objects one time. A client that
+        // reads the index in pages would then miss those behind the end of a page.
+        entries.sort_by_key(|entry| (entry.stored_at, entry.name.to_string()));
+        let mut newest = None;
+        for entry in &mut entries {
+            entry.stored_at = next_stored_at(entry.stored_at, newest);
+            newest = Some(entry.stored_at);
+        }
         Ok(entries)
     }
 
@@ -136,6 +176,15 @@ impl FsStore {
         bytes: &[u8],
         now: u64,
     ) -> io::Result<Put> {
+        if self.is_deleted(workpack_id)? {
+            return Ok(Put::WorkpackDeleted);
+        }
+        if let Some(outcome) = compare(path, bytes)? {
+            return Ok(outcome);
+        }
+        if !self.has_room_for(bytes.len())? {
+            return Err(ErrorKind::StorageFull.into());
+        }
         let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
         file.write_all(bytes)?;
 
@@ -160,7 +209,7 @@ impl FsStore {
                 Ok(Put::Created)
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                Ok(if fs::read(path)? == bytes { Put::AlreadyStored } else { Put::Conflict })
+                Ok(compare(path, bytes)?.unwrap_or(Put::Conflict))
             }
             Err(error) => Err(error),
         }
@@ -176,6 +225,17 @@ impl Store for FsStore {
         // nothing. A failure here leaves a file that the next `open` removes.
         let _ = fs::remove_file(&temp);
         Ok(outcome?)
+    }
+
+    fn size(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<u64>, StoreError> {
+        if self.is_deleted(workpack_id)? {
+            return Ok(None);
+        }
+        match fs::metadata(self.workpack_dir(workpack_id).join(name.to_string())) {
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {
@@ -229,15 +289,65 @@ impl Store for FsStore {
         }
         // Reads check the marker first, so a crash part-way through leaves nothing readable,
         // and a repeated delete finishes the job.
-        match fs::remove_dir_all(self.workpack_dir(workpack_id)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
+        remove_dir_if_there(&self.workpack_dir(workpack_id))?;
         sync_dir(&self.root.join(WORKPACKS))?;
         let mut map = self.commit_locks.lock().unwrap_or_else(PoisonError::into_inner);
         map.remove(&workpack_id);
         Ok(())
     }
+
+    fn ready(&self) -> Result<(), StoreError> {
+        if self.has_room_for(0)? { Ok(()) } else { Err(StoreError(ErrorKind::StorageFull)) }
+    }
+
+    fn free_bytes(&self) -> Option<u64> {
+        free_space(&self.root.join(TMP)).ok().flatten()
+    }
+}
+
+/// What a put of `bytes` finds under `path`, or `None` when nothing is there. It reads in pieces,
+/// so a large object is never in memory twice.
+fn compare(path: &Path, bytes: &[u8]) -> io::Result<Option<Put>> {
+    let mut stored = match File::open(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    if stored.metadata()?.len() != u64::try_from(bytes.len()).unwrap_or(u64::MAX) {
+        return Ok(Some(Put::Conflict));
+    }
+    let mut piece = vec![0; COMPARE_PIECE];
+    for expected in bytes.chunks(COMPARE_PIECE) {
+        let piece = &mut piece[..expected.len()];
+        stored.read_exact(piece)?;
+        if piece != expected {
+            return Ok(Some(Put::Conflict));
+        }
+    }
+    Ok(Some(Put::AlreadyStored))
+}
+
+fn remove_dir_if_there(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The space that this process may still fill. It fails when the folder is gone, or when its
+/// filesystem takes no writes.
+#[cfg(unix)]
+fn free_space(dir: &Path) -> io::Result<Option<u64>> {
+    let filesystem = rustix::fs::statvfs(dir)?;
+    if filesystem.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY) {
+        return Err(ErrorKind::ReadOnlyFilesystem.into());
+    }
+    Ok(Some(filesystem.f_bavail.saturating_mul(filesystem.f_frsize)))
+}
+
+/// The service is hosted on Linux. Elsewhere this only checks that the folder is there.
+#[cfg(not(unix))]
+fn free_space(dir: &Path) -> io::Result<Option<u64>> {
+    fs::metadata(dir).map(|_| None)
 }
 
 fn millis(time: SystemTime) -> u64 {

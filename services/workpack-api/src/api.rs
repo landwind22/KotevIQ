@@ -6,13 +6,14 @@
 
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
@@ -20,29 +21,54 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, put};
-use http_body_util::{BodyExt as _, LengthLimitError, Limited};
+use http_body_util::BodyExt as _;
+use http_body_util::channel::Channel;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::grant::GrantMeta;
-use kotev_crypto::request::request_message_with_sha256;
-use kotev_crypto::{DevicePublic, digest, directory, envelope, grant, names, object};
+use kotev_crypto::request::request_message_for;
+use kotev_crypto::{digest, directory, envelope, grant, names, object};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::UtcMillis;
+use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
-use crate::auth::{self, MAX_CLOCK_SKEW_MS};
+use crate::auth::{self, Claim, MAX_CLOCK_SKEW_MS};
 use crate::canonical;
 use crate::registry::{Registry, RegistrySource, Role};
 use crate::store::{ObjectName, Put, Store, StoreError};
 
-/// A request that takes longer than this, body upload included, is cut off with `408`.
+/// A request that takes longer than this is cut off with `408`. An upload gets more time by its
+/// declared size: one second for every [`SLOWEST_LINK`] bytes.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-/// Requests served at once. Beyond this the server answers `503` at once instead of queueing.
-// shortcut: an accepted body is held in memory, so the worst case is this many 128 MiB
-// uploads; stream bodies into the store once it is S3 (multipart upload).
+/// Bytes a second of the slowest link on which a large upload or download still succeeds.
+pub const SLOWEST_LINK: usize = 64 * 1024;
+/// An upload of which no byte arrives for this long is cut off with `408`, and so is a reply of
+/// which the client takes no byte.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Requests served at once, each until its reply is sent. Beyond this the server answers `503` at
+/// once instead of queueing.
 pub const MAX_CONCURRENT_REQUESTS: usize = 32;
+/// The part of [`MAX_CONCURRENT_REQUESTS`] that one device may take, so that a stolen PC does not
+/// hold up the others. A PC sends one request after another.
+pub const REQUESTS_PER_DEVICE: usize = 8;
+/// Memory for the large bodies, sent and received, that are held at once. A request for which
+/// there is no room waits for [`ROOM_TIMEOUT`] until another one ends.
+// shortcut: a body is held whole; stream it into and out of the store when Work Packs outgrow this.
+pub const BODY_MEMORY: usize = 2 * object::MAX_OBJECT_BYTES;
+/// A body up to this size takes no part of [`BODY_MEMORY`], so that a few large uploads never
+/// hold up the events and keys of the other PCs.
+pub const SMALL_BODY: usize = 1024 * 1024;
+/// [`BODY_MEMORY`] is handed out in pieces of this many bytes.
+const MEMORY_PIECE: usize = 1024;
+/// Past this wait for memory the request gets `503`, before its PC gives up on an answer.
+pub const ROOM_TIMEOUT: Duration = Duration::from_secs(20);
+/// The part of [`BODY_MEMORY`] that one device may take: one body of the largest size.
+const MEMORY_PER_DEVICE: usize = object::MAX_OBJECT_BYTES;
+/// A longer reply is sent in pieces of this many bytes.
+const REPLY_PIECE: usize = 64 * 1024;
 /// Index entries per page.
 pub const INDEX_PAGE: usize = 1000;
 /// A device may send one request per interval on average (50 a second) ...
@@ -139,11 +165,57 @@ struct Inner {
     registry: RegistrySource,
     store: Arc<dyn Store>,
     clock: Clock,
-    /// Per device, the time from which its next request is within its rate (GCRA).
-    free_at: Mutex<HashMap<DeviceId, u64>>,
-    permits: Semaphore,
+    shares: Mutex<HashMap<DeviceId, Share>>,
+    permits: Arc<Semaphore>,
+    memory: Arc<Semaphore>,
     metrics: Metrics,
     metrics_token: Option<Zeroizing<String>>,
+}
+
+/// What one device may take of the server.
+struct Share {
+    /// The time from which its next request is within its rate (GCRA).
+    free_at: u64,
+    requests: Arc<Semaphore>,
+    memory: Arc<Semaphore>,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Self {
+            free_at: 0,
+            requests: Arc::new(Semaphore::new(REQUESTS_PER_DEVICE)),
+            memory: Arc::new(Semaphore::new(MEMORY_PER_DEVICE / MEMORY_PIECE)),
+        }
+    }
+}
+
+/// A request whose signature is right, with its place among those that its device may have at once.
+struct Caller {
+    device_id: DeviceId,
+    body_sha256: Sha256Hex,
+    memory: Arc<Semaphore>,
+    turn: Turn,
+}
+
+/// A device's place among the requests that it may have at once. Work on the disk goes on when the client hangs up, so
+/// that work holds a copy.
+type Turn = Arc<OwnedSemaphorePermit>;
+
+/// Memory for one large body, of the device's part and of the whole.
+type Room = [OwnedSemaphorePermit; 2];
+
+/// A body with the room it takes, which is free again once the last copy of the bytes is gone.
+struct Held {
+    bytes: Vec<u8>,
+    _room: Option<Room>,
+    _turn: Option<Turn>,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 impl fmt::Debug for App {
@@ -179,8 +251,9 @@ impl App {
             registry,
             store,
             clock,
-            free_at: Mutex::new(HashMap::new()),
-            permits: Semaphore::new(MAX_CONCURRENT_REQUESTS),
+            shares: Mutex::new(HashMap::new()),
+            permits: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
+            memory: Arc::new(Semaphore::new(BODY_MEMORY / MEMORY_PIECE)),
             metrics: Metrics::default(),
             metrics_token,
         }))
@@ -194,53 +267,128 @@ impl App {
         (self.0.clock)()
     }
 
-    /// The cheap refusals come before the body is read, and the signature is checked before
-    /// anything about membership is revealed.
-    async fn authenticate(
-        &self,
-        registry: &Registry,
-        parts: &Parts,
-        body: Body,
-        limit: usize,
-    ) -> Result<(DevicePublic, Bytes, Sha256Hex), ApiError> {
-        let auth_err = |reason: &'static str| {
-            self.0.metrics.auth_failed.fetch_add(1, Ordering::Relaxed);
-            unauthenticated(reason)
-        };
-        let claim = auth::claim(&parts.headers).ok_or_else(|| auth_err("missing or malformed credentials"))?;
-        let device = *registry.device(claim.device_id).ok_or_else(|| auth_err("unknown device"))?;
+    /// Every refusal here comes before a byte of the body is read, and the signature is checked
+    /// before anything about membership is revealed.
+    fn authenticate(&self, registry: &Registry, parts: &Parts) -> Result<Caller, ApiError> {
+        let claim = auth::claim(&parts.headers).ok_or_else(|| self.refused("missing or malformed credentials"))?;
+        let device = *registry.device(claim.device_id).ok_or_else(|| self.refused("unknown device"))?;
         let now = self.now();
         if now.abs_diff(claim.timestamp) > MAX_CLOCK_SKEW_MS {
-            return Err(auth_err("timestamp outside the allowed skew"));
+            return Err(self.refused("timestamp outside the allowed skew"));
         }
-        let body = read_body(&parts.headers, body, limit).await?;
         let path = parts.uri.path_and_query().map_or("", |path| path.as_str());
         let signed_at = i64::try_from(claim.timestamp)
             .ok()
             .and_then(|millis| UtcMillis::new(millis).ok())
-            .ok_or_else(|| auth_err("timestamp out of range"))?;
-        let (message, body_sha256) =
-            request_message_with_sha256(parts.method.as_str(), path, &body, signed_at, claim.device_id);
-        device.ed25519_public.verify(&message, &claim.signature).map_err(|_| auth_err("bad signature"))?;
-        if !self.within_rate(claim.device_id, now) {
+            .ok_or_else(|| self.refused("timestamp out of range"))?;
+        let message = request_message_for(parts.method.as_str(), path, &claim.body_sha256, signed_at, claim.device_id);
+        device.ed25519_public.verify(&message, &claim.signature).map_err(|_| self.refused("bad signature"))?;
+        self.take_turn(&claim, now)
+    }
+
+    /// Authenticates a request that must carry no body.
+    async fn authenticate_without_body(
+        &self,
+        registry: &Registry,
+        parts: &Parts,
+        body: Body,
+    ) -> Result<Caller, ApiError> {
+        let caller = self.authenticate(registry, parts)?;
+        self.read_body(&parts.headers, body, 0, &caller).await?;
+        Ok(caller)
+    }
+
+    fn refused(&self, reason: &'static str) -> ApiError {
+        self.0.metrics.auth_failed.fetch_add(1, Ordering::Relaxed);
+        tracing::info!(reason, "request refused");
+        ApiError::Unauthenticated
+    }
+
+    /// Waits until there is memory for a body of `length` bytes. The device's own part comes first,
+    /// so that its second body holds nothing while it waits for the first.
+    async fn room_for(&self, caller: &Caller, length: usize) -> Result<Option<Room>, ApiError> {
+        if length <= SMALL_BODY {
+            return Ok(None);
+        }
+        let pieces = u32::try_from(length.div_ceil(MEMORY_PIECE)).map_err(|_| ApiError::TooLarge)?;
+        let until = tokio::time::Instant::now() + ROOM_TIMEOUT;
+        let take = async |memory: &Arc<Semaphore>| {
+            let taken = tokio::time::timeout_at(until, Arc::clone(memory).acquire_many_owned(pieces)).await;
+            taken.map_err(|_| self.busy())?.map_err(|_| ApiError::Internal)
+        };
+        let of_the_device = take(&caller.memory).await?;
+        Ok(Some([of_the_device, take(&self.0.memory).await?]))
+    }
+
+    /// Reads the body, which must have the length that the request declares, at most `limit`, and
+    /// the hash that the device signed. Its time grows with what arrived and not with what was
+    /// declared, so a trickle does not hold the memory of a large body for long.
+    async fn read_body(
+        &self,
+        headers: &HeaderMap,
+        mut body: Body,
+        limit: usize,
+        caller: &Caller,
+    ) -> Result<Bytes, ApiError> {
+        let declared = match declared_length(headers) {
+            None if limit == 0 => 0,
+            None => return Err(ApiError::LengthRequired),
+            Some(length) => usize::try_from(length).unwrap_or(usize::MAX),
+        };
+        if declared > limit {
+            return Err(ApiError::TooLarge);
+        }
+        let room = self.room_for(caller, declared).await?;
+        let mut bytes = Vec::with_capacity(declared);
+        let mut hash = Sha256::new();
+        let started = tokio::time::Instant::now();
+        while let Some(frame) =
+            tokio::time::timeout_at(next_by(started, bytes.len()), body.frame()).await.map_err(|_| self.timed_out())?
+        {
+            let Ok(data) = frame.map_err(|_| ApiError::BadRequest)?.into_data() else { continue };
+            if data.len() > declared - bytes.len() {
+                return Err(ApiError::TooLarge);
+            }
+            hash.update(&data);
+            bytes.extend_from_slice(&data);
+        }
+        if Sha256Hex::from_digest(hash.finalize().into()) != caller.body_sha256 {
+            return Err(self.refused("body does not match the signed hash"));
+        }
+        Ok(Bytes::from_owner(Held { bytes, _room: room, _turn: None }))
+    }
+
+    fn timed_out(&self) -> ApiError {
+        self.0.metrics.timeouts.fetch_add(1, Ordering::Relaxed);
+        ApiError::Timeout
+    }
+
+    /// Holds the device to its rate, and to its part of the requests that are served at once.
+    fn take_turn(&self, claim: &Claim, now: u64) -> Result<Caller, ApiError> {
+        let mut shares = self.0.shares.lock().unwrap_or_else(PoisonError::into_inner);
+        if shares.len() > 1024 {
+            // Each request that still runs holds a copy of `requests`.
+            shares.retain(|_, share| share.free_at > now || Arc::strong_count(&share.requests) > 1);
+        }
+        let share = shares.entry(claim.device_id).or_default();
+        let next = share.free_at.max(now).saturating_add(RATE_INTERVAL_MS);
+        if next - now > RATE_BURST * RATE_INTERVAL_MS {
             self.0.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
             return Err(ApiError::RateLimited);
         }
-        Ok((device, body, body_sha256))
+        share.free_at = next;
+        let turn = Arc::clone(&share.requests).try_acquire_owned().map_err(|_| self.busy())?;
+        Ok(Caller {
+            device_id: claim.device_id,
+            body_sha256: claim.body_sha256.clone(),
+            memory: Arc::clone(&share.memory),
+            turn: Arc::new(turn),
+        })
     }
 
-    fn within_rate(&self, device_id: DeviceId, now: u64) -> bool {
-        let mut free_at = self.0.free_at.lock().unwrap_or_else(PoisonError::into_inner);
-        if free_at.len() > 1024 {
-            free_at.retain(|_, &mut ready| ready > now);
-        }
-        let free_at = free_at.entry(device_id).or_insert(0);
-        let next = (*free_at).max(now).saturating_add(RATE_INTERVAL_MS);
-        let allowed = next - now <= RATE_BURST * RATE_INTERVAL_MS;
-        if allowed {
-            *free_at = next;
-        }
-        allowed
+    fn busy(&self) -> ApiError {
+        self.0.metrics.concurrency_rejected.fetch_add(1, Ordering::Relaxed);
+        ApiError::Busy
     }
 
     fn role(registry: &Registry, workpack_id: WorkpackId, device_id: DeviceId) -> Result<Role, ApiError> {
@@ -250,11 +398,21 @@ impl App {
     /// Runs a store call on a blocking thread.
     async fn store<T: Send + 'static>(
         &self,
+        caller: &Caller,
         call: impl FnOnce(&dyn Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, ApiError> {
-        let store = Arc::clone(&self.0.store);
-        match tokio::task::spawn_blocking(move || call(store.as_ref())).await {
+        let (store, turn) = (Arc::clone(&self.0.store), Arc::clone(&caller.turn));
+        let call = move || {
+            let _turn = turn;
+            call(store.as_ref())
+        };
+        match tokio::task::spawn_blocking(call).await {
             Ok(Ok(value)) => Ok(value),
+            Ok(Err(StoreError(ErrorKind::StorageFull | ErrorKind::QuotaExceeded))) => {
+                self.0.metrics.store_errors.fetch_add(1, Ordering::Relaxed);
+                tracing::error!("the storage is full");
+                Err(ApiError::Full)
+            }
             Ok(Err(error)) => {
                 self.0.metrics.store_errors.fetch_add(1, Ordering::Relaxed);
                 tracing::error!(%error, "storage failed");
@@ -279,6 +437,7 @@ pub fn router(app: App) -> Router {
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .merge(sync_routes)
         .fallback(|| async { ApiError::NotFound })
@@ -298,10 +457,12 @@ enum ApiError {
     Timeout,
     Conflict,
     Gone,
+    LengthRequired,
     TooLarge,
     RateLimited,
     Internal,
     Busy,
+    Full,
 }
 
 impl IntoResponse for ApiError {
@@ -315,10 +476,12 @@ impl IntoResponse for ApiError {
             Self::Timeout => (StatusCode::REQUEST_TIMEOUT, "timeout"),
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
             Self::Gone => (StatusCode::GONE, "gone"),
+            Self::LengthRequired => (StatusCode::LENGTH_REQUIRED, "length_required"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+            Self::Full => (StatusCode::INSUFFICIENT_STORAGE, "full"),
         };
         let mut response =
             (status, [(header::CONTENT_TYPE, "application/json")], format!(r#"{{"error":"{code}"}}"#)).into_response();
@@ -336,27 +499,63 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn unauthenticated(reason: &'static str) -> ApiError {
-    tracing::info!(reason, "request refused");
-    ApiError::Unauthenticated
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers.get(header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
+/// How long a body of `length` bytes may take: longer for a large one, so that a slow link can finish it.
+fn time_for(length: u64) -> Duration {
+    let largest = u64::try_from(object::MAX_OBJECT_BYTES).unwrap_or(u64::MAX);
+    REQUEST_TIMEOUT + Duration::from_secs(length.min(largest) / u64::try_from(SLOWEST_LINK).unwrap_or(u64::MAX))
+}
+
+/// When the next piece of a body has to be there, after `done` bytes of it since `started`.
+fn next_by(started: tokio::time::Instant, done: usize) -> tokio::time::Instant {
+    let in_time = started + time_for(u64::try_from(done).unwrap_or(u64::MAX));
+    in_time.min(tokio::time::Instant::now() + IDLE_TIMEOUT)
+}
+
+/// Sends a reply of more than one piece on in pieces, and keeps `permit` until the client has taken
+/// the last one. A client that takes nothing, or takes too long, gets no more, so its reply frees
+/// the memory.
+fn send_in_time(response: Response, permit: OwnedSemaphorePermit) -> Response {
+    let (mut parts, mut body) = response.into_parts();
+    let length = body.size_hint().exact().unwrap_or(0);
+    if length <= u64::try_from(REPLY_PIECE).unwrap_or(u64::MAX) {
+        return Response::from_parts(parts, body);
+    }
+    parts.headers.insert(header::CONTENT_LENGTH, length.into());
+    let (mut sender, pieces) = Channel::<Bytes, axum::Error>::new(1);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let (started, mut taken) = (tokio::time::Instant::now(), 0);
+        while let Some(Ok(frame)) = body.frame().await {
+            for piece in frame.data_ref().map_or(&[][..], AsRef::as_ref).chunks(REPLY_PIECE) {
+                // A copy, because a part of the whole would keep the whole in memory.
+                let sending = sender.send_data(Bytes::copy_from_slice(piece));
+                let sent = tokio::time::timeout_at(next_by(started, taken), sending).await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    return sender.abort(axum::Error::new(std::io::Error::from(ErrorKind::TimedOut)));
+                }
+                taken += piece.len();
+            }
+        }
+    });
+    Response::from_parts(parts, Body::new(pieces))
 }
 
 async fn concurrency_guard(State(app): State<App>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     app.0.metrics.requests.fetch_add(1, Ordering::Relaxed);
-    let response = match app.0.permits.try_acquire() {
-        Err(_) => {
-            app.0.metrics.concurrency_rejected.fetch_add(1, Ordering::Relaxed);
-            ApiError::Busy.into_response()
-        }
-        Ok(_permit) => {
+    let response = match Arc::clone(&app.0.permits).try_acquire_owned() {
+        Err(_) => app.busy().into_response(),
+        Ok(permit) => {
             app.0.metrics.in_flight.fetch_add(1, Ordering::Relaxed);
             let _guard = InFlightGuard(&app.0.metrics.in_flight);
-            if let Ok(resp) = tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
-                resp
-            } else {
-                app.0.metrics.timeouts.fetch_add(1, Ordering::Relaxed);
-                ApiError::Timeout.into_response()
+            let allowed = time_for(declared_length(request.headers()).unwrap_or(0));
+            match tokio::time::timeout(allowed, next.run(request)).await {
+                Ok(response) => send_in_time(response, permit),
+                Err(_) => app.timed_out().into_response(),
             }
         }
     };
@@ -385,20 +584,6 @@ async fn security_headers_guard(request: Request, next: Next) -> Response {
     response
 }
 
-/// Reads at most `limit` bytes. A declared length over the limit is refused before any byte
-/// is read, and an undeclared one is cut off as soon as it passes the limit.
-async fn read_body(headers: &HeaderMap, body: Body, limit: usize) -> Result<Bytes, ApiError> {
-    let declared = headers.get(header::CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > u64::try_from(limit).unwrap_or(u64::MAX)) {
-        return Err(ApiError::TooLarge);
-    }
-    match Limited::new(body, limit).collect().await {
-        Ok(collected) => Ok(collected.to_bytes()),
-        Err(error) if error.is::<LengthLimitError>() => Err(ApiError::TooLarge),
-        Err(_) => Err(ApiError::BadRequest),
-    }
-}
-
 type Segments<T> = Result<Path<T>, PathRejection>;
 
 fn workpack_path(path: Segments<String>) -> Result<WorkpackId, ApiError> {
@@ -417,15 +602,14 @@ fn check_contents(
     registry: &Registry,
     workpack_id: WorkpackId,
     name: ObjectName,
-    uploader: &DevicePublic,
     bytes: &[u8],
 ) -> Result<Option<EventId>, ApiError> {
     match name {
-        // The author is the only device in the directory, so an envelope signed by any other
-        // device does not verify: a device cannot upload another device's envelope.
-        // The fields must hash to the name in the path, so one name never holds two events.
+        // Any member may bring an envelope that a device of the Work Pack signed: after a restore
+        // the PCs that hold the events of a lost PC put them back (ADR-0090). The fields must
+        // hash to the name in the path, so one name never holds two events.
         ObjectName::Event(event_id) => {
-            match envelope::verify(bytes, workpack_id, event_id, std::slice::from_ref(uploader)) {
+            match envelope::verify(bytes, workpack_id, event_id, &registry.authors(workpack_id)) {
                 Ok(_) => Ok(None),
                 Err(error) if error == envelope::UNKNOWN_DEVICE => Err(ApiError::Forbidden),
                 Err(_) => Err(ApiError::BadRequest),
@@ -483,6 +667,16 @@ async fn healthz() -> StatusCode {
     StatusCode::OK
 }
 
+/// Whether an upload would be stored now. A monitor asks this, because `/healthz` stays `200`
+/// while the storage is full or gone.
+async fn readyz(State(app): State<App>) -> StatusCode {
+    let store = Arc::clone(&app.0.store);
+    match tokio::task::spawn_blocking(move || store.ready()).await {
+        Ok(Ok(())) => StatusCode::OK,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
 fn write_sia_metrics(out: &mut String, sia: crate::store::StoreMetricsSnapshot) {
     out.push_str(
         "# HELP kotev_workpack_sia_pending_unpins Queued Sia blob unpins awaiting retry.\n\
@@ -500,6 +694,16 @@ fn write_sia_metrics(out: &mut String, sia: crate::store::StoreMetricsSnapshot) 
          # TYPE kotev_workpack_sia_tamper_detected counter\n\
          kotev_workpack_sia_tamper_detected_total {}\n",
         sia.gc_drained_total, sia.tamper_detected_total
+    );
+}
+
+fn write_free_space(body: &mut String, free: u64) {
+    let _ = write!(
+        body,
+        "# HELP kotev_workpack_store_free_bytes Free space on the storage.\n\
+         # TYPE kotev_workpack_store_free_bytes gauge\n\
+         # UNIT kotev_workpack_store_free_bytes bytes\n\
+         kotev_workpack_store_free_bytes {free}\n"
     );
 }
 
@@ -595,9 +799,10 @@ async fn metrics(State(app): State<App>, headers: HeaderMap) -> Response {
     );
     m.body_bytes.write_openmetrics(&mut body, "kotev_workpack_http_body_bytes", &BODY_LABELS, None);
     let store = Arc::clone(&app.0.store);
-    if let Ok(Some(sia)) = tokio::task::spawn_blocking(move || store.metrics_snapshot()).await {
-        write_sia_metrics(&mut body, sia);
-    }
+    let store = tokio::task::spawn_blocking(move || (store.free_bytes(), store.metrics_snapshot())).await;
+    let (free, sia) = store.unwrap_or_default();
+    free.inspect(|free| write_free_space(&mut body, *free));
+    sia.inspect(|sia| write_sia_metrics(&mut body, *sia));
     body.push_str("# EOF\n");
     ([(header::CONTENT_TYPE, "application/openmetrics-text; version=1.0.0; charset=utf-8")], body).into_response()
 }
@@ -610,18 +815,24 @@ async fn put_object(
     let (workpack_id, name) = object_path(path)?;
     let (parts, body) = request.into_parts();
     let registry = app.registry().await;
-    let (device, bytes, body_sha256) = app.authenticate(&registry, &parts, body, name.max_bytes()).await?;
-    App::role(&registry, workpack_id, device.device_id)?;
-    if let Some(creation) = check_contents(&registry, workpack_id, name, &device, &bytes)?
-        && app.store(move |store| store.get(workpack_id, ObjectName::Event(creation))).await?.is_some()
+    let caller = app.authenticate(&registry, &parts)?;
+    App::role(&registry, workpack_id, caller.device_id)?;
+    let bytes = app.read_body(&parts.headers, body, name.max_bytes(), &caller).await?;
+    // The upload can have taken half an hour, and the PC can have left the team meanwhile.
+    let registry = app.registry().await;
+    App::role(&registry, workpack_id, caller.device_id)?;
+    if let Some(creation) = check_contents(&registry, workpack_id, name, &bytes)?
+        && app.store(&caller, move |store| store.get(workpack_id, ObjectName::Event(creation))).await?.is_some()
     {
         return Err(ApiError::Forbidden);
     }
     let payload_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     app.0.metrics.body_bytes.observe(&BODY_BOUNDS_BYTES, payload_len);
     let now = app.now();
-    let outcome = app.store(move |store| store.put_with_sha256(workpack_id, name, &bytes, &body_sha256, now)).await?;
-    tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, ?outcome, "put");
+    let (device_id, body_sha256) = (caller.device_id, caller.body_sha256.clone());
+    let outcome =
+        app.store(&caller, move |store| store.put_with_sha256(workpack_id, name, &bytes, &body_sha256, now)).await?;
+    tracing::info!(%workpack_id, %device_id, object = %name, ?outcome, "put");
     match outcome {
         Put::Created => {
             app.0.metrics.puts_created.fetch_add(1, Ordering::Relaxed);
@@ -650,9 +861,14 @@ async fn get_object(
     let (workpack_id, name) = object_path(path)?;
     let (parts, body) = request.into_parts();
     let registry = app.registry().await;
-    let (device, _, _) = app.authenticate(&registry, &parts, body, 0).await?;
-    App::role(&registry, workpack_id, device.device_id)?;
-    let bytes = app.store(move |store| store.get(workpack_id, name)).await?.ok_or(ApiError::NotFound)?;
+    let caller = app.authenticate_without_body(&registry, &parts, body).await?;
+    App::role(&registry, workpack_id, caller.device_id)?;
+    let size = app.store(&caller, move |store| store.size(workpack_id, name)).await?.ok_or(ApiError::NotFound)?;
+    let room = app.room_for(&caller, usize::try_from(size).unwrap_or(usize::MAX)).await?;
+    let turn = Arc::clone(&caller.turn);
+    let hold = move |bytes| Held { bytes, _room: room, _turn: Some(turn) };
+    let stored = app.store(&caller, move |store| Ok(store.get(workpack_id, name)?.map(hold))).await?;
+    let bytes = Bytes::from_owner(stored.ok_or(ApiError::NotFound)?);
     app.0.metrics.gets_ok.fetch_add(1, Ordering::Relaxed);
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
@@ -667,12 +883,12 @@ async fn set_aside_grant(
     let seen = seen.and_then(|hex| Sha256Hex::parse(hex).ok()).ok_or(ApiError::BadRequest)?;
     let (parts, body) = request.into_parts();
     let registry = app.registry().await;
-    let (device, _, _) = app.authenticate(&registry, &parts, body, 0).await?;
-    let role = App::role(&registry, workpack_id, device.device_id)?;
+    let caller = app.authenticate_without_body(&registry, &parts, body).await?;
+    let role = App::role(&registry, workpack_id, caller.device_id)?;
     let may = match name {
         // The Authority's PC takes out what is left of a PC that the registry no longer lists here (ADR-0086).
         ObjectName::KeyGrant { device_id, .. } => {
-            device_id == device.device_id
+            device_id == caller.device_id
                 || role == Role::Authority && App::role(&registry, workpack_id, device_id).is_err()
         }
         // Nobody holds the recovery key day to day, so its grant follows a change of the kit through the PC that
@@ -684,7 +900,7 @@ async fn set_aside_grant(
         return Err(ApiError::Forbidden);
     }
     let set_aside = app
-        .store(move |store| match store.get(workpack_id, name)? {
+        .store(&caller, move |store| match store.get(workpack_id, name)? {
             Some(stored) if Sha256Hex::from_digest(digest::sha256(&stored)) == seen => {
                 store.set_aside(workpack_id, name, &stored).map(|()| true)
             }
@@ -692,7 +908,7 @@ async fn set_aside_grant(
         })
         .await?;
     if set_aside {
-        tracing::info!(%workpack_id, device_id = %device.device_id, object = %name, "set aside");
+        tracing::info!(%workpack_id, device_id = %caller.device_id, object = %name, "set aside");
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -705,9 +921,9 @@ async fn get_index(State(app): State<App>, path: Segments<String>, request: Requ
     };
     let (parts, body) = request.into_parts();
     let registry = app.registry().await;
-    let (device, _, _) = app.authenticate(&registry, &parts, body, 0).await?;
-    App::role(&registry, workpack_id, device.device_id)?;
-    let mut entries = app.store(move |store| store.index(workpack_id, after, INDEX_PAGE + 1)).await?;
+    let caller = app.authenticate_without_body(&registry, &parts, body).await?;
+    App::role(&registry, workpack_id, caller.device_id)?;
+    let mut entries = app.store(&caller, move |store| store.index(workpack_id, after, INDEX_PAGE + 1)).await?;
     let more = entries.len() > INDEX_PAGE;
     entries.truncate(INDEX_PAGE);
     let next = entries.last().filter(|_| more).map(|last| last.stored_at.to_string());
@@ -728,12 +944,12 @@ async fn delete_workpack(
     let workpack_id = workpack_path(path)?;
     let (parts, body) = request.into_parts();
     let registry = app.registry().await;
-    let (device, _, _) = app.authenticate(&registry, &parts, body, 0).await?;
-    if App::role(&registry, workpack_id, device.device_id)? != Role::Authority {
+    let caller = app.authenticate_without_body(&registry, &parts, body).await?;
+    if App::role(&registry, workpack_id, caller.device_id)? != Role::Authority {
         return Err(ApiError::Forbidden);
     }
-    app.store(move |store| store.delete(workpack_id)).await?;
+    app.store(&caller, move |store| store.delete(workpack_id)).await?;
     app.0.metrics.deletes_ok.fetch_add(1, Ordering::Relaxed);
-    tracing::info!(%workpack_id, device_id = %device.device_id, "work pack deleted");
+    tracing::info!(%workpack_id, device_id = %caller.device_id, "work pack deleted");
     Ok(StatusCode::NO_CONTENT)
 }

@@ -5,21 +5,23 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::http::header::{CONTENT_LENGTH, HeaderValue};
 use axum::http::{Method, Request, Response};
+use kotev_app::ports::Digest as _;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, Directory, DirectoryEntry};
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic};
 use kotev_crypto::request::request_message;
-use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Names, envelope, names};
+use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Digest, Sha256Names, envelope, names};
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{ContentHash, DeviceId, WorkpackId};
 use kotev_domain::org::Role;
 use kotev_domain::time::UtcMillis;
 use kotev_testkit::World;
 use kotev_testkit::fixtures::id;
-use kotev_workpack_api::auth::{DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
+use kotev_workpack_api::auth::{CONTENT_SHA256_HEADER, DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 use kotev_workpack_api::{App, Registry, Store, router};
 use tower::ServiceExt as _;
 
@@ -181,14 +183,18 @@ impl Org {
 pub(crate) fn signed(device: &Device, method: Method, path: &str, body: Vec<u8>, timestamp: u64) -> Request<Body> {
     let signed_at = UtcMillis::new(i64::try_from(timestamp).unwrap()).unwrap();
     let signature = device.identity.sign(&request_message(method.as_str(), path, &body, signed_at, device.id()));
-    Request::builder()
+    let length = (method == Method::PUT).then(|| (CONTENT_LENGTH, HeaderValue::from(body.len())));
+    let mut request = Request::builder()
         .method(method)
         .uri(path)
+        .header(CONTENT_SHA256_HEADER, Sha256Digest.sha256(&body).as_str())
         .header(DEVICE_HEADER, device.id().to_string())
         .header(TIMESTAMP_HEADER, timestamp.to_string())
         .header(SIGNATURE_HEADER, String::from(signature))
         .body(Body::from(body))
-        .unwrap()
+        .unwrap();
+    request.headers_mut().extend(length);
+    request
 }
 
 pub(crate) async fn bytes(response: Response<Body>) -> Vec<u8> {

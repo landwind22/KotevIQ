@@ -57,6 +57,7 @@ product cannot be installed and run end to end.
 - [How to change a key holder's role](runbooks/change-a-key-holders-role.md).
 - [How to delete a tender early](runbooks/delete-a-tender-early.md), with two shares of the
   recovery kit.
+- [How to operate the hosted Work Pack](runbooks/operate-the-hosted-work-pack.md), for the person who runs the server.
 - [How to respond to an escalated reminder](runbooks/respond-to-an-escalated-reminder.md).
 - [How to respond to a sync alert or a clock alert](runbooks/respond-to-a-sync-or-clock-alert.md).
 - [How to run the desktop app on a Linux workstation](runbooks/run-the-desktop-app-on-linux.md),

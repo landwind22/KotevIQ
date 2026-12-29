@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
+use std::collections::BTreeSet;
+use std::fs::File;
 use std::sync::{Arc, Barrier};
+use std::time::{Duration, UNIX_EPOCH};
 
 use kotev_domain::ids::WorkpackId;
 use kotev_testkit::fixtures::{event, id, version};
@@ -26,6 +29,7 @@ fn keeps_the_store_contract(store: &dyn Store) {
     assert_eq!(store.put(wp(50), a, b"first", NOW + 9).unwrap(), Put::AlreadyStored);
     assert_eq!(store.put(wp(50), a, b"other", NOW + 9).unwrap(), Put::Conflict);
     assert_eq!(store.get(wp(50), a).unwrap().as_deref(), Some(&b"first"[..]));
+    assert_eq!((store.size(wp(50), a).unwrap(), store.size(wp(50), b).unwrap()), (Some(5), None));
 
     // The clock stands still and then goes back; stored_at still grows in storing order.
     assert_eq!(store.put(wp(50), b, b"22", NOW).unwrap(), Put::Created);
@@ -130,18 +134,50 @@ fn racing_writers_of_one_name_cannot_overwrite_each_other() {
 }
 
 #[test]
-fn fr_88_a_deletion_cut_short_after_its_marker_leaves_nothing_readable_and_a_retry_finishes_it() {
+fn fr_88_a_deletion_cut_short_after_its_marker_leaves_nothing_readable_and_the_next_start_finishes_it() {
     let dir = tempfile::tempdir().unwrap();
     let name = ObjectName::Event(event(1));
-    FsStore::open(dir.path()).unwrap().put(wp(50), name, b"a", NOW).unwrap();
+    let first = FsStore::open(dir.path()).unwrap();
+    first.put(wp(50), name, b"a", NOW).unwrap();
     // The state a crash leaves between writing the marker and removing the folder.
     std::fs::write(dir.path().join(format!("deleted/{}", wp(50))), b"").unwrap();
 
-    let store = FsStore::open(dir.path()).unwrap();
-    assert_eq!(store.get(wp(50), name).unwrap(), None);
-    assert_eq!(store.index(wp(50), None, 10).unwrap(), []);
-    assert_eq!(store.put(wp(50), ObjectName::Event(event(2)), b"b", NOW).unwrap(), Put::WorkpackDeleted);
+    assert_eq!(first.get(wp(50), name).unwrap(), None);
+    assert_eq!(first.index(wp(50), None, 10).unwrap(), []);
+    assert_eq!(first.put(wp(50), ObjectName::Event(event(2)), b"b", NOW).unwrap(), Put::WorkpackDeleted);
+    drop(first);
 
-    store.delete(wp(50)).unwrap();
-    assert!(!dir.path().join(format!("workpacks/{}", wp(50))).exists(), "the retry removed the ciphertext");
+    let store = FsStore::open(dir.path()).unwrap();
+    assert!(!dir.path().join(format!("workpacks/{}", wp(50))).exists(), "the next start removed the ciphertext");
+    assert_eq!(store.put(wp(50), ObjectName::Event(event(2)), b"b", NOW).unwrap(), Put::WorkpackDeleted);
+}
+
+/// A backup tool can keep whole seconds only. The index still pages without a gap, and a new object comes last.
+#[test]
+fn adr_0090_objects_that_a_restore_gave_one_time_are_still_listed_in_pages_without_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FsStore::open(dir.path()).unwrap();
+    let names: BTreeSet<String> = (0..7)
+        .map(|n| {
+            let name = ObjectName::Event(event(n));
+            store.put(wp(50), name, b"x", NOW + n).unwrap();
+            let file = File::options().write(true).open(dir.path().join(format!("workpacks/{}/{name}", wp(50))));
+            file.unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(NOW / 1000)).unwrap();
+            name.to_string()
+        })
+        .collect();
+    drop(store);
+
+    let restored = FsStore::open(dir.path()).unwrap();
+    let mut listed = Vec::new();
+    while let page = restored.index(wp(50), listed.last().map(|entry: &IndexEntry| entry.stored_at), 3).unwrap()
+        && !page.is_empty()
+    {
+        listed.extend(page);
+    }
+    assert_eq!(listed.len(), 7);
+    assert_eq!(listed.iter().map(|entry| entry.name.to_string()).collect::<BTreeSet<_>>(), names);
+    let last = listed[6].stored_at;
+    restored.put(wp(50), ObjectName::Event(event(8)), b"new", last - 1_000).unwrap();
+    assert_eq!(restored.index(wp(50), Some(last), 10).unwrap().len(), 1);
 }

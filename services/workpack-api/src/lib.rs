@@ -16,20 +16,25 @@
 //! | `GET /v1/workpacks/{workpack_id}/index?after={cursor}` | the stored names, oldest first, in pages |
 //! | `DELETE /v1/workpacks/{workpack_id}` | early deletion (FR-88), by the Authority's device only |
 //! | `GET /healthz` | liveness, unauthenticated, bypasses sync concurrency semaphore |
+//! | `GET /readyz` | `200` when an upload would be stored now, else `503`; unauthenticated, bypasses the sync semaphore |
 //! | `GET /metrics` | Prometheus counters, bypasses sync semaphore; requires `Authorization: Bearer <KOTEV_METRICS_TOKEN>` when configured |
 //!
 //! Objects are immutable: `201` when created, `200` when the same bytes are already stored,
 //! `409` when other bytes are. The one exception is a key grant, which the device it is sealed to
-//! or the Authority's device may take out. Every request except `/healthz` and `/metrics` is signed by a registered device
-//! ([`auth`]). The devices of each Work Pack come from a hot-reloading [`RegistrySource`] file.
+//! or the Authority's device may take out. Every request except `/healthz`, `/readyz` and `/metrics` is signed by a registered
+//! device, over the hash of its body too ([`auth`]). Any member may `PUT` an event that a member or a
+//! former member signed (ADR-0090). The devices of each Work Pack come from a hot-reloading [`RegistrySource`] file.
 //!
 //! Refusals: `400` malformed path or query, or an envelope, grant or directory that does not
 //! verify for its path, or a set-aside without one `seen`; `401` unauthenticated; `403` not a
 //! member, a grant signed by a device that may not grant its epoch, a `DELETE` of anything
 //! but a grant that the device may take out, or not the Authority's device for a delete; `404` nothing stored;
-//! `408` past [`api::REQUEST_TIMEOUT`]; `410` a `PUT` into a deleted Work Pack; `413` over the size
-//! limit; `429` over the device's rate; `503` busy. Each body is `{"error":"<kind>"}` and nothing
-//! else.
+//! `408` past [`api::REQUEST_TIMEOUT`], which an upload gets longer by its size, or past
+//! [`api::IDLE_TIMEOUT`] without a byte; `410` a `PUT` into a deleted Work Pack; `411` an upload
+//! without its length; `413` over the size limit; `429` over the device's rate; `503` busy, with
+//! [`api::REQUESTS_PER_DEVICE`] of the device or [`api::MAX_CONCURRENT_REQUESTS`] of all; `507` too
+//! little free space. Each body is `{"error":"<kind>"}` and nothing else. A download has the same
+//! two times, and ends short of its `Content-Length` past them.
 //!
 //! # Storage backends
 //!

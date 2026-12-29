@@ -3,11 +3,13 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
-use common::{NOW, Org, bytes, json, signed, team_workpack, workpack};
+use common::{Device, NOW, Org, bytes, json, signed, team_workpack, workpack};
+use http_body_util::BodyExt as _;
 use kotev_app::ports::ObjectName as ClientName;
 use kotev_crypto::digest;
 use kotev_crypto::directory::{self, MAX_DIRECTORY_BYTES};
@@ -15,8 +17,15 @@ use kotev_crypto::grant::{self, MAX_GRANT_BYTES};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::tender::Sha256Hex;
 use kotev_testkit::fixtures::{self, id};
-use kotev_workpack_api::auth::{DEVICE_HEADER, MAX_CLOCK_SKEW_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER};
-use kotev_workpack_api::{IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError};
+use kotev_workpack_api::api::{
+    IDLE_TIMEOUT, MAX_CONCURRENT_REQUESTS, REQUEST_TIMEOUT, REQUESTS_PER_DEVICE, ROOM_TIMEOUT, SLOWEST_LINK,
+};
+use kotev_workpack_api::auth::{
+    CONTENT_SHA256_HEADER, DEVICE_HEADER, MAX_CLOCK_SKEW_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER,
+};
+use kotev_workpack_api::{App, FsStore, IndexEntry, MemoryStore, ObjectName, Put, Registry, Store, StoreError, router};
+use tokio::task::JoinHandle;
+use tower::ServiceExt as _;
 
 fn org() -> Org {
     Org::new(Arc::new(MemoryStore::new()))
@@ -191,6 +200,8 @@ async fn a_request_without_valid_credentials_is_refused() {
     upper_case_device
         .headers_mut()
         .insert(DEVICE_HEADER, org.hse_lead.id().to_string().to_uppercase().parse().unwrap());
+    let mut without_the_hash = good();
+    without_the_hash.headers_mut().remove(CONTENT_SHA256_HEADER);
     let mut short_signature = good();
     short_signature.headers_mut().insert(SIGNATURE_HEADER, "AAAA".parse().unwrap());
 
@@ -200,6 +211,7 @@ async fn a_request_without_valid_credentials_is_refused() {
         ("unregistered device", unknown_device),
         ("timestamp sent twice", doubled),
         ("device ID in another spelling", upper_case_device),
+        ("no hash of the body", without_the_hash),
         ("signature of the wrong length", short_signature),
     ] {
         let response = org.send(request).await;
@@ -265,20 +277,13 @@ async fn a_request_signed_for_another_path_query_or_method_is_refused() {
 }
 
 #[tokio::test]
-async fn an_envelope_is_refused_unless_the_uploading_device_signed_it_for_this_workpack_and_name() {
+async fn an_envelope_is_refused_unless_a_device_of_the_workpack_signed_it_for_this_name() {
     let org = org();
     let event = org.first_event();
     let sealed = org.seal(&event);
     let event_id = event.meta.event_id;
 
     for (case, device, path, body, expected) in [
-        (
-            "written by another device",
-            &org.hse_lead,
-            event_path(team_workpack(), event_id),
-            sealed.clone(),
-            StatusCode::FORBIDDEN,
-        ),
         (
             "for another work pack",
             &org.bid_manager,
@@ -314,6 +319,40 @@ async fn an_envelope_is_refused_unless_the_uploading_device_signed_it_for_this_w
     assert_eq!(index["items"], serde_json::json!([]), "nothing refused was stored");
     let response = org.call(&org.bid_manager, Method::PUT, &event_path(team_workpack(), event_id), sealed).await;
     assert_eq!(response.status(), StatusCode::CREATED, "the author's own upload is accepted");
+}
+
+/// After a restore the PC that wrote an event can be lost, or its key holder can have left. Any member puts the
+/// signed envelope back, and nobody can put anything under a name that no device of the tender signed.
+#[tokio::test]
+async fn adr_0090_a_member_puts_back_an_event_that_another_pc_of_the_tender_wrote() {
+    let org = org();
+    let event = org.first_event();
+    let sealed = org.seal(&event);
+    let path = event_path(team_workpack(), event.meta.event_id);
+    let outsider = org.call(&org.outsider, Method::PUT, &path, sealed.clone()).await;
+    assert_eq!(outsider.status(), StatusCode::FORBIDDEN, "not a member");
+    let put_back = org.call(&org.hse_lead, Method::PUT, &path, sealed.clone()).await;
+    assert_eq!(put_back.status(), StatusCode::CREATED);
+
+    let registry = |former: &[DeviceId]| {
+        let devices: Vec<_> =
+            [&org.authority, &org.bid_manager, &org.hse_lead].iter().map(|d| d.identity.public().unwrap()).collect();
+        let file = serde_json::json!({ "devices": devices, "workpacks": [{
+            "workpack_id": team_workpack(),
+            "authority_device_id": org.authority.id(),
+            "team_device_ids": [org.hse_lead.id()],
+            "former_device_ids": former,
+        }]});
+        Registry::from_json(&serde_json::to_vec(&file).unwrap()).unwrap()
+    };
+    for (former, expected) in [(vec![], StatusCode::FORBIDDEN), (vec![org.bid_manager.id()], StatusCode::CREATED)] {
+        let restored = router(App::new(registry(&former), Arc::new(MemoryStore::new()), Arc::new(|| NOW)));
+        let send = |device, method, body| restored.clone().oneshot(signed(device, method, &path, body, NOW));
+        let own = send(&org.bid_manager, Method::GET, Vec::new()).await.unwrap();
+        assert_eq!(own.status(), StatusCode::FORBIDDEN, "a PC that left asks for nothing any more");
+        let put_back = send(&org.hse_lead, Method::PUT, sealed.clone()).await.unwrap();
+        assert_eq!(put_back.status(), expected, "former: {former:?}");
+    }
 }
 
 async fn index_names(org: &Org, wp: WorkpackId) -> Vec<String> {
@@ -567,29 +606,37 @@ async fn adr_0016_a_directory_is_stored_only_when_the_authority_device_signed_it
 }
 
 #[tokio::test]
-async fn an_oversized_body_is_cut_off_while_it_streams() {
+async fn an_oversized_body_is_refused_before_it_is_read() {
     let org = org();
     let device = org.world.device(org.world.hse_lead);
     let path = format!("/v1/workpacks/{}/keys/1/{device}", team_workpack());
 
-    // A grant may be 2 KiB. Sixteen-KiB chunks keep coming until the server stops reading.
     let pulled = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&pulled);
     let chunks = futures_util::stream::iter((0..1_000).map(move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         Ok::<_, std::convert::Infallible>(Bytes::from(vec![0u8; 16 * 1024]))
     }));
-    let (parts, _) = signed(&org.bid_manager, Method::PUT, &path, Vec::new(), NOW).into_parts();
-    let response = org.send(Request::from_parts(parts, Body::from_stream(chunks))).await;
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(bytes(response).await, br#"{"error":"too_large"}"#);
-    assert!(pulled.load(Ordering::SeqCst) <= 5, "read {} chunks of 1000", pulled.load(Ordering::SeqCst));
-
-    // A declared length over the limit is refused before any byte is read.
     let (mut parts, _) = signed(&org.bid_manager, Method::PUT, &path, Vec::new(), NOW).into_parts();
-    parts.headers.insert(header::CONTENT_LENGTH, (MAX_GRANT_BYTES + 1).into());
-    let response = org.send(Request::from_parts(parts, Body::empty())).await;
-    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    parts.headers.insert(header::CONTENT_LENGTH, 1024.into());
+    let response = org.send(Request::from_parts(parts.clone(), Body::from_stream(chunks))).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "more than it declared");
+    assert_eq!(pulled.load(Ordering::SeqCst), 1);
+
+    for (length, expected, error) in [
+        (Some(MAX_GRANT_BYTES + 1), StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        (None, StatusCode::LENGTH_REQUIRED, "length_required"),
+    ] {
+        let mut parts = parts.clone();
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.extend(length.map(|length| (header::CONTENT_LENGTH, length.into())));
+        let unread = Body::from_stream(futures_util::stream::once(async {
+            panic!("the body was read") as Result<Bytes, std::convert::Infallible>
+        }));
+        let response = org.send(Request::from_parts(parts, unread)).await;
+        assert_eq!(response.status(), expected);
+        assert_eq!(bytes(response).await, format!(r#"{{"error":"{error}"}}"#).into_bytes());
+    }
 
     // A body of exactly the limit passes the size check. It is then judged as a grant.
     let at_limit = org.call(&org.bid_manager, Method::PUT, &path, vec![7; MAX_GRANT_BYTES]).await;
@@ -659,10 +706,11 @@ async fn the_index_pages_oldest_first_and_never_repeats_or_skips_an_entry() {
     }
 }
 
-/// A store that counts every call that reaches it.
+/// A store that counts every call that reaches it, and holds each read up for a while when `slow` is set.
 #[derive(Default)]
 struct CountingStore {
     calls: AtomicUsize,
+    slow: AtomicBool,
     inner: MemoryStore,
 }
 
@@ -673,7 +721,15 @@ impl Store for CountingStore {
     }
     fn get(&self, wp: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        while self.slow.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         self.inner.get(wp, name)
+    }
+    fn size(&self, wp: WorkpackId, name: ObjectName) -> Result<Option<u64>, StoreError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.size(wp, name)
     }
     fn index(&self, wp: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -786,42 +842,248 @@ async fn a_device_over_its_rate_is_told_to_slow_down() {
     assert_eq!(other.status(), StatusCode::OK, "the limit is per device");
 }
 
-/// A signed upload whose body never arrives.
-fn stalled_upload(org: &Org, n: u64) -> Request<Body> {
+/// A signed upload of `length` bytes of which one arrives every `pause`.
+fn slow_upload(device: &Device, n: u64, length: usize, pause: Duration) -> Request<Body> {
+    upload_in_pieces(device, n, length, pause, b"x")
+}
+
+/// A signed upload of `length` bytes that arrives in `piece`s, one after each `pause`.
+fn upload_in_pieces(device: &Device, n: u64, length: usize, pause: Duration, piece: &'static [u8]) -> Request<Body> {
     let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), fixtures::version(n));
-    let (parts, _) = signed(&org.bid_manager, Method::PUT, &path, Vec::new(), NOW).into_parts();
-    Request::from_parts(
-        parts,
-        Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::convert::Infallible>>()),
-    )
+    let (mut parts, _) = signed(device, Method::PUT, &path, Vec::new(), NOW).into_parts();
+    parts.headers.insert(header::CONTENT_LENGTH, length.into());
+    let bytes = futures_util::stream::unfold(length.div_ceil(piece.len()), move |left| async move {
+        tokio::time::sleep(pause).await;
+        (left > 0).then(|| (Ok::<_, std::convert::Infallible>(Bytes::from_static(piece)), left - 1))
+    });
+    Request::from_parts(parts, Body::from_stream(bytes))
+}
+
+/// A signed upload whose body never arrives.
+fn stalled_upload(device: &Device, n: u64) -> Request<Body> {
+    slow_upload(device, n, 1024, Duration::MAX)
+}
+
+/// Sends `requests` side by side, and comes back once each of them waits for something.
+async fn begin(org: &Org, requests: Vec<Request<Body>>) -> Vec<JoinHandle<StatusCode>> {
+    let begun = requests
+        .into_iter()
+        .map(|request| {
+            let answer = org.router.clone().oneshot(request);
+            tokio::spawn(async move { answer.await.unwrap().status() })
+        })
+        .collect();
+    tokio::task::yield_now().await;
+    begun
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_request_that_outlasts_the_timeout_is_cut_off() {
+async fn an_upload_that_stalls_or_outlasts_its_time_is_cut_off() {
     let org = org();
+    let large = 128 * 1024 * 1024;
+    let every_second = Duration::from_secs(1);
+    for (length, pause, expected) in [
+        (1024, Duration::MAX, IDLE_TIMEOUT),
+        (1024, every_second, REQUEST_TIMEOUT),
+        // What it declares gives it no time. Only what arrives does.
+        (large, every_second, REQUEST_TIMEOUT),
+    ] {
+        let started = tokio::time::Instant::now();
+        let response = org.send(slow_upload(&org.bid_manager, 1, length, pause)).await;
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(started.elapsed(), expected, "{length} bytes, one every {pause:?}");
+    }
+}
+
+/// At 64 KiB a second the largest file needs 34 minutes, and it gets them. A link of half that speed is cut off.
+#[tokio::test(start_paused = true)]
+async fn an_upload_over_a_slow_link_has_the_time_that_its_bytes_need() {
+    static PIECE: [u8; SLOWEST_LINK] = [7; SLOWEST_LINK];
+    let org = org();
+    let large = 128 * 1024 * 1024;
+    for (pause, expected, status) in [(1, 2049, StatusCode::UNAUTHORIZED), (2, 239, StatusCode::REQUEST_TIMEOUT)] {
+        let started = tokio::time::Instant::now();
+        let upload = upload_in_pieces(&org.bid_manager, 1, large, Duration::from_secs(pause), &PIECE);
+        assert_eq!(org.send(upload).await.status(), status, "the hash is judged once the whole body is there");
+        assert_eq!(started.elapsed(), Duration::from_secs(expected));
+    }
+}
+
+/// Two uploads of the largest size take all the memory for large bodies. A third waits for a while, and the events and
+/// keys of the other PCs go through.
+#[tokio::test(start_paused = true)]
+async fn large_uploads_take_turns_for_the_memory_and_hold_up_no_small_request() {
+    let org = org();
+    let largest = |device| slow_upload(device, 1, 128 * 1024 * 1024, Duration::MAX);
+    let first = begin(&org, vec![largest(&org.bid_manager), largest(&org.hse_lead)]).await;
+
+    let event = org.first_event();
+    let path = event_path(team_workpack(), event.meta.event_id);
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &path, org.seal(&event)).await.status(), StatusCode::CREATED);
     let started = tokio::time::Instant::now();
-    let response = org.send(stalled_upload(&org, 1)).await;
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    assert_eq!(started.elapsed(), kotev_workpack_api::api::REQUEST_TIMEOUT);
+    let body = vec![7; 2 * 1024 * 1024];
+    let path = format!("/v1/workpacks/{}/objects/{}", team_workpack(), fixtures::version(9));
+    let turned_away = org.call(&org.finance_lead, Method::PUT, &path, body.clone()).await;
+    assert_eq!(turned_away.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(started.elapsed(), ROOM_TIMEOUT, "before the PC gives up on an answer");
+    let waited = org.call(&org.finance_lead, Method::PUT, &path, body).await;
+    assert_eq!(waited.status(), StatusCode::BAD_REQUEST, "read and judged, once there was room");
+    assert_eq!(started.elapsed(), IDLE_TIMEOUT, "when the first two were cut off");
+    for upload in first {
+        assert_eq!(upload.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
+    }
+}
+
+/// A PC that asks for a large file and does not read it takes neither the memory nor the time of the others.
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_nobody_reads_is_cut_off_and_its_memory_is_free_again() {
+    let store = Arc::new(MemoryStore::new());
+    let org = Org::new(store.clone());
+    let version = fixtures::version(1);
+    let file = vec![7; 65 * 1024 * 1024];
+    store.put(team_workpack(), ObjectName::SectionVersion(version), &file, 1).unwrap();
+    let path = format!("/v1/workpacks/{}/objects/{version}", team_workpack());
+    let fetch = |device| org.call(device, Method::GET, &path, Vec::new());
+    let started = tokio::time::Instant::now();
+
+    let unread = fetch(&org.bid_manager).await;
+    assert_eq!(unread.headers()[header::CONTENT_LENGTH], file.len().to_string());
+    assert!(bytes(fetch(&org.hse_lead).await).await == file);
+    assert_eq!(started.elapsed(), Duration::ZERO, "another PC does not wait");
+    assert_eq!(
+        fetch(&org.bid_manager).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "one PC has half of the memory"
+    );
+    assert_eq!(started.elapsed(), ROOM_TIMEOUT);
+    assert!(bytes(fetch(&org.bid_manager).await).await == file);
+    assert_eq!(started.elapsed(), IDLE_TIMEOUT, "the second file of one PC waits for the first");
+    assert!(
+        axum::body::to_bytes(unread.into_body(), usize::MAX).await.is_err(),
+        "nobody takes the beginning for the whole"
+    );
+}
+
+/// One piece now and then is not enough to hold the memory for as long as the whole file would take.
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_is_read_too_slowly_is_cut_off() {
+    let store = Arc::new(MemoryStore::new());
+    let org = Org::new(store.clone());
+    let version = fixtures::version(1);
+    store.put(team_workpack(), ObjectName::SectionVersion(version), &vec![7; 65 * 1024 * 1024], 1).unwrap();
+    let path = format!("/v1/workpacks/{}/objects/{version}", team_workpack());
+    let mut body = org.call(&org.bid_manager, Method::GET, &path, Vec::new()).await.into_body();
+    let started = tokio::time::Instant::now();
+    while let Some(Ok(_)) = body.frame().await {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    // The pieces that were on their way still arrive.
+    let expected = REQUEST_TIMEOUT..REQUEST_TIMEOUT + Duration::from_secs(40);
+    assert!(expected.contains(&started.elapsed()), "{:?}, and not 19 minutes", started.elapsed());
+}
+
+/// The disk goes on reading for a client that hung up. Until it is done the request still counts, or one PC could fill
+/// the memory with requests that it gives up at once.
+#[tokio::test]
+async fn a_request_counts_until_the_disk_is_done_also_when_the_client_hangs_up() {
+    let store = Arc::new(CountingStore::default());
+    let org = Org::new(store.clone());
+    let version = fixtures::version(1);
+    store.inner.put(team_workpack(), ObjectName::SectionVersion(version), &[7; 9], 1).unwrap();
+    let path = format!("/v1/workpacks/{}/objects/{version}", team_workpack());
+    let index = index_path(team_workpack());
+    let index = || org.call(&org.bid_manager, Method::GET, &index, Vec::new());
+    store.slow.store(true, Ordering::SeqCst);
+    let fetches = (0..REQUESTS_PER_DEVICE).map(|_| signed(&org.bid_manager, Method::GET, &path, Vec::new(), NOW));
+    let running = begin(&org, fetches.collect()).await;
+    while store.calls.load(Ordering::SeqCst) < 2 * REQUESTS_PER_DEVICE {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    for request in running {
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+    }
+    assert_eq!(index().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    store.slow.store(false, Ordering::SeqCst);
+    while index().await.status() != StatusCode::OK {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// An upload over a slow link can take half an hour. A PC that is taken off the list meanwhile stores nothing.
+#[tokio::test]
+async fn a_pc_that_leaves_the_team_during_its_upload_stores_nothing() {
+    let (org, dir) = (org(), tempfile::tempdir().unwrap());
+    let file = dir.path().join("registry.json");
+    let devices = [&org.authority, &org.bid_manager, &org.hse_lead].map(|pc| pc.identity.public().unwrap());
+    let registry = |team: &[&Device]| {
+        serde_json::to_vec(&serde_json::json!({
+            "devices": devices,
+            "workpacks": [{
+                "workpack_id": team_workpack(),
+                "authority_device_id": org.authority.id(),
+                "team_device_ids": team.iter().map(|pc| pc.id()).collect::<Vec<_>>(),
+            }],
+        }))
+        .unwrap()
+    };
+    std::fs::write(&file, registry(&[&org.bid_manager, &org.hse_lead])).unwrap();
+    let without = registry(&[&org.bid_manager]);
+    let store = Arc::new(MemoryStore::new());
+    let server = router(App::with_registry_file(file.clone(), store.clone(), Arc::new(|| NOW)).unwrap());
+
+    let event = org.first_event();
+    let path = event_path(team_workpack(), event.meta.event_id);
+    let sealed = Bytes::from(org.seal(&event));
+    let (parts, _) = signed(&org.hse_lead, Method::PUT, &path, sealed.to_vec(), NOW).into_parts();
+    let body = futures_util::stream::once(async move { std::fs::write(file, without).map(|()| sealed) });
+    let put = server.oneshot(Request::from_parts(parts, Body::from_stream(body))).await.unwrap();
+    assert_eq!(put.status(), StatusCode::FORBIDDEN);
+    assert_eq!(store.index(team_workpack(), None, 9).unwrap(), vec![]);
+}
+
+/// `/healthz` says that the server runs, and `/readyz` that it can store an upload.
+#[tokio::test]
+async fn a_full_store_refuses_uploads_with_507_and_is_not_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
+    for (min_free, put, ready) in [
+        (0, StatusCode::CREATED, StatusCode::OK),
+        (u64::MAX, StatusCode::INSUFFICIENT_STORAGE, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let org =
+            Org::new(Arc::new(FsStore::open(&dir.path().join(min_free.to_string())).unwrap().with_min_free(min_free)));
+        let event = org.first_event();
+        let path = event_path(team_workpack(), event.meta.event_id);
+        assert_eq!(org.send(probe("/readyz")).await.status(), ready);
+        assert_eq!(org.send(probe("/healthz")).await.status(), StatusCode::OK);
+        assert_eq!(org.call(&org.bid_manager, Method::PUT, &path, org.seal(&event)).await.status(), put);
+        let delete = format!("/v1/workpacks/{}", team_workpack());
+        let deleted = org.call(&org.authority, Method::DELETE, &delete, Vec::new()).await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT, "a deletion always goes through");
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn requests_beyond_the_concurrency_limit_are_refused_at_once() {
-    let org = Arc::new(org());
-    let stalled: Vec<_> = (0..kotev_workpack_api::api::MAX_CONCURRENT_REQUESTS as u64)
-        .map(|n| {
-            let org = Arc::clone(&org);
-            tokio::spawn(async move { org.send(stalled_upload(&org, n)).await.status() })
-        })
-        .collect();
-    tokio::task::yield_now().await;
-
-    let busy = org.call(&org.hse_lead, Method::GET, &index_path(team_workpack()), Vec::new()).await;
-    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let org = org();
+    let path = index_path(team_workpack());
+    let index = |device| org.call(device, Method::GET, &path, Vec::new());
+    let stalled = |device| (0..REQUESTS_PER_DEVICE).map(|n| stalled_upload(device, n as u64)).collect();
+    let mut running = begin(&org, stalled(&org.bid_manager)).await;
+    let busy = index(&org.bid_manager).await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE, "one PC has its part");
     assert_eq!(busy.headers()[header::RETRY_AFTER], "1");
-    for request in stalled {
+    assert_eq!(index(&org.hse_lead).await.status(), StatusCode::OK, "and holds up nobody else");
+
+    for device in [&org.authority, &org.hse_lead, &org.finance_lead] {
+        running.extend(begin(&org, stalled(device)).await);
+    }
+    assert_eq!(running.len(), MAX_CONCURRENT_REQUESTS);
+    let busy = index(&org.outsider).await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE, "before anybody asks who it is");
+    for request in running {
         assert_eq!(request.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
     }
-    let served = org.call(&org.hse_lead, Method::GET, &index_path(team_workpack()), Vec::new()).await;
-    assert_eq!(served.status(), StatusCode::OK, "each permit comes back when its request ends");
+    assert_eq!(index(&org.bid_manager).await.status(), StatusCode::OK, "each permit comes back when its request ends");
 }

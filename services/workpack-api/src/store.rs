@@ -165,6 +165,8 @@ pub trait Store: Send + Sync {
     ) -> Result<Put, StoreError> {
         self.put(workpack_id, name, bytes, now)
     }
+    /// The length of the stored bytes, or `None` when nothing is stored under `name`.
+    fn size(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<u64>, StoreError>;
     /// The stored bytes, or `None` when nothing is stored under `name`.
     fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError>;
     /// Up to `limit` entries with `stored_at` greater than `after`, oldest first.
@@ -174,6 +176,14 @@ pub trait Store: Send + Sync {
     fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError>;
     /// Removes every object of the Work Pack and refuses new ones from then on.
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError>;
+    /// Fails while the store could not take an upload.
+    fn ready(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+    /// The free space of the storage, where that is known.
+    fn free_bytes(&self) -> Option<u64> {
+        None
+    }
     /// Optional backend-specific metrics (e.g. Sia GC queue depth and tamper counter).
     fn metrics_snapshot(&self) -> Option<StoreMetricsSnapshot> {
         None
@@ -223,6 +233,12 @@ impl Store for MemoryStore {
             let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
             shelf.entries.push((IndexEntry { name, size, stored_at }, bytes.to_vec()));
             Put::Created
+        }))
+    }
+
+    fn size(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<u64>, StoreError> {
+        Ok(self.with_shelf(workpack_id, |shelf| {
+            shelf.entries.iter().find(|(entry, _)| entry.name == name).map(|(entry, _)| entry.size)
         }))
     }
 
