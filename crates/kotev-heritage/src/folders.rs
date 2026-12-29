@@ -168,6 +168,11 @@ fn is_canonical(path: &Path) -> bool {
     path.is_absolute() && path.components().all(|c| !matches!(c, Component::CurDir | Component::ParentDir))
 }
 
+/// Whether `path` is `folder` or lies in it, as [`decide`] compares the two.
+pub fn lies_in(path: &Path, folder: &Path) -> bool {
+    compared(path).starts_with(&compared(folder))
+}
+
 /// Whether Heritage Search may read the folder or file at `path`.
 pub fn decide(path: &Path, choices: &FolderChoices) -> FolderDecision {
     if !is_canonical(path) {

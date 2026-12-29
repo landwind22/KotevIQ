@@ -48,6 +48,7 @@ permissions = [
   "allow-export-calendar-ics",
   "allow-export-audit-log",
   "allow-save-heritage-folder",
+  "allow-remove-heritage-folder",
   "allow-run-heritage-index",
   "allow-record-outcome",
   "allow-toggle-critical-flag",

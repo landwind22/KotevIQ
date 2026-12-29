@@ -48,6 +48,7 @@ const COMMANDS: &[&str] = &[
     "export_calendar_ics",
     "export_audit_log",
     "save_heritage_folder",
+    "remove_heritage_folder",
     "run_heritage_index",
     "record_outcome",
     "toggle_critical_flag",

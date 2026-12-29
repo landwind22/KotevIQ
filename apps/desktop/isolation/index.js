@@ -11,6 +11,7 @@ const MAX_TEXT_LENGTH = 200;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const MAX_MEDIUM_TEXT_LENGTH = 512;
 const isId = (value) => typeof value === "string" && UUID.test(value);
+const isScopeId = (value) => isId(value) || (typeof value === "string" && /^scope-[0-9a-z]{1,16}$/.test(value));
 const isSha256Hex = (value) => typeof value === "string" && HASH.test(value);
 const isPage = (value) => Number.isInteger(value) && value >= 1;
 const isBool = (value) => typeof value === "boolean";
@@ -172,6 +173,7 @@ const ARGUMENTS = {
   export_calendar_ics: { tenderId: isSha256Hex },
   export_audit_log: {},
   save_heritage_folder: { allow: isBool },
+  remove_heritage_folder: { scopeId: isScopeId },
   run_heritage_index: {},
   record_outcome: {
     tenderId: isSha256Hex,

@@ -5,12 +5,11 @@
 #![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
 
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use kotev_app::ports::IdGenerator;
 use kotev_desktop::indexer::{FilesWithoutText, RunLimits, index_selected_folders};
 use kotev_domain::time::UtcMillis;
-use kotev_store::{FolderRuleKind, HeritageFolderRule, Store};
+use kotev_store::{FolderRuleKind, Store};
 use kotev_testkit::fakes::{FakeDigest, SeqIds};
 
 #[test]
@@ -24,16 +23,13 @@ fn uc_03_background_indexing_stays_under_twenty_percent_cpu() {
     let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
     let now = UtcMillis::new(1_800_000_000_000).unwrap();
     let ids = SeqIds::from(1);
-    let rules = vec![HeritageFolderRule {
-        folder_id: Some(ids.next().to_string()),
-        folder_path: fs::canonicalize(&allowed).unwrap().to_string_lossy().into_owned(),
-        rule: FolderRuleKind::Allow,
-        updated_at: now,
-    }];
+    let folder = fs::canonicalize(&allowed).unwrap();
+    store.save_heritage_folder(folder.to_str().unwrap(), FolderRuleKind::Allow, now).unwrap();
     let ticks_before = process_cpu_ticks();
     let started = std::time::Instant::now();
-    let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
-    let summary = index_selected_folders(&store, &rules, None, None, &ids, now, &limits).unwrap();
+    let limits =
+        RunLimits { stop: &|| false, without_text: &FilesWithoutText::default(), folder_list: &Mutex::default() };
+    let summary = index_selected_folders(&store, None, None, &ids, now, &limits).unwrap();
     let wall = started.elapsed();
     let ticks_after = process_cpu_ticks();
     assert_eq!(summary.files_indexed, 160);

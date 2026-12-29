@@ -67,7 +67,9 @@ use crate::diagnostics::Diagnostics;
 use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::error::{CommandError, ErrorCode};
 use crate::files::write_atomically;
-use crate::indexer::{FilesWithoutText, IndexSummary, RunLimits, index_selected_folders, indexing_paused_on_battery};
+use crate::indexer::{
+    IndexSummary, RunLimits, SharedByRuns, forget_files_outside, index_selected_folders, indexing_paused_on_battery,
+};
 use crate::owners::{owned_sections, visible_requirements};
 use crate::place::WorkPackPlace;
 use crate::secrets::{SecretName, SecretStore, os_secret_store};
@@ -400,7 +402,7 @@ pub struct App {
     /// Held while a line of the archive is read and written.
     pub(crate) archive: Mutex<()>,
     worker_command: Option<WorkerCommand>,
-    files_without_text: FilesWithoutText,
+    indexing: SharedByRuns,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
     pub(crate) secrets: Arc<dyn SecretStore>,
@@ -537,7 +539,7 @@ impl App {
             offer_list: Mutex::default(),
             archive: Mutex::new(()),
             worker_command,
-            files_without_text: FilesWithoutText::default(),
+            indexing: SharedByRuns::default(),
             require_disk_encryption,
             store,
             secrets: platform.secrets,
@@ -1363,7 +1365,7 @@ impl App {
 
     /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
     pub fn index_heritage_folders(&self) -> PortResult<IndexSummary> {
-        self.files_without_text.forget();
+        self.indexing.without_text.forget();
         self.index_folders_until(&|| false)
     }
 
@@ -1377,21 +1379,23 @@ impl App {
 
     fn index_folders_until(&self, stop: &dyn Fn() -> bool) -> PortResult<IndexSummary> {
         let now = self.clock.now();
-        let rules = self.store.heritage_folders()?;
+        // Also finishes a removal that a crash cut short.
+        let (rules, _) = forget_files_outside(&self.store, &self.indexing.folder_list)?;
         if !rules.iter().any(|rule| rule.rule == kotev_store::FolderRuleKind::Allow) {
+            self.store.tidy_word_index(stop)?;
             return Ok(IndexSummary::default());
         }
         let worker = self.worker_client();
         let embedder = self.embedder_client();
         let summary = index_selected_folders(
             self.store.as_ref(),
-            &rules,
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
-            &RunLimits { stop, without_text: &self.files_without_text },
+            &RunLimits { stop, without_text: &self.indexing.without_text, folder_list: &self.indexing.folder_list },
         )?;
+        self.store.tidy_word_index(stop)?;
         if summary.ended_early {
             return Ok(summary);
         }
@@ -1415,16 +1419,15 @@ impl App {
     /// Re-indexes one changed heritage file and re-runs matches for open requirements (E-08).
     pub fn index_changed_heritage_file(&self, path: &std::path::Path) -> PortResult<IndexSummary> {
         let now = self.clock.now();
-        let rules = self.store.heritage_folders()?;
         let worker = self.worker_client();
         let embedder = self.embedder_client();
         let summary = crate::indexer::index_changed_file(
             self.store.as_ref(),
-            &rules,
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
+            &self.indexing.folder_list,
             path,
         )?;
         self.rerun_open_matches()?;
@@ -1447,6 +1450,15 @@ impl App {
                 let stored: Vec<(i64, f64)> = hits.iter().map(|hit| (hit.chunk_rowid, hit.score)).collect();
                 self.store.replace_requirement_matches(&req.req_id.to_string(), &stored)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Makes the index hold no file that the rules leave out, down to the words of it (FR-10, FR-16).
+    pub(crate) fn apply_heritage_rules(&self) -> PortResult<()> {
+        let (_, forgotten) = forget_files_outside(&self.store, &self.indexing.folder_list)?;
+        if forgotten > 0 {
+            self.store.tidy_word_index(&|| false)?;
         }
         Ok(())
     }

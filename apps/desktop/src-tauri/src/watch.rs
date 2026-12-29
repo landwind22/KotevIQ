@@ -100,6 +100,7 @@ fn watch_flags() -> rustix::fs::inotify::WatchFlags {
     WatchFlags::CLOSE_WRITE
         | WatchFlags::CREATE
         | WatchFlags::MOVED_TO
+        | WatchFlags::MOVED_FROM
         | WatchFlags::DELETE
         | WatchFlags::DONT_FOLLOW
         | WatchFlags::ONLYDIR

@@ -293,6 +293,48 @@ describe("Operations and governance screen", () => {
     expect(await screen.findByRole("heading", { level: 1, name: /Coastal gas pipeline/ })).toBeTruthy();
   });
 
+  it("fr_10_a_folder_of_past_bids_leaves_the_list_after_the_person_reads_what_that_does", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: OPS });
+    const row = () => screen.queryByText("2024-2026-EPC")?.closest("li");
+    await waitFor(() => expect(row()).toBeTruthy());
+    const takeOff = () => user.click(within(row() as HTMLElement).getByRole("button", { name: "Take off the list" }));
+
+    await takeOff();
+    const question = await screen.findByRole("alertdialog", { name: "Take “2024-2026-EPC” off the list?" });
+    expect(question.textContent).toContain("The files themselves stay.");
+    await answer(user, "Cancel");
+    expect(row()).toBeTruthy();
+
+    await takeOff();
+    await answer(user, "Take off the list");
+    expect(await screen.findByText("“2024-2026-EPC” is off the list.")).toBeTruthy();
+    await waitFor(() => expect(row()).toBeFalsy());
+    expect(document.activeElement).toBe(screen.getByRole("list", { name: "Folders of past bids" }));
+
+    const left = screen.getByText("Personal").closest("li") as HTMLElement;
+    await user.click(within(left).getByRole("button", { name: "Take off the list" }));
+    const other = await screen.findByRole("alertdialog", { name: "Take “Personal” off the list?" });
+    expect(other.textContent).toContain("stops leaving this folder out");
+  });
+
+  it("fr_10_a_folder_stays_left_out_when_the_person_says_no_to_the_desktop_app", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    await renderApp({
+      path: OPS,
+      world,
+      around: (transport) => async (command, args) =>
+        command === "remove_heritage_folder" ? world.operations.heritage_scopes : transport(command, args),
+    });
+    const row = (await screen.findByText("Personal", {}, COLD)).closest("li") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Take off the list" }));
+    await answer(user, "Take off the list");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByText("“Personal” is off the list.")).toBeNull();
+    expect(screen.getByText("Personal")).toBeTruthy();
+  });
+
   it("says_what_the_disk_refused_to_keep_and_stays_on_the_screen", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();
