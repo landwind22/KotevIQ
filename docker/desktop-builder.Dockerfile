@@ -61,7 +61,9 @@ COPY services ./services
 COPY eval ./eval
 COPY worker ./worker
 COPY apps/desktop ./apps/desktop
-COPY scripts/bundle-config.mjs ./scripts/bundle-config.mjs
+COPY governance/ai_risk_manifest.yaml ./governance/ai_risk_manifest.yaml
+COPY scripts/bundle-config.mjs scripts/third-party-notices.mjs ./scripts/
+COPY scripts/licence-texts ./scripts/licence-texts
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "${WORKER_EXTRAS}" = "1" ]; then \
@@ -74,7 +76,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     fi && \
     rm -rf apps/desktop/src-tauri/resources/kotev-worker && \
     mkdir -p apps/desktop/src-tauri/resources && \
-    cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker
+    cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker && \
+    uv run --directory worker --frozen --no-dev --no-sync python list_licences.py > /tmp/worker-licences.json
 
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
@@ -82,6 +85,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/root/.cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
+    node scripts/third-party-notices.mjs /tmp/worker-licences.json apps/desktop/src-tauri/resources/THIRD-PARTY-NOTICES.txt && \
     node scripts/bundle-config.mjs > /tmp/linux-bundle.json && \
     rm -rf /src/target/release/bundle && \
     (cd apps/desktop/src-tauri && cargo tauri build --features shell --bundles "${LINUX_BUNDLES}" --config /tmp/linux-bundle.json) && \

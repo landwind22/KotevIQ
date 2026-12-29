@@ -17,6 +17,8 @@ on:
       - scripts/bundle-config.mjs
       - worker/fetch_models.py
       - worker/kotev-worker.spec
+      - scripts/third-party-notices.mjs
+      - worker/list_licences.py
       - worker/models.json
       - worker/pyproject.toml
       - worker/uv.lock
@@ -91,6 +93,7 @@ jobs:
             home=/usr/lib/KotevIQ
           fi
           ls "$home"
+          grep -q "This applies to: .*openssl-src" "$home/THIRD-PARTY-NOTICES.txt"
           uv run --directory worker --frozen --no-dev --all-extras --group packaging \
             python tests/smoke_packaged.py "$home/kotev-worker/kotev-worker"
           for installer in "${installers[@]}"; do mv "$installer" "trial/TRIAL-$(basename "$installer")"; done

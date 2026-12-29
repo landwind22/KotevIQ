@@ -1,4 +1,4 @@
-# What every installer build needs: the pinned tools, the interface's packages and the packaged worker.
+# What every installer build needs: the pinned tools, the interface's packages, the packaged worker and the notices.
 # release-build.yml and trial-build.yml share it, so a trial that passes has walked the release's own path (ADR-0087).
 # No step uses a cache, so a pull request cannot poison what a release is built from.
 name: installer-parts
@@ -43,3 +43,8 @@ runs:
         mkdir -p apps/desktop/src-tauri/resources
         cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker
         worker python tests/smoke_packaged.py ../apps/desktop/src-tauri/resources/kotev-worker/kotev-worker
+        worker python list_licences.py > worker/dist/licences.json
+    # Fails for a part without a licence, or with one that KotevIQ must not ship (ADR-0089).
+    - name: Write the notices of everything from outside
+      shell: bash
+      run: node scripts/third-party-notices.mjs worker/dist/licences.json apps/desktop/src-tauri/resources/THIRD-PARTY-NOTICES.txt

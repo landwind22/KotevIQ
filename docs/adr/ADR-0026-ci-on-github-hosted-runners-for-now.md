@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; the nightly without a schedule is replaced by ADR-0088
 date: 2026-11-27
 decision-makers: repository owner, delegated to the engineering lead
 ---
