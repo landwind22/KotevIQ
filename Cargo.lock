@@ -2461,6 +2461,7 @@ name = "kotev-desktop"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "axum",
  "base64 0.23.1",
  "compressed-rtf",
  "dbus-secret-service",
@@ -2483,6 +2484,7 @@ dependencies = [
  "kotev-sync",
  "kotev-testkit",
  "kotev-worker-client",
+ "kotev-workpack-api",
  "outlook-pst",
  "regex",
  "rfd",
@@ -2501,6 +2503,7 @@ dependencies = [
  "tauri-specta",
  "tempfile",
  "thiserror 2.0.24",
+ "tokio",
  "url",
  "uuid",
  "windows",

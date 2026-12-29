@@ -277,6 +277,7 @@ impl Team {
             recovery_public: recovery.public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: vec![],
         };
         let world_workpack = world.workpack_id;

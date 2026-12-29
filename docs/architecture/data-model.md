@@ -64,6 +64,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 27 | `0027_offered_passages.sql` | `offered_passages`, what a Bid Manager offers to the Authority, and `suggestion_source` keeps who offered a passage (ADR-0078) |
 | 28 | `0028_how_a_requirement_counts.sql` | Drops trigger T-03; `readiness_line` takes the score 0.25, the new reasons, and whether the line is a gate and needs a document; both snapshot tables keep the number of the formula and six counts, and `tender_readiness_snapshot` also what moved the score (ADR-0082) |
 | 29 | `0029_the_index_forgets.sql` | Deletes the text of files that are locked now, and writes the word index anew without the words of files that left it (ADR-0084) |
+| 30 | `0030_what_the_recovery_kit_attested.sql` | Adds `attested_event`, the events that a recovery kit attested (ADR-0091) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -395,7 +396,10 @@ of the store file. Those are ciphertext under the store key.
   a listing lacks. A purge deletes a Work Pack's rows.
 - The signed directory lists the organisation's recovery public key as
   `{agreement, attesting}`: the first wraps tender keys for the recovery slot, the second checks
-  attestations. A directory that changes it is refused.
+  attestations. A directory that changes it is refused, unless each kit attested the next one. The list
+  `earlier_attested` then names the events that an earlier kit attested, on the word of the kit in force (ADR-0091).
+- `attested_event` notes every event of the organisation that a kit attested, for that list. A purge leaves its rows,
+  because an early deletion is such an event. A row holds the event's name alone, a salted hash.
 - The OS key store holds, per Work Pack, the last own event a listing showed as uploaded
   (`SecretName::OwnHistory`). The key store has no compare-and-set, so one process at a time
   writes the record: `App::open` takes an exclusive lock on `kotev.lock` in the data folder and

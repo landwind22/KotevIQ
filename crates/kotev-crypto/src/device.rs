@@ -6,7 +6,7 @@
 use std::fmt;
 
 use kotev_app::ports::PortResult;
-use kotev_domain::ids::{DeviceId, KeyId};
+use kotev_domain::ids::{Attestation, DeviceId, EventId, KeyId};
 use kotev_domain::org::Role;
 use serde::{Deserialize, Serialize};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -14,7 +14,6 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::entropy::Entropy;
 use crate::framing::Framed;
 use crate::readable;
-use crate::recovery::RecoveryPublic;
 use crate::signature::{Signature, SigningKey, VerifyingKey};
 use crate::wrap::{AgreementPublic, AgreementSecret};
 
@@ -142,10 +141,11 @@ pub trait Offices: DeviceDirectory {
     /// `None` when no device with this ID was ever registered.
     fn office(&self, device_id: DeviceId) -> PortResult<Option<(KeyId, Role)>>;
 
-    /// The recovery key the signed directory lists, which an attestation must verify under.
-    /// A bare list of devices has none, so nothing opens attested against it.
-    fn recovery(&self) -> Option<RecoveryPublic> {
-        None
+    /// Whether `attestation` is the word of the organisation's recovery kit on the event: of the kit in force, or of
+    /// an earlier one for an event that the kit in force lists ([`crate::directory::EarlierAttested`]). A bare list of
+    /// devices has no kit, so nothing opens attested against it.
+    fn attests(&self, _event_id: EventId, _attestation: &Attestation) -> bool {
+        false
     }
 }
 

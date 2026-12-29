@@ -19,7 +19,7 @@ use kotev_domain::event::{
     CriticalFlagSet, EventBody, OutcomeRecorded, ShredConfirmed, ShredReason, TenderShredRequested,
 };
 use kotev_domain::fold::Fold;
-use kotev_domain::ids::{VersionId, WorkpackId};
+use kotev_domain::ids::{EventId, VersionId, WorkpackId};
 use kotev_domain::tender::Outcome;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{InAppAlert, NewMatchRating, SHREDDED, Store, SuccessLogEntry, TenderOutcome};
@@ -336,4 +336,29 @@ fn f4_the_real_store_purges_only_on_a_set_every_superset_shreds_so_the_pulls_do_
         assert_eq!(store.store.shredded(w.workpack_id), Ok(None));
     }
     assert_eq!(dump(&raw(&one_pull.path)), dump(&raw(&two_pulls.path)), "the same events leave the same rows");
+}
+
+/// ADR-0091: a change of the recovery kit needs the attested events of deleted tenders too, and tells the ones that this
+/// PC checked from the ones that it only heard of.
+#[test]
+fn adr_0091_an_attested_event_outlives_its_tender_and_counts_as_opened_once_this_pc_opened_it() {
+    let mut w = scripted_tender();
+    let before = w.events.clone();
+    let deletion = shred(&mut w);
+    let temp = temp_store();
+    let events = |opened: bool, limit: usize| temp.store.attested_events(opened, limit).unwrap();
+    let pc = service(temp.store.clone(), now());
+    pc.receive(w.workpack_id, before).unwrap();
+    assert_eq!(events(true, 9), vec![], "nobody attested the events of a tender's daily work");
+
+    let deletion = deletion.meta.event_id;
+    let [first, second] = [21, 22].map(|n| EventId::from_bytes([n; 32]));
+    temp.store.note_attested(&[deletion, first].into()).unwrap();
+    temp.store.note_attested(&[second].into()).unwrap();
+    assert_eq!((events(true, 9), events(false, 1)), (vec![], vec![second]), "the newest first");
+
+    pc.receive(w.workpack_id, vec![w.events.last().unwrap().clone()]).unwrap();
+    temp.store.note_attested(&[deletion].into()).unwrap();
+    assert!(temp.store.shredded(w.workpack_id).unwrap().is_some());
+    assert_eq!((events(true, 9), events(false, 9)), (vec![deletion], vec![second, first]));
 }

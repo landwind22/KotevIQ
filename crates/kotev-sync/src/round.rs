@@ -213,6 +213,8 @@ pub struct PullReport {
     pub removed: Vec<EventId>,
     /// What the fold reports that it did not before this pull.
     pub reports: Reports,
+    /// Events that the recovery kit attested and that this PC holds no key for.
+    pub attested_unopened: BTreeSet<EventId>,
 }
 
 impl PullReport {
@@ -585,6 +587,34 @@ impl WorkPackSync {
             Destroyed::NotShredded => Err(SHRED_NOT_REQUESTED.into()),
             Destroyed::WaitsForPush => Err(SHRED_WAITS_FOR_PUSH.into()),
         }
+    }
+
+    /// Destroys the sealed copies of the keys of a tender that this PC has purged, because each one still opens with a
+    /// PC's own key or with the recovery kit (ADR-0086). This PC takes out its own. The Authority's PC also takes out
+    /// those of the kit, and of PCs that the directory no longer lists as active. True when none is left.
+    ///
+    /// Another PC's stays until that PC has read the deletion, since it may need its grant to read it. The encrypted
+    /// events stay for the same reason: a PC restored from a backup learns of the deletion from them.
+    ///
+    /// A `hosted` service knows which PCs can reach the Work Pack. There the Authority's PC asks for every grant, and
+    /// the service keeps those of the PCs that it lists.
+    pub fn destroy_grants(&self, workpack_id: WorkpackId, hosted: bool) -> PortResult<bool> {
+        let directory = self.directory.current()?;
+        let me = self.identity.device_id();
+        let is_authority = directory.authority_device() == Some(me);
+        let mut none_left = true;
+        for name in self.transport.list(workpack_id)? {
+            let mine = match name.kind() {
+                Some(ObjectKind::KeyGrant { device_id, .. }) => {
+                    device_id == me || is_authority && (hosted || !directory.is_active(device_id))
+                }
+                Some(ObjectKind::RecoveryGrant { .. }) => is_authority,
+                _ => continue,
+            };
+            let destroy = || self.transport.destroy(workpack_id, &name, &self.transport.get(workpack_id, &name)?);
+            none_left &= mine && destroy().is_ok();
+        }
+        Ok(none_left)
     }
 
     /// Finishes a shred this PC has applied and not yet carried out, because events of the
@@ -1007,7 +1037,7 @@ impl WorkPackSync {
         }
 
         if self.purge_if_shredded(workpack_id)? == Destroyed::NotShredded {
-            // After the events, because one of them can say that another key of an epoch is the right one.
+            // After the events: one of them can delete the tender, or say that another key of an epoch is the right one.
             let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
             self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
             self.key_not_granted(workpack_id, &listed_set, &directory, &mut report)?;
@@ -1039,7 +1069,14 @@ impl WorkPackSync {
                 {
                     let event = self.transport.get(workpack_id, name).and_then(|bytes| {
                         let event = envelope::open(&bytes, workpack_id, event_id, directory, self.vault.as_ref())
-                            .map_err(|error| self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))?;
+                            .map_err(|error| {
+                                if error == envelope::UNKNOWN_EPOCH
+                                    && envelope::is_attested(&bytes, workpack_id, event_id, directory)
+                                {
+                                    report.attested_unopened.insert(event_id);
+                                }
+                                self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error)
+                            })?;
                         self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
                         Ok(event)
                     });

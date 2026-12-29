@@ -340,8 +340,8 @@ where
 /// `TenderCreated` body opens only in the Work Pack it names. Last, [`BAD_LINKS`] and the
 /// directory's side of the event: [`WRONG_AUTHOR`] and [`NOT_AN_AUTHORITY_DEVICE`].
 ///
-/// An attestation the envelope carries is kept on the event only when it verifies under the
-/// recovery key the directory lists. A forged or missing one opens the event unattested, so a
+/// An attestation the envelope carries is kept on the event only when the directory's recovery kit stands
+/// behind it ([`Offices::attests`]). A forged or missing one opens the event unattested, so a
 /// take-over or an early deletion it claims counts for nothing. This is the only place an
 /// event from another PC gains an attestation.
 pub fn open<D, V>(
@@ -384,9 +384,18 @@ where
         return Err(BAD_LINKS);
     }
     listed_as_written(devices, &meta, &payload)?;
-    let recovery = devices.recovery();
-    let attestation = attestation.filter(|a| recovery.is_some_and(|r| r.attests(meta.event_id, a)));
+    let attestation = attestation.filter(|a| devices.attests(meta.event_id, a));
     Ok(RecordedEvent { meta, payload, attestation })
+}
+
+/// Whether the recovery kit attested the event of this envelope. The event's name stands for its content, so this
+/// needs no key of the tender.
+pub fn is_attested<D>(bytes: &[u8], workpack_id: WorkpackId, event_id: EventId, devices: &D) -> bool
+where
+    D: Offices + ?Sized,
+{
+    signed(bytes, workpack_id, event_id, devices)
+        .is_ok_and(|envelope| envelope.attestation.is_some_and(|a| devices.attests(event_id, &a)))
 }
 
 #[cfg(test)]
@@ -811,8 +820,8 @@ mod tests {
             self.0.office(device_id)
         }
 
-        fn recovery(&self) -> Option<RecoveryPublic> {
-            Some(self.1)
+        fn attests(&self, event_id: EventId, attestation: &Attestation) -> bool {
+            self.1.attests(event_id, attestation)
         }
     }
 

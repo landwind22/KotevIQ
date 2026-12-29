@@ -243,7 +243,9 @@ listed in the client's copy of this document.
 | Personal | CVs, IDs, directors' details | Blocks Mode B, triggers redaction |
 
 - The Work Pack is destroyed a set number of days after the tender closes, by destroying its
-  content keys. Each PC then removes the tender and keeps only a tombstone of its identifiers
+  content keys, and the copies of them that are sealed in the Work Pack for each PC and for the recovery kit
+  ([ADR-0086](../adr/ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md)). Backups and the version
+  history of a shared folder are outside the app's reach. Each PC then removes the tender and keeps only a tombstone of its identifiers
   and the shred time. The number of days is an [open item](#open-items). The app warns for a week and
   then does this by itself
   ([ADR-0066](../adr/ADR-0066-the-authoritys-pc-asks-for-a-due-deletion-by-itself-after-a-week-of-warning.md)).

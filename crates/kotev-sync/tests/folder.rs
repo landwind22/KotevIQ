@@ -290,3 +290,48 @@ fn a_parent_folder_swapped_for_a_symlink_does_not_receive_a_put() {
     let planted = second.as_str().rsplit('/').next().unwrap();
     assert!(!outside.join(planted).exists(), "a put must not write through a swapped parent");
 }
+
+/// Whoever can write to the shared folder swaps the folder of keys, or the whole Work Pack, for a link while a deletion
+/// runs. The deletion takes every file it does not know, so it must never look behind the link.
+#[cfg(unix)]
+#[test]
+fn a_keys_folder_swapped_for_a_link_while_a_deletion_runs_costs_no_file_behind_the_link() {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let precious = outside.path().join("keys/precious.docx");
+    fs::create_dir(outside.path().join("keys")).unwrap();
+    fs::write(&precious, b"not of the Work Pack").unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let id: WorkpackId = workpack(50);
+    let pack = dir.path().join(id.to_string());
+    folder.put(id, &ObjectName::recovery_grant(1), b"sealed").unwrap();
+    let away = dir.path().join("away");
+    let swap = |swapped: &std::path::Path, target: &std::path::Path| {
+        fs::rename(swapped, &away)?;
+        symlink(target, swapped)?;
+        fs::remove_file(swapped)?;
+        fs::rename(&away, swapped)
+    };
+    for (swapped, target) in [(pack.join("keys"), outside.path().join("keys")), (pack, outside.path().to_path_buf())] {
+        let over = AtomicBool::new(false);
+        let outcome = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    if swap(&swapped, &target).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut outcome = Ok(());
+            for _ in 0..5_000 {
+                outcome = outcome.and(folder.destroy_unlisted_keys(id));
+            }
+            over.store(true, Ordering::Relaxed);
+            outcome
+        });
+        assert!(precious.exists(), "through {}", swapped.display());
+        assert_eq!(outcome, Ok(()), "a folder that is gone or a link holds no key of the tender");
+    }
+}

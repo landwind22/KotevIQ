@@ -7,10 +7,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::PoisonError;
 
+use kotev_app::AppError;
 use kotev_crypto::DevicePublic;
 use kotev_crypto::Framed;
 use kotev_crypto::directory::{
-    self, DeviceStatus, Directory, DirectoryEntry, MAX_DIRECTORY_BYTES, RecoveryChange, VerifiedDirectory,
+    self, DeviceStatus, Directory, DirectoryEntry, EarlierAttested, MAX_DIRECTORY_BYTES, MAX_EARLIER_ATTESTED,
+    RecoveryChange, VerifiedDirectory,
 };
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare};
 use kotev_crypto::signature::Signature;
@@ -160,6 +162,7 @@ impl App {
             recovery_public: kit.public,
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: vec![DirectoryEntry {
                 device: self.device_public()?,
                 key_id,
@@ -223,6 +226,7 @@ impl App {
             recovery_public: verified.recovery_public(),
             recovery_change: verified.recovery_change(),
             earlier_recovery_changes: earlier_changes(&verified),
+            earlier_attested: verified.earlier_attested().cloned(),
             devices,
         };
         let signed = self.sign_directory(&next, self.package_to_list(verified.entries(), &next.devices)?)?;
@@ -277,6 +281,10 @@ impl App {
             kit => kit?,
         };
         if self.org.current()?.recovery_public() != kit.public {
+            // The key of the new kit is here only now, so the list of what the earlier ones attested cannot wait.
+            let _ = self.sync();
+            let (first, second) = (parse_share(first_share)?, parse_share(second_share)?);
+            let earlier = with_key_of(&[kit.public], &first, &second, |key| self.earlier_attested(key))?;
             self.change_list(|listed| {
                 if listed.recovery_public == kit.public {
                     // The same sheets were typed twice at once, and the other try was first.
@@ -287,6 +295,7 @@ impl App {
                 let change = change.ok_or(CommandError::new(ErrorCode::NotFound))?;
                 listed.earlier_recovery_changes.extend(listed.recovery_change.replace(change));
                 listed.recovery_public = kit.public;
+                listed.earlier_attested = Some(earlier);
                 self.every_tender_waits_for_the_kit().map_err(CommandError::from)
             })?;
         }
@@ -297,6 +306,17 @@ impl App {
     fn is_the_kit_in_force(&self, first_share: &str, second_share: &str) -> Result<bool, CommandError> {
         let (first, second) = (parse_share(first_share)?, parse_share(second_share)?);
         Ok(with_key_of(&[self.org.current()?.recovery_public()], &first, &second, |_| Ok(())).is_ok())
+    }
+
+    /// The word of the new `kit` on every event that this PC knows an earlier one attested (ADR-0091). When there are too
+    /// many, an event that this PC could not open never takes the place of another.
+    fn earlier_attested(&self, kit: &RecoveryKey) -> Result<EarlierAttested, AppError> {
+        let current = self.org.current()?;
+        let opened = self.store.attested_events(true, MAX_EARLIER_ATTESTED)?;
+        let unopened = self.store.attested_events(false, MAX_EARLIER_ATTESTED)?;
+        let listed_before = current.earlier_attested().into_iter().flat_map(|earlier| earlier.events.iter().copied());
+        let by_trust = opened.into_iter().chain(listed_before).chain(unopened);
+        Ok(EarlierAttested::by(kit, current.org_id(), by_trust))
     }
 
     fn kit_in_force_after_a_sync(&self) -> Result<KitInForceView, CommandError> {
@@ -560,6 +580,7 @@ impl App {
             recovery_public: current.recovery_public(),
             recovery_change: current.recovery_change(),
             earlier_recovery_changes: earlier_changes(&current),
+            earlier_attested: current.earlier_attested().cloned(),
             devices: current.entries().to_vec(),
         })
     }

@@ -161,6 +161,7 @@ impl Org {
             recovery_public: self.recovery_slot,
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices,
         };
         directory::sign(&listed, &authority.identity, kotev_domain::org::Package::Core).unwrap()

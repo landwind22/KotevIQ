@@ -107,6 +107,7 @@ mod tests {
             recovery_public: RecoveryKey::generate(entropy).unwrap().public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: vec![
                 DirectoryEntry {
                     device: authority.public().unwrap(),

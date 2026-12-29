@@ -428,6 +428,8 @@ pub struct App {
     last_pass: Mutex<Option<PassView>>,
     last_clock_offset_ms: Mutex<Option<i64>>,
     last_sync_offline: Mutex<bool>,
+    /// Whether this run has already looked for sealed keys of the tenders that were deleted, on the hosted service.
+    asked_for_the_deleted: AtomicBool,
     /// The public half of a recovery kit made on this PC for an organisation it has not started yet.
     waiting_kit: Mutex<Option<WaitingKit>>,
     /// Held while the next directory is made and signed.
@@ -563,6 +565,7 @@ impl App {
             last_pass: Mutex::default(),
             last_clock_offset_ms: Mutex::default(),
             last_sync_offline: Mutex::default(),
+            asked_for_the_deleted: AtomicBool::new(false),
             waiting_kit: Mutex::default(),
             directory_change: Mutex::default(),
             passcode_lock: Mutex::new(lock_state),
@@ -649,12 +652,12 @@ impl App {
     pub fn join_work_pack(&self, workpack_id: WorkpackId) -> Result<PullReport, AppError> {
         let _ = self.actor()?;
         if self.store.shredded(workpack_id)?.is_some() {
+            self.leave_shredded(workpack_id)?;
             return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
         }
         let pulled = self.sync.pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id)?;
-            self.forget_workpack(workpack_id)?;
+            self.leave_shredded(workpack_id)?;
             return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
         }
         let state = self.service.view(workpack_id)?.state;
@@ -813,6 +816,9 @@ impl App {
             }
         }
         drop(without_a_tender);
+        for pulled in report.pulled.values() {
+            self.store.note_attested(&pulled.attested_unopened)?;
+        }
         self.move_tenders_to_the_kit(&report.pulled)?;
         let held: Vec<WorkpackId> = self.lock_local()?.workpacks.iter().copied().collect();
         report.clock_offset_ms = self.service.clock_offset(&held, self.device_id())?;
@@ -821,26 +827,16 @@ impl App {
             report.pushed.uploaded.extend(again.uploaded);
             report.pushed.stopped = report.pushed.stopped.or(again.stopped);
         }
-        let mut shredded_ids = Vec::new();
-        for workpack_id in held {
-            if self.store.shredded(workpack_id)?.is_some() {
-                purge_release_files(&self.data_dir, workpack_id)?;
-                shredded_ids.push(workpack_id);
-            }
+        // A backup or a sync client can bring the sealed keys of a deleted tender back long after this PC forgot it.
+        let mut look_at: BTreeSet<WorkpackId> = held.into_iter().collect();
+        look_at.extend(report.pulled.keys().copied().filter(|id| self.place.has_key_files(*id)));
+        // The hosted service lists no Work Pack by itself, so this PC asks once after each start.
+        if self.place.is_hosted() && !self.asked_for_the_deleted.swap(true, Ordering::Relaxed) {
+            look_at.extend(self.store.shredded_work_packs()?);
         }
+        self.leave_those_shredded(look_at)?;
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
-        let mut local_changed = false;
-        if self.place.is_hosted() {
-            for id in shredded_ids {
-                if local.workpacks.remove(&id) {
-                    local_changed = true;
-                }
-            }
-        }
-        if local_changed {
-            save_local(&self.data_dir, &local)?;
-        }
         if report.offline || report.pushed.stopped.is_some() {
             let since = local.last_synced_at.unwrap_or(now);
             report.unreachable_for_over_an_hour = now.get().saturating_sub(since.get()) > UNREACHABLE_AFTER_MS;
@@ -878,9 +874,13 @@ impl App {
     /// models and section copies. Safe to run again after a failure. The Authority's PC runs this
     /// by itself on a pass once the date has come (ADR-0066).
     pub fn request_retention_shred(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
-        self.request_shred(workpack_id, |actor| {
-            let body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::RetentionReached });
-            self.service.execute(workpack_id, actor, body)
+        self.request_shred(workpack_id, |actor, fold| {
+            if self.applied_shred_request(workpack_id, fold)?.is_none() {
+                let reason = ShredReason::RetentionReached;
+                let body = EventBody::TenderShredRequested(TenderShredRequested { reason });
+                self.service.execute(workpack_id, actor, body)?;
+            }
+            Ok(())
         })
     }
 
@@ -888,7 +888,8 @@ impl App {
     /// the recovery kit. The rebuilt recovery key attests the request and lives only for this
     /// call. The request is final on its own: this PC purges the tender once it is uploaded,
     /// and every other PC on its next sync. Shares that do not rebuild the organisation's key
-    /// are refused before anything is written.
+    /// are refused before anything is written. A retention request that waits for its confirmation does
+    /// not stand in the way.
     pub fn request_early_shred(
         &self,
         workpack_id: WorkpackId,
@@ -896,31 +897,31 @@ impl App {
         second: &RecoveryShare,
     ) -> Result<(), AppError> {
         self.with_recovery_key(first, second, |recovery| {
-            self.request_shred(workpack_id, |actor| self.sync.request_early_shred(workpack_id, actor, recovery))
+            self.request_shred(workpack_id, |actor, _| {
+                self.sync.request_early_shred(workpack_id, actor, recovery).map(|_| ())
+            })
         })
     }
 
     fn request_shred(
         &self,
         workpack_id: WorkpackId,
-        write: impl FnOnce(&Actor) -> Result<EventId, AppError>,
+        write: impl FnOnce(&Actor, &Fold) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
         let actor = self.actor_after_first_pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id)?;
-            self.forget_workpack(workpack_id)?;
+            self.leave_shredded(workpack_id)?;
             return Ok(());
         }
         let fold = self.service.view(workpack_id)?;
-        if fold.shredded.is_none() && self.applied_shred_request(workpack_id, &fold)?.is_none() {
-            write(&actor)?;
+        if fold.shredded.is_none() {
+            write(&actor, &fold)?;
         }
         self.push()?;
         let outcome =
             if self.service.view(workpack_id)?.shredded.is_some() { self.sync.shred(workpack_id) } else { Ok(()) };
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id)?;
-            self.forget_workpack(workpack_id)?;
+            self.leave_shredded(workpack_id)?;
         }
         outcome
     }
@@ -955,6 +956,9 @@ impl App {
                 return Err(WRONG_FINGERPRINT.into());
             }
             without_a_tender.listings.remove(&workpack_id);
+            if self.store.shredded(workpack_id)?.is_some() {
+                self.leave_shredded(workpack_id)?;
+            }
             Ok(recovered)
         })
     }
@@ -1231,8 +1235,7 @@ impl App {
     fn pull(&self, workpack_id: WorkpackId) -> Result<(), AppError> {
         let pulled = self.sync.pull(workpack_id)?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id)?;
-            self.forget_workpack(workpack_id)?;
+            self.leave_shredded(workpack_id)?;
         }
         self.lock_earlier_pulls()?.push((workpack_id, pulled));
         Ok(())
@@ -1261,8 +1264,7 @@ impl App {
         }?;
         self.push()?;
         if self.store.shredded(workpack_id)?.is_some() {
-            purge_release_files(&self.data_dir, workpack_id)?;
-            self.forget_workpack(workpack_id)?;
+            self.leave_shredded(workpack_id)?;
         }
         Ok(confirmation)
     }
@@ -1658,15 +1660,35 @@ impl App {
         Ok(status)
     }
 
-    fn forget_workpack(&self, workpack_id: WorkpackId) -> PortResult<()> {
-        if !self.place.is_hosted() {
-            return Ok(());
-        }
+    /// Deletes the files a shredded tender left on this PC, and the sealed copies of its keys. The tender stays on
+    /// this PC's list for as long as the Work Pack holds a sealed key, so each sync goes on with it.
+    ///
+    /// A file that another program holds open is an error at the end, once the keys are gone.
+    fn leave_shredded(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        let files = purge_release_files(&self.data_dir, workpack_id);
+        let unlisted = self.place.destroy_unlisted_keys(workpack_id);
+        let listed = self.sync.destroy_grants(workpack_id, self.place.is_hosted());
         let mut local = self.lock_local()?;
-        if local.workpacks.remove(&workpack_id) {
+        let changed = if listed == Ok(true) && unlisted.is_ok() {
+            local.workpacks.remove(&workpack_id)
+        } else {
+            local.workpacks.insert(workpack_id)
+        };
+        if changed {
             save_local(&self.data_dir, &local)?;
         }
-        Ok(())
+        files
+    }
+
+    /// [`Self::leave_shredded`] for each of these that was deleted. The first failure is returned after all of them.
+    fn leave_those_shredded(&self, workpacks: BTreeSet<WorkpackId>) -> PortResult<()> {
+        let mut outcome = Ok(());
+        for workpack_id in workpacks {
+            if self.store.shredded(workpack_id)?.is_some() {
+                outcome = outcome.and(self.leave_shredded(workpack_id));
+            }
+        }
+        outcome
     }
 
     /// Answers a free-text question over live tender state (FR-97, UC-14) without fabricating status.

@@ -125,6 +125,44 @@ fn uc_13_a_take_over_from_the_sequencer_this_pc_sees_cuts_a_thiefs_hand_over_to_
     }
 }
 
+/// A person changes the kit once a take-over used its sheets. A PC that joins the team afterwards never held the kit
+/// before, and still sees the tender that the others see.
+#[test]
+fn uc_13_a_pc_that_joins_after_a_take_over_and_a_change_of_the_kit_sees_the_same_tender() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (_, lost_at) = last_event_before_the_loss(&team, workpack_id);
+    let before = tender_on(&team.bid_manager);
+    let old_directory = team.directory.clone();
+    team.authority.app().execute(workpack_id, deadline_a_week_earlier()).unwrap();
+    team.authority.app().sync().unwrap();
+    let successor = replace_the_authority(&mut team, &old_directory);
+    let (keep, removed, _) = proposal(&team, &successor, lost_at);
+    successor.app().take_over(workpack_id, keep, removed, &team.kit[0], &team.kit[2]).unwrap();
+    let pcs = [&successor, &team.bid_manager, &team.hse_lead, &team.finance_lead];
+    sync_each(&pcs);
+
+    let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+    let sheets = successor.app().next_recovery_kit_view(&first, &second).unwrap().shares;
+    successor.app().change_recovery_kit_view(&sheets[0], &sheets[2]).unwrap();
+    sync_each(&pcs);
+
+    let newcomer = Pc::new(team.root.path(), "newcomer", id(9), Role::BidManager, &team.workpack_dir, 9);
+    newcomer.set_clock(ts("2027-02-01T11:00:00Z"));
+    let this_pc = newcomer.app().this_pc().unwrap();
+    let key = newcomer.key_id.to_string();
+    successor
+        .app()
+        .add_directory_device_view(&this_pc.public_keys, Some(&key), None, "bid_manager", &this_pc.fingerprint_code)
+        .unwrap();
+    let signed = successor.app().sign_directory_view().unwrap().signed;
+    newcomer.app().enrol(&signed, &successor.app().fingerprint_code().unwrap(), RePin::Refuse).unwrap();
+    sync_each(&[&successor, &newcomer]);
+    for pc in [&successor, &team.bid_manager, &newcomer] {
+        assert_eq!(tender_on(pc), before, "{:?}: the tender as it was before the theft", pc.role);
+    }
+}
+
 #[test]
 fn uc_13_an_authority_pc_that_still_works_hands_over_to_the_pc_that_signed_the_new_directory() {
     let mut team = Team::enrolled();

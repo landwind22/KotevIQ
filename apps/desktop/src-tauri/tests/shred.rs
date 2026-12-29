@@ -7,10 +7,11 @@ mod common;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use common::{Team, open_tender, sign_next, tender, tender_id};
+use common::{Pc, Team, open_tender, sign_next, tender, tender_id};
 use kotev_app::AppError;
-use kotev_app::ports::WorkPackStore as _;
+use kotev_app::ports::{ObjectName, Transport as _, WorkPackStore as _};
 use kotev_crypto::directory::DeviceStatus;
+use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{self, RecoveryKey};
 use kotev_desktop::ErrorCode;
@@ -20,7 +21,9 @@ use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
 use kotev_domain::fold::Rejection;
 use kotev_domain::ids::WorkpackId;
+use kotev_domain::org::Role;
 use kotev_domain::tender::Outcome;
+use kotev_sync::FolderTransport;
 use kotev_testkit::fixtures::ts;
 
 /// The sequencer's clock says the tender closed a hundred days ago, so by its own word the
@@ -133,6 +136,108 @@ fn fr_88_an_early_shred_with_two_shares_purges_on_every_pc_and_one_without_them_
     for pc in team.pcs() {
         assert!(!pc.app().holds_key(workpack_id, 1).unwrap(), "{:?} purged the tender", pc.role);
         assert_eq!(pc.app().my_section(tender_id(), None).map_err(|e| e.code), Err(ErrorCode::Shredded));
+    }
+}
+
+/// The PC that opened the tender is gone, so nobody confirms the retention request that waits. The two shares are
+/// what is left, and the request that waits must not stand in their way.
+#[test]
+fn fr_88_two_shares_delete_a_tender_whose_retention_request_nobody_confirms() {
+    let team = Team::enrolled();
+    let workpack_id = closed_and_requested(&team);
+    let authority = team.authority.app();
+    assert!(authority.holds_key(workpack_id, 1).unwrap());
+    authority.request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+    sync_each(&team);
+    assert_eq!(holds(&team, workpack_id), [false; 4]);
+    authority.request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+}
+
+/// The files of the tender's sealed keys in the shared folder.
+fn sealed_keys(team: &Team, workpack_id: WorkpackId) -> Vec<String> {
+    let keys = team.workpack_dir.join(workpack_id.to_string()).join("keys");
+    let mut names: Vec<String> =
+        std::fs::read_dir(keys).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// Each sealed key opens with a PC's own key or with the recovery kit, and the encrypted files stay in the folder. So a
+/// deletion that left the sealed keys there would have deleted nothing for whoever has a PC of the team.
+#[test]
+fn fr_23_fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_in_the_folder() {
+    let mut team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let (gone, away) = (team.finance_lead.app().device_id(), team.hse_lead.app().device_id());
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    assert_eq!(sealed_keys(&team, workpack_id).len(), 5, "four PCs and the recovery kit");
+    let keys = team.workpack_dir.join(workpack_id.to_string()).join("keys");
+    let for_the_kit = std::fs::read(keys.join("1-recovery.json")).unwrap();
+    FolderTransport::new(team.workpack_dir.clone())
+        .unwrap()
+        .set_aside(workpack_id, &ObjectName::recovery_grant(1), &for_the_kit)
+        .unwrap();
+    std::fs::write(keys.join("1-recovery.sync-conflict-20270301-101500-ABCDEFG.json"), &for_the_kit).unwrap();
+
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == gone {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    sign_next(team.authority.app(), &mut team.listed);
+    let authority = team.authority.app();
+    authority.request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    let left = sealed_keys(&team, workpack_id);
+    assert!(left.len() == 1 && left[0].contains(&away.to_string()), "{left:?}");
+
+    // The PC that was away still learns of the deletion, and then takes its own key out.
+    team.hse_lead.app().sync().unwrap();
+    assert!(!team.hse_lead.app().holds_key(workpack_id, 1).unwrap());
+    sync_each(&team);
+    assert_eq!(sealed_keys(&team, workpack_id), Vec::<String>::new());
+    let remembered = |pc: &common::Pc| pc.app().workpacks().unwrap().contains(&workpack_id);
+    assert!(!team.pcs().into_iter().any(remembered), "and no PC looks after it any more");
+
+    std::fs::write(keys.join("1-recovery.json"), for_the_kit).unwrap();
+    authority.sync().unwrap();
+    assert_eq!(sealed_keys(&team, workpack_id), Vec::<String>::new(), "a backup of the folder brought a key back");
+}
+
+/// The PC was away while the tender was deleted with two shares and the kit was changed, so it never sees the kit that
+/// attested the deletion in force. A replaced Authority PC changes the kit without ever having read the deletion.
+#[test]
+fn fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes() {
+    for replaced in [false, true] {
+        let team = Team::enrolled();
+        let workpack_id = open_tender(&team);
+        team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+        team.sync_all();
+        team.authority.app().request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+        let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+        let successor =
+            Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &team.workpack_dir, 5);
+        successor.set_clock(ts("2027-02-01T12:00:00Z"));
+        let authority = if replaced {
+            let code = team.authority.app().fingerprint_code().unwrap();
+            successor.app().replace_authority_pc_view(&team.directory, &code, &first, &second).unwrap();
+            &successor
+        } else {
+            &team.authority
+        };
+        let sheets = authority.app().next_recovery_kit_view(&first, &second).unwrap().shares;
+        authority.app().change_recovery_kit_view(&sheets[0], &sheets[1]).unwrap();
+        let away = team.hse_lead.app();
+        assert!(away.holds_key(workpack_id, 1).unwrap());
+        if replaced {
+            let signed = authority.app().sign_directory_view().unwrap().signed;
+            away.enrol(&signed, &authority.app().fingerprint_code().unwrap(), RePin::Confirmed).unwrap();
+        }
+        away.sync().unwrap();
+        assert!(!away.holds_key(workpack_id, 1).unwrap(), "the Authority's PC was replaced: {replaced}");
+        let own = away.device_id().to_string();
+        assert!(!sealed_keys(&team, workpack_id).iter().any(|name| name.contains(&own)));
     }
 }
 

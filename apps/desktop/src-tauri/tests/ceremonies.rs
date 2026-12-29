@@ -465,6 +465,7 @@ fn uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_i
     let verified = directory::verify(&signed, &authority, 0).unwrap();
     team.listed.recovery_public = verified.recovery_public();
     team.listed.recovery_change = verified.recovery_change();
+    team.listed.earlier_attested = verified.earlier_attested().cloned();
     team.listed.serial = verified.serial();
     team.directory = signed;
     for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
@@ -498,6 +499,7 @@ fn uc_13_changing_the_recovery_kit_rewrites_the_grant_of_a_rotated_epoch() {
     let verified = directory::verify(&signed, &authority, 0).unwrap();
     team.listed.recovery_public = verified.recovery_public();
     team.listed.recovery_change = verified.recovery_change();
+    team.listed.earlier_attested = verified.earlier_attested().cloned();
     team.listed.serial = verified.serial();
     team.directory = signed;
     for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {

@@ -98,6 +98,19 @@ impl WorkPackPlace {
         self.held().hosted
     }
 
+    /// Whether the folder still has something where the Work Pack keeps its sealed keys. A hosted place answers no,
+    /// because the service keeps nothing that it does not list.
+    pub(crate) fn has_key_files(&self, workpack_id: WorkpackId) -> bool {
+        let held = self.held();
+        !held.hosted && FolderTransport::new(held.dir).is_ok_and(|folder| folder.has_key_files(workpack_id))
+    }
+
+    /// [`FolderTransport::destroy_unlisted_keys`], where the place is a folder.
+    pub(crate) fn destroy_unlisted_keys(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        let held = self.held();
+        if held.hosted { Ok(()) } else { FolderTransport::new(held.dir)?.destroy_unlisted_keys(workpack_id) }
+    }
+
     fn use_folder(&self, dir: &Path) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) =
             Held { dir: dir.to_path_buf(), hosted: false, transport: Arc::new(SharedFolder(dir.to_path_buf())) };

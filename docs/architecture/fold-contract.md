@@ -493,7 +493,8 @@ red runs on main, the variants they ran and the mutation check: `../../unit-2b/`
     new kit counts only once two of its own shares are typed back (ADR-0085). The
     Authority then rewrites every held epoch's recovery grant to the new slot, at each sync until
     no tender is left. Later
-    directories keep the change, so a PC that missed the change serial can still adopt.
+    directories keep the change, so a PC that missed the change serial can still adopt. The attestation of an earlier kit
+    counts only for the events of `earlier_attested`, which the new kit signs as it takes over (ADR-0091).
 39. **The ceremony.** `WorkPackService::execute_attested`; `WorkPackSync::take_over_removing` and
     `request_early_shred`; desktop `App::take_over`, `request_early_shred`, `hand_over`,
     `proposed_keep` and `continue_without_own_event`. `App::shred(reason)` is replaced by

@@ -140,7 +140,8 @@ ADR-0032 and ADR-0033 record the rules that hold it against a modified client.
   the epoch keeps none and reports the grant as `EPOCH_CONTESTED`. The take-over settles which
   rotation starts the epoch
   ([ADR-0053](../adr/ADR-0053-a-take-over-settles-a-contested-key-epoch-any-pc-grants-a-later-key-to-the-authoritys-pc-and-every-holder-puts-the-creation-back.md)).
-- A pull takes directories first, then grants, then events, then section files. It then puts
+- A pull takes directories first, then grants, then events. When the events delete the tender, it stops there, and the
+  PC takes its own sealed keys out of the Work Pack (ADR-0086). Else it reads the section files. It then puts
   back each object this PC holds that the Work Pack lost, and it sets aside bytes that no listed
   device signed (ADR-0042). It grants again each key slot that the listing lacks and that this
   PC may fill. Each PC that holds the creation and the first key puts the creation back when the

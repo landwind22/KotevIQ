@@ -468,6 +468,22 @@ fn set_aside_path(path: &str, bytes: &[u8]) -> String {
     format!("{path}?seen={}", Sha256Hex::from_digest(digest::sha256(bytes)).as_str())
 }
 
+/// A PC that the operator took out of the registry cannot ask for anything, so what is sealed for it would stay.
+#[tokio::test]
+async fn adr_0086_the_authoritys_pc_takes_out_a_grant_of_a_pc_that_the_registry_no_longer_lists() {
+    let org = org();
+    let wp = team_workpack();
+    let (path, grant) = org.grant(wp, 2, &org.authority, Some(&org.outsider));
+    assert_eq!(org.call(&org.authority, Method::PUT, &path, grant.clone()).await.status(), StatusCode::CREATED);
+    for device in [&org.hse_lead, &org.bid_manager, &org.outsider] {
+        let refused = org.call(device, Method::DELETE, &set_aside_path(&path, &grant), Vec::new()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{}", device.id());
+    }
+    let taken = org.call(&org.authority, Method::DELETE, &set_aside_path(&path, &grant), Vec::new()).await;
+    assert_eq!(taken.status(), StatusCode::NO_CONTENT);
+    assert_eq!(index_names(&org, wp).await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn adr_0050_a_device_sets_aside_only_a_grant_in_its_own_slot_and_only_the_bytes_it_saw() {
     let org = org();

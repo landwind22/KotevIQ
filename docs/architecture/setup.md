@@ -142,10 +142,12 @@ every route, limit and refusal.
 | `KOTEV_LISTEN` | The address to listen on. The default is `127.0.0.1:8080` |
 | `KOTEV_STORE` | Storage backend: `fs`, `sia-s3d`, or `sia-sim`, an in-memory simulator that loses everything when the server stops. The container image sets `fs`. **The program itself uses `sia-sim` when this is not set** ([ADR-0056](../adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md)) |
 
-The server stores a key grant only from a device that may grant its epoch, and lets only the
-device a grant is sealed to set it aside
+The server stores a key grant only from a device that may grant its epoch. It lets the device a
+grant is sealed to take it out, and the Authority's device that of the recovery kit and that of a
+device that the registry does not list for the Work Pack
 ([ADR-0046](../adr/ADR-0046-the-hosted-work-pack-takes-a-key-grant-only-from-a-device-that-may-grant-it-and-a-directory-from-any-member.md),
-[ADR-0050](../adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md)).
+[ADR-0050](../adr/ADR-0050-the-hosted-work-pack-lets-the-pc-a-key-grant-is-sealed-to-set-it-aside.md),
+[ADR-0086](../adr/ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md)).
 
 ## Build variants
 

@@ -12,13 +12,14 @@
 //! | a section file | `/v1/workpacks/{workpack_id}/objects/{version_id}` |
 //! | a key grant | `/v1/workpacks/{workpack_id}/keys/{epoch}/{device_id}` or `.../keys/{epoch}/recovery` |
 //! | a device directory | `/v1/workpacks/{workpack_id}/directory/{serial}` |
-//! | setting aside a key grant in this device's own slot | `DELETE` a key grant's path with `?seen={SHA-256 of the bytes fetched}` |
+//! | taking out a key grant | `DELETE` a key grant's path with `?seen={SHA-256 of the bytes fetched}` |
 //! | the index | `/v1/workpacks/{workpack_id}/index`, then `?after={cursor}` while `next` is not null |
 //!
 //! `PUT` answers 201 when stored, 200 when the same bytes were already there, 409 when other
 //! bytes are, 413 when too large, 400 when malformed and 401 or 403 when not authorised. `GET`
 //! answers 200 with the bytes, or 404. `DELETE` answers 204 whether or not the grant was still
-//! there, and 403 for anything but a key grant in this device's own slot.
+//! there, and 403 for a grant that this device may not take out: a device may take out its own, and the
+//! Authority's device also that of the recovery kit and that of a device the Work Pack does not list.
 
 #[cfg(feature = "hosted")]
 pub use client::HostedTransport;

@@ -1233,7 +1233,7 @@
         "when": "À utiliser pour supprimer l’appel d’offres sur tous les PC avant la fin de sa conservation, ou après quand KotevIQ ne peut pas le supprimer seul.",
         "button": "Supprimer cet appel d’offres",
         "confirmTitle": "Supprimer {{tender}} sur tous les PC ?",
-        "confirmBody": "La clé de cet appel d’offres est détruite : personne ne pourra plus le lire, même avec le kit de récupération.",
+        "confirmBody": "Les clés de cet appel d’offres sont détruites : personne ne pourra plus le lire, même avec le kit de récupération. Les sauvegardes déjà faites ne sont pas modifiées.",
         "done": "La suppression est demandée. Chaque PC supprime l’appel d’offres à sa synchronisation.",
         "open": "Cet appel d’offres est encore ouvert. Enregistrez d’abord son résultat sous Résultats des appels d’offres."
       },

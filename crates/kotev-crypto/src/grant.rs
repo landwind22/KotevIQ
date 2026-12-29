@@ -745,6 +745,7 @@ mod tests {
             recovery_public: scene.recovery.public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: vec![
                 entry(&scene.authority, 1, Role::Authority, DeviceStatus::Active),
                 entry(&scene.member, 3, Role::DepartmentLead, DeviceStatus::Active),

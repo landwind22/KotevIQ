@@ -118,6 +118,21 @@ pub(crate) fn tombstone(conn: &Connection, workpack_id: WorkpackId) -> PortResul
 }
 
 impl Store {
+    /// Every Work Pack of which this PC keeps only the tombstone.
+    pub fn shredded_work_packs(&self) -> PortResult<Vec<WorkpackId>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT workpack_id FROM shredded_work_pack ORDER BY workpack_id")
+                .map_err(db("list the tombstones"))?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(db("list the tombstones"))?;
+            rows.map(|id| {
+                let id = id.map_err(db("list the tombstones"))?;
+                id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "tombstone row"))
+            })
+            .collect()
+        })
+    }
+
     /// The decrypted draft of a section version this PC holds for a Work Pack.
     pub fn section_draft(&self, workpack_id: WorkpackId, version_id: VersionId) -> PortResult<Option<Vec<u8>>> {
         self.section_column("draft", workpack_id, version_id)

@@ -46,6 +46,9 @@ pub const ENTRY_CHANGED: PortError = PortError::new(PortErrorKind::Invalid, "dir
 /// stolen Authority PC must not be able to swap it.
 pub const RECOVERY_KEY_CHANGED: PortError =
     PortError::new(PortErrorKind::Invalid, "directory changes the organisation's recovery key");
+/// The directory names other events of the earlier kits, although the kit in force is the same (ADR-0091).
+pub const EARLIER_ATTESTED_CHANGED: PortError =
+    PortError::new(PortErrorKind::Invalid, "directory changes the list of earlier attestations");
 pub const PIN_UNAVAILABLE: PortError = PortError::new(PortErrorKind::Unavailable, "pinned directory");
 
 /// What a PC remembers about its organisation.
@@ -179,12 +182,17 @@ pub fn adopt(pinned: &Pinned, directory_bytes: &[u8]) -> PortResult<(Pinned, Ver
 /// Entries never change once listed, so every PC reads an event's author the same: `verified`
 /// lists every device of the pinned directory with the same keys, licence key and office.
 /// The recovery key stays the same unless each kit since attested the next, so a stolen
-/// Authority PC cannot list a kit of its own.
+/// Authority PC cannot list a kit of its own. Nor can it leave out what the earlier kits attested: that list changes with
+/// the kit alone, and the list of those kits only grows, by the kit that was replaced.
 fn keeps_every_entry(pinned: &Pinned, verified: &VerifiedDirectory) -> PortResult<()> {
     let held = directory::verify(&pinned.directory, &pinned.authority, 0)?;
     let kit = held.recovery_public();
-    if kit != verified.recovery_public() && !verified.follows_from(&kit) {
+    if kit != verified.recovery_public() && !verified.follows_from(&held) {
         return Err(RECOVERY_KEY_CHANGED);
+    }
+    let told = |directory: &VerifiedDirectory| (directory.recovery_changes(), directory.earlier_attested().cloned());
+    if kit == verified.recovery_public() && told(&held) != told(verified) {
+        return Err(EARLIER_ATTESTED_CHANGED);
     }
     let unchanged = |old: &DirectoryEntry| {
         verified.entries().iter().any(|new| (new.device, new.key_id, new.role) == (old.device, old.key_id, old.role))
@@ -206,12 +214,13 @@ fn listed_key(directory: &VerifiedDirectory, me: &DevicePublic) -> PortResult<Ke
 
 #[cfg(test)]
 mod tests {
+    use kotev_domain::ids::EventId;
     use kotev_domain::org::Role;
     use kotev_testkit::fixtures::id;
 
     use super::*;
     use crate::device::DeviceIdentity;
-    use crate::directory::{DeviceStatus, Directory, DirectoryEntry, RecoveryChange};
+    use crate::directory::{DeviceStatus, Directory, DirectoryEntry, EarlierAttested, RecoveryChange};
     use crate::entropy::SeededEntropy;
     use crate::readable;
     use crate::recovery::RecoveryKey;
@@ -238,6 +247,7 @@ mod tests {
             recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: vec![entry(&authority, 1, Role::Authority), entry(&lead, 3, Role::DepartmentLead)],
         };
         Org { authority, directory }
@@ -443,10 +453,12 @@ mod tests {
         org.directory.recovery_public = recovery.public().unwrap();
         let pinned = org.pinned(1);
         let previous = org.directory.recovery_public;
-        let next = RecoveryKey::generate(&SeededEntropy::new(141)).unwrap().public().unwrap();
+        let next_kit = RecoveryKey::generate(&SeededEntropy::new(141)).unwrap();
+        let next = next_kit.public().unwrap();
         org.directory.recovery_public = next;
         assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "no attestation");
 
+        org.directory.earlier_attested = Some(EarlierAttested::by(&next_kit, org.directory.org_id, []));
         org.directory.recovery_change = Some(RecoveryChange {
             previous,
             signature: recovery.attest_key_change(org.directory.org_id, &previous, &next),
@@ -473,6 +485,39 @@ mod tests {
         assert_eq!((kept.serial, verified.recovery_public()), (3, next));
     }
 
+    /// A thief with the Authority's PC can sign a directory, but not the word of the kit on what the earlier ones attested.
+    #[test]
+    fn adr_0091_a_later_directory_never_changes_the_list_of_earlier_attestations_under_the_same_kit() {
+        let mut org = org(160);
+        let [first, second] = [161, 162].map(|seed| RecoveryKey::generate(&SeededEntropy::new(seed)).unwrap());
+        let (org_id, previous, next) = (org.directory.org_id, first.public().unwrap(), second.public().unwrap());
+        let list = |kit: &RecoveryKey, events: &[u8]| {
+            Some(EarlierAttested::by(kit, org_id, events.iter().map(|n| EventId::from_bytes([*n; 32]))))
+        };
+        org.directory.recovery_public = previous;
+        let before = org.pinned(1);
+        org.directory.recovery_public = next;
+        org.directory.recovery_change =
+            Some(RecoveryChange { previous, signature: first.attest_key_change(org_id, &previous, &next) });
+        org.directory.earlier_attested = list(&second, &[1, 2]);
+        let (changed, _) = adopt(&before, &org.signed(2)).expect("the list comes with the new kit");
+        assert!(adopt(&changed, &org.signed(3)).is_ok(), "a later directory carries it on");
+        let refused = |org: &Org| adopt(&changed, &org.signed(3)).map(|_| ());
+        for (list, why) in [(list(&second, &[1]), "shorter"), (list(&second, &[1, 2, 3]), "longer")] {
+            org.directory.earlier_attested = list;
+            assert_eq!(refused(&org), Err(EARLIER_ATTESTED_CHANGED), "{why}");
+        }
+        org.directory.earlier_attested = list(&second, &[1, 2]);
+        // An attestation counts only for a kit that the directory names, so without its history the list is worth nothing.
+        let other = RecoveryKey::generate(&SeededEntropy::new(163)).unwrap().public().unwrap();
+        org.directory.recovery_change =
+            Some(RecoveryChange { previous: other, signature: first.attest_key_change(org_id, &other, &next) });
+        assert_eq!(refused(&org), Err(EARLIER_ATTESTED_CHANGED), "another history");
+        org.directory.recovery_change = None;
+        org.directory.earlier_attested = None;
+        assert_eq!(refused(&org), Err(EARLIER_ATTESTED_CHANGED), "neither the history nor the list");
+    }
+
     /// Only the newest directory reaches a PC. One that missed two changes follows both, and each needs its own kit's word.
     #[test]
     fn uc_13_a_pc_that_missed_two_changes_of_the_recovery_key_follows_both() {
@@ -489,6 +534,7 @@ mod tests {
         let pinned = org.pinned(1);
         org.directory.recovery_public = public(2);
         org.directory.recovery_change = Some(change(1, 2, 1));
+        org.directory.earlier_attested = Some(EarlierAttested::by(&kits[2], org_id, []));
         assert_eq!(
             adopt(&pinned, &org.signed(2)).map(|_| ()),
             Err(RECOVERY_KEY_CHANGED),
@@ -499,8 +545,24 @@ mod tests {
             assert_eq!(adopt(&pinned, &org.signed(2)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "{why}");
         }
         org.directory.earlier_recovery_changes = vec![change(0, 1, 0)];
-        let (_, verified) = adopt(&pinned, &org.signed(2)).expect("each kit attested the next");
+        let (at_the_third, verified) = adopt(&pinned, &org.signed(2)).expect("each kit attested the next");
         assert_eq!(verified.recovery_public(), public(2));
+
+        // The next change carries on every kit before it. What one of them attested counts only while it is named.
+        org.directory.recovery_public = public(3);
+        org.directory.recovery_change = Some(change(2, 3, 2));
+        org.directory.earlier_attested = Some(EarlierAttested::by(&kits[3], org_id, []));
+        for (earlier, why) in [
+            (vec![change(1, 2, 1)], "the first kit was left out"),
+            (vec![change(3, 1, 3), change(1, 2, 1)], "another kit in its place"),
+            (vec![change(0, 1, 0), change(1, 2, 1), change(3, 2, 3)], "a kit that was never in force"),
+        ] {
+            org.directory.earlier_recovery_changes = earlier;
+            assert_eq!(adopt(&at_the_third, &org.signed(3)).map(|_| ()), Err(RECOVERY_KEY_CHANGED), "{why}");
+        }
+        org.directory.earlier_recovery_changes = vec![change(0, 1, 0), change(1, 2, 1)];
+        let (_, verified) = adopt(&at_the_third, &org.signed(3)).expect("nothing was left out");
+        assert_eq!(verified.recovery_public(), public(3));
     }
 
     #[test]

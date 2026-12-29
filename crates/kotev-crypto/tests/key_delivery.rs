@@ -73,6 +73,7 @@ impl Org {
             recovery_public: recovery.public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: roles
                 .iter()
                 .map(|(key, role)| DirectoryEntry {

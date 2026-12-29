@@ -95,10 +95,12 @@ it.
 | [ADR-0082](ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md) | Readiness counts the answer and its document, and shows its sums | accepted; item 4 replaced by ADR-0083 | the client and the owner; details not reviewed |
 | [ADR-0083](ADR-0083-a-bid-is-ready-from-90-percent-and-good-from-80.md) | A bid is ready from 90%, and good from 80% | accepted | owner |
 | [ADR-0084](ADR-0084-the-index-holds-only-what-the-allowed-files-show-now.md) | The index holds only what the allowed files show now | accepted | AI agent; owner review pending |
+| [ADR-0085](ADR-0085-a-new-recovery-kit-counts-only-once-it-is-on-paper-and-an-interrupted-key-change-ends-itself.md) | A new recovery kit counts only once it is on paper, and an interrupted key change ends itself | accepted | AI agent; owner review pending |
+| [ADR-0086](ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md) | A deletion takes the sealed keys out of the Work Pack too | accepted | AI agent; owner review pending |
+| [ADR-0087](ADR-0087-a-trial-build-walks-the-path-of-a-release-before-anybody-pushes-a-tag.md) | A trial build walks the path of a release before anybody pushes a tag | accepted | not reviewed |
 | [ADR-0088](ADR-0088-the-slow-tests-run-every-night-and-their-findings-open-an-issue.md) | The slow tests run every night, and their findings open an issue | accepted | not reviewed |
 | [ADR-0089](ADR-0089-the-installer-carries-the-notices-of-everything-from-outside.md) | The installer carries the notices of everything from outside | accepted | not reviewed |
-| [ADR-0087](ADR-0087-a-trial-build-walks-the-path-of-a-release-before-anybody-pushes-a-tag.md) | A trial build walks the path of a release before anybody pushes a tag | accepted | not reviewed |
-| [ADR-0085](ADR-0085-a-new-recovery-kit-counts-only-once-it-is-on-paper-and-an-interrupted-key-change-ends-itself.md) | A new recovery kit counts only once it is on paper, and an interrupted key change ends itself | accepted | AI agent; owner review pending |
+| [ADR-0091](ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md) | A new recovery kit vouches for what the earlier ones attested | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

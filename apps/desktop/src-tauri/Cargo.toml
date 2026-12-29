@@ -104,6 +104,9 @@ serde_json.workspace = true
 tauri-build = { version = "2.8.1", features = ["isolation"], optional = true }
 
 [dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
+kotev-workpack-api.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }

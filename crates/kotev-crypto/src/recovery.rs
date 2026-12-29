@@ -55,6 +55,7 @@ const AGREEMENT_DOMAIN: &str = "KotevIQ/recovery-key/agreement/v1";
 const ATTESTING_DOMAIN: &str = "KotevIQ/recovery-key/attesting/v1";
 const ATTESTATION_DOMAIN: &str = "KotevIQ/recovery-attestation/v1";
 const KEY_CHANGE_DOMAIN: &str = "KotevIQ/recovery-key-change/v1";
+const EARLIER_ATTESTED_DOMAIN: &str = "KotevIQ/recovery-key/earlier-attested/v1";
 const KIT_CODE_PURPOSE: &str = "KotevIQ/recovery-kit/code/v1";
 
 /// The key could not be split into shares that recombine.
@@ -105,6 +106,12 @@ impl RecoveryKey {
     /// cannot be replayed in another.
     pub fn attest_key_change(&self, org_id: OrgId, previous: &RecoveryPublic, next: &RecoveryPublic) -> Signature {
         self.attesting().sign(&key_change_message(org_id, previous, next))
+    }
+
+    /// This kit's word that an earlier kit attested each of `events`. A PC that never held an earlier kit takes those
+    /// attestations on it (ADR-0091).
+    pub fn attest_earlier(&self, org_id: OrgId, events: &[EventId]) -> Signature {
+        self.attesting().sign(&earlier_attested_message(org_id, events))
     }
 
     /// The signing key of attestations, derived under its own tag, so it is neither the
@@ -203,10 +210,20 @@ impl RecoveryPublic {
     pub fn attests_key_change(&self, org_id: OrgId, next: &RecoveryPublic, signature: &Signature) -> bool {
         self.attesting.verify(&key_change_message(org_id, self, next), signature).is_ok()
     }
+
+    /// Whether `signature` is this recovery key's word that an earlier kit of `org_id` attested each of `events`.
+    pub fn attests_earlier(&self, org_id: OrgId, events: &[EventId], signature: &Signature) -> bool {
+        self.attesting.verify(&earlier_attested_message(org_id, events), signature).is_ok()
+    }
 }
 
 fn attestation_message(event_id: EventId) -> Framed {
     Framed::new(ATTESTATION_DOMAIN, &[&event_id.to_bytes()])
+}
+
+fn earlier_attested_message(org_id: OrgId, events: &[EventId]) -> Framed {
+    let events: Vec<u8> = events.iter().flat_map(|event_id| event_id.to_bytes()).collect();
+    Framed::new(EARLIER_ATTESTED_DOMAIN, &[&org_id.get().get().into_bytes(), &events])
 }
 
 fn key_change_message(org_id: OrgId, previous: &RecoveryPublic, next: &RecoveryPublic) -> Framed {

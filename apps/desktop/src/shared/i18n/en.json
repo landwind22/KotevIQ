@@ -1233,7 +1233,7 @@
         "when": "Use this to delete the tender on every PC before its retention period ends, or afterwards when KotevIQ cannot delete it by itself.",
         "button": "Delete this tender",
         "confirmTitle": "Delete {{tender}} on every PC?",
-        "confirmBody": "The key of this tender is destroyed, so nobody can read it again, not even with the recovery kit.",
+        "confirmBody": "The keys of this tender are destroyed, so nobody can read it again, not even with the recovery kit. Backups that were made before are not changed.",
         "done": "The deletion was requested. Each PC deletes the tender when it syncs.",
         "open": "This tender is still open. First record its outcome under Outcomes of tenders."
       },

@@ -44,17 +44,20 @@
 use std::collections::BTreeSet;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use kotev_domain::ids::{DeviceId, KeyId, OrgId};
+use kotev_domain::ids::{Attestation, DeviceId, EventId, KeyId, OrgId};
 use kotev_domain::org::{Package, Role};
 use serde::{Deserialize, Serialize};
 
 use crate::device::{DeviceDirectory, DeviceIdentity, DevicePublic, Offices};
 use crate::framing::Framed;
-use crate::recovery::RecoveryPublic;
+use crate::recovery::{RecoveryKey, RecoveryPublic};
 use crate::signature::{Signature, VerifyingKey};
 
 /// The largest directory this build writes or reads. One entry is about 350 bytes.
 pub const MAX_DIRECTORY_BYTES: usize = 64 * 1024;
+
+/// The most events that [`EarlierAttested`] names: half of the directory. Two people type their shares for each one.
+pub const MAX_EARLIER_ATTESTED: usize = 500;
 
 const FORMAT_VERSION: u16 = 1;
 const SIGNATURE_DOMAIN: &str = "KotevIQ/device-directory/signature/v1";
@@ -78,6 +81,9 @@ pub const OVER_PACKAGE: PortError =
     PortError::new(PortErrorKind::Denied, "directory lists more active devices than the licence package has keys");
 /// The list does not name exactly one active Authority whose signing key is the one that signed it.
 pub const AUTHORITY_MISMATCH: PortError = PortError::new(PortErrorKind::Corrupt, "directory authority entry");
+
+/// The list of what earlier kits attested is empty, too long or out of order, or the kit in force did not sign it.
+pub const BAD_EARLIER_ATTESTED: PortError = PortError::new(PortErrorKind::Corrupt, "directory earlier attestations");
 
 /// Whether a listed device takes part now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +131,11 @@ pub struct Directory {
     /// The changes before that one, oldest first, so a PC that missed several can follow them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_recovery_changes: Vec<RecoveryChange>,
+    /// What earlier kits attested. The attestation of a kit that is no longer in force counts only for these events
+    /// (ADR-0091). It is there exactly when [`Self::recovery_change`] is, also when it names no event, so nobody can
+    /// leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_attested: Option<EarlierAttested>,
     /// Every device ever registered. [`sign`] puts them in order of device ID.
     pub devices: Vec<DirectoryEntry>,
 }
@@ -137,6 +148,37 @@ pub struct RecoveryChange {
     pub previous: RecoveryPublic,
     /// The previous kit's signature over the organisation, the previous key and the new key.
     pub signature: Signature,
+}
+
+/// The take-overs and early deletions that earlier kits attested, on the word of the kit in force. Whoever saw two sheets
+/// of an earlier kit can attest any event with them, so that attestation alone says nothing any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierAttested {
+    /// The events, in order and each once.
+    pub events: Vec<EventId>,
+    /// The signature of the kit in force over the organisation and the events.
+    pub signature: Signature,
+}
+
+impl EarlierAttested {
+    /// The word of `kit` on the first [`MAX_EARLIER_ATTESTED`] of `events`.
+    pub fn by(kit: &RecoveryKey, org_id: OrgId, events: impl IntoIterator<Item = EventId>) -> Self {
+        let mut first = BTreeSet::new();
+        for event_id in events {
+            if first.len() < MAX_EARLIER_ATTESTED {
+                first.insert(event_id);
+            }
+        }
+        let events: Vec<EventId> = first.into_iter().collect();
+        Self { signature: kit.attest_earlier(org_id, &events), events }
+    }
+
+    fn holds(&self, org_id: OrgId, kit: &RecoveryPublic) -> bool {
+        self.events.len() <= MAX_EARLIER_ATTESTED
+            && self.events.is_sorted_by(|a, b| a < b)
+            && kit.attests_earlier(org_id, &self.events, &self.signature)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +219,11 @@ fn signed_message(directory: &Directory) -> Framed {
             vec![role, status],
         ]);
     }
+    // After the counted devices, and only when there is one, so a directory from before this field keeps its signature.
+    fields.extend(directory.earlier_attested.iter().map(|earlier| {
+        let events = earlier.events.iter().flat_map(|event_id| event_id.to_bytes());
+        earlier.signature.to_bytes().into_iter().chain(events).collect()
+    }));
     let fields: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
     Framed::new(SIGNATURE_DOMAIN, &fields)
 }
@@ -209,6 +256,16 @@ fn check(directory: &Directory, authority: &VerifyingKey) -> PortResult<()> {
     }
     if active().count() > Package::Extended.key_limit() {
         return Err(OVER_PACKAGE);
+    }
+    let listed = match &directory.earlier_attested {
+        Some(earlier) => {
+            directory.recovery_change.is_some() && earlier.holds(directory.org_id, &directory.recovery_public)
+        }
+        // Earlier changes with no last one would let a PC follow them and never miss the list.
+        None => directory.recovery_change.is_none() && directory.earlier_recovery_changes.is_empty(),
+    };
+    if !listed {
+        return Err(BAD_EARLIER_ATTESTED);
     }
     let mut authorities = active().filter(|entry| entry.role == Role::Authority);
     match (authorities.next(), authorities.next()) {
@@ -317,11 +374,19 @@ impl VerifiedDirectory {
         self.0.earlier_recovery_changes.iter().copied().chain(self.0.recovery_change).collect()
     }
 
-    /// Whether each recovery key from `held` to the one now listed attested the next.
-    pub(crate) fn follows_from(&self, held: &RecoveryPublic) -> bool {
+    /// What earlier kits attested, for the next directory to carry on.
+    pub const fn earlier_attested(&self) -> Option<&EarlierAttested> {
+        self.0.earlier_attested.as_ref()
+    }
+
+    /// Whether this directory carries on the recovery-key changes of `held`, and each recovery key from the one that
+    /// `held` lists to the one now listed attested the next.
+    pub(crate) fn follows_from(&self, held: &Self) -> bool {
         let changes = self.recovery_changes();
-        let Some(first) = changes.iter().rposition(|change| change.previous == *held) else { return false };
-        let missed = &changes[first..];
+        let Some(missed) = changes.strip_prefix(held.recovery_changes().as_slice()) else { return false };
+        if missed.first().is_none_or(|change| change.previous != held.recovery_public()) {
+            return false;
+        }
         let next = missed.iter().skip(1).map(|change| change.previous).chain([self.recovery_public()]);
         missed
             .iter()
@@ -368,8 +433,10 @@ impl Offices for VerifiedDirectory {
         self.0.devices.office(device_id)
     }
 
-    fn recovery(&self) -> Option<RecoveryPublic> {
-        Some(self.0.recovery_public)
+    fn attests(&self, event_id: EventId, attestation: &Attestation) -> bool {
+        let listed = || self.earlier_attested().is_some_and(|earlier| earlier.events.binary_search(&event_id).is_ok());
+        let by_an_earlier_kit = || self.recovery_changes().iter().any(|c| c.previous.attests(event_id, attestation));
+        self.0.recovery_public.attests(event_id, attestation) || (listed() && by_an_earlier_kit())
     }
 }
 
@@ -421,6 +488,7 @@ mod tests {
             recovery_public: RecoveryKey::generate(&entropy).unwrap().public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: vec![
                 entry(&authority, 1, Role::Authority),
                 entry(&bid_manager, 2, Role::BidManager),
@@ -603,6 +671,87 @@ mod tests {
         coup.devices[0].role = Role::DepartmentLead;
         coup.devices[2].role = Role::Authority;
         assert_eq!(org.verify(&Org::signed_unchecked(&coup, &org.lead)), Err(BAD_SIGNATURE));
+    }
+
+    /// Whoever saw two sheets of an earlier kit can attest any event with them. So those attestations count only for the
+    /// events that the kit in force vouches for, and the Authority's PC cannot add one.
+    #[test]
+    fn adr_0091_an_attestation_of_an_earlier_kit_counts_only_for_the_events_the_kit_in_force_lists() {
+        let mut org = org();
+        let [earlier, now, stranger] =
+            [104, 105, 106].map(|seed| RecoveryKey::generate(&SeededEntropy::new(seed)).unwrap());
+        let org_id = org.directory.org_id;
+        let (previous, public) = (earlier.public().unwrap(), now.public().unwrap());
+        org.directory.recovery_public = public;
+        org.directory.recovery_change =
+            Some(RecoveryChange { previous, signature: earlier.attest_key_change(org_id, &previous, &public) });
+        let names = |ns: &[u8]| -> BTreeSet<EventId> { ns.iter().map(|n| EventId::from_bytes([*n; 32])).collect() };
+        let event = |n: u8| EventId::from_bytes([n; 32]);
+
+        org.directory.earlier_attested = Some(EarlierAttested::by(&now, org_id, names(&[])));
+        let none = org.verify(&org.signed()).unwrap();
+        assert!(!none.attests(event(1), &earlier.attest(event(1))), "the list names no event");
+        org.directory.earlier_attested = Some(EarlierAttested::by(&now, org_id, names(&[3, 1])));
+        let listed = org.verify(&org.signed()).unwrap();
+        for (n, kit, counts, why) in [
+            (1, &earlier, true, "listed"),
+            (3, &earlier, true, "listed"),
+            (2, &earlier, false, "attested with sheets of the earlier kit after the change"),
+            (2, &now, true, "the kit in force needs no list"),
+            (1, &stranger, false, "a kit that was never in force"),
+        ] {
+            assert_eq!(listed.attests(event(n), &kit.attest(event(n))), counts, "{why}");
+        }
+        assert!(!listed.attests(event(1), &earlier.attest(event(3))), "the word on another event");
+
+        let too_many: Vec<EventId> = (0..=u16::try_from(MAX_EARLIER_ATTESTED).unwrap())
+            .map(|n| {
+                let mut name = [0; 32];
+                name[..2].copy_from_slice(&n.to_be_bytes());
+                EventId::from_bytes(name)
+            })
+            .collect();
+        let most: BTreeSet<EventId> = too_many.iter().skip(1).copied().collect();
+        let by_trust = most.iter().rev().chain(&most).copied().chain([event(0)]);
+        org.directory.earlier_attested = Some(EarlierAttested::by(&now, org_id, by_trust));
+        let kept = &org.directory.earlier_attested.as_ref().unwrap().events;
+        assert_eq!(kept, &most.into_iter().collect::<Vec<_>>(), "a full list leaves out what comes last");
+        assert!(org.signed().len() < MAX_DIRECTORY_BYTES * 3 / 4, "{}", org.signed().len());
+        let good = EarlierAttested::by(&now, org_id, names(&[1, 3]));
+        let unordered = [event(3), event(1)];
+        for (case, bad) in [
+            ("signed by the kit before", Some(EarlierAttested::by(&earlier, org_id, names(&[1])))),
+            ("for another organisation", Some(EarlierAttested::by(&now, id(72), names(&[1])))),
+            (
+                "an event was added",
+                Some(EarlierAttested { events: vec![event(1), event(2), event(3)], ..good.clone() }),
+            ),
+            (
+                "out of order",
+                Some(EarlierAttested { signature: now.attest_earlier(org_id, &unordered), events: unordered.into() }),
+            ),
+            ("too many", Some(EarlierAttested { signature: now.attest_earlier(org_id, &too_many), events: too_many })),
+            ("left out", None),
+        ] {
+            org.directory.earlier_attested = bad;
+            let refused = sign(&org.directory, &org.authority, Package::Core).map(|_| ());
+            assert_eq!(refused, Err(BAD_EARLIER_ATTESTED), "{case}");
+            let bytes = Org::signed_unchecked(&org.directory, &org.authority);
+            assert_eq!(org.verify(&bytes), Err(BAD_EARLIER_ATTESTED), "{case}");
+        }
+        org.directory.earlier_attested = Some(good);
+        let mut wire: Wire = serde_json::from_slice(&org.signed()).unwrap();
+        wire.directory.earlier_attested = None;
+        assert_eq!(org.verify(&serde_json::to_vec(&wire).unwrap()), Err(BAD_SIGNATURE), "the list was left out");
+        let last = org.directory.recovery_change.take();
+        let refused = sign(&org.directory, &org.authority, Package::Core).map(|_| ());
+        assert_eq!(refused, Err(BAD_EARLIER_ATTESTED), "a list without a change of the kit");
+        org.directory.earlier_attested = None;
+        org.directory.earlier_recovery_changes = last.into_iter().collect();
+        let refused = sign(&org.directory, &org.authority, Package::Core).map(|_| ());
+        assert_eq!(refused, Err(BAD_EARLIER_ATTESTED), "a change of the kit that is not named as the last one");
+        let bytes = Org::signed_unchecked(&org.directory, &org.authority);
+        assert_eq!(org.verify(&bytes), Err(BAD_EARLIER_ATTESTED), "nor does a PC take one");
     }
 
     #[test]

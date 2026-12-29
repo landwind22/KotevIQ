@@ -666,7 +666,11 @@ async fn set_aside_grant(
     let (device, _, _) = app.authenticate(&registry, &parts, body, 0).await?;
     let role = App::role(&registry, workpack_id, device.device_id)?;
     let may = match name {
-        ObjectName::KeyGrant { device_id, .. } => device_id == device.device_id,
+        // The Authority's PC takes out what is left of a PC that the registry no longer lists here (ADR-0086).
+        ObjectName::KeyGrant { device_id, .. } => {
+            device_id == device.device_id
+                || role == Role::Authority && App::role(&registry, workpack_id, device_id).is_err()
+        }
         // Nobody holds the recovery key day to day, so its grant follows a change of the kit through the PC that
         // writes it (ADR-0085).
         ObjectName::RecoveryGrant { .. } => role == Role::Authority,

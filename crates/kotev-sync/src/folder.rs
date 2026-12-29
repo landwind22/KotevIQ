@@ -11,7 +11,6 @@
 //! same way first, and a listing passes over a folder that something else replaced.
 //! A path is built only from the Work Pack ID and an [`ObjectName`], never from a listed name.
 
-use std::ffi::OsStr;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
 use std::fs::{self, File, FileType};
@@ -44,8 +43,11 @@ pub const NOT_PLAIN: PortError =
 /// write it. The shared folder itself answers, so this is not an outage.
 pub const NO_ACCESS: PortError = PortError::new(PortErrorKind::Denied, "work pack folder refuses this pc");
 
-/// The three subfolders of a Work Pack, one per kind of object.
-const KIND_DIRS: [&str; 4] = ["directory", "events", "keys", "objects"];
+/// How the name of a file starts while a put writes it.
+const TEMP_PREFIX: &str = ".kotev-";
+/// The subfolders of a Work Pack, one per kind of object.
+const KIND_DIRS: [&str; 4] = ["directory", "events", KEYS_DIR, "objects"];
+const KEYS_DIR: &str = "keys";
 
 /// A Work Pack stored in a shared folder.
 #[derive(Debug, Clone)]
@@ -82,6 +84,24 @@ impl FolderTransport {
         }
         let path = dir.join(file);
         Ok((dir, path))
+    }
+
+    /// Whether anything at all lies where the Work Pack keeps its sealed keys.
+    pub fn has_key_files(&self, workpack_id: WorkpackId) -> bool {
+        fs::read_dir(self.root.join(workpack_id.to_string()).join(KEYS_DIR))
+            .is_ok_and(|mut files| files.next().is_some())
+    }
+
+    /// Deletes everything among the sealed keys that no listing shows: what was set aside, what a put left under a
+    /// temporary name when it was cut short, and the copies that a sync client made under names of its own. A file that
+    /// another program holds open keeps none of the others here.
+    pub fn destroy_unlisted_keys(&self, workpack_id: WorkpackId) -> PortResult<()> {
+        check_root(&self.root)?;
+        let unlisted = |file: Option<&str>| !is_listed_key(file);
+        match delete_files(&self.root.join(workpack_id.to_string()), KEYS_DIR, unlisted) {
+            Err(e) if e == OBJECT_MISSING || e == NOT_PLAIN => Ok(()),
+            outcome => outcome,
+        }
     }
 
     /// The last name of `name`, which is the file inside its kind folder.
@@ -174,31 +194,23 @@ impl Transport for FolderTransport {
     /// repeats it.
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         let (dir, path) = self.locate(workpack_id, name, false)?;
-        let delete = |path: &Path| match fs::remove_file(path) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(inside(&e)),
-            _ => Ok(()),
-        };
         let _turn = lock_replacing();
-        let copy_of = set_aside_prefix(name)?;
-        for entry in fs::read_dir(&dir).map_err(|e| inside(&e))? {
-            let left = entry.map_err(|e| inside(&e))?;
-            let file = left.file_name();
-            let is_copy = is_temp_name(&file) || file.to_str().is_some_and(|file| file.starts_with(&copy_of));
-            // Nothing here makes a folder under such a name, and one that somebody planted must not stop a change of kit.
-            if is_copy && !left.file_type().map_err(|e| inside(&e))?.is_dir() {
-                delete(&left.path())?;
-            }
-        }
+        let copies = set_aside_prefix(name)?;
+        let (kind, _) = name.as_str().split_once('/').ok_or(NOT_PLAIN)?;
+        let is_copy =
+            |file: Option<&str>| file.is_some_and(|file| file.starts_with(&copies) || file.starts_with(TEMP_PREFIX));
+        delete_files(&self.root.join(workpack_id.to_string()), kind, is_copy)?;
         match read_bounded(&path, limit(name)) {
             Err(e) if e == OBJECT_MISSING => Ok(()),
             Ok(stored) if stored != seen => Ok(()),
-            read => read.and_then(|_| delete(&path)),
+            read => read.and_then(|_| remove_in(&dir, Self::file_name(name)?)),
         }
     }
 }
 
-/// Held while an object is compared and taken out, and while a put writes its file and gives it a name. A folder has no single step for the
-/// first, and two syncs of this PC can overlap: one would take out what the other had just put there.
+/// Held while an object is compared and taken out, and while a put writes its file and gives it a name. A folder has
+/// no single step for the first, and two syncs of this PC can overlap: one would take out what the other had just put
+/// there.
 static REPLACING: Mutex<()> = Mutex::new(());
 
 fn lock_replacing() -> MutexGuard<'static, ()> {
@@ -208,6 +220,65 @@ fn lock_replacing() -> MutexGuard<'static, ()> {
 /// How the names begin under which the bytes that were set aside from `name` lie.
 fn set_aside_prefix(name: &ObjectName) -> PortResult<String> {
     Ok(format!(".set-aside.{}.", FolderTransport::file_name(name)?))
+}
+
+/// Whether a listing shows a file of this name among the sealed keys.
+fn is_listed_key(file: Option<&str>) -> bool {
+    file.is_some_and(|file| ObjectName::parse(&format!("{KEYS_DIR}/{file}")).is_some())
+}
+
+/// Deletes each file whose name `goes`, in the folder of one kind. It lists and deletes in one folder that stays open,
+/// reached without following a link: a folder that somebody swaps for a link after a check would cost this PC the files
+/// that the link points to. Nothing here makes a folder under such a name, and one that somebody planted must not stop a
+/// change of kit, so it is passed over.
+#[cfg(unix)]
+fn delete_files(pack: &Path, kind: &str, goes: impl Fn(Option<&str>) -> bool) -> PortResult<()> {
+    use rustix::fs::{Dir, FileType, Mode, openat};
+    let refused = |error| map_open(error, NO_ACCESS);
+    let folder = openat(open_dir_nofollow(pack)?, kind, FOLDER, Mode::empty()).map_err(refused)?;
+    let mut outcome = Ok(());
+    for entry in Dir::read_from(&folder).map_err(refused)? {
+        let entry = entry.map_err(refused)?;
+        if entry.file_type() != FileType::Directory && goes(entry.file_name().to_str().ok()) {
+            outcome = outcome.and(unlink_in(&folder, entry.file_name()));
+        }
+    }
+    outcome
+}
+
+/// The same on Windows, where a folder that is held open without `FILE_SHARE_DELETE` cannot be renamed or deleted, so
+/// nothing takes its place before the last deletion.
+#[cfg(not(unix))]
+fn delete_files(pack: &Path, kind: &str, goes: impl Fn(Option<&str>) -> bool) -> PortResult<()> {
+    let dir = pack.join(kind);
+    let _held = (hold_dir(pack)?, hold_dir(&dir)?);
+    let mut outcome = Ok(());
+    for entry in fs::read_dir(&dir).map_err(|e| inside(&e))? {
+        let entry = entry.map_err(|e| inside(&e))?;
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) && goes(entry.file_name().to_str()) {
+            outcome = outcome.and(match fs::remove_file(entry.path()) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(inside(&e)),
+                _ => Ok(()),
+            });
+        }
+    }
+    outcome
+}
+
+/// Opens a folder itself and never what a link or a junction in its place points to.
+#[cfg(not(unix))]
+fn hold_dir(dir: &Path) -> PortResult<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .map_err(|e| if e.kind() == ErrorKind::NotFound { OBJECT_MISSING } else { inside(&e) })?;
+    if held.metadata().map_err(|e| inside(&e))?.is_dir() { Ok(held) } else { Err(NOT_PLAIN) }
 }
 
 /// The largest file of each kind this build reads. Key grants are small JSON, bounded like envelopes.
@@ -325,12 +396,17 @@ fn write_new_in(dir: &Path, name: &str, bytes: &[u8]) -> PortResult<()> {
     }
 }
 
+/// Opens a folder, and fails on a link in its place.
+#[cfg(unix)]
+const FOLDER: rustix::fs::OFlags = {
+    use rustix::fs::OFlags;
+    OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC)
+};
+
 #[cfg(unix)]
 fn open_dir_nofollow(dir: &Path) -> PortResult<File> {
-    use rustix::fs::{Mode, OFlags, open};
-    open(dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
-        .map(File::from)
-        .map_err(|error| map_open(error, NO_ACCESS))
+    use rustix::fs::{Mode, open};
+    open(dir, FOLDER, Mode::empty()).map(File::from).map_err(|error| map_open(error, NO_ACCESS))
 }
 
 #[cfg(unix)]
@@ -374,20 +450,24 @@ fn link_in(dir: &Path, from: &str, to: &str) -> PortResult<()> {
 fn remove_in(dir: &Path, name: &str) -> PortResult<()> {
     #[cfg(unix)]
     {
-        use rustix::fs::{AtFlags, unlinkat};
-        let folder = open_dir_nofollow(dir)?;
-        match unlinkat(&folder, name, AtFlags::empty()) {
-            Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
-            Err(_) => Err(FOLDER_UNAVAILABLE),
-        }
+        unlink_in(open_dir_nofollow(dir)?, name)
     }
     #[cfg(not(unix))]
     {
         match fs::remove_file(dir.join(name)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(FOLDER_UNAVAILABLE),
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(inside(&e)),
+            _ => Ok(()),
         }
+    }
+}
+
+/// Deletes a file or a link in an open folder. A folder of that name stays.
+#[cfg(unix)]
+fn unlink_in(folder: impl std::os::fd::AsFd, name: impl rustix::path::Arg) -> PortResult<()> {
+    use rustix::io::Errno;
+    match rustix::fs::unlinkat(folder, name, rustix::fs::AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT | Errno::ISDIR) => Ok(()),
+        Err(error) => Err(map_open(error, NO_ACCESS)),
     }
 }
 
@@ -397,11 +477,7 @@ fn remove_in(dir: &Path, name: &str) -> PortResult<()> {
 fn temp_name() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-    format!(".kotev-{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
-}
-
-fn is_temp_name(file: &OsStr) -> bool {
-    file.to_str().is_some_and(|file| file.starts_with(".kotev-"))
+    format!("{TEMP_PREFIX}{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
 #[cfg(test)]

@@ -1,0 +1,108 @@
+//! The team's Work Pack on the hosted service, over a real socket.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use common::{Team, tender};
+use kotev_domain::ids::{DeviceId, WorkpackId};
+use kotev_testkit::fixtures::ts;
+use kotev_workpack_api::{App, MemoryStore, ObjectName, Store as _, router};
+use tokio::runtime::Runtime;
+
+/// The service with a registry file that the operator can change.
+struct Service {
+    registry: PathBuf,
+    store: Arc<MemoryStore>,
+    now: Arc<AtomicU64>,
+    _runtime: Runtime,
+}
+
+impl Service {
+    /// Starts the service and points every PC of the team at it.
+    fn of(team: &mut Team) -> Self {
+        let registry = team.root.path().join("registry.json");
+        std::fs::write(&registry, r#"{"devices":[],"workpacks":[]}"#).unwrap();
+        let (store, now) = (Arc::new(MemoryStore::new()), Arc::new(AtomicU64::new(0)));
+        let clock = Arc::clone(&now);
+        let app =
+            App::with_registry_file(registry.clone(), store.clone(), Arc::new(move || clock.load(Ordering::Relaxed)))
+                .unwrap();
+        let runtime = Runtime::new().unwrap();
+        let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        runtime.spawn(axum::serve(listener, router(app)).into_future());
+        for pc in team.pcs_mut() {
+            let settings = serde_json::json!({ "workpack_dir": pc.workpack_dir, "workpack_url": url });
+            std::fs::write(pc.data_dir.join("settings.json"), settings.to_string()).unwrap();
+            pc.restart();
+        }
+        Self { registry, store, now, _runtime: runtime }
+    }
+
+    /// The operator lists these PCs for the tender, with the Authority's PC.
+    fn list(&self, team: &Team, workpack_id: WorkpackId, team_devices: &[DeviceId]) {
+        let devices: Vec<_> = team.pcs().iter().map(|pc| pc.app().device_public().unwrap()).collect();
+        let registry = serde_json::json!({ "devices": devices, "workpacks": [{
+            "workpack_id": workpack_id,
+            "authority_device_id": team.authority.app().device_id(),
+            "team_device_ids": team_devices,
+        }]});
+        std::fs::write(&self.registry, registry.to_string()).unwrap();
+    }
+
+    fn set_clocks(&self, team: &Team, at: &str) {
+        team.set_clocks(at);
+        self.now.store(u64::try_from(ts(at).get()).unwrap(), Ordering::Relaxed);
+    }
+
+    fn sealed_keys(&self, workpack_id: WorkpackId) -> Vec<ObjectName> {
+        let entries = self.store.index(workpack_id, None, usize::MAX).unwrap();
+        let is_key = |name: &ObjectName| matches!(name, ObjectName::KeyGrant { .. } | ObjectName::RecoveryGrant { .. });
+        entries.into_iter().map(|entry| entry.name).filter(is_key).collect()
+    }
+}
+
+/// One PC never joined the tender, and the service keeps its grant for it. The Authority's PC goes on asking until the
+/// operator takes that PC off the tender. A sealed key that a restore of the service brings back goes at the next start.
+#[test]
+fn fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service() {
+    let mut team = Team::enrolled();
+    let service = Service::of(&mut team);
+    service.set_clocks(&team, "2027-02-01T09:00:00Z");
+    let [authority, bid_manager, hse, finance] = team.pcs().map(|pc| pc.app().device_id());
+    let workpack_id = team.bid_manager.app().open_work_pack(tender(authority)).unwrap();
+    service.list(&team, workpack_id, &[bid_manager, hse, finance]);
+    team.bid_manager.app().sync().unwrap();
+    team.authority.app().join_work_pack(workpack_id).unwrap();
+    team.finance_lead.app().join_work_pack(workpack_id).unwrap();
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    assert_eq!(service.sealed_keys(workpack_id).len(), 5, "four PCs and the recovery kit");
+    let of_the_kit = ObjectName::RecoveryGrant { epoch: 1 };
+    let for_the_kit = service.store.get(workpack_id, of_the_kit).unwrap().unwrap();
+
+    team.authority.app().request_early_shred(workpack_id, &team.kit[2], &team.kit[0]).unwrap();
+    for pc in [&team.bid_manager, &team.finance_lead, &team.authority] {
+        pc.app().sync().unwrap();
+        assert!(!pc.app().holds_key(workpack_id, 1).unwrap(), "{:?}", pc.role);
+    }
+    let never_joined = ObjectName::KeyGrant { epoch: 1, device_id: hse };
+    assert_eq!(service.sealed_keys(workpack_id), [never_joined], "the service keeps it for a PC that it lists");
+    let looks_after_it = |pc: &common::Pc| pc.app().workpacks().unwrap().contains(&workpack_id);
+    assert!(looks_after_it(&team.authority), "so the Authority's PC goes on");
+
+    service.list(&team, workpack_id, &[bid_manager, finance]);
+    team.authority.app().sync().unwrap();
+    assert_eq!(service.sealed_keys(workpack_id), []);
+    assert!(!looks_after_it(&team.authority));
+
+    let now = service.now.load(Ordering::Relaxed);
+    service.store.put(workpack_id, of_the_kit, &for_the_kit, now).unwrap();
+    team.authority.restart();
+    team.authority.app().sync().unwrap();
+    assert_eq!(service.sealed_keys(workpack_id), [], "a restore of the service brought a key back");
+}

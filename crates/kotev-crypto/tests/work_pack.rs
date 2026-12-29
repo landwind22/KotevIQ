@@ -382,6 +382,7 @@ fn directory_without_the_finance_lead(org: &Org) -> VerifiedDirectory {
         recovery_public: RecoveryKey::generate(&org.entropy).unwrap().public().unwrap(),
         recovery_change: None,
         earlier_recovery_changes: Vec::new(),
+        earlier_attested: None,
         devices: vec![
             entry(world.authority, Role::Authority, DeviceStatus::Active),
             entry(world.bid_manager, Role::BidManager, DeviceStatus::Active),

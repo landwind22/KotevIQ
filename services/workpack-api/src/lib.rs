@@ -11,7 +11,7 @@
 //! | `PUT`, `GET /v1/workpacks/{workpack_id}/events/{event_id}` | one sync envelope, at most 8 MiB |
 //! | `PUT`, `GET /v1/workpacks/{workpack_id}/objects/{version_id}` | one sealed section version, at most 128 MiB |
 //! | `PUT`, `GET /v1/workpacks/{workpack_id}/keys/{epoch}/{device_id or recovery}` | one key grant, at most 8 KiB, signed for exactly that slot by a device that may grant its epoch: the Authority's device, or for epoch 1 the PC that created the Work Pack until its creation event is stored |
-//! | `DELETE /v1/workpacks/{workpack_id}/keys/{epoch}/{device_id}?seen={sha256}` | sets aside the grant in the requesting device's own slot, while the slot holds the bytes whose SHA-256 is `seen`; `204` whether or not anything was there |
+//! | `DELETE /v1/workpacks/{workpack_id}/keys/{epoch}/{device_id or recovery}?seen={sha256}` | takes out the grant in the requesting device's own slot, or for the Authority's device that of the recovery kit or of a device that the Work Pack does not list, while the slot holds the bytes whose SHA-256 is `seen`; `204` whether or not anything was there |
 //! | `PUT`, `GET /v1/workpacks/{workpack_id}/directory/{serial}` | one serial of the signed device directory, at most 64 KiB, signed by the Authority's device under that serial; any member may `PUT` it |
 //! | `GET /v1/workpacks/{workpack_id}/index?after={cursor}` | the stored names, oldest first, in pages |
 //! | `DELETE /v1/workpacks/{workpack_id}` | early deletion (FR-88), by the Authority's device only |
@@ -20,13 +20,13 @@
 //!
 //! Objects are immutable: `201` when created, `200` when the same bytes are already stored,
 //! `409` when other bytes are. The one exception is a key grant, which the device it is sealed to
-//! may set aside. Every request except `/healthz` and `/metrics` is signed by a registered device
+//! or the Authority's device may take out. Every request except `/healthz` and `/metrics` is signed by a registered device
 //! ([`auth`]). The devices of each Work Pack come from a hot-reloading [`RegistrySource`] file.
 //!
 //! Refusals: `400` malformed path or query, or an envelope, grant or directory that does not
 //! verify for its path, or a set-aside without one `seen`; `401` unauthenticated; `403` not a
-//! member, a grant signed by a device that may not grant its epoch, a set-aside of anything but
-//! the device's own key grant, or not the Authority's device for a delete; `404` nothing stored;
+//! member, a grant signed by a device that may not grant its epoch, a `DELETE` of anything
+//! but a grant that the device may take out, or not the Authority's device for a delete; `404` nothing stored;
 //! `408` past [`api::REQUEST_TIMEOUT`]; `410` a `PUT` into a deleted Work Pack; `413` over the size
 //! limit; `429` over the device's rate; `503` busy. Each body is `{"error":"<kind>"}` and nothing
 //! else.

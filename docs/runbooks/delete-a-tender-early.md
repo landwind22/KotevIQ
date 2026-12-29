@@ -2,8 +2,8 @@
 
 Use this guide when the client asks for a tender's Work Pack to be deleted at once (FR-88), before
 the retention period after its close has run out. At the end the tender's keys are destroyed on
-every PC, every PC has purged it, and only a tombstone with the Work Pack's name and the time
-remains.
+every PC and in the Work Pack, every PC has purged it, and only a tombstone with the Work Pack's name
+and the time remains.
 
 An early deletion cannot be undone. It needs two of the three people who hold a share of the
 recovery kit, so that no single person and no stolen PC can delete a tender
@@ -53,3 +53,28 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
 - On each PC, the tender is gone from the list and the app shows its tombstone.
 - No PC holds a key of the tender any more.
 - If a PC still shows the tender, it has not synced since the request. Sync it.
+- With a shared folder, the `keys` folder of the tender is empty once every PC has synced
+  (`fr_23_fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_in_the_folder`). Each file there opens the tender for one
+  PC. A file that stays belongs to a PC that has not synced. If that PC will not come back, mark it as no longer used on
+  the Organisation screen and sync the Authority's PC.
+- With the hosted service, ask the operator which files the tender still has under `keys`. One of a PC that never opened
+  the tender stays. The operator takes that PC off the tender in the registry, and the next sync of the Authority's PC
+  takes the file out
+  (`fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service`).
+- A PC that was away during the deletion and a later change of the recovery kit still deletes the tender at its next sync
+  (`fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes`). One case is left. With the hosted
+  service, a new Authority PC does not know of a tender that the lost one deleted before. If the kit is then changed, a PC
+  that was away all that time keeps the tender. Delete the local data of that PC and set it up again
+  ([ADR-0091](../adr/ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md)).
+
+## Delete the copies that KotevIQ cannot reach
+
+Ask your IT team to delete the tender's folder from each of these, or to say when it runs out by itself:
+
+- the recycle bin and the version history of the shared folder, for example in SharePoint or OneDrive;
+- backups of the shared folder, or of the hosted service's store;
+- backups of each PC.
+
+Such a copy can hold a sealed key next to the encrypted files. Whoever also has a PC of the team from that time, or two
+sheets of the recovery kit, can open it
+([ADR-0086](../adr/ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md)).

@@ -241,7 +241,46 @@ fn append_event(conn: &Connection, event: &RecordedEvent, held_at: UtcMillis) ->
         )
         .map_err(db("take an attested copy"))?;
     }
+    if event.attested() {
+        note_attested(conn, event.meta.event_id, true)?;
+    }
     Ok(added == 1)
+}
+
+fn note_attested(conn: &Connection, event_id: EventId, opened: bool) -> PortResult<()> {
+    conn.execute(
+        "INSERT INTO attested_event (event_id, opened) VALUES (?1, ?2)
+         ON CONFLICT (event_id) DO UPDATE SET opened = max(opened, excluded.opened)",
+        (event_id.to_string(), opened),
+    )
+    .map_err(db("note an attested event"))
+    .map(|_| ())
+}
+
+impl Store {
+    /// Remembers events that the recovery kit attested and that this PC cannot open.
+    pub fn note_attested(&self, events: &BTreeSet<EventId>) -> PortResult<()> {
+        self.with_conn(|conn| events.iter().try_for_each(|event_id| note_attested(conn, *event_id, false)))
+    }
+
+    /// The events that a recovery kit of the organisation attested, the newest first, also those of deleted tenders:
+    /// the ones that this PC `opened`, or the others.
+    pub fn attested_events(&self, opened: bool, limit: usize) -> PortResult<Vec<EventId>> {
+        self.with_conn(|conn| {
+            let failed = "list the attested events";
+            let mut stmt = conn
+                .prepare_cached("SELECT event_id FROM attested_event WHERE opened = ?1 ORDER BY seq DESC LIMIT ?2")
+                .map_err(db(failed))?;
+            let rows = stmt
+                .query_map((opened, i64::try_from(limit).unwrap_or(i64::MAX)), |row| row.get::<_, String>(0))
+                .map_err(db(failed))?;
+            rows.map(|id| {
+                let id = id.map_err(db(failed))?;
+                id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "attested event row"))
+            })
+            .collect()
+        })
+    }
 }
 
 fn parse_event(json: &str) -> PortResult<RecordedEvent> {

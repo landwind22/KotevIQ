@@ -230,6 +230,7 @@ impl Team {
             recovery_public: recovery.public().unwrap(),
             recovery_change: None,
             earlier_recovery_changes: Vec::new(),
+            earlier_attested: None,
             devices: [&authority, &bid_manager, &hse_lead, &finance_lead]
                 .iter()
                 .map(|pc| DirectoryEntry {
