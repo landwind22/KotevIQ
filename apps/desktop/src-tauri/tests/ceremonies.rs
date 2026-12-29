@@ -328,7 +328,6 @@ fn uc_13_a_tender_waits_while_the_folder_holds_a_grant_that_the_pc_cannot_move()
 
 /// After a restore this PC can hold a later key and its own grant of it, but not the event that names it. Once that
 /// grant is deleted, only this PC's own note tells the next sync that a grant for the new kit is still to be written.
-#[cfg(unix)]
 #[test]
 fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_after_deleting_the_old_one() {
     let mut team = Team::enrolled();
@@ -352,14 +351,15 @@ fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_
     team.authority.restart();
     team.authority.store().store(&key).unwrap();
 
-    // Nothing can be deleted for now.
-    let may_write = |mode| {
-        std::fs::set_permissions(pack.join("keys"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    };
-    may_write(0o500);
+    // This PC holds a wrong first key for a while, so the tender goes on waiting after its later grant has moved.
+    let (vault, first) = (team.authority.store(), ContentKeyId { workpack_id: wp, epoch: 1 });
+    let right = vault.load(first).unwrap().unwrap();
+    vault.delete(first).unwrap();
+    vault.store(&ContentKey::from_keystore_bytes(first, &[9; 32])).unwrap();
     let (kit, every_tender) = change_kit(&team);
-    may_write(0o700);
     assert!(!every_tender);
+    vault.delete(first).unwrap();
+    vault.store(&right).unwrap();
     // Now as if the PC had stopped right after the deletion.
     std::fs::remove_file(pack.join("keys").join("2-recovery.json")).unwrap();
     team.authority.restart();
