@@ -81,7 +81,7 @@ describe("the Rust core's committed replies", () => {
     const desk = AuthorityDesk.parse(authorityDesk);
     expect(desk.readiness.blocked).toBe(true);
     const hse = desk.readiness.sections.find((s) => s.section_id === mySection.section.section_id);
-    expect(hse).toMatchObject({ score: { basis_points: 8333, band: "intermediate" }, gate_open: 1 });
+    expect(hse).toMatchObject({ score: { basis_points: 8333, band: "go" }, gate_open: 1 });
   });
 
   it("c_05_gives_the_lead_the_same_score_lines_the_desk_shows_for_their_section", () => {

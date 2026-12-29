@@ -62,7 +62,7 @@ describe("the bindings contract", () => {
     await expect(api.session()).resolves.toMatchObject({ role: "department_lead" });
     await expect(api.syncStatus()).resolves.toMatchObject({ online: true });
     const desk = await apiFor(sampleWorld()).authorityDesk({ tenderId });
-    expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 6470, band: "intermediate" } });
+    expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 6470, band: "go" } });
     await expect(api.mySection({ tenderId, sectionId: null })).resolves.toMatchObject({
       section: { department: "hse" },
     });
@@ -72,7 +72,7 @@ describe("the bindings contract", () => {
     const world = sampleWorld();
     const qaqc = world.desk.readiness.sections[0];
     if (!qaqc) throw new Error("fixture changed");
-    qaqc.basis_points = 8_999;
+    qaqc.others_basis_points = 7_999;
     qaqc.band = "go";
     const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
     expect(error.issues.map((i) => i.message)).toEqual(["section band disagrees with its score"]);

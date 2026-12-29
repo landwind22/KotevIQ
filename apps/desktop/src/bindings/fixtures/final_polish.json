@@ -8,11 +8,11 @@
   "open_doubts": 0,
   "overall_basis_points": 5000,
   "others_basis_points": 6666,
-  "overall_band": "no_go",
+  "overall_band": "intermediate",
   "ready": false,
   "rule": {
-    "kind": "overall",
-    "at_least_bp": 9000
+    "kind": "others",
+    "at_least_bp": 8000
   },
   "not_in_tender": [],
   "suggestions": [

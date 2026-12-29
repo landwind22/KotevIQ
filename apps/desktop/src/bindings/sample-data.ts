@@ -613,17 +613,17 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       },
     ],
     trend: [
-      { at: ms("2027-02-05T10:00:00Z"), basis_points: 1850, gate_open: 3, label: "Extraction complete" },
-      { at: ms("2027-02-12T15:30:00Z"), basis_points: 4120, gate_open: 3, label: "Core Technical draft" },
-      { at: ms("2027-02-19T14:00:00Z"), basis_points: 5880, gate_open: 2, label: "QA/QC and Core published" },
-      { at: ms("2027-02-26T08:55:00Z"), basis_points: 6470, gate_open: 2, label: "Latest Compliance Rail pass" },
+      { at: ms("2027-02-05T10:00:00Z"), basis_points: 2500, gate_open: 3, label: "Extraction complete" },
+      { at: ms("2027-02-12T15:30:00Z"), basis_points: 5410, gate_open: 3, label: "Core Technical draft" },
+      { at: ms("2027-02-19T14:00:00Z"), basis_points: 7500, gate_open: 2, label: "QA/QC and Core published" },
+      { at: ms("2027-02-26T08:55:00Z"), basis_points: 8333, gate_open: 2, label: "Latest Compliance Rail pass" },
     ],
     deadline_changes: [],
     forecast: {
       snapshots_used: 4,
-      velocity_bp_per_day: 215,
-      projected_bp_at_deadline: 9050,
-      estimated_days_to_go: 16,
+      velocity_bp_per_day: 280,
+      projected_bp_at_deadline: 10_000,
+      estimated_days_to_go: null,
       risk: "at_risk",
     },
     bid_advisory: {
@@ -638,7 +638,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       historical_win_ci_high_bp: null,
       dimensions: [
         { code: "gate_compliance", status: "critical", value_bp: null, detail_count: 2 },
-        { code: "readiness_score", status: "caution", value_bp: 6470, detail_count: 9_000 },
+        { code: "readiness_score", status: "strong", value_bp: 8333, detail_count: 8_000 },
         { code: "schedule_margin", status: "caution", value_bp: null, detail_count: 12 },
         { code: "evidence_freshness", status: "critical", value_bp: null, detail_count: 1 },
         { code: "historical_win_rate", status: "insufficient_data", value_bp: null, detail_count: 1 },
@@ -679,10 +679,10 @@ export function sampleFinalPolish(
     open_gates: 2,
     open_doubts: 0,
     overall_basis_points: 6470,
-    others_basis_points: null,
-    overall_band: "intermediate",
+    others_basis_points: 8333,
+    overall_band: "go",
     ready: false,
-    rule: { kind: "overall", at_least_bp: 9_000 },
+    rule: { kind: "others", at_least_bp: 8_000 },
     not_in_tender: [],
     suggestions: [
       {

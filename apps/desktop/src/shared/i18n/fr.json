@@ -59,7 +59,7 @@
     "persona": "Clé connectée",
     "reset": "Réinitialiser",
     "scenarios": {
-      "active_blocked": "1. Offre active — NON CONFORME (2 conditions, 64 %)",
+      "active_blocked": "1. Offre active — NON CONFORME (2 conditions, 83 %)",
       "final_24h_critical": "2. Dernières 24 h critique + Hors ligne + Décalage (N-19)",
       "post_addendum": "3. Après additif 1 (Finances actif, clauses remplacées)",
       "ready_go": "4. Prêt à diffuser — GO (100 %, 0 condition)"
@@ -381,6 +381,7 @@
     "forecastProjected": "Projection à l’échéance",
     "forecastDaysToGo": "Jours estimés avant GO",
     "forecastInsufficient": "La prévision commence après 3 relevés du score. Il y en a {{n}} pour l’instant.",
+    "forecastGates": "Le score suffit aux règles de cette offre. Les conditions obligatoires ouvertes la retiennent encore, et personne ne peut en calculer la date.",
     "forecastRisk": {
       "on_track": "En bonne voie pour GO",
       "at_risk": "À risque avant l’échéance",

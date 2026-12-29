@@ -580,12 +580,13 @@ impl App {
             let previous = &snapshots[snapshots.len() - 2];
             let latest = &snapshots[snapshots.len() - 1];
             if previous.band != latest.band {
+                let held = if latest.blocked { ", and mandatory gates still hold the bid" } else { "" };
                 let alert = InAppAlert {
                     alert_id: self.ids.next(),
                     tender_id: Some(workpack_id),
                     code: "N-06".to_owned(),
                     recipient_key: None,
-                    summary: format!("From {} to {}", band_words(previous.band), band_words(latest.band)),
+                    summary: format!("From {} to {}{held}", band_words(previous.band), band_words(latest.band)),
                     created_at: now,
                     acknowledged_at: None,
                     dedupe_key: format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),

@@ -24,7 +24,7 @@ describe("Readiness detail screen", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Readiness detail" })).toBeTruthy();
     expect(
       screen.getByRole("img", {
-        name: /Score of all requirements over time/,
+        name: /Score without the gates over time/,
       }),
     ).toBeTruthy();
     const matrix = screen.getByRole("region", { name: "Requirements of every department" });

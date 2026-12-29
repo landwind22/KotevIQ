@@ -561,7 +561,7 @@ export function sampleWorld(): MemoryWorld {
     ]),
     section(s.legal, "legal_hr_national_content", k.legal, "drafting"),
   ];
-  const rule = { kind: "overall" as const, at_least_bp: 9_000 };
+  const rule = { kind: "others" as const, at_least_bp: 8_000 };
   const desk: WireDesk = {
     tender: theTender,
     readiness: {

@@ -619,9 +619,11 @@ fn n_06_a_readiness_band_change_notifies_the_authority() {
     let met: Vec<_> = requirements_of(&team.hse_lead, hse_section()).iter().map(|r| r.req_id).collect();
     answer(&team.hse_lead, wp, hse_section(), "HSE plan", &met);
     team.sync_all();
-    let after = team.authority.app().authority_desk(wp).unwrap().readiness.band;
-    assert_ne!(before, after, "meeting every HSE requirement must move a band");
-    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-06"));
+    let after = team.authority.app().authority_desk(wp).unwrap().readiness;
+    assert_ne!(before, after.band, "meeting every HSE requirement must move a band");
+    let overview = team.authority.app().operations_overview(wp).unwrap();
+    let alert = overview.in_app_alerts.iter().find(|alert| alert.code == "N-06").expect("a change of band raises N-06");
+    assert_eq!(alert.summary.ends_with("mandatory gates still hold the bid"), after.blocked, "{}", alert.summary);
 }
 
 #[test]

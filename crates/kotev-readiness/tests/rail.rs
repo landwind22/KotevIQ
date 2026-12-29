@@ -120,10 +120,10 @@ fn c_04_readiness_falls_when_a_certificate_expires() {
     w.answer(w.hse_lead, w.hse_section, vec![entry]).unwrap();
 
     let valid = rail(&w, "2027-02-01T09:00:00Z");
-    assert_eq!((valid.band, valid.blocked), (Some(Band::Go), false));
+    assert_eq!((valid.score.all.basis_points(), valid.blocked, valid.is_ready()), (Some(10_000), false, true));
 
     let expired = rail(&w, "2027-02-02T09:00:00Z");
-    assert_eq!((expired.band, expired.blocked), (Some(Band::NoGo), true));
+    assert_eq!((expired.score.all.basis_points(), expired.blocked, expired.is_ready()), (Some(0), true, false));
     assert_eq!(expired.sections[0].lines[0].reason, ScoreReason::MetButEvidenceExpired);
 }
 
@@ -189,17 +189,18 @@ fn fr_95_the_authority_chooses_the_rule_and_the_gates_stand_under_either() {
     // Four of the five others are met: 80%. With the open gate, four of six: 66%.
     answer_hse(&mut w, reqs[..4].iter().map(|req| (*req, Met, true)).collect());
     let at = "2027-01-11T09:00:00Z";
-    let standard = rail(&w, at);
-    assert_eq!((standard.band, standard.score.all.basis_points()), (Some(Band::Intermediate), Some(6_666)));
+    set_rules(&mut w, ReleaseRule::Overall(Threshold::new(8_000).unwrap()), &[]);
+    let whole = rail(&w, at);
+    assert_eq!((whole.band, whole.score.all.basis_points()), (Some(Band::Intermediate), Some(6_666)));
 
-    set_rules(&mut w, ReleaseRule::Others(Threshold::new(8_000).unwrap()), &[]);
+    set_rules(&mut w, ReleaseRule::default(), &[]);
     let others = rail(&w, at);
     assert_eq!((others.band, others.score.others.basis_points()), (Some(Band::Go), Some(8_000)));
     assert!(others.blocked && !others.is_ready(), "the open gate holds the bid whatever the others score");
 
     answer_hse(&mut w, reqs.iter().take(4).chain(reqs.last()).map(|req| (*req, Met, true)).collect());
     assert!(rail(&w, at).is_ready(), "every gate closed, and the others at 80%");
-    set_rules(&mut w, ReleaseRule::default(), &[]);
+    set_rules(&mut w, ReleaseRule::Overall(Threshold::new(9_000).unwrap()), &[]);
     let overall = rail(&w, at);
     assert_eq!(overall.score.all.basis_points(), Some(8_333));
     assert!(!overall.blocked && !overall.is_ready(), "83% is short of 90%");
@@ -287,6 +288,7 @@ fn an_15_the_advice_follows_the_rule_of_the_bid() {
         let readiness = Rail.compute(&w.state(), now);
         (readiness.band, bid_advisory(&w.state(), &readiness, &[], now).recommendation)
     };
+    set_rules(&mut w, ReleaseRule::Overall(Threshold::new(9_000).unwrap()), &[]);
     assert_eq!(advice(&w), (Some(Band::Intermediate), BidRecommendation::ConditionalBid), "two of three");
     set_rules(&mut w, ReleaseRule::Others(Threshold::new(8_000).unwrap()), &[]);
     assert_eq!(advice(&w), (Some(Band::NoGo), BidRecommendation::NoBidWatch), "one of two beside the gate");
@@ -366,4 +368,17 @@ fn an_15_action_bucket_ranks_score_impact_and_computes_forecast_advisory_and_exp
         (Some(lo), Some(hi))
     });
     assert_ne!(advised.counterfactuals.len(), 0);
+}
+
+#[test]
+fn the_forecast_names_no_day_when_only_open_gates_hold_the_bid() {
+    use kotev_readiness::{ForecastRisk, SnapshotSample, forecast_readiness};
+
+    let now = ts("2027-01-14T09:00:00Z");
+    let climbing = [("2027-01-10T09:00:00Z", 5_000), ("2027-01-12T09:00:00Z", 7_000), ("2027-01-14T09:00:00Z", 9_000)]
+        .map(|(at, score_bp)| SnapshotSample { computed_at: ts(at), score_bp, blocked: true });
+    let of =
+        |blocked| forecast_readiness(&climbing, Some(9_000), 8_000, blocked, Some(ts("2027-01-20T09:00:00Z")), now);
+    assert_eq!((of(true).estimated_days_to_go, of(true).risk), (None, ForecastRisk::AtRisk));
+    assert_eq!((of(false).estimated_days_to_go, of(false).risk), (Some(0), ForecastRisk::OnTrack));
 }

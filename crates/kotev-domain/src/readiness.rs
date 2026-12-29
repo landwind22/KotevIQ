@@ -62,9 +62,9 @@ pub enum ReleaseRule {
 }
 
 impl Default for ReleaseRule {
-    /// The client's proposal: 90% across the board.
+    /// The client's choice: the gates at 100%, and everything else at 80% or more (ADR-0080).
     fn default() -> Self {
-        Self::Overall(Threshold(9_000))
+        Self::Others(Threshold(8_000))
     }
 }
 
@@ -251,6 +251,7 @@ mod tests {
         [vec![Score::Full; full], vec![Score::Zero; zero]].concat()
     }
 
+    const OVERALL_90: ReleaseRule = ReleaseRule::Overall(Threshold(9_000));
     const OTHERS_80: ReleaseRule = ReleaseRule::Others(Threshold(8_000));
 
     #[test]
@@ -260,16 +261,21 @@ mod tests {
     }
 
     #[test]
-    fn fr_40_a_bid_is_ready_at_exactly_90_percent_and_not_just_under() {
-        let rule = ReleaseRule::default();
-        assert_eq!(rule.threshold().get(), 9_000);
-        assert_eq!(rule.band(&scored(&[], &some(9, 1))), Some(Band::Go));
-        assert_eq!(rule.band(&scored(&[], &some(8_999, 1_001))), Some(Band::Intermediate));
+    fn fr_40_a_bid_is_ready_at_exactly_the_least_score_and_not_just_under() {
+        for (rule, full) in [(OVERALL_90, 9_000), (OTHERS_80, 8_000)] {
+            assert_eq!(rule.band(&scored(&[], &some(full, 10_000 - full))), Some(Band::Go));
+            assert_eq!(rule.band(&scored(&[], &some(full - 1, 10_001 - full))), Some(Band::Intermediate));
+        }
+    }
+
+    #[test]
+    fn fr_95_a_bid_without_rules_of_its_own_asks_for_80_percent_beside_the_gates() {
+        assert_eq!(ReleaseRule::default(), OTHERS_80);
     }
 
     #[test]
     fn fr_40_the_no_go_line_sits_at_60_percent() {
-        for rule in [ReleaseRule::default(), OTHERS_80] {
+        for rule in [OVERALL_90, OTHERS_80] {
             assert_eq!(rule.band(&scored(&[], &some(600, 400))), Some(Band::Intermediate));
             assert_eq!(rule.band(&scored(&[], &some(599, 401))), Some(Band::NoGo));
         }
@@ -290,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_score_of_nothing_has_no_band() {
-        for rule in [ReleaseRule::default(), OTHERS_80] {
+        for rule in [OVERALL_90, OTHERS_80] {
             assert_eq!(rule.band(&Scored::default()), None);
         }
         assert_eq!(Tally::default().basis_points(), None);

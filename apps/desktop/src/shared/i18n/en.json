@@ -59,7 +59,7 @@
     "persona": "Signed-in key",
     "reset": "Reset scenario",
     "scenarios": {
-      "active_blocked": "1. Active tender — NON-CONFORMING (2 gates, 64%)",
+      "active_blocked": "1. Active tender — NON-CONFORMING (2 gates, 83%)",
       "final_24h_critical": "2. Final 24h critical + Offline + Clock skew (N-19)",
       "post_addendum": "3. Post-Addendum 1 (Finance active, superseded clauses)",
       "ready_go": "4. Ready for Release — GO (100%, 0 gates)"
@@ -381,6 +381,7 @@
     "forecastProjected": "Projected at deadline",
     "forecastDaysToGo": "Estimated days to GO",
     "forecastInsufficient": "The forecast starts after 3 readings of the score. There are {{n}} so far.",
+    "forecastGates": "The score is high enough for the rules of this bid. The open mandatory gates still hold it, and nobody can work out a date for them.",
     "forecastRisk": {
       "on_track": "On track for GO",
       "at_risk": "At risk before deadline",

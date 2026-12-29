@@ -2,6 +2,7 @@
 status: accepted
 date: 2026-12-28
 decision-makers: the client, in "Proposed Refinements and Clarifications", items 3 and 4. The details are by the engineering lead (an AI agent), and the client has not reviewed them.
+amended-by: ADR-0080
 ---
 
 # A bid is ready at 90% with every mandatory gate closed, and the Authority sets the rule and the list of gates

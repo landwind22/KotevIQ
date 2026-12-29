@@ -1,18 +1,16 @@
 # What became of the client's eight refinements
 
 The client sent eight requests in "Proposed Refinements and Clarifications". This page answers each one: what KotevIQ
-does now, what it does not do, and what only the client can decide. It describes 28 December 2026.
+does now, what it does not do, and what only the client can decide. It describes 29 December 2026.
 
-## Four answers we need from the client
+## What is decided, and what we still need from the client
 
-KotevIQ works with the default until an answer comes. Nothing has to be built again for any of them.
-
-| Request | Question | Default |
+| Request | Question | Answer |
 |---|---|---|
-| 3 | Which components are mandatory gates? You wrote that you will send a list | The words of the tender decide: "disqualified", "rejected", "non-responsive" and similar. The Authority enters your list on the Readiness screen, and it applies to the next bids too |
-| 4 | One threshold of 90%, or the dual one? | 90% over everything, and every mandatory gate closed. The Authority can switch a bid to the dual rule: gates at 100%, everything else at 80% or more. We recommend the dual rule |
-| 5 | Which French word? | "Stopper" in English, "Point bloquant" in French |
-| 7 | What do you mean by "open sources"? | Texts from outside your own files: the Reference Library and the online assistant. They can be flagged like any other text |
+| 3 | Which components are mandatory gates? You wrote that you will send a list | **Open.** Until then the words of the tender decide: "disqualified", "rejected", "non-responsive" and similar. The Authority enters your list on the Readiness screen, and it applies to the next bids too |
+| 4 | One threshold of 90%, or the dual one? | **Decided on 29 December 2026: the dual one.** Every mandatory gate is closed, and everything else scores at least 80% |
+| 5 | Which French word? | **Open, to be checked later.** "Stopper" in English, "Point bloquant" in French until then |
+| 7 | What do you mean by "open sources"? | **Decided on 29 December 2026:** libraries, models and public resources that anybody may use for free |
 
 "Mandatory" has two meanings in a tender. A **mandatory gate** can disqualify the bid by itself. A **mandatory
 requirement** is every clause with "shall" or "must". KotevIQ reads your word as the first meaning. The second would hold
@@ -54,16 +52,20 @@ release. It reads requirements in English only ([gap G-37](production-gaps.md)).
 
 Record: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md).
 
-### 4. Ready for release at 90%
+### 4. Ready for release: gates at 100%, everything else at 80%
 
-A bid is ready when its score reaches the rule and every mandatory gate is closed. The app refuses a release that misses
-either. Public buyers work the same way: they check mandatory criteria first, each as met or not met, and give points to
+A bid is ready when every mandatory gate is closed and everything else scores at least 80%. The app refuses a release that
+misses either. The Authority can set another score, or 90% over everything. The next bids then start with that rule, and
+the Authority can change it for each one. Public buyers work the same
+way: they check mandatory criteria first, each as met or not met, and give points to
 the rest
 ([Treasury Board of Canada](https://www.canada.ca/en/treasury-board-secretariat/corporate/organization/professional-audit-support-services/evaluation-criteria.html),
 [World Bank](https://www.worldbank.org/ext/en/what-we-do/project-procurement/rated-criteria)). That is why we recommend the
-dual rule. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100% under both rules.
+dual rule, and it is the default now. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100%
+under both rules.
 
-Record: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md).
+Records: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md),
+[ADR-0080](adr/ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md).
 
 ### 5. "Stopper" replaces "Block Bid"
 
@@ -93,6 +95,11 @@ A person who checks the source is what the OWASP project
 ([misinformation](https://genai.owasp.org/llmrisk/llm092025-misinformation/)) and NIST
 ([AI 600-1](https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf)) advise against made-up content. An answer to a question
 about the tender cannot be flagged, because the app does not keep it. Each answer shows the clause that it quotes.
+
+"Open sources" are free and public ones, for example a published standard in the Reference Library. A text from one can be
+flagged, and so can a text from anywhere else. All libraries and models that KotevIQ needs are open sources too. An online
+assistant, text messages and hosted storage cost money, and they are off until somebody sets them up
+([ADR-0081](adr/ADR-0081-open-sources-are-the-free-and-public-ones.md)).
 
 Record: [ADR-0076](adr/ADR-0076-only-the-two-who-run-the-bid-call-the-ais-work-wrong-and-an-open-flag-holds-the-release.md).
 
