@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use common::{DISK_FULL, Peer, Team, scripted, shared_folder, team_on};
+use common::{DISK_FULL, Flaky, Peer, Team, scripted, shared_folder, team_on};
 use kotev_app::ports::{
     EventNames as _, ObjectName, PortError, PortErrorKind, PortResult, Transport, WorkPackStore as _,
 };
@@ -1394,4 +1394,52 @@ fn r53_limit_what_a_team_pc_seals_under_a_cut_epoch_before_it_pulls_the_take_ove
     let held = c.successor.store.events(wp).unwrap().iter().any(|e| e.meta.event_id == written);
     assert!(!held, "the limit moved: the new PC opened what a team PC sealed under the cut epoch");
     assert!(!end.successor_counts, "the limit moved: the new PC counts what the team wrote afterwards");
+}
+
+/// A new PC that knows one rotation to epoch 2, the thief's, and holds its key. The honest rotation comes into the
+/// folder only now, as when a sync client is slow.
+fn misled(s: &mut Scene) -> Ceremony {
+    let honest = s.pack().join(ObjectName::event(s.honest_rotation).as_str());
+    let sealed = std::fs::read(&honest).unwrap();
+    std::fs::remove_file(&honest).unwrap();
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    c.successor.store.store(s.thiefs_key.as_ref().unwrap()).unwrap();
+    assert!(!c.successor.store.event_ids(s.wp).unwrap().contains(&s.honest_rotation));
+    std::fs::write(&honest, sealed).unwrap();
+    c
+}
+
+/// The new PC reads what the folder lists before it judges whose recovery grant is the right one.
+#[test]
+fn adr_0085_a_rotation_that_arrives_with_a_pull_saves_the_recovery_grant_of_its_key() {
+    let mut s = lost(Thief { forks: true, ..Thief::default() }, false);
+    let c = misled(&mut s);
+    c.successor.pull(s.wp);
+    assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));
+}
+
+/// It also waits while a listed event cannot be read, because that one can be the other rotation.
+#[test]
+fn adr_0085_an_event_that_cannot_be_read_yet_saves_the_recovery_grant() {
+    let mut s = lost(Thief { forks: true, ..Thief::default() }, false);
+    let mut c = misled(&mut s);
+    let slow = Arc::new(Flaky::new(FolderTransport::clone(&s.transport)));
+    *slow.unreadable.lock().unwrap() = Some(ObjectName::event(s.honest_rotation));
+    c.successor.sync.transport = slow.clone();
+    let report = c.successor.pull(s.wp);
+    assert!(report.waiting.iter().any(|(name, _)| *name == ObjectName::event(s.honest_rotation)), "{report:?}");
+    assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));
+    *slow.unreadable.lock().unwrap() = None;
+    c.successor.pull(s.wp);
+    assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));
+}
+
+/// A recovery ends each round with a pull, and that pull can contest a key that the round counted as back.
+#[test]
+fn uc_13_a_key_that_the_last_pull_contests_is_not_reported_as_back() {
+    let mut s = lost(Thief { forks: true, ..Thief::default() }, false);
+    let granted_under = s.team.peer(s.team.world.bid_manager).org.current().unwrap();
+    let c = misled(&mut s);
+    let again = c.successor.sync.recover_keys(s.wp, &c.recovery, &granted_under).unwrap();
+    assert_eq!((again.epochs, again.refused), (vec![1], vec![(ObjectName::recovery_grant(2), EPOCH_CONTESTED)]));
 }

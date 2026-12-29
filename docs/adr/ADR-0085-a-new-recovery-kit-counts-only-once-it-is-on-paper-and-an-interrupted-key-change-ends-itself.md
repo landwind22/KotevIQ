@@ -59,7 +59,8 @@ For the licence limit during a replacement:
    any earlier one that the directory names, because a tender that still waits opens only with those.
 3. **The Authority's PC makes each recovery grant itself.** The PC that opens a tender makes the first one, and it may not
    have heard of the kit in force. The Authority's PC replaces it at its next pull, and again if a sync tool brings it
-   back.
+   back. It first reads every event that the Work Pack lists, and leaves the grant of another PC where it is while one of
+   them cannot be read. That event can be a second rotation, and then the other grant can hold the only right key.
 4. **A replaced recovery grant is destroyed.** `Transport::destroy` takes out exactly the bytes that were seen, and leaves
    no copy in the Work Pack: not what was set aside from the same slot either, because an old kit can still open a grant
    that was refused for a changed byte. A damaged grant is destroyed too when the Authority's PC holds the key, and set
@@ -123,6 +124,9 @@ were rejected, because people change a kit when a sheet was seen, and the seen s
 - `uc_13_a_failed_revoke_does_not_leave_the_key_issued`, also after a sync.
 - `uc_13_the_next_sync_ends_a_revoke_or_a_hand_over_that_was_cut_short` and
   `uc_13_a_key_ring_that_the_lost_pc_left_in_the_folder_removes_nobody_by_itself`.
+- `adr_0085_a_rotation_that_arrives_with_a_pull_saves_the_recovery_grant_of_its_key`,
+  `adr_0085_an_event_that_cannot_be_read_yet_saves_the_recovery_grant` and
+  `uc_13_a_key_that_the_last_pull_contests_is_not_reported_as_back`.
 - `uc_13_a_replacement_authority_pc_lists_six_keys_without_a_licence_and_needs_one_for_a_seventh`.
 - `a_deleted_or_overwritten_recovery_grant_is_granted_again_before_the_kit_is_needed`, which leaves no copy of the
   damaged one.

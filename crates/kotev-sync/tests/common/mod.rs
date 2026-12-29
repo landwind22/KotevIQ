@@ -49,16 +49,18 @@ impl Files {
     }
 }
 
-/// A transport whose puts start failing after a budget, as a connection that drops would.
+/// A transport whose puts start failing after a budget, as a connection that drops would, and whose reads of one
+/// object fail until it is there, as those of a file that a sync client still fetches.
 #[derive(Debug)]
 pub struct Flaky<T> {
     pub inner: T,
     puts_left: AtomicUsize,
+    pub unreadable: Mutex<Option<ObjectName>>,
 }
 
 impl<T> Flaky<T> {
     pub const fn new(inner: T) -> Self {
-        Self { inner, puts_left: AtomicUsize::new(usize::MAX) }
+        Self { inner, puts_left: AtomicUsize::new(usize::MAX), unreadable: Mutex::new(None) }
     }
 
     pub fn allow_puts(&self, puts: usize) {
@@ -79,6 +81,9 @@ impl<T: Transport> Transport for Flaky<T> {
     }
 
     fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
+        if self.unreadable.lock().unwrap().as_ref() == Some(name) {
+            return Err(PortError::new(PortErrorKind::Unavailable, "not fetched yet"));
+        }
         self.inner.get(workpack_id, name)
     }
 

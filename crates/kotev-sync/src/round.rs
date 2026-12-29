@@ -223,6 +223,15 @@ impl PullReport {
         if clears_later { self.waiting.push((name, error)) } else { self.refused.push((name, error)) }
     }
 
+    /// Whether the Work Pack lists an event that this PC did not take in, and that may still count. It can be the
+    /// rotation that says which key of an epoch is the right one.
+    fn lacks_an_event(&self) -> bool {
+        let is_event = |name: &ObjectName| matches!(name.kind(), Some(ObjectKind::Event(_)));
+        !self.failed.is_empty()
+            || self.waiting.iter().any(|(name, _)| is_event(name))
+            || self.refused.iter().any(|(_, error)| *error == envelope::UNKNOWN_SCHEMA)
+    }
+
     /// A conflict means another PC put the same object back first.
     fn put_back(&mut self, name: ObjectName, put: PortResult<()>) {
         match put {
@@ -636,8 +645,9 @@ impl WorkPackSync {
                 })
                 .filter(|epoch| !recovered.epochs.contains(epoch))
                 .collect();
-            epochs.sort_unstable();
             let (fold, contested) = self.fold_and_contests(workpack_id)?;
+            epochs.extend(recovered.epochs.extract_if(.., |epoch| contested.contains(epoch)));
+            epochs.sort_unstable();
             let mut took = false;
             for epoch in epochs {
                 // This PC made the grant itself once it held the key, so the old directory no longer vouches for it.
@@ -978,8 +988,6 @@ impl WorkPackSync {
         let directory = self.take_directories(workpack_id, &listed, &mut report)?;
         let mut not_taken = BTreeMap::new();
         self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
-        let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
-        self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
         let (held, latest_epoch) = self.take_events(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
         for (name, error) in not_taken {
             report.not_taken(name, error);
@@ -999,6 +1007,9 @@ impl WorkPackSync {
         }
 
         if self.purge_if_shredded(workpack_id)? == Destroyed::NotShredded {
+            // After the events, because one of them can say that another key of an epoch is the right one.
+            let mut listed_set: BTreeSet<ObjectName> = listed.iter().cloned().collect();
+            self.grant_again(workpack_id, &mut listed_set, &directory, &mut report)?;
             self.key_not_granted(workpack_id, &listed_set, &directory, &mut report)?;
             let versions = self.store.events_of_type(workpack_id, "SectionVersionPublished")?;
             self.fetch_section_files(workpack_id, &listed, &versions, &mut report)?;
@@ -1070,7 +1081,8 @@ impl WorkPackSync {
     /// when it holds the key, because an old kit can still open a damaged grant. For the same
     /// reason it makes each one itself when another PC did, once it holds the key that the start of
     /// the epoch commits to. That PC may not have heard of the kit in force (ADR-0085). While the
-    /// start is contested, the other grant can be the one of the right key, so it stays.
+    /// start is contested, the other grant can be the one of the right key, so it stays. It also stays
+    /// while a listed event waits, because that event can contest the start.
     fn grant_again(
         &self,
         workpack_id: WorkpackId,
@@ -1079,6 +1091,7 @@ impl WorkPackSync {
         report: &mut PullReport,
     ) -> Result<(), AppError> {
         if directory.authority_device() == Some(self.identity.device_id()) {
+            let read_all = !report.lacks_an_event();
             let recovery: Vec<(ObjectName, u32)> = listed
                 .iter()
                 .filter_map(|name| match name.kind() {
@@ -1090,7 +1103,7 @@ impl WorkPackSync {
                 let checked = self.transport.get(workpack_id, &name).and_then(|bytes| {
                     match grant::verify(&bytes, &name, workpack_id, directory) {
                         Err(error) if DAMAGED_RECOVERY_GRANT.contains(&error) => {
-                            let taken_out = if self.holds_committed_key(workpack_id, epoch)? {
+                            let taken_out = if read_all && self.holds_committed_key(workpack_id, epoch)? {
                                 self.transport.destroy(workpack_id, &name, &bytes)
                             } else {
                                 self.transport.set_aside(workpack_id, &name, &bytes)
@@ -1098,7 +1111,8 @@ impl WorkPackSync {
                             taken_out.map(|()| false)
                         }
                         Ok(meta)
-                            if meta.granted_by != self.identity.device_id()
+                            if read_all
+                                && meta.granted_by != self.identity.device_id()
                                 && self.holds_committed_key(workpack_id, meta.epoch)? =>
                         {
                             self.transport.destroy(workpack_id, &name, &bytes).map(|()| false)
