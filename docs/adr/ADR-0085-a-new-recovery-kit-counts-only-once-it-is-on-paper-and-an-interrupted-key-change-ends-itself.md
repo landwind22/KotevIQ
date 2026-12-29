@@ -65,7 +65,7 @@ For the licence limit during a replacement:
    is made before the old one goes, so only the upload can fail in between. The next pull fills an empty slot. A pull
    does not fill the slot of an epoch that no event on this PC names, which a restore can leave. `local.json` notes that
    epoch before its grant goes, and the next sync writes the new one. The folder cannot compare and delete in one step.
-   Only the Authority's PC destroys objects, one sync at a time, so no other client's bytes are there to lose. Other
+   Only the Authority's PC destroys objects, and there a lock keeps two overlapping syncs from doing it at once. Other
    objects are still set aside, because their bytes are evidence.
 5. **The hosted service lets the Authority's PC of a tender take out its recovery grants**, and nobody else.
 6. **A directory needs a licence only when it lists more active PCs than the one before.** The limit is for keys that an

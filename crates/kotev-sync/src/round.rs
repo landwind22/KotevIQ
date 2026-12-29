@@ -646,6 +646,8 @@ impl WorkPackSync {
                 if held.is_some_and(|key| fold.key_commitment(epoch) == Some(key.commitment())) {
                     recovered.epochs.push(epoch);
                     refused.remove(&name);
+                    // An earlier try can have stopped before it read what this key opens.
+                    took = true;
                     continue;
                 }
                 let kept = self

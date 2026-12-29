@@ -467,15 +467,31 @@ fn adr_0015_re_enrolment_without_the_explicit_confirmation_refuses_and_with_it_i
     assert_eq!(log[0].entry.object_id.as_deref(), Some(code.as_str()), "the new key's code");
 }
 
-/// A team PC hands a later key to the Authority's new PC (ADR-0053). That PC can then hold the key by the time it looks
-/// again at the grant for the kit, which it refused while it could not read the event that names the key.
+/// The connection fails after the first key, so the event that names the second one is still missing. The next try finds
+/// the first key in place and has to go on from there.
 #[test]
-fn uc_13_a_key_that_a_team_pc_granted_during_the_recovery_is_not_reported_as_refused() {
-    let (_dir, _transport, mut team) = team_with_the_scripted_tender();
-    let (wp, authority, bid_manager) = (team.workpack_id(), team.world.authority, team.world.bid_manager);
-    team.peer(authority).sync.rotate_key(wp, &team.peer(authority).actor(), BTreeSet::new()).unwrap();
+fn uc_13_a_second_try_at_the_recovery_goes_on_where_the_first_one_stopped() {
+    let (dir, _transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    let rotated = team.peer(authority).sync.rotate_key(wp, &team.peer(authority).actor(), BTreeSet::new()).unwrap();
     team.round(authority);
     let granted_under = team.peer(authority).org.current().unwrap();
+    let new_pc = successor_of_the_lost_authority(&mut team);
+    let recovery = RecoveryKey::recover(&team.kit[0], &team.kit[1], &team.recovery_fingerprint).unwrap();
+    let recover = || new_pc.sync.recover_keys(wp, &recovery, &granted_under).unwrap();
+
+    let names_the_key = stored_file(&dir, &team, &ObjectName::event(rotated));
+    let away = dir.path().join("away");
+    fs::rename(&names_the_key, &away).unwrap();
+    assert_eq!(recover().epochs, vec![1]);
+    fs::rename(&away, &names_the_key).unwrap();
+    let again = recover();
+    assert_eq!((again.epochs, again.refused), (vec![1, 2], Vec::new()));
+}
+
+/// The Authority's PC is lost. Its new PC signs the next directory and holds no key yet.
+fn successor_of_the_lost_authority(team: &mut Team) -> common::Peer {
+    let authority = team.world.authority;
     let lost = team.peers.remove(&authority).unwrap();
     let new_pc = team.new_pc(authority, id(301));
     team.deactivate(lost.device_id());
@@ -488,6 +504,19 @@ fn uc_13_a_key_that_a_team_pc_granted_during_the_recovery_is_not_reported_as_ref
     team.listed.serial += 1;
     team.signed = directory::sign(&team.listed, &new_pc.identity, kotev_domain::org::Package::Core).unwrap();
     team.enrol(&new_pc);
+    new_pc
+}
+
+/// A team PC hands a later key to the Authority's new PC (ADR-0053). That PC can then hold the key by the time it looks
+/// again at the grant for the kit, which it refused while it could not read the event that names the key.
+#[test]
+fn uc_13_a_key_that_a_team_pc_granted_during_the_recovery_is_not_reported_as_refused() {
+    let (_dir, _transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority, bid_manager) = (team.workpack_id(), team.world.authority, team.world.bid_manager);
+    team.peer(authority).sync.rotate_key(wp, &team.peer(authority).actor(), BTreeSet::new()).unwrap();
+    team.round(authority);
+    let granted_under = team.peer(authority).org.current().unwrap();
+    let new_pc = successor_of_the_lost_authority(&mut team);
     let peer = team.peer(bid_manager);
     peer.org.enrol(&team.signed, &team.authority_code(), RePin::Confirmed).unwrap();
     peer.pull(wp);

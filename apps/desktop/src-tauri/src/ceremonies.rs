@@ -278,6 +278,10 @@ impl App {
         };
         if self.org.current()?.recovery_public() != kit.public {
             self.change_list(|listed| {
+                if listed.recovery_public == kit.public {
+                    // The same sheets were typed twice at once, and the other try was first.
+                    return Ok(());
+                }
                 // A kit that another change overtook was attested by a kit that is no longer in force.
                 let change = kit.change.filter(|change| change.previous == listed.recovery_public);
                 let change = change.ok_or(CommandError::new(ErrorCode::NotFound))?;
@@ -297,6 +301,8 @@ impl App {
 
     fn kit_in_force_after_a_sync(&self) -> Result<KitInForceView, CommandError> {
         let _ = self.sync();
+        // A change of the kit in between would give its code with the answer for the kit before.
+        let _turn = self.lock_directory_change();
         let every_tender = self.lock_local()?.waits_for_the_kit.is_empty();
         Ok(KitInForceView { code: self.org.current()?.recovery_public().kit_code(), every_tender })
     }

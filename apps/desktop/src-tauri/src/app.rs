@@ -1155,11 +1155,17 @@ impl App {
                     }
                 }
                 Err(error) if error.kind == PortErrorKind::Unavailable => moved = Err(error.into()),
+                // Taken away since the listing. Nobody can say whose it was, and a grant of a key held here does no harm.
+                Err(error) if error.kind == PortErrorKind::NotFound => {
+                    if self.sync.vault.load(ContentKeyId { workpack_id, epoch })?.is_some() {
+                        epochs.insert(epoch);
+                    }
+                }
                 Err(_) => {}
             }
         }
         for epoch in epochs {
-            if let Err(error) = self.rewrite_one_recovery_grant(workpack_id, epoch, &listed, &directory, &recovery) {
+            if let Err(error) = self.rewrite_one_recovery_grant(workpack_id, epoch, &directory, &recovery) {
                 moved = Err(error);
             }
         }
@@ -1173,12 +1179,14 @@ impl App {
         &self,
         workpack_id: WorkpackId,
         epoch: u32,
-        listed: &[ObjectName],
         directory: &VerifiedDirectory,
         recovery: &RecoveryPublic,
     ) -> Result<(), AppError> {
         let name = ObjectName::recovery_grant(epoch);
-        let existing = listed.contains(&name).then(|| self.sync.transport.get(workpack_id, &name)).transpose()?;
+        let existing = match self.sync.transport.get(workpack_id, &name) {
+            Err(error) if error.kind == PortErrorKind::NotFound => None,
+            read => Some(read?),
+        };
         let Some(key) = self.sync.vault.load(ContentKeyId { workpack_id, epoch })? else {
             if existing.is_some() {
                 return Err(AppError::Port(PortError::new(

@@ -388,6 +388,24 @@ fn uc_13_a_change_of_kit_whose_answer_was_lost_can_be_confirmed_again() {
     assert_eq!(error.code, ErrorCode::NotFound, "the sheets of the old kit are of no use now");
 }
 
+/// The window can load again during the change and send the same sheets once more.
+#[test]
+fn uc_13_the_same_change_of_kit_sent_twice_at_once_succeeds_twice() {
+    let team = Team::enrolled();
+    let app = team.authority.app();
+    let mut kit = [team.kit[0].to_printable().to_string(), team.kit[1].to_printable().to_string()];
+    for turn in 0..5 {
+        let next = app.next_recovery_kit_view(&kit[0], &kit[1]).unwrap();
+        kit = [next.shares[0].clone(), next.shares[1].clone()];
+        std::thread::scope(|scope| {
+            let sent = [0, 1].map(|_| scope.spawn(|| app.change_recovery_kit_view(&kit[0], &kit[1])));
+            for answer in sent {
+                assert_eq!(answer.join().unwrap().map(|in_force| in_force.code), Ok(next.code.clone()), "turn {turn}");
+            }
+        });
+    }
+}
+
 /// Two changes that start from the same directory would both sign the next serial, and one would be lost.
 #[test]
 fn uc_13_changes_of_the_directory_at_the_same_time_each_count() {

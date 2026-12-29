@@ -17,6 +17,7 @@ use std::fs::{self, File, FileType};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kotev_app::ports::{Digest as _, ObjectName, PortError, PortErrorKind, PortResult, Transport};
@@ -97,10 +98,13 @@ impl Transport for FolderTransport {
         set_aside_unless(&path, FileType::is_file)?;
         let file = Self::file_name(name)?;
         let temp = temp_name();
-        let linked = write_new_in(&dir, &temp, bytes).and_then(|()| match link_in(&dir, &temp, file) {
-            Ok(()) => Ok(true),
-            Err(e) if e == OBJECT_EXISTS => Ok(false),
-            Err(e) => Err(e),
+        let linked = write_new_in(&dir, &temp, bytes).and_then(|()| {
+            let _turn = lock_replacing();
+            match link_in(&dir, &temp, file) {
+                Ok(()) => Ok(true),
+                Err(e) if e == OBJECT_EXISTS => Ok(false),
+                Err(e) => Err(e),
+            }
         });
         // The temporary name never parses as an object, so a leftover after a crash is ignored.
         let _ = remove_in(&dir, &temp);
@@ -147,6 +151,7 @@ impl Transport for FolderTransport {
     /// looks after the Work Pack can still see what was left there.
     fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         let (dir, path) = self.locate(workpack_id, name, false)?;
+        let _turn = lock_replacing();
         match read_bounded(&path, limit(name)) {
             Err(e) if e == OBJECT_MISSING => return Ok(()),
             Ok(stored) if stored != seen => return Ok(()),
@@ -170,12 +175,21 @@ impl Transport for FolderTransport {
             _ => Ok(()),
         };
         delete(&dir.join(set_aside_name(seen)))?;
+        let _turn = lock_replacing();
         match read_bounded(&path, limit(name)) {
             Err(e) if e == OBJECT_MISSING => Ok(()),
             Ok(stored) if stored != seen => Ok(()),
             read => read.and_then(|_| delete(&path)),
         }
     }
+}
+
+/// Held while an object is compared and taken out, and while a put takes a name. A folder has no single step for the
+/// first, and two syncs of this PC can overlap: one would take out what the other had just put there.
+static REPLACING: Mutex<()> = Mutex::new(());
+
+fn lock_replacing() -> MutexGuard<'static, ()> {
+    REPLACING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn set_aside_name(bytes: &[u8]) -> String {
@@ -369,6 +383,51 @@ fn temp_name() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     format!(".kotev-{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use kotev_app::ports::{ObjectName, PortResult, Transport as _};
+    use kotev_domain::ids::WorkpackId;
+
+    use super::{FolderTransport, lock_replacing};
+
+    type Act<'a> = &'a (dyn Fn() -> PortResult<()> + Sync);
+
+    /// Two syncs of one PC overlap, and one has read the grant for the old kit and is about to delete it. The other must
+    /// neither take that grant out nor put the new one there in between, or the first would delete the new one.
+    #[test]
+    fn adr_0085_nothing_is_put_or_taken_out_between_the_look_at_an_object_and_its_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+        let (pack, name) = (WorkpackId::from_bytes([7; 32]), ObjectName::recovery_grant(1));
+        let other = ObjectName::recovery_grant(2);
+        folder.put(pack, &name, b"to the old kit").unwrap();
+        let put = || folder.put(pack, &other, b"to the new kit");
+        let set_aside = || folder.set_aside(pack, &name, b"to the old kit");
+        let destroy = || folder.destroy(pack, &other, b"to the new kit");
+        let waits: [(&str, Act<'_>, Vec<ObjectName>); 3] = [
+            ("put", &put, vec![name.clone(), other.clone()]),
+            ("set aside", &set_aside, vec![other.clone()]),
+            ("destroy", &destroy, vec![]),
+        ];
+        for (what, act, after) in waits {
+            let before = folder.list(pack).unwrap();
+            let looking = lock_replacing();
+            thread::scope(|scope| {
+                let acting = scope.spawn(act);
+                thread::sleep(Duration::from_millis(200));
+                let (early, during) = (acting.is_finished(), folder.list(pack).unwrap());
+                drop(looking);
+                assert_eq!(acting.join().unwrap(), Ok(()), "{what}");
+                assert_eq!((early, during), (false, before), "{what} did not wait");
+            });
+            assert_eq!(folder.list(pack).unwrap(), after, "{what} went on afterwards");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

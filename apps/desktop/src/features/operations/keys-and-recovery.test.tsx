@@ -211,6 +211,10 @@ describe("Keys and recovery", () => {
     await user.click(task.getByRole("button", { name: "Start using the new kit" }));
     expect(await task.findByText(/could not save this on this PC/)).toBeTruthy();
     expect(history.location.pathname).toBe(OPS);
+    // The core can have put the new kit in force before that, so nobody may be told to go on with the old one.
+    expect(task.getByText(/Keep the sheets of both kits/)).toBeTruthy();
+    await user.click(task.getByRole("button", { name: "Show the sheets again" }));
+    expect(task.queryByRole("button", { name: "Keep the old kit" })).toBeNull();
   });
 
   it("uc_13_a_new_kit_is_used_only_after_two_of_its_sheets_are_typed_back", async () => {
@@ -277,6 +281,17 @@ describe("Keys and recovery", () => {
     await user.click(task.getByRole("button", { name: "Make a new kit" }));
     expect(await task.findByRole("heading", { name: "KotevIQ recovery sheet 1 of 3" })).toBeTruthy();
     expect(task.queryByText(/Keep the old sheets for now/)).toBeNull();
+  });
+
+  it("uc_13_makes_no_new_kit_while_a_check_of_the_kit_in_use_runs", async () => {
+    const { user, task, typeShares } = await open({
+      title: "Change the recovery kit",
+      around: (transport) => (command, args) =>
+        command === "rewrite_recovery_grants" ? new Promise(() => {}) : transport(command, args),
+    });
+    await typeShares();
+    await user.click(task.getByRole("button", { name: "Check the kit in use" }));
+    expect(task.getByRole<HTMLButtonElement>("button", { name: "Make a new kit" }).disabled).toBe(true);
   });
 
   it("uc_13_offers_no_way_back_to_the_old_kit_while_the_change_runs", async () => {

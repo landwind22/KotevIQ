@@ -448,8 +448,11 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
   const [step, setStep] = useState<"old" | "kit" | "prove">("old");
   const [shares, setShares] = useState(NO_SHARES);
   const [kit, setKit] = useState<RecoveryKit | null>(null);
+  // Set once the core failed to say how the change ended. The new kit can then be in force already.
+  const [maybeInForce, setMaybeInForce] = useState(false);
   const top = useStepFocus(step);
   const startAgain = () => {
+    setMaybeInForce(false);
     setShares(NO_SHARES);
     setKit(null);
     setStep("old");
@@ -474,7 +477,11 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
     },
     (code) => {
       if (code === "code_mismatch") return t("enrol.start.mismatch");
-      if (code !== "not_found") return null;
+      if (code === "code_mistyped") return null;
+      if (code !== "not_found") {
+        setMaybeInForce(true);
+        return null;
+      }
       startAgain();
       return t("operations.keys.kit.forgotten");
     },
@@ -501,7 +508,7 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
             <When>{t("operations.keys.kit.when")}</When>
             <TaskForm onSubmit={only(make)}>
               <ShareFields shares={shares} onChange={setShares} />
-              <Button type="submit" disabled={make.pending}>
+              <Button type="submit" disabled={make.pending || rewrite.pending}>
                 {t("operations.keys.kit.button")}
               </Button>
             </TaskForm>
@@ -514,7 +521,7 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
             <RecoverySheets kit={kit} />
             <div className="flex flex-wrap gap-3">
               <Button onClick={() => setStep("prove")}>{t("operations.keys.kit.kitDone")}</Button>
-              <Button onClick={startAgain}>{t("operations.keys.kit.keepOld")}</Button>
+              {!maybeInForce && <Button onClick={startAgain}>{t("operations.keys.kit.keepOld")}</Button>}
             </div>
           </>
         )}
@@ -541,11 +548,12 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
           </>
         )}
         <Outcome {...change} />
+        {maybeInForce && <When>{t("operations.keys.kit.maybeInForce")}</When>}
       </div>
       {step === "old" && (
         <>
           <When>{t("operations.keys.kit.rewriteWhen")}</When>
-          <Button onClick={only(rewrite)} disabled={rewrite.pending}>
+          <Button onClick={only(rewrite)} disabled={rewrite.pending || make.pending}>
             {t("operations.keys.kit.rewrite")}
           </Button>
           <Outcome {...rewrite} />
