@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthorityDesk, ChangeTrace, TenderId } from "../bindings/schema";
 import { useApi, useSession } from "./core";
+import { useCountingText } from "./counting";
 import { FlagAsWrong } from "./doubts";
 import { asLanguage, formatCount, formatInstant, formatPlainDate } from "./i18n/format";
 import { LeadInputNote } from "./lead-input";
@@ -26,6 +27,7 @@ const LOOK: Record<ReturnType<typeof kindOf>, ChipLook> = {
   item_waived: PLAIN,
   gate_set: { icon: BlockedIcon, className: "text-ink border-ink" },
   gate_taken_away: PLAIN,
+  counting_set: PLAIN,
   left_out: { icon: NoGoIcon, className: "text-nogo border-nogo" },
   moved: PLAIN,
   reading_corrected: PLAIN,
@@ -90,6 +92,7 @@ function Sources({ what }: { what: Extract<What, { kind: "text_decided" }> }) {
 /** What was changed, in the words of its kind. */
 function Changed({ what }: { what: What }) {
   const { t, i18n } = useTranslation();
+  const inWords = useCountingText();
   const lng = asLanguage(i18n.language);
   switch (what.kind) {
     case "text_decided":
@@ -156,6 +159,12 @@ function Changed({ what }: { what: What }) {
       );
     case "gate_set":
       return <Row term={t("changeTrace.before")}>{t(`changeTrace.${what.was_gate ? "wasGate" : "wasNoGate"}`)}</Row>;
+    case "counting_set":
+      return (
+        <Row term={t("changeTrace.counts")}>
+          {t("changeTrace.fromTo", { from: inWords(what.from), to: inWords(what.to) })}
+        </Row>
+      );
     case "reading_struck":
       return null;
   }

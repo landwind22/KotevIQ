@@ -18,8 +18,9 @@ use crate::org::{Actor, Department, Role};
 use crate::readiness::ReleaseRule;
 use crate::suggestion::Insertion;
 use crate::tender::{
-    AiOutput, Channel, Confidence, DocKind, DoubtKind, DoubtOutcome, EvidenceRef, NonEmptyText, Outcome, OutputFile,
-    PageNo, ReadabilityReport, RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession, Weight,
+    AiOutput, Channel, Confidence, Counting, DocKind, DoubtKind, DoubtOutcome, EvidenceRef, NonEmptyText, Outcome,
+    OutputFile, PageNo, ReadabilityReport, RequirementKind, RequirementStatus, ReviewDecision, Sha256Hex, Supersession,
+    Weight,
 };
 use crate::time::{Deadline, PlainDate, UtcMillis};
 
@@ -122,6 +123,7 @@ pub enum EventBody {
     SectionReassigned(SectionReassigned),
     BidRulesSet(BidRulesSet),
     GateRuled(GateRuled),
+    CountingRuled(CountingRuled),
     DoubtRaised(DoubtRaised),
     DoubtSettled(DoubtSettled),
     DeadlineConfirmed(DeadlineConfirmed),
@@ -161,6 +163,7 @@ impl EventBody {
             Self::SectionReassigned(_) => "SectionReassigned",
             Self::BidRulesSet(_) => "BidRulesSet",
             Self::GateRuled(_) => "GateRuled",
+            Self::CountingRuled(_) => "CountingRuled",
             Self::DoubtRaised(_) => "DoubtRaised",
             Self::DoubtSettled(_) => "DoubtSettled",
             Self::DeadlineConfirmed(_) => "DeadlineConfirmed",
@@ -276,6 +279,15 @@ pub struct BidRulesSet {
 pub struct GateRuled {
     pub req_id: ReqId,
     pub is_gate: bool,
+    pub reason: NonEmptyText,
+}
+
+/// Someone who runs the bid said how a requirement enters the score (ADR-0082).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountingRuled {
+    pub req_id: ReqId,
+    #[serde(flatten)]
+    pub counting: Counting,
     pub reason: NonEmptyText,
 }
 

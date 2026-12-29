@@ -2,21 +2,23 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { type FormEvent, Fragment, startTransition, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
-import { isGate } from "../../bindings/gates";
-import type {
-  EvidenceForm,
-  HeritageHit,
-  PlainDate,
-  ReqId,
-  Requirement,
-  RequirementStatus,
-  ScoreLine,
-  SectionId,
-  SectionWorkspace,
-  Sha256Hex,
-  TenderId,
+import { countingOf, isAsked, isGate } from "../../bindings/gates";
+import {
+  type EvidenceForm,
+  type HeritageHit,
+  isOpenCritical,
+  type PlainDate,
+  type ReqId,
+  type Requirement,
+  type RequirementStatus,
+  type ScoreLine,
+  type SectionId,
+  type SectionWorkspace,
+  type Sha256Hex,
+  type TenderId,
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
+import { useCountingText } from "../../shared/counting";
 import { HeritageCount, HeritageHitRow } from "../../shared/heritage-hit";
 import { useHeritageSearch } from "../../shared/heritage-search";
 import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
@@ -47,9 +49,12 @@ const EDITABLE_STATUSES: readonly RequirementStatus[] = ["in_progress", "met", "
 const QUALIFIES_A_MET_CLAIM: Record<ScoreLine["reason"], boolean> = {
   met_with_evidence: false,
   met_by_authority_reason: true,
+  met_without_need_of_evidence: false,
   met_but_evidence_expired: true,
   met_without_evidence: true,
   partly_met: false,
+  partly_met_but_evidence_expired: true,
+  partly_met_without_evidence: true,
   not_met: false,
   not_found: false,
   not_answered_yet: false,
@@ -262,7 +267,8 @@ function OwnMissingItems({
   const { t } = useTranslation();
   const items = workspace.missing_items
     .filter((item) => item.req_id === requirement.req_id)
-    .filter((item) => item.status !== "resolved");
+    .filter((item) => item.status !== "resolved")
+    .filter((item) => isAsked(requirement) || !isOpenItem(item));
   if (items.length === 0) return null;
   const detail = (item: (typeof items)[number]) =>
     item.status === "waived" ? t("explain.authorityReason", { reason: item.reason }) : null;
@@ -302,6 +308,7 @@ function RequirementRow({
   today: PlainDate;
 }) {
   const { t, i18n } = useTranslation();
+  const countingText = useCountingText();
   const api = useApi();
   const queryClient = useQueryClient();
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -324,11 +331,9 @@ function RequirementRow({
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["my-in-app-alerts"] });
     },
-    onError: (error, attemptedStatus) => {
+    onError: (error) => {
       if (error instanceof CoreRefusal && error.code === "not_allowed") {
         setStatusError(t("workspace.privateEditRefused"));
-      } else if (error instanceof CoreRefusal && error.code === "refused" && attemptedStatus === "met") {
-        setStatusError(t("workspace.c04Refusal"));
       } else {
         setStatusError(t("workspace.updateFailed"));
       }
@@ -371,9 +376,11 @@ function RequirementRow({
             >
               {t("workspace.updateStatusToggle")}
             </Button>
-            <Button aria-expanded={showMissingForm} onClick={() => setShowMissingForm((prev) => !prev)}>
-              {t("workspace.logMissingToggle")}
-            </Button>
+            {isAsked(requirement) && (
+              <Button aria-expanded={showMissingForm} onClick={() => setShowMissingForm((prev) => !prev)}>
+                {t("workspace.logMissingToggle")}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -397,6 +404,15 @@ function RequirementRow({
       />
 
       <p className="max-w-[var(--prose-measure)]">{requirement.quote}</p>
+      {requirement.counting_ruling && (
+        <p className="max-w-[var(--prose-measure)] break-words text-ink-2 text-sm">
+          {t("workspace.counts", {
+            how: countingText(countingOf(requirement)),
+            reason: requirement.counting_ruling.reason,
+          })}
+          {requirement.counting_ruling.importance_only && ` ${t("counting.importanceOnly")}`}
+        </p>
+      )}
       {workspace.doubts
         .filter((doubt) => doubt.req_id === requirement.req_id)
         .map((doubt) => (
@@ -808,8 +824,12 @@ function WorkpackDraftsPanel({
 type StatusFilter = "all" | "open" | "met";
 
 /** Met with expired evidence still blocks its gate, so the score decides and not the status alone. */
-const isDone = (requirement: Requirement, line: ScoreLine | undefined) =>
+const isMet = (requirement: Requirement, line: ScoreLine | undefined) =>
   line ? line.score === "full" : requirement.status === "met";
+
+/** Nobody has to answer what does not apply. */
+const isOpen = (requirement: Requirement, line: ScoreLine | undefined) =>
+  isAsked(requirement) && !isMet(requirement, line);
 
 /** A section this short is read at a glance, without a filter. */
 const SHORT_LIST = 10;
@@ -829,16 +849,17 @@ function RequirementsPanel({
 }) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
-  // The statuses as they were when the filter was chosen, so that a requirement someone just answered
-  // does not vanish from under them.
-  const [filter, setFilter] = useState<{ show: StatusFilter; met: ReadonlySet<ReqId> }>({
+  // What fitted when the filter was chosen stays, so that a requirement someone just answered does not vanish from
+  // under them. An addendum can bring new ones, and those are still to do.
+  const [filter, setFilter] = useState<{ show: StatusFilter; chosen: ReadonlySet<ReqId> }>({
     show: "all",
-    met: new Set(),
+    chosen: new Set(),
   });
   const lines = new Map(workspace.readiness.lines.map((l) => [l.req_id, l]));
   const needle = search.trim().toLowerCase();
   const matching = requirements.filter((r) => {
-    if (filter.show !== "all" && filter.met.has(r.req_id) !== (filter.show === "met")) return false;
+    const isNew = filter.show === "open" && isOpen(r, lines.get(r.req_id));
+    if (filter.show !== "all" && !filter.chosen.has(r.req_id) && !isNew) return false;
     return `${r.clause_ref ?? ""} ${r.quote}`.toLowerCase().includes(needle);
   });
   const list = useFirstRows(matching, { filter: `${filter.show}/${needle}` });
@@ -849,11 +870,13 @@ function RequirementsPanel({
       </Panel>
     );
   }
-  const choose = (show: StatusFilter) =>
-    setFilter({ show, met: new Set(requirements.filter((r) => isDone(r, lines.get(r.req_id))).map((r) => r.req_id)) });
+  const choose = (show: StatusFilter) => {
+    const fits = show === "met" ? isMet : isOpen;
+    setFilter({ show, chosen: new Set(requirements.filter((r) => fits(r, lines.get(r.req_id))).map((r) => r.req_id)) });
+  };
   return (
     <Panel title={t("workspace.requirements")}>
-      {(requirements.some((r) => !isDone(r, lines.get(r.req_id))) || openItems(workspace).length > 0) && (
+      {(requirements.some((r) => isOpen(r, lines.get(r.req_id))) || openItems(workspace).length > 0) && (
         <SharedDueDate tender={workspace.tender} />
       )}
       {requirements.length > SHORT_LIST && (
@@ -997,7 +1020,11 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
           <p className="text-ink-2 text-sm">{workspace.tender.title}</p>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-sm">
             {t(`sectionStatus.${workspace.section.status}`)}
-            <VerdictChip score={workspace.readiness.score} blocked={workspace.readiness.gate_open > 0} />
+            <VerdictChip
+              score={workspace.readiness.score}
+              blocked={workspace.readiness.gate_open > 0}
+              held={workspace.readiness.lines.some(isOpenCritical)}
+            />
             {supersededCount > 0 && (
               <span className="text-xs">
                 {t("workspace.supersededCount", { n: formatCount(supersededCount, lng) })}

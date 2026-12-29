@@ -190,8 +190,9 @@ product builds and runs in tests on a machine that cannot build a web view.
   uses `this_pc` and `pin_authority`
   ([ADR-0039](../adr/ADR-0039-enrol-a-new-pc-from-the-app.md)). All are plain functions that
   return view types. The views carry display strings and identifiers, never a path, and
-  readiness arrives as basis points with its band, the release rule of the bid and whether the
-  bid is ready. A failed command returns a code and a fixed sentence. `scripts/check-capabilities.mjs` checks that the permission sets,
+  readiness arrives as basis points with its band, the release rule of the bid, and whether the
+  bid is ready and how good it is
+  ([How readiness is counted](../reference/readiness-model.md)). A failed command returns a code and a fixed sentence. `scripts/check-capabilities.mjs` checks that the permission sets,
   the shell handler and the isolation hook name the same commands.
 - The replies are committed as JSON fixtures that a Rust test and a Vitest test both check.
 - `KotevIQ.exe --deliver-due` is the headless reminder run (layer 3), for while the window is
@@ -222,7 +223,7 @@ behind the bus.
 | C-13, Mode B conditions | `CloudClient::send` takes a `SendPermit` by value, so a permit is used once. Only `OrgPolicy::permit_mode_b` makes one. It is bound to the hash of the excerpt the user confirmed and to the verified provider record, and it lives 60 seconds. A `CloudRequest` takes only compile-time text beside the excerpt. The send writes its log row through `ExternalSendLog` before the request leaves |
 | C-19, no path or file name in a synced event | events carry `Sha256Hex` and IDs; `ObjectName` is built only from IDs and numbers |
 | C-20, IDs are UUIDv7 and times are UTC milliseconds | `Uuid7` and `UtcMillis` validate on construction and on deserialisation |
-| C-05, weight above zero and score 0, 0.5 or 1 | `Weight` wraps a non-zero integer and `Score` is a three-value enum |
+| C-05, weight above zero and score 0, 0.25, 0.5 or 1 | `Weight` wraps a non-zero integer and `Score` is an enum of four values |
 | C-03, pages start at 1 | `PageNo` is `NonZeroU32` |
 | Errors never carry content | `PortError` holds a kind and a `&'static str` |
 

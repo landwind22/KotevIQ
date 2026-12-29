@@ -36,6 +36,7 @@ product cannot be installed and run end to end.
   plan.
 - [AI risk register and AI bill of materials](../governance/ai_risk_manifest.yaml), with
   [how to keep it current](../governance/README.md).
+- [How readiness is counted](reference/readiness-model.md): the formula, a worked example and what is kept for an audit.
 - [Requirement IDs](reference/requirement-ids.txt): every ID from the specification, read by
   `scripts/requirements-report.mjs`.
 - [Coordinated disclosure policy](security/disclosure-policy.md) and the

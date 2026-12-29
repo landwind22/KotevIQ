@@ -76,7 +76,9 @@
     "intermediate": "INTERMEDIATE",
     "no_go": "NO-GO",
     "blocked": "NON-CONFORMING",
-    "unscored": "Not scored"
+    "unscored": "Not scored",
+    "held": "ON HOLD",
+    "withGrade": "{{word}}, {{grade}}"
   },
   "countdown": {
     "left": "{{a}} {{b}} left",
@@ -128,7 +130,8 @@
       "noRequirements": "No requirements assigned",
       "unknown": "Unknown section",
       "others": "{{score}} without the gates",
-      "onlyGates": "Only gates, so the bar shows them"
+      "onlyGates": "Only gates, so the bar shows them",
+      "critical": "Critical requirements at 0: {{n}}"
     }
   },
   "explain": {
@@ -136,7 +139,7 @@
     "titleUnscored": "Why {{section}} has no score",
     "close": "Close",
     "nothingToScore": "No requirements are assigned to this section yet, so it has no band.",
-    "basis": "Each requirement scores 1 when met with valid evidence, 0.5 when partly met and 0 otherwise. The section score is the weighted average, rounded down.",
+    "basis": "A requirement counts in full when it is met with its document in date, or when it needs none. Without its document the answer counts half, and a part answer counts half of that. The section score is the points reached divided by the points possible, rounded down.",
     "requirement": "Requirement",
     "weight": "Weight",
     "score": "Score",
@@ -147,7 +150,8 @@
     "noEvidence": "No evidence attached",
     "dated": "dated {{date}}",
     "expires": "expires {{date}}",
-    "expired": "expired {{date}}"
+    "expired": "expired {{date}}",
+    "sum": "Here: {{earned}} of {{possible}} points, the gates included."
   },
   "sourceViewer": {
     "title": "Source document page",
@@ -168,7 +172,8 @@
   "score": {
     "zero": "0",
     "half": "0.5",
-    "full": "1"
+    "full": "1",
+    "quarter": "0.25"
   },
   "reason": {
     "met_with_evidence": "Met, with valid evidence attached",
@@ -178,7 +183,10 @@
     "partly_met": "Partly met",
     "not_met": "Not met",
     "not_found": "Not found in the bid",
-    "not_answered_yet": "Not answered yet"
+    "not_answered_yet": "Not answered yet",
+    "met_without_need_of_evidence": "Met, and the tender asks for no document",
+    "partly_met_but_evidence_expired": "Partly met, and every attached document has expired",
+    "partly_met_without_evidence": "Partly met with nothing attached"
   },
   "evidenceForm": {
     "extract": "Extract",
@@ -254,7 +262,6 @@
     "privateEditRefused": "This section is private on this PC. Publish it to the Work Pack first, then record the change.",
     "updateStatusToggle": "Update status",
     "statusLabel": "Status",
-    "c04Refusal": "Not saved. A requirement is Met only with valid evidence attached. Attach the evidence first.",
     "updateFailed": "Could not update this requirement.",
     "attachButton": "Attach to requirement",
     "attachFailed": "Could not attach evidence to this requirement.",
@@ -314,7 +321,8 @@
     "search": "Search clause or text",
     "noMatches": "No requirement matches. Change the filter or the search.",
     "readingDoubted": "Flagged as read wrong: “{{note}}”. The Authority settles it. Check the page of the tender before you go on.",
-    "textDoubted": "The released text for this requirement is flagged as wrong: “{{note}}”. The Authority settles it."
+    "textDoubted": "The released text for this requirement is flagged as wrong: “{{note}}”. The Authority settles it.",
+    "counts": "How it counts: {{how}}. {{reason}}"
   },
   "material": {
     "page": "page {{page}}",
@@ -327,8 +335,8 @@
     "title": "Readiness detail",
     "trendTitle": "Readiness over time",
     "trendCaption": {
-      "overall": "Score of all requirements over time, with lines at {{low}} and {{go}}",
-      "others": "Score without the gates over time, with lines at {{low}} and {{go}}"
+      "overall": "Score of all requirements over time, with lines at {{lines}}",
+      "others": "Score without the gates over time, with lines at {{lines}}"
     },
     "trendEmpty": "No history yet.",
     "trendGateOpen_one": "{{n}} open gate",
@@ -381,7 +389,7 @@
     "forecastProjected": "Projected at deadline",
     "forecastDaysToGo": "Estimated days to GO",
     "forecastInsufficient": "The forecast starts after 3 readings of the score. There are {{n}} so far.",
-    "forecastGates": "The score is high enough for the rules of this bid. The open mandatory gates still hold it, and nobody can work out a date for them.",
+    "forecastGates": "The score is high enough for the rules of this bid. An open mandatory gate or a critical requirement at 0 still holds it, and nobody can work out a date for that.",
     "forecastRisk": {
       "on_track": "On track for GO",
       "at_risk": "At risk before deadline",
@@ -460,11 +468,11 @@
     },
     "rules": {
       "title": "Rules of this bid",
-      "ready": "Ready for release",
+      "ready": "Ready for release: {{grade}}",
       "notReady": "Not ready for release",
       "now": {
-        "overall": "This bid is ready when every mandatory gate is closed, no flag on the work of the AI is open, and all its requirements together score at least {{least}}.",
-        "others": "This bid is ready when every mandatory gate is closed, no flag on the work of the AI is open, and the other requirements score at least {{least}}."
+        "overall": "This bid is ready when every mandatory gate is closed, no critical requirement stands at 0, no flag on the work of the AI is open, and all its requirements together score at least {{least}}.",
+        "others": "This bid is ready when every mandatory gate is closed, no critical requirement stands at 0, no flag on the work of the AI is open, and the other requirements score at least {{least}}."
       },
       "figure": {
         "gates": "Open mandatory gates",
@@ -493,7 +501,10 @@
       "saved": "The rules are saved. The next bid starts with them too.",
       "savedEarlier": "The rules are saved as they were when you pressed the button. What you changed since then is not saved yet.",
       "invalid": "The rules were not saved. Give a score from 70 to 100 and at most 100 components. Each needs a name, and 300 characters at most.",
-      "failed": "The rules were not saved. Sync, then try again."
+      "failed": "The rules were not saved. Sync, then try again.",
+      "openCritical_one": "{{n}} critical requirement stands at 0. It holds the bid, whatever the score.",
+      "openCritical_other": "{{n}} critical requirements stand at 0. They hold the bid, whatever the score.",
+      "closeCall": "The score is within 2 points of {{least}}, so one answer can decide it. Read the part answers again before you rely on it."
     },
     "gates": {
       "title": "Mandatory gates",
@@ -531,6 +542,87 @@
         "which": "Every mandatory gate.",
         "save": "Take the gate away",
         "done": "Clause {{clause}} is no longer a mandatory gate."
+      }
+    },
+    "trendChange": {
+      "work": "{{change}} from the work of the team",
+      "expired": "{{change}} from documents that expired",
+      "scope": "{{change}} because what counts has changed"
+    },
+    "trendCounts": "{{met}} met, {{partly}} in part, {{open}} open. Documents missing: {{missing}}.",
+    "trendOldFormula": "An earlier formula made this score. It cannot be compared with the later ones.",
+    "counting": {
+      "title": "How the score is worked out",
+      "sum": {
+        "none": "No requirement counts yet.",
+        "overall": "All requirements together reach {{earned}} of {{possible}} points. That is {{score}}.",
+        "others": "The requirements that are not gates reach {{earned}} of {{possible}} points. That is {{score}}."
+      },
+      "count": {
+        "answered": "Met",
+        "partly_answered": "Partly met",
+        "unanswered": "Not met, or no answer",
+        "with_document": "Document in date",
+        "document_missing": "Document missing",
+        "not_applicable": "Do not apply"
+      },
+      "countsNote": "These six figures hold the mandatory gates too. The app saves them with every score.",
+      "how": {
+        "open": "How one requirement counts",
+        "body": "Each requirement has a weight: 1 for a normal one, 2 for an important one and 3 for a critical one. Its answer and its document give the share of that weight that it brings. The score is the points reached divided by the points possible, rounded down.",
+        "column": {
+          "answer": "Answer",
+          "document": "Document",
+          "share": "Share of the weight"
+        },
+        "answer": {
+          "met": "Met",
+          "partly_met": "Partly met",
+          "none": "Not met, not found or no answer"
+        },
+        "document": {
+          "shown": "In date, or none is needed",
+          "missing": "Missing or expired",
+          "either": "With or without"
+        },
+        "release": "The bid may be released when every mandatory gate is closed, no critical requirement stands at 0, no flag on the work of the AI is open, and the score reaches {{least}}.",
+        "grades": "It is then a good bid, and from {{preferred}} a preferred one."
+      },
+      "changed": "Requirements that count in another way than the app read them",
+      "column": {
+        "clause": "Clause",
+        "how": "How it counts",
+        "why": "Who said so, and why"
+      },
+      "byHand": "{{person}} said so on {{at}}: {{reason}}",
+      "form": {
+        "open": "Change how a requirement counts",
+        "body": "Your name and your reason stay in this list and in the trace of changes.",
+        "which": {
+          "authority": "Every requirement that binds the bidder.",
+          "bid_manager": "Every requirement that binds the bidder, except those that the Authority has decided on."
+        },
+        "importance": {
+          "label": "How important is it?",
+          "normal": "Normal: it counts once",
+          "important": "Important: it counts twice",
+          "critical": "Critical: it counts three times, and at 0 it holds the bid"
+        },
+        "needs_document": {
+          "label": "Does it need a document?",
+          "hint": "Say no only when the tender asks for a statement and nothing to attach.",
+          "yes": "Yes. Without it, the answer counts half",
+          "no": "No. The answer alone counts in full"
+        },
+        "applies": {
+          "label": "Is it part of this bid?",
+          "hint": "A document that you cannot get is missing. It does not make the requirement one that does not apply.",
+          "yes": "Yes, it counts",
+          "no": "No, it does not apply"
+        },
+        "gate": "This is a mandatory gate, so only the Authority can change this.",
+        "save": "Save how it counts",
+        "done": "The way clause {{clause}} counts is saved."
       }
     }
   },
@@ -642,7 +734,7 @@
       "accepted": "Accepted",
       "rejected": "Rejected",
       "released": "Released",
-      "clause_replaced": "Clause replaced",
+      "clause_replaced": "Clause not in the bid",
       "found_wrong": "Found wrong",
       "source_not_ours": "Source not ours",
       "source_gone": "Source changed or removed"
@@ -693,6 +785,10 @@
       "hint": "Needed to accept the text. The lead of the section reads it with the released bid.",
       "missing": "Say why this text goes into the bid, then accept it.",
       "given": "Reason: {{reason}}"
+    },
+    "releaseGrade": {
+      "good": "This is a good bid. From {{preferred}} it would be a preferred one.",
+      "preferred": "This is a preferred bid: it scores {{preferred}} or more."
     }
   },
   "alerts": {
@@ -1712,8 +1808,8 @@
   "changeTrace": {
     "title": "Trace of changes",
     "body": {
-      "authority": "Every text that you accepted, rejected or took back, and every status, waiver, move and mandatory gate that somebody set by hand. Nothing is removed from it, and the bid pack does not hold it.",
-      "bid_manager": "Every text that a release put into the bid or left out again, and every status, waiver, move and mandatory gate that somebody set by hand. What the Authority decides on a text comes here with the release. Nothing is removed from the trace, and the bid pack does not hold it."
+      "authority": "Every text that you accepted, rejected or took back, and every status, waiver, move, mandatory gate and way of counting that somebody set by hand. Nothing is removed from it, and the bid pack does not hold it.",
+      "bid_manager": "Every text that a release put into the bid or left out again, and every status, waiver, move, mandatory gate and way of counting that somebody set by hand. What the Authority decides on a text comes here with the release. Nothing is removed from the trace, and the bid pack does not hold it."
     },
     "open": "Show the changes",
     "loading": "Reading the changes…",
@@ -1734,7 +1830,8 @@
       "left_out": "Text left out",
       "moved": "Moved to another section",
       "reading_corrected": "Requirement corrected",
-      "reading_struck": "Requirement left out"
+      "reading_struck": "Requirement left out",
+      "counting_set": "Counts in another way"
     },
     "by": "Changed by",
     "byAt": "{{person}}, {{time}}",
@@ -1759,7 +1856,8 @@
     "needsNone": "None was given. The app does not ask for one here.",
     "lead": "What the lead wrote",
     "correctedTo": "Corrected to",
-    "binds": "Binding"
+    "binds": "Binding",
+    "counts": "How it counts"
   },
   "doubts": {
     "title": "Errors of the AI",
@@ -2004,5 +2102,20 @@
       "failed": "The tender was not added. Try again.",
       "notCorrected": "The correction was not saved. Try again."
     }
+  },
+  "grade": {
+    "good": "good",
+    "preferred": "preferred"
+  },
+  "counting": {
+    "normal": "Normal",
+    "important": "Important",
+    "critical": "Critical",
+    "with": {
+      "document": "{{importance}}, needs a document",
+      "noDocument": "{{importance}}, needs no document"
+    },
+    "notApplicable": "Does not apply",
+    "importanceOnly": "Since then the clause got new words or became a mandatory gate, so only the importance still stands."
   }
 }

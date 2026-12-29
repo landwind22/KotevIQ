@@ -2,12 +2,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
 use kotev_app::ports::ReadinessCalculator;
-use kotev_domain::event::{BidRulesSet, EventBody, MissingItemOpened, RequirementsExtracted, Superseded};
+use kotev_domain::event::{
+    BidRulesSet, CountingRuled, EventBody, MissingItemOpened, RequirementsExtracted, Superseded,
+};
 use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{MissingItemId, ReqId};
-use kotev_domain::readiness::{Band, ReleaseRule, ScoreReason, TenderReadiness, Threshold};
-use kotev_domain::tender::{DocKind, RequirementStatus, Score, Supersession};
-use kotev_readiness::{ActionKind, Rail, action_bucket};
+use kotev_domain::readiness::{
+    Band, Grade, ItemCounts, ReleaseRule, ScoreChange, ScoreReason, Scored, TenderReadiness, Threshold, explain_change,
+};
+use kotev_domain::tender::{Counting, DocKind, Importance, RequirementStatus, Score, Supersession};
+use kotev_readiness::{ActionKind, Rail, action_bucket, expiring_evidence};
 use kotev_testkit::fixtures::{date, evidence, text, ts};
 use kotev_testkit::{ReqSpec, World};
 
@@ -74,7 +78,7 @@ fn fr_40_section_readiness_is_the_weighted_average_of_its_mandatory_requirements
             ReqSpec::weighted(w.finance_section, 5_000),
         ]
     });
-    answer_hse(&mut w, vec![(reqs[0], Met, true), (reqs[1], PartlyMet, false), (reqs[2], NotMet, false)]);
+    answer_hse(&mut w, vec![(reqs[0], Met, true), (reqs[1], PartlyMet, true), (reqs[2], NotMet, false)]);
 
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
     let hse = readiness.sections.iter().find(|s| s.section_id == w.hse_section).unwrap();
@@ -123,7 +127,7 @@ fn c_04_readiness_falls_when_a_certificate_expires() {
     assert_eq!((valid.score.all.basis_points(), valid.blocked, valid.is_ready()), (Some(10_000), false, true));
 
     let expired = rail(&w, "2027-02-02T09:00:00Z");
-    assert_eq!((expired.score.all.basis_points(), expired.blocked, expired.is_ready()), (Some(0), true, false));
+    assert_eq!((expired.score.all.basis_points(), expired.blocked, expired.is_ready()), (Some(5_000), true, false));
     assert_eq!(expired.sections[0].lines[0].reason, ScoreReason::MetButEvidenceExpired);
 }
 
@@ -139,18 +143,30 @@ fn readiness_uses_the_date_where_the_tender_is() {
 
 #[test]
 fn fr_42_every_score_comes_with_its_reason() {
-    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 5]);
-    answer_hse(
-        &mut w,
-        vec![(reqs[0], Met, true), (reqs[1], PartlyMet, false), (reqs[2], NotMet, false), (reqs[3], NotFound, false)],
-    );
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 9]);
+    let ran_out = || vec![evidence(1, Some("2027-01-10"))];
+    let entries = vec![
+        World::entry(reqs[0], Met, vec![evidence(1, None)]),
+        World::entry(reqs[1], Met, vec![]),
+        World::entry(reqs[2], Met, ran_out()),
+        World::entry(reqs[3], PartlyMet, vec![evidence(1, None)]),
+        World::entry(reqs[4], PartlyMet, vec![]),
+        World::entry(reqs[5], PartlyMet, ran_out()),
+        World::entry(reqs[6], NotMet, vec![evidence(1, None)]),
+        World::entry(reqs[7], NotFound, vec![]),
+    ];
+    w.answer(w.hse_lead, w.hse_section, entries).unwrap();
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
     let reasons: Vec<_> = readiness.sections[0].lines.iter().map(|l| (l.score, l.reason)).collect();
     assert_eq!(
         reasons,
         [
             (Score::Full, ScoreReason::MetWithEvidence),
+            (Score::Half, ScoreReason::MetWithoutEvidence),
+            (Score::Half, ScoreReason::MetButEvidenceExpired),
             (Score::Half, ScoreReason::PartlyMet),
+            (Score::Quarter, ScoreReason::PartlyMetWithoutEvidence),
+            (Score::Quarter, ScoreReason::PartlyMetButEvidenceExpired),
             (Score::Zero, ScoreReason::NotMet),
             (Score::Zero, ScoreReason::NotFound),
             (Score::Zero, ScoreReason::NotAnsweredYet),
@@ -249,7 +265,7 @@ fn fr_33_the_action_bucket_groups_what_is_left_by_owner_with_blockers_first() {
     w.write(w.hse_lead, EventBody::MissingItemOpened(missing));
 
     let bucket = action_bucket(&w.state(), date("2027-01-11"));
-    let hse: Vec<_> = bucket[&w.hse_lead].iter().map(|i| (i.req_id, i.kind, i.blocks_gate)).collect();
+    let hse: Vec<_> = bucket[&w.hse_lead].iter().map(|i| (i.req_id, i.kind, i.holds_release)).collect();
     assert_eq!(hse, [(reqs[1], ActionKind::UnmetRequirement, true)], "the met and the handed-off items are not listed");
     let chased = &bucket[&w.bid_manager];
     assert_eq!(chased.len(), 1);
@@ -313,9 +329,9 @@ fn an_15_action_bucket_ranks_score_impact_and_computes_forecast_advisory_and_exp
 
     let bucket = action_bucket(&w.state(), date("2027-01-11"));
     let hse = &bucket[&w.hse_lead];
-    assert!(hse[0].blocks_gate);
-    assert_eq!(hse[1].req_id, reqs[1]);
-    assert!(hse[1].score_impact_bp > 6_000);
+    let ranked: Vec<_> = hse.iter().map(|i| (i.req_id, i.holds_release)).collect();
+    assert_eq!(ranked, [(reqs[1], true), (reqs[2], true)], "a critical one at zero and an open gate both hold the bid");
+    assert!(hse[0].score_impact_bp > 6_000);
 
     let expiring = expiring_evidence(&w.state(), date("2027-01-11"), 30);
     assert_eq!(expiring.len(), 1);
@@ -381,4 +397,146 @@ fn the_forecast_names_no_day_when_only_open_gates_hold_the_bid() {
         |blocked| forecast_readiness(&climbing, Some(9_000), 8_000, blocked, Some(ts("2027-01-20T09:00:00Z")), now);
     assert_eq!((of(true).estimated_days_to_go, of(true).risk), (None, ForecastRisk::AtRisk));
     assert_eq!((of(false).estimated_days_to_go, of(false).risk), (Some(0), ForecastRisk::OnTrack));
+}
+
+fn count(world: &mut World, req_id: ReqId, counting: Counting) {
+    let ruled = CountingRuled { req_id, counting, reason: text("Read with the lead") };
+    world.write(world.authority, EventBody::CountingRuled(ruled));
+}
+
+const AS_READ: Counting = Counting { importance: Importance::Normal, needs_document: true, applies: true };
+const NOON: &str = "2027-01-11T09:00:00Z";
+
+/// 29 requirements that are met, and one that counts three times: 29 of 32.
+#[test]
+fn fr_95_a_critical_requirement_at_zero_holds_the_bid_whatever_the_score() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 30]);
+    count(&mut w, reqs[29], Counting { importance: Importance::Critical, ..AS_READ });
+    let met: Vec<_> = reqs[..29].iter().map(|r| (*r, Met, true)).collect();
+    answer_hse(&mut w, met.clone());
+    let held = rail(&w, NOON);
+    assert_eq!((held.score.others.basis_points(), held.band), (Some(9_062), Some(Band::Go)));
+    assert_eq!((held.open_critical, held.is_ready(), held.grade()), (1, false, None));
+
+    answer_hse(&mut w, met.into_iter().chain([(reqs[29], PartlyMet, false)]).collect());
+    let begun = rail(&w, NOON);
+    assert_eq!((begun.open_critical, begun.is_ready()), (0, true), "somebody has begun to meet it");
+}
+
+#[test]
+fn fr_95_a_bid_that_may_go_out_is_good_from_80_and_preferred_from_90_percent() {
+    for (met, grade, close_call) in [
+        (7, None, false),
+        (8, Some(Grade::Good), true),
+        (9, Some(Grade::Preferred), false),
+        (10, Some(Grade::Preferred), false),
+    ] {
+        let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 10]);
+        answer_hse(&mut w, reqs[..met].iter().map(|r| (*r, Met, true)).collect());
+        let readiness = rail(&w, NOON);
+        assert_eq!((readiness.grade(), readiness.close_call), (grade, close_call), "{met} of 10");
+    }
+}
+
+#[test]
+fn fr_95_a_score_two_points_from_the_least_one_is_a_close_call() {
+    for (met, close_call) in [(38, false), (39, true), (41, true), (42, false)] {
+        let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 50]);
+        answer_hse(&mut w, reqs[..met].iter().map(|r| (*r, Met, true)).collect());
+        assert_eq!(rail(&w, NOON).close_call, close_call, "{met} of 50");
+    }
+}
+
+/// It is first in the list of its owner, as an open gate is.
+#[test]
+fn fr_33_a_critical_requirement_at_zero_is_a_stopper() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 2]);
+    count(&mut w, reqs[1], Counting { importance: Importance::Critical, ..AS_READ });
+    let stoppers = |w: &World| -> Vec<_> {
+        action_bucket(&w.state(), date("2027-01-11"))[&w.hse_lead].iter().map(|i| (i.req_id, i.holds_release)).collect()
+    };
+    assert_eq!(stoppers(&w), [(reqs[1], true), (reqs[0], false)]);
+    answer_hse(&mut w, vec![(reqs[1], PartlyMet, false)]);
+    assert!(stoppers(&w).iter().all(|(_, holds)| !holds));
+}
+
+#[test]
+fn an_15_nobody_is_warned_of_a_document_that_the_bid_does_not_ask_for() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section); 3]);
+    let entries = (1..).zip(&reqs).map(|(n, r)| World::entry(*r, Met, vec![evidence(n, Some("2027-01-20"))])).collect();
+    w.answer(w.hse_lead, w.hse_section, entries).unwrap();
+    let eased = [Counting { applies: false, ..AS_READ }, Counting { needs_document: false, ..AS_READ }];
+    for (req_id, counting) in reqs.iter().zip(eased) {
+        let reason = text("The buyer answered question 7");
+        w.write(w.authority, EventBody::CountingRuled(CountingRuled { req_id: *req_id, counting, reason }));
+    }
+    let warned: Vec<_> = expiring_evidence(&w.state(), date("2027-01-11"), 30).iter().map(|a| a.req_id).collect();
+    assert_eq!(warned, [reqs[2]]);
+}
+
+#[test]
+fn fr_40_what_does_not_apply_leaves_the_score_and_is_counted_by_name() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 5]);
+    answer_hse(&mut w, vec![(reqs[0], Met, true), (reqs[1], Met, false), (reqs[2], PartlyMet, false)]);
+    count(&mut w, reqs[1], Counting { needs_document: false, ..AS_READ });
+    count(&mut w, reqs[3], Counting { applies: false, ..AS_READ });
+    let readiness = rail(&w, NOON);
+    // 1 + 1 + 1/4 of 4.
+    assert_eq!(readiness.score.others.basis_points(), Some(5_625));
+    let counts = ItemCounts {
+        answered: 2,
+        partly_answered: 1,
+        unanswered: 1,
+        with_document: 1,
+        document_missing: 2,
+        not_applicable: 1,
+    };
+    assert_eq!(readiness.counts(), counts);
+    let hse = readiness.sections.iter().find(|s| s.section_id == w.hse_section).unwrap();
+    assert_eq!(hse.lines[1].reason, ScoreReason::MetWithoutNeedOfEvidence);
+}
+
+/// The whole is the sum of its parts, and nobody has to believe the app: the lines alone give the same score.
+#[test]
+fn fr_42_the_lines_of_the_sections_add_up_to_the_score_of_the_bid() {
+    let (mut w, reqs) = World::open_tender(|w| {
+        let mut specs = vec![ReqSpec::weighted(w.hse_section, 1_000); 4];
+        specs.extend([ReqSpec::pass_fail(w.finance_section), ReqSpec::weighted(w.finance_section, 3_000)]);
+        specs
+    });
+    answer_hse(&mut w, vec![(reqs[0], Met, true), (reqs[1], Met, false), (reqs[2], PartlyMet, false)]);
+    let readiness = rail(&w, NOON);
+    let mut again = Scored::default();
+    for line in readiness.sections.iter().flat_map(|s| &s.lines) {
+        again.add(line.weight, line.score, line.is_gate);
+    }
+    assert_eq!(again, readiness.score);
+    assert_eq!(readiness.sections.iter().fold(Scored::default(), |sum, s| sum.merged(s.score)), readiness.score);
+}
+
+#[test]
+fn fr_42_a_move_of_the_score_splits_into_scope_expiry_and_work() {
+    let rule = ReleaseRule::default();
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 4]);
+    let entries = vec![
+        World::entry(reqs[0], Met, vec![evidence(1, Some("2027-01-20"))]),
+        World::entry(reqs[1], Met, vec![evidence(2, None)]),
+    ];
+    w.answer(w.hse_lead, w.hse_section, entries.clone()).unwrap();
+    let before = rail(&w, NOON);
+    assert_eq!(before.score.others.basis_points(), Some(5_000));
+
+    let later = rail(&w, "2027-01-21T09:00:00Z");
+    let expired = ScoreChange { scope_bp: 0, expired_bp: -1_250, work_bp: 0 };
+    assert_eq!(explain_change((&before, rule), (&later, rule)), Some(expired), "nobody did anything");
+
+    count(&mut w, reqs[3], Counting { applies: false, ..AS_READ });
+    let more = entries.into_iter().chain([World::entry(reqs[2], PartlyMet, vec![evidence(3, None)])]).collect();
+    w.answer(w.hse_lead, w.hse_section, more).unwrap();
+    let after = rail(&w, "2027-01-21T09:00:00Z");
+    let change = explain_change((&before, rule), (&after, rule)).unwrap();
+    // 2 of 3 without the one that does not apply, then half of the certificate, then half an answer more.
+    assert_eq!(change, ScoreChange { scope_bp: 1_666, expired_bp: -1_666, work_bp: 1_666 });
+    let moved = i32::from(after.score.others.basis_points().unwrap()) - 5_000;
+    assert_eq!(change.total(), moved);
 }

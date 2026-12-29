@@ -104,10 +104,10 @@ fn one_tender_runs_end_to_end_across_four_pcs_with_no_network() {
     team.sync_all();
 
     // 4. FR-41: the Authority Desk shows the tender blocked while the gate is unmet, though
-    // everything beside the gate is met.
+    // everything beside the gate is met. The gate is partly met and has no document, so it counts a quarter.
     let desk = team.authority.app().authority_desk(tender_id()).unwrap();
     let hse = desk.readiness.sections.iter().find(|s| s.section_id == hse_section()).unwrap();
-    assert_eq!((hse.basis_points, hse.band, hse.gate_open), (Some(8_333), Some(Band::Go), 1));
+    assert_eq!((hse.basis_points, hse.band, hse.gate_open), (Some(7_500), Some(Band::Go), 1));
     assert!(desk.readiness.blocked, "fr_41_an_unmet_gate_blocks_whatever_the_percentage");
 
     let v2 =

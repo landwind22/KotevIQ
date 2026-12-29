@@ -73,6 +73,7 @@ const COMMANDS: &[&str] = &[
     "override_requirement",
     "set_bid_rules",
     "rule_on_gate",
+    "rule_on_counting",
     "raise_doubt",
     "settle_doubt",
     "rate_heritage_match",

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../bindings/api";
+import { isAsked } from "../bindings/gates";
 import type { AuthorityDesk, MissingItem, TenderId, TenderStatus } from "../bindings/schema";
 import { useApi, useNow } from "./core";
 import { asLanguage, formatInstant } from "./i18n/format";
@@ -19,11 +20,11 @@ export const isBeforeSubmission = (status: TenderStatus): boolean =>
 
 /**
  * The items that somebody still has to find. An item goes with its clause: once an addendum withdraws or replaces the
- * clause, nobody has to look for it any more (mirrors `TenderState::open_items`).
+ * clause, or it does not apply, nobody has to look for it any more (mirrors `TenderState::open_items`).
  */
 export function openItems(desk: Pick<AuthorityDesk, "missing_items" | "requirements">): OpenItem[] {
-  const live = new Set(desk.requirements.filter((req) => req.superseded === null).map((req) => req.req_id));
-  return desk.missing_items.filter(isOpenItem).filter((item) => live.has(item.req_id));
+  const asked = new Set(desk.requirements.filter(isAsked).map((req) => req.req_id));
+  return desk.missing_items.filter(isOpenItem).filter((item) => asked.has(item.req_id));
 }
 
 /**

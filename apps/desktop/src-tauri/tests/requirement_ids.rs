@@ -23,8 +23,8 @@ use kotev_domain::event::{
 };
 use kotev_domain::org::Package;
 use kotev_domain::tender::{
-    Channel, DocKind, EvidenceForm, NonEmptyText, ReadabilityReport, RequirementStatus, SectionStatus, Sha256Hex,
-    Supersession, TenderStatus,
+    Channel, Counting, DocKind, EvidenceForm, Importance, NonEmptyText, ReadabilityReport, RequirementStatus,
+    SectionStatus, Sha256Hex, Supersession, TenderStatus,
 };
 use kotev_licensing::{DeviceHash, Licence, issue};
 use kotev_store::TenderOutcome;
@@ -288,6 +288,24 @@ fn fr_99_every_reminder_attempt_logs_channel_schedule_time_and_status() {
     let _ = row.slot.channel;
     let view = team.authority.app().alerts_delivery(wp).unwrap();
     assert!(view.deliveries.iter().any(|d| d.attempted_at == attempt.at));
+}
+
+/// The item would show in no list, because nobody is asked for what does not apply.
+#[test]
+fn uc_05_nothing_is_missing_for_a_clause_that_does_not_apply() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    let rule = |applies| {
+        let counting = Counting { importance: Importance::Normal, needs_document: true, applies };
+        team.authority.app().rule_on_counting(wp, req, counting, text("Lot 2 only")).unwrap();
+        team.sync_all();
+        lead.log_missing_item(wp, req, text("ISO 45001 certificate"))
+    };
+    assert_eq!(rule(false).unwrap_err().code, ErrorCode::Refused);
+    assert!(rule(true).is_ok(), "it is part of the bid again");
 }
 
 #[test]
@@ -824,5 +842,12 @@ fn n_20_evidence_that_expires_within_thirty_days_raises_the_expiry_alert() {
     .unwrap();
     team.sync_all();
     team.authority.app().evaluate_in_app_alerts(wp, ts("2027-02-01T10:00:00Z")).unwrap();
-    assert!(alert_codes(&team, wp).iter().any(|code| code == "N-20"));
+    let is_raised = || alert_codes(&team, wp).iter().any(|code| code == "N-20");
+    assert!(is_raised());
+    // It leaves the list while the bid asks for no such document.
+    for (needs_document, applies) in [(true, false), (false, true), (true, true)] {
+        let counting = Counting { importance: Importance::Normal, needs_document, applies };
+        team.authority.app().rule_on_counting(wp, req, counting, text("The buyer answered question 7")).unwrap();
+        assert_eq!(is_raised(), needs_document && applies, "{counting:?}");
+    }
 }

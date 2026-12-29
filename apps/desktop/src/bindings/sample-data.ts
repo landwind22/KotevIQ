@@ -589,6 +589,15 @@ export function sampleHeritageCorpus(): Record<Department, WireHeritageHit[]> {
   };
 }
 
+const sampleCounts = (answered: number, partly_answered: number, unanswered: number) => ({
+  answered,
+  partly_answered,
+  unanswered,
+  with_document: answered,
+  document_missing: partly_answered + unanswered,
+  not_applicable: 0,
+});
+
 export function sampleReadinessDetail(ids: SampleIds, created: number): WireReadinessDetail {
   return {
     documents: sampleDocuments(ids, created),
@@ -613,10 +622,42 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       },
     ],
     trend: [
-      { at: ms("2027-02-05T10:00:00Z"), basis_points: 2500, gate_open: 3, label: "Extraction complete" },
-      { at: ms("2027-02-12T15:30:00Z"), basis_points: 5410, gate_open: 3, label: "Core Technical draft" },
-      { at: ms("2027-02-19T14:00:00Z"), basis_points: 7500, gate_open: 2, label: "QA/QC and Core published" },
-      { at: ms("2027-02-26T08:55:00Z"), basis_points: 8333, gate_open: 2, label: "Latest Compliance Rail pass" },
+      {
+        at: ms("2027-02-05T10:00:00Z"),
+        basis_points: 2500,
+        gate_open: 3,
+        label: "Extraction complete",
+        change: null,
+        counts: null,
+        model: 1,
+      },
+      {
+        at: ms("2027-02-12T15:30:00Z"),
+        basis_points: 5410,
+        gate_open: 3,
+        label: "Core Technical draft",
+        change: null,
+        counts: sampleCounts(5, 1, 6),
+        model: 2,
+      },
+      {
+        at: ms("2027-02-19T14:00:00Z"),
+        basis_points: 7500,
+        gate_open: 2,
+        label: "QA/QC and Core published",
+        change: { scope_bp: -210, expired_bp: -400, work_bp: 2700 },
+        counts: sampleCounts(7, 2, 3),
+        model: 2,
+      },
+      {
+        at: ms("2027-02-26T08:55:00Z"),
+        basis_points: 8333,
+        gate_open: 2,
+        label: "Latest Compliance Rail pass",
+        change: { scope_bp: 0, expired_bp: 0, work_bp: 833 },
+        counts: sampleCounts(8, 2, 2),
+        model: 2,
+      },
     ],
     deadline_changes: [],
     forecast: {
@@ -629,7 +670,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
     bid_advisory: {
       recommendation: "conditional_bid",
       open_gate_count: 2,
-      current_bp: 6470,
+      current_bp: 7058,
       days_to_deadline: 12,
       expiring_evidence_count: 1,
       historical_sample_size: 1,
@@ -644,8 +685,8 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
         { code: "historical_win_rate", status: "insufficient_data", value_bp: null, detail_count: 1 },
       ],
       counterfactuals: [
-        { req_id: ids.req.iso45001, blocks_gate: true, score_impact_bp: 1176 },
         { req_id: ids.req.ncdmbPlan, blocks_gate: true, score_impact_bp: 1176 },
+        { req_id: ids.req.iso45001, blocks_gate: true, score_impact_bp: 588 },
         { req_id: ids.req.taxClearance, blocks_gate: false, score_impact_bp: 588 },
       ],
     },
@@ -678,10 +719,12 @@ export function sampleFinalPolish(
     blocked: true,
     open_gates: 2,
     open_doubts: 0,
-    overall_basis_points: 6470,
+    open_critical: 0,
+    overall_basis_points: 7058,
     others_basis_points: 8333,
     overall_band: "go",
     ready: false,
+    grade: null,
     rule: { kind: "others", at_least_bp: 8_000 },
     not_in_tender: [],
     suggestions: [

@@ -20,6 +20,11 @@ BidRulesSet.components
 BidRulesSet.release
 BidRulesSet.release.at_least_bp
 BidRulesSet.release.kind
+CountingRuled.applies
+CountingRuled.importance
+CountingRuled.needs_document
+CountingRuled.reason
+CountingRuled.req_id
 CriticalFlagSet.critical
 DeadlineChanged.change_id
 DeadlineChanged.deadline

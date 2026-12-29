@@ -3,7 +3,14 @@ import type { TFunction } from "i18next";
 import { type ComponentProps, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
-import type { AuthorityDesk, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
+import { isAsked } from "../../bindings/gates";
+import {
+  type AuthorityDesk,
+  type FinalPolish,
+  PREFERRED_BP,
+  type Suggestion,
+  type TenderId,
+} from "../../bindings/schema";
 import { ChangeTracePanel } from "../../shared/change-trace";
 import { useApi, useSession } from "../../shared/core";
 import { OpenDoubtsNotice } from "../../shared/doubts";
@@ -403,7 +410,7 @@ function BidPackSave({ polish }: { polish: FinalPolish }) {
 function Standing({ polish }: { polish: FinalPolish }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const { rule, open_gates, open_doubts, ready } = polish;
+  const { rule, open_gates, open_doubts, open_critical, ready, grade } = polish;
   if (open_gates > 0) {
     return (
       <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
@@ -412,10 +419,18 @@ function Standing({ polish }: { polish: FinalPolish }) {
       </p>
     );
   }
+  if (open_critical > 0) {
+    return (
+      <p className="inline-flex max-w-[var(--prose-measure)] items-start gap-2 font-medium text-mid text-sm">
+        <AlertIcon />
+        {t("readiness.rules.openCritical", { count: open_critical, n: formatCount(open_critical, lng) })}
+      </p>
+    );
+  }
   // The notice about the flags says it then.
   if (polish.overall_band === "go" && open_doubts > 0) return null;
   const score = rule.kind === "overall" ? polish.overall_basis_points : polish.others_basis_points;
-  let text = t("polish.releaseReady");
+  let text = `${t("polish.releaseReady")} ${grade ? t(`polish.releaseGrade.${grade}`, { preferred: formatPercent(PREFERRED_BP, lng) }) : ""}`;
   if (!ready && score === null) text = t("polish.releaseUnscored");
   if (!ready && score !== null) {
     text = t(`polish.releaseBelow.${rule.kind}`, {
@@ -547,7 +562,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       { queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }), refetchInterval: 30_000 },
     ],
   });
-  const liveRequirements = useMemo(() => desk.requirements.filter((r) => r.superseded === null), [desk.requirements]);
+  const askedFor = useMemo(() => desk.requirements.filter(isAsked), [desk.requirements]);
 
   const visible = useMemo(
     () => polish.suggestions.filter((s) => filter === "all" || filterOf(s) === filter),
@@ -675,7 +690,12 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
             {t(`polish.tenderStatus.${polish.tender_status}`)}
           </p>
         </div>
-        <VerdictChip score={overallScore} blocked={polish.blocked} />
+        <VerdictChip
+          score={overallScore}
+          blocked={polish.blocked}
+          held={polish.open_critical > 0}
+          grade={polish.grade}
+        />
       </header>
 
       <section
@@ -723,7 +743,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
         <DraftSuggestionPanel
           tenderId={tenderId}
           polish={polish}
-          requirements={liveRequirements}
+          requirements={askedFor}
           onCheckAgain={readPolish}
           shownId={active?.suggestion_id ?? null}
           onShow={(suggestionId) => {
@@ -842,7 +862,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
 
       <OnlineDraftPanel
         tenderId={tenderId}
-        requirements={liveRequirements}
+        requirements={askedFor}
         defaultReqId={active?.req_id}
         saveAsSuggestion={true}
       />

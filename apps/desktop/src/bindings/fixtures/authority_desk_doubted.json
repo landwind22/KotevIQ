@@ -32,7 +32,18 @@
     "band": "no_go",
     "blocked": false,
     "open_doubts": 1,
+    "open_critical": 0,
     "ready": false,
+    "grade": null,
+    "close_call": false,
+    "counts": {
+      "answered": 3,
+      "partly_answered": 0,
+      "unanswered": 1,
+      "with_document": 1,
+      "document_missing": 3,
+      "not_applicable": 0
+    },
     "sections": [
       {
         "section_id": "01a0c450-6c1e-701e-8000-00000000001e",
@@ -40,12 +51,22 @@
         "others_basis_points": 5000,
         "band": "no_go",
         "gate_open": 0,
+        "counts": {
+          "answered": 1,
+          "partly_answered": 0,
+          "unanswered": 1,
+          "with_document": 1,
+          "document_missing": 1,
+          "not_applicable": 0
+        },
         "lines": [
           {
             "req_id": "01a0c45f-ae4e-724e-8000-0000000f424e",
             "weight": 1000,
             "score": "zero",
             "reason": "not_answered_yet",
+            "is_gate": false,
+            "needs_document": true,
             "blocks_gate": false
           },
           {
@@ -53,6 +74,8 @@
             "weight": 1000,
             "score": "full",
             "reason": "met_with_evidence",
+            "is_gate": false,
+            "needs_document": true,
             "blocks_gate": false
           }
         ]
@@ -63,12 +86,22 @@
         "others_basis_points": null,
         "band": "go",
         "gate_open": 0,
+        "counts": {
+          "answered": 2,
+          "partly_answered": 0,
+          "unanswered": 0,
+          "with_document": 0,
+          "document_missing": 2,
+          "not_applicable": 0
+        },
         "lines": [
           {
             "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
             "weight": 1000,
             "score": "full",
             "reason": "met_by_authority_reason",
+            "is_gate": true,
+            "needs_document": true,
             "blocks_gate": false
           },
           {
@@ -76,6 +109,8 @@
             "weight": 1000,
             "score": "full",
             "reason": "met_by_authority_reason",
+            "is_gate": true,
+            "needs_document": true,
             "blocks_gate": false
           }
         ]
@@ -136,6 +171,7 @@
       "gate_ruling": null,
       "condition": null,
       "weight": 1000,
+      "counting_ruling": null,
       "confidence": "high",
       "status": "assigned",
       "override_reason": null,
@@ -159,6 +195,7 @@
       "gate_ruling": null,
       "condition": null,
       "weight": 1000,
+      "counting_ruling": null,
       "confidence": "medium",
       "status": "met",
       "override_reason": "Verified against signed original on file",
@@ -182,6 +219,7 @@
       "gate_ruling": null,
       "condition": null,
       "weight": 1000,
+      "counting_ruling": null,
       "confidence": "medium",
       "status": "met",
       "override_reason": null,
@@ -213,6 +251,7 @@
       "gate_ruling": null,
       "condition": null,
       "weight": 1000,
+      "counting_ruling": null,
       "confidence": "medium",
       "status": "met",
       "override_reason": null,
@@ -246,6 +285,7 @@
       "gate_ruling": null,
       "condition": null,
       "weight": 1000,
+      "counting_ruling": null,
       "confidence": "medium",
       "status": "met",
       "override_reason": "Verified against signed original on file",
@@ -269,6 +309,7 @@
       "gate_ruling": null,
       "condition": null,
       "weight": 1000,
+      "counting_ruling": null,
       "confidence": "medium",
       "status": "met",
       "override_reason": "Verified against signed original on file",

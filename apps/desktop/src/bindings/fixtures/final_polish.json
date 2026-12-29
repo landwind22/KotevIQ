@@ -6,10 +6,12 @@
   "blocked": true,
   "open_gates": 2,
   "open_doubts": 0,
-  "overall_basis_points": 5000,
+  "open_critical": 0,
+  "overall_basis_points": 4500,
   "others_basis_points": 6666,
   "overall_band": "intermediate",
   "ready": false,
+  "grade": null,
   "rule": {
     "kind": "others",
     "at_least_bp": 8000

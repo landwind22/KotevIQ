@@ -275,7 +275,7 @@ impl App {
     ) -> Result<(TenderState, Requirement), CommandError> {
         let (_, state) = self.tender(tender_id)?;
         require_before_release(&state)?;
-        let requirement = state.requirements.get(&req_id).filter(|r| r.is_live()).cloned().ok_or(NOT_FOUND)?;
+        let requirement = state.requirements.get(&req_id).filter(|r| r.is_asked()).cloned().ok_or(NOT_FOUND)?;
         if has_a_usable_one(&state, &self.store.suggestions_for_tender(tender_id)?, req_id) {
             return Err(REFUSED);
         }

@@ -10,11 +10,13 @@ use std::thread;
 use common::{KEY, raw, service, temp_store};
 use kotev_app::ports::{AuditLog as _, PortErrorKind, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
+use kotev_domain::event::{
+    EventBody, OutcomeRecorded, RequirementsExtracted, ShredReason, Superseded, TenderShredRequested,
+};
 use kotev_domain::ids::VersionId;
-use kotev_domain::readiness::Band;
+use kotev_domain::readiness::{Band, READINESS_MODEL, ScoreChange};
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{LeadDraft, LeadInput, Outcome, PageNo, RequirementStatus};
+use kotev_domain::tender::{DocKind, LeadDraft, LeadInput, Outcome, PageNo, RequirementStatus, Supersession};
 use kotev_store::{
     AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StepKind, Store, StoredEvalRun, StoredEvaluatorScorecard,
     SuggestionDecision, SuggestionStep,
@@ -250,6 +252,7 @@ fn shred_rolls_numeric_department_roi_without_identifying_data_and_freezes_analy
         upload: false,
         fold: &fold,
         readiness: &readiness,
+        change: None,
         audit: &[],
         held_at: ts("2027-02-04T12:00:00Z"),
         pages: None,
@@ -299,6 +302,86 @@ fn fr_95_the_history_keeps_how_many_gates_were_open_and_the_score_without_them()
     let snapshots = t.store.tender_readiness_snapshots(world.workpack_id).unwrap();
     let last = snapshots.last().unwrap();
     assert_eq!((last.score_bp, last.others_bp, last.open_gates, last.blocked), (7_500, Some(5_000), Some(0), false));
+}
+
+#[test]
+fn fr_42_each_saved_score_says_what_moved_it_and_which_formula_made_it() {
+    let (mut world, reqs) =
+        World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000), ReqSpec::weighted(w.hse_section, 1_000)]);
+    let t = temp_store();
+    let at = |now| service(t.store.clone(), ts(now));
+    at("2027-02-01T12:00:00Z").receive(world.workpack_id, world.events.clone()).unwrap();
+    let met = |req, expires| World::entry(req, RequirementStatus::Met, vec![evidence(1, expires)]);
+    world.answer(world.hse_lead, world.hse_section, vec![met(reqs[0], Some("2027-02-10"))]).unwrap();
+    at("2027-02-01T13:00:00Z").receive(world.workpack_id, world.events.clone()).unwrap();
+    // The certificate of the first runs out, and the lead answers the second.
+    let both = vec![met(reqs[0], Some("2027-02-10")), met(reqs[1], None)];
+    world.answer(world.hse_lead, world.hse_section, both).unwrap();
+    at("2027-02-11T12:00:00Z").receive(world.workpack_id, world.events.clone()).unwrap();
+    let tender = world.workpack_id;
+    let points = || t.store.tender_readiness_snapshots(tender).unwrap();
+    let changes: Vec<_> = points().iter().map(|p| (p.others_bp, p.change, p.model)).collect();
+    let moved = |expired_bp, work_bp| Some(ScoreChange { scope_bp: 0, expired_bp, work_bp });
+    assert_eq!(
+        changes,
+        [
+            (Some(0), None, READINESS_MODEL),
+            (Some(5_000), moved(0, 5_000), READINESS_MODEL),
+            (Some(7_500), moved(-2_500, 5_000), READINESS_MODEL),
+        ]
+    );
+
+    // One certificate comes and the other runs out, so no figure moves and nothing is saved. The next score still says
+    // the whole step that the chart shows.
+    let steps = [
+        ("2027-02-11T12:30:00Z", Some("2027-02-10"), Some("2027-02-12")),
+        ("2027-02-13T12:00:00Z", None, Some("2027-02-12")),
+        ("2027-02-13T13:00:00Z", None, None),
+    ];
+    for (now, first, second) in steps {
+        world.answer(world.hse_lead, world.hse_section, vec![met(reqs[0], first), met(reqs[1], second)]).unwrap();
+        at(now).receive(tender, world.events.clone()).unwrap();
+    }
+    let [.., before, last] = points()[..] else { panic!("no scores were saved") };
+    assert_eq!((points().len(), before.others_bp, last.others_bp), (4, Some(7_500), Some(10_000)));
+    assert_eq!(last.change, moved(0, 2_500));
+
+    // A score of an older formula is no start for a comparison.
+    raw(&t.path).execute_batch("UPDATE tender_readiness_snapshot SET model = 1").unwrap();
+    assert_eq!(t.store.last_score(world.workpack_id).unwrap(), None);
+    at("2027-02-13T14:00:00Z").rebuild(world.workpack_id).unwrap();
+    let last = points().pop().unwrap();
+    assert_eq!((points().len(), last.change, last.model), (5, None, READINESS_MODEL));
+}
+
+/// The work of the team can be more than the whole scale, and the store still takes it: refused, the tender would stop
+/// syncing on this PC.
+#[test]
+fn fr_42_work_that_makes_up_for_a_clause_that_went_is_saved_in_full() {
+    let (mut world, reqs) =
+        World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000), ReqSpec::weighted(w.hse_section, 1_000)]);
+    let t = temp_store();
+    let tender = world.workpack_id;
+    let receive = |world: &World, now| service(t.store.clone(), ts(now)).receive(tender, world.events.clone()).unwrap();
+    let met = |req, evidence| World::entry(req, RequirementStatus::Met, evidence);
+    world.answer(world.hse_lead, world.hse_section, vec![met(reqs[0], vec![])]).unwrap();
+    receive(&world, "2027-02-01T12:00:00Z");
+    // This certificate ran out before it reached this PC, so no figure moves and nothing is saved.
+    world.answer(world.hse_lead, world.hse_section, vec![met(reqs[0], vec![evidence(1, Some("2027-02-05"))])]).unwrap();
+    receive(&world, "2027-02-10T12:00:00Z");
+
+    let doc_id = world.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    let superseded = vec![Superseded { req_id: reqs[0], by: Supersession::Withdrawn }];
+    let extracted = RequirementsExtracted { doc_id, requirements: vec![], superseded };
+    world.write(world.bid_manager, EventBody::RequirementsExtracted(extracted));
+    world.answer(world.hse_lead, world.hse_section, vec![met(reqs[1], vec![evidence(2, None)])]).unwrap();
+    receive(&world, "2027-02-11T12:00:00Z");
+
+    let points = t.store.tender_readiness_snapshots(tender).unwrap();
+    let scores: Vec<_> = points.iter().map(|point| point.others_bp).collect();
+    assert_eq!(scores, [Some(2_500), Some(10_000)]);
+    let change = points[1].change.unwrap();
+    assert_eq!(change, ScoreChange { scope_bp: -5_000, expired_bp: 0, work_bp: 12_500 });
 }
 
 #[test]

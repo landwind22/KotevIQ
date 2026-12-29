@@ -115,16 +115,18 @@ fn t_02_an_audit_row_that_does_not_extend_the_chain_is_refused() {
 }
 
 #[test]
-fn t_03_met_needs_evidence_or_a_logged_override() {
+fn t_03_the_full_score_needs_a_document_a_logged_reason_or_a_requirement_without_one() {
     let (t, _) = committed();
     let conn = raw(&t.path);
-    let req = one(&conn, "SELECT req_id FROM requirement WHERE superseded IS NULL AND status = 'not_found'");
-    let message = refused(&conn, &format!("UPDATE requirement SET status = 'met' WHERE req_id = '{req}'"));
-    assert!(message.contains("T-03: met requires evidence or a logged override"), "{message}");
-    conn.execute_batch(&format!(
-        "UPDATE requirement SET status = 'met', override_reason = 'Accepted by the buyer' WHERE req_id = '{req}'"
-    ))
-    .unwrap();
+    let set = |score: &str, reason: &str| format!("UPDATE readiness_line SET score = {score}, reason = '{reason}'");
+    for reason in ["met_without_evidence", "met_but_evidence_expired", "partly_met", "not_answered_yet"] {
+        let message = refused(&conn, &set("1", reason));
+        assert!(message.contains("t03_full_score_needs_proof"), "{reason}: {message}");
+        conn.execute_batch(&set("0.5", reason)).unwrap();
+    }
+    for reason in ["met_with_evidence", "met_by_authority_reason", "met_without_need_of_evidence"] {
+        conn.execute_batch(&set("1", reason)).unwrap();
+    }
 }
 
 #[test]
@@ -203,13 +205,13 @@ fn t_08_a_suggestion_is_accepted_only_with_passed_checks_and_a_source() {
 }
 
 #[test]
-fn c_05_weights_are_above_zero_and_scores_are_zero_half_or_one() {
+fn c_05_weights_are_above_zero_and_scores_are_zero_a_quarter_half_or_one() {
     let (t, _) = committed();
     let conn = raw(&t.path);
     for sql in [
         "UPDATE requirement SET weight_thousandths = 0 WHERE superseded IS NULL",
         "UPDATE readiness_line SET weight_thousandths = 0",
-        "UPDATE readiness_line SET score = 0.25",
+        "UPDATE readiness_line SET score = 0.75",
         "UPDATE readiness_line SET score = 2",
     ] {
         assert!(refused(&conn, sql).contains("CHECK constraint failed"), "{sql}");

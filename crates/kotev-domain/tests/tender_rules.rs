@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 
 use kotev_domain::DomainError;
 use kotev_domain::event::{
-    BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DoubtRaised, DoubtSettled, EventBody, GateRuled,
-    ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested,
-    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned,
-    RequirementsExtracted, ReviewDecided, SectionReassigned, ShredConfirmed, ShredReason, Superseded,
-    TenderShredRequested, TenderSubmitted,
+    BidRulesSet, CountingRuled, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DoubtRaised, DoubtSettled,
+    EventBody, GateRuled, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened,
+    MissingItemRequested, MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden,
+    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned, ShredConfirmed, ShredReason,
+    Superseded, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Rejection;
 use kotev_domain::gates::MandatoryComponents;
@@ -19,8 +19,8 @@ use kotev_domain::learning::LossReason;
 use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    AiOutput, Binding, DocKind, DoubtKind, DoubtOutcome, HandChangeKind, LeadDraft, LeadInput, MissingItemStatus,
-    Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession, TenderStatus,
+    AiOutput, Binding, Counting, DocKind, DoubtKind, DoubtOutcome, HandChangeKind, Importance, LeadDraft, LeadInput,
+    MissingItemStatus, Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession, TenderStatus,
 };
 use kotev_domain::time::Deadline;
 use kotev_testkit::fixtures::{date, evidence, id, text, ts, tz};
@@ -245,22 +245,22 @@ fn c_08_a_manifest_must_describe_the_latest_version() {
 }
 
 #[test]
-fn c_04_a_manifest_cannot_claim_met_without_unexpired_evidence() {
+fn c_04_met_without_a_document_in_date_counts_half() {
     let (mut w, hse_req, _) = two_section_tender();
-    let bare = w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![])]);
-    assert_eq!(bare, Err(DomainError::MetWithoutEvidence));
+    let today = date("2027-01-10");
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![])]).unwrap();
+    assert_eq!(w.state().requirements[&hse_req].score(today), Score::Half);
 
     let expired = vec![evidence(1, Some("2027-01-09"))];
-    let stale = w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, expired)]);
-    assert_eq!(stale, Err(DomainError::MetWithoutEvidence));
-    assert_eq!(w.state().requirements[&hse_req].status, RequirementStatus::Assigned);
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, expired)]).unwrap();
+    assert_eq!(w.state().requirements[&hse_req].score(today), Score::Half);
 
     let valid = vec![evidence(2, Some("2027-02-01"))];
     w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, valid)]).unwrap();
     let req = w.state().requirements[&hse_req].clone();
     assert_eq!(req.status, Met);
     assert_eq!(req.score(date("2027-02-01")), Score::Full);
-    assert_eq!(req.score(date("2027-02-02")), Score::Zero, "the certificate has expired since");
+    assert_eq!(req.score(date("2027-02-02")), Score::Half, "the certificate has expired since");
 }
 
 #[test]
@@ -529,6 +529,249 @@ fn fr_41_a_gate_by_hand_stays_one_when_an_addendum_words_its_clause_anew() {
         let kept = w.state().requirements[&new_id].gate_ruling.clone();
         assert_eq!(kept.map(|ruling| ruling.ruled_by), is_gate.then_some(author), "ruled by the {by}");
     }
+}
+
+const AS_READ: Counting = Counting { importance: Importance::Normal, needs_document: true, applies: true };
+
+fn count(req_id: ReqId, counting: Counting) -> EventBody {
+    EventBody::CountingRuled(CountingRuled { req_id, counting, reason: text("The buyer answered question 7") })
+}
+
+#[test]
+fn fr_40_whoever_runs_the_bid_says_how_a_requirement_counts_and_the_trace_keeps_it() {
+    let (mut w, hse_req, finance_req) = two_section_tender();
+    let critical = Counting { importance: Importance::Critical, needs_document: false, applies: true };
+    assert_eq!(w.try_write(w.hse_lead, count(hse_req, critical)), Err(DomainError::NotAllowed));
+    w.write(w.bid_manager, count(hse_req, critical));
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![])]).unwrap();
+
+    let today = date("2027-01-10");
+    let req = w.state().requirements[&hse_req].clone();
+    assert_eq!((req.weight, req.score(today)), (Importance::Critical.weight(), Score::Full), "no document is needed");
+    let ruling = req.counting_ruling.unwrap();
+    assert_eq!((ruling.ruled_by, ruling.by_authority), (w.bid_manager, false));
+    assert_eq!(w.state().hand_changes[0].what, HandChangeKind::CountingSet { from: AS_READ, to: critical });
+
+    w.write(w.bid_manager, count(finance_req, Counting { applies: false, ..AS_READ }));
+    let left_out = w.state().requirements[&finance_req].clone();
+    assert!(left_out.is_live() && !left_out.counts(), "it stays in the register and leaves the score");
+}
+
+#[test]
+fn c_10_only_the_authority_eases_a_gate_and_nobody_else_undoes_what_the_authority_said() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.write(
+        w.bid_manager,
+        EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate: true, reason: text("Clause 4") }),
+    );
+    let eased = [Counting { applies: false, ..AS_READ }, Counting { needs_document: false, ..AS_READ }];
+    for counting in eased {
+        assert_eq!(w.try_write(w.bid_manager, count(hse_req, counting)), Err(DomainError::NotAllowed));
+    }
+    w.write(w.bid_manager, count(hse_req, Counting { importance: Importance::Critical, ..AS_READ }));
+    w.write(w.authority, count(hse_req, eased[0]));
+    assert!(w.state().blocking_gaps(date("2027-01-10")).is_empty(), "a gate that does not apply holds nothing up");
+    assert_eq!(w.try_write(w.bid_manager, count(hse_req, AS_READ)), Err(DomainError::NotAllowed));
+    let gate = |is_gate| EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate, reason: text("Site visit") });
+    assert_eq!(w.try_write(w.bid_manager, gate(true)), Err(DomainError::NotAllowed));
+    w.write(w.authority, gate(true));
+    assert!(w.state().requirements[&hse_req].blocks_gate(date("2027-01-10")), "the later word stands");
+}
+
+/// Somebody had left the clause out, or freed it of its document, before anybody knew that it can lose the bid.
+#[test]
+fn c_10_a_clause_that_turns_into_a_gate_is_read_as_every_other_gate() {
+    let by_the_list = |w: &mut World, _| {
+        let components = MandatoryComponents::new(["Valid certificate"]).unwrap();
+        w.write(w.authority, EventBody::BidRulesSet(BidRulesSet { release: ReleaseRule::default(), components }));
+    };
+    let by_hand = |w: &mut World, req_id| {
+        w.write(w.authority, EventBody::GateRuled(GateRuled { req_id, is_gate: true, reason: text("Clause 4") }));
+    };
+    for turn_into_a_gate in [&by_the_list as &dyn Fn(&mut World, ReqId), &by_hand] {
+        for by_authority in [false, true] {
+            for eased in [Counting { applies: false, ..AS_READ }, Counting { needs_document: false, ..AS_READ }] {
+                let (mut w, hse_req, _) = two_section_tender();
+                let author = if by_authority { w.authority } else { w.bid_manager };
+                w.write(author, count(hse_req, eased));
+                w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![])]).unwrap();
+                turn_into_a_gate(&mut w, hse_req);
+                let req = w.state().requirements[&hse_req].clone();
+                assert!(req.blocks_gate(date("2027-01-10")), "its document is missing: {eased:?}");
+                assert!(req.counting_ruling.unwrap().importance_only, "the list says that the rest is over");
+                w.write(w.authority, count(hse_req, eased));
+                let req = w.state().requirements[&hse_req].clone();
+                assert!(!req.blocks_gate(date("2027-01-10")), "the Authority said it of the gate");
+            }
+        }
+    }
+}
+
+#[test]
+fn c_10_a_gate_that_the_authority_eased_stays_eased_until_it_turns_into_a_gate_again() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let list = |w: &mut World, names: &[&str]| {
+        let components = MandatoryComponents::new(names.iter().copied()).unwrap();
+        w.write(w.authority, EventBody::BidRulesSet(BidRulesSet { release: ReleaseRule::default(), components }));
+    };
+    let blocks = |w: &World| w.state().requirements[&hse_req].blocks_gate(date("2027-01-10"));
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, Met, vec![])]).unwrap();
+    list(&mut w, &["Valid certificate"]);
+    w.write(w.authority, count(hse_req, Counting { needs_document: false, ..AS_READ }));
+    assert!(!blocks(&w));
+    list(&mut w, &["Valid certificate", "Bid bond"]);
+    assert!(!blocks(&w), "it was a gate before this list too");
+
+    list(&mut w, &[]);
+    list(&mut w, &["Valid certificate"]);
+    assert!(blocks(&w), "it turned into a gate again");
+}
+
+/// The Authority said that a statement is enough. A gate would ask for the document again, so the Bid Manager asks the
+/// Authority. What the Authority said of the importance alone is no reason to refuse a gate.
+#[test]
+fn c_10_a_bid_manager_makes_no_gate_of_what_the_authority_freed_of_its_document() {
+    let gate = |req_id| EventBody::GateRuled(GateRuled { req_id, is_gate: true, reason: text("Clause 4") });
+    for (said, refused) in [
+        (Counting { needs_document: false, ..AS_READ }, true),
+        (Counting { applies: false, ..AS_READ }, true),
+        (Counting { importance: Importance::Critical, ..AS_READ }, false),
+    ] {
+        let (mut w, hse_req, _) = two_section_tender();
+        w.write(w.authority, count(hse_req, said));
+        let outcome = w.try_write(w.bid_manager, gate(hse_req));
+        assert_eq!(outcome.is_err(), refused, "{said:?}");
+        let new_words = worded_anew(&mut w, hse_req, 1);
+        assert!(refused == w.try_write(w.bid_manager, gate(new_words)).is_ok(), "the new words are read afresh");
+    }
+}
+
+/// The Authority read the clause and took the gate away. What the Bid Manager said before that is over.
+#[test]
+fn c_10_a_clause_that_is_no_gate_any_more_still_counts() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.write(w.bid_manager, count(hse_req, Counting { applies: false, ..AS_READ }));
+    for is_gate in [true, false] {
+        w.write(w.authority, EventBody::GateRuled(GateRuled { req_id: hse_req, is_gate, reason: text("Clause 4") }));
+        assert!(w.state().requirements[&hse_req].counts(), "is a gate: {is_gate}");
+    }
+}
+
+/// The Authority says that a status stands, so nobody else takes the requirement out of the count.
+#[test]
+fn c_10_only_the_authority_changes_how_a_requirement_counts_whose_status_the_authority_set() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.write(w.bid_manager, count(hse_req, Counting { importance: Importance::Critical, ..AS_READ }));
+    let not_met = RequirementOverridden { req_id: hse_req, status: RequirementStatus::NotMet, reason: text("Refused") };
+    w.write(w.authority, EventBody::RequirementOverridden(not_met));
+    assert_eq!(w.try_write(w.bid_manager, count(hse_req, AS_READ)), Err(DomainError::NotAllowed));
+    assert!(w.state().requirements[&hse_req].holds_release(date("2027-01-10")));
+    w.write(w.authority, count(hse_req, AS_READ));
+    assert!(!w.state().requirements[&hse_req].holds_release(date("2027-01-10")));
+}
+
+/// An addendum that words the clause anew, and gives the ID of the new words.
+fn worded_anew(w: &mut World, req_id: ReqId, addendum_no: u32) -> ReqId {
+    let doc_id = w.add_document(DocKind::Addendum { addendum_no }, 6);
+    let replacement = w.new_requirement(ReqSpec::weighted(w.hse_section, 1_000));
+    let new_id = replacement.req_id;
+    let superseded = vec![Superseded { req_id, by: Supersession::ReplacedBy(new_id) }];
+    let extracted = RequirementsExtracted { doc_id, requirements: vec![replacement], superseded };
+    w.write(w.bid_manager, EventBody::RequirementsExtracted(extracted));
+    new_id
+}
+
+/// The Authority read the new words and left them out. What they said of the old words arrives later, from a PC that
+/// had not heard of the addendum. It changes the importance alone.
+#[test]
+fn c_10_a_late_word_on_the_old_words_does_not_end_what_the_authority_said_of_the_new_ones() {
+    for said in [Counting { applies: false, ..AS_READ }, Counting { needs_document: false, ..AS_READ }] {
+        let (mut w, hse_req, _) = two_section_tender();
+        let new_words = worded_anew(&mut w, hse_req, 1);
+        w.write(w.authority, count(new_words, said));
+        w.write(w.authority, count(hse_req, Counting { importance: Importance::Critical, ..AS_READ }));
+        let req = w.state().requirements[&new_words].clone();
+        assert_eq!(req.counting(), Counting { importance: Importance::Critical, ..said });
+        assert!(!req.counting_ruling.unwrap().importance_only, "the rest still stands: {said:?}");
+        let gate = GateRuled { req_id: new_words, is_gate: true, reason: text("Clause 4") };
+        assert!(w.try_write(w.bid_manager, EventBody::GateRuled(gate)).is_err(), "{said:?}");
+    }
+}
+
+/// The Bid Manager left the new words out, and the Authority had only heard of the old ones. The Authority said nothing
+/// of the new words, so the clause is back in the bid, and the Bid Manager can still make it a gate.
+#[test]
+fn c_10_a_late_word_of_the_authority_does_not_take_over_what_the_bid_manager_said() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let new_words = worded_anew(&mut w, hse_req, 1);
+    w.write(w.bid_manager, count(new_words, Counting { applies: false, ..AS_READ }));
+    let critical = Counting { importance: Importance::Critical, ..AS_READ };
+    w.write(w.authority, count(hse_req, critical));
+    let req = w.state().requirements[&new_words].clone();
+    assert_eq!(req.counting(), critical);
+    assert!(req.counting_ruling.unwrap().importance_only);
+    let gate = GateRuled { req_id: new_words, is_gate: true, reason: text("Clause 4") };
+    w.write(w.bid_manager, EventBody::GateRuled(gate));
+}
+
+/// Each addendum and each correction keeps the importance with who said it, so nobody else lifts the hold.
+#[test]
+fn c_10_new_words_of_a_clause_keep_what_the_authority_said_of_its_importance() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let critical = Counting { importance: Importance::Critical, needs_document: false, applies: true };
+    w.write(w.authority, count(hse_req, critical));
+    let first = worded_anew(&mut w, hse_req, 1);
+    let second = worded_anew(&mut w, first, 2);
+    let bid_manager = w.bid_manager;
+    let doubt = raise(&mut w, bid_manager, second, AiOutput::Reading).unwrap();
+    let outcome = reads(&mut w, "Valid certificate of 2027");
+    let third = corrected_id(&outcome);
+    w.write(w.authority, settle(doubt, outcome));
+    let fourth = worded_anew(&mut w, third, 3);
+    for req_id in [first, second, third, fourth] {
+        let req = w.state().requirements[&req_id].clone();
+        assert_eq!(req.counting(), Counting { importance: Importance::Critical, ..AS_READ });
+        let ruling = req.counting_ruling.unwrap();
+        assert_eq!((ruling.ruled_by, ruling.by_authority), (w.authority, true));
+    }
+    for lifted in [AS_READ, Counting { applies: false, ..critical }] {
+        assert_eq!(w.try_write(w.bid_manager, count(fourth, lifted)), Err(DomainError::NotAllowed));
+    }
+}
+
+#[test]
+fn fr_40_new_words_keep_the_importance_and_have_to_be_read_again_for_the_rest() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let ruled = Counting { importance: Importance::Critical, needs_document: false, applies: false };
+    w.write(w.bid_manager, count(hse_req, ruled));
+    let new_id = worded_anew(&mut w, hse_req, 1);
+    assert_eq!(w.state().requirements[&new_id].counting(), Counting { importance: Importance::Critical, ..AS_READ });
+
+    // Another PC had not seen the addendum. The importance goes on to the new words, and the rest was said of the old.
+    let late = Counting { importance: Importance::Important, needs_document: false, applies: false };
+    w.write(w.bid_manager, count(hse_req, late));
+    assert_eq!(w.state().requirements[&new_id].counting(), Counting { importance: Importance::Important, ..AS_READ });
+}
+
+#[test]
+fn fr_40_nobody_looks_for_what_does_not_apply() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let (_, opened) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, opened);
+    assert_eq!(w.state().open_items().count(), 1);
+    w.write(w.bid_manager, count(hse_req, Counting { applies: false, ..AS_READ }));
+    assert_eq!(w.state().open_items().count(), 0);
+    w.write(w.bid_manager, count(hse_req, AS_READ));
+    assert_eq!(w.state().open_items().count(), 1, "it is asked for again");
+}
+
+#[test]
+fn fr_40_nobody_changes_how_a_released_bid_counted() {
+    let (mut w, hse_req, _) = two_section_tender();
+    w.import_for_polish();
+    let approval = w.approval_body(w.state().requirements.keys().copied().collect());
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    assert_eq!(w.try_write(w.authority, count(hse_req, AS_READ)), Err(DomainError::WrongTenderState));
 }
 
 /// The Bid Manager makes the gate on one PC while two addenda word the clause anew on another. No PC may lose it.

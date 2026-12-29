@@ -329,11 +329,7 @@ describe("Section workspace", () => {
     await user.click(screen.getByRole("button", { name: "Publish section to Work Pack" }));
     expect(await screen.findByText("Published to Work Pack")).toBeTruthy();
     await user.click(within(ltiRow).getByRole("button", { name: "Save status" }));
-    await waitFor(() =>
-      expect(within(ltiRow).getByRole("alert").textContent).toContain(
-        "A requirement is Met only with valid evidence attached",
-      ),
-    );
+    await waitFor(() => expect(within(ltiRow).queryByLabelText(/Status/)).toBeNull());
 
     // Search Hybrid Heritage for ISO 45001 and attach the renewed 2030 certificate -> closes HSE's open gate live!
     const heritage = screen.getByRole("region", { name: "Search past bids" });
@@ -346,7 +342,7 @@ describe("Section workspace", () => {
     expect(await within(heritage).findByText(/The score of your section is up to date/)).toBeTruthy();
     await waitFor(() => {
       const header = screen.getByRole("heading", { level: 1, name: "HSE section" }).closest("header");
-      expect(header?.textContent).toContain("INTERMEDIATE");
+      expect(header?.textContent).toContain("PublishedGO");
       expect(header?.textContent).not.toContain("NON-CONFORMING");
     });
 
@@ -607,6 +603,23 @@ describe("Section workspace", () => {
     await user.type(within(list).getByLabelText("Search clause or text"), "nothing like this");
     expect(within(list).getByText("No requirement matches. Change the filter or the search.")).toBeTruthy();
     await expectNoAxeViolations();
+  });
+
+  it("a_clause_that_an_addendum_adds_is_still_to_do_in_a_list_that_was_narrowed_before", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    addRequirements(world, 12);
+    await renderApp({ world });
+    const list = within(await screen.findByRole("region", { name: "Your requirements" }));
+    await user.selectOptions(list.getByRole("combobox", { name: "Show" }), "open");
+    const model = world.desk.requirements.find((r) => r.req_id === ids.req.iso45001);
+    if (!model) throw new Error("fixture changed");
+    const quote = "The bidder shall name a safety officer.";
+    const added = { ...structuredClone(model), req_id: "01900000-0000-7000-8000-fffe00000001", quote };
+    world.desk.requirements.push(added);
+    recomputeWorldReadiness(world);
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    expect(await list.findByText(quote)).toBeTruthy();
   });
 
   it("fr_03_a_lead_without_a_section_is_told_who_can_give_them_one", async () => {

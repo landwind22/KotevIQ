@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use kotev_app::ports::ReadinessCalculator;
 use kotev_domain::ids::{EvidenceId, KeyId, MissingItemId, ReqId, SectionId};
 use kotev_domain::readiness::{
-    Band, INTERMEDIATE_BP, ScoreLine, ScoreReason, Scored, SectionReadiness, TenderReadiness,
+    Band, INTERMEDIATE_BP, ItemCounts, ScoreLine, ScoreReason, Scored, SectionReadiness, TenderReadiness,
 };
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Requirement, RequirementStatus, Score, Section};
@@ -25,9 +25,12 @@ pub fn explain(req: &Requirement, today: PlainDate) -> ScoreReason {
     match req.status {
         RequirementStatus::Met if req.override_reason.is_some() => ScoreReason::MetByAuthorityReason,
         RequirementStatus::Met if req.has_valid_evidence(today) => ScoreReason::MetWithEvidence,
+        RequirementStatus::Met if !req.needs_document() => ScoreReason::MetWithoutNeedOfEvidence,
         RequirementStatus::Met if req.evidence.is_empty() => ScoreReason::MetWithoutEvidence,
         RequirementStatus::Met => ScoreReason::MetButEvidenceExpired,
-        RequirementStatus::PartlyMet => ScoreReason::PartlyMet,
+        RequirementStatus::PartlyMet if req.is_proven(today) => ScoreReason::PartlyMet,
+        RequirementStatus::PartlyMet if req.evidence.is_empty() => ScoreReason::PartlyMetWithoutEvidence,
+        RequirementStatus::PartlyMet => ScoreReason::PartlyMetButEvidenceExpired,
         RequirementStatus::NotMet => ScoreReason::NotMet,
         RequirementStatus::NotFound => ScoreReason::NotFound,
         RequirementStatus::Extracted | RequirementStatus::Assigned | RequirementStatus::InProgress => {
@@ -39,11 +42,26 @@ pub fn explain(req: &Requirement, today: PlainDate) -> ScoreReason {
 fn section_readiness(section: &Section, state: &TenderState, today: PlainDate) -> SectionReadiness {
     let mut scored = Scored::default();
     let mut gate_open = 0;
+    let mut counts = ItemCounts::default();
     let mut lines = Vec::new();
     // A superseded requirement no longer applies, so it neither scores nor blocks.
     let owned = state.requirements.values().filter(|r| r.section_id == section.section_id && r.is_live());
-    for req in owned.filter(|r| r.counts()) {
+    for req in owned.filter(|r| r.binds()) {
+        if !req.applies() {
+            counts.not_applicable += 1;
+            continue;
+        }
         let score = req.score(today);
+        match req.status {
+            RequirementStatus::Met => counts.answered += 1,
+            RequirementStatus::PartlyMet => counts.partly_answered += 1,
+            _ => counts.unanswered += 1,
+        }
+        if req.needs_document() {
+            let shown =
+                if req.has_valid_evidence(today) { &mut counts.with_document } else { &mut counts.document_missing };
+            *shown += 1;
+        }
         let blocks_gate = req.blocks_gate(today);
         scored.add(req.weight, score, req.is_gate());
         gate_open += u32::from(blocks_gate);
@@ -52,11 +70,13 @@ fn section_readiness(section: &Section, state: &TenderState, today: PlainDate) -
             weight: req.weight,
             score,
             reason: explain(req, today),
+            is_gate: req.is_gate(),
+            needs_document: req.needs_document(),
             blocks_gate,
         });
     }
     let band = state.rules.release.band(&scored);
-    SectionReadiness { section_id: section.section_id, score: scored, band, gate_open, lines }
+    SectionReadiness { section_id: section.section_id, score: scored, band, gate_open, counts, lines }
 }
 
 /// The Compliance Rail calculator.
@@ -69,9 +89,14 @@ impl ReadinessCalculator for Rail {
         let sections: Vec<SectionReadiness> =
             state.sections.values().map(|section| section_readiness(section, state, today)).collect();
         let score = sections.iter().fold(Scored::default(), |total, s| total.merged(s.score));
+        let rule = state.rules.release;
+        let open_critical = sections.iter().flat_map(|s| &s.lines).filter(|line| line.is_open_critical()).count();
         TenderReadiness {
             score,
-            band: state.rules.release.band(&score),
+            band: rule.band(&score),
+            open_critical: u32::try_from(open_critical).unwrap_or(u32::MAX),
+            preferred: rule.is_preferred(&score),
+            close_call: rule.is_close_call(&score),
             blocked: sections.iter().any(|s| s.gate_open > 0),
             open_doubts: u32::try_from(state.open_doubts().count()).unwrap_or(u32::MAX),
             sections,
@@ -95,8 +120,8 @@ pub struct ActionItem {
     pub req_id: ReqId,
     #[serde(flatten)]
     pub kind: ActionKind,
-    /// True when this alone can disqualify the bid.
-    pub blocks_gate: bool,
+    /// True when this alone keeps the bid from going out: an open gate, or a critical requirement at zero.
+    pub holds_release: bool,
     /// What the score of all requirements gains, in basis points, once this one counts in full. The rule of the bid may
     /// ask for another score, that of the requirements without the gates.
     pub score_impact_bp: u16,
@@ -110,12 +135,12 @@ fn marginal_impact_bp(req: &Requirement, today: PlainDate, total_weight: u64) ->
     if !req.counts() || total_weight == 0 {
         return 0;
     }
-    let missing_half = 2u64.saturating_sub(req.score(today).half_points());
-    if missing_half == 0 {
+    let missing = Score::Full.quarter_points() - req.score(today).quarter_points();
+    if missing == 0 {
         return 0;
     }
-    let numerator = u128::from(missing_half) * u128::from(req.weight.thousandths()) * 10_000;
-    let denominator = u128::from(total_weight) * 2;
+    let numerator = u128::from(missing) * u128::from(req.weight.thousandths()) * 10_000;
+    let denominator = u128::from(total_weight) * u128::from(Score::Full.quarter_points());
     u16::try_from((numerator / denominator).min(10_000)).unwrap_or(10_000)
 }
 
@@ -125,7 +150,7 @@ fn marginal_impact_bp(req: &Requirement, today: PlainDate, total_weight: u64) ->
 pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, Vec<ActionItem>> {
     let mut bucket: BTreeMap<KeyId, Vec<ActionItem>> = BTreeMap::new();
     let total_weight = total_mandatory_weight(state);
-    let blocks = |req_id: &ReqId| state.requirements.get(req_id).is_some_and(|r| r.blocks_gate(today));
+    let holds = |req_id: &ReqId| state.requirements.get(req_id).is_some_and(|r| r.holds_release(today));
     let impact =
         |req_id: &ReqId| state.requirements.get(req_id).map_or(0, |r| marginal_impact_bp(r, today, total_weight));
 
@@ -133,7 +158,7 @@ pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, V
         bucket.entry(item.owner_key_id).or_default().push(ActionItem {
             req_id: item.req_id,
             kind: ActionKind::MissingDocument { item_id: item.item_id },
-            blocks_gate: blocks(&item.req_id),
+            holds_release: holds(&item.req_id),
             score_impact_bp: impact(&item.req_id),
         });
     }
@@ -146,13 +171,13 @@ pub fn action_bucket(state: &TenderState, today: PlainDate) -> BTreeMap<KeyId, V
             bucket.entry(section.owner_key_id).or_default().push(ActionItem {
                 req_id: req.req_id,
                 kind: ActionKind::UnmetRequirement,
-                blocks_gate: req.blocks_gate(today),
+                holds_release: req.holds_release(today),
                 score_impact_bp: marginal_impact_bp(req, today, total_weight),
             });
         }
     }
     for items in bucket.values_mut() {
-        items.sort_by_key(|i| (!i.blocks_gate, Reverse(i.score_impact_bp), i.req_id));
+        items.sort_by_key(|i| (!i.holds_release, Reverse(i.score_impact_bp), i.req_id));
     }
     bucket
 }
@@ -219,7 +244,7 @@ pub fn forecast_readiness(
     snapshots: &[SnapshotSample],
     current_bp: Option<u16>,
     target_bp: u16,
-    blocked: bool,
+    is_held: bool,
     deadline_at: Option<UtcMillis>,
     now: UtcMillis,
 ) -> ReadinessForecast {
@@ -238,8 +263,8 @@ pub fn forecast_readiness(
             snapshots_used,
             velocity_bp_per_day: None,
             projected_bp_at_deadline: None,
-            estimated_days_to_go: (!blocked && cur_bp >= target_bp).then_some(0),
-            risk: if !blocked && cur_bp >= target_bp { ForecastRisk::OnTrack } else { ForecastRisk::InsufficientData },
+            estimated_days_to_go: (!is_held && cur_bp >= target_bp).then_some(0),
+            risk: if !is_held && cur_bp >= target_bp { ForecastRisk::OnTrack } else { ForecastRisk::InsufficientData },
         };
     }
     let t0 = snapshots[0].computed_at.get();
@@ -249,8 +274,8 @@ pub fn forecast_readiness(
             snapshots_used,
             velocity_bp_per_day: None,
             projected_bp_at_deadline: None,
-            estimated_days_to_go: (!blocked && cur_bp >= target_bp).then_some(0),
-            risk: if !blocked && cur_bp >= target_bp { ForecastRisk::OnTrack } else { ForecastRisk::InsufficientData },
+            estimated_days_to_go: (!is_held && cur_bp >= target_bp).then_some(0),
+            risk: if !is_held && cur_bp >= target_bp { ForecastRisk::OnTrack } else { ForecastRisk::InsufficientData },
         };
     }
     let n = snapshots.len() as f64;
@@ -269,8 +294,8 @@ pub fn forecast_readiness(
     let velocity_bp_per_day = slope.round().clamp(-10_000.0, 10_000.0) as i32;
     let remaining_bp = target_bp.saturating_sub(cur_bp);
     let estimated_days_to_go = if remaining_bp == 0 {
-        // The score has nothing left to climb, and no score says when an open gate closes.
-        (!blocked).then_some(0)
+        // The score has nothing left to climb, and no score says when what holds the bid is closed.
+        (!is_held).then_some(0)
     } else if slope > 1.0 {
         Some((f64::from(remaining_bp) / slope).ceil().clamp(0.0, 3_650.0) as u32)
     } else {
@@ -280,7 +305,7 @@ pub fn forecast_readiness(
         let days_left = ((dl.get() - now.get()) as f64 / MILLIS_PER_DAY_F64).max(0.0);
         (f64::from(cur_bp) + slope * days_left).round().clamp(0.0, 10_000.0) as u16
     });
-    let risk = if !blocked && (cur_bp >= target_bp || projected_bp_at_deadline.is_some_and(|p| p >= target_bp)) {
+    let risk = if !is_held && (cur_bp >= target_bp || projected_bp_at_deadline.is_some_and(|p| p >= target_bp)) {
         ForecastRisk::OnTrack
     } else {
         ForecastRisk::AtRisk
@@ -309,7 +334,7 @@ pub struct ExpiringEvidenceAlert {
 pub fn expiring_evidence(state: &TenderState, today: PlainDate, horizon_days: i32) -> Vec<ExpiringEvidenceAlert> {
     let deadline_date = state.due_date();
     let mut alerts = Vec::new();
-    for req in state.requirements.values().filter(|r| r.is_live()) {
+    for req in state.requirements.values().filter(|r| r.asks_for_document()) {
         for ev in &req.evidence {
             let Some(exp) = ev.expires_on else { continue };
             let days_remaining = today.until(exp).map_or(0, |span| span.get_days());

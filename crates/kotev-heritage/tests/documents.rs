@@ -69,6 +69,7 @@ fn requirement(clause: Option<&str>, quote: &str) -> Requirement {
         listed_as: None,
         read_before: Vec::new(),
         gate_ruling: None,
+        counting_ruling: None,
         condition: None,
         weight: Weight::ONE,
         confidence: Some(Confidence::High),

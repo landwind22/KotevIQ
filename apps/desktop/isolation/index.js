@@ -66,6 +66,16 @@ const isOptQuote = (value) =>
   value === null || (typeof value === "string" && value.length <= 4_000 && !/[\p{Cc}]/u.test(value));
 const BINDING = new Set(["gate", "required", "optional"]);
 const isOptBinding = (value) => value === null || (typeof value === "string" && BINDING.has(value));
+const IMPORTANCE = new Set(["normal", "important", "critical"]);
+/** How a requirement counts, and no field but the three that the core reads. */
+const isCounting = (value) =>
+  typeof value === "object" &&
+  value !== null &&
+  Object.keys(value).length === 3 &&
+  typeof value.importance === "string" &&
+  IMPORTANCE.has(value.importance) &&
+  isBool(value.needs_document) &&
+  isBool(value.applies);
 const isOptId = (value) => value === null || isId(value);
 const isOptSha256Hex = (value) => value === null || isSha256Hex(value);
 const DEPARTMENT = new Set(["qa_qc", "hse", "finance", "core_technical", "legal_hr_national_content"]);
@@ -203,6 +213,7 @@ const ARGUMENTS = {
   proven_set_archive: {},
   set_bid_rules: { tenderId: isSha256Hex, rule: isReleaseRule, leastBp: isUint, components: isNameList },
   rule_on_gate: { tenderId: isSha256Hex, reqId: isId, isGate: isBool, reason: isNonEmptyShortText },
+  rule_on_counting: { tenderId: isSha256Hex, reqId: isId, counting: isCounting, reason: isNonEmptyShortText },
   raise_doubt: {
     tenderId: isSha256Hex,
     reqId: isId,

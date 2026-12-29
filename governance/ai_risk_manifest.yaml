@@ -43,14 +43,14 @@ risks:
     owasp_agentic_2026: ASI08
     severity: high
     control: >-
-      "Met" needs at least one attached, unexpired piece of evidence or a logged Authority
-      reason (C-04). Decoy questions must answer "not found". A question gets a status only
+      A full score needs at least one attached, unexpired piece of evidence or a logged
+      reason of a person (C-04, ADR-0082). Decoy questions must answer "not found". A question gets a status only
       from a clause about the same kind of document. The release evaluation targets zero
       confident wrong "met" answers.
     verified_by:
       - t_wrong_met_a_question_about_another_kind_of_the_same_document_is_not_found
-      - c_04_met_without_evidence_scores_zero
-      - c_04_met_with_only_expired_evidence_scores_zero
+      - c_04_met_without_evidence_scores_half
+      - c_04_met_with_only_expired_evidence_scores_half
       - t_wrong_met_met_with_only_expired_evidence_answers_not_met
       - uc_14_a_decoy_question_is_answered_not_found
     status: mitigated in code; not measured on real tenders

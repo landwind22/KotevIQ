@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids, type MemoryWorld, releaseSampleBid, sampleWorld } from "../../bindings/memory";
+import { ids, type MemoryWorld, releaseSampleBid, SAMPLE_NOW, sampleWorld } from "../../bindings/memory";
 import { COLD, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const OPS = `/tenders/${ids.tender}/operations`;
@@ -194,6 +194,27 @@ describe("Passages that the Bid Manager offers", () => {
     expect(theirs.getByText(/^No draft rests on this passage\. It is from a tender document/)).toBeTruthy();
     expect(theirs.getByText("Not ours")).toBeTruthy();
     expect(theirs.queryByText(/has not found the name/)).toBeNull();
+  });
+
+  it("fr_110_a_passage_for_a_clause_that_does_not_apply_says_that_it_is_not_in_the_bid", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    const first = await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    first.unmount();
+    const clause = world.desk.requirements.find((req) => req.req_id === world.offers?.[0]?.req_id);
+    if (!clause) throw new Error("no passage was offered");
+    clause.counting_ruling = {
+      counting: { importance: "normal", needs_document: true, applies: false },
+      reason: "Lot 2 only",
+      ruled_by: ids.key.bidManager,
+      by_authority: false,
+      importance_only: false,
+      ruled_at: SAMPLE_NOW,
+    };
+    await renderApp({ path: POLISH, world: asAuthority(world) });
+    const theirs = await region("Offered by the Bid Manager");
+    expect(theirs.getByText(/^This requirement is no longer in the bid\./)).toBeTruthy();
   });
 
   it("fr_110_a_source_that_the_bid_manager_offered_outlasts_the_index_of_the_authority", async () => {

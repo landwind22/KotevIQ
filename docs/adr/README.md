@@ -92,6 +92,7 @@ it.
 | [ADR-0079](ADR-0079-two-accounts-own-every-path.md) | Name landwind22 and mpairwe7 as code owners of every path | accepted | owner |
 | [ADR-0080](ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md) | The gates at 100% and the rest at 80% is the rule of a new bid | accepted | owner |
 | [ADR-0081](ADR-0081-open-sources-are-the-free-and-public-ones.md) | "Open sources" are the free and public ones, and KotevIQ needs nothing else | accepted | owner |
+| [ADR-0082](ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md) | Readiness counts the answer and its document, and shows its sums | accepted | the client and the owner; details not reviewed |
 
 ## Write a new record
 

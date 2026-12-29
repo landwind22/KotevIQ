@@ -28,6 +28,7 @@ fn requirement(n: u64, clause: &str, page: u32, quote: &str) -> Requirement {
         listed_as: None,
         read_before: Vec::new(),
         gate_ruling: None,
+        counting_ruling: None,
         condition: None,
         weight: Weight::ONE,
         confidence: Some(Confidence::High),

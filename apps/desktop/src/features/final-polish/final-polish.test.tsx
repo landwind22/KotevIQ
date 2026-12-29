@@ -407,7 +407,7 @@ describe("Final Polish screen", () => {
     if (first) first.state = "clause_replaced";
     await renderApp({ path: POLISH, world });
     const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
-    expect(inspector.getByText("Clause replaced")).toBeTruthy();
+    expect(inspector.getByText("Clause not in the bid")).toBeTruthy();
     expect(inspector.getByText(/nothing is left to decide/)).toBeTruthy();
     expect(inspector.queryByRole("button", { name: "Accept insertion" })).toBeNull();
     expect(screen.getByText("Decided 1 of 5")).toBeTruthy();

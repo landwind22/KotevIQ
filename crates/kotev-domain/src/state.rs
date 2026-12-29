@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::event::{
-    ApprovalReleased, BidRulesSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, DoubtRaised, DoubtSettled,
-    EventBody, GateRuled, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened,
-    MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned,
-    RequirementsExtracted, ReviewDecided, SectionReassigned, SectionVersionPublished, ShredReason, TenderCreated,
-    TenderShredRequested,
+    ApprovalReleased, BidRulesSet, CountingRuled, DeadlineChanged, DeadlineConfirmed, DocumentAdded, DoubtRaised,
+    DoubtSettled, EventBody, GateRuled, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet,
+    MissingItemOpened, MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden,
+    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned, SectionVersionPublished,
+    ShredReason, TenderCreated, TenderShredRequested,
 };
 use crate::gates::MandatoryComponents;
 use crate::ids::{
@@ -24,10 +24,10 @@ use crate::org::{Actor, Role};
 use crate::readiness::ReleaseRule;
 use crate::suggestion::Insertion;
 use crate::tender::{
-    AiOutput, Approval, Binding, Confidence, ConfirmedDeadline, DeadlineChange, DocKind, Doubt, DoubtOutcome,
-    DoubtSettlement, GateRuling, HandChange, HandChangeKind, LeadClaim, LeadDraft, LeadInput, Milestone, MissingItem,
-    MissingItemStatus, NonEmptyText, Outcome, Requirement, RequirementStatus, ReviewDecision, Section, SectionStatus,
-    SectionVersion, Supersession, Tender, TenderDocument, TenderStatus,
+    AiOutput, Approval, Binding, Confidence, ConfirmedDeadline, Counting, CountingRuling, DeadlineChange, DocKind,
+    Doubt, DoubtOutcome, DoubtSettlement, GateRuling, HandChange, HandChangeKind, LeadClaim, LeadDraft, LeadInput,
+    Milestone, MissingItem, MissingItemStatus, NonEmptyText, Outcome, Requirement, RequirementStatus, ReviewDecision,
+    Section, SectionStatus, SectionVersion, Supersession, Tender, TenderDocument, TenderStatus,
 };
 use crate::time::{PlainDate, UtcMillis};
 
@@ -153,6 +153,7 @@ impl TenderState {
             EventBody::SectionReassigned(e) => self.reassign_section(author, e),
             EventBody::BidRulesSet(e) => self.set_rules(author, at, e),
             EventBody::GateRuled(e) => self.rule_on_gate(author, at, e),
+            EventBody::CountingRuled(e) => self.rule_on_counting(author, at, e),
             EventBody::DoubtRaised(e) => self.raise_doubt(author, at, e),
             EventBody::DoubtSettled(e) => self.settle_doubt(author, at, e),
             EventBody::DeadlineConfirmed(e) => self.confirm_deadline(author, at, e),
@@ -165,7 +166,7 @@ impl TenderState {
                 Ok(())
             }
             EventBody::SectionVersionPublished(e) => self.publish_version(author, at, e),
-            EventBody::ManifestPublished(e) => self.publish_manifest(author, at, e),
+            EventBody::ManifestPublished(e) => self.publish_manifest(author, e),
             EventBody::RequirementOverridden(e) => self.override_requirement(author, at, e),
             EventBody::MissingItemOpened(e) => self.open_missing_item(author, e),
             EventBody::MissingItemRequested(e) => self.request_missing_item(author, e.item_id),
@@ -224,10 +225,10 @@ impl TenderState {
     }
 
     /// The items that somebody still has to find. An item goes with its clause: once an addendum withdraws or
-    /// replaces the clause, nobody has to look for it any more.
+    /// replaces the clause, or it does not apply to this bid, nobody has to look for it any more.
     pub fn open_items(&self) -> impl Iterator<Item = &MissingItem> {
-        let counts = |item: &&MissingItem| self.requirements.get(&item.req_id).is_some_and(Requirement::is_live);
-        self.missing_items.values().filter(|item| item.status.is_open()).filter(counts)
+        let is_asked = |item: &&MissingItem| self.requirements.get(&item.req_id).is_some_and(Requirement::is_asked);
+        self.missing_items.values().filter(|item| item.status.is_open()).filter(is_asked)
     }
 
     fn tender(&self) -> Result<&Tender, DomainError> {
@@ -419,11 +420,19 @@ impl TenderState {
         }
 
         let mut gates_by_hand = BTreeMap::new();
+        let mut importance_by_hand: BTreeMap<ReqId, CountingRuling> = BTreeMap::new();
         for (req_id, by) in retired {
             if let Some(req) = self.requirements.get_mut(&req_id) {
                 req.superseded = Some(by);
-                if let (Supersession::ReplacedBy(by), Some(ruling)) = (by, req.gate_for_new_words()) {
+                let Supersession::ReplacedBy(by) = by else { continue };
+                if let Some(ruling) = req.gate_for_new_words() {
                     gates_by_hand.entry(by).or_insert(ruling);
+                }
+                if let Some(ruling) = &req.counting_ruling {
+                    let held = importance_by_hand.entry(by).or_insert_with(|| ruling.clone());
+                    if ruling.outranks(held) {
+                        *held = ruling.clone();
+                    }
                 }
             }
         }
@@ -434,32 +443,34 @@ impl TenderState {
             } else {
                 RequirementStatus::Assigned
             };
-            self.requirements.insert(
-                new.req_id,
-                Requirement {
-                    req_id: new.req_id,
-                    doc_id: e.doc_id,
-                    section_id: new.section_id,
-                    shared_with: new.shared_with.clone(),
-                    clause_ref: new.clause_ref.clone(),
-                    page: new.page,
-                    quote: new.quote.clone(),
-                    kind: new.kind,
-                    mandatory: new.mandatory,
-                    pass_fail: new.pass_fail,
-                    read_before: Vec::new(),
-                    listed_as: self.rules.components.named_in(new.quote.as_str()).cloned(),
-                    gate_ruling: gates_by_hand.remove(&new.req_id),
-                    condition: new.condition.clone(),
-                    weight: new.weight,
-                    confidence: new.confidence,
-                    status,
-                    override_reason: None,
-                    evidence: Vec::new(),
-                    superseded: None,
-                    extracted_at: at,
-                },
-            );
+            let mut requirement = Requirement {
+                req_id: new.req_id,
+                doc_id: e.doc_id,
+                section_id: new.section_id,
+                shared_with: new.shared_with.clone(),
+                clause_ref: new.clause_ref.clone(),
+                page: new.page,
+                quote: new.quote.clone(),
+                kind: new.kind,
+                mandatory: new.mandatory,
+                pass_fail: new.pass_fail,
+                read_before: Vec::new(),
+                listed_as: self.rules.components.named_in(new.quote.as_str()).cloned(),
+                gate_ruling: gates_by_hand.remove(&new.req_id),
+                condition: new.condition.clone(),
+                weight: new.weight,
+                counting_ruling: None,
+                confidence: new.confidence,
+                status,
+                override_reason: None,
+                evidence: Vec::new(),
+                superseded: None,
+                extracted_at: at,
+            };
+            if let Some(ruling) = importance_by_hand.remove(&new.req_id) {
+                requirement.keep_importance(ruling);
+            }
+            self.requirements.insert(new.req_id, requirement);
         }
         Ok(())
     }
@@ -519,7 +530,8 @@ impl TenderState {
         self.require_status(BEFORE_RELEASE)?;
         let rules = BidRules { release: e.release, components: e.components.clone() };
         for req in self.requirements.values_mut().filter(|req| req.is_live()) {
-            req.listed_as = req.named_by(&rules.components);
+            let listed_as = req.named_by(&rules.components);
+            req.change_gate(|req| req.listed_as = listed_as);
         }
         self.rules = rules.clone();
         self.rule_changes.push(BidRulesChange { rules, changed_by: author.key_id, changed_at: at });
@@ -541,13 +553,65 @@ impl TenderState {
         // Nobody else may undo what the Authority decided (C-10), also when they had not heard of it and an addendum has
         // worded the clause anew since. A second ruling replaces the first one.
         let ruled_before = self.wordings_from(e.req_id).any(|req| req.gate_ruling.is_some());
-        if !e.is_gate || ruled_before {
+        let is_eased =
+            |req: &Requirement| req.counting_ruling.as_ref().is_some_and(CountingRuling::is_eased_by_authority);
+        if !e.is_gate || ruled_before || self.requirements.get(&req_id).is_some_and(is_eased) {
             require_authority(author)?;
         }
         if let Some(req) = self.requirements.get_mut(&req_id) {
             let (was_gate, is_gate, reason) = (req.is_gate(), e.is_gate, e.reason.clone());
-            req.gate_ruling = Some(GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at });
+            let ruling = GateRuling { is_gate, reason, ruled_by: author.key_id, ruled_at: at };
+            req.change_gate(|req| req.gate_ruling = Some(ruling));
+            // The Authority can say once more that it is a gate, and the later word stands.
+            if is_gate && author.is_authority() {
+                req.ease_no_more();
+            }
             self.note(author, at, req_id, HandChangeKind::GateSet { was_gate, is_gate }, Some(&e.reason));
+        }
+        Ok(())
+    }
+
+    /// The Bid Manager and the Authority say how much a requirement counts, whether it needs a document and whether it
+    /// applies. On a mandatory gate the last two are for the Authority alone, because they can lose the bid, and nobody
+    /// else lifts what the Authority said of the requirement (C-10).
+    fn rule_on_counting(&mut self, author: &Author, at: UtcMillis, e: &CountingRuled) -> Result<(), DomainError> {
+        if !author.runs_the_bid() {
+            return Err(DomainError::NotAllowed);
+        }
+        self.require_status(BEFORE_RELEASE)?;
+        // Somebody may word the clause anew on another PC at the same time. The importance then goes on to the new words.
+        // Whether they apply, and ask for a document, somebody has to read.
+        let req_id = self.successor_of(e.req_id)?;
+        let req = self.live_requirement(req_id)?;
+        let was = req.counting();
+        // Somebody may have read the new words already, and what they said of the rest stands. The Authority does not
+        // take over what a Bid Manager said, so after a late word of the Authority somebody has to read them again.
+        let stands = |ruling: &CountingRuling| !ruling.importance_only && ruling.by_authority >= author.is_authority();
+        let is_late = req_id != e.req_id;
+        let importance_only = is_late && !req.counting_ruling.as_ref().is_some_and(stands);
+        let counting = match (is_late, importance_only) {
+            (false, _) => e.counting,
+            (true, true) => req.as_read(e.counting.importance),
+            (true, false) => Counting { importance: e.counting.importance, ..was },
+        };
+        let eases_a_gate =
+            req.is_gate() && (was.applies && !counting.applies || was.needs_document && !counting.needs_document);
+        let ruled_by_authority = req.counting_ruling.as_ref().is_some_and(|ruling| ruling.by_authority);
+        if eases_a_gate || ruled_by_authority || req.override_reason.is_some() {
+            require_authority(author)?;
+        }
+        if let Some(req) = self.requirements.get_mut(&req_id) {
+            req.weight = counting.importance.weight();
+            req.counting_ruling = Some(CountingRuling {
+                counting,
+                reason: e.reason.clone(),
+                ruled_by: author.key_id,
+                by_authority: author.is_authority(),
+                importance_only,
+                ruled_at: at,
+            });
+            let to = req.counting();
+            self.note(author, at, req_id, HandChangeKind::CountingSet { from: was, to }, Some(&e.reason));
         }
         Ok(())
     }
@@ -689,13 +753,14 @@ impl TenderState {
             return Err(DomainError::DuplicateId);
         }
         let was = old.read_as();
-        let corrected = Requirement {
+        let mut corrected = Requirement {
             req_id: *new_id,
             quote: quote.clone(),
             mandatory: *binding != Binding::Optional,
             pass_fail: *binding == Binding::Gate,
             read_before: old.read_before.iter().chain([&old.quote]).cloned().collect(),
             gate_ruling: old.gate_for_new_words(),
+            counting_ruling: None,
             // Somebody read this one.
             confidence: Some(Confidence::High),
             status: RequirementStatus::Assigned,
@@ -704,8 +769,11 @@ impl TenderState {
             extracted_at: at,
             ..old.clone()
         };
-        let listed_as = corrected.named_by(&self.rules.components);
-        self.requirements.insert(*new_id, Requirement { listed_as, ..corrected });
+        corrected.listed_as = corrected.named_by(&self.rules.components);
+        if let Some(ruling) = old.counting_ruling.clone() {
+            corrected.keep_importance(ruling);
+        }
+        self.requirements.insert(*new_id, corrected);
         Ok((
             Supersession::ReplacedBy(*new_id),
             HandChangeKind::ReadingCorrected { to: quote.clone(), was, binding: *binding },
@@ -850,7 +918,7 @@ impl TenderState {
         Ok(())
     }
 
-    fn publish_manifest(&mut self, author: &Author, at: UtcMillis, e: &ManifestPublished) -> Result<(), DomainError> {
+    fn publish_manifest(&mut self, author: &Author, e: &ManifestPublished) -> Result<(), DomainError> {
         self.require_status(&[TenderStatus::Open])?;
         let section = self
             .sections
@@ -863,7 +931,6 @@ impl TenderState {
         if section.versions.last().is_none_or(|v| v.version_id != e.version_id) {
             return Err(DomainError::VersionOutOfOrder);
         }
-        let today = self.today(at);
         let mut covered = BTreeSet::new();
         for entry in &e.entries {
             if !covered.insert(entry.req_id) {
@@ -873,16 +940,9 @@ impl TenderState {
             if req.section_id != section.section_id {
                 return Err(DomainError::NotAllowed);
             }
-            match entry.status {
-                RequirementStatus::Extracted | RequirementStatus::Assigned => {
-                    return Err(DomainError::StatusNotAllowed);
-                }
-                RequirementStatus::Met
-                    if req.override_reason.is_none() && entry.evidence.iter().all(|ev| ev.is_expired(today)) =>
-                {
-                    return Err(DomainError::MetWithoutEvidence);
-                }
-                _ => {}
+            // "Met" without a document in date is a true answer. It counts half, and it closes no gate (ADR-0082).
+            if matches!(entry.status, RequirementStatus::Extracted | RequirementStatus::Assigned) {
+                return Err(DomainError::StatusNotAllowed);
             }
         }
         for entry in &e.entries {

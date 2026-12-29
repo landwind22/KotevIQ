@@ -102,6 +102,8 @@ pub struct Weight(NonZeroU32);
 
 impl Weight {
     pub const ONE: Self = Self(NonZeroU32::new(1000).unwrap());
+    const TWO: Self = Self(NonZeroU32::new(2000).unwrap());
+    const THREE: Self = Self(NonZeroU32::new(3000).unwrap());
 
     pub fn from_thousandths(thousandths: u32) -> Result<Self, DomainError> {
         NonZeroU32::new(thousandths).map(Self).ok_or(DomainError::WeightNotPositive)
@@ -131,22 +133,67 @@ impl From<Weight> for u32 {
     }
 }
 
-/// What one requirement contributes: exactly 0, 0.5 or 1 (C-05).
+/// How much a requirement counts beside the others: one, two or three times (ADR-0082).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Importance {
+    Normal,
+    Important,
+    /// It may not stand at zero when the bid goes out.
+    Critical,
+}
+
+impl Importance {
+    pub const fn weight(self) -> Weight {
+        match self {
+            Self::Normal => Weight::ONE,
+            Self::Important => Weight::TWO,
+            Self::Critical => Weight::THREE,
+        }
+    }
+}
+
+impl From<Weight> for Importance {
+    fn from(weight: Weight) -> Self {
+        if weight >= Weight::THREE {
+            Self::Critical
+        } else if weight >= Weight::TWO {
+            Self::Important
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+/// How one requirement enters the score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counting {
+    pub importance: Importance,
+    /// Whether the tender asks for a document. Without one, the answer alone counts.
+    pub needs_document: bool,
+    /// A requirement that does not apply to this bid leaves the score and the gates.
+    pub applies: bool,
+}
+
+/// What one requirement contributes, `A × (1 + r × E) / (1 + r)` (C-05, ADR-0082): the answer counts in full with its
+/// document, or when none is needed, and half without it. Nothing counts without an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Score {
     Zero,
+    Quarter,
     Half,
     Full,
 }
 
 impl Score {
-    /// The score in half points, so sums stay in whole numbers.
-    pub const fn half_points(self) -> u64 {
+    /// The score in quarter points, so sums stay in whole numbers.
+    pub const fn quarter_points(self) -> u64 {
         match self {
             Self::Zero => 0,
-            Self::Half => 1,
-            Self::Full => 2,
+            Self::Quarter => 1,
+            Self::Half => 2,
+            Self::Full => 4,
         }
     }
 }
@@ -469,6 +516,38 @@ pub enum HandChangeKind {
         binding: Binding,
     },
     ReadingStruck,
+    CountingSet {
+        from: Counting,
+        to: Counting,
+    },
+}
+
+/// Someone who runs the bid said how a requirement enters the score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountingRuling {
+    pub counting: Counting,
+    pub reason: NonEmptyText,
+    pub ruled_by: KeyId,
+    /// Nobody else changes what the Authority said (C-10).
+    pub by_authority: bool,
+    /// The clause got new words, or turned into a mandatory gate, after this was said. The rest of it is as the clause
+    /// reads.
+    pub importance_only: bool,
+    pub ruled_at: UtcMillis,
+}
+
+impl CountingRuling {
+    /// Whether the Authority said that the clause does not apply or needs no document.
+    pub(crate) fn is_eased_by_authority(&self) -> bool {
+        self.by_authority && !self.importance_only && !(self.counting.applies && self.counting.needs_document)
+    }
+
+    /// Which of two rulings goes on when one new clause takes the place of two old ones. Nobody else lifts what the
+    /// Authority said (C-10).
+    pub(crate) fn outranks(&self, other: &Self) -> bool {
+        let rank = |ruling: &Self| (ruling.by_authority, ruling.counting.importance);
+        rank(self) > rank(other)
+    }
 }
 
 /// Someone who runs the bid read the clause and said whether it is a mandatory gate.
@@ -505,6 +584,7 @@ pub struct Requirement {
     pub gate_ruling: Option<GateRuling>,
     pub condition: Option<String>,
     pub weight: Weight,
+    pub counting_ruling: Option<CountingRuling>,
     pub confidence: Option<Confidence>,
     pub status: RequirementStatus,
     /// The Authority's logged reason for a status that evidence does not support (C-04).
@@ -524,13 +604,68 @@ impl Requirement {
     }
 
     /// The readiness score of this requirement on a given day (C-04, C-05).
-    /// "Met" counts only with unexpired evidence or the Authority's logged reason.
+    /// "Met" counts in full only with unexpired evidence or the Authority's logged reason, unless the tender asks for no
+    /// document.
     pub fn score(&self, today: PlainDate) -> Score {
-        match self.status {
-            RequirementStatus::Met if self.override_reason.is_some() || self.has_valid_evidence(today) => Score::Full,
-            RequirementStatus::PartlyMet => Score::Half,
+        match (self.status, self.is_proven(today)) {
+            (RequirementStatus::Met, true) => Score::Full,
+            (RequirementStatus::Met, false) | (RequirementStatus::PartlyMet, true) => Score::Half,
+            (RequirementStatus::PartlyMet, false) => Score::Quarter,
             _ => Score::Zero,
         }
+    }
+
+    /// Whether nothing is missing beside the answer.
+    pub fn is_proven(&self, today: PlainDate) -> bool {
+        self.override_reason.is_some() || !self.needs_document() || self.has_valid_evidence(today)
+    }
+
+    /// New words of a clause keep its importance, with who said it and why. The rest somebody has to read again.
+    pub(crate) fn keep_importance(&mut self, ruling: CountingRuling) {
+        let counting = self.as_read(ruling.counting.importance);
+        self.weight = counting.importance.weight();
+        self.counting_ruling = Some(CountingRuling { counting, importance_only: true, ..ruling });
+    }
+
+    /// Changes what makes it a mandatory gate. A clause that turns into one can lose the bid from now on, so only its
+    /// importance goes on. Whether it applies, and needs a document, the Authority has to say of the gate (C-10).
+    pub(crate) fn change_gate(&mut self, change: impl FnOnce(&mut Self)) {
+        let was_gate = self.is_gate();
+        change(self);
+        if !was_gate && self.is_gate() {
+            self.ease_no_more();
+        }
+    }
+
+    /// Takes back whatever somebody said of its count, except the importance.
+    pub(crate) fn ease_no_more(&mut self) {
+        if let Some(ruling) = self.counting_ruling.take() {
+            self.keep_importance(ruling);
+        }
+    }
+
+    /// Whether the score waits for a document. A rule about the format has none to show, unless it can lose the bid.
+    pub fn needs_document(&self) -> bool {
+        self.counting().needs_document
+    }
+
+    /// Whether it is part of this bid at all.
+    pub fn applies(&self) -> bool {
+        self.counting().applies
+    }
+
+    pub fn counting(&self) -> Counting {
+        let importance = self.weight.into();
+        match &self.counting_ruling {
+            Some(ruling) => Counting { importance, ..ruling.counting },
+            None => self.as_read(importance),
+        }
+    }
+
+    /// How it counts with this importance when nobody has said more of it.
+    pub(crate) fn as_read(&self, importance: Importance) -> Counting {
+        let needs_document = self.is_gate() || self.kind != RequirementKind::FormatRule;
+        Counting { importance, needs_document, applies: true }
     }
 
     /// Whether it is a mandatory gate: open, it can lose the bid on its own (FR-41).
@@ -569,14 +704,37 @@ impl Requirement {
         }
     }
 
-    /// Whether it enters the score. What the tender only asks for with "should" does not (FR-40).
+    /// Whether it enters the score. What the tender only asks for with "should" does not (FR-40), nor what does not apply
+    /// to this bid.
     pub fn counts(&self) -> bool {
+        self.binds() && self.applies()
+    }
+
+    /// Whether this bid still has to answer it: no other words took its place, and it applies.
+    pub fn is_asked(&self) -> bool {
+        self.is_live() && self.applies()
+    }
+
+    /// Whether this bid still has to show a document for it.
+    pub fn asks_for_document(&self) -> bool {
+        self.is_asked() && self.needs_document()
+    }
+
+    /// Whether the tender asks for it with "shall", or it is a gate.
+    pub fn binds(&self) -> bool {
         self.mandatory || self.is_gate()
     }
 
     /// An open gate blocks the tender whatever the percentage (FR-41).
     pub fn blocks_gate(&self, today: PlainDate) -> bool {
-        self.is_live() && self.is_gate() && self.score(today) != Score::Full
+        self.is_asked() && self.is_gate() && self.score(today) != Score::Full
+    }
+
+    /// Whether it holds the release on its own, whatever the percentage: an open gate, or a critical requirement that
+    /// nobody has begun to meet (ADR-0082).
+    pub fn holds_release(&self, today: PlainDate) -> bool {
+        let is_critical = Importance::from(self.weight) == Importance::Critical;
+        self.blocks_gate(today) || is_critical && self.is_live() && self.counts() && self.score(today) == Score::Zero
     }
 }
 
@@ -748,6 +906,7 @@ mod tests {
             gate_ruling: None,
             condition: None,
             weight: Weight::ONE,
+            counting_ruling: None,
             confidence: Some(Confidence::High),
             status,
             override_reason: None,
@@ -795,16 +954,16 @@ mod tests {
     }
 
     #[test]
-    fn c_04_met_without_evidence_scores_zero() {
+    fn c_04_met_without_evidence_scores_half() {
         let claimed = requirement(RequirementStatus::Met, vec![]);
-        assert_eq!(claimed.score(date("2027-01-10")), Score::Zero);
+        assert_eq!(claimed.score(date("2027-01-10")), Score::Half);
     }
 
     #[test]
-    fn c_04_met_with_only_expired_evidence_scores_zero() {
+    fn c_04_met_with_only_expired_evidence_scores_half() {
         let req = requirement(RequirementStatus::Met, vec![evidence(Some("2027-01-09"))]);
         assert_eq!(req.score(date("2027-01-09")), Score::Full);
-        assert_eq!(req.score(date("2027-01-10")), Score::Zero);
+        assert_eq!(req.score(date("2027-01-10")), Score::Half);
     }
 
     #[test]
@@ -821,9 +980,10 @@ mod tests {
     }
 
     #[test]
-    fn c_05_partly_met_scores_half_and_everything_else_zero() {
+    fn c_05_partly_met_counts_half_as_much_as_met_and_everything_else_zero() {
         let today = date("2027-01-10");
-        assert_eq!(requirement(RequirementStatus::PartlyMet, vec![]).score(today), Score::Half);
+        assert_eq!(requirement(RequirementStatus::PartlyMet, vec![]).score(today), Score::Quarter);
+        assert_eq!(requirement(RequirementStatus::PartlyMet, vec![evidence(None)]).score(today), Score::Half);
         for status in [
             RequirementStatus::Extracted,
             RequirementStatus::Assigned,
@@ -903,5 +1063,45 @@ mod tests {
         assert_eq!(json["kind"], "addendum");
         assert_eq!(json["addendum_no"], 2);
         assert_eq!(serde_json::from_value::<TenderDocument>(json).unwrap(), doc);
+    }
+
+    fn ruled(req: Requirement, needs_document: bool, applies: bool, by_authority: bool) -> Requirement {
+        let counting = Counting { importance: Importance::Normal, needs_document, applies };
+        let ruling = CountingRuling {
+            counting,
+            reason: NonEmptyText::new("Lot 2 only").unwrap(),
+            ruled_by: Uuid7::from_parts(9, &[9; 10]).into(),
+            by_authority,
+            importance_only: false,
+            ruled_at: UtcMillis::new(0).unwrap(),
+        };
+        Requirement { counting_ruling: Some(ruling), ..req }
+    }
+
+    #[test]
+    fn fr_40_an_answer_counts_in_full_when_no_document_is_asked_for() {
+        let today = date("2027-01-10");
+        let plain = |status| Requirement { pass_fail: false, ..requirement(status, vec![]) };
+        assert_eq!(ruled(plain(RequirementStatus::Met), false, true, false).score(today), Score::Full);
+        assert_eq!(ruled(plain(RequirementStatus::PartlyMet), false, true, false).score(today), Score::Half);
+        assert_eq!(ruled(plain(RequirementStatus::NotMet), false, true, false).score(today), Score::Zero);
+        let format = Requirement { kind: RequirementKind::FormatRule, ..plain(RequirementStatus::Met) };
+        assert_eq!(format.score(today), Score::Full, "a page limit has no document to show");
+        assert_eq!(Requirement { pass_fail: true, ..format }.score(today), Score::Half, "one that loses the bid has");
+    }
+
+    #[test]
+    fn c_10_a_ruling_eases_a_gate_only_when_it_was_said_of_the_gate() {
+        let today = date("2027-01-10");
+        let plain = Requirement { pass_fail: false, ..requirement(RequirementStatus::Met, vec![]) };
+        let turn_into_a_gate = |req: &mut Requirement| req.change_gate(|req| req.pass_fail = true);
+        for (needs_document, applies) in [(false, true), (true, false)] {
+            let mut req = ruled(plain.clone(), needs_document, applies, true);
+            turn_into_a_gate(&mut req);
+            assert!(req.counts() && req.blocks_gate(today), "it was said before the clause was a gate");
+            let mut gate = ruled(req, needs_document, applies, true);
+            turn_into_a_gate(&mut gate);
+            assert!(!gate.blocks_gate(today), "it was a gate already, so what was said of it stands");
+        }
     }
 }

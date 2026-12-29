@@ -17,7 +17,9 @@ use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionI
 use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
 use kotev_domain::policy::OwnershipRule;
-use kotev_domain::readiness::{Band, ReleaseRule, ScoreLine, TenderReadiness};
+use kotev_domain::readiness::{
+    Band, Grade, ItemCounts, READINESS_MODEL, ReleaseRule, ScoreChange, ScoreLine, TenderReadiness,
+};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Origin, SuggestionSource};
 use kotev_domain::tender::{
@@ -33,6 +35,7 @@ use kotev_readiness::{
 };
 use kotev_store::{
     AiTelemetryEvent, InAppAlert, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep, TenderOutcome,
+    TenderReadinessPoint,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -130,6 +133,7 @@ pub struct SectionReadinessView {
     pub others_basis_points: Option<u16>,
     pub band: Option<Band>,
     pub gate_open: u32,
+    pub counts: ItemCounts,
     pub lines: Vec<ScoreLine>,
 }
 
@@ -143,8 +147,15 @@ pub struct ReadinessView {
     pub band: Option<Band>,
     pub blocked: bool,
     pub open_doubts: u32,
+    /// Critical requirements that stand at zero. One is enough to hold the bid (ADR-0082).
+    pub open_critical: u32,
     /// Whether the bid may be released.
     pub ready: bool,
+    /// None as long as the bid may not be released.
+    pub grade: Option<Grade>,
+    /// The score is so near the least one that a single judgement decides.
+    pub close_call: bool,
+    pub counts: ItemCounts,
     pub sections: Vec<SectionReadinessView>,
     pub computed_at: UtcMillis,
     pub rule: ReleaseRule,
@@ -158,7 +169,11 @@ impl ReadinessView {
             band: readiness.band,
             blocked: readiness.blocked,
             open_doubts: readiness.open_doubts,
+            open_critical: readiness.open_critical,
             ready: readiness.is_ready(),
+            grade: readiness.grade(),
+            close_call: readiness.close_call,
+            counts: readiness.counts(),
             sections: readiness
                 .sections
                 .iter()
@@ -168,6 +183,7 @@ impl ReadinessView {
                     others_basis_points: s.score.others.basis_points(),
                     band: s.band,
                     gate_open: s.gate_open,
+                    counts: s.counts,
                     lines: s.lines.clone(),
                 })
                 .collect(),
@@ -275,6 +291,12 @@ pub struct ReadinessPointView {
     pub basis_points: u16,
     pub gate_open: u32,
     pub label: NonEmptyText,
+    /// Why the score moved since the point before. None for the first one and for a point of another formula.
+    pub change: Option<ScoreChange>,
+    /// None for a point from before the app counted them.
+    pub counts: Option<ItemCounts>,
+    /// Which formula made the score. Two points of different ones cannot be compared.
+    pub model: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -371,10 +393,12 @@ pub struct FinalPolishView {
     pub blocked: bool,
     pub open_gates: u32,
     pub open_doubts: u32,
+    pub open_critical: u32,
     pub overall_basis_points: Option<u16>,
     pub others_basis_points: Option<u16>,
     pub overall_band: Option<Band>,
     pub ready: bool,
+    pub grade: Option<Grade>,
     pub rule: ReleaseRule,
     /// The components on the list of the bid that no clause of the tender names.
     pub not_in_tender: Vec<NonEmptyText>,
@@ -554,6 +578,31 @@ const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+
+/// The saved scores as points of the chart: the one without the gates, or the one over everything.
+fn trend_of(snapshots: &[TenderReadinessPoint], by_others: bool) -> Result<Vec<ReadinessPointView>, CommandError> {
+    let mut before = None;
+    snapshots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, snap)| Some((i, snap, if by_others { snap.others_bp? } else { snap.score_bp })))
+        .map(|(i, snap, basis_points)| -> Result<ReadinessPointView, CommandError> {
+            // The parts were split by the rule of that day. Only those that add up to the step on this chart
+            // explain it.
+            let step = before.replace(basis_points).map(|before| i32::from(basis_points) - i32::from(before));
+            Ok(ReadinessPointView {
+                at: snap.computed_at,
+                basis_points,
+                // Points from before the count was kept say only that the bid was blocked.
+                gate_open: snap.open_gates.unwrap_or_else(|| u32::from(snap.blocked)),
+                label: non_empty(&format!("Compliance Rail snapshot #{}", i + 1))?,
+                change: snap.change.filter(|change| Some(change.total()) == step),
+                counts: snap.counts,
+                model: snap.model,
+            })
+        })
+        .collect()
+}
 
 impl App {
     /// The key holder signed in on this PC.
@@ -785,27 +834,19 @@ impl App {
                     basis_points,
                     gate_open,
                     label: non_empty("Latest Compliance Rail pass")?,
+                    change: None,
+                    counts: Some(readiness.counts),
+                    model: READINESS_MODEL,
                 }],
                 None => Vec::new(),
             }
         } else {
-            persisted_snapshots
-                .iter()
-                .enumerate()
-                .filter_map(|(i, snap)| Some((i, snap, if by_others { snap.others_bp? } else { snap.score_bp })))
-                .map(|(i, snap, basis_points)| -> Result<ReadinessPointView, CommandError> {
-                    Ok(ReadinessPointView {
-                        at: snap.computed_at,
-                        basis_points,
-                        // Points from before the count was kept say only that the bid was blocked.
-                        gate_open: snap.open_gates.unwrap_or_else(|| u32::from(snap.blocked)),
-                        label: non_empty(&format!("Compliance Rail snapshot #{}", i + 1))?,
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?
+            trend_of(&persisted_snapshots, by_others)?
         };
         let samples: Vec<SnapshotSample> = persisted_snapshots
             .iter()
+            // A new formula moves every score, and nobody worked that day.
+            .filter(|s| s.model == READINESS_MODEL)
             .filter_map(|s| {
                 let score_bp = if by_others { s.others_bp? } else { s.score_bp };
                 Some(SnapshotSample { computed_at: s.computed_at, score_bp, blocked: s.blocked })
@@ -815,7 +856,8 @@ impl App {
         // Where nothing but gates counts, no score has to be reached, and no score says when a gate closes.
         let only_gates = matches!(rule, ReleaseRule::Others(_)) && readiness.others_basis_points.is_none();
         let target_bp = if only_gates { 0 } else { rule.threshold().get() };
-        let forecast = forecast_readiness(&samples, score_now, target_bp, readiness.blocked, deadline_at, now);
+        let is_held = readiness.blocked || readiness.open_critical > 0;
+        let forecast = forecast_readiness(&samples, score_now, target_bp, is_held, deadline_at, now);
         let history: Vec<HistoricalOutcomeSample> = self
             .store
             .success_logs()?
@@ -869,10 +911,12 @@ impl App {
             blocked: readiness.blocked,
             open_gates,
             open_doubts: readiness.open_doubts,
+            open_critical: readiness.open_critical,
             overall_basis_points: readiness.basis_points,
             others_basis_points: readiness.others_basis_points,
             overall_band: readiness.band,
             ready: readiness.ready,
+            grade: readiness.grade,
             rule: readiness.rule,
             not_in_tender: not_in_tender(&state),
             suggestions,
@@ -1408,10 +1452,6 @@ impl App {
         let (_, state) = self.tender(tender_id)?;
         let (section, req) = self.answerable(&state, key_id, req_id)?;
         let version = section.versions.last().ok_or(NOT_ALLOWED)?;
-        let today = state.today(self.clock.now());
-        if status == RequirementStatus::Met && req.override_reason.is_none() && !req.has_valid_evidence(today) {
-            return Err(REFUSED);
-        }
         let entry = kotev_domain::event::ManifestEntry { req_id, status, evidence: req.evidence.clone() };
         let manifest = kotev_domain::event::ManifestPublished { version_id: version.version_id, entries: vec![entry] };
         self.execute(tender_id, EventBody::ManifestPublished(manifest))?;
@@ -1435,11 +1475,7 @@ impl App {
         let valid_new = !new_evidence.is_expired(today);
         let next_status = if valid_new {
             RequirementStatus::Met
-        } else if (req.status == RequirementStatus::Met
-            && req.override_reason.is_none()
-            && !req.has_valid_evidence(today))
-            || matches!(req.status, RequirementStatus::Extracted | RequirementStatus::Assigned)
-        {
+        } else if matches!(req.status, RequirementStatus::Extracted | RequirementStatus::Assigned) {
             RequirementStatus::InProgress
         } else {
             req.status
@@ -1471,6 +1507,9 @@ impl App {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let (section, _) = self.answerable(&state, key_id, req_id)?;
+        if !clause_stands(&state, req_id) {
+            return Err(REFUSED);
+        }
         let item = MissingItemOpened {
             item_id: self.ids.next().into(),
             req_id,
@@ -1586,10 +1625,10 @@ impl App {
     }
 }
 
-/// Whether the bid still has to answer the requirement. An addendum can replace or withdraw its clause, and a
-/// text for the old one has no place in the bid.
+/// Whether the bid still has to answer the requirement. An addendum can replace or withdraw its clause, or it does not
+/// apply, and a text for it has no place in the bid.
 pub(crate) fn clause_stands(state: &TenderState, req_id: ReqId) -> bool {
-    state.requirements.get(&req_id).is_some_and(Requirement::is_live)
+    state.requirements.get(&req_id).is_some_and(Requirement::is_asked)
 }
 
 /// The round that Final Polish prepares, or the one that stands after a release.
@@ -1655,7 +1694,7 @@ fn build_suggestion_view(
     let has_source = !item.sources.is_empty();
     let no_proof = no_proof(&item, whose);
     let view_state = match item.decision {
-        _ if !req.is_live() => "clause_replaced",
+        _ if !req.is_asked() => "clause_replaced",
         _ if state.found_wrong(item.req_id, &item.text) => "found_wrong",
         SuggestionDecision::Accepted if released => "released",
         SuggestionDecision::Accepted => "accepted",

@@ -25,7 +25,7 @@ use kotev_domain::ids::{DoubtId, ReqId};
 use kotev_domain::policy::DatedFact;
 use kotev_domain::readiness::ScoreReason;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
-use kotev_domain::tender::{AiOutput, Binding, DoubtKind, NonEmptyText, PageNo, RequirementStatus};
+use kotev_domain::tender::{AiOutput, Binding, DoubtKind, NonEmptyText, PageNo, RequirementStatus, Score};
 use kotev_polish::{Finding, GapReason, Verdict};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
@@ -375,16 +375,15 @@ fn extended_desktop_commands_enforce_authority_scope_c_04_c_10_c_11_c_19_and_fr_
     assert_ne!(finance_req.page, gate_req.page);
     assert_eq!(lead.source_page(finance_req.doc_id, finance_req.page).unwrap_err().code, ErrorCode::NotAllowed);
 
-    // FR-86 publish switch publishes a section version, then C-04 refuses Met without evidence,
-    // while attach_evidence with unexpired evidence marks it Met and resolves the missing item.
+    // FR-86 publish switch publishes a section version. Met without a document in date counts half and closes no gate
+    // (C-04), while attach_evidence with unexpired evidence marks it Met and resolves the missing item.
     let published = lead.set_section_publishable_view(workpack_id, hse_section(), true).unwrap();
     assert_eq!(published.section.status, kotev_domain::tender::SectionStatus::Published);
     let search = lead.heritage_search(workpack_id, "ISO 45001").unwrap();
     assert_eq!(search.query, "ISO 45001");
-    assert_eq!(
-        lead.update_requirement_status(workpack_id, hse_gate, RequirementStatus::Met).unwrap_err().code,
-        ErrorCode::Refused
-    );
+    let claimed = lead.update_requirement_status(workpack_id, hse_gate, RequirementStatus::Met).unwrap();
+    let line = claimed.readiness.lines.iter().find(|line| line.req_id == hse_gate).unwrap();
+    assert_eq!((line.score, line.blocks_gate, claimed.readiness.gate_open), (Score::Half, true, 1));
     lead.log_missing_item(workpack_id, hse_gate, text("Renewed ISO 45001 PDF")).unwrap();
     let after_attach = lead
         .attach_evidence(kotev_desktop::views::AttachEvidenceInput {

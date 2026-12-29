@@ -44,7 +44,7 @@ use kotev_domain::learning::LossReason;
 use kotev_domain::org::{Actor, Package};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Suggestion;
-use kotev_domain::tender::{DocKind, NonEmptyText, Outcome, ReadabilityReport, Sha256Hex, TenderStatus};
+use kotev_domain::tender::{DocKind, NonEmptyText, Outcome, ReadabilityReport, Score, Sha256Hex, TenderStatus};
 use kotev_domain::time::{TzName, UtcMillis};
 use kotev_licensing::{
     ActivationChallenge, LicenceError, LicenceStanding, VerifiedLicence, verify as verify_licence_doc,
@@ -1437,8 +1437,10 @@ impl App {
         for workpack_id in self.workpacks()? {
             let Ok(view) = self.service.view(workpack_id) else { continue };
             let mine: BTreeSet<_> = owned_sections(&view.state, actor.key_id).map(|s| s.section_id).collect();
+            let today = view.state.today(self.clock.now());
             for req in view.state.requirements.values() {
-                if !mine.contains(&req.section_id) || req.status == kotev_domain::tender::RequirementStatus::Met {
+                // "Met" whose document is still missing needs the search as much as an open one.
+                if !mine.contains(&req.section_id) || req.score(today) == Score::Full {
                     continue;
                 }
                 let hits = kotev_heritage::hybrid_search(self.store.as_ref(), None, req.quote.as_str(), 5)?;

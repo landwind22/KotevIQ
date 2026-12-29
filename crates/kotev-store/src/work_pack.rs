@@ -4,11 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, Tombstone, WorkPackStore};
+use kotev_app::ports::{Commit, PortError, PortErrorKind, PortResult, SavedScore, Tombstone, WorkPackStore};
 use kotev_domain::event::RecordedEvent;
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
+use kotev_domain::readiness::READINESS_MODEL;
 use kotev_domain::time::UtcMillis;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::keys::SHREDDED;
 use crate::{Store, archive, audit, db, encoding_error, project, shred};
@@ -45,7 +46,7 @@ impl WorkPackStore for Store {
                     .map_err(db("add an outbox row"))?;
                 }
             }
-            project::write(&tx, commit.workpack_id, &commit.fold.state, commit.readiness)?;
+            project::write(&tx, commit.workpack_id, &commit.fold.state, (commit.readiness, commit.change))?;
             if let Some(pages) = &commit.pages {
                 archive::keep_pages(&tx, commit.workpack_id, pages)?;
             }
@@ -59,6 +60,26 @@ impl WorkPackStore for Store {
             tx.commit().map_err(db("commit"))?;
             if purged { self.empty_the_log_quiesced(conn) } else { Ok(()) }
         })
+    }
+
+    fn last_score(&self, workpack_id: WorkpackId) -> PortResult<Option<SavedScore>> {
+        let last: Option<(u16, i64, u16, Option<u16>)> = self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT model, computed_at, score_bp, others_bp FROM tender_readiness_snapshot
+                 WHERE tender_id = ?1 ORDER BY snapshot_id DESC LIMIT 1",
+                [workpack_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(db("read the last saved score"))
+        })?;
+        let same_model = last.filter(|(model, ..)| *model == READINESS_MODEL);
+        same_model
+            .map(|(_, at, all_bp, others_bp)| {
+                let at = UtcMillis::new(at).map_err(|_| encoding_error())?;
+                Ok(SavedScore { at, all_bp, others_bp })
+            })
+            .transpose()
     }
 
     fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>> {

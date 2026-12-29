@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0025_why_a_suggestion_was_decided.sql"),
     include_str!("../migrations/0026_what_a_release_was_weak_in.sql"),
     include_str!("../migrations/0027_offered_passages.sql"),
+    include_str!("../migrations/0028_how_a_requirement_counts.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -208,6 +209,43 @@ mod tests {
         to_latest(&mut conn).unwrap();
         let count = "SELECT count(*) FROM source_file WHERE modified_at < 0 AND margins = ''";
         assert_eq!(conn.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn migration_0028_keeps_the_saved_scores_as_those_of_the_first_formula() {
+        let mut conn = connection();
+        to_version(&mut conn, 27).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tender (tender_id, org_id, title, status, critical, key_epoch, created_at)
+                 VALUES ('t1', 'o1', 'Gas pipeline', 'draft', 0, 1, 1);
+             INSERT INTO section (tender_id, section_id, department, owner_key_id, status)
+                 VALUES ('t1', 's1', 'hse', 'k1', 'published');
+             INSERT INTO tender_document (tender_id, doc_id, file_name, sha256, kind, readability, received_at)
+                 VALUES ('t1', 'd1', 'ITT.pdf', '00', 'main', '{}', 1);
+             INSERT INTO requirement (tender_id, req_id, doc_id, section_id, page, quote, kind, mandatory, pass_fail,
+                                      weight_thousandths, status, extracted_at)
+                 VALUES ('t1', 'r1', 'd1', 's1', 1, 'The bidder shall name a manager.', 'requirement', 1, 0, 1000,
+                         'partly_met', 1);
+             INSERT INTO readiness_line (tender_id, section_id, req_id, weight_thousandths, score, reason, blocks_gate)
+                 VALUES ('t1', 's1', 'r1', 1000, 0.5, 'partly_met', 0);
+             INSERT INTO readiness_snapshot (tender_id, section_id, score_bp, band, gate_open, computed_at)
+                 VALUES ('t1', 's1', 5000, 'no_go', 0, 7);
+             INSERT INTO tender_readiness_snapshot (tender_id, score_bp, band, blocked, computed_at)
+                 VALUES ('t1', 8300, 'intermediate', 0, 7);",
+        )
+        .unwrap();
+        to_latest(&mut conn).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM readiness_line"), 0, "the next commit writes the lines by formula 2");
+        assert_eq!(count("SELECT count(*) FROM readiness_snapshot WHERE model = 1 AND score_bp = 5000"), 1);
+        // T-03 stood in the way of "met" without a document, which is a true answer now.
+        conn.execute("UPDATE requirement SET status = 'met'", []).unwrap();
+        let kept: (i64, i64, Option<i64>, Option<String>) = conn
+            .query_row("SELECT score_bp, model, work_bp, counts FROM tender_readiness_snapshot", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (8300, 1, None, None));
     }
 
     #[test]

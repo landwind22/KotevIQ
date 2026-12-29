@@ -62,6 +62,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 25 | `0025_why_a_suggestion_was_decided.sql` | `suggestion_decision`, each decision on a suggestion with who, when, why and the draft of the lead that counted (ADR-0075) |
 | 26 | `0026_what_a_release_was_weak_in.sql` | `submission_quality`, what each release was weak in, and `tender_analytics_stamp` drops the score and the open gates of the day of the outcome (ADR-0077) |
 | 27 | `0027_offered_passages.sql` | `offered_passages`, what a Bid Manager offers to the Authority, and `suggestion_source` keeps who offered a passage (ADR-0078) |
+| 28 | `0028_how_a_requirement_counts.sql` | Drops trigger T-03; `readiness_line` takes the score 0.25, the new reasons, and whether the line is a gate and needs a document; both snapshot tables keep the number of the formula and six counts, and `tender_readiness_snapshot` also what moved the score (ADR-0082) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -192,9 +193,8 @@ has built on (ADR-0024). For example, the Authority imports a draft offline whil
 section owner publishes offline. The import sorts first, so every PC refuses the publish, and
 the PC that applied the publish must drop its version row.
 
-`evidence_link` is written before `requirement`, so evidence exists before a requirement turns
-"met" (T-03). It is written again after `requirement` to restore the links of a superseded
-requirement that was deleted and inserted again.
+`evidence_link` is written after `requirement`, which also restores the links of a superseded requirement that was deleted
+and inserted again.
 
 An identifier that another tender's rows already use makes the insert fail with `Conflict`.
 A row never moves from one tender to another.
@@ -208,7 +208,6 @@ A row never moves from one tender to another.
 | T-01 | `t01_event_no_delete` | `DELETE` on `sync_event` | Aborts unless the event's tender is shredded. |
 | T-02 | `t02_audit_chain` | `INSERT` on `audit_event` | Aborts unless `seq` is the last `seq` plus 1 and `prev_hash` is the last row's `hash`. |
 | C-07 | `c07_audit_no_update`, `c07_audit_no_delete` | `UPDATE` or `DELETE` on `audit_event` | Aborts. |
-| T-03 | `t03_met_needs_evidence` | `UPDATE OF status` on `requirement` | Aborts if the new status is `met`, `override_reason` is null and the requirement has no `evidence_link` row. |
 | T-04 | `t04_open_needs_deadline` | `UPDATE OF status` on `tender` | Aborts if the new status is `open` and `deadline_at`, `tz_name`, `submission_method` or `confirmed_at` is null. |
 | T-05 | `t05_chunk_ai`, `t05_chunk_au`, `t05_chunk_ad` | `INSERT`, `UPDATE` or `DELETE` on `chunk` | Keeps `chunk_fts` in step. The delete trigger also deletes the `chunk_vec` row. |
 | T-06 | `t06_requirement_status`, `t06_missing_item_status` | `UPDATE OF status` on `requirement` or `missing_item` | Inserts or replaces a `readiness_recompute` row for that tender. The fold deletes the row after it writes the new snapshots. |
@@ -230,7 +229,8 @@ stored.
 |---|---|
 | C-03, pages start at 1 | `CHECK (page >= 1)` on `requirement` and `chunk` |
 | C-05, weight above zero | `CHECK (weight_thousandths > 0)` on `requirement` and `readiness_line` |
-| C-05, a score is 0, 0.5 or 1 | `CHECK (score IN (0, 0.5, 1))` on `readiness_line` |
+| C-05, a score is 0, 0.25, 0.5 or 1 | `CHECK (score IN (0, 0.25, 0.5, 1))` on `readiness_line` |
+| T-03, a full score has its document or a reason | `CONSTRAINT t03_full_score_needs_proof` on `readiness_line` (ADR-0082) |
 | C-06, an open tender has a confirmed deadline | Table `CHECK` on `tender`, and T-04 |
 | C-08, one version per sequence number | `UNIQUE (section_id, seq)` on `section_version` |
 | C-16, a superseded requirement says how | `CHECK ((superseded IS 'replaced') = (superseded_by IS NOT NULL))`. One that the Authority struck is stored as `withdrawn`, and the events say who struck it and why (ADR-0076) |
@@ -250,7 +250,7 @@ the database uses the same words as the events.
 | `section_version.object_uri` is `ObjectName::section_version(version_id)` | The event carries no URI. The object name is built from the ID alone (C-19). |
 | `section_version.device_signature` and `published_at` dropped | `RecordedEvent` does not carry the envelope signature. `kotev-sync` checks the signature before an event reaches the store, and the signed envelope stays in the Work Pack as `events/<event_id>.json`. The domain has one time per version, `created_at`. |
 | `evidence_link` belongs to a requirement: no `version_id`, key `(req_id, ord)` | In the domain, evidence belongs to a requirement. One evidence ID can support several requirements, so `evidence_id` cannot be the key. `ord` keeps the order the manifest gave. |
-| `evidence_link.expired` dropped, and T-03 checks that evidence exists, not that it is unexpired | The domain judges expiry at the event's own time. The store sees the event later, sometimes days later. Checking expiry against today would refuse a synced "met" that was valid when it was written. Readiness still scores expired evidence as zero (`MetButEvidenceExpired`). |
+| `evidence_link.expired` dropped, and T-03 is a constraint on the score and not a trigger on the status | The domain judges expiry at the event's own time. The store sees the event later, sometimes days later. Checking expiry against today would refuse a synced "met" that was valid when it was written. "Met" without a document in date is a true state that counts half (`MetButEvidenceExpired`), and it closes no gate (ADR-0082). |
 | T-01 does not forbid `DELETE` on `section_version` | A late event can make the fold refuse a version it had applied, and the row must go. A shredded tender's rows must also be removable. The immutable record of every version is its event in `sync_event`, which forbids both `UPDATE` and `DELETE`. |
 | T-01 allows `DELETE` on `sync_event` once the tender is shredded | The specification keeps versions and events "until shred". The purge deletes them (ADR-0024). |
 | Added `section_file` and `shredded_work_pack` | Section files live under the store key, so the purge deletes them with the events. The tombstone keeps a shredded Work Pack from taking anything again (ADR-0024). |

@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isGate } from "../../bindings/gates";
+import { countingOf, isEasedByAuthority, isGate } from "../../bindings/gates";
 import type { AuthorityDesk, ReqId, Requirement, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount, formatInstant } from "../../shared/i18n/format";
@@ -119,6 +119,18 @@ function Why({ requirement, desk }: { requirement: Requirement; desk: AuthorityD
   );
 }
 
+function State({ requirement, isOpen }: { requirement: Requirement; isOpen: boolean }) {
+  const { t } = useTranslation();
+  if (!isGate(requirement)) return t("readiness.gates.state.takenAway");
+  if (!countingOf(requirement).applies) return t("counting.notApplicable");
+  return (
+    <span className={`inline-flex items-center gap-1 font-semibold ${isOpen ? "text-nogo" : "text-go"}`}>
+      {isOpen ? <BlockedIcon /> : <GoIcon />}
+      {t(isOpen ? "readiness.gates.state.open" : "readiness.gates.state.closed")}
+    </span>
+  );
+}
+
 function GateRow({ requirement, desk, isOpen }: { requirement: Requirement; desk: AuthorityDesk; isOpen: boolean }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
@@ -138,14 +150,7 @@ function GateRow({ requirement, desk, isOpen }: { requirement: Requirement; desk
         <p className="mt-1 max-w-[var(--prose-measure)] font-normal">{requirement.quote}</p>
       </th>
       <td className={`${TD_CLASS} whitespace-nowrap`}>
-        {isGate(requirement) ? (
-          <span className={`inline-flex items-center gap-1 font-semibold ${isOpen ? "text-nogo" : "text-go"}`}>
-            {isOpen ? <BlockedIcon /> : <GoIcon />}
-            {t(isOpen ? "readiness.gates.state.open" : "readiness.gates.state.closed")}
-          </span>
-        ) : (
-          t("readiness.gates.state.takenAway")
-        )}
+        <State requirement={requirement} isOpen={isOpen} />
       </td>
       <td className={TD_CLASS}>
         <Why requirement={requirement} desk={desk} />
@@ -157,6 +162,9 @@ function GateRow({ requirement, desk, isOpen }: { requirement: Requirement; desk
     </tr>
   );
 }
+
+/** Whether only the Authority can still say something about this gate (C-10). */
+const isDecided = (requirement: Requirement) => requirement.gate_ruling !== null || isEasedByAuthority(requirement);
 
 /** The register of what can lose the bid on its own: which clause, why, whose it is, and whether it is closed. */
 export function GateRegister({ tenderId, desk }: { tenderId: TenderId; desk: AuthorityDesk }) {
@@ -214,7 +222,7 @@ export function GateRegister({ tenderId, desk }: { tenderId: TenderId; desk: Aut
         <div className="print:hidden">
           <RuleForm
             tenderId={tenderId}
-            requirements={live.filter((r) => !isGate(r) && (r.gate_ruling === null || role === "authority"))}
+            requirements={live.filter((r) => !isGate(r) && (role === "authority" || !isDecided(r)))}
             makesGate
           />
           {role === "authority" && <RuleForm tenderId={tenderId} requirements={gates} makesGate={false} />}

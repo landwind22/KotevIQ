@@ -13,7 +13,7 @@ use kotev_domain::fold::Fold;
 use kotev_domain::ids::{DeviceId, DocId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::policy::OrgPolicy;
-use kotev_domain::readiness::TenderReadiness;
+use kotev_domain::readiness::{ScoreChange, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Channel, PageNo, ReadabilityReport, Sha256Hex};
 use kotev_domain::time::UtcMillis;
@@ -113,6 +113,8 @@ pub struct Commit<'a> {
     /// [`WorkPackStore::commit`].
     pub fold: &'a Fold,
     pub readiness: &'a TenderReadiness,
+    /// Why the score moved since the last one that the store kept.
+    pub change: Option<ScoreChange>,
     pub audit: &'a [AuditEntry],
     /// This PC's clock now. A new event keeps it as the moment this PC first held it.
     pub held_at: UtcMillis,
@@ -134,6 +136,15 @@ pub struct Tombstone {
     pub shredded_at: UtcMillis,
 }
 
+/// A score as the store keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedScore {
+    pub at: UtcMillis,
+    pub all_bp: u16,
+    /// Without the mandatory gates. None when nothing else counted.
+    pub others_bp: Option<u16>,
+}
+
 /// The local event store, its outbox and the read models, in one encrypted file.
 pub trait WorkPackStore: Send + Sync {
     /// Every event held for a Work Pack, in any order.
@@ -147,6 +158,11 @@ pub trait WorkPackStore: Send + Sync {
     /// events still wait to be uploaded the purge waits with them, because the shred event
     /// itself has to leave first. Any later commit of the Work Pack then carries it out.
     fn commit(&self, commit: Commit<'_>) -> PortResult<()>;
+    /// The last score that the store keeps of this tender. None without one, or when the model of today did not make it:
+    /// nobody can compare the two.
+    fn last_score(&self, _workpack_id: WorkpackId) -> PortResult<Option<SavedScore>> {
+        Ok(None)
+    }
     /// When this PC first held each event of the Work Pack, by its own clock. A later copy of
     /// an event never moves it.
     fn first_held(&self, workpack_id: WorkpackId) -> PortResult<BTreeMap<EventId, UtcMillis>>;

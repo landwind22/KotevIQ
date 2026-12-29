@@ -3,7 +3,18 @@
 // The tender, people and organisations below are fictional.
 import { z } from "zod";
 import type { Transport } from "./api";
-import { counts, isGate, readAs } from "./gates";
+import {
+  binds,
+  countingAsRead,
+  countingOf,
+  counts,
+  decidingScore,
+  isAsked,
+  isEasedByAuthority,
+  isGate,
+  QUARTERS,
+  readAs,
+} from "./gates";
 import { componentName, names, readComponents } from "./sample-components";
 import {
   buildSourcePage,
@@ -17,8 +28,10 @@ import {
 } from "./sample-data";
 import { pastRow, SAMPLE_PAST, sampleQuality, sampleWinningHistory } from "./sample-learning";
 import {
+  clauseStands,
   decidedText,
   insertionsOf,
+  inTheBid,
   type LeadClaim,
   polishReply,
   recordChange,
@@ -34,10 +47,12 @@ import type {
   AlertsDelivery,
   AuthorityDesk,
   Binding,
+  Counting,
   Department,
   ErrorCode,
   EvidenceForm,
   HeritageSearch,
+  ItemCounts,
   Licence,
   LossReason,
   ModeBStatus,
@@ -60,7 +75,7 @@ import type {
   WorkPackPlace,
   WorkpackSummary,
 } from "./schema";
-import { bandFor } from "./schema";
+import { bandFor, CRITICAL_WEIGHT, gradeOf } from "./schema";
 
 type WireSession = z.input<typeof Session>;
 type WireSync = z.input<typeof SyncStatus>;
@@ -272,6 +287,7 @@ function req(
     read_before: [],
     listed_as: null,
     gate_ruling: null,
+    counting_ruling: null,
     condition: null,
     weight: 1000,
     confidence: "high",
@@ -295,6 +311,7 @@ function requirements(): WireRequirement[] {
     }),
     req(r.weldingItp, s.qaqc, 15, "5.1.4", "Submit the inspection and test plan for mainline welding.", {
       status: "partly_met",
+      evidence: [evidence(9)],
     }),
     req(r.wpsPqr, s.qaqc, 15, "5.1.5", "Provide qualified WPS and PQR records for API 1104 welding.", {
       status: "met",
@@ -313,6 +330,7 @@ function requirements(): WireRequirement[] {
     }),
     req(r.ltiStats, s.hse, 23, "6.3.2", "State lost-time injury statistics for the last five years.", {
       status: "partly_met",
+      evidence: [evidence(10)],
     }),
     req(r.routeSurvey, s.core, 31, "7.1.2", "Describe the route survey and geotechnical method.", {
       weight: 3000,
@@ -344,51 +362,87 @@ function requirements(): WireRequirement[] {
   ];
 }
 
-function line(
-  reqId: string,
-  weight: number,
-  score: WireLine["score"],
-  reason: WireLine["reason"],
-  blocks = false,
-): WireLine {
-  return { req_id: reqId, weight, score, reason, blocks_gate: blocks };
-}
-
 function hasValidEvidence(requirement: WireRequirement, today: string): boolean {
   return requirement.evidence.some((e) => e.expires_on === null || e.expires_on >= today);
 }
 
-function scoreLineFor(requirement: WireRequirement, today: string): WireLine {
-  if (requirement.status === "met") {
-    if (requirement.override_reason) {
-      return line(requirement.req_id, requirement.weight, "full", "met_by_authority_reason", false);
-    }
-    if (hasValidEvidence(requirement, today)) {
-      return line(requirement.req_id, requirement.weight, "full", "met_with_evidence", false);
-    }
-    const reason = requirement.evidence.length > 0 ? "met_but_evidence_expired" : "met_without_evidence";
-    return line(requirement.req_id, requirement.weight, "zero", reason, isGate(requirement));
+const UNANSWERED: Partial<Record<RequirementStatus, WireLine["reason"]>> = {
+  not_met: "not_met",
+  not_found: "not_found",
+};
+
+/** The answer counts in full with its document, or when none is needed, and half without it (mirrors `Requirement::score`). */
+function scoreAndReason(
+  req: WireRequirement,
+  needsDocument: boolean,
+  today: string,
+): Pick<WireLine, "score" | "reason"> {
+  const isMet = req.status === "met";
+  if (!isMet && req.status !== "partly_met") {
+    return { score: "zero", reason: UNANSWERED[req.status] ?? "not_answered_yet" };
   }
-  if (requirement.status === "partly_met") {
-    return line(requirement.req_id, requirement.weight, "half", "partly_met", isGate(requirement));
+  if (isMet && req.override_reason) return { score: "full", reason: "met_by_authority_reason" };
+  const isShown = hasValidEvidence(req, today);
+  if (req.override_reason || isShown || !needsDocument) {
+    if (!isMet) return { score: "half", reason: "partly_met" };
+    return { score: "full", reason: isShown ? "met_with_evidence" : "met_without_need_of_evidence" };
   }
-  const reason: WireLine["reason"] =
-    requirement.status === "not_met"
-      ? "not_met"
-      : requirement.status === "not_found"
-        ? "not_found"
-        : "not_answered_yet";
-  return line(requirement.req_id, requirement.weight, "zero", reason, isGate(requirement));
+  const ranOut = req.evidence.length > 0;
+  if (isMet) return { score: "half", reason: ranOut ? "met_but_evidence_expired" : "met_without_evidence" };
+  return { score: "quarter", reason: ranOut ? "partly_met_but_evidence_expired" : "partly_met_without_evidence" };
 }
 
-function halfPoints(score: WireLine["score"]): number {
-  return score === "full" ? 2 : score === "half" ? 1 : 0;
+function scoreLineFor(req: WireRequirement, today: string): WireLine {
+  const { needs_document } = countingOf(req);
+  const { score, reason } = scoreAndReason(req, needs_document, today);
+  const is_gate = isGate(req);
+  return {
+    req_id: req.req_id,
+    weight: req.weight,
+    score,
+    reason,
+    is_gate,
+    needs_document,
+    blocks_gate: is_gate && score !== "full",
+  };
 }
+
+const NO_COUNTS: ItemCounts = {
+  answered: 0,
+  partly_answered: 0,
+  unanswered: 0,
+  with_document: 0,
+  document_missing: 0,
+  not_applicable: 0,
+};
+
+function countItems(reqs: WireRequirement[], today: string): ItemCounts {
+  const counted = { ...NO_COUNTS };
+  for (const req of reqs) {
+    const { applies, needs_document } = countingOf(req);
+    if (!applies) {
+      counted.not_applicable += 1;
+      continue;
+    }
+    counted[req.status === "met" ? "answered" : req.status === "partly_met" ? "partly_answered" : "unanswered"] += 1;
+    if (needs_document) counted[hasValidEvidence(req, today) ? "with_document" : "document_missing"] += 1;
+  }
+  return counted;
+}
+
+const addedUp = (all: ItemCounts[]): ItemCounts => {
+  const total = { ...NO_COUNTS };
+  for (const one of all) for (const key of Object.keys(total) as (keyof ItemCounts)[]) total[key] += one[key];
+  return total;
+};
 
 interface Tally {
   earned: number;
   possible: number;
 }
+
+/** Two points on either side of the least score (mirrors `readiness::CLOSE_CALL_BP`). */
+const CLOSE_CALL_BP = 200;
 
 const share = ({ earned, possible }: Tally) => (possible === 0 ? null : Math.floor((earned * 10_000) / possible));
 
@@ -406,13 +460,16 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
   readiness.sections = world.desk.sections.map((sec) => {
     const mine: Tally = { earned: 0, possible: 0 };
     const mineOthers: Tally = { earned: 0, possible: 0 };
-    const lines = world.desk.requirements
-      .filter((q) => q.section_id === sec.section_id && q.superseded === null && counts(q))
+    const bound = world.desk.requirements.filter(
+      (q) => q.section_id === sec.section_id && q.superseded === null && binds(q),
+    );
+    const lines = bound
+      .filter((q) => counts(q))
       .map((q) => {
         const scored = scoreLineFor(q, world.today);
         for (const tally of isGate(q) ? [all, mine] : [all, mine, others, mineOthers]) {
-          tally.possible += scored.weight * 2;
-          tally.earned += scored.weight * halfPoints(scored.score);
+          tally.possible += scored.weight * QUARTERS.full;
+          tally.earned += scored.weight * QUARTERS[scored.score];
         }
         return scored;
       });
@@ -420,6 +477,7 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
       section_id: sec.section_id,
       ...scoreOf(mine, mineOthers),
       gate_open: lines.filter((l) => l.blocks_gate).length,
+      counts: countItems(bound, world.today),
       lines,
     };
     const ws = world.sections[sec.section_id];
@@ -439,15 +497,26 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
   readiness.blocked = openGates > 0;
   const live = new Set(world.desk.requirements.filter((q) => q.superseded === null).map((q) => q.req_id));
   readiness.open_doubts = world.desk.doubts.filter((d) => d.settled === null && live.has(d.req_id)).length;
-  readiness.ready = !readiness.blocked && readiness.open_doubts === 0 && readiness.band === "go";
+  readiness.open_critical = readiness.sections
+    .flatMap((sec) => sec.lines)
+    .filter((l) => !l.is_gate && l.score === "zero" && l.weight >= CRITICAL_WEIGHT).length;
+  readiness.ready =
+    !readiness.blocked && readiness.open_doubts === 0 && readiness.open_critical === 0 && readiness.band === "go";
+  const { basis_points, others_basis_points, rule } = readiness;
+  readiness.grade = gradeOf(readiness.ready, basis_points, others_basis_points, rule);
+  const deciding = decidingScore(rule, basis_points, others_basis_points).basisPoints;
+  readiness.close_call = deciding !== null && Math.abs(deciding - rule.at_least_bp) <= CLOSE_CALL_BP;
+  readiness.counts = addedUp(readiness.sections.map((sec) => sec.counts));
   Object.assign(world.finalPolish, {
     blocked: readiness.blocked,
     open_gates: openGates,
     open_doubts: readiness.open_doubts,
+    open_critical: readiness.open_critical,
     overall_basis_points: readiness.basis_points,
     others_basis_points: readiness.others_basis_points,
     overall_band: readiness.band,
     ready: readiness.ready,
+    grade: readiness.grade,
     rule: readiness.rule,
   });
 }
@@ -570,7 +639,11 @@ export function sampleWorld(): MemoryWorld {
       band: null,
       blocked: false,
       open_doubts: 0,
+      open_critical: 0,
       ready: false,
+      grade: null,
+      close_call: false,
+      counts: { ...NO_COUNTS },
       computed_at: ms("2027-02-26T08:55:00Z"),
       rule,
       sections: [],
@@ -619,6 +692,7 @@ export function sampleWorld(): MemoryWorld {
         others_basis_points: null,
         band: null,
         gate_open: 0,
+        counts: { ...NO_COUNTS },
         lines: [],
       },
       rule,
@@ -840,6 +914,7 @@ const NEEDS_ENROLMENT = new Set([
   "override_requirement",
   "set_bid_rules",
   "rule_on_gate",
+  "rule_on_counting",
   "raise_doubt",
   "settle_doubt",
   "rate_heritage_match",
@@ -1165,7 +1240,7 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
   requireAuthorityBeforeRelease(world);
   const polish = world.finalPolish;
   if (!polish.local_ai) throw refusal("unavailable");
-  const target = world.desk.requirements.find((q) => q.req_id === args?.reqId && q.superseded === null);
+  const target = world.desk.requirements.find((q) => q.req_id === args?.reqId && isAsked(q));
   if (!target) throw refusal("not_found");
   if (hasUsableSuggestion(world, target.req_id)) throw refusal("refused");
   const gap = (reason: WireDraftGap["reason"], findings: WireDraftGap["findings"] = []) => ({
@@ -1244,7 +1319,7 @@ function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unkno
   requireAuthorityBeforeRelease(world);
   const item = world.finalPolish.suggestions.find((sg) => sg.suggestion_id === args?.suggestionId);
   if (!item) throw refusal("not_found");
-  if (item.decided === null) throw refusal("refused");
+  if (item.decided === null || !clauseStands(world, item.req_id)) throw refusal("refused");
   if (item.state === "rejected" && hasUsableSuggestion(world, item.req_id)) throw refusal("refused");
   item.decided = null;
   item.state = undecidedState(world, item);
@@ -1258,7 +1333,8 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
   const accepted = Boolean(args?.accepted);
   const item = world.finalPolish.suggestions.find((sg) => sg.suggestion_id === suggestionId);
   if (!item) throw refusal("not_found");
-  if (item.decided !== null || item.state === "released" || item.state === "found_wrong") throw refusal("refused");
+  const isOver = item.decided !== null || item.state === "released" || item.state === "found_wrong";
+  if (isOver || !clauseStands(world, item.req_id)) throw refusal("refused");
   if (accepted) {
     if (undecidedState(world, item) !== "passed_checks") throw refusal("refused");
   }
@@ -1315,7 +1391,7 @@ function handleSetOrganisationNames(world: MemoryWorld, args: Record<string, unk
 
 /** Puts out the next round on every PC of the sample world. */
 export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
-  const { round, suggestions } = world.finalPolish;
+  const { round } = world.finalPolish;
   const release = { round, released_at: releasedAt };
   world.desk.tender.status = "approved";
   world.desk.release = {
@@ -1335,7 +1411,7 @@ export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
     ws.release = {
       ...release,
       approval_id: sampleApproval(round),
-      change_count: suggestions.filter((s) => s.state === "accepted" || s.state === "released").length,
+      change_count: inTheBid(world).length,
       insertions,
       left_out: before.filter(
         (gone) => !insertions.some((kept) => kept.text === gone.text && kept.clause_ref === gone.clause_ref),
@@ -1382,7 +1458,7 @@ function applyComponents(world: MemoryWorld): void {
   for (const req of live) {
     // Better words for the same clause take no gate away.
     const named = wordsOf(req).flatMap((words) => rules.components.filter((entered) => names(words, entered)))[0];
-    req.listed_as = named === undefined ? null : componentName(named);
+    changeGate(req, { listed_as: named === undefined ? null : componentName(named) });
   }
   rules.not_in_tender = rules.components
     .filter((entered) => !live.some((req) => wordsOf(req).some((words) => names(words, entered))))
@@ -1422,6 +1498,25 @@ function wordingsFrom(world: MemoryWorld, reqId: string): MemoryWorld["desk"]["r
   return wordings;
 }
 
+/** Whether the Authority eased the clause, or somebody ruled on one of its wordings before. */
+const isDecided = (target: WireRequirement, wordings: WireRequirement[]): boolean =>
+  isEasedByAuthority(target) || wordings.some((req) => req.gate_ruling !== null);
+
+/** New words of a clause, and a clause that turns into a gate, keep its importance. The rest somebody has to say again. */
+function keepImportance(req: WireRequirement) {
+  const ruling = req.counting_ruling;
+  if (!ruling) return;
+  const counting = countingAsRead(req, ruling.counting.importance);
+  req.counting_ruling = { ...ruling, counting, importance_only: true };
+}
+
+/** Changes what makes a clause a mandatory gate. */
+function changeGate(req: WireRequirement, change: Partial<Pick<WireRequirement, "listed_as" | "gate_ruling">>) {
+  const wasGate = isGate(req);
+  Object.assign(req, change);
+  if (!wasGate && isGate(req)) keepImportance(req);
+}
+
 function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   const { desk, session } = world;
   const isGateNow = args?.isGate === true;
@@ -1435,9 +1530,62 @@ function handleRuleOnGate(world: MemoryWorld, args: Record<string, unknown> | un
   const target = isGateNow ? wordings.at(-1) : wordings[0];
   if (!target) throw refusal("not_found");
   if (target.superseded !== null) throw refusal("refused");
-  if (session.role === "bid_manager" && wordings.some((req) => req.gate_ruling !== null)) throw refusal("not_allowed");
+  if (session.role === "bid_manager" && isDecided(target, wordings)) throw refusal("not_allowed");
   const what = { kind: "gate_set" as const, was_gate: isGate(target), is_gate: isGateNow };
-  target.gate_ruling = { is_gate: isGateNow, reason, ruled_by: session.key_id, ruled_at: SAMPLE_NOW };
+  changeGate(target, {
+    gate_ruling: { is_gate: isGateNow, reason, ruled_by: session.key_id, ruled_at: SAMPLE_NOW },
+  });
+  // The Authority can say once more that it is a gate, and the later word stands.
+  if (isGateNow && session.role === "authority") keepImportance(target);
+  recordChange(world, { reqId: target.req_id, what, reason, at: SAMPLE_NOW });
+  recomputeWorldReadiness(world);
+  return desk;
+}
+
+const WEIGHTS = { normal: 1_000, important: 2_000, critical: 3_000 } as const;
+
+/**
+ * What a word on old words says of the new ones: the importance alone. What somebody said of the new words stands, but
+ * the Authority does not take over what a Bid Manager said.
+ */
+function lateCounting(target: WireRequirement, importance: Counting["importance"], isAuthority: boolean) {
+  const ruling = target.counting_ruling;
+  const stands = ruling !== null && !ruling.importance_only && (ruling.by_authority || !isAuthority);
+  const counting = stands ? { ...countingOf(target), importance } : countingAsRead(target, importance);
+  return { counting, importance_only: !stands };
+}
+
+function handleRuleOnCounting(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const { desk, session } = world;
+  const reason = String(args?.reason ?? "").trim();
+  if (session.role === "department_lead") throw refusal("not_allowed");
+  if (!reason) throw refusal("invalid");
+  if (!BEFORE_RELEASE.has(desk.tender.status)) throw refusal("refused");
+  const wordings = wordingsFrom(world, String(args?.reqId));
+  const target = wordings.at(-1);
+  if (!target) throw refusal("not_found");
+  if (target.superseded !== null) throw refusal("refused");
+  const isAuthority = session.role === "authority";
+  const was = countingOf(target);
+  const said = args?.counting as Counting;
+  const { counting, importance_only } =
+    wordings.length === 1
+      ? { counting: { ...said }, importance_only: false }
+      : lateCounting(target, said.importance, isAuthority);
+  const easesGate =
+    isGate(target) && ((was.applies && !counting.applies) || (was.needs_document && !counting.needs_document));
+  const isSettled = target.counting_ruling?.by_authority || target.override_reason !== null;
+  if (!isAuthority && (easesGate || isSettled)) throw refusal("not_allowed");
+  target.weight = WEIGHTS[counting.importance];
+  target.counting_ruling = {
+    counting,
+    reason,
+    ruled_by: session.key_id,
+    by_authority: isAuthority,
+    importance_only,
+    ruled_at: SAMPLE_NOW,
+  };
+  const what = { kind: "counting_set" as const, from: was, to: countingOf(target) };
   recordChange(world, { reqId: target.req_id, what, reason, at: SAMPLE_NOW });
   recomputeWorldReadiness(world);
   return desk;
@@ -1486,7 +1634,7 @@ function changeReading(
   recordChange(world, { reqId: old.req_id, what, reason, at: SAMPLE_NOW });
   old.superseded = corrected ? { replaced_by: corrected.req_id } : "struck";
   if (corrected) {
-    world.desk.requirements.push({
+    const reread: WireRequirement = {
       ...old,
       req_id: corrected.req_id,
       quote: corrected.quote,
@@ -1500,7 +1648,9 @@ function changeReading(
       evidence: [],
       superseded: null,
       extracted_at: SAMPLE_NOW,
-    });
+    };
+    keepImportance(reread);
+    world.desk.requirements.push(reread);
     // One finding does not answer the other flags on the clause.
     for (const doubt of world.desk.doubts) {
       const isOther = doubt.settled === null && doubt.about === "reading" && doubt.req_id === old.req_id;
@@ -1595,7 +1745,7 @@ function handleReleaseBid(world: MemoryWorld) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
   const isUnexplained = (item: MemoryWorld["finalPolish"]["suggestions"][number]) =>
     item.state === "accepted" && !item.decided?.reason;
-  if (!world.finalPolish.ready || world.finalPolish.suggestions.some(isUnexplained)) throw refusal("refused");
+  if (!world.finalPolish.ready || inTheBid(world).some(isUnexplained)) throw refusal("refused");
   releaseSampleBid(world);
   world.finalPolish.bid_pack = {
     file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,
@@ -1603,9 +1753,7 @@ function handleReleaseBid(world: MemoryWorld) {
     section_files: 2,
     released_at: SAMPLE_NOW,
   };
-  for (const item of world.finalPolish.suggestions) {
-    if (item.state === "accepted") item.state = "released";
-  }
+  for (const item of inTheBid(world)) item.state = "released";
   return polishReply(world);
 }
 
@@ -1641,7 +1789,7 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
   return {
     closed: BEFORE_RELEASE.has(status) ? closed : over,
     unsent: world.offersUnsent ?? false,
-    offers: world.offers ?? [],
+    offers: (world.offers ?? []).map((offer) => ({ ...offer, stands: clauseStands(world, offer.req_id) })),
   };
 }
 
@@ -1649,7 +1797,7 @@ function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | 
   if (world.session.role !== "bid_manager") throw refusal("not_allowed");
   const { closed, offers } = offersReply(world);
   if (closed !== null) throw refusal(closed === "hosted_service" ? "unavailable" : "refused");
-  const clause = world.desk.requirements.find((q) => q.req_id === args?.reqId && q.superseded === null);
+  const clause = world.desk.requirements.find((q) => q.req_id === args?.reqId && isAsked(q));
   const hit = Object.values(world.heritageCorpus)
     .flat()
     .find((one) => one.content_hash === args?.contentHash && one.passage_hash === args?.passageHash);
@@ -1701,9 +1849,6 @@ function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | 
   const status = String(args?.status ?? "") as RequirementStatus;
   if (status === "extracted" || status === "assigned") throw refusal("invalid");
   const target = requireOwnedPublishedTarget(world, reqId);
-  if (status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) {
-    throw refusal("refused");
-  }
   if (target.override_reason === null) {
     target.status = status;
   }
@@ -1733,11 +1878,7 @@ function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> 
         : item,
     );
   } else {
-    const needsFallback =
-      (target.status === "met" && target.override_reason === null && !hasValidEvidence(target, world.today)) ||
-      target.status === "extracted" ||
-      target.status === "assigned";
-    if (needsFallback) {
+    if (target.status === "extracted" || target.status === "assigned") {
       target.status = "in_progress";
       recordClaim(world, target);
     }
@@ -1751,6 +1892,7 @@ function handleLogMissingItem(world: MemoryWorld, args: Record<string, unknown> 
   const brief = String(args?.brief ?? "").trim();
   if (!brief) throw refusal("invalid");
   const target = requireOwnedPublishedTarget(world, reqId);
+  if (!isAsked(target)) throw refusal("refused");
   const alreadyOpen = world.desk.missing_items.some(
     (item) => item.req_id === reqId && (item.status === "open" || item.status === "requested"),
   );
@@ -1895,9 +2037,10 @@ function handleConfirmOrChangeDeadline(world: MemoryWorld, args: Record<string, 
 }
 
 function answerStatusFor(reqItem: WireRequirement, today: string) {
-  const line = scoreLineFor(reqItem, today);
-  if (line.score === "full") return "met" as const;
-  if (line.score === "half") return "partly_met" as const;
+  const { score } = scoreLineFor(reqItem, today);
+  if (score === "full") return "met" as const;
+  if (reqItem.status === "met" && reqItem.evidence.length > 0) return "not_met" as const;
+  if (score !== "zero") return "partly_met" as const;
   return reqItem.status === "not_found" ? ("not_found" as const) : ("not_met" as const);
 }
 
@@ -3184,6 +3327,10 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     rule_on_gate: (args) => {
       checkTenderId(world, args);
       return handleRuleOnGate(world, args);
+    },
+    rule_on_counting: (args) => {
+      checkTenderId(world, args);
+      return handleRuleOnCounting(world, args);
     },
     raise_doubt: (args) => {
       checkTenderId(world, args);

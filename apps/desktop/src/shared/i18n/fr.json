@@ -76,7 +76,9 @@
     "intermediate": "INTERMÉDIAIRE",
     "no_go": "NO-GO",
     "blocked": "NON CONFORME",
-    "unscored": "Sans note"
+    "unscored": "Sans note",
+    "held": "EN SUSPENS",
+    "withGrade": "{{word}}, {{grade}}"
   },
   "countdown": {
     "left": "Encore {{a}} {{b}}",
@@ -128,7 +130,8 @@
       "noRequirements": "Aucune exigence affectée",
       "unknown": "Section inconnue",
       "others": "{{score}} sans les conditions obligatoires",
-      "onlyGates": "Conditions obligatoires seules : la barre les montre"
+      "onlyGates": "Conditions obligatoires seules : la barre les montre",
+      "critical": "Exigences critiques à 0 : {{n}}"
     }
   },
   "explain": {
@@ -136,7 +139,7 @@
     "titleUnscored": "Pourquoi {{section}} n’a pas de note",
     "close": "Fermer",
     "nothingToScore": "Aucune exigence n’est encore affectée à cette section, elle n’a donc pas de bande.",
-    "basis": "Chaque exigence vaut 1 si elle est satisfaite avec une preuve valide, 0,5 si elle l’est en partie et 0 sinon. La note de la section est la moyenne pondérée, arrondie à l’inférieur.",
+    "basis": "Une exigence compte en entier si elle est satisfaite avec son document en cours de validité, ou si elle n’en demande pas. Sans son document, la réponse compte pour moitié, et une réponse partielle compte la moitié de cela. La note de la section est le nombre de points atteints divisé par le nombre de points possibles, arrondi à l’inférieur.",
     "requirement": "Exigence",
     "weight": "Poids",
     "score": "Note",
@@ -147,7 +150,8 @@
     "noEvidence": "Aucune preuve jointe",
     "dated": "du {{date}}",
     "expires": "expire le {{date}}",
-    "expired": "expirée le {{date}}"
+    "expired": "expirée le {{date}}",
+    "sum": "Ici : {{earned}} points sur {{possible}}, conditions obligatoires comprises."
   },
   "sourceViewer": {
     "title": "Page du document source",
@@ -168,7 +172,8 @@
   "score": {
     "zero": "0",
     "half": "0,5",
-    "full": "1"
+    "full": "1",
+    "quarter": "0,25"
   },
   "reason": {
     "met_with_evidence": "Satisfaite, avec une preuve valide jointe",
@@ -178,7 +183,10 @@
     "partly_met": "Partiellement satisfaite",
     "not_met": "Non satisfaite",
     "not_found": "Introuvable dans l’offre",
-    "not_answered_yet": "Pas encore traitée"
+    "not_answered_yet": "Pas encore traitée",
+    "met_without_need_of_evidence": "Satisfaite, et le dossier ne demande aucun document",
+    "partly_met_but_evidence_expired": "Partiellement satisfaite, et tous les documents joints ont expiré",
+    "partly_met_without_evidence": "Partiellement satisfaite sans rien de joint"
   },
   "evidenceForm": {
     "extract": "Extrait",
@@ -254,7 +262,6 @@
     "privateEditRefused": "Cette section est privée sur ce PC. Publiez-la d’abord dans le Work Pack, puis enregistrez le changement.",
     "updateStatusToggle": "Modifier le statut",
     "statusLabel": "Statut",
-    "c04Refusal": "Non enregistré. Une exigence n’est satisfaite qu’avec une preuve valide jointe. Joignez d’abord la preuve.",
     "updateFailed": "Impossible de mettre à jour cette exigence.",
     "attachButton": "Joindre à l’exigence",
     "attachFailed": "Impossible de joindre cette preuve à l’exigence.",
@@ -314,7 +321,8 @@
     "search": "Rechercher une clause ou un texte",
     "noMatches": "Aucune exigence ne correspond. Modifiez le filtre ou la recherche.",
     "readingDoubted": "Signalée comme mal lue : « {{note}} ». L’Autorité tranche. Vérifiez la page de l’appel d’offres avant de continuer.",
-    "textDoubted": "Le texte diffusé pour cette exigence est signalé comme faux : « {{note}} ». L’Autorité tranche."
+    "textDoubted": "Le texte diffusé pour cette exigence est signalé comme faux : « {{note}} ». L’Autorité tranche.",
+    "counts": "Comment elle compte : {{how}}. {{reason}}"
   },
   "material": {
     "page": "page {{page}}",
@@ -327,8 +335,8 @@
     "title": "Détail de la préparation",
     "trendTitle": "Évolution de la préparation",
     "trendCaption": {
-      "overall": "Score de toutes les exigences dans le temps, avec des lignes à {{low}} et {{go}}",
-      "others": "Score sans les conditions obligatoires dans le temps, avec des lignes à {{low}} et {{go}}"
+      "overall": "Score de toutes les exigences dans le temps, avec des lignes à {{lines}}",
+      "others": "Score sans les conditions obligatoires dans le temps, avec des lignes à {{lines}}"
     },
     "trendEmpty": "Pas encore d’historique.",
     "trendGateOpen_one": "{{n}} condition ouverte",
@@ -381,7 +389,7 @@
     "forecastProjected": "Projection à l’échéance",
     "forecastDaysToGo": "Jours estimés avant GO",
     "forecastInsufficient": "La prévision commence après 3 relevés du score. Il y en a {{n}} pour l’instant.",
-    "forecastGates": "Le score suffit aux règles de cette offre. Les conditions obligatoires ouvertes la retiennent encore, et personne ne peut en calculer la date.",
+    "forecastGates": "Le score suffit aux règles de cette offre. Une condition obligatoire ouverte ou une exigence critique à 0 la retient encore, et personne ne peut en calculer la date.",
     "forecastRisk": {
       "on_track": "En bonne voie pour GO",
       "at_risk": "À risque avant l’échéance",
@@ -460,11 +468,11 @@
     },
     "rules": {
       "title": "Règles de cette offre",
-      "ready": "Prête à diffuser",
+      "ready": "Prête à diffuser : {{grade}}",
       "notReady": "Pas encore prête à diffuser",
       "now": {
-        "overall": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucun signalement sur le travail de l’IA n’est ouvert et que toutes ses exigences ensemble atteignent au moins {{least}}.",
-        "others": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucun signalement sur le travail de l’IA n’est ouvert et que les autres exigences atteignent au moins {{least}}."
+        "overall": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucune exigence critique n’est à 0, qu’aucun signalement sur le travail de l’IA n’est ouvert et que toutes ses exigences ensemble atteignent au moins {{least}}.",
+        "others": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucune exigence critique n’est à 0, qu’aucun signalement sur le travail de l’IA n’est ouvert et que les autres exigences atteignent au moins {{least}}."
       },
       "figure": {
         "gates": "Conditions obligatoires ouvertes",
@@ -493,7 +501,10 @@
       "saved": "Les règles sont enregistrées. La prochaine offre commencera aussi avec elles.",
       "savedEarlier": "Les règles sont enregistrées telles qu’elles étaient quand vous avez appuyé sur le bouton. Vos changements faits depuis ne sont pas encore enregistrés.",
       "invalid": "Les règles n’ont pas été enregistrées. Donnez un score de 70 à 100 et au plus 100 pièces. Chacune a besoin d’un nom, et de 300 caractères au plus.",
-      "failed": "Les règles n’ont pas été enregistrées. Synchronisez, puis réessayez."
+      "failed": "Les règles n’ont pas été enregistrées. Synchronisez, puis réessayez.",
+      "openCritical_one": "{{n}} exigence critique est à 0. Elle retient l’offre, quel que soit le score.",
+      "openCritical_other": "{{n}} exigences critiques sont à 0. Elles retiennent l’offre, quel que soit le score.",
+      "closeCall": "Le score est à 2 points ou moins de {{least}}, donc une seule réponse peut en décider. Relisez les réponses partielles avant de vous y fier."
     },
     "gates": {
       "title": "Conditions obligatoires",
@@ -531,6 +542,87 @@
         "which": "Chaque condition obligatoire.",
         "save": "Retirer la condition obligatoire",
         "done": "La clause {{clause}} n’est plus une condition obligatoire."
+      }
+    },
+    "trendChange": {
+      "work": "{{change}} par le travail de l’équipe",
+      "expired": "{{change}} par des documents expirés",
+      "scope": "{{change}} parce que ce qui compte a changé"
+    },
+    "trendCounts": "{{met}} satisfaites, {{partly}} en partie, {{open}} ouvertes. Documents manquants : {{missing}}.",
+    "trendOldFormula": "Une ancienne formule a donné ce score. Il ne se compare pas aux suivants.",
+    "counting": {
+      "title": "Comment le score est calculé",
+      "sum": {
+        "none": "Aucune exigence ne compte encore.",
+        "overall": "Toutes les exigences ensemble atteignent {{earned}} points sur {{possible}}. Cela fait {{score}}.",
+        "others": "Les exigences qui ne sont pas des conditions obligatoires atteignent {{earned}} points sur {{possible}}. Cela fait {{score}}."
+      },
+      "count": {
+        "answered": "Satisfaites",
+        "partly_answered": "Satisfaites en partie",
+        "unanswered": "Non satisfaites ou sans réponse",
+        "with_document": "Document valide",
+        "document_missing": "Document manquant",
+        "not_applicable": "Ne s’appliquent pas"
+      },
+      "countsNote": "Ces six chiffres comprennent aussi les conditions obligatoires. L’application les garde avec chaque score.",
+      "how": {
+        "open": "Comment compte une exigence",
+        "body": "Chaque exigence a un poids : 1 si elle est normale, 2 si elle est importante et 3 si elle est critique. Sa réponse et son document donnent la part de ce poids qu’elle apporte. Le score est le nombre de points atteints divisé par le nombre de points possibles, arrondi à l’inférieur.",
+        "column": {
+          "answer": "Réponse",
+          "document": "Document",
+          "share": "Part du poids"
+        },
+        "answer": {
+          "met": "Satisfaite",
+          "partly_met": "Partiellement satisfaite",
+          "none": "Non satisfaite, introuvable ou sans réponse"
+        },
+        "document": {
+          "shown": "Valide, ou aucun n’est demandé",
+          "missing": "Manquant ou expiré",
+          "either": "Avec ou sans"
+        },
+        "release": "L’offre peut être diffusée quand chaque condition obligatoire est close, qu’aucune exigence critique n’est à 0, qu’aucun signalement sur le travail de l’IA n’est ouvert et que le score atteint {{least}}.",
+        "grades": "C’est alors une bonne offre, et à partir de {{preferred}} une offre préférée."
+      },
+      "changed": "Exigences qui comptent autrement que l’application les a lues",
+      "column": {
+        "clause": "Clause",
+        "how": "Comment elle compte",
+        "why": "Qui l’a dit, et pourquoi"
+      },
+      "byHand": "{{person}} l’a dit le {{at}} : {{reason}}",
+      "form": {
+        "open": "Changer la façon dont une exigence compte",
+        "body": "Votre nom et votre raison restent dans cette liste et dans la trace des changements.",
+        "which": {
+          "authority": "Chaque exigence qui engage le soumissionnaire.",
+          "bid_manager": "Chaque exigence qui engage le soumissionnaire, sauf celles dont l’Autorité a décidé."
+        },
+        "importance": {
+          "label": "Quelle est son importance ?",
+          "normal": "Normale : elle compte une fois",
+          "important": "Importante : elle compte deux fois",
+          "critical": "Critique : elle compte trois fois et, à 0, elle retient l’offre"
+        },
+        "needs_document": {
+          "label": "Demande-t-elle un document ?",
+          "hint": "Répondez non seulement si le dossier demande une déclaration et rien à joindre.",
+          "yes": "Oui. Sans lui, la réponse compte pour moitié",
+          "no": "Non. La réponse seule compte en entier"
+        },
+        "applies": {
+          "label": "Fait-elle partie de cette offre ?",
+          "hint": "Un document que vous ne pouvez pas obtenir est manquant. L’exigence s’applique quand même.",
+          "yes": "Oui, elle compte",
+          "no": "Non, elle ne s’applique pas"
+        },
+        "gate": "C’est une condition obligatoire : seule l’Autorité peut changer cela.",
+        "save": "Enregistrer",
+        "done": "La façon dont compte la clause {{clause}} est enregistrée."
       }
     }
   },
@@ -642,7 +734,7 @@
       "accepted": "Acceptée",
       "rejected": "Rejetée",
       "released": "Diffusée",
-      "clause_replaced": "Clause remplacée",
+      "clause_replaced": "Clause hors de l’offre",
       "found_wrong": "Trouvé faux",
       "source_not_ours": "Source hors organisation",
       "source_gone": "Source modifiée ou supprimée"
@@ -693,6 +785,10 @@
       "hint": "Nécessaire pour accepter le texte. Le responsable de la section le lit avec l’offre diffusée.",
       "missing": "Dites pourquoi ce texte entre dans l’offre, puis acceptez-le.",
       "given": "Motif : {{reason}}"
+    },
+    "releaseGrade": {
+      "good": "C’est une bonne offre. À partir de {{preferred}}, ce serait une offre préférée.",
+      "preferred": "C’est une offre préférée : son score atteint au moins {{preferred}}."
     }
   },
   "alerts": {
@@ -1712,8 +1808,8 @@
   "changeTrace": {
     "title": "Trace des modifications",
     "body": {
-      "authority": "Chaque texte que vous avez accepté, rejeté ou repris, et chaque statut, dispense, déplacement et condition obligatoire fixé à la main. Rien n’en est retiré, et le dossier d’offre ne la contient pas.",
-      "bid_manager": "Chaque texte qu’une diffusion a ajouté à l’offre ou en a retiré, et chaque statut, dispense, déplacement et condition obligatoire fixé à la main. Les décisions sur un texte arrivent ici avec la diffusion. Rien n’est retiré de la trace, et le dossier d’offre ne la contient pas."
+      "authority": "Chaque texte que vous avez accepté, rejeté ou repris, et chaque statut, dispense, déplacement, condition obligatoire et façon de compter fixé à la main. Rien n’en est retiré, et le dossier d’offre ne la contient pas.",
+      "bid_manager": "Chaque texte qu’une diffusion a ajouté à l’offre ou en a retiré, et chaque statut, dispense, déplacement, condition obligatoire et façon de compter fixé à la main. Les décisions sur un texte arrivent ici avec la diffusion. Rien n’est retiré de la trace, et le dossier d’offre ne la contient pas."
     },
     "open": "Afficher les modifications",
     "loading": "Lecture des modifications…",
@@ -1734,7 +1830,8 @@
       "left_out": "Texte retiré",
       "moved": "Déplacée vers une autre section",
       "reading_corrected": "Exigence corrigée",
-      "reading_struck": "Exigence écartée"
+      "reading_struck": "Exigence écartée",
+      "counting_set": "Compte autrement"
     },
     "by": "Modifié par",
     "byAt": "{{person}}, {{time}}",
@@ -1759,7 +1856,8 @@
     "needsNone": "Aucun n’a été donné. L’application n’en demande pas ici.",
     "lead": "Ce que le responsable a écrit",
     "correctedTo": "Corrigée en",
-    "binds": "Caractère"
+    "binds": "Caractère",
+    "counts": "Comment elle compte"
   },
   "doubts": {
     "title": "Erreurs de l’IA",
@@ -2004,5 +2102,20 @@
       "failed": "L’appel d’offres n’a pas été ajouté. Réessayez.",
       "notCorrected": "La correction n’a pas été enregistrée. Réessayez."
     }
+  },
+  "grade": {
+    "good": "bonne",
+    "preferred": "préférée"
+  },
+  "counting": {
+    "normal": "Normale",
+    "important": "Importante",
+    "critical": "Critique",
+    "with": {
+      "document": "{{importance}}, avec document",
+      "noDocument": "{{importance}}, sans document"
+    },
+    "notApplicable": "Ne s’applique pas",
+    "importanceOnly": "Depuis, la clause a été reformulée ou est devenue une condition obligatoire : seule l’importance reste valable."
   }
 }

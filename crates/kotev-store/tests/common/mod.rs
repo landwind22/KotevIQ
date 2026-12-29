@@ -14,7 +14,7 @@ use kotev_domain::event::{
     ReviewDecided, Superseded, TenderSubmitted,
 };
 use kotev_domain::ids::MissingItemId;
-use kotev_domain::readiness::{ScoreLine, ScoreReason, Scored, SectionReadiness, TenderReadiness};
+use kotev_domain::readiness::{ItemCounts, ScoreLine, ScoreReason, Scored, SectionReadiness, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{
     Channel, DocKind, Outcome, OutputFile, OutputKind, Requirement, RequirementStatus, ReviewDecision, Score,
@@ -132,6 +132,8 @@ impl ReadinessCalculator for Rail {
                         weight: r.weight,
                         score: r.score(today),
                         reason: reason(r, today),
+                        is_gate: r.is_gate(),
+                        needs_document: r.needs_document(),
                         blocks_gate: r.blocks_gate(today),
                     })
                     .collect();
@@ -141,7 +143,14 @@ impl ReadinessCalculator for Rail {
                 }
                 let gate_open = u32::try_from(lines.iter().filter(|l| l.blocks_gate).count()).unwrap();
                 let band = state.rules.release.band(&score);
-                SectionReadiness { section_id: section.section_id, score, band, gate_open, lines }
+                SectionReadiness {
+                    section_id: section.section_id,
+                    score,
+                    band,
+                    gate_open,
+                    counts: ItemCounts::default(),
+                    lines,
+                }
             })
             .collect();
         let score = sections.iter().fold(Scored::default(), |t, s| t.merged(s.score));
@@ -150,6 +159,9 @@ impl ReadinessCalculator for Rail {
             band: state.rules.release.band(&score),
             blocked: !state.blocking_gaps(today).is_empty(),
             open_doubts: u32::try_from(state.open_doubts().count()).unwrap(),
+            open_critical: 0,
+            preferred: state.rules.release.is_preferred(&score),
+            close_call: false,
             sections,
             computed_at: at,
         }
@@ -162,7 +174,8 @@ fn reason(r: &Requirement, today: kotev_domain::time::PlainDate) -> ScoreReason 
         (RequirementStatus::Met, Score::Full) => ScoreReason::MetWithEvidence,
         (RequirementStatus::Met, _) if r.evidence.is_empty() => ScoreReason::MetWithoutEvidence,
         (RequirementStatus::Met, _) => ScoreReason::MetButEvidenceExpired,
-        (RequirementStatus::PartlyMet, _) => ScoreReason::PartlyMet,
+        (RequirementStatus::PartlyMet, Score::Half) => ScoreReason::PartlyMet,
+        (RequirementStatus::PartlyMet, _) => ScoreReason::PartlyMetWithoutEvidence,
         (RequirementStatus::NotMet, _) => ScoreReason::NotMet,
         (RequirementStatus::NotFound, _) => ScoreReason::NotFound,
         _ => ScoreReason::NotAnsweredYet,

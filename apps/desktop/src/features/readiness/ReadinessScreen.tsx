@@ -1,12 +1,13 @@
 import { useSuspenseQueries } from "@tanstack/react-query";
 import { useDeferredValue, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { decidingScore } from "../../bindings/gates";
+import { countingOf, decidingScore } from "../../bindings/gates";
 import {
   type AuthorityDesk,
   type Department,
   INTERMEDIATE_BP,
   type PlainDate,
+  PREFERRED_BP,
   type ReadinessDetail,
   type Requirement,
   type ScoreLine,
@@ -19,6 +20,7 @@ import {
   asLanguage,
   formatCount,
   formatInstant,
+  formatNames,
   formatPercent,
   formatPlainDate,
   formatShortDay,
@@ -41,6 +43,7 @@ import { SourceClauseButton } from "../../shared/ui/SourceDrawer";
 import { ScrollFrame } from "../../shared/ui/scroll";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 import { BidRulesPanel } from "./BidRulesPanel";
+import { CountingPanel } from "./CountingPanel";
 import { DoubtsPanel } from "./DoubtsPanel";
 import { GateRegister } from "./GateRegister";
 import { MilestoneForm } from "./MilestoneForm";
@@ -67,6 +70,7 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
   const { rule, score, others_basis_points } = desk.readiness;
   const { at_least_bp } = rule;
   const { of } = decidingScore(rule, score?.basis_points ?? null, others_basis_points);
+  const marks = [INTERMEDIATE_BP, at_least_bp, ...(at_least_bp < PREFERRED_BP ? [PREFERRED_BP] : [])];
   const width = 640;
   const height = 188;
   const padL = 56;
@@ -88,13 +92,15 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
             <svg
               role="img"
               aria-label={t(`readiness.trendCaption.${of}`, {
-                low: formatPercent(INTERMEDIATE_BP, lng),
-                go: formatPercent(at_least_bp, lng),
+                lines: formatNames(
+                  marks.map((bp) => formatPercent(bp, lng)),
+                  lng,
+                ),
               })}
               viewBox={`0 0 ${width} ${height}`}
               className="h-48 min-w-[560px] w-full max-w-3xl"
             >
-              {[0, INTERMEDIATE_BP, at_least_bp].map((bp) => {
+              {[0, ...marks].map((bp) => {
                 const y = yForBp(bp);
                 return (
                   <g key={bp}>
@@ -153,6 +159,7 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
                   {formatPercent(pt.basis_points, lng)} · {formatShortDay(pt.at, session.time_zone, lng)}
                 </p>
                 <p className="text-ink-2">{pt.label}</p>
+                <WhatMovedIt point={pt} latest={trend.at(-1)?.model} />
                 <p
                   className={`inline-flex items-center gap-1 font-semibold ${pt.gate_open > 0 ? "text-nogo" : "text-go"}`}
                 >
@@ -170,15 +177,55 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
   );
 }
 
+type TrendPoint = ReadinessDetail["trend"][number];
+const PARTS = ["work", "expired", "scope"] as const;
+
+/** Why the score moved since the point before, and what it was made of (ADR-0082). */
+function WhatMovedIt({ point, latest }: { point: TrendPoint; latest: number | undefined }) {
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const { change, counts, model } = point;
+  const moved = change === null ? [] : PARTS.filter((part) => change[`${part}_bp`] !== 0);
+  return (
+    <>
+      {model !== latest && <p className="text-ink-2">{t("readiness.trendOldFormula")}</p>}
+      {change !== null && moved.length > 0 && (
+        <ul className="text-ink">
+          {moved.map((part) => (
+            <li key={part}>
+              {t(`readiness.trendChange.${part}`, { change: formatSignedDeltaBp(change[`${part}_bp`], lng) })}
+            </li>
+          ))}
+        </ul>
+      )}
+      {counts !== null && (
+        <p className="text-ink-2">
+          {t("readiness.trendCounts", {
+            met: formatCount(counts.answered, lng),
+            partly: formatCount(counts.partly_answered, lng),
+            open: formatCount(counts.unanswered, lng),
+            missing: formatCount(counts.document_missing, lng),
+          })}
+        </p>
+      )}
+    </>
+  );
+}
+
+const EXPIRED: ReadonlySet<ScoreLine["reason"]> = new Set([
+  "met_but_evidence_expired",
+  "partly_met_but_evidence_expired",
+]);
+
 function matchesFocus(row: MatrixRow, focus: FocusFilter): boolean {
   const isSuperseded = row.requirement.superseded !== null;
   if (focus === "superseded") return isSuperseded;
   if (isSuperseded) return false;
   if (focus === "all") return true;
   if (focus === "gates") return row.line?.blocks_gate === true;
-  if (focus === "expired") return row.line?.reason === "met_but_evidence_expired";
+  if (focus === "expired") return row.line !== undefined && EXPIRED.has(row.line.reason);
   if (focus === "met") return row.line?.score === "full";
-  return row.line?.score !== "full";
+  return row.line?.score !== "full" && countingOf(row.requirement).applies;
 }
 
 function MatrixTableRow({
@@ -238,7 +285,9 @@ function MatrixTableRow({
         </Chip>
       </td>
       <td className={`${TD_CLASS} text-right`}>{formatWeight(requirement.weight, lng)}</td>
-      <td className={`${TD_CLASS} whitespace-nowrap`}>{line ? t(`score.${line.score}`) : "–"}</td>
+      <td className={`${TD_CLASS} ${line ? "whitespace-nowrap" : ""}`}>
+        {line ? t(`score.${line.score}`) : countingOf(requirement).applies ? "–" : t("counting.notApplicable")}
+      </td>
       <td className={`${TD_CLASS} text-xs`}>
         {line && <p className="font-medium text-sm">{t(`reason.${line.reason}`)}</p>}
         {requirement.override_reason ? (
@@ -441,7 +490,7 @@ function ForecastAndAdvisory({ detail, desk, lng }: { detail: ReadinessDetail; d
             </div>
           </dl>
         )}
-        {desk.readiness.blocked && desk.readiness.score?.band === "go" && (
+        {(desk.readiness.blocked || desk.readiness.open_critical > 0) && desk.readiness.score?.band === "go" && (
           <p className="text-ink-2 text-sm">{t("readiness.forecastGates")}</p>
         )}
 
@@ -621,13 +670,19 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
               {score.basisPoints === null ? "–" : formatPercent(score.basisPoints, lng)}
             </span>
           </p>
-          <VerdictChip score={readiness.score} blocked={readiness.blocked} />
+          <VerdictChip
+            score={readiness.score}
+            blocked={readiness.blocked}
+            held={readiness.open_critical > 0}
+            grade={readiness.grade}
+          />
         </div>
       </header>
 
       <Countdown deadline={desk.tender.confirmed?.deadline ?? null} userZone={session.time_zone} />
       <BidRulesPanel tenderId={tenderId} desk={desk} />
       <GateRegister tenderId={tenderId} desk={desk} />
+      <CountingPanel tenderId={tenderId} desk={desk} />
       <DoubtsPanel desk={desk} />
       <ChangeTracePanel tenderId={tenderId} desk={desk} />
       <SubmissionQualityPanel tenderId={tenderId} />

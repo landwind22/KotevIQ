@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-11-26
 decision-makers: repository owner
-amended-by: ADR-0074
+amended-by: ADR-0074, ADR-0082
 ---
 
 # Compute readiness in whole numbers, and keep the mandatory gate separate

@@ -136,7 +136,12 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
         value={scored}
         note={t("desk.tiles.computed", { time: formatRecent(readiness.computed_at, now, zone, lng) })}
       >
-        <VerdictChip score={readiness.score} blocked={readiness.blocked} />
+        <VerdictChip
+          score={readiness.score}
+          blocked={readiness.blocked}
+          held={readiness.open_critical > 0}
+          grade={readiness.grade}
+        />
       </Tile>
       <Tile
         label={t("desk.tiles.gates")}

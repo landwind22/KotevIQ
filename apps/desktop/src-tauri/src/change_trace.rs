@@ -8,7 +8,8 @@ use kotev_domain::org::{Department, Role};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Insertion, Origin, SuggestionSource};
 use kotev_domain::tender::{
-    Approval, Binding, HandChangeKind, LeadDraft, LeadInput, NonEmptyText, PageNo, Requirement, RequirementStatus,
+    Approval, Binding, Counting, HandChangeKind, LeadDraft, LeadInput, NonEmptyText, PageNo, Requirement,
+    RequirementStatus,
 };
 use kotev_domain::time::{PlainDate, UtcMillis};
 use kotev_store::{StepKind, StoredSuggestion, SuggestionStep};
@@ -75,6 +76,10 @@ pub enum TracedWhat {
     GateSet {
         was_gate: bool,
         is_gate: bool,
+    },
+    CountingSet {
+        from: Counting,
+        to: Counting,
     },
     Moved {
         to: Department,
@@ -339,6 +344,7 @@ impl App {
                 HandChangeKind::GateSet { was_gate, is_gate } => {
                     TracedWhat::GateSet { was_gate: *was_gate, is_gate: *is_gate }
                 }
+                HandChangeKind::CountingSet { from, to } => TracedWhat::CountingSet { from: *from, to: *to },
                 HandChangeKind::Moved { to, dropped } => {
                     let to = state.sections.get(to).ok_or(NOT_FOUND)?.department;
                     TracedWhat::Moved { to, dropped: *dropped }

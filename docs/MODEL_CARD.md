@@ -67,8 +67,9 @@ documents, legal advice, and any use that combines data from two organisations.
 These hold whatever the model outputs. Each has a test or a type behind it
 ([threat model](architecture/threat-model.md), section B3).
 
-- **The model never sets a status.** A requirement is "met" only with attached, unexpired
-  evidence or a logged Authority reason (C-04). Model text cannot change that.
+- **The model never sets a status.** A person does. "Met" counts in full only with attached,
+  unexpired evidence, with a logged Authority reason, or when a person said that no document is
+  needed (C-04, ADR-0082). Model text cannot change that.
 - **Output is schema-constrained and verified.** Grammar constraints hold the output to a JSON
   Schema, the app parses it strictly, and it refuses anything off-schema or oversized. Every
   extracted quote must appear word for word on its cited page (C-03). Every suggestion must cite

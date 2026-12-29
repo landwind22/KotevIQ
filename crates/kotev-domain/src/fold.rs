@@ -475,6 +475,7 @@ fn causal_pasts(
                     EventBody::ShredConfirmed(_)
                         | EventBody::TenderCreated(_)
                         | EventBody::GateRuled(_)
+                        | EventBody::CountingRuled(_)
                         | EventBody::RequirementReassigned(_)
                 )
         })
