@@ -4,7 +4,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use common::{KEY, raw, scripted_tender, service, temp_store};
 use kotev_app::ports::{
@@ -318,10 +318,23 @@ fn fr_86_a_section_is_private_until_its_owner_marks_it_publishable() {
     assert!(!t.store.section_publishable(id(61)).unwrap());
 }
 
+/// The computer of a user searches one index. A search is timed only while no other test here builds or searches one,
+/// or the number of processors decides the result: with four, three of these tests run at once.
+static INDEXES: RwLock<()> = RwLock::new(());
+
+fn building() -> RwLockReadGuard<'static, ()> {
+    INDEXES.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn alone() -> RwLockWriteGuard<'static, ()> {
+    INDEXES.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Of 100 searches, 95 take less than a second. The first one fills the page cache and is always slow, so
 /// among only 20 searches a single pause of the computer would decide the result.
 #[allow(clippy::print_stderr, reason = "a measurement, shown with --nocapture")]
 fn assert_p95_under_one_second(name: &str, search: impl Fn() -> usize) {
+    let _alone = alone();
     let mut samples: Vec<_> = (0..100)
         .map(|_| {
             let started = std::time::Instant::now();
@@ -342,6 +355,7 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
     let folder_id = uuid7(900);
     let modified_at = ts("2026-11-01T09:00:00Z");
     let digest = sha(1);
+    let building = building();
     for batch in 0..200 {
         let mut owned: Vec<(Uuid7, String, String)> = Vec::with_capacity(1_000);
         for n in 0..1_000 {
@@ -378,10 +392,12 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
             .collect();
         t.store.index_files_batch(&files).unwrap();
     }
+    drop(building);
     assert_p95_under_one_second("keyword", || t.store.keyword_search("ISO 9001 yard", 20).unwrap().len());
 }
 
 fn index_200_000_vector_chunks(store: &Store) {
+    let _building = building();
     let headings = vec!["Section 4".to_owned()];
     let folder_id = uuid7(901);
     let modified_at = ts("2026-11-01T09:00:00Z");
@@ -440,6 +456,7 @@ fn search_reopened_vector_index_answers_the_first_query_under_one_second() {
     let path = t.path.clone();
     let dir = t.dir;
     drop(t.store);
+    let _alone = alone();
     let opened = std::time::Instant::now();
     let store = Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap();
     let open_elapsed = opened.elapsed();
