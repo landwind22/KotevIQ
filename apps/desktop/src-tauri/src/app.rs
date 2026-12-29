@@ -68,7 +68,7 @@ use crate::disk_encryption::{DiskEncryptionStatus, check_disk_encryption};
 use crate::error::{CommandError, ErrorCode};
 use crate::files::write_atomically;
 use crate::indexer::{
-    FilesWithoutText, IndexSummary, RunLimits, forget_files_outside, index_selected_folders, indexing_paused_on_battery,
+    IndexSummary, RunLimits, SharedByRuns, forget_files_outside, index_selected_folders, indexing_paused_on_battery,
 };
 use crate::owners::{owned_sections, visible_requirements};
 use crate::place::WorkPackPlace;
@@ -402,7 +402,7 @@ pub struct App {
     /// Held while a line of the archive is read and written.
     pub(crate) archive: Mutex<()>,
     worker_command: Option<WorkerCommand>,
-    files_without_text: FilesWithoutText,
+    indexing: SharedByRuns,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
     pub(crate) secrets: Arc<dyn SecretStore>,
@@ -539,7 +539,7 @@ impl App {
             offer_list: Mutex::default(),
             archive: Mutex::new(()),
             worker_command,
-            files_without_text: FilesWithoutText::default(),
+            indexing: SharedByRuns::default(),
             require_disk_encryption,
             store,
             secrets: platform.secrets,
@@ -1365,7 +1365,7 @@ impl App {
 
     /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
     pub fn index_heritage_folders(&self) -> PortResult<IndexSummary> {
-        self.files_without_text.forget();
+        self.indexing.without_text.forget();
         self.index_folders_until(&|| false)
     }
 
@@ -1394,7 +1394,7 @@ impl App {
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
-            &RunLimits { stop, without_text: &self.files_without_text },
+            &RunLimits { stop, without_text: &self.indexing.without_text, folder_list: &self.indexing.folder_list },
         )?;
         self.store.tidy_word_index(stop)?;
         if summary.ended_early {
@@ -1428,6 +1428,7 @@ impl App {
             embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
+            &self.indexing.folder_list,
             path,
         )?;
         self.rerun_open_matches()?;
@@ -1456,7 +1457,10 @@ impl App {
 
     /// Makes the index hold no file that the rules leave out, down to the words of it (FR-10, FR-16).
     pub(crate) fn apply_heritage_rules(&self) -> PortResult<()> {
-        if forget_files_outside(&self.store, &self.store.heritage_folders()?)? > 0 {
+        let turn = self.indexing.folder_list.lock().unwrap_or_else(PoisonError::into_inner);
+        let forgotten = forget_files_outside(&self.store, &self.store.heritage_folders()?)?;
+        drop(turn);
+        if forgotten > 0 {
             self.store.tidy_word_index(&|| false)?;
         }
         Ok(())

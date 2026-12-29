@@ -358,10 +358,14 @@ impl Store {
         })
     }
 
-    pub fn remove_heritage_folder(&self, folder_path: &str) -> PortResult<()> {
+    /// Removes the rule while it still says `rule`, so a removal acts on nothing else than what the caller saw.
+    pub fn remove_heritage_folder(&self, folder_path: &str, rule: FolderRuleKind) -> PortResult<()> {
         self.with_conn(|conn| {
-            conn.execute("DELETE FROM heritage_folder WHERE folder_path = ?1", [folder_path])
-                .map_err(db("remove a heritage folder rule"))?;
+            conn.execute(
+                "DELETE FROM heritage_folder WHERE folder_path = ?1 AND rule = ?2",
+                [folder_path, rule.as_str()],
+            )
+            .map_err(db("remove a heritage folder rule"))?;
             Ok(())
         })
     }

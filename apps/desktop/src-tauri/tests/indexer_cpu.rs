@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
 
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use kotev_desktop::indexer::{FilesWithoutText, RunLimits, index_selected_folders};
 use kotev_domain::time::UtcMillis;
@@ -27,7 +27,8 @@ fn uc_03_background_indexing_stays_under_twenty_percent_cpu() {
     store.save_heritage_folder(folder.to_str().unwrap(), FolderRuleKind::Allow, now).unwrap();
     let ticks_before = process_cpu_ticks();
     let started = std::time::Instant::now();
-    let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
+    let limits =
+        RunLimits { stop: &|| false, without_text: &FilesWithoutText::default(), folder_list: &Mutex::default() };
     let summary = index_selected_folders(&store, None, None, &ids, now, &limits).unwrap();
     let wall = started.elapsed();
     let ticks_after = process_cpu_ticks();

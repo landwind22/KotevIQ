@@ -317,7 +317,7 @@ impl App {
     /// Takes a folder off the list of past bids, and its files out of the index unless another rule still allows
     /// them. The files themselves stay (FR-10). A folder that was left out can be read from then on, so
     /// `search_again` asks the person outside the web view, which can widen the search in no way (C-19). The list
-    /// stays as it is when the answer is no.
+    /// stays as it is when the answer is no, and when the rule changed in the meantime.
     pub fn remove_heritage_folder_view(
         &self,
         scope_id: &str,
@@ -326,7 +326,7 @@ impl App {
         let rule = self.store.heritage_folders()?.into_iter().find(|rule| scope_id_of(rule) == scope_id);
         let rule = rule.ok_or(CommandError::new(ErrorCode::NotFound))?;
         if rule.rule == FolderRuleKind::Allow || search_again(&rule.folder_path)? {
-            self.store.remove_heritage_folder(&rule.folder_path)?;
+            self.store.remove_heritage_folder(&rule.folder_path, rule.rule)?;
             self.apply_heritage_rules()?;
         }
         Ok(self.store.heritage_folders()?.iter().map(heritage_scope_view).collect())

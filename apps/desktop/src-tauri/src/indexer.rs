@@ -87,6 +87,13 @@ impl FilesWithoutText {
         self.lock().insert(path.to_path_buf(), (stamp, TRIES));
     }
 
+    /// The text of an earlier version could not be taken out after the last try, so the next run tries again.
+    fn try_once_more(&self, path: &Path) {
+        if let Some((_, tries)) = self.lock().get_mut(path) {
+            *tries = TRIES - 1;
+        }
+    }
+
     /// Counts one try that failed. True when it was the last one.
     fn gives_up(&self, path: &Path, stamp: Stamp) -> bool {
         let mut files = self.lock();
@@ -101,12 +108,21 @@ impl FilesWithoutText {
     }
 }
 
+/// What the runs share with each other and with a change of the folder list.
+#[derive(Debug, Default)]
+pub struct SharedByRuns {
+    pub without_text: FilesWithoutText,
+    pub folder_list: Mutex<()>,
+}
+
 /// What a run obeys besides the folder rules.
 #[expect(missing_debug_implementations, reason = "holds a closure")]
 pub struct RunLimits<'a> {
     /// Asked before each file. True ends the run.
     pub stop: &'a dyn Fn() -> bool,
     pub without_text: &'a FilesWithoutText,
+    /// Held from the look at the folder list to the write that follows it, and while a changed list takes files out.
+    pub folder_list: &'a Mutex<()>,
 }
 
 /// Converts persisted local folder rules into canonicalized `kotev_heritage::FolderChoices`.
@@ -128,8 +144,8 @@ pub fn forget_files_outside(store: &Store, rules: &[HeritageFolderRule]) -> Port
     store.remove_files_where(|path| decide(path, &choices) != FolderDecision::Scan)
 }
 
-/// The list can change in the moment between [`FolderIndexer::follow_the_rules`] and the write after it, so a run
-/// that began under `rules` ends with this.
+/// A file with a password is noted without a look at the list as it is then, so a run that began under `rules` ends
+/// with this.
 fn forget_what_left_since(store: &Store, rules: &[HeritageFolderRule]) -> PortResult<()> {
     let now = store.heritage_folders()?;
     if now != rules {
@@ -184,13 +200,21 @@ impl FolderIndexer<'_> {
 
     fn walk(&mut self) {
         let mut roots: Vec<Root> = Vec::new();
+        let mut out_of_reach: Vec<PathBuf> = Vec::new();
         for rule in self.rules.iter().filter(|r| r.rule == FolderRuleKind::Allow) {
             let given = Path::new(&rule.folder_path);
-            let Ok(meta) = fs::symlink_metadata(given) else { continue };
+            let place = fs::symlink_metadata(given).and_then(|meta| Ok((meta, fs::canonicalize(given)?)));
+            let (meta, path) = match place {
+                Ok(place) => place,
+                Err(gone) if gone.kind() == ErrorKind::NotFound => continue,
+                Err(_) => {
+                    out_of_reach.push(given.to_path_buf());
+                    continue;
+                }
+            };
             if meta.file_type().is_symlink() || !meta.is_dir() {
                 continue;
             }
-            let Ok(path) = fs::canonicalize(given) else { continue };
             if decide(&path, &self.choices) == FolderDecision::Scan {
                 roots.push(Root { folder_id: resolve_folder_id(rule), path, seen_whole: false });
             } else {
@@ -209,7 +233,10 @@ impl FolderIndexer<'_> {
         // also lie in one that is left out inside another, so only a run through all that hold a file can miss it.
         let _ = self.store.remove_files_where(|path| {
             let mut holding = roots.iter().filter(|root| lies_in(path, &root.path)).peekable();
-            holding.peek().is_some() && holding.all(|root| root.seen_whole) && !seen.contains(path)
+            holding.peek().is_some()
+                && holding.all(|root| root.seen_whole)
+                && !out_of_reach.iter().any(|root| lies_in(path, root))
+                && !seen.contains(path)
         });
     }
 
@@ -265,9 +292,12 @@ impl FolderIndexer<'_> {
     }
 
     fn flush_pending(&mut self) {
-        if !self.pending.is_empty() {
-            self.follow_the_rules();
+        if self.pending.is_empty() {
+            return;
         }
+        let limits = self.limits;
+        let _turn = limits.folder_list.lock().unwrap_or_else(PoisonError::into_inner);
+        self.follow_the_rules();
         if self.pending.is_empty() {
             return;
         }
@@ -377,19 +407,20 @@ impl FolderIndexer<'_> {
                 return Ok(());
             }
             ParseOutcome::NoText => {
-                self.limits.without_text.note(path, stamp);
-                return self.forget_text(path);
+                return self.forget_text_of(path, stamp);
             }
             ParseOutcome::NotNow => {
                 self.summary.files_failed = self.summary.files_failed.saturating_add(1);
-                return if self.limits.without_text.gives_up(path, stamp) { self.forget_text(path) } else { Ok(()) };
+                if !self.limits.without_text.gives_up(path, stamp) {
+                    return Ok(());
+                }
+                return self.forget_text(path).inspect_err(|_| self.limits.without_text.try_once_more(path));
             }
         };
 
         let chunks = chunk_document(&parsed);
         if chunks.is_empty() {
-            self.limits.without_text.note(path, stamp);
-            return self.forget_text(path);
+            return self.forget_text_of(path, stamp);
         }
         let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
         let embeddings = embed_sub_batched(self.embedder, &texts);
@@ -417,6 +448,13 @@ impl FolderIndexer<'_> {
         if self.pending.len() >= SQLITE_BATCH_FILES {
             self.flush_pending();
         }
+        Ok(())
+    }
+
+    /// The file is left alone from here on, but only once the text of an earlier version is out of the index.
+    fn forget_text_of(&self, path: &Path, stamp: Stamp) -> PortResult<()> {
+        self.forget_text(path)?;
+        self.limits.without_text.note(path, stamp);
         Ok(())
     }
 
@@ -522,10 +560,11 @@ pub fn index_changed_file(
     embedder: Option<&dyn Embedder>,
     ids: &dyn IdGenerator,
     now: UtcMillis,
+    folder_list: &Mutex<()>,
     path: &Path,
 ) -> PortResult<IndexSummary> {
     // The file has just changed, so what an earlier version of it gave says nothing.
-    let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
+    let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default(), folder_list };
     let rules = store.heritage_folders()?;
     let mut indexer = FolderIndexer {
         store,
@@ -641,7 +680,7 @@ mod tests {
         let folder = fs::canonicalize(&allowed).unwrap().to_string_lossy().into_owned();
         store.save_heritage_folder_with_id(Some(&folder_id), &folder, FolderRuleKind::Allow, now).unwrap();
         let without_text = FilesWithoutText::default();
-        let limits = RunLimits { stop: &|| false, without_text: &without_text };
+        let limits = RunLimits { stop: &|| false, without_text: &without_text, folder_list: &Mutex::default() };
         let first = index_selected_folders(&store, None, None, &ids, now, &limits).unwrap();
         assert_eq!(first.files_indexed, 1);
         assert_eq!(first.files_skipped_private, 1);
@@ -689,7 +728,7 @@ mod tests {
         let folder = fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
         store.save_heritage_folder_with_id(Some(&ids.next().to_string()), &folder, FolderRuleKind::Allow, now).unwrap();
         let without_text = FilesWithoutText::default();
-        let limits = RunLimits { stop: &|| false, without_text: &without_text };
+        let limits = RunLimits { stop: &|| false, without_text: &without_text, folder_list: &Mutex::default() };
         let pass = |embedder: Option<&dyn Embedder>| {
             index_selected_folders(&store, None, embedder, &ids, now, &limits).unwrap()
         };
@@ -749,7 +788,7 @@ mod tests {
         let read = || parser.0.load(std::sync::atomic::Ordering::Relaxed);
         let without_text = FilesWithoutText::default();
         let run = |stop: &dyn Fn() -> bool| {
-            let limits = RunLimits { stop, without_text: &without_text };
+            let limits = RunLimits { stop, without_text: &without_text, folder_list: &Mutex::default() };
             index_selected_folders(&store, Some(&parser), None, &ids, now, &limits).unwrap()
         };
 
@@ -798,7 +837,7 @@ mod tests {
         let without_text = FilesWithoutText::default();
         let run = |answer: PortResult<&'static str>| {
             *worker.0.lock().unwrap() = answer;
-            let limits = RunLimits { stop: &|| false, without_text: &without_text };
+            let limits = RunLimits { stop: &|| false, without_text: &without_text, folder_list: &Mutex::default() };
             index_selected_folders(&store, Some(&worker), None, &ids, now, &limits).unwrap()
         };
         let found = || store.keyword_search("zanzibar", 10).unwrap().len();
@@ -879,7 +918,8 @@ mod tests {
     }
 
     fn run_over(store: &Store, parser: Option<&dyn DocumentParser>, ids: &SeqIds) -> IndexSummary {
-        let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
+        let limits =
+            RunLimits { stop: &|| false, without_text: &FilesWithoutText::default(), folder_list: &Mutex::default() };
         index_selected_folders(store, parser, None, ids, now(), &limits).unwrap()
     }
 
@@ -890,7 +930,7 @@ mod tests {
         let read = std::sync::atomic::AtomicU32::new(0);
         let takes_it_off = Meanwhile(|_: &Path| {
             read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            store.remove_heritage_folder(folder.to_str().unwrap())
+            store.remove_heritage_folder(folder.to_str().unwrap(), FolderRuleKind::Allow)
         });
         let ids = SeqIds::from(1);
         list(&store, &folder, FolderRuleKind::Allow);
@@ -899,7 +939,15 @@ mod tests {
         assert!((1..30).contains(&read_by_the_run), "the run went on through the folder: {read_by_the_run}");
 
         list(&store, &folder, FolderRuleKind::Allow);
-        let one = index_changed_file(&store, Some(&takes_it_off), None, &ids, now(), &folder.join("rates-0.pdf"));
+        let one = index_changed_file(
+            &store,
+            Some(&takes_it_off),
+            None,
+            &ids,
+            now(),
+            &Mutex::default(),
+            &folder.join("rates-0.pdf"),
+        );
         assert_eq!(one.unwrap().chunks_written, 0);
         assert!(read.load(std::sync::atomic::Ordering::Relaxed) > read_by_the_run, "the file was read");
         assert_eq!(found(&store), 0);
@@ -928,7 +976,7 @@ mod tests {
         list(&store, &folder.join("Bids"), FolderRuleKind::Allow);
         run_over(&store, None, &ids);
         fs::rename(folder.join("Bids"), folder.join("bids")).unwrap();
-        store.remove_heritage_folder(folder.join("Bids").to_str().unwrap()).unwrap();
+        store.remove_heritage_folder(folder.join("Bids").to_str().unwrap(), FolderRuleKind::Allow).unwrap();
         list(&store, &folder.join("bids"), FolderRuleKind::Allow);
         run_over(&store, None, &ids);
         assert_eq!(found(&store), 1);
@@ -952,7 +1000,7 @@ mod tests {
         for worker in [&held as &dyn DocumentParser, &no_parser] {
             text.push('!');
             fs::write(&file, &text).unwrap();
-            index_changed_file(&store, Some(worker), None, &ids, now(), &file).unwrap();
+            index_changed_file(&store, Some(worker), None, &ids, now(), &Mutex::default(), &file).unwrap();
             assert_eq!(found(&store), 1);
         }
     }
@@ -965,7 +1013,7 @@ mod tests {
         run_over(&store, None, &ids);
         assert_eq!(found(&store), 4);
         fs::remove_dir_all(folder.join("2024")).unwrap();
-        index_changed_file(&store, None, None, &ids, now(), &folder.join("2024")).unwrap();
+        index_changed_file(&store, None, None, &ids, now(), &Mutex::default(), &folder.join("2024")).unwrap();
         assert_eq!(found(&store), 2, "a name that only begins the same stays");
     }
 
@@ -984,7 +1032,8 @@ mod tests {
         let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
         let now = UtcMillis::new(1_800_000_000_000).unwrap();
         store.save_heritage_folder(&linked_root.to_string_lossy(), FolderRuleKind::Allow, now).unwrap();
-        let limits = RunLimits { stop: &|| false, without_text: &FilesWithoutText::default() };
+        let limits =
+            RunLimits { stop: &|| false, without_text: &FilesWithoutText::default(), folder_list: &Mutex::default() };
         let summary = index_selected_folders(&store, None, None, &SeqIds::from(10), now, &limits).unwrap();
         assert_eq!(summary.files_indexed, 0);
         assert_eq!(summary.files_scanned, 0);

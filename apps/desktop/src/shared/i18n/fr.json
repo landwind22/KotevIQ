@@ -1022,7 +1022,7 @@
       "removeButton": "Retirer de la liste",
       "removeTitle": "Retirer « {{folder}} » de la liste ?",
       "removeSearched": "KotevIQ oublie le texte qu’il y a lu, et les recherches n’en montrent plus aucun passage, sauf si un autre dossier de la liste contient aussi ces fichiers. Ce qu’une suggestion ou une offre en a déjà tiré reste avec cet appel d’offres. Les fichiers eux-mêmes restent. Pour parcourir à nouveau le dossier, KotevIQ devra le relire.",
-      "removeLeftOut": "KotevIQ n’ignore plus ce dossier. S’il se trouve dans un dossier parcouru, la prochaine lecture prendra ses fichiers.",
+      "removeLeftOut": "KotevIQ n’ignore plus ce dossier. S’il se trouve dans un dossier parcouru, la prochaine lecture prendra ses fichiers. Les dossiers qui semblent privés, comme « Personal » ou « Bank », restent ignorés tant que vous ne les choisissez pas vous-même.",
       "removedNotice": "« {{folder}} » n’est plus dans la liste.",
       "indexedNotice": "Fichiers lus : {{indexed}}. Passages prêts pour la recherche : {{chunks}}.",
       "indexedWithFailures": "Fichiers lus : {{indexed}}. Passages prêts pour la recherche : {{chunks}}. Fichiers illisibles : {{failed}}.",

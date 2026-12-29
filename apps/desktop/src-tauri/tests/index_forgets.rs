@@ -4,11 +4,18 @@
 mod common;
 
 use std::fs;
-use std::sync::atomic::AtomicBool;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use common::{Pc, Team};
-use kotev_app::ports::ChunkIndex as _;
+use kotev_app::ports::{ChunkIndex as _, DocumentParser, ParsedDocument, PortError, PortErrorKind, PortResult};
+use kotev_desktop::indexer::{FilesWithoutText, RunLimits, index_selected_folders};
 use kotev_domain::ids::Uuid7;
+use kotev_domain::tender::ReadabilityReport;
+use kotev_store::{FolderRuleKind, Store};
+use kotev_testkit::fakes::{FakeDigest, SeqIds};
+use kotev_testkit::fixtures::ts;
 
 fn found(pc: &Pc) -> Vec<String> {
     let store = pc.store();
@@ -60,6 +67,95 @@ fn fr_10_a_folder_that_leaves_the_list_takes_its_files_out_of_the_search_at_once
     assert!(app.remove_heritage_folder_view(&Uuid7::from_parts(1, &[0; 10]).to_string(), not_asked).is_err());
 }
 
+/// The person was asked about nothing, because the folder was searched. An exclusion that somebody saved in that moment
+/// must not go with it.
+#[test]
+fn fr_10_a_removal_takes_only_the_rule_that_it_saw() {
+    let team = Team::enrolled();
+    let app = team.authority.app();
+    let old = team.root.path().join("old");
+    fs::create_dir(&old).unwrap();
+    let scopes = app.save_heritage_folder_view(old.to_str().unwrap(), false).unwrap();
+    let changed_meanwhile = |_: &str| {
+        app.save_heritage_folder_view(old.to_str().unwrap(), true).unwrap();
+        Ok(true)
+    };
+    let left = app.remove_heritage_folder_view(&scopes[0].scope_id, changed_meanwhile).unwrap();
+    assert_eq!(left.len(), 1, "the new rule stays: {left:?}");
+}
+
+/// Somebody closed the folder above for a while. The rule still allows the one inside it, so nothing says that its files
+/// are gone.
+#[cfg(unix)]
+#[test]
+fn fr_10_a_folder_that_cannot_be_reached_keeps_its_text() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let team = Team::enrolled();
+    let app = team.authority.app();
+    let bids = team.root.path().join("bids");
+    let inside = bids.join("old").join("2026");
+    fs::create_dir_all(&inside).unwrap();
+    fs::write(inside.join("a.md"), "zanzibar rates").unwrap();
+    app.save_heritage_folder_view(bids.to_str().unwrap(), true).unwrap();
+    app.save_heritage_folder_view(bids.join("old").to_str().unwrap(), false).unwrap();
+    app.save_heritage_folder_view(inside.to_str().unwrap(), true).unwrap();
+    app.index_heritage_folders().unwrap();
+    assert_eq!(found(&team.authority), ["a.md"]);
+
+    let access = |mode| fs::set_permissions(bids.join("old"), fs::Permissions::from_mode(mode)).unwrap();
+    access(0o000);
+    let run = app.index_heritage_folders();
+    access(0o755);
+    run.unwrap();
+    assert_eq!(found(&team.authority), ["a.md"]);
+    fs::remove_dir_all(&inside).unwrap();
+    app.index_heritage_folders().unwrap();
+    assert_eq!(found(&team.authority), Vec::<String>::new(), "now the folder is known to be gone");
+}
+
+/// Finds no text in any file, and the first time the app locks while it reads.
+struct LocksOnce<'a>(&'a Store, AtomicBool);
+
+impl DocumentParser for LocksOnce<'_> {
+    fn preflight(&self, _: &Path) -> PortResult<ReadabilityReport> {
+        Err(PortError::new(PortErrorKind::Unavailable, "not asked"))
+    }
+
+    fn parse(&self, _: &Path) -> PortResult<ParsedDocument> {
+        if !self.1.swap(true, Ordering::Relaxed) {
+            self.0.seal_connection()?;
+        }
+        Err(PortError::new(PortErrorKind::Invalid, "damaged"))
+    }
+}
+
+#[test]
+fn fr_10_text_that_could_not_be_taken_out_while_the_app_was_locked_goes_with_the_next_run() {
+    let root = tempfile::tempdir().unwrap();
+    let bids = root.path().join("bids");
+    fs::create_dir(&bids).unwrap();
+    let file = bids.join("a.md");
+    fs::write(&file, "zanzibar rates").unwrap();
+    let store = Store::open(&root.path().join("kotev.db"), &[7; 32], Arc::new(FakeDigest)).unwrap();
+    let now = ts("2027-02-01T08:00:00Z");
+    let listed = fs::canonicalize(&bids).unwrap();
+    store.save_heritage_folder(listed.to_str().unwrap(), FolderRuleKind::Allow, now).unwrap();
+    let (ids, without_text) = (SeqIds::from(1), FilesWithoutText::default());
+    let limits = RunLimits { stop: &|| false, without_text: &without_text, folder_list: &Mutex::default() };
+    let run = |parser: Option<&dyn DocumentParser>| index_selected_folders(&store, parser, None, &ids, now, &limits);
+    let hits = || store.keyword_search("zanzibar", 5).unwrap().len();
+    run(None).unwrap();
+    assert_eq!(hits(), 1);
+
+    fs::write(&file, "a damaged file now").unwrap();
+    let parser = LocksOnce(&store, AtomicBool::new(false));
+    assert!(run(Some(&parser)).is_err(), "the app is locked");
+    store.reopen_connection(&[7; 32]).unwrap();
+    assert_eq!(hits(), 1);
+    run(Some(&parser)).unwrap();
+    assert_eq!(hits(), 0);
+}
+
 #[test]
 fn fr_10_the_next_run_finishes_a_removal_that_was_cut_short() {
     let team = Team::enrolled();
@@ -72,7 +168,8 @@ fn fr_10_the_next_run_finishes_a_removal_that_was_cut_short() {
     assert_eq!(found(&team.authority), ["new.md"]);
 
     // The app stopped after the rule left and before the files did.
-    team.authority.store().remove_heritage_folder(fs::canonicalize(&bids).unwrap().to_str().unwrap()).unwrap();
+    let listed = fs::canonicalize(&bids).unwrap();
+    team.authority.store().remove_heritage_folder(listed.to_str().unwrap(), FolderRuleKind::Allow).unwrap();
     app.index_heritage_folders_while_idle(&AtomicBool::new(false)).unwrap();
     assert_eq!(found(&team.authority), Vec::<String>::new());
 }
