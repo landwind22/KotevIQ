@@ -180,7 +180,8 @@ Ubuntu and on Windows.
 | `static-analysis` | typos, actionlint, zizmor, Opengrep and the duplication limit |
 | `requirements-report` | Every requirement ID a test names exists in the specification |
 
-The `nightly` workflow is started by hand. It runs mutation tests and cargo-fuzz on sync
+The `nightly` workflow runs each night and by hand, and opens an issue when it finds something
+([how to read it](../runbooks/read-the-nightly-report.md)). It runs mutation tests and cargo-fuzz on sync
 envelopes, licence files, worker replies, and tender text sent to the Word writer. The
 `release-build` and `release` workflows have never run
 ([ADR-0026](../adr/ADR-0026-ci-on-github-hosted-runners-for-now.md)).

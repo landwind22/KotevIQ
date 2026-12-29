@@ -1,19 +1,16 @@
-# Nightly checks that are too slow for every pull request (specification section 9).
-# A red run here does not block merging. It means someone reviews the report the next morning.
+# Checks that are too slow for every pull request (specification section 9, ADR-0088).
+# A red run does not block merging. It opens an issue that says what was found, and a clean run closes it.
 name: nightly
 
-# Started by hand for now (ADR-0026). The specification runs this nightly on self-hosted
-# runners. On GitHub-hosted runners a nightly mutation run would spend the private repository's
-# minutes every night, so the schedule returns when self-hosted runners exist:
-#   schedule:
-#     - cron: "17 2 * * *"
 on:
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -22,11 +19,21 @@ env:
 
 jobs:
   mutants:
-    name: mutation tests (${{ matrix.package }})
+    name: mutation tests (${{ matrix.package }}, ${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
-        package: [kotev-domain, kotev-readiness]
+        include:
+          - { package: kotev-domain, shard: 0/8 }
+          - { package: kotev-domain, shard: 1/8 }
+          - { package: kotev-domain, shard: 2/8 }
+          - { package: kotev-domain, shard: 3/8 }
+          - { package: kotev-domain, shard: 4/8 }
+          - { package: kotev-domain, shard: 5/8 }
+          - { package: kotev-domain, shard: 6/8 }
+          - { package: kotev-domain, shard: 7/8 }
+          - { package: kotev-readiness, shard: 0/2 }
+          - { package: kotev-readiness, shard: 1/2 }
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -37,56 +44,130 @@ jobs:
           persist-credentials: false
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-mutants@27.1.0
-      # cargo-mutants exits non-zero when a mutant survives. Each survivor is either a missing
-      # test or an equivalent mutant. Exclude an equivalent mutant with `exclude_re` in
-      # .cargo/mutants.toml and say why in the same line.
+      # It ends with 2 when a mutant survives and with 3 when one hangs. The report below judges both.
       - name: cargo mutants
         env:
           PACKAGE: ${{ matrix.package }}
-        run: cargo mutants --package "$PACKAGE" --timeout-multiplier 3 --output target/mutants
+          SHARD: ${{ matrix.shard }}
+          # A mutant can fill a list without end. That used to cost the job its runner, and with it the report.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=4294967296
+        run: |
+          mkdir -p target
+          code=0
+          cargo mutants --package "$PACKAGE" --shard "$SHARD" --timeout-multiplier 3 --output target/mutants || code=$?
+          case "$code" in 0 | 2 | 3) ;; *) exit "$code" ;; esac
+      - name: Name the report
+        id: report
+        if: ${{ !cancelled() }}
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHARD: ${{ matrix.shard }}
+        run: echo "name=mutants-$PACKAGE-${SHARD%/*}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: mutants-${{ matrix.package }}
-          path: target/mutants/
+          name: ${{ steps.report.outputs.name }}
+          path: target/mutants/mutants.out/*.txt
           retention-days: 30
 
   fuzz:
+    name: fuzz (${{ matrix.input }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The four untrusted inputs of the specification.
+        input: [sync_envelope, licence_file, worker_reply, word_writer]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 90
+    timeout-minutes: 60
+    env:
+      # Pinned like every other tool. cargo-fuzz needs a nightly compiler.
+      NIGHTLY: nightly-2026-12-15
+      INPUT: ${{ matrix.input }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the toolchain from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
-      # The specification fuzzes four untrusted inputs: sync envelopes, licence files, worker
-      # replies, and tender text sent to the Word writer. The smoke tests feed malformed bytes
-      # to those parsers on the pinned stable toolchain.
-      - name: Feed malformed bytes to the four untrusted parsers
-        run: |
-          cargo test -p kotev-crypto --test fuzz_smoke --locked
-          cargo test -p kotev-licensing --test fuzz_smoke --locked
-          cargo test -p kotev-worker-client --test fuzz_smoke --locked
-      - name: Install the nightly compiler cargo-fuzz needs
-        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Install the nightly compiler
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: cargo-fuzz@0.13.2
-      - name: cargo-fuzz the four untrusted parsers
+      # The ready-made cargo-fuzz is built for musl and takes that as its target, where the address sanitizer cannot run.
+      - name: Build the target
+        run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu "$INPUT"
+      # The repository is public. An input that breaks a parser can be an open security fault, so neither the input nor
+      # the trace is printed or kept. The seed repeats the run on a PC (docs/runbooks/read-the-nightly-report.md).
+      - name: cargo-fuzz
+        env:
+          SEED: ${{ github.run_number }}
         run: |
-          cargo +nightly fuzz run sync_envelope -- -max_total_time=600
-          cargo +nightly fuzz run licence_file -- -max_total_time=600
-          cargo +nightly fuzz run worker_reply -- -max_total_time=600
-          cargo +nightly fuzz run word_writer -- -max_total_time=600
+          if cargo "+$NIGHTLY" fuzz run --target x86_64-unknown-linux-gnu "$INPUT" -- \
+            -seed="$SEED" -max_total_time=900 -rss_limit_mb=4096 > "$RUNNER_TEMP/fuzz.log" 2>&1; then
+            tail -n 1 "$RUNNER_TEMP/fuzz.log"
+          else
+            echo "::error::An input broke $INPUT. Repeat it on your PC with -seed=$SEED."
+            exit 1
+          fi
+
+  report:
+    name: report
+    needs: [mutants, fuzz]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-*
+          path: reports
+      - name: Hold the survivors against the known ones
+        id: found
+        env:
+          MUTANTS: ${{ needs.mutants.result }}
+          FUZZ: ${{ needs.fuzz.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          clean=true
+          {
+            echo "[The last nightly run]($RUN) found this. The run holds the reports, and docs/runbooks/read-the-nightly-report.md says what to do."
+            echo
+            [ "$FUZZ" = success ] || { clean=false; echo "- fuzzing: $FUZZ. The jobs name the target and the seed."; }
+            [ "$MUTANTS" = success ] || { clean=false; echo "- mutation tests: $MUTANTS, so the list below is not whole"; }
+            node scripts/check-mutants.mjs reports || clean=false
+          } > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "clean=$clean" >> "$GITHUB_OUTPUT"
+      - name: Open, update or close the issue
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLEAN: ${{ steps.found.outputs.clean }}
+        run: |
+          issue="$(gh issue list --label nightly --state open --json number --jq '.[0].number // empty')"
+          if [ "$CLEAN" = true ]; then
+            [ -z "$issue" ] || gh issue close "$issue" --comment "The last run found nothing."
+          elif [ -n "$issue" ]; then
+            gh issue edit "$issue" --body-file report.md
+          else
+            gh label create nightly --force --description "What the nightly tests found"
+            gh issue create --title "The nightly tests found something" --label nightly --body-file report.md
+          fi
+      - name: Say how it went
+        env:
+          CLEAN: ${{ steps.found.outputs.clean }}
+        run: '[ "$CLEAN" = true ]'

@@ -36,7 +36,7 @@ it.
 | [ADR-0023](ADR-0023-desktop-composition-root-is-plain-rust-with-tauri-behind-a-feature.md) | Build the desktop composition root as plain Rust, with the Tauri shell behind a feature | accepted; the Linux secret store, CSP `frame-src`, capability platforms and the bindings export changed by ADR-0036 | lead, not reviewed |
 | [ADR-0024](ADR-0024-harden-the-event-fold-against-a-modified-client.md) | Harden the event fold against a modified client: sequence cut-offs, a creator-bound Work Pack ID, bounded clocks and a purge on shred | accepted; rule C replaced by ADR-0030, rules A, B and D by ADR-0032 | lead, not reviewed |
 | [ADR-0025](ADR-0025-rules-decided-while-fixing-the-second-review.md) | Decide the open rules the second independent review exposed | accepted | lead, not reviewed |
-| [ADR-0026](ADR-0026-ci-on-github-hosted-runners-for-now.md) | Run CI on GitHub-hosted runners for now, with the nightly mutation run started by hand | accepted | lead, not reviewed |
+| [ADR-0026](ADR-0026-ci-on-github-hosted-runners-for-now.md) | Run CI on GitHub-hosted runners for now, with the nightly mutation run started by hand | accepted; the nightly without a schedule replaced by ADR-0088 | lead, not reviewed |
 | [ADR-0027](ADR-0027-say-who-made-each-recorded-decision.md) | Say who made each recorded decision, and mark the records the owner has not reviewed | accepted | lead, not reviewed |
 | [ADR-0028](ADR-0028-one-reminder-tick-and-a-mode-b-send-bound-to-its-provider.md) | Plan and send reminders in one tick, and bind a Mode B send to its provider, its minute and its log row | accepted | lead, not reviewed |
 | [ADR-0029](ADR-0029-store-reminder-rows-and-claim-each-send.md) | Store reminder rows, claim each send before it leaves, and log every attempt | accepted | lead, not reviewed |
@@ -95,6 +95,7 @@ it.
 | [ADR-0082](ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md) | Readiness counts the answer and its document, and shows its sums | accepted; item 4 replaced by ADR-0083 | the client and the owner; details not reviewed |
 | [ADR-0083](ADR-0083-a-bid-is-ready-from-90-percent-and-good-from-80.md) | A bid is ready from 90%, and good from 80% | accepted | owner |
 | [ADR-0084](ADR-0084-the-index-holds-only-what-the-allowed-files-show-now.md) | The index holds only what the allowed files show now | accepted | AI agent; owner review pending |
+| [ADR-0088](ADR-0088-the-slow-tests-run-every-night-and-their-findings-open-an-issue.md) | The slow tests run every night, and their findings open an issue | accepted | not reviewed |
 
 ## Write a new record
 

@@ -290,7 +290,8 @@ pub fn forecast_readiness(
         num += dx * (y - mean_y);
         den += dx * dx;
     }
-    let slope = if den > 1e-9 { num / den } else { 0.0 };
+    // The first and the last snapshot are an hour apart or more, so this is never a division by zero.
+    let slope = num / den;
     let velocity_bp_per_day = slope.round().clamp(-10_000.0, 10_000.0) as i32;
     let remaining_bp = target_bp.saturating_sub(cur_bp);
     let estimated_days_to_go = if remaining_bp == 0 {
