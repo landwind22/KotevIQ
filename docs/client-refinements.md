@@ -54,8 +54,8 @@ Record: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandator
 
 ### 4. Ready for release: gates at 100%, everything else at 90%
 
-A bid is ready when every mandatory gate is closed and everything else scores at least 90%. The app refuses a release that
-misses either. The Authority can set another score, or one score over everything. The next bids then start with that rule, and
+A bid is ready when every mandatory gate is closed and everything else scores at least 90%. No critical requirement may
+stand at 0, and no flag on the work of the AI may be open. The app refuses a release that misses any of these. The Authority can set another score, or one score over everything. The next bids then start with that rule, and
 the Authority can change it for each one. Public buyers work the same
 way: they check mandatory criteria first, each as met or not met, and give points to
 the rest
@@ -65,8 +65,10 @@ dual rule, and it is the default now, with your 90%. A blanket 90% can hide an o
 under both rules.
 
 Your compliance model is in this score now. The answer to a requirement and its document each count, and a critical
-requirement weighs three times as much as a normal one. From 80% a bid is good but not ready yet, and from 90% it is
-ready. The Readiness screen shows the sums, and [How readiness is counted](reference/readiness-model.md) has the formula and an example.
+requirement weighs three times as much as a normal one. A bid is ready when it reaches its least score, which is 90%
+unless the Authority sets another one for that bid. From 80% to its least score it is good, but not ready yet. It is
+neither while a mandatory gate is open, a critical requirement stands at 0, or a flag on the work of the AI is open. The
+Readiness screen shows the sums, and [How readiness is counted](reference/readiness-model.md) has the formula and an example.
 
 Records: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md),
 [ADR-0080](adr/ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md),

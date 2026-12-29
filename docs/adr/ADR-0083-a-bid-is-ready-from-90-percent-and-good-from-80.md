@@ -15,11 +15,12 @@ levels mean: "ready to go/submit is >=90%", and 80% is good.
 
 ## Decision Outcome
 
-1. **A bid without rules of its own is ready when every mandatory gate is closed and everything else scores at least
-   90%.** The gates still stand apart from the score, as in ADR-0080. This replaces the 80% in item 1 of that record.
-2. **From 80% a bid is good, and it may not go out yet.** The app says so only when nothing but the score holds the bid. An
-   open gate, a critical requirement at 0 or an open flag hides the word, because the bid then lacks more than points.
-   This replaces item 4 of ADR-0082. No bid is called "preferred" any more.
+1. **For a bid without rules of its own, the least score beside the gates is 90%.** This replaces the 80% in item 1 of
+   ADR-0080. The other conditions of item 3 of ADR-0082 stand: every mandatory gate is closed, no critical requirement
+   stands at 0, and no flag on the work of the AI is open. A bid that misses one of them is not ready at any score.
+2. **From 80% to its least score a bid is good, and it may not go out yet.** The app says so only when nothing but the
+   score holds the bid. An open gate, a critical requirement at 0 or an open flag hides the word, because the bid then
+   lacks more than points. This replaces item 4 of ADR-0082. No bid is called "preferred" any more.
 3. **The Authority can still set another least score from 70% to 100% for each bid,** with either rule. A tender that needs a
    bid to go out at 85% gets that rule by name and date, and the trace of the rules shows it.
 4. **A bid keeps the rules that the Authority saved for it.** Only a bid that has none follows the new default.

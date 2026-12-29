@@ -204,7 +204,7 @@ describe("How the score is worked out", () => {
       reply.suggestions.filter((item) => item.req_id === reqId).map((item) => item.state);
     expect(new Set(stateOf(await api.finalPolish({ tenderId })))).toEqual(new Set(["clause_replaced"]));
     await expect(api.draftSuggestion({ tenderId, reqId })).rejects.toMatchObject({ code: "not_found" });
-    world.finalPolish.ready = true;
+    await api.setBidRules({ tenderId, rule: "others", leastBp: 8_000, components: [] });
     expect(new Set(stateOf(await api.releaseBid({ tenderId })))).toEqual(new Set(["clause_replaced"]));
   });
 

@@ -139,6 +139,7 @@ pub struct SectionReadinessView {
 
 /// The Compliance Rail's result as the interface shows it. The raw tally can exceed what a
 /// JavaScript number holds exactly, so it stays here and only basis points cross.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts that the screen shows one by one")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadinessView {
     pub basis_points: Option<u16>,
