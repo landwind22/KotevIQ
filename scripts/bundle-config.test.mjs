@@ -7,7 +7,10 @@ const TRIAL = { TAURI_UPDATER_PUBKEY: 'a key', TAURI_UPDATER_ENDPOINT: 'https://
 test('a build without the signing key makes no updater files', () => {
   const config = bundleConfig(TRIAL);
   assert.equal(config.bundle.createUpdaterArtifacts, false);
-  assert.deepEqual(config.bundle.resources, { 'resources/kotev-worker': 'kotev-worker' });
+  assert.deepEqual(config.bundle.resources, {
+    'resources/kotev-worker': 'kotev-worker',
+    'resources/THIRD-PARTY-NOTICES.txt': 'THIRD-PARTY-NOTICES.txt',
+  });
   assert.deepEqual(config.plugins.updater, { pubkey: 'a key', endpoints: ['https://trial.invalid/'] });
   assert.equal('windows' in config.bundle, false);
 });

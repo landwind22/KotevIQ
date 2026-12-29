@@ -11,7 +11,10 @@ export function bundleConfig(env) {
     bundle: {
       // The updater reads the .sig files that only the release's own key can write.
       createUpdaterArtifacts: Boolean(env.TAURI_SIGNING_PRIVATE_KEY),
-      resources: { 'resources/kotev-worker': 'kotev-worker' },
+      resources: {
+        'resources/kotev-worker': 'kotev-worker',
+        'resources/THIRD-PARTY-NOTICES.txt': 'THIRD-PARTY-NOTICES.txt',
+      },
     },
     plugins: { updater: { pubkey, endpoints: [endpoint] } },
   };
