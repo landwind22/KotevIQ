@@ -11,6 +11,7 @@
 //! same way first, and a listing passes over a folder that something else replaced.
 //! A path is built only from the Work Pack ID and an [`ObjectName`], never from a listed name.
 
+use std::ffi::OsStr;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
 use std::fs::{self, File, FileType};
@@ -166,8 +167,9 @@ impl Transport for FolderTransport {
         }
     }
 
-    /// Deletes the file under its own name, since a crash would leave a renamed one for good. A copy that was set aside
-    /// before goes first, so a try that is cut short leaves the object listed and the next one ends it.
+    /// Deletes the file under its own name, since a crash would leave a renamed one for good. Every copy goes first, so a
+    /// try that is cut short leaves the object listed and the next one ends it: what was set aside before, and what a put
+    /// left under its temporary name when it stopped.
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         let (dir, path) = self.locate(workpack_id, name, false)?;
         let delete = |path: &Path| match fs::remove_file(path) {
@@ -175,6 +177,12 @@ impl Transport for FolderTransport {
             _ => Ok(()),
         };
         delete(&dir.join(set_aside_name(seen)))?;
+        for entry in fs::read_dir(&dir).map_err(|e| inside(&e))? {
+            let left = entry.map_err(|e| inside(&e))?;
+            if is_temp_name(&left.file_name()) && read_bounded(&left.path(), limit(name)).is_ok_and(|b| b == seen) {
+                delete(&left.path())?;
+            }
+        }
         let _turn = lock_replacing();
         match read_bounded(&path, limit(name)) {
             Err(e) if e == OBJECT_MISSING => Ok(()),
@@ -383,6 +391,10 @@ fn temp_name() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     format!(".kotev-{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+fn is_temp_name(file: &OsStr) -> bool {
+    file.to_str().is_some_and(|file| file.starts_with(".kotev-"))
 }
 
 #[cfg(test)]

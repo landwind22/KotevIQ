@@ -217,6 +217,24 @@ describe("Keys and recovery", () => {
     expect(task.queryByRole("button", { name: "Keep the old kit" })).toBeNull();
   });
 
+  it("uc_13_keeps_both_kits_when_the_answer_to_a_change_of_kit_is_lost", async () => {
+    const running = await open({
+      title: "Change the recovery kit",
+      around: (transport) => async (command, args) => {
+        const answer = await transport(command, args);
+        if (command === "change_recovery_kit") throw new Error("the window lost the answer");
+        return answer;
+      },
+    });
+    const { user, task, typeShares } = running;
+    await newKit(running);
+    await typeShares(...SHEETS);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(await task.findByText(/Keep the sheets of both kits/)).toBeTruthy();
+    await user.click(task.getByRole("button", { name: "Show the sheets again" }));
+    expect(task.queryByRole("button", { name: "Keep the old kit" })).toBeNull();
+  });
+
   it("uc_13_a_new_kit_is_used_only_after_two_of_its_sheets_are_typed_back", async () => {
     const { user, core, task, typeShares } = await open({ title: "Change the recovery kit" });
     await typeShares("short", "also");

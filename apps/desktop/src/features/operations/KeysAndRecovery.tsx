@@ -441,6 +441,9 @@ function HandOverTask({ tenderId, onUpdated }: TaskProps) {
   );
 }
 
+/** The core gives these before it changes anything. After any other error the new kit can be in force already. */
+const SHEETS_REFUSED: ReadonlySet<string> = new Set(["code_mismatch", "code_mistyped"]);
+
 /** The old kit stays in force until two sheets of the new one are typed back from paper (ADR-0085). */
 function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
   const { t } = useTranslation();
@@ -448,7 +451,6 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
   const [step, setStep] = useState<"old" | "kit" | "prove">("old");
   const [shares, setShares] = useState(NO_SHARES);
   const [kit, setKit] = useState<RecoveryKit | null>(null);
-  // Set once the core failed to say how the change ended. The new kit can then be in force already.
   const [maybeInForce, setMaybeInForce] = useState(false);
   const top = useStepFocus(step);
   const startAgain = () => {
@@ -467,7 +469,12 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
     },
   );
   const change = useTask(
-    () => api.changeRecoveryKit(typed(shares)),
+    () =>
+      api.changeRecoveryKit(typed(shares)).catch((error: unknown) => {
+        const nothingChanged = error instanceof CoreRefusal && SHEETS_REFUSED.has(error.code);
+        if (!nothingChanged) setMaybeInForce(true);
+        throw error;
+      }),
     ({ code, every_tender }) => {
       startAgain();
       onUpdated();
@@ -477,11 +484,7 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
     },
     (code) => {
       if (code === "code_mismatch") return t("enrol.start.mismatch");
-      if (code === "code_mistyped") return null;
-      if (code !== "not_found") {
-        setMaybeInForce(true);
-        return null;
-      }
+      if (code !== "not_found") return null;
       startAgain();
       return t("operations.keys.kit.forgotten");
     },

@@ -159,8 +159,12 @@ fn adr_0085_a_destroyed_object_leaves_no_copy_and_other_bytes_stay() {
     folder.put(pack, &name, b"to the old kit").unwrap();
     folder.set_aside(pack, &name, b"to the old kit").unwrap();
     folder.put(pack, &name, b"to the old kit").unwrap();
+    let keys = dir.path().join(pack.to_string()).join("keys");
+    fs::hard_link(keys.join("1-recovery.json"), keys.join(".kotev-7-0-1.tmp")).unwrap();
+    fs::write(keys.join(".kotev-7-1-2.tmp"), b"to another").unwrap();
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()));
-    assert_eq!(files(), Vec::<Vec<u8>>::new(), "nor the copy that was set aside before");
+    assert_eq!(files(), [b"to another"], "neither the copy that was set aside nor the one of a put that was cut short");
+    fs::remove_file(keys.join(".kotev-7-1-2.tmp")).unwrap();
     folder.put(pack, &name, b"to the new kit").unwrap();
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()), "again, for the bytes that are gone");
     assert_eq!(files(), [b"to the new kit"]);

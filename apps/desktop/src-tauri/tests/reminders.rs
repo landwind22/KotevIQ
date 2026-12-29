@@ -1212,61 +1212,51 @@ struct NtfyCall {
     headers: Vec<String>,
 }
 
-fn ntfy_standin() -> (String, Arc<Mutex<Vec<NtfyCall>>>, thread::JoinHandle<()>) {
+/// It answers for as long as the test runs, however busy the PC is.
+fn ntfy_standin() -> (String, Arc<Mutex<Vec<NtfyCall>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
-    let server = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).ok();
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    let mut headers = Vec::new();
-                    loop {
-                        let mut header = String::new();
-                        reader.read_line(&mut header).unwrap();
-                        if header == "\r\n" || header.is_empty() {
-                            break;
-                        }
-                        headers.push(header);
-                    }
-                    let length = headers
-                        .iter()
-                        .find(|header| header.to_ascii_lowercase().starts_with("content-length:"))
-                        .and_then(|header| header.split_once(':'))
-                        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    let mut body = vec![0; length];
-                    if length > 0 {
-                        reader.read_exact(&mut body).unwrap();
-                    }
-                    let mut parts = line.split_whitespace();
-                    let method = parts.next().unwrap_or("").to_owned();
-                    let path = parts.next().unwrap_or("").to_owned();
-                    recorded.lock().unwrap().push(NtfyCall { method, path, headers });
-                    let reply = r#"{"id":"staged1"}"#;
-                    let mut stream = stream;
-                    write!(
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut headers = Vec::new();
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header == "\r\n" || header.is_empty() {
+                    break;
+                }
+                headers.push(header);
+            }
+            let length = headers
+                .iter()
+                .find(|header| header.to_ascii_lowercase().starts_with("content-length:"))
+                .and_then(|header| header.split_once(':'))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0; length];
+            if length > 0 {
+                reader.read_exact(&mut body).unwrap();
+            }
+            let mut parts = line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_owned();
+            let path = parts.next().unwrap_or("").to_owned();
+            recorded.lock().unwrap().push(NtfyCall { method, path, headers });
+            let reply = r#"{"id":"staged1"}"#;
+            let mut stream = stream;
+            write!(
                         stream,
                         "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                         reply.len()
                     )
                     .unwrap();
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
         }
     });
-    (base, calls, server)
+    (base, calls)
 }
 
 fn header_value<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
@@ -1280,7 +1270,7 @@ fn header_value<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
 fn n_01_a_tick_stages_push_copies_on_ntfy_and_writes_the_calendar() {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
-    let (base, calls, _server) = ntfy_standin();
+    let (base, calls) = ntfy_standin();
     team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
     team.authority
         .app()
@@ -1316,7 +1306,7 @@ fn n_01_a_tick_stages_push_copies_on_ntfy_and_writes_the_calendar() {
 fn n_01_the_pushes_of_a_bid_manager_go_with_the_address_and_with_the_key() {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
-    let (base, calls, _server) = ntfy_standin();
+    let (base, calls) = ntfy_standin();
     let (authority, bid_manager) = (team.authority.app(), team.bid_manager.app());
     let routes = NotificationRoutesInput {
         ntfy_url: Some(base),
@@ -1416,7 +1406,7 @@ fn n_01_a_pc_that_is_no_longer_the_standby_forgets_the_addresses_and_the_account
 fn e_02_a_moved_deadline_withdraws_every_staged_ntfy_copy() {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
-    let (base, calls, _server) = ntfy_standin();
+    let (base, calls) = ntfy_standin();
     team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
     team.authority
         .app()
@@ -2178,7 +2168,7 @@ fn standby_the_named_pc_sends_a_due_push_on_the_production_pass_after_15_minutes
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
     team.authority.app().save_notification_settings_view(None, Some(PUSH), None, "Africa/Lagos", false).unwrap();
-    let (base, calls, _server) = ntfy_standin();
+    let (base, calls) = ntfy_standin();
     team.authority
         .app()
         .save_notification_routes_view(&NotificationRoutesInput {

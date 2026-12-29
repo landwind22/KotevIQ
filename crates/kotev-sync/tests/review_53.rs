@@ -612,9 +612,13 @@ fn r53_f1_without_the_fork_the_thiefs_recovery_grant_is_refused_then_granted_aga
 #[test]
 fn adr_0085_a_new_pc_that_holds_the_thiefs_key_leaves_the_recovery_grant_of_the_honest_one() {
     let mut s = lost(Thief { forks: true, ..Thief::default() }, false);
+    let granted_under = s.team.peer(s.team.world.bid_manager).org.current().unwrap();
     let c = new_pc(&mut s.team, s.thief.device_id());
     c.successor.store.store(s.thiefs_key.as_ref().unwrap()).unwrap();
     assert_eq!(s.whose(&c.successor), THIEFS);
+    let again = c.successor.sync.recover_keys(s.wp, &c.recovery, &granted_under).unwrap();
+    let contest = vec![(ObjectName::recovery_grant(2), EPOCH_CONTESTED)];
+    assert_eq!((again.epochs, again.refused), (vec![1], contest), "nor does holding it say that the key is back");
     c.successor.pull(s.wp);
     c.successor.pull(s.wp);
     assert_eq!(c.recovery_slot(&s, 2), Some(s.honest_key));

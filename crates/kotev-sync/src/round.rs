@@ -643,7 +643,9 @@ impl WorkPackSync {
                 // This PC made the grant itself once it held the key, so the old directory no longer vouches for it.
                 let name = ObjectName::recovery_grant(epoch);
                 let held = self.vault.load(ContentKeyId { workpack_id, epoch })?;
-                if held.is_some_and(|key| fold.key_commitment(epoch) == Some(key.commitment())) {
+                if !contested.contains(&epoch)
+                    && held.is_some_and(|key| fold.key_commitment(epoch) == Some(key.commitment()))
+                {
                     recovered.epochs.push(epoch);
                     refused.remove(&name);
                     // An earlier try can have stopped before it read what this key opens.
