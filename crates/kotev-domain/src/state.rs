@@ -553,9 +553,8 @@ impl TenderState {
         // Nobody else may undo what the Authority decided (C-10), also when they had not heard of it and an addendum has
         // worded the clause anew since. A second ruling replaces the first one.
         let ruled_before = self.wordings_from(e.req_id).any(|req| req.gate_ruling.is_some());
-        let is_eased =
-            |req: &Requirement| req.counting_ruling.as_ref().is_some_and(CountingRuling::is_eased_by_authority);
-        if !e.is_gate || ruled_before || self.requirements.get(&req_id).is_some_and(is_eased) {
+        let is_eased = self.requirements.get(&req_id).is_some_and(Requirement::is_eased_by_authority);
+        if !e.is_gate || ruled_before || is_eased {
             require_authority(author)?;
         }
         if let Some(req) = self.requirements.get_mut(&req_id) {

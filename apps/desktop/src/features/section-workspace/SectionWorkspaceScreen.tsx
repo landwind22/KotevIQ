@@ -429,7 +429,7 @@ function RequirementRow({
 
       <OwnMissingItems workspace={workspace} requirement={requirement} onOutcome={setStatusError} />
 
-      {showMissingForm && ownsRequirement && (
+      {showMissingForm && ownsRequirement && isAsked(requirement) && (
         <MissingItemForm
           tenderId={tenderId}
           sectionKey={sectionKey}

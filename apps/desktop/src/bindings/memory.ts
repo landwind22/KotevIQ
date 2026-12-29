@@ -1789,7 +1789,13 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
   return {
     closed: BEFORE_RELEASE.has(status) ? closed : over,
     unsent: world.offersUnsent ?? false,
-    offers: (world.offers ?? []).map((offer) => ({ ...offer, stands: clauseStands(world, offer.req_id) })),
+    // Each goes on to the new words of its clause.
+    offers: (world.offers ?? []).map((offer) => {
+      const clause = wordingsFrom(world, offer.req_id).at(-1);
+      if (!clause) return { ...offer, stands: false };
+      const { req_id, clause_ref, page, quote } = clause;
+      return { ...offer, req_id, clause_ref, clause_page: page, quote, stands: isAsked(clause) };
+    }),
   };
 }
 

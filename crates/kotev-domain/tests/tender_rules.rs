@@ -8,9 +8,9 @@ use kotev_domain::DomainError;
 use kotev_domain::event::{
     BidRulesSet, CountingRuled, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DoubtRaised, DoubtSettled,
     EventBody, GateRuled, ImportedForPolish, KeyEpochRotated, ManifestPublished, MilestoneSet, MissingItemOpened,
-    MissingItemRequested, MissingItemResolved, MissingItemWaived, OutcomeRecorded, RequirementOverridden,
-    RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned, ShredConfirmed, ShredReason,
-    Superseded, TenderShredRequested, TenderSubmitted,
+    MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement, OutcomeRecorded,
+    RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided, SectionReassigned,
+    ShredConfirmed, ShredReason, Superseded, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Rejection;
 use kotev_domain::gates::MandatoryComponents;
@@ -20,7 +20,8 @@ use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
     AiOutput, Binding, Counting, DocKind, DoubtKind, DoubtOutcome, HandChangeKind, Importance, LeadDraft, LeadInput,
-    MissingItemStatus, Outcome, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession, TenderStatus,
+    MissingItemStatus, Outcome, RequirementKind, RequirementStatus, ReviewDecision, Score, SectionStatus, Supersession,
+    TenderStatus,
 };
 use kotev_domain::time::Deadline;
 use kotev_testkit::fixtures::{date, evidence, id, text, ts, tz};
@@ -644,6 +645,26 @@ fn c_10_a_bid_manager_makes_no_gate_of_what_the_authority_freed_of_its_document(
         let new_words = worded_anew(&mut w, hse_req, 1);
         assert!(refused == w.try_write(w.bid_manager, gate(new_words)).is_ok(), "the new words are read afresh");
     }
+}
+
+/// A format rule asks for no document as it reads. An Authority that changes only its importance frees it of nothing.
+#[test]
+fn c_10_a_format_rule_can_become_a_gate_and_stop_being_one() {
+    let (mut w, _, _) = two_section_tender();
+    let doc_id = w.add_document(DocKind::Addendum { addendum_no: 1 }, 6);
+    let spec = ReqSpec::weighted(w.hse_section, 1_000);
+    let rule = NewRequirement { kind: RequirementKind::FormatRule, ..w.new_requirement(spec) };
+    let req_id = rule.req_id;
+    let extracted = RequirementsExtracted { doc_id, requirements: vec![rule], superseded: Vec::new() };
+    w.write(w.bid_manager, EventBody::RequirementsExtracted(extracted));
+    let as_read = Counting { importance: Importance::Important, needs_document: false, applies: true };
+    w.write(w.authority, count(req_id, as_read));
+
+    let gate = |is_gate| EventBody::GateRuled(GateRuled { req_id, is_gate, reason: text("Clause 4") });
+    w.write(w.bid_manager, gate(true));
+    assert!(w.state().requirements[&req_id].needs_document(), "every gate does");
+    w.write(w.authority, gate(false));
+    assert_eq!(w.state().requirements[&req_id].counting(), as_read);
 }
 
 /// The Authority read the clause and took the gate away. What the Bid Manager said before that is over.

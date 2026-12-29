@@ -68,6 +68,9 @@ also showed a score without the sum behind it.
   the line of every other tender again by the present formula.
 - Bad: a PC with an older build refuses the event `counting_ruled` and a "met" without a document. KotevIQ has no
   published release yet, so PCs of one team need the same build, as with ADR-0080.
+- Bad: a ruling holds everything that its author saw, and its last author and reason stand beside it. So an Authority who
+  changes the importance of a format rule, on a PC that has not heard that it became a gate, frees that gate of its
+  document. The trace of changes shows each step.
 - Bad: the weights, the share of ½ for a document and the least score are judgements and not measurements. The score says
   how complete a bid is. It does not say how likely it is to win.
 

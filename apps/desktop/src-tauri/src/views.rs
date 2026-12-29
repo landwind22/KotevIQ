@@ -856,7 +856,7 @@ impl App {
         // Where nothing but gates counts, no score has to be reached, and no score says when a gate closes.
         let only_gates = matches!(rule, ReleaseRule::Others(_)) && readiness.others_basis_points.is_none();
         let target_bp = if only_gates { 0 } else { rule.threshold().get() };
-        let is_held = readiness.blocked || readiness.open_critical > 0;
+        let is_held = readiness.blocked || readiness.open_critical > 0 || readiness.open_doubts > 0;
         let forecast = forecast_readiness(&samples, score_now, target_bp, is_held, deadline_at, now);
         let history: Vec<HistoricalOutcomeSample> = self
             .store

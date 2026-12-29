@@ -12,7 +12,7 @@ use kotev_desktop::ErrorCode;
 use kotev_domain::event::{EventBody, ImportedForPolish, ManifestEntry, ManifestPublished, RequirementOverridden};
 use kotev_domain::ids::{ReqId, SectionId, WorkpackId};
 use kotev_domain::readiness::{Band, Grade, ReleaseRule, Threshold};
-use kotev_domain::tender::{Counting, Importance, Requirement, RequirementStatus, TenderStatus};
+use kotev_domain::tender::{AiOutput, Counting, DoubtKind, Importance, Requirement, RequirementStatus, TenderStatus};
 use kotev_testkit::fixtures::{evidence, text};
 
 fn overall(basis_points: u16) -> ReleaseRule {
@@ -91,6 +91,9 @@ fn an_15_a_bid_that_only_gates_hold_names_no_day_on_which_it_can_go() {
 
     decide(&team, wp, &["8.1", "8.2"], RequirementStatus::Met);
     assert_eq!(forecast().estimated_days_to_go, Some(0));
+    let plan = clause(&team.authority, wp, "6.2").req_id;
+    authority.raise_doubt(wp, plan, AiOutput::Reading, DoubtKind::WrongMeaning, text("Clause 6.2")).unwrap();
+    assert_eq!(forecast().estimated_days_to_go, None, "an open flag holds the bid, whatever it scores");
 }
 
 #[test]

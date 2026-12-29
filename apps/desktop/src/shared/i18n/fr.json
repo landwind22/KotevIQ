@@ -278,7 +278,7 @@
     "missingBriefPlaceholder": "ex. Certificat renouvelé signé en PDF",
     "missingSubmit": "Ajouter à la liste d’actions",
     "missingLogged": "Ajouté à la liste d’actions.",
-    "missingAlreadyOpen": "Un document manquant ouvert est déjà consigné pour cette exigence.",
+    "missingAlreadyOpen": "Un document manquant ouvert est déjà consigné pour cette exigence, ou l’exigence ne s’applique plus à cette offre.",
     "missingFailed": "Impossible d’enregistrer ce document manquant.",
     "heritageTitle": "Rechercher dans les offres passées",
     "heritageLabel": "Rechercher dans les offres passées et la bibliothèque de référence",

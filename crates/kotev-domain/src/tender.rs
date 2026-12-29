@@ -537,11 +537,6 @@ pub struct CountingRuling {
 }
 
 impl CountingRuling {
-    /// Whether the Authority said that the clause does not apply or needs no document.
-    pub(crate) fn is_eased_by_authority(&self) -> bool {
-        self.by_authority && !self.importance_only && !(self.counting.applies && self.counting.needs_document)
-    }
-
     /// Which of two rulings goes on when one new clause takes the place of two old ones. Nobody else lifts what the
     /// Authority said (C-10).
     pub(crate) fn outranks(&self, other: &Self) -> bool {
@@ -657,9 +652,16 @@ impl Requirement {
     pub fn counting(&self) -> Counting {
         let importance = self.weight.into();
         match &self.counting_ruling {
-            Some(ruling) => Counting { importance, ..ruling.counting },
-            None => self.as_read(importance),
+            Some(ruling) if !ruling.importance_only => Counting { importance, ..ruling.counting },
+            _ => self.as_read(importance),
         }
+    }
+
+    /// Whether the Authority left it out of the bid, or freed it of a document that it would ask for.
+    pub(crate) fn is_eased_by_authority(&self) -> bool {
+        let (counting, read) = (self.counting(), self.as_read(Importance::Normal));
+        self.counting_ruling.as_ref().is_some_and(|ruling| ruling.by_authority)
+            && (!counting.applies || read.needs_document && !counting.needs_document)
     }
 
     /// How it counts with this importance when nobody has said more of it.

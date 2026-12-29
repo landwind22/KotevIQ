@@ -252,6 +252,22 @@ describe("How the score is worked out", () => {
     await expect(gate).rejects.toMatchObject({ code: "not_allowed" });
   });
 
+  it("c_10_a_format_rule_can_become_a_gate_after_the_authority_changed_its_importance", async () => {
+    const world = sampleWorld();
+    const api = createApi(memoryCore(world).transport);
+    const clause = requirement(world, LTI);
+    clause.kind = "format_rule";
+    const reqId = ReqId.parse(clause.req_id);
+    const asRead = { importance: "important", needs_document: false, applies: true } as const;
+    await api.ruleOnCounting({ tenderId, reqId, counting: asRead, reason: "The buyer insists" });
+    world.session = bidManagerWorld().session;
+    await api.ruleOnGate({ tenderId, reqId, isGate: true, reason: "Clause 6.3.2" });
+    expect(countingOf(clause).needs_document).toBe(true);
+    world.session = sampleWorld().session;
+    await api.ruleOnGate({ tenderId, reqId, isGate: false, reason: "The buyer waived it" });
+    expect(countingOf(clause)).toEqual(asRead);
+  });
+
   it("c_10_corrected_words_keep_what_the_authority_said_of_the_importance", async () => {
     const world = sampleWorld();
     const api = createApi(memoryCore(world).transport);

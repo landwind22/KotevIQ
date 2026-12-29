@@ -9,12 +9,16 @@ export const isGate = (req: Facts): boolean => req.gate_ruling?.is_gate ?? (req.
 export const readAs = ({ mandatory, pass_fail }: Pick<Facts, "mandatory" | "pass_fail">): Binding =>
   pass_fail ? "gate" : mandatory ? "required" : "optional";
 
-type Counted = Facts & Pick<Requirement, "kind" | "weight"> & { counting_ruling: { counting: Counting } | null };
+type Counted = Facts &
+  Pick<Requirement, "kind" | "weight"> & {
+    counting_ruling: { counting: Counting; importance_only: boolean } | null;
+  };
 
 /** How a requirement enters the score, as the core reads it. */
 export function countingOf(req: Counted): Counting {
   const importance = req.weight >= 3_000 ? "critical" : req.weight >= 2_000 ? "important" : "normal";
-  return req.counting_ruling ? { ...req.counting_ruling.counting, importance } : countingAsRead(req, importance);
+  const ruling = req.counting_ruling;
+  return ruling && !ruling.importance_only ? { ...ruling.counting, importance } : countingAsRead(req, importance);
 }
 
 /** How it counts with this importance when nobody has said more of it. */
@@ -27,14 +31,11 @@ export const countingAsRead = (
   applies: true,
 });
 
-/** Whether the Authority said that it does not apply or needs no document, so that nobody else asks for it (C-10). */
-export function isEasedByAuthority({
-  counting_ruling: ruling,
-}: {
-  counting_ruling: { counting: Counting; by_authority: boolean; importance_only: boolean } | null;
-}): boolean {
-  if (ruling === null || !ruling.by_authority || ruling.importance_only) return false;
-  return !(ruling.counting.applies && ruling.counting.needs_document);
+/** Whether the Authority left it out of the bid, or freed it of a document that it would ask for (C-10). */
+export function isEasedByAuthority(req: Counted & { counting_ruling: { by_authority: boolean } | null }): boolean {
+  const { applies, needs_document, importance } = countingOf(req);
+  if (!req.counting_ruling?.by_authority) return false;
+  return !applies || (countingAsRead(req, importance).needs_document && !needs_document);
 }
 
 /** Whether the tender binds the bidder to it. What it only asks for with "should" does not count (FR-40). */

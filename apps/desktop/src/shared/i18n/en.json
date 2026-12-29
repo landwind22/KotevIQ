@@ -278,7 +278,7 @@
     "missingBriefPlaceholder": "e.g. Signed renewed certificate PDF",
     "missingSubmit": "Add to Action Bucket",
     "missingLogged": "Added to the Action Bucket.",
-    "missingAlreadyOpen": "An open missing item is already logged for this requirement.",
+    "missingAlreadyOpen": "An open missing item is already logged for this requirement, or the requirement does not apply to this bid any more.",
     "missingFailed": "Could not log this missing item.",
     "heritageTitle": "Search past bids",
     "heritageLabel": "Search past bids and Reference Library",
