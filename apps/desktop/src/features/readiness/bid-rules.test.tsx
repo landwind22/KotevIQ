@@ -46,7 +46,7 @@ describe("The rules of a bid", () => {
     const user = userEvent.setup();
     await renderApp({ path: READINESS });
     const panel = await rules();
-    expect(panel.textContent).toContain("the other requirements score at least 80%");
+    expect(panel.textContent).toContain("the other requirements score at least 90%");
     expect(within(panel).getByText("Not ready for release")).toBeTruthy();
     expect((await gateRow("The bidder shall hold a valid ISO 45001 certificate.")).textContent).toContain(
       "The tender says that failing it loses the bid.",
@@ -218,12 +218,14 @@ describe("The rules of a bid", () => {
       req.status = "met";
       req.override_reason = "Seen on file";
     }
-    world.desk.readiness.rule = { kind: "others", at_least_bp: 9_000 };
     recomputeWorldReadiness(world);
-    expect(world.finalPolish.open_gates).toBe(0);
+    expect(world.finalPolish).toMatchObject({ open_gates: 0, good: true, rule: { at_least_bp: 9_000 } });
     const { unmount } = await renderApp({ path: POLISH, world });
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", true);
-    expect(screen.getByText(/The other requirements score 83%, and the rules of this bid ask for 90%\./)).toBeTruthy();
+    expect(
+      screen.getByText(/The other requirements score 83%, and the rules of this bid ask for 90%\./).textContent,
+    ).toContain("It is a good bid, but not a ready one yet.");
+    expect(screen.getByText("GOOD, NOT READY")).toBeTruthy();
     unmount();
 
     world.desk.readiness.rule = { kind: "others", at_least_bp: 8_000 };
@@ -239,7 +241,6 @@ describe("The rules of a bid", () => {
     world.finalPolish.blocked = false;
     world.finalPolish.open_gates = 0;
     world.finalPolish.overall_band = "go";
-    world.finalPolish.grade = "good";
     await renderApp({ path: POLISH, world });
     expect(screen.getByText(/^No requirement that KotevIQ read from this tender names Bid bond\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", false);

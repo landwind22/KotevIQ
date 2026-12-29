@@ -40,8 +40,8 @@ There are two rules, and the Authority chooses one for each bid:
 - Under the dual rule, which a new bid has, `R` leaves the mandatory gates out.
 - Under the other rule, `R` counts every requirement.
 
-The core sums whole numbers and rounds once, down, to a hundredth of a percent. So a bid at 79.99% is never shown as
-80%.
+The core sums whole numbers and rounds once, down, to a hundredth of a percent. So a bid at 89.99% is never shown as
+90%.
 
 ## May the bid go out?
 
@@ -50,9 +50,10 @@ All four must hold:
 1. Every mandatory gate is fully met, which means `s = 1`.
 2. No critical requirement stands at 0.
 3. No flag on the work of the AI is open.
-4. `R` reaches the least score of the bid. That is 80% for a new bid.
+4. `R` reaches the least score of the bid. That is 90% for a new bid.
 
-A bid that may go out is **good**. From 90% it is **preferred**. The grade changes no permission.
+A bid that meets the first three and scores from 80% to its least score is **good**. It may not go out yet. The reasons are
+in [ADR-0083](../adr/ADR-0083-a-bid-is-ready-from-90-percent-and-good-from-80.md).
 
 At 2 points or less from the least score, on either side, the app says that the result is close.
 
@@ -70,9 +71,9 @@ A bid has one gate and five other requirements. Its rule is the dual one.
 | Training plan | Normal | 1 | Partly met | Missing | ¼ | ¼ |
 | **Sum without the gate** | | **9** | | | | **7¼** |
 
-`R = 7.25 / 9 = 80.55%`. The gate is closed and no critical requirement stands at 0. So the bid may go out, and it is
-good. The score is within 2 points of 80%, so the app also says that it is close. Were the safety statistics to arrive,
-`R` would be `8.25 / 9 = 91.66%`, and the bid would be preferred.
+`R = 7.25 / 9 = 80.55%`. The gate is closed and no critical requirement stands at 0. So the bid is good, and it may
+not go out yet. Were the safety statistics to arrive, `R` would be `8.25 / 9 = 91.66%`, and the bid would be ready. That is
+within 2 points of 90%, so the app would also say that it is close.
 
 ## What the app keeps for an audit
 

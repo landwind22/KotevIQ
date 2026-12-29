@@ -62,7 +62,7 @@ describe("the bindings contract", () => {
     await expect(api.session()).resolves.toMatchObject({ role: "department_lead" });
     await expect(api.syncStatus()).resolves.toMatchObject({ online: true });
     const desk = await apiFor(sampleWorld()).authorityDesk({ tenderId });
-    expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 7058, band: "go" } });
+    expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 7058, band: "intermediate" } });
     await expect(api.mySection({ tenderId, sectionId: null })).resolves.toMatchObject({
       section: { department: "hse" },
     });
@@ -85,6 +85,13 @@ describe("the bindings contract", () => {
     expect(error.issues.map((i) => i.message)).toEqual([
       "ready disagrees with the gates, the doubts, the critical requirements and the band",
     ]);
+  });
+
+  it("fr_95_refuses_a_bid_that_is_called_good_with_an_open_gate", async () => {
+    const world = sampleWorld();
+    world.desk.readiness.good = true;
+    const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
+    expect(error.issues.map((i) => i.message)).toEqual(["good disagrees with what holds the bid and the score"]);
   });
 
   it("fr_107_refuses_a_bid_that_is_ready_with_an_open_flag_on_the_work_of_the_ai", async () => {

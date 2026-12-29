@@ -95,7 +95,7 @@ impl ReadinessCalculator for Rail {
             score,
             band: rule.band(&score),
             open_critical: u32::try_from(open_critical).unwrap_or(u32::MAX),
-            preferred: rule.is_preferred(&score),
+            nearly_reached: rule.is_nearly_reached(&score),
             close_call: rule.is_close_call(&score),
             blocked: sections.iter().any(|s| s.gate_open > 0),
             open_doubts: u32::try_from(state.open_doubts().count()).unwrap_or(u32::MAX),

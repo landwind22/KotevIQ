@@ -84,15 +84,16 @@ it.
 | [ADR-0071](ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md) | The Authority enters the names of the organisation, and a file that holds none of them is no proof | accepted | lead, not reviewed |
 | [ADR-0072](ADR-0072-the-window-reads-chosen-tender-files-one-by-one-and-knows-each-only-by-a-number-and-a-name.md) | Read chosen tender files one by one, and give the window only a number and a name for each | accepted | delegated |
 | [ADR-0073](ADR-0073-every-open-item-is-due-on-the-submission-deadline.md) | Every open item is due on the submission deadline, and both who run the bid see the same tools | accepted | the client; details not reviewed |
-| [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) | A bid is ready at 90% with every mandatory gate closed, and the Authority can set the dual rule and the list of gates | accepted; the default in item 2 replaced by ADR-0080 | the client; details not reviewed |
+| [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) | A bid is ready at 90% with every mandatory gate closed, and the Authority can set the dual rule and the list of gates | accepted; the default in item 2 replaced by ADR-0080 and ADR-0083 | the client; details not reviewed |
 | [ADR-0075](ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md) | Every change after the leads keeps its source, its reason and what the lead had written | accepted | the client; details not reviewed |
 | [ADR-0076](ADR-0076-only-the-two-who-run-the-bid-call-the-ais-work-wrong-and-an-open-flag-holds-the-release.md) | Only the two who run the bid call the AI's work wrong, and an open flag holds the release | accepted | the client; details not reviewed |
 | [ADR-0077](ADR-0077-our-own-quality-and-the-buyers-verdict-are-learned-from-apart-by-counting-on-the-pc.md) | Our own quality and the buyer's verdict are learned from apart, by counting on the PC | accepted | the client; details not reviewed |
 | [ADR-0078](ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md) | The Bid Manager can offer a passage from the own files, and a draft rests on it first | accepted | the client; details not reviewed |
 | [ADR-0079](ADR-0079-two-accounts-own-every-path.md) | Name landwind22 and mpairwe7 as code owners of every path | accepted | owner |
-| [ADR-0080](ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md) | The gates at 100% and the rest at 80% is the rule of a new bid | accepted | owner |
+| [ADR-0080](ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md) | The gates at 100% and the rest at 80% is the rule of a new bid | accepted; the 80% in item 1 replaced by ADR-0083 | owner |
 | [ADR-0081](ADR-0081-open-sources-are-the-free-and-public-ones.md) | "Open sources" are the free and public ones, and KotevIQ needs nothing else | accepted | owner |
-| [ADR-0082](ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md) | Readiness counts the answer and its document, and shows its sums | accepted | the client and the owner; details not reviewed |
+| [ADR-0082](ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md) | Readiness counts the answer and its document, and shows its sums | accepted; item 4 replaced by ADR-0083 | the client and the owner; details not reviewed |
+| [ADR-0083](ADR-0083-a-bid-is-ready-from-90-percent-and-good-from-80.md) | A bid is ready from 90%, and good from 80% | accepted | owner |
 
 ## Write a new record
 

@@ -2,6 +2,7 @@
 status: accepted
 date: 2026-12-29
 decision-makers: the client and the repository owner chose to combine both models, with 80% as good and 90% as preferred. The details are by the engineering lead (an AI agent).
+amended-by: ADR-0083
 ---
 
 # Readiness counts the answer and its document, and shows its sums

@@ -8,15 +8,15 @@ import { useOpenDoubtsText } from "../../shared/doubts";
 import { asLanguage, formatCount, formatInstant, formatNames, formatPercent } from "../../shared/i18n/format";
 import { showReply } from "../../shared/reply";
 import { Button } from "../../shared/ui/button";
-import { Chip } from "../../shared/ui/chip";
+import { Chip, type ChipLook } from "../../shared/ui/chip";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { Field, TextArea, TextInput } from "../../shared/ui/field";
 import { AlertIcon, BlockedIcon, GoIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 
-/** The least score that each rule starts with, in percent. */
-const START_AT = { overall: 90, others: 80 } as const satisfies Record<ReleaseRule["kind"], number>;
+/** The least score that a rule starts with when the bid does not have it yet, in percent. */
+const START_AT = 90;
 const KINDS = ["others", "overall"] as const satisfies readonly ReleaseRule["kind"][];
 
 /** The core keeps each component as its name, then the other words for it, with a semicolon between them. */
@@ -112,7 +112,7 @@ function RulesForm({ tenderId, desk }: { tenderId: TenderId; desk: AuthorityDesk
               checked={kind === option}
               onChange={() => {
                 setKind(option);
-                setPercent(String(rule.kind === option ? rule.at_least_bp / 100 : START_AT[option]));
+                setPercent(String(rule.kind === option ? rule.at_least_bp / 100 : START_AT));
                 changed();
               }}
             />
@@ -187,32 +187,33 @@ function Changes({ desk }: { desk: AuthorityDesk }) {
   );
 }
 
+function StandingChip({ readiness: { blocked, ready, good } }: { readiness: AuthorityDesk["readiness"] }) {
+  const { t } = useTranslation();
+  let look: ChipLook = { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" };
+  if (blocked) look = { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" };
+  if (ready) look = { icon: GoIcon, className: "text-go bg-go-wash border-go" };
+  const standing = good ? "good" : "notReady";
+  return (
+    <Chip wrap look={look}>
+      {t(`readiness.rules.${ready ? "ready" : standing}`)}
+    </Chip>
+  );
+}
+
 /** When this bid may be released and what it cannot do without, for everyone who runs it (FR-41, FR-95). */
 export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const { role } = useSession();
-  const { score, others_basis_points, rule, grade, blocked, open_critical, close_call } = desk.readiness;
+  const { score, others_basis_points, rule, open_critical, close_call } = desk.readiness;
   const { components, not_in_tender, changes, from_last_bid } = desk.rules;
   const shown = (basisPoints: number | null | undefined) =>
     basisPoints == null ? t("band.unscored") : formatPercent(basisPoints, lng);
   const { status } = desk.tender;
   const openDoubts = useOpenDoubtsText(desk);
   const canChange = role === "authority" && (status === "draft" || status === "open" || status === "with_authority");
-  const [icon, tone] = blocked
-    ? [BlockedIcon, "text-nogo bg-nogo-wash border-nogo"]
-    : grade
-      ? [GoIcon, "text-go bg-go-wash border-go"]
-      : [AlertIcon, "text-mid bg-mid-wash border-mid"];
   return (
-    <Panel
-      title={t("readiness.rules.title")}
-      headerAction={
-        <Chip wrap look={{ icon, className: tone }}>
-          {grade ? t("readiness.rules.ready", { grade: t(`grade.${grade}`) }) : t("readiness.rules.notReady")}
-        </Chip>
-      }
-    >
+    <Panel title={t("readiness.rules.title")} headerAction={<StandingChip readiness={desk.readiness} />}>
       <p className="max-w-[var(--prose-measure)] text-sm">
         {t(`readiness.rules.now.${rule.kind}`, { least: formatPercent(rule.at_least_bp, lng) })} {openDoubts}
       </p>

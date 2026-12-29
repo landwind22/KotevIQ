@@ -338,10 +338,8 @@ export type ItemCounts = z.infer<typeof ItemCounts>;
 
 /** NO-GO ends here, in basis points. */
 export const INTERMEDIATE_BP = 6_000;
-/** From here a bid that may go out is one that the organisation prefers to send, and not only a good one. */
-export const PREFERRED_BP = 9_000;
-const Grade = z.enum(["good", "preferred"]);
-export type Grade = z.infer<typeof Grade>;
+/** From here a bid is a good one. It may still not go out before it reaches the least score of its rule. */
+export const GOOD_BP = 8_000;
 
 /**
  * When a bid may be released, next to every mandatory gate being closed: `overall` is one score over everything that
@@ -375,8 +373,8 @@ const TenderReadinessWire = z.strictObject({
   open_doubts: z.int().min(0),
   open_critical: z.int().min(0),
   ready: z.boolean(),
-  /** None as long as the bid may not be released. */
-  grade: Grade.nullable(),
+  /** A good bid that may not be released yet: it lacks nothing but the last points of its score. */
+  good: z.boolean(),
   /** The score is within two points of the least one, so a single judgement can decide. */
   close_call: z.boolean(),
   counts: ItemCounts,
@@ -427,14 +425,22 @@ interface Holds {
   open_doubts: number;
   open_critical: number;
 }
-const mayGoOut = (holds: Holds, band: BandName | null): boolean =>
-  !holds.blocked && holds.open_doubts === 0 && holds.open_critical === 0 && band === "go";
+const nothingButTheScoreHolds = (holds: Holds): boolean =>
+  !holds.blocked && holds.open_doubts === 0 && holds.open_critical === 0;
 
-/** The grade of a bid, by the score that its rule asks for. */
-export function gradeOf(ready: boolean, all: number | null, others: number | null, rule: ReleaseRule): Grade | null {
-  if (!ready) return null;
-  const deciding = rule.kind === "overall" ? (all ?? 0) : (others ?? 10_000);
-  return deciding >= PREFERRED_BP ? "preferred" : "good";
+/** Whether a bid may be released, and whether one that may not is a good one all the same. */
+export function standingOf(
+  holds: Holds,
+  scores: { all: number | null; others: number | null; band: BandName | null },
+  rule: ReleaseRule,
+): { ready: boolean; good: boolean } {
+  const { all, others, band } = scores;
+  const isOnlyAboutTheScore = nothingButTheScoreHolds(holds);
+  const deciding = (rule.kind === "overall" ? all : (others ?? all)) ?? 0;
+  return {
+    ready: isOnlyAboutTheScore && band === "go",
+    good: isOnlyAboutTheScore && band === "intermediate" && deciding >= GOOD_BP,
+  };
 }
 
 const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
@@ -452,12 +458,15 @@ const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
   if (raw.open_critical !== raw.sections.flatMap((s) => s.lines).filter(isOpenCritical).length) {
     return refuse(ctx, raw, "open critical requirements disagree with lines");
   }
-  if (raw.ready !== mayGoOut(raw, raw.band)) {
+  const { ready, good } = standingOf(
+    raw,
+    { all: raw.basis_points, others: raw.others_basis_points, band: raw.band },
+    raw.rule,
+  );
+  if (raw.ready !== ready) {
     return refuse(ctx, raw, "ready disagrees with the gates, the doubts, the critical requirements and the band");
   }
-  if (raw.grade !== gradeOf(raw.ready, raw.basis_points, raw.others_basis_points, raw.rule)) {
-    return refuse(ctx, raw, "grade disagrees with ready and the score");
-  }
+  if (raw.good !== good) return refuse(ctx, raw, "good disagrees with what holds the bid and the score");
   const { basis_points: _all, band: _band, sections: _wire, ...kept } = raw;
   return { ...kept, score: overall, sections };
 });
@@ -1008,7 +1017,7 @@ export const FinalPolish = z
     overall_band: Band.nullable(),
     /** Whether the bid may be released. */
     ready: z.boolean(),
-    grade: Grade.nullable(),
+    good: z.boolean(),
     rule: ReleaseRule,
     /** The components on the list of the bid that no clause of the tender names. */
     not_in_tender: z.array(NonEmptyText),
@@ -1029,14 +1038,19 @@ export const FinalPolish = z
     if ((view.overall_basis_points === null) !== (view.overall_band === null)) {
       ctx.addIssue({ code: "custom", message: "overall_basis_points and overall_band must both be present or null" });
     }
-    if (view.ready !== mayGoOut(view, view.overall_band)) {
+    const { ready, good } = standingOf(
+      view,
+      { all: view.overall_basis_points, others: view.others_basis_points, band: view.overall_band },
+      view.rule,
+    );
+    if (view.ready !== ready) {
       ctx.addIssue({
         code: "custom",
         message: "ready must match the gates, the doubts, the critical ones and the band",
       });
     }
-    if (view.grade !== gradeOf(view.ready, view.overall_basis_points, view.others_basis_points, view.rule)) {
-      ctx.addIssue({ code: "custom", message: "grade must match ready and the score" });
+    if (view.good !== good) {
+      ctx.addIssue({ code: "custom", message: "good must match what holds the bid and the score" });
     }
   });
 

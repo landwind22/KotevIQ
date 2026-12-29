@@ -18,7 +18,7 @@ use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
 use kotev_domain::policy::OwnershipRule;
 use kotev_domain::readiness::{
-    Band, Grade, ItemCounts, READINESS_MODEL, ReleaseRule, ScoreChange, ScoreLine, TenderReadiness,
+    Band, ItemCounts, READINESS_MODEL, ReleaseRule, ScoreChange, ScoreLine, TenderReadiness,
 };
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Origin, SuggestionSource};
@@ -139,6 +139,7 @@ pub struct SectionReadinessView {
 
 /// The Compliance Rail's result as the interface shows it. The raw tally can exceed what a
 /// JavaScript number holds exactly, so it stays here and only basis points cross.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts that the screen shows one by one")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadinessView {
     pub basis_points: Option<u16>,
@@ -151,8 +152,8 @@ pub struct ReadinessView {
     pub open_critical: u32,
     /// Whether the bid may be released.
     pub ready: bool,
-    /// None as long as the bid may not be released.
-    pub grade: Option<Grade>,
+    /// A good bid that may not be released yet: it lacks nothing but the last points of its score.
+    pub good: bool,
     /// The score is so near the least one that a single judgement decides.
     pub close_call: bool,
     pub counts: ItemCounts,
@@ -171,7 +172,7 @@ impl ReadinessView {
             open_doubts: readiness.open_doubts,
             open_critical: readiness.open_critical,
             ready: readiness.is_ready(),
-            grade: readiness.grade(),
+            good: readiness.is_good(),
             close_call: readiness.close_call,
             counts: readiness.counts(),
             sections: readiness
@@ -398,7 +399,7 @@ pub struct FinalPolishView {
     pub others_basis_points: Option<u16>,
     pub overall_band: Option<Band>,
     pub ready: bool,
-    pub grade: Option<Grade>,
+    pub good: bool,
     pub rule: ReleaseRule,
     /// The components on the list of the bid that no clause of the tender names.
     pub not_in_tender: Vec<NonEmptyText>,
@@ -916,7 +917,7 @@ impl App {
             others_basis_points: readiness.others_basis_points,
             overall_band: readiness.band,
             ready: readiness.ready,
-            grade: readiness.grade,
+            good: readiness.good,
             rule: readiness.rule,
             not_in_tender: not_in_tender(&state),
             suggestions,

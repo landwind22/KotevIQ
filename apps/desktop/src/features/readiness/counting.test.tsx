@@ -204,7 +204,7 @@ describe("How the score is worked out", () => {
       reply.suggestions.filter((item) => item.req_id === reqId).map((item) => item.state);
     expect(new Set(stateOf(await api.finalPolish({ tenderId })))).toEqual(new Set(["clause_replaced"]));
     await expect(api.draftSuggestion({ tenderId, reqId })).rejects.toMatchObject({ code: "not_found" });
-    world.finalPolish.ready = true;
+    await api.setBidRules({ tenderId, rule: "others", leastBp: 8_000, components: [] });
     expect(new Set(stateOf(await api.releaseBid({ tenderId })))).toEqual(new Set(["clause_replaced"]));
   });
 
@@ -317,17 +317,20 @@ describe("How the score is worked out", () => {
     expect(form.getByLabelText<HTMLSelectElement>("Is it part of this bid?").value).toBe("true");
   });
 
-  it("fr_95_a_good_bid_may_go_out_and_a_preferred_one_says_so", async () => {
-    const good = closedGates();
-    expect(good.desk.readiness.grade).toBe("good");
-    const { unmount } = await renderApp({ path: DESK, world: good });
-    expect((await screen.findAllByText("GO, good")).length).toBeGreaterThan(0);
-    unmount();
+  it("fr_95_a_good_bid_says_that_it_may_not_go_out_yet_and_a_ready_one_may", async () => {
+    const world = closedGates();
+    expect(world.desk.readiness).toMatchObject({ good: true, ready: false, others_basis_points: 8_333 });
+    const desk = await renderApp({ path: DESK, world });
+    expect((await screen.findAllByText("GOOD, NOT READY")).length).toBeGreaterThan(0);
+    desk.unmount();
+    const readiness = await renderApp({ path: READINESS, world });
+    expect(await screen.findByText("Good, but not ready for release yet")).toBeTruthy();
+    readiness.unmount();
 
-    const { world, now } = buildScenarioWorld("ready_go", "authority");
-    expect(world.desk.readiness.grade).toBe("preferred");
-    await renderApp({ path: READINESS, world, now });
-    expect(await screen.findByText("Ready for release: preferred")).toBeTruthy();
+    const ready = buildScenarioWorld("ready_go", "authority");
+    expect(ready.world.desk.readiness).toMatchObject({ good: false, ready: true });
+    await renderApp({ path: READINESS, world: ready.world, now: ready.now });
+    expect(await screen.findByText("Ready for release")).toBeTruthy();
   });
 
   it("fr_95_a_critical_requirement_at_zero_holds_a_bid_that_scores_enough", async () => {
@@ -346,7 +349,7 @@ describe("How the score is worked out", () => {
     held.status = "not_met";
     world.desk.readiness.rule = { kind: "others", at_least_bp: 7_000 };
     recomputeWorldReadiness(world);
-    expect(world.desk.readiness).toMatchObject({ blocked: false, open_critical: 1, ready: false, grade: null });
+    expect(world.desk.readiness).toMatchObject({ blocked: false, open_critical: 1, ready: false, good: false });
     const { unmount } = await renderApp({ path: POLISH, world });
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", true);
     expect(screen.getByText("1 critical requirement stands at 0. It holds the bid, whatever the score.")).toBeTruthy();

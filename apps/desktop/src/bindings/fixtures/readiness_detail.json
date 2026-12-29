@@ -83,7 +83,7 @@
         "code": "readiness_score",
         "status": "caution",
         "value_bp": 6666,
-        "detail_count": 8000
+        "detail_count": 9000
       },
       {
         "code": "schedule_margin",

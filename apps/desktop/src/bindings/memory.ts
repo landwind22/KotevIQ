@@ -75,7 +75,7 @@ import type {
   WorkPackPlace,
   WorkpackSummary,
 } from "./schema";
-import { bandFor, CRITICAL_WEIGHT, gradeOf } from "./schema";
+import { bandFor, CRITICAL_WEIGHT, standingOf } from "./schema";
 
 type WireSession = z.input<typeof Session>;
 type WireSync = z.input<typeof SyncStatus>;
@@ -500,10 +500,8 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
   readiness.open_critical = readiness.sections
     .flatMap((sec) => sec.lines)
     .filter((l) => !l.is_gate && l.score === "zero" && l.weight >= CRITICAL_WEIGHT).length;
-  readiness.ready =
-    !readiness.blocked && readiness.open_doubts === 0 && readiness.open_critical === 0 && readiness.band === "go";
-  const { basis_points, others_basis_points, rule } = readiness;
-  readiness.grade = gradeOf(readiness.ready, basis_points, others_basis_points, rule);
+  const { basis_points, others_basis_points, band, rule } = readiness;
+  Object.assign(readiness, standingOf(readiness, { all: basis_points, others: others_basis_points, band }, rule));
   const deciding = decidingScore(rule, basis_points, others_basis_points).basisPoints;
   readiness.close_call = deciding !== null && Math.abs(deciding - rule.at_least_bp) <= CLOSE_CALL_BP;
   readiness.counts = addedUp(readiness.sections.map((sec) => sec.counts));
@@ -516,7 +514,7 @@ export function recomputeWorldReadiness(world: MemoryWorld): void {
     others_basis_points: readiness.others_basis_points,
     overall_band: readiness.band,
     ready: readiness.ready,
-    grade: readiness.grade,
+    good: readiness.good,
     rule: readiness.rule,
   });
 }
@@ -630,7 +628,7 @@ export function sampleWorld(): MemoryWorld {
     ]),
     section(s.legal, "legal_hr_national_content", k.legal, "drafting"),
   ];
-  const rule = { kind: "others" as const, at_least_bp: 8_000 };
+  const rule = { kind: "others" as const, at_least_bp: 9_000 };
   const desk: WireDesk = {
     tender: theTender,
     readiness: {
@@ -641,7 +639,7 @@ export function sampleWorld(): MemoryWorld {
       open_doubts: 0,
       open_critical: 0,
       ready: false,
-      grade: null,
+      good: false,
       close_call: false,
       counts: { ...NO_COUNTS },
       computed_at: ms("2027-02-26T08:55:00Z"),

@@ -5,8 +5,8 @@ import { binds, countingOf, decidingScore, isGate } from "../../bindings/gates";
 import {
   type AuthorityDesk,
   type Counting,
+  GOOD_BP,
   type ItemCounts,
-  PREFERRED_BP,
   type ReqId,
   type Requirement,
   type TenderId,
@@ -76,8 +76,7 @@ function HowItCounts({ desk }: { desk: AuthorityDesk }) {
       </DataTable>
       <p className="max-w-[var(--prose-measure)] text-sm">
         {t("readiness.counting.how.release", { least: formatPercent(at_least_bp, lng) })}{" "}
-        {at_least_bp < PREFERRED_BP &&
-          t("readiness.counting.how.grades", { preferred: formatPercent(PREFERRED_BP, lng) })}
+        {at_least_bp > GOOD_BP && t("readiness.counting.how.good", { good: formatPercent(GOOD_BP, lng) })}
       </p>
     </Disclosure>
   );

@@ -4,13 +4,7 @@ import { type ComponentProps, useCallback, useEffect, useId, useMemo, useRef, us
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
 import { isAsked } from "../../bindings/gates";
-import {
-  type AuthorityDesk,
-  type FinalPolish,
-  PREFERRED_BP,
-  type Suggestion,
-  type TenderId,
-} from "../../bindings/schema";
+import type { AuthorityDesk, FinalPolish, Suggestion, TenderId } from "../../bindings/schema";
 import { ChangeTracePanel } from "../../shared/change-trace";
 import { useApi, useSession } from "../../shared/core";
 import { OpenDoubtsNotice } from "../../shared/doubts";
@@ -410,7 +404,7 @@ function BidPackSave({ polish }: { polish: FinalPolish }) {
 function Standing({ polish }: { polish: FinalPolish }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const { rule, open_gates, open_doubts, open_critical, ready, grade } = polish;
+  const { rule, open_gates, open_doubts, open_critical, ready, good } = polish;
   if (open_gates > 0) {
     return (
       <p className="inline-flex items-center gap-2 font-medium text-nogo text-sm">
@@ -430,13 +424,14 @@ function Standing({ polish }: { polish: FinalPolish }) {
   // The notice about the flags says it then.
   if (polish.overall_band === "go" && open_doubts > 0) return null;
   const score = rule.kind === "overall" ? polish.overall_basis_points : polish.others_basis_points;
-  let text = `${t("polish.releaseReady")} ${grade ? t(`polish.releaseGrade.${grade}`, { preferred: formatPercent(PREFERRED_BP, lng) }) : ""}`;
+  let text: string = t("polish.releaseReady");
   if (!ready && score === null) text = t("polish.releaseUnscored");
   if (!ready && score !== null) {
     text = t(`polish.releaseBelow.${rule.kind}`, {
       score: formatPercent(score, lng),
       least: formatPercent(rule.at_least_bp, lng),
     });
+    if (good) text = `${text} ${t("polish.releaseGood")}`;
   }
   return <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{text}</p>;
 }
@@ -690,12 +685,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
             {t(`polish.tenderStatus.${polish.tender_status}`)}
           </p>
         </div>
-        <VerdictChip
-          score={overallScore}
-          blocked={polish.blocked}
-          held={polish.open_critical > 0}
-          grade={polish.grade}
-        />
+        <VerdictChip score={overallScore} blocked={polish.blocked} held={polish.open_critical > 0} good={polish.good} />
       </header>
 
       <section

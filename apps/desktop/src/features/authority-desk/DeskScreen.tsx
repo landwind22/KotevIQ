@@ -140,7 +140,7 @@ function Tiles({ desk }: { desk: AuthorityDesk }) {
           score={readiness.score}
           blocked={readiness.blocked}
           held={readiness.open_critical > 0}
-          grade={readiness.grade}
+          good={readiness.good}
         />
       </Tile>
       <Tile

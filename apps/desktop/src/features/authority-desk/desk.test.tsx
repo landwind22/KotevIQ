@@ -132,10 +132,9 @@ describe("Authority Desk home", () => {
     core.lines[2] = { ...core.lines[2], score: "full", reason: "met_with_evidence", blocks_gate: false };
     world.desk.readiness.blocked = false;
     world.desk.readiness.ready = true;
-    world.desk.readiness.grade = "preferred";
     await renderApp({ world, path: DESK });
     expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull();
-    expect(within(tile("Readiness without the gates")).getByText("GO, preferred")).toBeTruthy();
+    expect(within(tile("Readiness without the gates")).getByText("GO")).toBeTruthy();
   });
 
   it("fr_40_shows_the_band_the_core_sent_and_rounds_the_score_down", async () => {

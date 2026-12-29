@@ -208,10 +208,10 @@ describe("App shell", () => {
     const world = sampleWorld();
     const qaqc = world.desk.readiness.sections[0];
     if (!qaqc) throw new Error("fixture changed");
-    qaqc.band = "intermediate";
+    qaqc.band = "go";
     await renderApp({ world, path: at("desk") });
     expect(await screen.findByRole("heading", { name: "This screen could not load" })).toBeTruthy();
-    expect(screen.queryByText("INTERMEDIATE")).toBeNull();
+    expect(screen.queryByText("GO")).toBeNull();
   });
 
   it("uc_13_a_team_pc_confirms_a_new_authority_key_from_the_shell", async () => {
