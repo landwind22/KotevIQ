@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{Pc, Team};
 use kotev_app::ports::{ChunkIndex as _, DocumentParser, ParsedDocument, PortError, PortErrorKind, PortResult};
-use kotev_desktop::indexer::{FilesWithoutText, RunLimits, index_selected_folders};
+use kotev_desktop::indexer::{FilesWithoutText, RunLimits, forget_files_outside, index_selected_folders};
 use kotev_domain::ids::Uuid7;
 use kotev_domain::tender::ReadabilityReport;
 use kotev_store::{FolderRuleKind, Store};
@@ -65,6 +65,27 @@ fn fr_10_a_folder_that_leaves_the_list_takes_its_files_out_of_the_search_at_once
     assert!(bids.join("new.md").exists(), "the files themselves stay");
     assert!(app.remove_heritage_folder_view(&gone, not_asked).is_err(), "a folder that is not on the list");
     assert!(app.remove_heritage_folder_view(&Uuid7::from_parts(1, &[0; 10]).to_string(), not_asked).is_err());
+}
+
+/// A run that waits for its turn goes by the list as it is then, not as it was when it began to wait.
+#[test]
+fn fr_10_a_clean_up_keeps_the_files_of_a_folder_that_was_allowed_while_it_waited() {
+    let team = Team::enrolled();
+    let bids = team.root.path().join("bids");
+    fs::create_dir(&bids).unwrap();
+    fs::write(bids.join("new.md"), "zanzibar rates").unwrap();
+    let store = team.authority.store();
+    let folder_list = Mutex::new(());
+    std::thread::scope(|threads| {
+        let turn = folder_list.lock().unwrap();
+        let clean_up = threads.spawn(|| forget_files_outside(&store, &folder_list).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(200)); // It is waiting now.
+        team.authority.app().save_heritage_folder_view(bids.to_str().unwrap(), true).unwrap();
+        team.authority.app().index_heritage_folders().unwrap();
+        drop(turn);
+        assert_eq!(clean_up.join().unwrap().1, 0);
+    });
+    assert_eq!(found(&team.authority), ["new.md"]);
 }
 
 /// The person was asked about nothing, because the folder was searched. An exclusion that somebody saved in that moment

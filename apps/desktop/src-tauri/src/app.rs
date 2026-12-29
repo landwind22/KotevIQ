@@ -1379,9 +1379,8 @@ impl App {
 
     fn index_folders_until(&self, stop: &dyn Fn() -> bool) -> PortResult<IndexSummary> {
         let now = self.clock.now();
-        let rules = self.store.heritage_folders()?;
         // Also finishes a removal that a crash cut short.
-        forget_files_outside(&self.store, &rules)?;
+        let (rules, _) = forget_files_outside(&self.store, &self.indexing.folder_list)?;
         if !rules.iter().any(|rule| rule.rule == kotev_store::FolderRuleKind::Allow) {
             self.store.tidy_word_index(stop)?;
             return Ok(IndexSummary::default());
@@ -1457,9 +1456,7 @@ impl App {
 
     /// Makes the index hold no file that the rules leave out, down to the words of it (FR-10, FR-16).
     pub(crate) fn apply_heritage_rules(&self) -> PortResult<()> {
-        let turn = self.indexing.folder_list.lock().unwrap_or_else(PoisonError::into_inner);
-        let forgotten = forget_files_outside(&self.store, &self.store.heritage_folders()?)?;
-        drop(turn);
+        let (_, forgotten) = forget_files_outside(&self.store, &self.indexing.folder_list)?;
         if forgotten > 0 {
             self.store.tidy_word_index(&|| false)?;
         }

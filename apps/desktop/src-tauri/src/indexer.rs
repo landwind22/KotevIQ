@@ -138,18 +138,22 @@ pub fn folder_choices(rules: &[HeritageFolderRule]) -> FolderChoices {
     choices
 }
 
-/// Takes every file that no rule allows any more out of the index, and says how many there were.
-pub fn forget_files_outside(store: &Store, rules: &[HeritageFolderRule]) -> PortResult<u64> {
-    let choices = folder_choices(rules);
-    store.remove_files_where(|path| decide(path, &choices) != FolderDecision::Scan)
+/// Takes every file that no rule allows any more out of the index. Gives the rules, and how many files there were.
+///
+/// It reads the rules itself: with rules from before its turn, it would take out what a new rule has just let in.
+pub fn forget_files_outside(store: &Store, folder_list: &Mutex<()>) -> PortResult<(Vec<HeritageFolderRule>, u64)> {
+    let _turn = folder_list.lock().unwrap_or_else(PoisonError::into_inner);
+    let rules = store.heritage_folders()?;
+    let choices = folder_choices(&rules);
+    let forgotten = store.remove_files_where(|path| decide(path, &choices) != FolderDecision::Scan)?;
+    Ok((rules, forgotten))
 }
 
 /// A file with a password is noted without a look at the list as it is then, so a run that began under `rules` ends
 /// with this.
-fn forget_what_left_since(store: &Store, rules: &[HeritageFolderRule]) -> PortResult<()> {
-    let now = store.heritage_folders()?;
-    if now != rules {
-        forget_files_outside(store, &now)?;
+fn forget_what_left_since(store: &Store, rules: &[HeritageFolderRule], folder_list: &Mutex<()>) -> PortResult<()> {
+    if store.heritage_folders()? != rules {
+        forget_files_outside(store, folder_list)?;
     }
     Ok(())
 }
@@ -529,7 +533,7 @@ pub fn index_selected_folders(
     };
     indexer.walk();
     let summary = indexer.summary;
-    forget_what_left_since(store, &rules)?;
+    forget_what_left_since(store, &rules, limits.folder_list)?;
     if let Some(embedder) = embedder {
         fill_missing_vectors(store, embedder)?;
     }
@@ -595,7 +599,7 @@ pub fn index_changed_file(
             break;
         }
     }
-    forget_what_left_since(store, &rules)?;
+    forget_what_left_since(store, &rules, folder_list)?;
     Ok(indexer.summary)
 }
 
