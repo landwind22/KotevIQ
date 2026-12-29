@@ -132,9 +132,10 @@ describe("Authority Desk home", () => {
     core.lines[2] = { ...core.lines[2], score: "full", reason: "met_with_evidence", blocks_gate: false };
     world.desk.readiness.blocked = false;
     world.desk.readiness.ready = true;
+    world.desk.readiness.grade = "preferred";
     await renderApp({ world, path: DESK });
     expect(screen.queryByRole("region", { name: "NON-CONFORMING" })).toBeNull();
-    expect(within(tile("Readiness without the gates")).getByText("GO")).toBeTruthy();
+    expect(within(tile("Readiness without the gates")).getByText("GO, preferred")).toBeTruthy();
   });
 
   it("fr_40_shows_the_band_the_core_sent_and_rounds_the_score_down", async () => {
@@ -258,8 +259,8 @@ describe("Authority Desk home", () => {
   it("fr_42_a_percentage_opens_the_requirements_behind_it_unmet_gates_first", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
-    await user.click(screen.getByRole("button", { name: "HSE 37%: show the requirements behind this score" }));
-    const dialog = screen.getByRole("dialog", { name: "Why HSE scored 37%" });
+    await user.click(screen.getByRole("button", { name: "HSE 62%: show the requirements behind this score" }));
+    const dialog = screen.getByRole("dialog", { name: "Why HSE scored 62%" });
     const rows = within(dialog).getAllByRole("row").slice(1);
     expect(rows.map((r) => within(r).getAllByRole("cell")[0]?.textContent)).toEqual([
       "Open mandatory gateClause 6.2.1, page 21The bidder shall hold a valid ISO 45001 certificate.",
@@ -288,13 +289,13 @@ describe("Authority Desk home", () => {
   it("works by keyboard: the explanation opens with Enter and Escape returns focus", async () => {
     const user = userEvent.setup();
     await renderApp({ path: DESK });
-    const trigger = screen.getByRole("button", { name: "HSE 37%: show the requirements behind this score" });
+    const trigger = screen.getByRole("button", { name: "HSE 62%: show the requirements behind this score" });
     while (document.activeElement !== trigger) {
       await user.tab();
       if (document.activeElement === document.body) throw new Error("tabbed past every control without reaching HSE");
     }
     await user.keyboard("{Enter}");
-    const dialog = screen.getByRole("dialog", { name: "Why HSE scored 37%" });
+    const dialog = screen.getByRole("dialog", { name: "Why HSE scored 62%" });
     expect(dialog.contains(document.activeElement)).toBe(true);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();

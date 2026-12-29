@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 
 use kotev_app::ports::{ObjectName, PortResult};
 use kotev_domain::ids::WorkpackId;
-use kotev_domain::readiness::TenderReadiness;
+use kotev_domain::readiness::{READINESS_MODEL, ScoreChange, Tally, TenderReadiness};
 use kotev_domain::state::{RoundInProgress, TenderState};
 use kotev_domain::tender::{DocKind, MissingItemStatus, Score, Supersession, Tender};
 use kotev_domain::time::UtcMillis;
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use rusqlite::{Connection, params_from_iter};
 use serde::Serialize;
 
 use crate::{db, encoding_error};
@@ -120,7 +120,7 @@ const MISSING_ITEM: Table = table(
 );
 const READINESS_LINE: Table = table(
     "readiness_line",
-    "tender_id, section_id, req_id, weight_thousandths, score, reason, blocks_gate",
+    "tender_id, section_id, req_id, weight_thousandths, score, reason, is_gate, needs_document, blocks_gate",
     3,
     Frozen::Never,
 );
@@ -130,7 +130,7 @@ pub(crate) fn write(
     conn: &Connection,
     workpack_id: WorkpackId,
     state: &TenderState,
-    readiness: &TenderReadiness,
+    (readiness, change): (&TenderReadiness, Option<ScoreChange>),
 ) -> PortResult<()> {
     let tid = workpack_id.to_string();
     let Some(tender) = &state.tender else {
@@ -146,12 +146,9 @@ pub(crate) fn write(
     sync(conn, &MILESTONE, &tid, milestone_rows(&tid, state)?)?;
     sync(conn, &APPROVAL, &tid, approval_rows(&tid, state)?)?;
     sync(conn, &REVIEW, &tid, review_rows(&tid, state)?)?;
-    // Evidence goes in before a requirement can turn "met" (T-03), and again afterwards to
-    // restore the links of any superseded requirement that was replaced.
-    let evidence = evidence_rows(&tid, state)?;
-    sync(conn, &EVIDENCE, &tid, evidence.clone())?;
+    // The links go in after the requirements, which restores those of a superseded one that was replaced.
     sync(conn, &REQUIREMENT, &tid, requirement_rows(&tid, state)?)?;
-    sync(conn, &EVIDENCE, &tid, evidence)?;
+    sync(conn, &EVIDENCE, &tid, evidence_rows(&tid, state)?)?;
     let shares = state
         .requirements
         .values()
@@ -159,7 +156,7 @@ pub(crate) fn write(
     sync(conn, &SHARE, &tid, shares.collect())?;
     sync(conn, &MISSING_ITEM, &tid, missing_item_rows(&tid, state)?)?;
     sync(conn, &READINESS_LINE, &tid, readiness_line_rows(&tid, readiness)?)?;
-    append_snapshots(conn, &tid, readiness)?;
+    append_snapshots(conn, &tid, readiness, change)?;
     conn.execute("DELETE FROM readiness_recompute WHERE tender_id = ?1", [&tid])
         .map_err(db("clear a finished readiness recompute"))?;
     Ok(())
@@ -480,6 +477,7 @@ fn readiness_line_rows(tid: &str, readiness: &TenderReadiness) -> PortResult<Vec
         s.lines.iter().map(|line| {
             let score = match line.score {
                 Score::Zero => 0.0,
+                Score::Quarter => 0.25,
                 Score::Half => 0.5,
                 Score::Full => 1.0,
             };
@@ -490,6 +488,8 @@ fn readiness_line_rows(tid: &str, readiness: &TenderReadiness) -> PortResult<Vec
                 int(line.weight.thousandths()),
                 Value::Real(score),
                 name(&line.reason)?,
+                flag(line.is_gate),
+                flag(line.needs_document),
                 flag(line.blocks_gate),
             ])
         })
@@ -497,55 +497,73 @@ fn readiness_line_rows(tid: &str, readiness: &TenderReadiness) -> PortResult<Vec
     rows.collect()
 }
 
-/// Appends per-section and tender-level snapshots whenever score, band or gate changes, and
+/// Appends per-section and tender-level snapshots whenever a score, a band, a gate or a count changes, and
 /// freezes first-GO and submission-time analytics stamps without drifting at close.
-fn append_snapshots(conn: &Connection, tid: &str, readiness: &TenderReadiness) -> PortResult<()> {
+fn append_snapshots(
+    conn: &Connection,
+    tid: &str,
+    readiness: &TenderReadiness,
+    change: Option<ScoreChange>,
+) -> PortResult<()> {
+    let bp = |tally: Tally| tally.basis_points().map(i64::from);
+    let model = i64::from(READINESS_MODEL);
     for section in &readiness.sections {
         // A section with nothing to score has no band; it is not a point on the trend.
-        let (Some(score_bp), Some(band)) = (section.score.all.basis_points(), section.band) else { continue };
-        let section_id = section.section_id.to_string();
-        let current = (i64::from(score_bp), name(&band)?, i64::from(section.gate_open));
-        let latest = conn
-            .query_row(
-                "SELECT score_bp, band, gate_open FROM readiness_snapshot
-                 WHERE tender_id = ?1 AND section_id = ?2 ORDER BY snapshot_id DESC LIMIT 1",
-                [tid, &section_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Value>(1)?, row.get::<_, i64>(2)?)),
-            )
-            .optional()
-            .map_err(db("read the last readiness snapshot"))?;
-        if latest.as_ref() != Some(&current) {
-            conn.execute(
-                "INSERT INTO readiness_snapshot (tender_id, section_id, score_bp, band, gate_open, computed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![tid, section_id, current.0, current.1, current.2, readiness.computed_at.get()],
-            )
-            .map_err(db("append a readiness snapshot"))?;
-        }
+        let (Some(score_bp), Some(band)) = (bp(section.score.all), section.band) else { continue };
+        let row = rusqlite::params![
+            tid,
+            section.section_id.to_string(),
+            score_bp,
+            name(&band)?,
+            i64::from(section.gate_open),
+            bp(section.score.others),
+            json(&section.counts)?,
+            model,
+            readiness.computed_at.get(),
+        ];
+        conn.execute(
+            "INSERT INTO readiness_snapshot
+             (tender_id, section_id, score_bp, band, gate_open, others_bp, counts, model, computed_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM (SELECT * FROM readiness_snapshot WHERE tender_id = ?1 AND section_id = ?2
+                                ORDER BY snapshot_id DESC LIMIT 1)
+                 WHERE score_bp = ?3 AND band = ?4 AND gate_open = ?5 AND others_bp IS ?6 AND counts IS ?7
+                   AND model = ?8)",
+            row,
+        )
+        .map_err(db("append a readiness snapshot"))?;
     }
-    if let (Some(score_bp), Some(band)) = (readiness.score.all.basis_points(), readiness.band) {
+    if let (Some(score_bp), Some(band)) = (bp(readiness.score.all), readiness.band) {
         let open_gates: i64 = readiness.sections.iter().map(|s| i64::from(s.gate_open)).sum();
-        let others_bp = readiness.score.others.basis_points().map(i64::from);
-        let current = (i64::from(score_bp), name(&band)?, i64::from(readiness.blocked), others_bp, Some(open_gates));
-        let latest = conn
-            .query_row(
-                "SELECT score_bp, band, blocked, others_bp, open_gates FROM tender_readiness_snapshot
-                 WHERE tender_id = ?1 ORDER BY snapshot_id DESC LIMIT 1",
-                [tid],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )
-            .optional()
-            .map_err(db("read the last tender readiness snapshot"))?;
-        if latest.as_ref() != Some(&current) {
-            let (score_bp, band, blocked, others_bp, open_gates) = current;
-            conn.execute(
-                "INSERT INTO tender_readiness_snapshot
-                 (tender_id, score_bp, band, blocked, others_bp, open_gates, computed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![tid, score_bp, band, blocked, others_bp, open_gates, readiness.computed_at.get()],
-            )
-            .map_err(db("append a tender readiness snapshot"))?;
-        }
+        let part = |of: fn(ScoreChange) -> i32| change.map(|c| i64::from(of(c)));
+        let row = rusqlite::params![
+            tid,
+            score_bp,
+            name(&band)?,
+            i64::from(readiness.blocked),
+            bp(readiness.score.others),
+            open_gates,
+            json(&readiness.counts())?,
+            model,
+            readiness.computed_at.get(),
+            part(|c| c.scope_bp),
+            part(|c| c.expired_bp),
+            part(|c| c.work_bp),
+        ];
+        conn.execute(
+            "INSERT INTO tender_readiness_snapshot
+             (tender_id, score_bp, band, blocked, others_bp, open_gates, counts, model, computed_at, scope_bp,
+              expired_bp, work_bp)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM (SELECT * FROM tender_readiness_snapshot WHERE tender_id = ?1
+                                ORDER BY snapshot_id DESC LIMIT 1)
+                 WHERE score_bp = ?2 AND band = ?3 AND blocked = ?4 AND others_bp IS ?5 AND open_gates IS ?6
+                   AND counts IS ?7 AND model = ?8)",
+            row,
+        )
+        .map_err(db("append a tender readiness snapshot"))?;
     }
     if readiness.is_ready() {
         conn.execute(

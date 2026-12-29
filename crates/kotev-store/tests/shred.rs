@@ -69,6 +69,7 @@ fn keep_a_page(store: &Store, world: &World, fold: &Fold) -> PortResult<()> {
         upload: false,
         fold,
         readiness: &common::Rail.compute(&fold.state, now()),
+        change: None,
         audit: &[],
         held_at: now(),
         pages: Some(TenderPages {
@@ -292,6 +293,7 @@ fn a_tombstoned_work_pack_refuses_new_events_at_the_store_itself() {
         upload: false,
         fold: &fold,
         readiness: &readiness,
+        change: None,
         audit: &[],
         held_at: now(),
         pages: None,

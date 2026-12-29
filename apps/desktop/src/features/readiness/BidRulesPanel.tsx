@@ -192,7 +192,7 @@ export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: Au
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const { role } = useSession();
-  const { score, others_basis_points, rule, ready, blocked } = desk.readiness;
+  const { score, others_basis_points, rule, grade, blocked, open_critical, close_call } = desk.readiness;
   const { components, not_in_tender, changes, from_last_bid } = desk.rules;
   const shown = (basisPoints: number | null | undefined) =>
     basisPoints == null ? t("band.unscored") : formatPercent(basisPoints, lng);
@@ -201,7 +201,7 @@ export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: Au
   const canChange = role === "authority" && (status === "draft" || status === "open" || status === "with_authority");
   const [icon, tone] = blocked
     ? [BlockedIcon, "text-nogo bg-nogo-wash border-nogo"]
-    : ready
+    : grade
       ? [GoIcon, "text-go bg-go-wash border-go"]
       : [AlertIcon, "text-mid bg-mid-wash border-mid"];
   return (
@@ -209,7 +209,7 @@ export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: Au
       title={t("readiness.rules.title")}
       headerAction={
         <Chip wrap look={{ icon, className: tone }}>
-          {t(ready ? "readiness.rules.ready" : "readiness.rules.notReady")}
+          {grade ? t("readiness.rules.ready", { grade: t(`grade.${grade}`) }) : t("readiness.rules.notReady")}
         </Chip>
       }
     >
@@ -236,6 +236,18 @@ export function BidRulesPanel({ tenderId, desk }: { tenderId: TenderId; desk: Au
           </div>
         ))}
       </dl>
+      {open_critical > 0 && (
+        <p className="flex max-w-[var(--prose-measure)] items-start gap-2 font-medium text-mid text-sm">
+          <AlertIcon />
+          {t("readiness.rules.openCritical", { count: open_critical, n: formatCount(open_critical, lng) })}
+        </p>
+      )}
+      {close_call && (
+        <p className="flex max-w-[var(--prose-measure)] items-start gap-2 text-mid text-sm">
+          <AlertIcon />
+          {t("readiness.rules.closeCall", { least: formatPercent(rule.at_least_bp, lng) })}
+        </p>
+      )}
       <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">
         {components.length === 0
           ? t("readiness.rules.noComponents")

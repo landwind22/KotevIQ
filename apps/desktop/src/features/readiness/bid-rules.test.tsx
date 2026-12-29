@@ -239,6 +239,7 @@ describe("The rules of a bid", () => {
     world.finalPolish.blocked = false;
     world.finalPolish.open_gates = 0;
     world.finalPolish.overall_band = "go";
+    world.finalPolish.grade = "good";
     await renderApp({ path: POLISH, world });
     expect(screen.getByText(/^No requirement that KotevIQ read from this tender names Bid bond\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve & Release bid" })).toHaveProperty("disabled", false);

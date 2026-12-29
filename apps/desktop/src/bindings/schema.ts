@@ -49,13 +49,17 @@ const Weight = z.int().min(1);
 const DisplayName = NonEmptyText.refine((s) => !/[/\\]/.test(s), "a display name is never a path");
 
 export const Band = z.enum(["no_go", "intermediate", "go"]);
-const Score = z.enum(["zero", "half", "full"]);
+const Score = z.enum(["zero", "quarter", "half", "full"]);
+export type Score = z.infer<typeof Score>;
 const ScoreReason = z.enum([
   "met_with_evidence",
   "met_by_authority_reason",
+  "met_without_need_of_evidence",
   "met_but_evidence_expired",
   "met_without_evidence",
   "partly_met",
+  "partly_met_but_evidence_expired",
+  "partly_met_without_evidence",
   "not_met",
   "not_found",
   "not_answered_yet",
@@ -177,6 +181,25 @@ const GateRuling = z.strictObject({
   ruled_at: UtcMillis,
 });
 
+/** How one requirement enters the score (FR-40, ADR-0082). */
+const Counting = z.strictObject({
+  importance: z.enum(["normal", "important", "critical"]),
+  needs_document: z.boolean(),
+  /** One that does not apply to this bid leaves the score and the gates. */
+  applies: z.boolean(),
+});
+export type Counting = z.infer<typeof Counting>;
+
+const CountingRuling = z.strictObject({
+  counting: Counting,
+  reason: NonEmptyText,
+  ruled_by: KeyId,
+  by_authority: z.boolean(),
+  /** The clause got new words, or turned into a mandatory gate, after this was said. */
+  importance_only: z.boolean(),
+  ruled_at: UtcMillis,
+});
+
 const Requirement = z.strictObject({
   req_id: ReqId,
   doc_id: DocId,
@@ -196,6 +219,8 @@ const Requirement = z.strictObject({
   listed_as: NonEmptyText.nullable(),
   /** Stands above the two facts before it. */
   gate_ruling: GateRuling.nullable(),
+  /** One of the Bid Manager does not take a gate out of the count. */
+  counting_ruling: CountingRuling.nullable(),
   condition: z.string().nullable(),
   weight: Weight,
   confidence: Confidence.nullable(),
@@ -290,11 +315,33 @@ const ScoreLine = z.strictObject({
   weight: Weight,
   score: Score,
   reason: ScoreReason,
+  is_gate: z.boolean(),
+  needs_document: z.boolean(),
   blocks_gate: z.boolean(),
 });
 
+/** The weight of a critical requirement. At zero it holds the bid, as an open gate does. */
+export const CRITICAL_WEIGHT = 3_000;
+export const isOpenCritical = (line: Pick<z.infer<typeof ScoreLine>, "is_gate" | "score" | "weight">): boolean =>
+  !line.is_gate && line.score === "zero" && line.weight >= CRITICAL_WEIGHT;
+
+/** How many requirements stand where. `with_document` and `document_missing` count those that need one. */
+const ItemCounts = z.strictObject({
+  answered: z.int().min(0),
+  partly_answered: z.int().min(0),
+  unanswered: z.int().min(0),
+  with_document: z.int().min(0),
+  document_missing: z.int().min(0),
+  not_applicable: z.int().min(0),
+});
+export type ItemCounts = z.infer<typeof ItemCounts>;
+
 /** NO-GO ends here, in basis points. */
 export const INTERMEDIATE_BP = 6_000;
+/** From here a bid that may go out is one that the organisation prefers to send, and not only a good one. */
+export const PREFERRED_BP = 9_000;
+const Grade = z.enum(["good", "preferred"]);
+export type Grade = z.infer<typeof Grade>;
 
 /**
  * When a bid may be released, next to every mandatory gate being closed: `overall` is one score over everything that
@@ -316,6 +363,7 @@ const SectionReadinessWire = z.strictObject({
   others_basis_points: BasisPoints.nullable(),
   band: Band.nullable(),
   gate_open: z.int().min(0),
+  counts: ItemCounts,
   lines: z.array(ScoreLine),
 });
 
@@ -325,7 +373,13 @@ const TenderReadinessWire = z.strictObject({
   band: Band.nullable(),
   blocked: z.boolean(),
   open_doubts: z.int().min(0),
+  open_critical: z.int().min(0),
   ready: z.boolean(),
+  /** None as long as the bid may not be released. */
+  grade: Grade.nullable(),
+  /** The score is within two points of the least one, so a single judgement can decide. */
+  close_call: z.boolean(),
+  counts: ItemCounts,
   sections: z.array(SectionReadinessWire),
   computed_at: UtcMillis,
   rule: ReleaseRule,
@@ -359,13 +413,28 @@ function checkedSection(s: z.infer<typeof SectionReadinessWire>, rule: ReleaseRu
   const score = scored(s, rule);
   if (score === "inconsistent") return { refusal: "section band disagrees with its score" };
   if (s.gate_open !== s.lines.filter((l) => l.blocks_gate).length) return { refusal: "open gates disagree with lines" };
-  const { section_id, others_basis_points, gate_open, lines } = s;
-  return { section: { section_id, score, others_basis_points, gate_open, lines } };
+  const { section_id, others_basis_points, gate_open, counts, lines } = s;
+  return { section: { section_id, score, others_basis_points, gate_open, counts, lines } };
 }
 
 function refuse(ctx: z.RefinementCtx, input: unknown, message: string): never {
   ctx.issues.push({ code: "custom", message, input });
   return z.NEVER;
+}
+
+interface Holds {
+  blocked: boolean;
+  open_doubts: number;
+  open_critical: number;
+}
+const mayGoOut = (holds: Holds, band: BandName | null): boolean =>
+  !holds.blocked && holds.open_doubts === 0 && holds.open_critical === 0 && band === "go";
+
+/** The grade of a bid, by the score that its rule asks for. */
+export function gradeOf(ready: boolean, all: number | null, others: number | null, rule: ReleaseRule): Grade | null {
+  if (!ready) return null;
+  const deciding = rule.kind === "overall" ? (all ?? 0) : (others ?? 10_000);
+  return deciding >= PREFERRED_BP ? "preferred" : "good";
 }
 
 const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
@@ -380,11 +449,17 @@ const TenderReadiness = TenderReadinessWire.transform((raw, ctx) => {
   if (raw.blocked !== raw.sections.some((s) => s.gate_open > 0)) {
     return refuse(ctx, raw, "blocked disagrees with open gates");
   }
-  if (raw.ready !== (!raw.blocked && raw.open_doubts === 0 && raw.band === "go")) {
-    return refuse(ctx, raw, "ready disagrees with the gates, the doubts and the band");
+  if (raw.open_critical !== raw.sections.flatMap((s) => s.lines).filter(isOpenCritical).length) {
+    return refuse(ctx, raw, "open critical requirements disagree with lines");
   }
-  const { others_basis_points, blocked, open_doubts, ready, computed_at, rule } = raw;
-  return { score: overall, others_basis_points, blocked, open_doubts, ready, sections, computed_at, rule };
+  if (raw.ready !== mayGoOut(raw, raw.band)) {
+    return refuse(ctx, raw, "ready disagrees with the gates, the doubts, the critical requirements and the band");
+  }
+  if (raw.grade !== gradeOf(raw.ready, raw.basis_points, raw.others_basis_points, raw.rule)) {
+    return refuse(ctx, raw, "grade disagrees with ready and the score");
+  }
+  const { basis_points: _all, band: _band, sections: _wire, ...kept } = raw;
+  return { ...kept, score: overall, sections };
 });
 
 // Material offered for a requirement. External material (the Reference Library) carries its
@@ -654,6 +729,12 @@ const ReadinessPoint = z.strictObject({
   basis_points: BasisPoints,
   gate_open: z.int().min(0),
   label: NonEmptyText,
+  /** Why the score moved since the point before. The parts add up to the whole move. */
+  change: z.strictObject({ scope_bp: z.int(), expired_bp: z.int(), work_bp: z.int() }).nullable(),
+  /** None for a point from before the app counted them. */
+  counts: ItemCounts.nullable(),
+  /** Which formula made the score. Points of two formulas cannot be compared. */
+  model: z.int().min(1),
 });
 
 const DeadlineChangeView = z.strictObject({
@@ -833,6 +914,7 @@ const TracedWhat = z.discriminatedUnion("kind", [
   /** `was_requested`: the lead had asked for the document by then. */
   z.strictObject({ kind: z.literal("item_waived"), brief: NonEmptyText, was_requested: z.boolean() }),
   z.strictObject({ kind: z.literal("gate_set"), was_gate: z.boolean(), is_gate: z.boolean() }),
+  z.strictObject({ kind: z.literal("counting_set"), from: Counting, to: Counting }),
   z.strictObject({ kind: z.literal("moved"), to: Department, dropped: RequirementStatus }),
   z.strictObject({ kind: z.literal("reading_corrected"), to: NonEmptyText, was: Binding, binding: Binding }),
   z.strictObject({ kind: z.literal("reading_struck") }),
@@ -920,11 +1002,13 @@ export const FinalPolish = z
     blocked: z.boolean(),
     open_gates: z.int().min(0),
     open_doubts: z.int().min(0),
+    open_critical: z.int().min(0),
     overall_basis_points: BasisPoints.nullable(),
     others_basis_points: BasisPoints.nullable(),
     overall_band: Band.nullable(),
     /** Whether the bid may be released. */
     ready: z.boolean(),
+    grade: Grade.nullable(),
     rule: ReleaseRule,
     /** The components on the list of the bid that no clause of the tender names. */
     not_in_tender: z.array(NonEmptyText),
@@ -945,8 +1029,14 @@ export const FinalPolish = z
     if ((view.overall_basis_points === null) !== (view.overall_band === null)) {
       ctx.addIssue({ code: "custom", message: "overall_basis_points and overall_band must both be present or null" });
     }
-    if (view.ready !== (!view.blocked && view.open_doubts === 0 && view.overall_band === "go")) {
-      ctx.addIssue({ code: "custom", message: "ready must match the gates, the doubts and the band" });
+    if (view.ready !== mayGoOut(view, view.overall_band)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "ready must match the gates, the doubts, the critical ones and the band",
+      });
+    }
+    if (view.grade !== gradeOf(view.ready, view.overall_basis_points, view.others_basis_points, view.rule)) {
+      ctx.addIssue({ code: "custom", message: "grade must match ready and the score" });
     }
   });
 

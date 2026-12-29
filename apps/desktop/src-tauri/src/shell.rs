@@ -12,7 +12,7 @@ use kotev_domain::ids::{
 use kotev_domain::learning::LossReason;
 use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::tender::{
-    AiOutput, Binding, DoubtKind, EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex,
+    AiOutput, Binding, Counting, DoubtKind, EvidenceForm, NonEmptyText, PageNo, RequirementStatus, Sha256Hex,
 };
 use kotev_domain::time::PlainDate;
 use kotev_domain::time::UtcMillis;
@@ -103,6 +103,11 @@ struct WireReply(#[specta(type = specta_typescript::Unknown)] Value);
 #[derive(Deserialize, specta::Type)]
 #[serde(transparent)]
 struct WireMillis(#[specta(type = specta_typescript::Number)] i64);
+
+/// How a requirement counts, as the window sends it.
+#[derive(Deserialize, specta::Type)]
+#[serde(transparent)]
+struct WireCounting(#[specta(type = specta_typescript::Unknown)] Counting);
 
 /// The Alerts form's route fields. Specta accepts at most ten command arguments, so the
 /// route fields travel as one object named `routes`.
@@ -956,6 +961,20 @@ async fn rule_on_gate(
     on_core(core, move |app| app.rule_on_gate(tender_id, req_id, is_gate, reason)).await
 }
 
+#[tauri::command]
+async fn rule_on_counting(
+    core: State<'_, Core>,
+    tender_id: String,
+    req_id: String,
+    counting: WireCounting,
+    reason: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let req_id: ReqId = parse(&req_id)?;
+    let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.rule_on_counting(tender_id, req_id, counting.0, reason)).await
+}
+
 /// Without `accepted_at` the doubt is about the requirement as it was read, and with it about the text of the last
 /// release that was accepted at that moment.
 #[tauri::command]
@@ -1717,6 +1736,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         override_requirement,
         set_bid_rules,
         rule_on_gate,
+        rule_on_counting,
         raise_doubt,
         settle_doubt,
         rate_heritage_match,
@@ -1924,6 +1944,7 @@ mod tests {
             "set_milestone",
             "set_bid_rules",
             "rule_on_gate",
+            "rule_on_counting",
             "raise_doubt",
             "settle_doubt",
             "draft_suggestion",

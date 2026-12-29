@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 
 use kotev_domain::event::{
-    ApprovalReleased, BidRulesSet, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded, DoubtRaised,
-    DoubtSettled, EventBody, GateRuled, HandOver, ImportedForPolish, KeyEpochRotated, ManifestEntry, ManifestPublished,
-    MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived, NewRequirement,
-    OutcomeRecorded, RecordedEvent, RequirementOverridden, RequirementReassigned, RequirementsExtracted, ReviewDecided,
-    SectionReassigned, SectionSeed, SectionVersionPublished, ShredConfirmed, ShredReason, Superseded, TakeOver,
-    TenderCreated, TenderShredRequested, TenderSubmitted,
+    ApprovalReleased, BidRulesSet, CountingRuled, CriticalFlagSet, DeadlineChanged, DeadlineConfirmed, DocumentAdded,
+    DoubtRaised, DoubtSettled, EventBody, GateRuled, HandOver, ImportedForPolish, KeyEpochRotated, ManifestEntry,
+    ManifestPublished, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved, MissingItemWaived,
+    NewRequirement, OutcomeRecorded, RecordedEvent, RequirementOverridden, RequirementReassigned,
+    RequirementsExtracted, ReviewDecided, SectionReassigned, SectionSeed, SectionVersionPublished, ShredConfirmed,
+    ShredReason, Superseded, TakeOver, TenderCreated, TenderShredRequested, TenderSubmitted,
 };
 use kotev_domain::fold::Fold;
 use kotev_domain::gates::MandatoryComponents;
@@ -25,9 +25,9 @@ use kotev_domain::readiness::{ReleaseRule, Threshold};
 use kotev_domain::state::{Author, Place, TenderState};
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{
-    AiOutput, Binding, Confidence, DocKind, DoubtKind, DoubtOutcome, LeadDraft, LeadInput, Outcome, OutputFile,
-    OutputKind, PageNo, ReadabilityReport, RequirementKind, RequirementStatus, ReviewDecision, Supersession,
-    TenderStatus, Weight,
+    AiOutput, Binding, Confidence, Counting, DocKind, DoubtKind, DoubtOutcome, Importance, LeadDraft, LeadInput,
+    Outcome, OutputFile, OutputKind, PageNo, ReadabilityReport, RequirementKind, RequirementStatus, ReviewDecision,
+    Score, Supersession, TenderStatus, Weight,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_testkit::fixtures::{self, event, evidence, id, sha, text, ts, tz};
@@ -247,6 +247,11 @@ fn set_up() -> impl Strategy<Value = EventBody> {
         (req(), any::<bool>()).prop_map(|(req_id, is_gate)| {
             EventBody::GateRuled(GateRuled { req_id, is_gate, reason: text("The buyer said so") })
         }),
+        (req(), 0usize..3, any::<bool>(), any::<bool>()).prop_map(|(req_id, level, needs_document, applies)| {
+            let importance = [Importance::Normal, Importance::Important, Importance::Critical][level];
+            let counting = Counting { importance, needs_document, applies };
+            EventBody::CountingRuled(CountingRuled { req_id, counting, reason: text("Read with the lead") })
+        }),
         (doubt_id(), req(), any::<bool>(), 0usize..4).prop_map(|(doubt_id, req_id, reading, kind)| {
             let kinds = [DoubtKind::NotInSource, DoubtKind::WrongWords, DoubtKind::WrongMeaning, DoubtKind::WeakSource];
             let about = if reading {
@@ -425,9 +430,14 @@ fn assert_invariants(state: &TenderState) -> Result<(), TestCaseError> {
     prop_assert!(tender.status < TenderStatus::Closed || tender.closed_at.is_some(), "C-15");
     prop_assert_eq!(tender.status == TenderStatus::WithAuthority, state.round_in_progress.is_some());
 
+    let today = fixtures::date("2027-01-11");
     for req in state.requirements.values() {
         let supported = req.override_reason.is_some() || !req.evidence.is_empty();
-        prop_assert!(req.status != RequirementStatus::Met || supported, "C-04: met with nothing behind it");
+        let is_full = req.score(today) == Score::Full;
+        prop_assert!(!is_full || supported || !req.counting().needs_document, "C-04: full with nothing behind it");
+        let is_closed = req.is_gate() && req.is_live() && !req.blocks_gate(today);
+        let is_eased = req.counting_ruling.as_ref().is_some_and(|ruling| ruling.by_authority);
+        prop_assert!(!is_closed || supported || is_eased, "C-10: a gate closed that only the Authority can ease");
         prop_assert!(state.sections.contains_key(&req.section_id));
         prop_assert!(state.documents.contains_key(&req.doc_id));
     }
@@ -526,6 +536,7 @@ fn the_random_sequences_get_every_event_type_accepted() {
         "SectionReassigned",
         "BidRulesSet",
         "GateRuled",
+        "CountingRuled",
         "DoubtRaised",
         "DoubtSettled",
         "DeadlineConfirmed",

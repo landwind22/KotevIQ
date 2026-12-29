@@ -18,6 +18,7 @@ import {
   ChosenFile,
   type CodeSymbols,
   CommandError,
+  type Counting,
   type DatasetKind,
   type Department,
   DiagnosticLog,
@@ -263,6 +264,12 @@ export interface Api {
     components: readonly string[];
   }): Promise<AuthorityDesk>;
   ruleOnGate(args: { tenderId: TenderId; reqId: ReqId; isGate: boolean; reason: string }): Promise<AuthorityDesk>;
+  ruleOnCounting(args: {
+    tenderId: TenderId;
+    reqId: ReqId;
+    counting: Counting;
+    reason: string;
+  }): Promise<AuthorityDesk>;
   /** `acceptedAt` names a text of the last release; without it the doubt is about the requirement as it was read. */
   raiseDoubt(args: {
     tenderId: TenderId;
@@ -552,6 +559,7 @@ export function createApi(raw: Transport): Api {
     ingestTenderFile: (args) => call(transport, IngestResult, "ingest_tender_file", args),
     setBidRules: (args) => call(transport, AuthorityDesk, "set_bid_rules", args),
     ruleOnGate: (args) => call(transport, AuthorityDesk, "rule_on_gate", args),
+    ruleOnCounting: (args) => call(transport, AuthorityDesk, "rule_on_counting", args),
     raiseDoubt: (args) => call(transport, AuthorityDesk, "raise_doubt", args),
     settleDoubt: (args) => call(transport, AuthorityDesk, "settle_doubt", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),

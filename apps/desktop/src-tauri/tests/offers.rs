@@ -25,7 +25,9 @@ use kotev_desktop::{App, ErrorCode};
 use kotev_domain::event::{DocumentAdded, EventBody, OutcomeRecorded};
 use kotev_domain::ids::{DeviceId, ReqId, WorkpackId};
 use kotev_domain::org::KeyRing;
-use kotev_domain::tender::{AiOutput, Binding, DocKind, DoubtKind, Outcome, ReadabilityReport, Sha256Hex};
+use kotev_domain::tender::{
+    AiOutput, Binding, Counting, DocKind, DoubtKind, Importance, Outcome, ReadabilityReport, Sha256Hex,
+};
 use kotev_store::Offer;
 use kotev_testkit::fixtures::{id, text, ts};
 use serde_json::{Value, json};
@@ -217,6 +219,15 @@ fn fr_110_only_a_passage_that_can_prove_something_is_offered_and_only_until_the_
     let view = bid_manager.offer_passage(wp, req_id, &own.content_hash, &own.passage_hash, None).unwrap();
     assert_eq!((view.offers[0].ownership, view.offers[0].note.as_ref()), ("ours", None));
     assert_eq!(offers(team.authority.app(), wp)[0].ownership, "ours");
+
+    // Nobody looks for a passage for what is no part of the bid.
+    for applies in [false, true] {
+        let counting = Counting { importance: Importance::Normal, needs_document: true, applies };
+        team.authority.app().rule_on_counting(wp, req_id, counting, text("The buyer answered question 7")).unwrap();
+        team.sync_all();
+        assert_eq!(offers(team.authority.app(), wp)[0].stands, applies);
+        assert!(applies || refused(own, req_id) == ErrorCode::NotFound);
+    }
 
     answer(&team.hse_lead, wp, hse_section(), "HSE-TEXT", &[]);
     answer(&team.finance_lead, wp, finance_section(), "FINANCE-TEXT", &[]);

@@ -37,6 +37,16 @@ describe("the isolation hook", () => {
       expect(hook({ cmd: "my_section", payload }).cmd).toBe("refused_by_isolation");
     }
     expect(hook({ cmd: "open_source", payload: { docId, page: 0 } }).cmd).toBe("refused_by_isolation");
+    const counting = { importance: "critical", needs_document: true, applies: true };
+    for (const wrong of [
+      null,
+      { ...counting, importance: "vital" },
+      { ...counting, applies: "no" },
+      { ...counting, x: 1 },
+    ]) {
+      const ruling = { tenderId, reqId: docId, counting: wrong, reason: "Clause 4 says so" };
+      expect(hook({ cmd: "rule_on_counting", payload: ruling }).cmd).toBe("refused_by_isolation");
+    }
     expect(hook({ cmd: "open_source", payload: { docId: tenderId, page: 3 } }).cmd).toBe("refused_by_isolation");
     expect(
       hook({
@@ -248,6 +258,15 @@ describe("the isolation hook", () => {
         payload: { tenderId, rule: "others", leastBp: 8_000, components: ["Bid bond; caution"] },
       },
       { cmd: "rule_on_gate", payload: { tenderId, reqId: docId, isGate: false, reason: "The buyer waived it" } },
+      {
+        cmd: "rule_on_counting",
+        payload: {
+          tenderId,
+          reqId: docId,
+          counting: { importance: "critical", needs_document: true, applies: true },
+          reason: "Clause 4 says so",
+        },
+      },
       {
         cmd: "raise_doubt",
         payload: { tenderId, reqId: docId, acceptedAt: null, kind: "wrong_words", note: "The page says 14 days" },

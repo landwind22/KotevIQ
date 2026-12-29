@@ -112,6 +112,7 @@ fn c_14_the_audit_chain_verifies_after_many_appends_and_commits() {
             upload: true,
             fold: &fold,
             readiness: &readiness,
+            change: None,
             audit: &[entry(300), entry(301)],
             held_at: ts("2027-02-01T12:00:00Z"),
             pages: None,

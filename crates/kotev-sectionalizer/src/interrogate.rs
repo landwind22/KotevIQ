@@ -86,7 +86,9 @@ fn from_requirement(req: &Requirement, today: PlainDate, match_confidence: Confi
     let status = match (req.status, req.score(today)) {
         (RequirementStatus::NotFound, _) => AnswerStatus::NotFound,
         (_, Score::Full) => AnswerStatus::Met,
-        (_, Score::Half) => AnswerStatus::PartlyMet,
+        // Every document has run out. The tender asks for one that holds, so half a score is no "partly met" here.
+        (RequirementStatus::Met, _) if !req.evidence.is_empty() => AnswerStatus::NotMet,
+        (_, Score::Half | Score::Quarter) => AnswerStatus::PartlyMet,
         (_, Score::Zero) => AnswerStatus::NotMet,
     };
     Answer {

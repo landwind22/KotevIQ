@@ -1,5 +1,11 @@
-import { counts } from "../../bindings/gates";
-import type { AuthorityDesk, KeyHolder, Requirement } from "../../bindings/schema";
+import { counts, QUARTERS } from "../../bindings/gates";
+import {
+  type AuthorityDesk,
+  isOpenCritical,
+  type KeyHolder,
+  type Requirement,
+  type Score,
+} from "../../bindings/schema";
 import { type OpenItem, openItems } from "../../shared/missing-items";
 
 type BucketItem =
@@ -8,7 +14,7 @@ type BucketItem =
       key: string;
       item: OpenItem;
       requirement: Requirement | undefined;
-      /** The core marked this item's requirement as an open mandatory gate. */
+      /** The requirement of this item keeps the bid from going out: an open gate, or a critical one at zero. */
       blocker: boolean;
       scoreImpactBp: number;
     }
@@ -33,21 +39,18 @@ function byUrgency(a: BucketItem, b: BucketItem): number {
   return b.scoreImpactBp - a.scoreImpactBp;
 }
 
-function marginalImpactBp(
-  req: Requirement | undefined,
-  currentScore: "zero" | "half" | "full" | undefined,
-  totalWeight: number,
-): number {
+function marginalImpactBp(req: Requirement | undefined, currentScore: Score | undefined, totalWeight: number): number {
   if (!req || !counts(req) || totalWeight <= 0) return 0;
-  const missingHalf = currentScore === "full" ? 0 : currentScore === "half" ? 1 : 2;
-  if (missingHalf === 0) return 0;
-  return Math.min(10_000, Math.floor((missingHalf * req.weight * 10_000) / (totalWeight * 2)));
+  const missing = QUARTERS.full - QUARTERS[currentScore ?? "zero"];
+  return Math.min(10_000, Math.floor((missing * req.weight * 10_000) / (totalWeight * QUARTERS.full)));
 }
 
 /** What is still missing or unmet, grouped by owner, stoppers first (FR-33; mirrors kotev_readiness::action_bucket). */
 export function actionBucket(desk: AuthorityDesk): OwnerGroup[] {
   const blocking = new Set(
-    desk.readiness.sections.flatMap((s) => s.lines.filter((l) => l.blocks_gate).map((l) => l.req_id)),
+    desk.readiness.sections.flatMap((s) =>
+      s.lines.filter((l) => l.blocks_gate || isOpenCritical(l)).map((l) => l.req_id),
+    ),
   );
   const lineScore = new Map(desk.readiness.sections.flatMap((s) => s.lines.map((l) => [l.req_id, l.score] as const)));
   const totalWeight = desk.requirements

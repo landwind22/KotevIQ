@@ -62,7 +62,7 @@ describe("the bindings contract", () => {
     await expect(api.session()).resolves.toMatchObject({ role: "department_lead" });
     await expect(api.syncStatus()).resolves.toMatchObject({ online: true });
     const desk = await apiFor(sampleWorld()).authorityDesk({ tenderId });
-    expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 6470, band: "go" } });
+    expect(desk.readiness).toMatchObject({ blocked: true, score: { basis_points: 7058, band: "go" } });
     await expect(api.mySection({ tenderId, sectionId: null })).resolves.toMatchObject({
       section: { department: "hse" },
     });
@@ -82,14 +82,18 @@ describe("the bindings contract", () => {
     const world = sampleWorld();
     world.desk.readiness.ready = true;
     const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
-    expect(error.issues.map((i) => i.message)).toEqual(["ready disagrees with the gates, the doubts and the band"]);
+    expect(error.issues.map((i) => i.message)).toEqual([
+      "ready disagrees with the gates, the doubts, the critical requirements and the band",
+    ]);
   });
 
   it("fr_107_refuses_a_bid_that_is_ready_with_an_open_flag_on_the_work_of_the_ai", async () => {
     const { world } = buildScenarioWorld("ready_go", "authority");
     world.desk.readiness.open_doubts = 1;
     const error = await refusal(apiFor(world).authorityDesk({ tenderId }));
-    expect(error.issues.map((i) => i.message)).toEqual(["ready disagrees with the gates, the doubts and the band"]);
+    expect(error.issues.map((i) => i.message)).toEqual([
+      "ready disagrees with the gates, the doubts, the critical requirements and the band",
+    ]);
   });
 
   it("fr_40_refuses_a_band_without_a_score", async () => {

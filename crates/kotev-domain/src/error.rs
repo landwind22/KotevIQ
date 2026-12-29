@@ -59,8 +59,6 @@ pub enum DomainError {
     Superseded,
     #[error("only an addendum supersedes or withdraws a requirement (C-16)")]
     AddendumRequired,
-    #[error("a requirement is met only with unexpired evidence or a logged Authority reason (C-04)")]
-    MetWithoutEvidence,
     #[error("a manifest may set only a working status")]
     StatusNotAllowed,
     #[error("section versions are numbered strictly in order (C-08)")]

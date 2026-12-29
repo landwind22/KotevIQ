@@ -37,8 +37,8 @@ use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::readiness::Band;
 use kotev_domain::state::TenderState;
-use kotev_domain::tender::{Channel, MissingItem, TenderStatus};
-use kotev_domain::time::{Deadline, TzName, UtcMillis};
+use kotev_domain::tender::{Channel, MissingItem, Requirement, TenderStatus};
+use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
 use kotev_notify::email::{SmtpConfig, SmtpRoute, SmtpSecurity};
 use kotev_notify::ics::{CalendarRequest, MilestoneEntry, calendar as render_ics};
 use kotev_notify::modem::ModemRoute;
@@ -47,7 +47,7 @@ use kotev_notify::sms_gateway::SmsGatewayRoute;
 use kotev_readiness::Rail;
 use kotev_store::{
     InAppAlert, LoggedAttempt, NewReminder, ReminderAttempt, ReminderRow, ReminderSlot, StagedKind, StagedTrigger,
-    StoredNotificationAddress,
+    StoredNotificationAddress, TenderReadinessPoint,
 };
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
@@ -107,6 +107,16 @@ fn missing_items_due<'a>(
     state.open_items().map(|item| (format!("N-09/{}/{}/{due}", item.item_id, item.owner_key_id), item)).collect()
 }
 
+/// The key of the N-20 alert about each document of the bid that runs out. The bid can stop asking for one: its clause got
+/// new words or does not apply, or another document took its place.
+fn expiring_documents(state: &TenderState) -> BTreeMap<String, (&Requirement, PlainDate)> {
+    let asked = state.requirements.values().filter(|req| req.asks_for_document());
+    asked
+        .flat_map(|req| req.evidence.iter().filter_map(move |document| Some((req, document.expires_on?))))
+        .map(|(req, expires_on)| (format!("N-20/{}/{expires_on}", req.req_id), (req, expires_on)))
+        .collect()
+}
+
 /// No route is configured for the row's channel, or no address for its recipient.
 pub const NO_ROUTE: PortError = PortError::new(PortErrorKind::NotFound, "no route or address for this channel");
 
@@ -144,6 +154,13 @@ pub(crate) fn department_words(department: Department) -> &'static str {
         Department::CoreTechnical => "Core Technical",
         Department::LegalHrNationalContent => "Legal, HR and National Content",
     }
+}
+
+/// The last two saved scores when their bands differ. Nobody worked on a bid whose band moved because another formula
+/// counts it (ADR-0082).
+fn last_verdict_change(points: &[TenderReadinessPoint]) -> Option<(&TenderReadinessPoint, &TenderReadinessPoint)> {
+    let [.., previous, latest] = points else { return None };
+    (previous.model == latest.model && previous.band != latest.band).then_some((previous, latest))
 }
 
 fn band_words(band: Band) -> &'static str {
@@ -484,13 +501,19 @@ impl App {
     }
 
     /// The in-app alerts of one tender after a fresh look at it. An N-09 leaves the list as soon as it is no longer
-    /// true: the item is closed, it has another owner, or the deadline moved.
+    /// true: the item is closed, it has another owner, or the deadline moved. An N-20 leaves it when the bid no longer
+    /// asks for that document.
     pub(crate) fn alerts_that_hold(&self, workpack_id: WorkpackId, state: &TenderState) -> PortResult<Vec<InAppAlert>> {
         let now = self.clock.now();
         let _ = self.evaluate_in_app_alerts(workpack_id, now);
         let missing = active_deadline(state).map_or_default(|deadline| missing_items_due(state, deadline, now));
+        let expiring = expiring_documents(state);
         let mut alerts = self.store.in_app_alerts(Some(workpack_id))?;
-        alerts.retain(|alert| alert.code != "N-09" || missing.contains_key(&alert.dedupe_key));
+        alerts.retain(|alert| match alert.code.as_str() {
+            "N-09" => missing.contains_key(&alert.dedupe_key),
+            "N-20" => expiring.contains_key(&alert.dedupe_key),
+            _ => true,
+        });
         Ok(alerts)
     }
 
@@ -519,31 +542,22 @@ impl App {
         }
         let thirty_days_later =
             UtcMillis::new(now.get().saturating_add(30 * 86_400_000)).map_or(today, |ts| state.today(ts));
-        for req in state.requirements.values() {
-            if !req.is_live() {
+        for (dedupe_key, (req, expires_on)) in expiring_documents(&state) {
+            if expires_on < today || expires_on > thirty_days_later {
                 continue;
             }
-            for ev in &req.evidence {
-                if let Some(exp) = ev.expires_on
-                    && exp >= today
-                    && exp <= thirty_days_later
-                {
-                    let alert = InAppAlert {
-                        alert_id: self.ids.next(),
-                        tender_id: Some(workpack_id),
-                        code: "N-20".to_owned(),
-                        recipient_key: None,
-                        summary: format!(
-                            "Evidence for {} expires on {exp}",
-                            req.clause_ref.as_deref().unwrap_or("requirement")
-                        ),
-                        created_at: now,
-                        acknowledged_at: None,
-                        dedupe_key: format!("N-20/{}/{exp}", req.req_id),
-                    };
-                    added += self.raise_alert(&alert)?;
-                }
-            }
+            let clause = req.clause_ref.as_deref().unwrap_or("requirement");
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-20".to_owned(),
+                recipient_key: None,
+                summary: format!("Evidence for {clause} expires on {expires_on}"),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key,
+            };
+            added += self.raise_alert(&alert)?;
         }
         if let Some(alert) = self.retention_alert(workpack_id, &state, now).map_err(|_| DATA_DIR_UNAVAILABLE)? {
             added += self.raise_alert(&alert)?;
@@ -576,23 +590,19 @@ impl App {
         }
         let readiness = Rail.compute(state, now);
         let snapshots = self.store.tender_readiness_snapshots(workpack_id)?;
-        if snapshots.len() >= 2 {
-            let previous = &snapshots[snapshots.len() - 2];
-            let latest = &snapshots[snapshots.len() - 1];
-            if previous.band != latest.band {
-                let held = if latest.blocked { ", and mandatory gates still hold the bid" } else { "" };
-                let alert = InAppAlert {
-                    alert_id: self.ids.next(),
-                    tender_id: Some(workpack_id),
-                    code: "N-06".to_owned(),
-                    recipient_key: None,
-                    summary: format!("From {} to {}{held}", band_words(previous.band), band_words(latest.band)),
-                    created_at: now,
-                    acknowledged_at: None,
-                    dedupe_key: format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),
-                };
-                added += self.raise_alert(&alert)?;
-            }
+        if let Some((previous, latest)) = last_verdict_change(&snapshots) {
+            let held = if latest.blocked { ", and mandatory gates still hold the bid" } else { "" };
+            let alert = InAppAlert {
+                alert_id: self.ids.next(),
+                tender_id: Some(workpack_id),
+                code: "N-06".to_owned(),
+                recipient_key: None,
+                summary: format!("From {} to {}{held}", band_words(previous.band), band_words(latest.band)),
+                created_at: now,
+                acknowledged_at: None,
+                dedupe_key: format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),
+            };
+            added += self.raise_alert(&alert)?;
         }
         if readiness.blocked {
             let alert = InAppAlert {
@@ -2150,11 +2160,32 @@ pub(crate) fn run_headless() -> ExitCode {
     }
 }
 
-// The XDG folder is a Unix rule, and "/data/ama" is not an absolute path on Windows.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn n_06_a_band_that_another_formula_moved_is_no_news() {
+        let point = |band, model| TenderReadinessPoint {
+            score_bp: 8_300,
+            band,
+            blocked: false,
+            others_bp: Some(8_300),
+            open_gates: Some(0),
+            model,
+            counts: None,
+            change: None,
+            computed_at: UtcMillis::new(0).unwrap(),
+        };
+        let moved = |points: &[TenderReadinessPoint]| last_verdict_change(points).is_some();
+        assert!(moved(&[point(Band::Go, 2), point(Band::Intermediate, 2)]));
+        assert!(!moved(&[point(Band::Go, 1), point(Band::Intermediate, 2)]));
+        assert!(!moved(&[point(Band::Go, 2), point(Band::Go, 2)]));
+        assert!(!moved(&[point(Band::Go, 2)]));
+    }
+
+    // The XDG folder is a Unix rule, and "/data/ama" is not an absolute path on Windows.
+    #[cfg(unix)]
     #[test]
     fn the_xdg_data_folder_is_kotev_iq_in_xdg_data_home_or_else_in_home_local_share() {
         let dir = |data_home: Option<&str>, home: Option<&str>| {

@@ -119,6 +119,7 @@ function addFinanceRequirements(world: MemoryWorld, docId: string, bidBondMet: b
       read_before: [],
       listed_as: null,
       gate_ruling: null,
+      counting_ruling: null,
       condition: null,
       weight: 2000,
       confidence: "high",
@@ -152,6 +153,7 @@ function addFinanceRequirements(world: MemoryWorld, docId: string, bidBondMet: b
       read_before: [],
       listed_as: null,
       gate_ruling: null,
+      counting_ruling: null,
       condition: null,
       weight: 1000,
       confidence: "high",
@@ -307,13 +309,25 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
   });
   world.desk.readiness.computed_at = ms("2027-03-09T20:10:00Z");
   recomputeWorldReadiness(world);
-  world.readinessDetail.trend.push({
-    at: ms("2027-03-09T20:10:00Z"),
-    basis_points: world.desk.readiness.others_basis_points ?? 8333,
-    gate_open: 1,
-    label: "ISO 45001 renewed; NCDMB gate still open",
-  });
+  pushTrend(world, ms("2027-03-09T20:10:00Z"), 1, "ISO 45001 renewed; NCDMB gate still open");
   return { world, now };
+}
+
+/** Adds the score of now, or one of an earlier day, as work of the team since the last point. */
+function pushTrend(world: MemoryWorld, at: number, gateOpen: number, label: string, score?: number): void {
+  const { trend } = world.readinessDetail;
+  const { others_basis_points, counts } = world.desk.readiness;
+  const basis_points = score ?? others_basis_points ?? 0;
+  const work_bp = basis_points - (trend.at(-1)?.basis_points ?? 0);
+  trend.push({
+    at,
+    basis_points,
+    gate_open: gateOpen,
+    label,
+    change: { scope_bp: 0, expired_bp: 0, work_bp },
+    counts,
+    model: 2,
+  });
 }
 
 function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
@@ -352,6 +366,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
       read_before: [],
       listed_as: null,
       gate_ruling: null,
+      counting_ruling: null,
       condition: null,
       weight: 2000,
       confidence: "high",
@@ -383,6 +398,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
       read_before: [],
       listed_as: null,
       gate_ruling: null,
+      counting_ruling: null,
       condition: null,
       weight: 1000,
       confidence: "high",
@@ -523,12 +539,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
   });
   world.sync.last_synced_at = ms("2027-03-01T09:45:00Z");
   recomputeWorldReadiness(world);
-  world.readinessDetail.trend.push({
-    at: ms("2027-03-01T09:50:00Z"),
-    basis_points: world.desk.readiness.others_basis_points ?? 8461,
-    gate_open: 1,
-    label: "Addendum 1 absorbed; Finance gate open",
-  });
+  pushTrend(world, ms("2027-03-01T09:50:00Z"), 1, "Addendum 1 absorbed; Finance gate open");
   world.desk.readiness.computed_at = ms("2027-03-01T09:50:00Z");
   return { world, now };
 }
@@ -598,13 +609,11 @@ function buildReadyGoScenario(): { world: MemoryWorld; now: number } {
     return sg;
   });
   traceSample(world);
-  world.readinessDetail.trend.push(
-    { at: ms("2027-03-04T16:00:00Z"), basis_points: 8940, gate_open: 1, label: "HSE & Legal evidence attached" },
-    { at: ms("2027-03-08T11:20:00Z"), basis_points: 10_000, gate_open: 0, label: "All 5 sections published — GO" },
-  );
   world.desk.readiness.computed_at = ms("2027-03-08T11:20:00Z");
   world.sync.last_synced_at = ms("2027-03-08T11:25:00Z");
   recomputeWorldReadiness(world);
+  pushTrend(world, ms("2027-03-04T16:00:00Z"), 1, "HSE & Legal evidence attached", 8940);
+  pushTrend(world, ms("2027-03-08T11:20:00Z"), 0, "All 5 sections published — GO");
   return { world, now };
 }
 

@@ -11,8 +11,8 @@ use common::{
 use kotev_desktop::ErrorCode;
 use kotev_domain::event::{EventBody, ImportedForPolish, ManifestEntry, ManifestPublished, RequirementOverridden};
 use kotev_domain::ids::{ReqId, SectionId, WorkpackId};
-use kotev_domain::readiness::{ReleaseRule, Threshold};
-use kotev_domain::tender::{Requirement, RequirementStatus, TenderStatus};
+use kotev_domain::readiness::{Band, Grade, ReleaseRule, Threshold};
+use kotev_domain::tender::{AiOutput, Counting, DoubtKind, Importance, Requirement, RequirementStatus, TenderStatus};
 use kotev_testkit::fixtures::{evidence, text};
 
 fn overall(basis_points: u16) -> ReleaseRule {
@@ -91,6 +91,9 @@ fn an_15_a_bid_that_only_gates_hold_names_no_day_on_which_it_can_go() {
 
     decide(&team, wp, &["8.1", "8.2"], RequirementStatus::Met);
     assert_eq!(forecast().estimated_days_to_go, Some(0));
+    let plan = clause(&team.authority, wp, "6.2").req_id;
+    authority.raise_doubt(wp, plan, AiOutput::Reading, DoubtKind::WrongMeaning, text("Clause 6.2")).unwrap();
+    assert_eq!(forecast().estimated_days_to_go, None, "an open flag holds the bid, whatever it scores");
 }
 
 #[test]
@@ -154,6 +157,42 @@ fn fr_41_a_gate_by_hand_keeps_who_and_why_and_only_the_authority_takes_one_away(
     let taken = clause(&team.bid_manager, wp, "6.1");
     assert!(!taken.is_gate(), "the ruling stands above the words of the tender");
     assert_eq!(taken.gate_ruling.unwrap().ruled_by, team.authority.key_id);
+}
+
+/// Every gate is closed and the score is high enough, and still the bid stays: one critical answer is missing.
+#[test]
+fn fr_95_a_critical_requirement_that_nobody_met_holds_the_release_on_every_pc() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let ruled = |pc: &Pc, req_id, importance, applies| {
+        let counting = Counting { importance, needs_document: true, applies };
+        pc.app().rule_on_counting(wp, req_id, counting, text("The buyer scores safety first"))
+    };
+    let met = ["6.1", "6.2", "8.1", "8.2"];
+    decide(&team, wp, &met, RequirementStatus::Met);
+    for name in met {
+        ruled(&team.authority, clause(&team.authority, wp, name).req_id, Importance::Critical, true).unwrap();
+    }
+    authority.set_bid_rules(wp, overall(7_000), Vec::new()).unwrap();
+    let statistics = clause(&team.authority, wp, "6.3").req_id;
+    team.sync_all();
+    let lead = ruled(&team.hse_lead, statistics, Importance::Critical, true);
+    assert_eq!(lead.unwrap_err().code, ErrorCode::NotAllowed);
+    let desk = ruled(&team.bid_manager, statistics, Importance::Critical, true).unwrap();
+    assert_eq!((desk.readiness.basis_points, desk.readiness.band), (Some(8_000), Some(Band::Go)));
+    assert_eq!((desk.readiness.open_critical, desk.readiness.ready, desk.readiness.grade), (1, false, None));
+    // The Authority set the status of this one, so a Bid Manager does not take it out.
+    let certificate = clause(&team.authority, wp, "6.1").req_id;
+    let refused = ruled(&team.bid_manager, certificate, Importance::Normal, false).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotAllowed);
+    team.sync_all();
+
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::Refused);
+    let desk = ruled(&team.authority, statistics, Importance::Critical, false).unwrap();
+    assert_eq!((desk.readiness.open_critical, desk.readiness.grade), (0, Some(Grade::Preferred)));
+    assert_eq!(desk.readiness.counts.not_applicable, 1);
+    authority.release_bid(wp).unwrap();
 }
 
 #[test]

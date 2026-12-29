@@ -21,7 +21,7 @@ use kotev_domain::event::{
 use kotev_domain::fold::{Fold, Rejection, Reports, Standing};
 use kotev_domain::ids::{Attestation, DeviceId, EventId, KeyCommitment, WorkpackId};
 use kotev_domain::org::{Actor, Role};
-use kotev_domain::readiness::TenderReadiness;
+use kotev_domain::readiness::{ScoreChange, TenderReadiness, explain_change};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::NonEmptyText;
 use kotev_domain::time::UtcMillis;
@@ -868,11 +868,32 @@ impl WorkPackService {
             upload: false,
             fold: &fold,
             readiness: &readiness,
+            change: self.change_of_score(workpack_id, &fold, (&readiness, &fold))?,
             audit: &[],
             held_at: self.deps.clock.now(),
             pages: None,
         })?;
         Ok(())
+    }
+
+    /// What moved the score since the store last kept one. The state before this commit is read as of that day, so what
+    /// ran out in the meantime shows beside what the team did. That state can be ahead of the saved score, because a commit
+    /// that moves no figure saves none. What lies between the two is work of the team as well.
+    fn change_of_score(
+        &self,
+        workpack_id: WorkpackId,
+        before: &Fold,
+        (readiness, after): (&TenderReadiness, &Fold),
+    ) -> Result<Option<ScoreChange>, AppError> {
+        let Some(saved) = self.deps.store.last_score(workpack_id)? else { return Ok(None) };
+        let rule = before.state.rules.release;
+        let then = self.deps.readiness.compute(&before.state, saved.at);
+        let ahead = rule
+            .deciding(&then.score)
+            .basis_points()
+            .map_or(0, |read_again| i32::from(read_again) - i32::from(rule.deciding_of(saved.all_bp, saved.others_bp)));
+        let change = explain_change((&then, rule), (readiness, after.state.rules.release));
+        Ok(change.map(|change| ScoreChange { work_bp: change.work_bp + ahead, ..change }))
     }
 
     fn readiness_of(&self, fold: &Fold) -> TenderReadiness {
@@ -895,6 +916,7 @@ impl WorkPackService {
             upload: local,
             fold: after,
             readiness: &readiness,
+            change: self.change_of_score(workpack_id, before, (&readiness, after))?,
             audit,
             held_at: self.deps.clock.now(),
             pages,

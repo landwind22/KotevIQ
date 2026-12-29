@@ -25,7 +25,7 @@ use kotev_desktop::{App, ErrorCode};
 use kotev_domain::event::{DocumentAdded, EventBody, TenderCreated};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
 use kotev_domain::org::{Department, Role};
-use kotev_domain::tender::{DocKind, ReadabilityReport, Sha256Hex};
+use kotev_domain::tender::{Counting, DocKind, Importance, ReadabilityReport, Sha256Hex};
 use kotev_testkit::fixtures::{id, text};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -650,6 +650,40 @@ fn uc_08_a_text_for_a_clause_that_an_addendum_replaced_is_not_in_the_bid() {
     let released = authority.release_bid(wp).unwrap();
     assert_eq!(released.suggestions.iter().map(|s| s.state).collect::<Vec<_>>(), ["clause_replaced", "released"]);
     assert_eq!(released_text(authority, wp).matches(ANSWER).count(), 1);
+}
+
+/// Somebody rules that the clause is no part of this bid, after its text was accepted.
+#[test]
+fn uc_08_a_text_for_a_clause_that_does_not_apply_is_not_in_the_bid() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    own_files(&team, &[("iso-45001.txt", CERTIFICATE)]);
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let authority = team.authority.app();
+    let req_id = gate(&team.hse_lead, hse_section());
+    let DraftOutcome::Suggested { suggestion_id } = authority.draft_suggestion(wp, req_id).unwrap().outcome else {
+        panic!("expected a suggestion")
+    };
+    let state = |applies| {
+        let counting = Counting { importance: Importance::Normal, needs_document: true, applies };
+        authority.rule_on_counting(wp, req_id, counting, text("The buyer answered question 7")).unwrap();
+        authority.final_polish(wp).unwrap().suggestions[0].state
+    };
+    assert_eq!(state(false), "clause_replaced");
+    let refused = authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Refused);
+    assert_eq!(authority.draft_suggestion(wp, req_id).unwrap_err().code, ErrorCode::NotFound);
+
+    assert_eq!(state(true), "passed_checks", "it is part of the bid again");
+    authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
+    assert_eq!(state(false), "clause_replaced");
+    make_ready(&team, wp);
+    let released = authority.release_bid(wp).unwrap();
+    assert_eq!(released.suggestions[0].state, "clause_replaced");
+    assert_eq!(released_text(authority, wp).matches(ANSWER).count(), 0);
 }
 
 /// The Word file takes a while, and Final Polish is open in two windows.

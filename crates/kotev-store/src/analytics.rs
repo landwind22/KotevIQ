@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::{Uuid7, WorkpackId};
-use kotev_domain::readiness::Band;
+use kotev_domain::readiness::{Band, ItemCounts, ScoreChange};
 use kotev_domain::time::{PlainDate, UtcMillis};
 use rusqlite::{OptionalExtension, params};
 
@@ -27,6 +27,11 @@ pub struct TenderReadinessPoint {
     /// The score without the mandatory gates. Points from before 0024 have none.
     pub others_bp: Option<u16>,
     pub open_gates: Option<u32>,
+    /// Which formula made the score.
+    pub model: u16,
+    /// Points from before 0028 have neither.
+    pub counts: Option<ItemCounts>,
+    pub change: Option<ScoreChange>,
     pub computed_at: UtcMillis,
 }
 
@@ -213,7 +218,8 @@ impl Store {
         self.with_read_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT score_bp, band, blocked, others_bp, open_gates, computed_at
+                    "SELECT score_bp, band, blocked, others_bp, open_gates, computed_at, model, counts, scope_bp,
+                            expired_bp, work_bp
                      FROM tender_readiness_snapshot
                      WHERE tender_id = ?1
                      ORDER BY snapshot_id ASC",
@@ -228,19 +234,30 @@ impl Store {
                         row.get::<_, Option<i64>>(3)?,
                         row.get::<_, Option<i64>>(4)?,
                         row.get::<_, i64>(5)?,
+                        (row.get::<_, i64>(6)?, row.get::<_, Option<String>>(7)?),
+                        (row.get::<_, Option<i32>>(8)?, row.get::<_, Option<i32>>(9)?, row.get::<_, Option<i32>>(10)?),
                     ))
                 })
                 .map_err(db("read tender readiness snapshots"))?;
             let mut out = Vec::new();
             for row in rows {
-                let (score_bp, band, blocked, others_bp, open_gates, computed_at) =
+                let (score_bp, band, blocked, others_bp, open_gates, computed_at, (model, counts), change) =
                     row.map_err(db("read a readiness snapshot"))?;
+                let change = match change {
+                    (Some(scope), Some(expired), Some(work)) => {
+                        Some(ScoreChange { scope_bp: scope, expired_bp: expired, work_bp: work })
+                    }
+                    _ => None,
+                };
                 out.push(TenderReadinessPoint {
                     score_bp: u16_of(score_bp, "score_bp")?,
                     band: parse_band(&band)?,
                     blocked,
                     others_bp: others_bp.map(|bp| u16_of(bp, "others_bp")).transpose()?,
                     open_gates: open_gates.map(|gates| u32_of(gates, "open_gates")).transpose()?,
+                    model: u16_of(model, "model")?,
+                    counts: counts.map(|c| serde_json::from_str(&c).map_err(|_| corrupt("counts"))).transpose()?,
+                    change,
                     computed_at: UtcMillis::new(computed_at).map_err(|_| corrupt("computed_at"))?,
                 });
             }

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
+import { isAsked } from "../../bindings/gates";
 import type { HeritageHit, ReqId, TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { asLanguage, formatCount } from "../../shared/i18n/format";
@@ -25,7 +26,7 @@ function OfferForm({ tenderId, hit, onDone }: Props & { onDone: () => void }) {
   const [reqId, setReqId] = useState<ReqId | "">("");
   const [note, setNote] = useState("");
   const desk = useQuery({ queryKey: ["desk", tenderId], queryFn: () => api.authorityDesk({ tenderId }) });
-  const requirements = desk.data?.requirements.filter((r) => r.superseded === null) ?? [];
+  const requirements = desk.data?.requirements.filter(isAsked) ?? [];
   const chosen = requirements.find((r) => r.req_id === reqId);
   const offer = useMutation({
     mutationFn: (wanted: ReqId) =>

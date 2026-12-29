@@ -1,7 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ids, type MemoryWorld, releaseSampleBid, sampleWorld } from "../../bindings/memory";
+import { createApi } from "../../bindings/api";
+import { ids, type MemoryWorld, memoryCore, releaseSampleBid, SAMPLE_NOW, sampleWorld } from "../../bindings/memory";
+import { ReqId, TenderId } from "../../bindings/schema";
 import { COLD, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const OPS = `/tenders/${ids.tender}/operations`;
@@ -194,6 +196,48 @@ describe("Passages that the Bid Manager offers", () => {
     expect(theirs.getByText(/^No draft rests on this passage\. It is from a tender document/)).toBeTruthy();
     expect(theirs.getByText("Not ours")).toBeTruthy();
     expect(theirs.queryByText(/has not found the name/)).toBeNull();
+  });
+
+  it("fr_110_a_passage_for_a_clause_that_does_not_apply_says_that_it_is_not_in_the_bid", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    const first = await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    first.unmount();
+    const clause = world.desk.requirements.find((req) => req.req_id === world.offers?.[0]?.req_id);
+    if (!clause) throw new Error("no passage was offered");
+    clause.counting_ruling = {
+      counting: { importance: "normal", needs_document: true, applies: false },
+      reason: "Lot 2 only",
+      ruled_by: ids.key.bidManager,
+      by_authority: false,
+      importance_only: false,
+      ruled_at: SAMPLE_NOW,
+    };
+    await renderApp({ path: POLISH, world: asAuthority(world) });
+    const theirs = await region("Offered by the Bid Manager");
+    expect(theirs.getByText(/^This requirement is no longer in the bid\./)).toBeTruthy();
+  });
+
+  it("fr_110_a_passage_goes_on_to_the_corrected_words_of_its_clause", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    const first = await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    first.unmount();
+    const authority = asAuthority(world);
+    const api = createApi(memoryCore(authority).transport);
+    const tenderId = TenderId.parse(ids.tender);
+    const reqId = ReqId.parse(world.offers?.[0]?.req_id);
+    const flagged = await api.raiseDoubt({ tenderId, reqId, acceptedAt: null, kind: "wrong_words", note: "Page 23" });
+    const doubtId = flagged.doubts.at(-1)?.doubt_id;
+    if (!doubtId) throw new Error("no flag was raised");
+    const quote = "State lost-time injury statistics for the last seven years.";
+    await api.settleDoubt({ tenderId, doubtId, outcome: "corrected", quote, binding: "required", reason: "Page 23" });
+    await renderApp({ path: POLISH, world: authority });
+    const theirs = await region("Offered by the Bid Manager");
+    expect(theirs.getByText(quote, { exact: false })).toBeTruthy();
+    expect(theirs.queryByText(/^This requirement is no longer in the bid\./)).toBeNull();
   });
 
   it("fr_110_a_source_that_the_bid_manager_offered_outlasts_the_index_of_the_authority", async () => {

@@ -2,13 +2,13 @@
 //! ADR-0074). They travel as events of the tender, so every PC of the team counts by the same rules.
 
 use kotev_app::ports::LocalPolicy as _;
-use kotev_domain::event::{BidRulesSet, EventBody, GateRuled};
+use kotev_domain::event::{BidRulesSet, CountingRuled, EventBody, GateRuled};
 use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{ReqId, WorkpackId};
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::ReleaseRule;
 use kotev_domain::state::{BidRules, BidRulesChange, TenderState};
-use kotev_domain::tender::{NonEmptyText, Requirement};
+use kotev_domain::tender::{Counting, NonEmptyText, Requirement};
 use serde::Serialize;
 
 use crate::app::App;
@@ -86,6 +86,21 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         self.execute(tender_id, EventBody::GateRuled(GateRuled { req_id, is_gate, reason }))?;
+        self.authority_desk(tender_id)
+    }
+
+    /// Says how much a requirement counts, whether it needs a document, and whether it is part of this bid (ADR-0082).
+    pub fn rule_on_counting(
+        &self,
+        tender_id: WorkpackId,
+        req_id: ReqId,
+        counting: Counting,
+        reason: NonEmptyText,
+    ) -> Result<AuthorityDeskView, CommandError> {
+        if !self.actor()?.runs_the_bid() {
+            return Err(NOT_ALLOWED);
+        }
+        self.execute(tender_id, EventBody::CountingRuled(CountingRuled { req_id, counting, reason }))?;
         self.authority_desk(tender_id)
     }
 

@@ -1,5 +1,6 @@
 // What the sample core traces: every change by hand, with what the lead of the section had published by then.
 import type { z } from "zod";
+import { isAsked } from "./gates";
 import type { AuthorityDesk, ChangeTrace, FinalPolish, SectionWorkspace, Session } from "./schema";
 
 type WireTrace = z.input<typeof ChangeTrace>;
@@ -74,10 +75,18 @@ export function recordClaim(world: TracedWorld, req: Pick<WireRequirement, "req_
   if (version) world.claims.push({ req_id: req.req_id, version_id: version.version_id, status: req.status });
 }
 
+/** Whether the bid still has to answer the clause. A text for any other one has no place in the bid. */
+export const clauseStands = (world: TracedWorld, reqId: string) =>
+  world.desk.requirements.some((req) => req.req_id === reqId && isAsked(req));
+
 /** Final Polish as the core sends it: each suggestion stands beside what its lead wrote. */
 export const polishReply = (world: TracedWorld): WireReply => ({
   ...world.finalPolish,
-  suggestions: world.finalPolish.suggestions.map((item) => ({ ...item, lead: leadInputOf(world, item.req_id) })),
+  suggestions: world.finalPolish.suggestions.map((item) => ({
+    ...item,
+    state: clauseStands(world, item.req_id) ? item.state : "clause_replaced",
+    lead: leadInputOf(world, item.req_id),
+  })),
 });
 
 export function recordChange(
@@ -146,8 +155,11 @@ const acceptanceOf = (world: TracedWorld, item: WireSuggestion) =>
       req_id === item.req_id && what.kind === "text_decided" && what.decision === "accepted" && what.text === item.text,
   );
 
-const inTheBid = (world: TracedWorld) =>
-  world.finalPolish.suggestions.filter((item) => item.state === "accepted" || item.state === "released");
+/** The accepted texts that the bid holds. */
+export const inTheBid = (world: TracedWorld) =>
+  world.finalPolish.suggestions.filter(
+    (item) => (item.state === "accepted" || item.state === "released") && clauseStands(world, item.req_id),
+  );
 
 /** The texts that a release puts in one section of the sample bid, with the draft that stood there at each decision. */
 export function insertionsOf(world: TracedWorld, department: string): WireInsertion[] {

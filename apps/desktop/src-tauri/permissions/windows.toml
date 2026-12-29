@@ -73,6 +73,7 @@ permissions = [
   "allow-override-requirement",
   "allow-set-bid-rules",
   "allow-rule-on-gate",
+  "allow-rule-on-counting",
   "allow-raise-doubt",
   "allow-settle-doubt",
   "allow-rate-heritage-match",

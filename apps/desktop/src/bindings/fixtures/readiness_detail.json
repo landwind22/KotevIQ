@@ -21,13 +21,37 @@
       "at": 1801472400000,
       "basis_points": 0,
       "gate_open": 2,
-      "label": "Compliance Rail snapshot #1"
+      "label": "Compliance Rail snapshot #1",
+      "change": null,
+      "counts": {
+        "answered": 0,
+        "partly_answered": 0,
+        "unanswered": 5,
+        "with_document": 0,
+        "document_missing": 5,
+        "not_applicable": 0
+      },
+      "model": 2
     },
     {
       "at": 1801558800000,
       "basis_points": 6666,
       "gate_open": 2,
-      "label": "Compliance Rail snapshot #2"
+      "label": "Compliance Rail snapshot #2",
+      "change": {
+        "scope_bp": 0,
+        "expired_bp": 0,
+        "work_bp": 6666
+      },
+      "counts": {
+        "answered": 2,
+        "partly_answered": 1,
+        "unanswered": 2,
+        "with_document": 2,
+        "document_missing": 3,
+        "not_applicable": 0
+      },
+      "model": 2
     }
   ],
   "deadline_changes": [],
@@ -41,7 +65,7 @@
   "bid_advisory": {
     "recommendation": "conditional_bid",
     "open_gate_count": 2,
-    "current_bp": 5000,
+    "current_bp": 4500,
     "days_to_deadline": 36,
     "expiring_evidence_count": 0,
     "historical_sample_size": 0,
@@ -89,7 +113,7 @@
       {
         "req_id": "01a0c46e-f081-7481-8000-0000001e8481",
         "blocks_gate": true,
-        "score_impact_bp": 1000
+        "score_impact_bp": 1500
       },
       {
         "req_id": "01a0c46e-f085-7485-8000-0000001e8485",

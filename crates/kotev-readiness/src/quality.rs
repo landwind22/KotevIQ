@@ -23,11 +23,13 @@ const TREND_FROM: usize = 4;
 
 const fn weakness(reason: ScoreReason) -> Option<Weakness> {
     match reason {
-        ScoreReason::MetWithEvidence => None,
+        ScoreReason::MetWithEvidence | ScoreReason::MetWithoutNeedOfEvidence => None,
         ScoreReason::MetByAuthorityReason => Some(Weakness::MetByReason),
         ScoreReason::MetButEvidenceExpired => Some(Weakness::ExpiredEvidence),
         ScoreReason::MetWithoutEvidence => Some(Weakness::NoEvidence),
-        ScoreReason::PartlyMet => Some(Weakness::PartlyMet),
+        ScoreReason::PartlyMet | ScoreReason::PartlyMetButEvidenceExpired | ScoreReason::PartlyMetWithoutEvidence => {
+            Some(Weakness::PartlyMet)
+        }
         ScoreReason::NotMet => Some(Weakness::NotMet),
         ScoreReason::NotFound | ScoreReason::NotAnsweredYet => Some(Weakness::Unanswered),
     }

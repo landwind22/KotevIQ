@@ -1,13 +1,15 @@
 //! Compliance Rail vocabulary: bands, the release rule and exact score arithmetic (FR-40, FR-41).
 //!
-//! Scores are summed in whole numbers, weight thousandths times half points, so a tender at
-//! exactly 90% is GO on every PC. Floating point would decide that case by rounding error.
+//! Scores are summed in whole numbers, weight thousandths times quarter points, so a tender at
+//! exactly 80% is GO on every PC. Floating point would decide that case by rounding error.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::ids::{ReqId, SectionId};
-use crate::tender::{Score, Weight};
+use crate::tender::{Importance, Score, Weight};
 use crate::time::UtcMillis;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -20,6 +22,24 @@ pub enum Band {
 
 /// Where NO-GO ends, in basis points.
 pub const INTERMEDIATE_BP: u16 = 6_000;
+
+/// The level that a bid should aim for, in basis points. One that reaches its rule and not this may go out all the same.
+pub const PREFERRED_BP: u16 = 9_000;
+
+/// So near to the least score, a small change of one weight can turn the answer over (ADR-0082).
+const CLOSE_CALL_BP: u16 = 200;
+
+/// Which formula made a score. A saved score names it, so that nobody compares two that were counted differently.
+/// Model 1 counted "partly met" as half with or without a document, and "met" without one as nothing.
+pub const READINESS_MODEL: u16 = 2;
+
+/// How good a bid is that may go out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grade {
+    Good,
+    Preferred,
+}
 
 /// The least score that lets a bid go out, in basis points: 70% to 100% (FR-95).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -83,6 +103,25 @@ impl ReleaseRule {
         }
     }
 
+    /// The same choice between two saved scores.
+    pub fn deciding_of(self, all_bp: u16, others_bp: Option<u16>) -> u16 {
+        match self {
+            Self::Others(_) => others_bp.unwrap_or(all_bp),
+            Self::Overall(_) => all_bp,
+        }
+    }
+
+    /// Whether the score reaches the level that a bid should aim for.
+    pub fn is_preferred(self, score: &Scored) -> bool {
+        let deciding = self.deciding(score);
+        !deciding.is_empty() && deciding.reaches(PREFERRED_BP.max(self.threshold().get()))
+    }
+
+    /// Whether the score stands so near to the least one that the weights decide the answer.
+    pub fn is_close_call(self, score: &Scored) -> bool {
+        self.deciding(score).basis_points().is_some_and(|bp| bp.abs_diff(self.threshold().get()) <= CLOSE_CALL_BP)
+    }
+
     /// The band of a score. `None` when nothing was counted: an empty section is not GO.
     pub fn band(self, score: &Scored) -> Option<Band> {
         if score.all.is_empty() {
@@ -136,8 +175,8 @@ pub struct Tally {
 impl Tally {
     pub fn add(&mut self, weight: Weight, score: Score) {
         let weight = u64::from(weight.thousandths());
-        self.earned = self.earned.saturating_add(weight * score.half_points());
-        self.possible = self.possible.saturating_add(weight * Score::Full.half_points());
+        self.earned = self.earned.saturating_add(weight * score.quarter_points());
+        self.possible = self.possible.saturating_add(weight * Score::Full.quarter_points());
     }
 
     #[must_use]
@@ -174,14 +213,25 @@ impl Tally {
 pub enum ScoreReason {
     MetWithEvidence,
     MetByAuthorityReason,
+    /// The tender asks for no document.
+    MetWithoutNeedOfEvidence,
     /// Claimed met, but every attached document has expired.
     MetButEvidenceExpired,
     /// Claimed met with nothing attached.
     MetWithoutEvidence,
+    /// With a document, or with no need of one.
     PartlyMet,
+    PartlyMetButEvidenceExpired,
+    PartlyMetWithoutEvidence,
     NotMet,
     NotFound,
     NotAnsweredYet,
+}
+
+impl ScoreReason {
+    pub const fn is_expired(self) -> bool {
+        matches!(self, Self::MetButEvidenceExpired | Self::PartlyMetButEvidenceExpired)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,8 +240,45 @@ pub struct ScoreLine {
     pub weight: Weight,
     pub score: Score,
     pub reason: ScoreReason,
+    /// A mandatory gate stands beside the score of everything else.
+    pub is_gate: bool,
+    pub needs_document: bool,
     /// This line is an open mandatory gate, so it blocks the tender.
     pub blocks_gate: bool,
+}
+
+impl ScoreLine {
+    /// A critical requirement that nobody has begun to meet holds the release, as an open gate does (ADR-0082).
+    pub fn is_open_critical(&self) -> bool {
+        !self.is_gate && self.score == Score::Zero && Importance::from(self.weight) == Importance::Critical
+    }
+}
+
+/// How many requirements stand where. The client asked for these beside every saved score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ItemCounts {
+    pub answered: u32,
+    pub partly_answered: u32,
+    pub unanswered: u32,
+    /// Of those that need a document.
+    pub with_document: u32,
+    pub document_missing: u32,
+    /// Somebody who runs the bid said, with a reason, that these are no part of it.
+    pub not_applicable: u32,
+}
+
+impl ItemCounts {
+    #[must_use]
+    pub const fn merged(self, other: Self) -> Self {
+        Self {
+            answered: self.answered + other.answered,
+            partly_answered: self.partly_answered + other.partly_answered,
+            unanswered: self.unanswered + other.unanswered,
+            with_document: self.with_document + other.with_document,
+            document_missing: self.document_missing + other.document_missing,
+            not_applicable: self.not_applicable + other.not_applicable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +288,7 @@ pub struct SectionReadiness {
     pub band: Option<Band>,
     /// How many mandatory gates in the section are still open.
     pub gate_open: u32,
+    pub counts: ItemCounts,
     pub lines: Vec<ScoreLine>,
 }
 
@@ -212,16 +300,81 @@ pub struct TenderReadiness {
     pub blocked: bool,
     /// What somebody called wrong in the AI's work and the Authority has not settled (FR-107).
     pub open_doubts: u32,
+    /// Critical requirements at zero. Mandatory gates are counted beside them.
+    pub open_critical: u32,
+    /// The score reaches [`PREFERRED_BP`].
+    pub preferred: bool,
+    /// The score is within two points of the least one.
+    pub close_call: bool,
     pub sections: Vec<SectionReadiness>,
     pub computed_at: UtcMillis,
 }
 
 impl TenderReadiness {
-    /// Whether the bid may be released: every gate is closed, every doubt is settled and the score reaches the rule
-    /// of the tender.
+    /// Whether the bid may be released: every gate is closed, every doubt is settled, no critical requirement stands at
+    /// zero and the score reaches the rule of the tender.
     pub fn is_ready(&self) -> bool {
-        !self.blocked && self.open_doubts == 0 && self.band == Some(Band::Go)
+        !self.blocked && self.open_doubts == 0 && self.open_critical == 0 && self.band == Some(Band::Go)
     }
+
+    /// `None` for a bid that may not go out, whatever it scores.
+    pub fn grade(&self) -> Option<Grade> {
+        self.is_ready().then_some(if self.preferred { Grade::Preferred } else { Grade::Good })
+    }
+
+    pub fn counts(&self) -> ItemCounts {
+        self.sections.iter().fold(ItemCounts::default(), |total, section| total.merged(section.counts))
+    }
+
+    fn lines(&self) -> impl Iterator<Item = &ScoreLine> {
+        self.sections.iter().flat_map(|section| &section.lines)
+    }
+}
+
+/// Why the score that the rule asks for moved, in basis points. The three parts add up to the whole move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ScoreChange {
+    /// Other requirements count, or the same ones count in another way: an addendum, a ruling, a new rule.
+    pub scope_bp: i32,
+    /// Documents ran out.
+    pub expired_bp: i32,
+    /// Answers and documents of the team.
+    pub work_bp: i32,
+}
+
+impl ScoreChange {
+    pub const fn total(self) -> i32 {
+        self.scope_bp + self.expired_bp + self.work_bp
+    }
+}
+
+/// Splits the move between two readings of one tender, each with the release rule of its time. `None` while either has no
+/// score. The parts are taken in a fixed order, scope first, so every PC splits a move in the same way.
+pub fn explain_change(
+    (before, rule_then): (&TenderReadiness, ReleaseRule),
+    (after, rule_now): (&TenderReadiness, ReleaseRule),
+) -> Option<ScoreChange> {
+    let start = i32::from(rule_then.deciding(&before.score).basis_points()?);
+    let end = i32::from(rule_now.deciding(&after.score).basis_points()?);
+    let then: BTreeMap<ReqId, &ScoreLine> = before.lines().map(|line| (line.req_id, line)).collect();
+    // The requirements of now, and for each either its score of then or that of now.
+    let mixed = |takes_new: &dyn Fn(&ScoreLine, &ScoreLine) -> bool| {
+        let mut scored = Scored::default();
+        for line in after.lines() {
+            let old = then.get(&line.req_id).filter(|old| !takes_new(old, line));
+            scored.add(line.weight, old.map_or(line.score, |old| old.score), line.is_gate);
+        }
+        rule_now.deciding(&scored).basis_points().map(i32::from)
+    };
+    let recounted = |old: &ScoreLine, new: &ScoreLine| old.needs_document != new.needs_document;
+    let ran_out = |old: &ScoreLine, new: &ScoreLine| new.reason.is_expired() && new.score < old.score;
+    let after_scope = mixed(&recounted)?;
+    let after_expiry = mixed(&|old, new| recounted(old, new) || ran_out(old, new))?;
+    Some(ScoreChange {
+        scope_bp: after_scope - start,
+        expired_bp: after_expiry - after_scope,
+        work_bp: end - after_expiry,
+    })
 }
 
 #[cfg(test)]

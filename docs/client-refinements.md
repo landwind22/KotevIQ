@@ -64,8 +64,13 @@ the rest
 dual rule, and it is the default now. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100%
 under both rules.
 
+Your compliance model is in this score now. The answer to a requirement and its document each count, and a critical
+requirement weighs three times as much as a normal one. At 80% a bid is good, and from 90% it is preferred. The Readiness
+screen shows the sums, and [How readiness is counted](reference/readiness-model.md) has the formula and an example.
+
 Records: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md),
-[ADR-0080](adr/ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md).
+[ADR-0080](adr/ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md),
+[ADR-0082](adr/ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md).
 
 ### 5. "Stopper" replaces "Block Bid"
 

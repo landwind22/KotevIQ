@@ -1,15 +1,17 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
-import { decidingScore } from "../../bindings/gates";
+import { decidingScore, QUARTERS } from "../../bindings/gates";
 import {
   type AuthorityDesk,
   INTERMEDIATE_BP,
+  isOpenCritical,
   type PlainDate,
   type Requirement,
   type ScoreLine,
   type SectionReadiness,
 } from "../../bindings/schema";
 import { useNow } from "../../shared/core";
+import { pointsOf } from "../../shared/counting";
 import {
   asLanguage,
   formatCount,
@@ -40,11 +42,8 @@ function rows(desk: AuthorityDesk): Row[] {
 }
 
 /** Unmet gates first, then the lowest scores, then the heaviest weights. */
-const SCORE_ORDER = { zero: 0, half: 1, full: 2 } as const;
 function byConcern(a: ScoreLine, b: ScoreLine): number {
-  return (
-    Number(b.blocks_gate) - Number(a.blocks_gate) || SCORE_ORDER[a.score] - SCORE_ORDER[b.score] || b.weight - a.weight
-  );
+  return Number(b.blocks_gate) - Number(a.blocks_gate) || QUARTERS[a.score] - QUARTERS[b.score] || b.weight - a.weight;
 }
 
 function Bar({ row, desk }: { row: Row; desk: AuthorityDesk }) {
@@ -99,13 +98,16 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
     row.score === null
       ? t("explain.titleUnscored", { section: name })
       : t("explain.title", { section: name, score: formatPercent(row.score.basis_points, lng) });
+  const { earned, possible } = pointsOf(row.lines);
   return (
     <DrawerPortal maxWidth="max-w-3xl">
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
           <Dialog.Title className="font-semibold text-xl leading-tight">{title}</Dialog.Title>
           <Dialog.Description className="text-ink-2 text-sm">
-            {row.lines.length === 0 ? t("explain.nothingToScore") : t("explain.basis")}
+            {row.lines.length === 0
+              ? t("explain.nothingToScore")
+              : `${t("explain.basis")} ${t("explain.sum", { earned: formatWeight(earned, lng), possible: formatWeight(possible, lng) })}`}
           </Dialog.Description>
         </div>
         <Dialog.Close asChild>
@@ -193,6 +195,35 @@ function Explanation({ row, desk }: { row: Row; desk: AuthorityDesk }) {
   );
 }
 
+/** The verdict on one section, and what holds it. */
+function SectionVerdict({ row }: { row: Row }) {
+  const { t, i18n } = useTranslation();
+  const critical = row.lines.filter(isOpenCritical).length;
+  return (
+    <span className="flex flex-col items-start gap-1">
+      <VerdictChip score={row.score} blocked={row.gate_open > 0} held={critical > 0} />
+      {row.gate_open > 0 && (
+        <span className="inline-flex items-center gap-1 font-medium text-nogo text-xs">
+          <BlockedIcon />
+          {t("desk.sections.gates", { n: row.gate_open })}
+        </span>
+      )}
+      {critical > 0 && (
+        <span className="inline-flex items-center gap-1 font-medium text-mid text-xs">
+          <AlertIcon />
+          {t("desk.sections.critical", { n: formatCount(critical, asLanguage(i18n.language)) })}
+        </span>
+      )}
+      {row.lines.length === 0 && (
+        <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
+          <AlertIcon />
+          {t("desk.sections.noRequirements")}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** Readiness per section with its verdict. Every percentage opens the requirements behind it (FR-42). */
 export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
   const { t, i18n } = useTranslation();
@@ -268,21 +299,7 @@ export function SectionReadinessTable({ desk }: { desk: AuthorityDesk }) {
                 )}
               </td>
               <td className={`${TD_CLASS} align-middle`}>
-                <span className="flex flex-col items-start gap-1">
-                  <VerdictChip score={row.score} blocked={row.gate_open > 0} />
-                  {row.gate_open > 0 && (
-                    <span className="inline-flex items-center gap-1 font-medium text-nogo text-xs">
-                      <BlockedIcon />
-                      {t("desk.sections.gates", { n: row.gate_open })}
-                    </span>
-                  )}
-                  {row.lines.length === 0 && (
-                    <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
-                      <AlertIcon />
-                      {t("desk.sections.noRequirements")}
-                    </span>
-                  )}
-                </span>
+                <SectionVerdict row={row} />
               </td>
             </tr>
           );

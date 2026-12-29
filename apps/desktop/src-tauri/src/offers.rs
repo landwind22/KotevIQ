@@ -176,7 +176,7 @@ impl App {
                 clause_ref: clause.clause_ref.clone(),
                 clause_page: clause.page,
                 quote: clause.quote.clone(),
-                stands: clause.is_live(),
+                stands: clause.is_asked(),
                 title: offer.title,
                 passage: offer.passage,
                 page: offer.page,
@@ -209,7 +209,7 @@ impl App {
         }
         let (_, state) = self.tender(tender_id)?;
         require_before_release(&state)?;
-        if !state.requirements.get(&req_id).is_some_and(Requirement::is_live) {
+        if !state.requirements.get(&req_id).is_some_and(Requirement::is_asked) {
             return Err(NOT_FOUND);
         }
         // A tender says what a bidder must hold, which proves nothing about this one.
