@@ -108,5 +108,6 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 kotev-crypto = { workspace = true, features = ["test-util"] }
 kotev-testkit.workspace = true
 kotev-workpack-api.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }

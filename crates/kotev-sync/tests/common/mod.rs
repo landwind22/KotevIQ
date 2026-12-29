@@ -383,6 +383,7 @@ impl Team {
             directory: org.clone(),
             vault: store.clone(),
             entropy: self.entropy.clone(),
+            shared: Arc::default(),
         };
         Peer { key_id, files: Files(store.clone()), store, events, service, sync, identity, org, clock }
     }

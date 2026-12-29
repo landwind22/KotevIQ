@@ -426,7 +426,7 @@ pub struct App {
     pub(crate) identity: Arc<DeviceIdentity>,
     pub(crate) org: Arc<OrgDirectory>,
     pub(crate) service: WorkPackService,
-    sync: WorkPackSync,
+    pub(crate) sync: WorkPackSync,
     history: Arc<KeyStoreHistory>,
     earlier_pulls: Mutex<Vec<(WorkpackId, PullReport)>>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -540,6 +540,7 @@ impl App {
             directory: org.clone(),
             vault: store.clone(),
             entropy: platform.entropy.clone(),
+            shared: Arc::default(),
         };
         let local = read_local_json(&config.data_dir.join(LOCAL_FILE))?.unwrap_or_default();
         let lock_state = AppLockState::load(platform.secrets.as_ref(), platform.clock.now())?;
@@ -1029,6 +1030,8 @@ impl App {
         successor: DeviceId,
     ) -> Result<TakeOverProposal, AppError> {
         self.pull(workpack_id)?;
+        // It pulls once more, and a change of the kit must wait for that pull too.
+        let _reading = self.reading_events();
         self.sync.take_over_proposal(workpack_id, lost, lost_at, successor)
     }
 
@@ -1222,6 +1225,7 @@ impl App {
         recovery: &RecoveryPublic,
     ) -> Result<(), AppError> {
         let name = ObjectName::recovery_grant(epoch);
+        let _granting = self.sync.granting();
         let existing = match self.sync.transport.get(workpack_id, &name) {
             Err(error) if error.kind == PortErrorKind::NotFound => None,
             read => Some(read?),

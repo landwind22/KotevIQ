@@ -2488,6 +2488,7 @@ dependencies = [
  "outlook-pst",
  "regex",
  "rfd",
+ "rusqlite",
  "rustix",
  "security-framework",
  "serde",

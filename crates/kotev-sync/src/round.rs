@@ -25,7 +25,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kotev_app::ports::{
     Envelopes, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, SectionFiles, Transport, WorkPackStore,
@@ -262,9 +262,53 @@ pub struct WorkPackSync {
     pub directory: Arc<OrgDirectory>,
     pub vault: Arc<dyn KeyVault>,
     pub entropy: Arc<dyn Entropy>,
+    pub shared: Arc<Shared>,
+}
+
+/// What the copies of one [`WorkPackSync`] share for as long as the app runs.
+#[derive(Debug, Default)]
+pub struct Shared {
+    /// See [`WorkPackSync::granting`].
+    grants: Mutex<()>,
+    /// Attested events that this PC checked and that its store has not noted ([`WorkPackSync::note_the_refused`]).
+    unnoted: Mutex<BTreeSet<EventId>>,
 }
 
 impl WorkPackSync {
+    /// Held from the load of a tender key until its grants are put, and while the grants of a deleted tender are taken
+    /// away. A key that was loaded before the deletion then never goes out after it.
+    pub fn granting(&self) -> MutexGuard<'_, ()> {
+        self.shared.grants.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unnoted(&self) -> MutexGuard<'_, BTreeSet<EventId>> {
+        self.shared.unnoted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes each attested event that the store refused before. While it still refuses one, no new kit may sign its list,
+    /// because an event that is missing there counts nowhere (ADR-0091).
+    pub fn note_the_refused(&self) -> PortResult<()> {
+        let mut unnoted = self.unnoted();
+        while let Some(event_id) = unnoted.first().copied() {
+            self.envelopes.note_attested(event_id)?;
+            unnoted.remove(&event_id);
+        }
+        Ok(())
+    }
+
+    /// Until [`Self::receive`] has stored an opened event, whatever stops this PC can lose it.
+    fn keep_in_mind(&self, event: &RecordedEvent) {
+        if event.attested() && event.is_the_kits_to_attest() {
+            self.unnoted().insert(event.meta.event_id);
+        }
+    }
+
+    /// Keeps the envelope of an event that this PC opened.
+    fn keep_envelope(&self, event: &RecordedEvent, bytes: &[u8]) -> PortResult<()> {
+        self.keep_in_mind(event);
+        self.envelopes.keep_envelope(event.meta.workpack_id, event.meta.event_id, bytes)
+    }
+
     /// Opens a new Work Pack: writes the `TenderCreated` event, whose name is the new Work
     /// Pack's ID and which commits to the tender's first content key, and keeps that key in the
     /// vault before the event is stored. Returns the Work Pack's ID.
@@ -500,7 +544,7 @@ impl WorkPackSync {
             let Ok(bytes) = self.transport.get(workpack_id, name) else { continue };
             let open = |key: &MemoryKeyVault| envelope::open(&bytes, workpack_id, event_id, directory, key).ok();
             if let Some(event) = vaults.iter().find_map(open) {
-                self.envelopes.keep_envelope(workpack_id, event_id, &bytes)?;
+                self.keep_envelope(&event, &bytes)?;
                 opened.push(event);
             }
         }
@@ -608,6 +652,7 @@ impl WorkPackSync {
             Some(ObjectKind::RecoveryGrant { .. }) => is_authority,
             _ => false,
         };
+        let _granting = self.granting();
         let mut stays = BTreeMap::new();
         for name in self.transport.list(workpack_id)?.into_iter().filter(is_mine) {
             let read = self.transport.get(workpack_id, &name);
@@ -875,6 +920,7 @@ impl WorkPackSync {
             if missing.is_empty() {
                 continue;
             }
+            let _granting = self.granting();
             let Some(key) = self.vault.load(ContentKeyId { workpack_id, epoch })? else { continue };
             for to in missing {
                 let grant = grant::issue(&key, to, &self.identity, proof, self.entropy.as_ref())?;
@@ -1076,7 +1122,7 @@ impl WorkPackSync {
             for event_id in held.iter().filter(|event| !event.attested()).map(|event| event.meta.event_id) {
                 let Some(kept) = self.envelopes.envelope(workpack_id, event_id)? else { continue };
                 let opened = envelope::open(&kept, workpack_id, event_id, directory, self.vault.as_ref());
-                found.extend(opened.ok().filter(RecordedEvent::attested));
+                found.extend(opened.ok().filter(RecordedEvent::attested).inspect(|event| self.keep_in_mind(event)));
             }
         }
         Ok(found)
@@ -1118,12 +1164,14 @@ impl WorkPackSync {
                                 report.unread.insert(event_id, Some(unopened));
                                 if unopened.is_attested {
                                     // At once, whatever else of this pull fails.
-                                    self.envelopes.note_attested(event_id)?;
+                                    self.envelopes.note_attested(event_id).inspect_err(|_| {
+                                        self.unnoted().insert(event_id);
+                                    })?;
                                 }
                             }
                             Err(self.set_aside_if(&DAMAGED_EVENT, workpack_id, name, &bytes, error))
                         })?;
-                        self.envelopes.keep_envelope(workpack_id, event_id, &bytes).inspect_err(|_| {
+                        self.keep_envelope(&event, &bytes).inspect_err(|_| {
                             report.unread.insert(event_id, None);
                         })?;
                         Ok(event)
@@ -1629,6 +1677,7 @@ impl WorkPackSync {
         let names: Vec<EventId> = events.iter().map(|e| e.meta.event_id).collect();
         match self.service.receive(workpack_id, events) {
             Ok(received) => {
+                self.unnoted().retain(|event_id| !received.stored.contains(event_id));
                 report.stored.extend(received.stored);
                 report.rejected.extend(received.rejected);
                 report.pending.extend(received.waiting);

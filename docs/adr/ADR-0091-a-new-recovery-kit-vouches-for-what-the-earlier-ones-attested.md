@@ -49,7 +49,8 @@ Chosen option: the new kit signs the list.
    places on the list. A deleted tender leaves its note, because the deletion is such an event. The Authority's PC also
    notes the attested events that it cannot open, because it has no key of the tender or another one: the name of an event
    stands for its content, so the check needs no key. It notes such an event at once, before it reads anything more,
-   because the folder can go out of reach at any time.
+   because the folder can go out of reach at any time. When its store refuses the note, it tries again before the next
+   change of the kit, and while the store still refuses, the old kit stays in force.
 4. **A list has at most 500 events.** Two people type their shares for each one, so an organisation is not expected to get
    there. If it does, the events that this PC opened come first, the newest before the others. Then come the events of
    the list before, and last the ones that this PC could not open. A list of 500 takes half of the largest directory.
@@ -80,7 +81,8 @@ rule for people was rejected, because nobody knows which PC will join next year.
 - Bad, because an event that the Authority's PC has not heard of by then is not on the list. Only an Authority PC writes
   such events, so this means those of a lost one that its replacement did not sync. On the hosted service, that is the case
   for an early deletion by a lost Authority PC, in a tender that its replacement does not know. A PC that reads it only
-  after the change keeps the tender, until somebody deletes the local data of that PC and sets it up again.
+  after the change keeps the tender, until somebody deletes the local data of that PC and sets it up again. The same goes
+  for an event that the store of the Authority's PC refused, if the app started again and did not reach the folder since.
 - Bad, because a PC refuses a directory of a development build that names a change of the kit and has no list. No release
   has written one.
 - Neutral, because the directory names the take-overs and early deletions to whoever can read the Work Pack. The sealed
@@ -98,7 +100,10 @@ rule for people was rejected, because nobody knows which PC will join next year.
 - `adr_0091_a_deletion_goes_out_although_the_directory_cannot_be_put_first`.
 - `adr_0091_a_second_change_of_the_kit_keeps_what_only_the_list_before_names` and
   `adr_0091_a_pc_that_could_not_join_a_deleted_tender_still_hands_its_deletion_on`.
-- `adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way` and
+- `adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way`,
+  `adr_0091_a_change_of_the_kit_waits_for_the_second_pull_of_a_proposal` and
   `adr_0091_an_attested_event_is_noted_whichever_key_this_pc_lacks`.
+- `adr_0091_no_kit_takes_over_before_the_store_noted_every_attested_event` and
+  `adr_0091_an_attested_event_that_the_store_refused_is_noted_later`.
 - `adr_0091_only_a_take_over_or_a_deletion_of_the_authoritys_pc_is_noted_as_attested`.
 - `adr_0091_an_attested_event_outlives_its_tender_and_counts_as_opened_once_this_pc_opened_it`.

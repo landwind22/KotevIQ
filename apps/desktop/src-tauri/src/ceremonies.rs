@@ -314,6 +314,7 @@ impl App {
     /// The word of the new `kit` on every event that this PC knows an earlier one attested (ADR-0091). When there are too
     /// many, an event that this PC could not open never takes the place of another.
     fn earlier_attested(&self, kit: &RecoveryKey) -> Result<EarlierAttested, AppError> {
+        self.sync.note_the_refused()?;
         let current = self.org.current()?;
         let opened = self.store.attested_events(true, MAX_EARLIER_ATTESTED)?;
         let unopened = self.store.attested_events(false, MAX_EARLIER_ATTESTED)?;

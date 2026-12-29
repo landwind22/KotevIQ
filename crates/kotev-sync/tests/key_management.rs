@@ -6,13 +6,14 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use common::{Flaky, Peer, Team, scripted, shared_folder, team_on};
 use kotev_app::AppError;
 use kotev_app::ports::{
-    AuditLog as _, EventNames as _, ObjectKind, ObjectName, PortError, PortErrorKind, Transport as _,
+    AuditLog as _, EventNames as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, Transport,
     WorkPackStore as _,
 };
 use kotev_crypto::content_key::ContentKeyId;
@@ -27,7 +28,7 @@ use kotev_domain::event::{
     CriticalFlagSet, Draft, EventBody, EventPayload, KeyEpochRotated, OutcomeRecorded, RULES_VERSION, ShredConfirmed,
     ShredReason, TenderShredRequested,
 };
-use kotev_domain::ids::{DeviceId, EventId, Salt, VersionId};
+use kotev_domain::ids::{DeviceId, EventId, Salt, VersionId, WorkpackId};
 use kotev_domain::org::Role;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{DocKind, Outcome, TenderStatus};
@@ -811,6 +812,96 @@ fn adr_0091_an_attested_event_is_noted_whichever_key_this_pc_lacks() {
     assert_eq!(noted(&new_pc), attested, "the recovery reads the folder once more after its pull");
     folder.allow_lists(usize::MAX);
     assert_eq!(recover().unwrap().epochs, vec![1]);
+}
+
+/// A folder that does one thing before the next sealed key goes into it.
+struct BeforeAKey {
+    folder: Arc<FolderTransport>,
+    then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Transport for BeforeAKey {
+    fn put(&self, workpack_id: WorkpackId, name: &ObjectName, bytes: &[u8]) -> PortResult<()> {
+        if is_sealed_key(name) {
+            let then = self.then.lock().unwrap().take();
+            if let Some(does) = then {
+                does();
+            }
+        }
+        self.folder.put(workpack_id, name, bytes)
+    }
+
+    fn list(&self, workpack_id: WorkpackId) -> PortResult<Vec<ObjectName>> {
+        self.folder.list(workpack_id)
+    }
+
+    fn get(&self, workpack_id: WorkpackId, name: &ObjectName) -> PortResult<Vec<u8>> {
+        self.folder.get(workpack_id, name)
+    }
+
+    fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
+        self.folder.destroy(workpack_id, name, seen)
+    }
+}
+
+fn is_sealed_key(name: &ObjectName) -> bool {
+    matches!(name.kind(), Some(ObjectKind::KeyGrant { .. } | ObjectKind::RecoveryGrant { .. }))
+}
+
+/// A pull has loaded the key to grant it again when the tender is deleted, and its grant is still on the way when the
+/// sealed keys are taken out.
+#[test]
+fn fr_88_no_sealed_key_arrives_after_a_deletion_took_the_others_out() {
+    let (dir, folder, mut team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    team.round(authority);
+    fs::remove_file(stored_file(&dir, &team, &ObjectName::recovery_grant(1))).unwrap();
+    let on_the_way = Arc::new(BeforeAKey { folder: folder.clone(), then: Mutex::new(None) });
+    let peer = team.peers.get_mut(&authority).unwrap();
+    peer.sync.transport = on_the_way.clone();
+    let deleting = peer.sync.clone();
+    let (tell, deleted) = mpsc::channel();
+    let (hand_out, later) = mpsc::channel();
+    *on_the_way.then.lock().unwrap() = Some(Box::new(move || {
+        std::thread::spawn(move || {
+            deleting.vault.shred(wp, 1).unwrap();
+            tell.send(deleting.destroy_grants(wp, true)).unwrap();
+        });
+        let at_once = deleted.recv_timeout(Duration::from_secs(1)).ok();
+        hand_out.send((at_once, deleted)).unwrap();
+    }));
+    let _ = peer.sync.pull(wp);
+    let (at_once, deleted) = later.recv().unwrap();
+    assert_eq!(at_once.unwrap_or_else(|| deleted.recv().unwrap()), Ok(true));
+    let left: Vec<ObjectName> = folder.list(wp).unwrap().into_iter().filter(is_sealed_key).collect();
+    assert_eq!(left, []);
+}
+
+/// The store refuses an event that this PC opened, with whatever it is to keep first.
+#[test]
+fn adr_0091_an_attested_event_that_the_store_refused_is_noted_later() {
+    let (_dir, transport, team) = team_with_the_scripted_tender();
+    let (wp, authority) = (team.workpack_id(), team.world.authority);
+    team.round(authority);
+    let author = team.peer(authority);
+    let recovery = RecoveryKey::recover(&team.kit[0], &team.kit[1], &team.recovery_fingerprint).unwrap();
+    let own = author.store.events(wp).unwrap().into_iter().rfind(|event| event.meta.device_id == author.device_id());
+    let mut payload = own.unwrap().payload;
+    payload.body = EventBody::TenderShredRequested(TenderShredRequested { reason: ShredReason::ClientRequested });
+    let mut event = Sha256Names.name(Draft { workpack_id: wp, key_epoch: 1, device_id: author.device_id(), payload });
+    event.attestation = Some(recovery.attest(event.meta.event_id));
+    let key = author.store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
+    let sealed = envelope::seal(&event, &key, &author.identity, team.entropy.as_ref()).unwrap();
+    transport.put(wp, &ObjectName::event(event.meta.event_id), &sealed).unwrap();
+
+    let reader = team.peer(team.world.bid_manager);
+    reader.events.fail_commits.store(1, Ordering::SeqCst);
+    let failed = reader.sync.pull(wp).unwrap().failed;
+    assert!(failed.iter().any(|(event_id, _)| *event_id == event.meta.event_id), "{failed:?}");
+    let noted = || reader.store.attested_events(false, 9).unwrap();
+    assert_eq!(noted(), []);
+    reader.sync.note_the_refused().unwrap();
+    assert_eq!(noted(), [event.meta.event_id]);
 }
 
 /// The directory goes before a deletion, because it can name a new kit. A folder that refuses it does not stop the

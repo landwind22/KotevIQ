@@ -5,7 +5,8 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc;
+use std::fmt::Write as _;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use common::{NextTime, Pc, Team, copy_dir, open_tender, sign_next, started_with, tender, tender_id};
@@ -15,9 +16,10 @@ use kotev_crypto::directory::DeviceStatus;
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{self, RecoveryKey};
-use kotev_desktop::ErrorCode;
 use kotev_desktop::app::ONLY_THE_CREATORS_PC_CONFIRMS;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
+use kotev_desktop::secrets::{SecretName, SecretStore as _};
+use kotev_desktop::{App, ErrorCode};
 use kotev_domain::DomainError;
 use kotev_domain::event::{EventBody, OutcomeRecorded, ShredReason, TenderShredRequested};
 use kotev_domain::fold::Rejection;
@@ -358,17 +360,31 @@ fn adr_0091_a_second_change_of_the_kit_keeps_what_only_the_list_before_names() {
 /// is signed at that moment would miss the deletion for ever.
 #[test]
 fn adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way() {
+    a_change_of_the_kit_waits_for(1, |new_pc, workpack_id| new_pc.join_work_pack(workpack_id).unwrap_err());
+}
+
+/// The proposal of a take-over pulls twice, and the deletion comes in between.
+#[test]
+fn adr_0091_a_change_of_the_kit_waits_for_the_second_pull_of_a_proposal() {
+    a_change_of_the_kit_waits_for(2, |new_pc, workpack_id| {
+        let lost = new_pc.device_id();
+        new_pc.take_over_proposal(workpack_id, lost, ts("2027-02-01T10:00:00Z"), lost).unwrap_err()
+    });
+}
+
+fn a_change_of_the_kit_waits_for(pulls: usize, pull: impl Fn(&App, WorkpackId) -> AppError) {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
-    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
     team.sync_all();
     let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
     let code = team.authority.app().fingerprint_code().unwrap();
-    let before = team.root.path().join("before");
+    let [before, closed, after] = ["before", "closed", "after"].map(|name| team.root.path().join(name));
     copy_dir(&team.workpack_dir, &before);
+    team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
+    team.sync_all();
+    copy_dir(&team.workpack_dir, &closed);
     team.authority.app().request_early_shred_view(workpack_id, &first, &second).unwrap();
 
-    let after = team.root.path().join("after");
     swap(&team.workpack_dir, &after);
     swap(&before, &team.workpack_dir);
     let mut successor =
@@ -377,7 +393,7 @@ fn adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way() {
     let new_pc = successor.app();
     new_pc.replace_authority_pc_view(&team.directory, &code, &first, &second).unwrap();
     new_pc.recover_keys(workpack_id, &team.directory, &code, &team.kit[0], &team.kit[1]).unwrap();
-    swap(&after, &team.workpack_dir);
+    swap(if pulls == 1 { &after } else { &closed }, &team.workpack_dir);
     successor.app = None;
     let clock = NextTime::at("2027-02-01T12:00:00Z");
     let new_pc = started_with(&successor, &clock);
@@ -386,15 +402,26 @@ fn adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way() {
     let (window, folder, away) = (new_pc.clone(), team.workpack_dir.clone(), team.root.path().join("away"));
     let (tell, change) = mpsc::channel();
     let (hand_out, later) = mpsc::channel();
-    clock.then(move || {
+    let change_the_kit = move || {
         swap(&folder, &away);
         std::thread::spawn(move || tell.send(window.change_recovery_kit_view(&next[0], &next[1]).map(|_| ())));
         let at_once = change.recv_timeout(Duration::from_secs(3)).ok();
         swap(&away, &folder);
         hand_out.send((at_once, change)).unwrap();
-    });
-    new_pc.join_work_pack(workpack_id).unwrap_err();
-    assert!(!new_pc.holds_key(workpack_id, 1).unwrap(), "it read the deletion");
+    };
+    if pulls == 1 {
+        clock.then(change_the_kit);
+    } else {
+        let (later, folder, store) = (clock.clone(), team.workpack_dir.clone(), successor.store());
+        // The first pull brings the close. A PC that holds it is in the second one.
+        let is_closed = move || !store.events_of_type(workpack_id, "OutcomeRecorded").unwrap().is_empty();
+        clock.then(move || {
+            swap(&after, &folder);
+            once(&later, is_closed, change_the_kit);
+        });
+    }
+    let error = pull(&new_pc, workpack_id);
+    assert!(!new_pc.holds_key(workpack_id, 1).unwrap(), "it read the deletion: {error:?}");
     let (at_once, change) = later.recv().unwrap();
     at_once.unwrap_or_else(|| change.recv().unwrap()).unwrap();
 
@@ -403,6 +430,12 @@ fn adr_0091_a_change_of_the_kit_waits_for_a_pull_that_is_under_way() {
     late.enrol(&signed, &new_pc.fingerprint_code().unwrap(), RePin::Confirmed).unwrap();
     late.sync().unwrap();
     assert!(!late.holds_key(workpack_id, 1).unwrap());
+}
+
+/// Does it the first time that somebody asks for the time and `is_time`. One command asks several times.
+fn once(clock: &Arc<NextTime>, is_time: impl Fn() -> bool + Send + 'static, does: impl FnOnce() + Send + 'static) {
+    let again = Arc::clone(clock);
+    clock.then(move || if is_time() { does() } else { once(&again, is_time, does) });
 }
 
 /// Puts a folder in the place of another one, which a sync can have made again.
@@ -431,6 +464,37 @@ fn adr_0091_a_pc_that_recovered_an_early_key_of_a_deleted_tender_still_hands_its
         let recovered = successor.app().recover_keys(workpack_id, &team.directory, &code, first, second).unwrap();
         assert_eq!(recovered.epochs, vec![1]);
     });
+}
+
+/// The disk was full at the moment at which that PC saw the deletion. The folder is out of reach since, so only that PC can
+/// still put the deletion on the list, and a list without it must not be signed.
+#[test]
+fn adr_0091_no_kit_takes_over_before_the_store_noted_every_attested_event() {
+    a_deletion_that_the_new_pc_cannot_open(|team, successor, workpack_id| {
+        let store = raw(successor);
+        let full = "CREATE TRIGGER full BEFORE INSERT ON attested_event BEGIN SELECT RAISE(ABORT, 'full'); END;";
+        store.execute_batch(full).unwrap();
+        successor.app().join_work_pack(workpack_id).unwrap_err();
+        let away = team.root.path().join("away");
+        swap(&team.workpack_dir, &away);
+        let [first, second] = [0, 1].map(|n: usize| team.kit[n].to_printable());
+        let next = successor.app().next_recovery_kit_view(&first, &second).unwrap().shares;
+        successor.app().change_recovery_kit_view(&next[0], &next[1]).unwrap_err();
+        store.execute_batch("DROP TRIGGER full;").unwrap();
+        swap(&away, &team.workpack_dir);
+    });
+}
+
+/// A connection to this PC's store that can make it fail.
+fn raw(pc: &Pc) -> rusqlite::Connection {
+    let key = pc.secrets.load(SecretName::StoreKey).unwrap().unwrap();
+    let hex = key.iter().fold(String::new(), |mut hex, byte| {
+        write!(hex, "{byte:02x}").unwrap();
+        hex
+    });
+    let store = rusqlite::Connection::open(pc.data_dir.join("kotev.db")).unwrap();
+    store.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";")).unwrap();
+    store
 }
 
 fn a_deletion_that_the_new_pc_cannot_open(meet: impl Fn(&Team, &Pc, WorkpackId)) {
