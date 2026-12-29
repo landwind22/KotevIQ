@@ -87,11 +87,13 @@ fn uc_06_a_pc_with_only_its_identity_and_a_directory_takes_the_first_key_by_gran
     assert_eq!(newcomer.fold(team.workpack_id()).state, team.fold(world.authority).state);
     assert_eq!(newcomer.fold(team.workpack_id()).state.tender.unwrap().status, TenderStatus::Open);
 
-    // The key came in a grant the creator signed, for every active PC and the recovery slot.
+    // The key came in a grant the creator signed, for every active PC. The Authority's PC has read the creation, and
+    // made the one of the recovery slot again itself (ADR-0085).
     let listed = transport.list(team.workpack_id()).unwrap();
-    let mut slots: Vec<ObjectName> = team.peers.values().map(|pc| ObjectName::key_grant(1, pc.device_id())).collect();
-    slots.push(ObjectName::recovery_grant(1));
-    for slot in &slots {
+    let mut slots: Vec<_> =
+        team.peers.values().map(|pc| (ObjectName::key_grant(1, pc.device_id()), creator.device_id())).collect();
+    slots.push((ObjectName::recovery_grant(1), team.peer(world.authority).device_id()));
+    for (slot, granted_by) in &slots {
         assert!(listed.contains(slot), "{}", slot.as_str());
         let meta = grant::verify(
             &fs::read(stored_file(&dir, &team, slot)).unwrap(),
@@ -99,7 +101,7 @@ fn uc_06_a_pc_with_only_its_identity_and_a_directory_takes_the_first_key_by_gran
             team.workpack_id(),
             &newcomer.org.current().unwrap(),
         );
-        assert_eq!(meta.map(|meta| meta.granted_by), Ok(creator.device_id()));
+        assert_eq!(meta.map(|meta| meta.granted_by), Ok(*granted_by));
     }
 }
 
