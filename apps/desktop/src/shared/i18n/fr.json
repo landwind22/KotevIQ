@@ -1214,7 +1214,7 @@
         "proveBody": "Tapez deux des nouvelles feuilles à partir du papier. Cela prouve qu’elles sont lisibles. Les anciennes feuilles ne serviront alors plus.",
         "proveSubmit": "Utiliser le nouveau kit",
         "forgotten": "KotevIQ a été fermé après la création de ces nouvelles feuilles : elles ne fonctionnent pas. Détruisez-les et créez un nouveau kit. Les anciennes feuilles restent valables : gardez-les.",
-        "done": "Le kit {{code}} est utilisé, et chaque appel d’offres de ce PC s’ouvre avec lui. Donnez chacune de ses feuilles à une personne différente, et détruisez les feuilles de l’ancien kit.",
+        "done": "Le kit {{code}} est utilisé, et chaque appel d’offres de ce PC s’ouvre avec lui. Donnez chacune de ses feuilles à une personne différente. Gardez encore les anciennes feuilles, car un PC qui n’est pas synchronisé peut encore créer un appel d’offres qui en a besoin. Synchronisez chaque PC de l’équipe, puis choisissez ici « Vérifier le kit utilisé ». Quand KotevIQ indique que chaque appel d’offres s’ouvre avec ce kit, détruisez les feuilles qui portent un autre code.",
         "doneUnfinished": "Le kit {{code}} est utilisé, mais certains appels d’offres ne s’ouvrent encore qu’avec l’ancien. Gardez les anciennes feuilles pour l’instant. KotevIQ déplace les autres appels d’offres à la synchronisation.",
         "rewriteWhen": "À utiliser pour voir avec quel kit vos appels d’offres s’ouvrent, et pour déplacer ceux qu’un changement de kit n’a pas atteints.",
         "rewrite": "Vérifier le kit utilisé",

@@ -528,6 +528,7 @@ function RecoveryKitTask({ onUpdated }: { onUpdated: () => void }) {
                   {t("operations.keys.kit.proveSubmit")}
                 </Button>
                 <Button
+                  disabled={change.pending}
                   onClick={() => {
                     change.clear();
                     setStep("kit");

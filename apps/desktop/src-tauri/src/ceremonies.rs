@@ -266,8 +266,16 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let kit = self.proven_kit(first_share, second_share)?;
-        // An earlier try can have put it in force before something else failed.
+        let kit = match self.proven_kit(first_share, second_share) {
+            // An earlier try can have put it in force and lost its answer. Whoever then hears that these sheets are
+            // of no known kit destroys the sheets of the kit in force.
+            Err(error)
+                if error.code == ErrorCode::NotFound && self.is_the_kit_in_force(first_share, second_share)? =>
+            {
+                return self.kit_in_force_after_a_sync();
+            }
+            kit => kit?,
+        };
         if self.org.current()?.recovery_public() != kit.public {
             self.change_list(|listed| {
                 // A kit that another change overtook was attested by a kit that is no longer in force.
@@ -280,6 +288,11 @@ impl App {
         }
         *self.lock_waiting_kit() = None;
         self.kit_in_force_after_a_sync()
+    }
+
+    fn is_the_kit_in_force(&self, first_share: &str, second_share: &str) -> Result<bool, CommandError> {
+        let (first, second) = (parse_share(first_share)?, parse_share(second_share)?);
+        Ok(with_key_of(&[self.org.current()?.recovery_public()], &first, &second, |_| Ok(())).is_ok())
     }
 
     fn kit_in_force_after_a_sync(&self) -> Result<KitInForceView, CommandError> {
@@ -639,13 +652,17 @@ impl App {
         Ok(())
     }
 
-    /// Marks each PC inactive that a person removed here. True when one was still active.
+    /// Marks each PC inactive that a person removed here, once this PC has saved that its key was withdrawn. If that
+    /// could not be saved, the revoke failed: with its PC off the list, the key would look free to hand on. True when
+    /// one was still active.
     fn take_off_the_list(&self) -> Result<bool, CommandError> {
         let removed = self.removals()?;
+        let Some(withdrawn) = self.withdrawn() else { return Ok(false) };
         let still_active = |entry: &DirectoryEntry| {
             entry.status == DeviceStatus::Active
                 && entry.role != Role::Authority
                 && removed.contains(&entry.device.device_id)
+                && withdrawn.holds(entry)
         };
         if !self.org.current()?.entries().iter().any(still_active) {
             return Ok(false);

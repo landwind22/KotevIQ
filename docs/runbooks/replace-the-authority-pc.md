@@ -270,8 +270,11 @@ from its own clock, which a thief cannot set
    (`uc_13_a_new_kit_counts_only_once_two_of_its_shares_are_typed_back`). Keep the old sheets while
    the app says that some tenders still open only with the old kit. Each sync moves the tenders that
    are left, and **Check the kit in use** says when none is. It names the kit by the code of five
-   characters on its sheets. Then destroy the sheets with another code, give
-   each new sheet to a different person, and sync every team PC so each adopts the new directory.
+   characters on its sheets. Give each new sheet to a different person. A PC that has not
+   heard of the change can still create a tender that needs the old kit. So sync every team PC, sync the
+   Authority's PC after them, and select **Check the kit in use** once more. On the hosted Work
+   Pack, first join every tender on the Authority's PC (**Join a tender by its ID**), because the
+   check covers only the tenders on this PC. Then destroy the sheets with another code.
    After the change, no grant in the Work Pack opens with the old kit
    (`uc_13_the_authority_changes_the_recovery_kit_when_two_current_shares_attest_it`). An older copy
    of the Work Pack, such as a backup, still opens with it. If somebody may have seen two old sheets,

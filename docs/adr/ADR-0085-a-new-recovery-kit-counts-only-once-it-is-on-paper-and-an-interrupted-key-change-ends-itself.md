@@ -52,25 +52,32 @@ For the licence limit during a replacement:
 2. **The app remembers which tenders wait.** Before the directory is signed, `local.json` lists every tender of this PC.
    Each sync moves the tenders it could read, and takes them off the list. A tender that this PC hears of only after a
    change joins the list, because the PC that opened it may not have known the new kit. The screen says to keep the old
-   sheets for as long as the list is not empty. A new Authority PC gets keys back with sheets of the kit in force or of
+   sheets for as long as the list is not empty. The list covers the tenders on this PC, and a team PC that has not
+   synced can still create one that needs the old kit. So the screen asks for a sync of every PC and a second check
+   before anybody destroys the old sheets. Two sheets of the kit in force can be typed back again, and the answer is the
+   same, because the first answer can be lost. A new Authority PC gets keys back with sheets of the kit in force or of
    any earlier one that the directory names, because a tender that still waits opens only with those.
 3. **The Authority's PC makes each recovery grant itself.** The PC that opens a tender makes the first one, and it may not
    have heard of the kit in force. The Authority's PC replaces it at its next pull, and again if a sync tool brings it
    back.
 4. **A replaced recovery grant is destroyed.** `Transport::destroy` takes out exactly the bytes that were seen, and leaves
    no copy in the Work Pack. The folder deletes the file under its own name, since a crash would leave a renamed one. Every transport has to say how it does this, so none keeps a copy by default. The new grant
-   is made before the old one goes, so only the upload can fail in between. The next pull fills an empty slot. Other
+   is made before the old one goes, so only the upload can fail in between. The next pull fills an empty slot. A pull
+   does not fill the slot of an epoch that no event on this PC names, which a restore can leave. `local.json` notes that
+   epoch before its grant goes, and the next sync writes the new one. The folder cannot compare and delete in one step.
+   Only the Authority's PC destroys objects, one sync at a time, so no other client's bytes are there to lose. Other
    objects are still set aside, because their bytes are evidence.
 5. **The hosted service lets the Authority's PC of a tender take out its recovery grants**, and nobody else.
 6. **A directory needs a licence only when it lists more active PCs than the one before.** The limit is for keys that an
    organisation adds. Replacing a PC, revoking a key and changing the kit add none.
 7. **Each sync of the Authority's PC ends a removal that was cut short**: a PC whose key was revoked or handed over, and
    that the directory still lists as active, becomes inactive. It goes by a note that this PC makes before it changes
-   anything else. A key ring that a lost Authority PC left in the shared folder removes nobody by itself, because
+   anything else, and by its own key ring, which has to say that the key has left that PC. If the key ring could not be
+   saved, the removal failed as a whole and the person sees that. A key ring that a lost Authority PC left in the shared folder removes nobody by itself, because
    whoever has that PC can write one.
 8. **The directory changes one step at a time.** Two changes at once would start from the same directory, and one of them
-   would be lost. A tender counts as moved only when its grants are sealed to the kit that is in force at that moment,
-   and when the Work Pack holds no recovery grant of this PC that it could not move. A grant of another PC for a key
+   would be lost. Neither the kit nor another sync can change anything while a tender moves, so it counts as moved only
+   when its grants are sealed to the kit that is in force at that moment, and when the Work Pack holds no recovery grant of this PC that it could not move. A grant of another PC for a key
    that no counted rotation names does not hold a tender back, or a removed PC could do that for ever.
 9. **The directory carries every change of the kit**, each attested by the kit before it. Only the newest directory
    reaches a PC. When it named only the last change, a PC that had missed two refused that directory and every later
@@ -108,6 +115,9 @@ were rejected, because people change a kit when a sheet was seen, and the seen s
   `uc_13_a_grant_for_the_old_kit_that_another_pc_brings_back_does_not_stay` and
   `uc_13_a_grant_for_a_key_that_no_rotation_names_does_not_hold_a_tender_back`.
 - `uc_13_changes_of_the_directory_at_the_same_time_each_count`.
+- `uc_13_a_change_of_kit_whose_answer_was_lost_can_be_confirmed_again` and
+  `uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_after_deleting_the_old_one`.
+- `uc_13_a_failed_revoke_does_not_leave_the_key_issued`, also after a sync.
 - `uc_13_the_next_sync_ends_a_revoke_or_a_hand_over_that_was_cut_short` and
   `uc_13_a_key_ring_that_the_lost_pc_left_in_the_folder_removes_nobody_by_itself`.
 - `uc_13_a_replacement_authority_pc_lists_six_keys_without_a_licence_and_needs_one_for_a_seventh`.

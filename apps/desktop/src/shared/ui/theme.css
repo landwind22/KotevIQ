@@ -163,8 +163,10 @@
     color-scheme: light;
   }
 
-  /* While something on the page is to be printed alone, only it and what holds it stay. */
-  :root:has([data-print-alone]) body :not(:has([data-print-alone]), [data-print-alone], [data-print-alone] *) {
+  /* While something the page shows is to be printed alone, only it and what holds it stay. */
+  :root:has([data-print-alone]:not(details:not([open]) *))
+    body
+    :not(:has([data-print-alone]), [data-print-alone], [data-print-alone] *) {
     display: none;
   }
 }

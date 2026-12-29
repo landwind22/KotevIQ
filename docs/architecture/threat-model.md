@@ -123,7 +123,8 @@ fold was built and could not remove it:
   server keeps it, and re-pinned PCs report it refused on every sync (ADR-0050).
 - On the hosted Work Pack, a thief holding the Authority's PC can take out the recovery grants, or
   delete the whole Work Pack, until the operator takes that PC out of the registry. The server logs
-  each act. Only a backup of the server's store brings the objects back (ADR-0085).
+  each act. Only a backup of the server's store brings a deleted Work Pack back. The Authority's PC
+  writes a missing recovery grant again on its next sync, while it holds the key (ADR-0085).
 - On the hosted Work Pack a team PC cannot grant a later key to a new Authority PC, because the
   server stores a later key's grant from the registry's Authority device only. The new PC gets
   that key from the recovery slot alone (ADR-0053).

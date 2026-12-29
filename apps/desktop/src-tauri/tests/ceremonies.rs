@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{Pc, Team, copy_dir, open_tender, sign_next, tender};
-use kotev_app::ports::ObjectName;
+use kotev_app::ports::{Digest as _, ObjectName};
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
@@ -15,7 +15,7 @@ use kotev_crypto::grant::{self, GrantTo};
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare};
 use kotev_crypto::rotation::rotate;
 use kotev_crypto::vault::KeyVault as _;
-use kotev_crypto::{ContentKey, DeviceIdentity, SigningKey};
+use kotev_crypto::{ContentKey, DeviceIdentity, Sha256Digest, SigningKey};
 use kotev_desktop::ErrorCode;
 use kotev_desktop::licence::LicenceState;
 use kotev_desktop::reminders::Addresses;
@@ -154,7 +154,8 @@ fn uc_13_a_new_kit_counts_only_once_two_of_its_shares_are_typed_back() {
     let app = team.authority.app();
     let serial = app.directory_view().unwrap().serial;
     let refused = |first: &str, second: &str| app.change_recovery_kit_view(first, second).unwrap_err().code;
-    assert_eq!(refused(&old_first, &old_second), ErrorCode::NotFound, "no kit is waiting");
+    let in_force = app.change_recovery_kit_view(&old_first, &old_second).unwrap().code;
+    assert_eq!(in_force, team.listed.recovery_public.kit_code(), "no kit is waiting, so nothing changes");
 
     let replaced = app.next_recovery_kit_view(&old_first, &old_second).unwrap().shares;
     let kit = app.next_recovery_kit_view(&old_first, &old_second).unwrap().shares;
@@ -323,6 +324,68 @@ fn uc_13_a_tender_waits_while_the_folder_holds_a_grant_that_the_pc_cannot_move()
 
     copy_dir(&team.root.path().join("whole"), &events);
     assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
+}
+
+/// After a restore this PC can hold a later key and its own grant of it, but not the event that names it. Once that
+/// grant is deleted, only this PC's own note tells the next sync that a grant for the new kit is still to be written.
+#[test]
+fn uc_13_a_grant_that_no_event_names_reaches_the_new_kit_also_when_the_pc_stops_after_deleting_the_old_one() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.authority.app().sync().unwrap();
+    let (backup, later) = (team.root.path().join("backup"), team.root.path().join("later"));
+    let pack = team.workpack_dir.join(wp.to_string());
+    copy_dir(&pack.join("events"), &later);
+    team.authority.app = None;
+    copy_dir(&team.authority.data_dir, &backup);
+    team.authority.restart();
+    team.authority.app().rotate_key_view(wp, &[]).unwrap();
+    team.authority.app().sync().unwrap();
+    let key = team.authority.store().load(ContentKeyId { workpack_id: wp, epoch: 2 }).unwrap().unwrap();
+
+    team.authority.app = None;
+    std::fs::remove_dir_all(&team.authority.data_dir).unwrap();
+    copy_dir(&backup, &team.authority.data_dir);
+    std::fs::remove_dir_all(pack.join("events")).unwrap();
+    std::fs::rename(&later, pack.join("events")).unwrap();
+    team.authority.restart();
+    team.authority.store().store(&key).unwrap();
+
+    // A folder under the name of the copy that would go first stops the deletion, as an outage would.
+    let grant = pack.join("keys").join("2-recovery.json");
+    let copy = format!(".set-aside.{}", Sha256Digest.sha256(&std::fs::read(&grant).unwrap()).as_str());
+    std::fs::create_dir(pack.join("keys").join(&copy)).unwrap();
+    let (kit, every_tender) = change_kit(&team);
+    assert!(!every_tender);
+    // Now as if the PC had stopped right after the deletion.
+    std::fs::remove_dir(pack.join("keys").join(&copy)).unwrap();
+    std::fs::remove_file(&grant).unwrap();
+    team.authority.restart();
+    assert!(team.authority.app().rewrite_recovery_grants_view().unwrap().every_tender);
+    assert_eq!(
+        grants_for(&team, wp, &listed_kit(&team), [&kit[0], &kit[1]]),
+        (2, 0),
+        "both keys open with the new kit"
+    );
+}
+
+/// The answer can be lost after the change took effect. The same sheets typed again must not be refused as sheets of
+/// no known kit, because a person would then destroy the kit in force.
+#[test]
+fn uc_13_a_change_of_kit_whose_answer_was_lost_can_be_confirmed_again() {
+    let mut team = Team::enrolled();
+    let (kit, _) = change_kit(&team);
+    let serial = team.authority.app().directory_view().unwrap().serial;
+    let code = listed_kit(&team).kit_code();
+    for _ in 0..2 {
+        let again = team.authority.app().change_recovery_kit_view(&kit[2], &kit[0]).unwrap();
+        assert_eq!((&again.code, again.every_tender), (&code, true));
+        team.authority.restart();
+    }
+    assert_eq!(team.authority.app().directory_view().unwrap().serial, serial + 1, "only `listed_kit` signed one");
+    let old = team.kit.each_ref().map(|share| share.to_printable().to_string());
+    let error = team.authority.app().change_recovery_kit_view(&old[0], &old[1]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound, "the sheets of the old kit are of no use now");
 }
 
 /// Two changes that start from the same directory would both sign the next serial, and one would be lost.
@@ -1161,6 +1224,19 @@ fn uc_13_a_failed_revoke_does_not_leave_the_key_issued() {
     let holder = ring.holders.iter().find(|holder| holder.key_id == key).unwrap();
     assert_ne!(holder.status, "issued", "a failed revoke must not leave the key waiting for a successor: {ring:?}");
     assert_eq!(holder.status, "active");
+
+    // A sync does not carry out half of it: a PC that is off the list while its key is not revoked frees the key.
+    let status = || {
+        team.authority.app().sync().unwrap();
+        let ring = team.authority.app().key_ring_view().unwrap();
+        let listed = team.authority.app().directory_view().unwrap();
+        let device = team.hse_lead.app().device_id().to_string();
+        let of_the_pc = listed.devices.into_iter().find(|row| row.device_id == device).unwrap().status;
+        (ring.holders.into_iter().find(|holder| holder.key_id == key).unwrap().status, of_the_pc)
+    };
+    assert_eq!(status(), ("active".to_owned(), "active".to_owned()));
+    team.authority.app().revoke_key_view(&key).unwrap();
+    assert_eq!(status(), ("revoked".to_owned(), "inactive".to_owned()));
 }
 
 #[test]

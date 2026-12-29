@@ -375,7 +375,8 @@ pub trait Transport: Send + Sync {
     }
 
     /// Takes `name` out as [`Transport::set_aside`] does and keeps no copy, for an object that somebody who should
-    /// not can still open. No default: a wrapper that forgot it would keep a copy without saying so.
+    /// not can still open. A folder cannot compare and delete in one step, so only one client at a time may call it for
+    /// a name. No default: a wrapper that forgot it would keep a copy without saying so.
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()>;
 }
 

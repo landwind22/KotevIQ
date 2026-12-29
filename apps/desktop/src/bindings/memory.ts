@@ -3449,7 +3449,11 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     },
     change_recovery_kit: (args) => {
       if (world.session.role !== "authority") throw refusal("not_allowed");
-      checkWaitingKit(world, [String(args?.firstShare ?? ""), String(args?.secondShare ?? "")]);
+      const typed = [String(args?.firstShare ?? ""), String(args?.secondShare ?? "")];
+      // The sheets of the kit in force, typed again: the change took effect and only its answer was lost.
+      const inForce: readonly string[] = world.kitCode === SAMPLE_KIT_CODE ? SAMPLE_KIT : [];
+      const changedAlready = typed[0] !== typed[1] && typed.every((share) => inForce.includes(share));
+      if (world.waitingKit || !changedAlready) checkWaitingKit(world, typed);
       delete world.waitingKit;
       world.kitCode = SAMPLE_KIT_CODE;
       return kitInForce(world);

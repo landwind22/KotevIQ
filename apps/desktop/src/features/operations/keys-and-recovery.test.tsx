@@ -272,11 +272,26 @@ describe("Keys and recovery", () => {
     await newKit(running);
     await typeShares(...SHEETS);
     await user.click(task.getByRole("button", { name: "Start using the new kit" }));
-    expect(await task.findByText(/destroy the sheets of the old kit/)).toBeTruthy();
+    expect(await task.findByText(/Keep the old sheets for now/)).toBeTruthy();
     await typeShares();
     await user.click(task.getByRole("button", { name: "Make a new kit" }));
     expect(await task.findByRole("heading", { name: "KotevIQ recovery sheet 1 of 3" })).toBeTruthy();
-    expect(task.queryByText(/destroy the sheets of the old kit/)).toBeNull();
+    expect(task.queryByText(/Keep the old sheets for now/)).toBeNull();
+  });
+
+  it("uc_13_offers_no_way_back_to_the_old_kit_while_the_change_runs", async () => {
+    const running = await open({
+      title: "Change the recovery kit",
+      around: (transport) => (command, args) =>
+        command === "change_recovery_kit" ? new Promise(() => {}) : transport(command, args),
+    });
+    const { user, task, typeShares } = running;
+    await newKit(running);
+    const back = task.getByRole<HTMLButtonElement>("button", { name: "Show the sheets again" });
+    expect(back.disabled).toBe(false);
+    await typeShares(...SHEETS);
+    await user.click(task.getByRole("button", { name: "Start using the new kit" }));
+    expect(back.disabled).toBe(true);
   });
 
   /** The new kit is made and printed, and then the window is closed before two of its sheets are typed back. */

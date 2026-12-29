@@ -467,6 +467,36 @@ fn adr_0015_re_enrolment_without_the_explicit_confirmation_refuses_and_with_it_i
     assert_eq!(log[0].entry.object_id.as_deref(), Some(code.as_str()), "the new key's code");
 }
 
+/// A team PC hands a later key to the Authority's new PC (ADR-0053). That PC can then hold the key by the time it looks
+/// again at the grant for the kit, which it refused while it could not read the event that names the key.
+#[test]
+fn uc_13_a_key_that_a_team_pc_granted_during_the_recovery_is_not_reported_as_refused() {
+    let (_dir, _transport, mut team) = team_with_the_scripted_tender();
+    let (wp, authority, bid_manager) = (team.workpack_id(), team.world.authority, team.world.bid_manager);
+    team.peer(authority).sync.rotate_key(wp, &team.peer(authority).actor(), BTreeSet::new()).unwrap();
+    team.round(authority);
+    let granted_under = team.peer(authority).org.current().unwrap();
+    let lost = team.peers.remove(&authority).unwrap();
+    let new_pc = team.new_pc(authority, id(301));
+    team.deactivate(lost.device_id());
+    team.listed.devices.push(DirectoryEntry {
+        device: new_pc.identity.public().unwrap(),
+        key_id: authority,
+        role: Role::Authority,
+        status: DeviceStatus::Active,
+    });
+    team.listed.serial += 1;
+    team.signed = directory::sign(&team.listed, &new_pc.identity, kotev_domain::org::Package::Core).unwrap();
+    team.enrol(&new_pc);
+    let peer = team.peer(bid_manager);
+    peer.org.enrol(&team.signed, &team.authority_code(), RePin::Confirmed).unwrap();
+    peer.pull(wp);
+
+    let recovery = RecoveryKey::recover(&team.kit[0], &team.kit[1], &team.recovery_fingerprint).unwrap();
+    let recovered = new_pc.sync.recover_keys(wp, &recovery, &granted_under).unwrap();
+    assert_eq!((recovered.epochs, recovered.refused), (vec![1, 2], Vec::new()));
+}
+
 #[test]
 fn uc_13_two_shares_of_the_recovery_kit_reopen_every_epoch_of_a_tender_on_a_new_authority_pc() {
     let (_dir, transport, mut team) = team_with_the_scripted_tender();

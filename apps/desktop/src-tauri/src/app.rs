@@ -308,9 +308,10 @@ pub(crate) struct LocalState {
     workpacks: BTreeSet<WorkpackId>,
     /// When a round last pushed and pulled without the Work Pack folder failing.
     last_synced_at: Option<UtcMillis>,
-    /// The Work Packs whose recovery grants a change of the recovery kit has not reached yet.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) waits_for_the_kit: BTreeSet<WorkpackId>,
+    /// The Work Packs whose recovery grants a change of the recovery kit has not reached yet. With each, the epochs
+    /// that no event here names and whose grant was about to be replaced: once it is gone, nothing else tells of them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) waits_for_the_kit: BTreeMap<WorkpackId, BTreeSet<u32>>,
     /// The PCs whose key a person revoked or handed over on this PC. Each stays inactive in the directory.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     removed_here: BTreeSet<DeviceId>,
@@ -1081,11 +1082,14 @@ impl App {
     pub(crate) fn every_tender_waits_for_the_kit(&self) -> PortResult<()> {
         let mut local = self.lock_local()?;
         let LocalState { workpacks, waits_for_the_kit, .. } = &mut *local;
-        waits_for_the_kit.clone_from(workpacks);
+        waits_for_the_kit.retain(|workpack_id, _| workpacks.contains(workpack_id));
+        for workpack_id in &*workpacks {
+            waits_for_the_kit.entry(*workpack_id).or_default();
+        }
         save_local(&self.data_dir, &local)
     }
 
-    /// The PCs that a person removed on this PC.
+    /// The PCs that a person removed on this PC, or began to.
     pub(crate) fn removals(&self) -> PortResult<BTreeSet<DeviceId>> {
         Ok(self.lock_local()?.removed_here.clone())
     }
@@ -1098,23 +1102,18 @@ impl App {
 
     /// Moves each tender that waits for the kit, and that this sync could read, to the kit now in force.
     fn move_tenders_to_the_kit(&self, pulled: &BTreeMap<WorkpackId, PullReport>) -> PortResult<()> {
-        let waiting = self.lock_local()?.waits_for_the_kit.clone();
+        let waiting: Vec<WorkpackId> = self.lock_local()?.waits_for_the_kit.keys().copied().collect();
         if waiting.is_empty() || !self.actor()?.is_authority() {
             return Ok(());
         }
         for workpack_id in waiting {
-            let moved_to = if self.store.shredded(workpack_id)?.is_some() {
-                None
-            } else if let Some(kit) =
-                pulled.get(&workpack_id).and_then(|_| self.rewrite_recovery_grants_of(workpack_id).ok())
-            {
-                Some(kit)
-            } else {
-                continue;
-            };
-            // Another change of the kit can come in between, and then the tender waits for that one.
+            // Held until the tender is off the list. If the kit changed in between, or another sync moved the tender
+            // too, a grant for the kit before could take the place of the one for the kit in force.
             let _turn = self.lock_directory_change();
-            if moved_to.is_none_or(|kit| self.org.current().is_ok_and(|listed| listed.recovery_public() == kit)) {
+            let Some(epochs) = self.lock_local()?.waits_for_the_kit.get(&workpack_id).cloned() else { continue };
+            let moved = self.store.shredded(workpack_id)?.is_some()
+                || pulled.contains_key(&workpack_id) && self.rewrite_recovery_grants_of(workpack_id, epochs).is_ok();
+            if moved {
                 let mut local = self.lock_local()?;
                 local.waits_for_the_kit.remove(&workpack_id);
                 save_local(&self.data_dir, &local)?;
@@ -1123,14 +1122,14 @@ impl App {
         Ok(())
     }
 
-    /// Rewrites each epoch's recovery grant to the recovery key the directory now lists, and returns that key. One
-    /// epoch that cannot be moved holds none of the others back.
-    fn rewrite_recovery_grants_of(&self, workpack_id: WorkpackId) -> Result<RecoveryPublic, AppError> {
+    /// Rewrites each epoch's recovery grant to the recovery key the directory now lists: of the first epoch, of those
+    /// that an event names, and of `epochs`. One epoch that cannot be moved holds none of the others back.
+    fn rewrite_recovery_grants_of(&self, workpack_id: WorkpackId, mut epochs: BTreeSet<u32>) -> Result<(), AppError> {
         let directory = self.org.current()?;
         let recovery = directory.recovery_public();
         let listed = self.sync.transport.list(workpack_id)?;
         let fold = self.service.view(workpack_id)?;
-        let mut epochs = BTreeSet::from([ContentKeyId::FIRST_EPOCH]);
+        epochs.insert(ContentKeyId::FIRST_EPOCH);
         for event in self.store.events_of_type(workpack_id, "KeyEpochRotated")? {
             if let EventBody::KeyEpochRotated(rotated) = &event.payload.body
                 && fold.key_commitment(rotated.new_epoch).is_some()
@@ -1138,7 +1137,7 @@ impl App {
                 epochs.insert(rotated.new_epoch);
             }
         }
-        let mut moved = Ok(recovery);
+        let mut moved = Ok(());
         // The old kit also opens a grant this PC made whose event it does not hold, after a restore. A grant of
         // another PC for a key that no rotation names proves nothing, and must not hold the tender back. Nor does
         // anything that is no grant at all, such as a folder or a huge file under the name of one.
@@ -1168,7 +1167,8 @@ impl App {
     }
 
     /// A grant already in the slot is destroyed first, because a taken name refuses different bytes and because the
-    /// old kit opens it. A PC that stops between the two leaves an empty slot, which the next pull fills.
+    /// old kit opens it. A PC that stops between the two leaves an empty slot. The next pull fills it, or the next sync
+    /// for an epoch that no event names.
     fn rewrite_one_recovery_grant(
         &self,
         workpack_id: WorkpackId,
@@ -1199,6 +1199,11 @@ impl App {
         let creation = signed.and_then(|meta| meta.creation);
         let issued = grant::issue(&key, GrantTo::Recovery(recovery), &self.identity, creation, self.entropy.as_ref())?;
         if let Some(bytes) = existing {
+            if unnamed {
+                let mut local = self.lock_local()?;
+                local.waits_for_the_kit.entry(workpack_id).or_default().insert(epoch);
+                save_local(&self.data_dir, &local)?;
+            }
             self.sync.transport.destroy(workpack_id, &name, &bytes)?;
         }
         self.sync.transport.put(workpack_id, &issued.name, &issued.bytes)?;
@@ -1913,7 +1918,7 @@ impl App {
         let mut local = self.lock_local()?;
         if local.workpacks.insert(workpack_id) {
             if follows_a_change {
-                local.waits_for_the_kit.insert(workpack_id);
+                local.waits_for_the_kit.entry(workpack_id).or_default();
             }
             save_local(&self.data_dir, &local)?;
         }
