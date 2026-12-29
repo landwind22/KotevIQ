@@ -1,0 +1,45 @@
+# What every installer build needs: the pinned tools, the interface's packages and the packaged worker.
+# release-build.yml and trial-build.yml share it, so a trial that passes has walked the release's own path (ADR-0087).
+# No step uses a cache, so a pull request cannot poison what a release is built from.
+name: installer-parts
+description: Installs the pinned tools, and builds and tests the packaged worker
+
+runs:
+  using: composite
+  steps:
+    - name: Install the toolchain from rust-toolchain.toml
+      shell: bash
+      run: rustup toolchain install
+    # The same Perl as the merge gate uses, for the vendored OpenSSL build (see ci.yml).
+    - name: Use Strawberry Perl for the vendored OpenSSL build
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        test -x /c/Strawberry/perl/bin/perl.exe
+        echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: "24"
+        package-manager-cache: false
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        version: "11.20.0"
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "0.13.4"
+        enable-cache: false
+    - name: Install interface dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+    - name: Build and smoke-test the worker sidecar bundle
+      shell: bash
+      run: |
+        SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" # the commit's time, so two builds of it are alike
+        export SOURCE_DATE_EPOCH
+        worker() { uv run --directory worker --frozen --no-dev --all-extras --group packaging "$@"; }
+        worker python fetch_models.py
+        worker pyinstaller --clean --noconfirm kotev-worker.spec
+        rm -rf apps/desktop/src-tauri/resources/kotev-worker
+        mkdir -p apps/desktop/src-tauri/resources
+        cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker
+        worker python tests/smoke_packaged.py ../apps/desktop/src-tauri/resources/kotev-worker/kotev-worker

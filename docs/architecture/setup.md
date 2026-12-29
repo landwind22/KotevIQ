@@ -182,5 +182,7 @@ Ubuntu and on Windows.
 
 The `nightly` workflow is started by hand. It runs mutation tests and cargo-fuzz on sync
 envelopes, licence files, worker replies, and tender text sent to the Word writer. The
+`trial-build` workflow packs the installers without a secret, by hand and when a pull request changes the packaging
+([ADR-0087](../adr/ADR-0087-a-trial-build-walks-the-path-of-a-release-before-anybody-pushes-a-tag.md)). The
 `release-build` and `release` workflows have never run
 ([ADR-0026](../adr/ADR-0026-ci-on-github-hosted-runners-for-now.md)).

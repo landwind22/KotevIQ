@@ -1,0 +1,98 @@
+# Packs the installers without a secret, so a fault in the packaging shows long before a release (ADR-0087).
+# The result is for a test PC only. It is not signed, its keys are thrown away, so it takes no licence and no update,
+# and it is deleted after a week.
+name: trial-build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/actions/installer-parts/**
+      - .github/workflows/release-build.yml
+      - .github/workflows/trial-build.yml
+      - apps/desktop/src-tauri/build.rs
+      - apps/desktop/src-tauri/tauri.conf.json
+      - scripts/bundle-config.mjs
+      - worker/fetch_models.py
+      - worker/kotev-worker.spec
+      - worker/models.json
+
+permissions: {}
+
+concurrency:
+  group: trial-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  PYTHONHASHSEED: "0"
+
+jobs:
+  installer:
+    name: trial installer (${{ matrix.bundle }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, bundle: nsis, file: "*.exe" }
+          - { os: ubuntu-24.04, bundle: deb, file: "*.deb" }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space, and install the WebKitGTK and D-Bus headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - uses: ./.github/actions/installer-parts # zizmor: ignore[self-repository]
+      - name: Build the installer
+        env:
+          BUNDLE: ${{ matrix.bundle }}
+          TAURI_UPDATER_ENDPOINT: https://trial.invalid/
+        run: |
+          pnpm --dir apps/desktop exec tauri signer generate --ci --password "" --write-keys "$RUNNER_TEMP/thrown-away"
+          TAURI_UPDATER_PUBKEY="$(cat "$RUNNER_TEMP/thrown-away.pub")"
+          KOTEV_LICENCE_VENDOR_PUBKEY="$(openssl rand -hex 32)"
+          rm "$RUNNER_TEMP/thrown-away"
+          export TAURI_UPDATER_PUBKEY KOTEV_LICENCE_VENDOR_PUBKEY
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" # the commit's time, so two builds of it are alike
+          export SOURCE_DATE_EPOCH
+          node scripts/bundle-config.mjs > "$RUNNER_TEMP/trial-tauri.json"
+          pnpm --dir apps/desktop exec tauri build --bundles "$BUNDLE" --config "$RUNNER_TEMP/trial-tauri.json"
+      # On a clean runner this is what a person sees first: does it install, and does the packaged worker answer there?
+      - name: Install it, and ask the installed worker
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          mkdir -p trial
+          find . -path '*/target/release/bundle/*' -name "$FILE" -exec cp {} trial/ \;
+          installers=(trial/*)
+          [ -f "${installers[0]}" ] || { echo "::error::No installer was built"; exit 1; }
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -NoProfile -Command "Start-Process -Wait -FilePath '$(cygpath -w "${installers[0]}")' -ArgumentList '/S'"
+            home="$(cygpath "$LOCALAPPDATA")/KotevIQ"
+          else
+            sudo apt-get install --yes "./${installers[0]}"
+            home=/usr/lib/KotevIQ
+          fi
+          ls "$home"
+          uv run --directory worker --frozen --no-dev --all-extras --group packaging \
+            python tests/smoke_packaged.py "$home/kotev-worker/kotev-worker"
+          for installer in "${installers[@]}"; do mv "$installer" "trial/TRIAL-$(basename "$installer")"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-${{ matrix.bundle }}
+          path: trial/
+          if-no-files-found: error
+          retention-days: 7

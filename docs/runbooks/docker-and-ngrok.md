@@ -136,11 +136,12 @@ curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' "http://127.0.0.1:8080/$scr
 
 Build reproducible Linux installers inside Ubuntu 24.04 without installing WebKitGTK or PyInstaller
 on the host. Release builds compile with `--features shell` and enforce non-placeholder Tauri
-updater configuration:
+updater configuration, and the public key that licences are checked with:
 
 ```bash
 TAURI_UPDATER_PUBKEY="<minisign-pubkey>" \
 TAURI_UPDATER_ENDPOINT="https://updates.example.org/desktop/{{target}}/{{arch}}/{{current_version}}" \
+KOTEV_LICENCE_VENDOR_PUBKEY="<64 hexadecimal characters>" \
   bash scripts/package-desktop-linux.sh --bundles deb,appimage
 # Outputs .deb, .AppImage, and SHA256SUMS.txt into dist/installers/
 sudo apt install ./dist/installers/KotevIQ_*.deb
