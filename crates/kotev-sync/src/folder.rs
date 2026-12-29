@@ -99,16 +99,15 @@ impl Transport for FolderTransport {
         set_aside_unless(&path, FileType::is_file)?;
         let file = Self::file_name(name)?;
         let temp = temp_name();
-        let linked = write_new_in(&dir, &temp, bytes).and_then(|()| {
-            let _turn = lock_replacing();
-            match link_in(&dir, &temp, file) {
-                Ok(()) => Ok(true),
-                Err(e) if e == OBJECT_EXISTS => Ok(false),
-                Err(e) => Err(e),
-            }
+        let turn = lock_replacing();
+        let linked = write_new_in(&dir, &temp, bytes).and_then(|()| match link_in(&dir, &temp, file) {
+            Ok(()) => Ok(true),
+            Err(e) if e == OBJECT_EXISTS => Ok(false),
+            Err(e) => Err(e),
         });
         // The temporary name never parses as an object, so a leftover after a crash is ignored.
         let _ = remove_in(&dir, &temp);
+        drop(turn);
         if linked? || read_bounded(&path, limit(name))? == bytes { Ok(()) } else { Err(OBJECT_EXISTS) }
     }
 
@@ -168,22 +167,23 @@ impl Transport for FolderTransport {
     }
 
     /// Deletes the file under its own name, since a crash would leave a renamed one for good. Every copy goes first, so a
-    /// try that is cut short leaves the object listed and the next one ends it: what was set aside before, and what a put
-    /// left under its temporary name when it stopped.
+    /// try that is cut short leaves the object listed and the next one ends it: what was set aside before, and whatever a
+    /// put left under a temporary name when it stopped. That may be the same key in other bytes, because each sealing
+    /// gives new ones. If another PC is just writing there, its put fails and its next sync repeats it.
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
         let (dir, path) = self.locate(workpack_id, name, false)?;
         let delete = |path: &Path| match fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(inside(&e)),
             _ => Ok(()),
         };
+        let _turn = lock_replacing();
         delete(&dir.join(set_aside_name(seen)))?;
         for entry in fs::read_dir(&dir).map_err(|e| inside(&e))? {
             let left = entry.map_err(|e| inside(&e))?;
-            if is_temp_name(&left.file_name()) && read_bounded(&left.path(), limit(name)).is_ok_and(|b| b == seen) {
+            if is_temp_name(&left.file_name()) && !left.file_type().map_err(|e| inside(&e))?.is_dir() {
                 delete(&left.path())?;
             }
         }
-        let _turn = lock_replacing();
         match read_bounded(&path, limit(name)) {
             Err(e) if e == OBJECT_MISSING => Ok(()),
             Ok(stored) if stored != seen => Ok(()),
@@ -192,7 +192,7 @@ impl Transport for FolderTransport {
     }
 }
 
-/// Held while an object is compared and taken out, and while a put takes a name. A folder has no single step for the
+/// Held while an object is compared and taken out, and while a put writes its file and gives it a name. A folder has no single step for the
 /// first, and two syncs of this PC can overlap: one would take out what the other had just put there.
 static REPLACING: Mutex<()> = Mutex::new(());
 
@@ -263,8 +263,9 @@ fn open_nofollow_unix(path: &Path) -> PortResult<File> {
     let name = path.file_name().ok_or(NOT_PLAIN)?;
     let dir = open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
         .map_err(|error| map_open(error, NO_ACCESS))?;
-    let fd = openat(&dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
-        .map_err(|error| map_open(error, FOLDER_UNAVAILABLE))?;
+    // Without NONBLOCK, a pipe under the name of an object would hold this up until somebody writes to it.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let fd = openat(&dir, name, flags, Mode::empty()).map_err(|error| map_open(error, FOLDER_UNAVAILABLE))?;
     Ok(File::from(fd))
 }
 

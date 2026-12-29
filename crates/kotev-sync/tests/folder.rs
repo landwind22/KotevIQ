@@ -161,13 +161,42 @@ fn adr_0085_a_destroyed_object_leaves_no_copy_and_other_bytes_stay() {
     folder.put(pack, &name, b"to the old kit").unwrap();
     let keys = dir.path().join(pack.to_string()).join("keys");
     fs::hard_link(keys.join("1-recovery.json"), keys.join(".kotev-7-0-1.tmp")).unwrap();
-    fs::write(keys.join(".kotev-7-1-2.tmp"), b"to another").unwrap();
+    fs::write(keys.join(".kotev-7-1-2.tmp"), b"to the old kit, sealed once more").unwrap();
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()));
-    assert_eq!(files(), [b"to another"], "neither the copy that was set aside nor the one of a put that was cut short");
-    fs::remove_file(keys.join(".kotev-7-1-2.tmp")).unwrap();
+    assert_eq!(files(), Vec::<Vec<u8>>::new(), "nor what a put left when it was cut short, before or after its link");
     folder.put(pack, &name, b"to the new kit").unwrap();
     assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()), "again, for the bytes that are gone");
     assert_eq!(files(), [b"to the new kit"]);
+}
+
+/// Whatever lies under a temporary name, nothing reads it, so nothing there can hold the deletion up.
+#[cfg(unix)]
+#[test]
+fn adr_0085_a_left_over_goes_whatever_it_is_and_a_pipe_holds_nothing_up() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::process::Command;
+
+    use kotev_sync::folder::NOT_PLAIN;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = FolderTransport::new(dir.path().to_path_buf()).unwrap();
+    let (pack, name) = (WorkpackId::from_bytes([7; 32]), ObjectName::recovery_grant(1));
+    folder.put(pack, &name, b"to the old kit").unwrap();
+    let keys = dir.path().join(pack.to_string()).join("keys");
+    let pipe = |file: &str| assert!(Command::new("mkfifo").arg(keys.join(file)).status().unwrap().success());
+    let elsewhere = dir.path().join("elsewhere");
+    fs::write(&elsewhere, b"not ours").unwrap();
+    symlink(&elsewhere, keys.join(".kotev-7-0-1.tmp")).unwrap();
+    pipe(".kotev-7-0-2.tmp");
+    fs::write(keys.join(".kotev-7-0-3.tmp"), b"to the old kit").unwrap();
+    fs::set_permissions(keys.join(".kotev-7-0-3.tmp"), fs::Permissions::from_mode(0o000)).unwrap();
+    fs::create_dir(keys.join(".kotev-7-0-4.tmp")).unwrap();
+    assert_eq!(folder.destroy(pack, &name, b"to the old kit"), Ok(()));
+    let left: Vec<_> = fs::read_dir(&keys).unwrap().map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(left, [".kotev-7-0-4.tmp"], "a folder holds no key");
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"not ours", "the link went and not its target");
+
+    pipe("1-recovery.json");
+    assert_eq!(folder.get(pack, &name), Err(NOT_PLAIN), "at once, and not when somebody writes to the pipe");
 }
 
 /// ADR-0048: a set-aside file is named by its bytes, so bytes set aside again, by this PC or
