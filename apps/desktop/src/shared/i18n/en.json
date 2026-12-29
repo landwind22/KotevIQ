@@ -1022,7 +1022,7 @@
       "removeButton": "Take off the list",
       "removeTitle": "Take “{{folder}}” off the list?",
       "removeSearched": "KotevIQ forgets the text that it read there, and searches show no passage from it, unless another folder on the list holds the files too. What a suggestion or an offer already took from it stays with that tender. The files themselves stay. To search the folder again, KotevIQ has to read it again.",
-      "removeLeftOut": "KotevIQ stops leaving this folder out. If it lies in a folder that is searched, the next run reads its files. Folders that look private, such as Personal or Bank, stay out until you choose them yourself.",
+      "removeLeftOut": "KotevIQ stops leaving this folder out. The next run reads its files if the rest of the list allows them. Folders that look private, such as Personal or Bank, stay out until you choose them yourself.",
       "removedNotice": "“{{folder}}” is off the list.",
       "indexedNotice": "Files read: {{indexed}}. Passages ready to search: {{chunks}}.",
       "indexedWithFailures": "Files read: {{indexed}}. Passages ready to search: {{chunks}}. Files that could not be read: {{failed}}.",
