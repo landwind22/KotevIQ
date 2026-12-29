@@ -21,6 +21,18 @@ test('a secret that release.yml does not pass is named, also when another job ha
   assert.equal(found({ caller: 'jobs:\n  build:\n    uses: ./x.yml\n' }).length, 1);
 });
 
+test('a comment behind the key `secrets:` hides nothing', () => {
+  const caller = GOOD.caller.replace('    secrets:', '    secrets: # one line for each');
+  assert.deepEqual(found({ caller }), []);
+});
+
+test('a secret is found in each way that an expression can read it', () => {
+  for (const read of ["${{ secrets['NEW'] }}", '${{secrets.NEW}}', "${{ github.ref == 'x' && secrets.NEW || '' }}"]) {
+    const build = GOOD.build.replace('${{ secrets.KEY }}', `\${{ secrets.KEY }}\n      NEW: ${read}`);
+    assert.equal(found({ build }).length, 2, read);
+  }
+});
+
 test('a secret that release-build.yml reads without declaring it is named', () => {
   const build = GOOD.build.replace('      KEY:\n        required: true\n', '');
   assert.match(found({ build })[0], /does not declare it/);

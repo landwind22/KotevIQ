@@ -10,12 +10,16 @@ on:
       - .github/actions/installer-parts/**
       - .github/workflows/release-build.yml
       - .github/workflows/trial-build.yml
+      - apps/desktop/package.json
       - apps/desktop/src-tauri/build.rs
       - apps/desktop/src-tauri/tauri.conf.json
+      - pnpm-lock.yaml
       - scripts/bundle-config.mjs
       - worker/fetch_models.py
       - worker/kotev-worker.spec
       - worker/models.json
+      - worker/pyproject.toml
+      - worker/uv.lock
 
 permissions: {}
 

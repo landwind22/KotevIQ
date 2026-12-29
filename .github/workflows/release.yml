@@ -34,7 +34,7 @@ jobs:
           commit="$(git rev-parse HEAD)"
           git merge-base --is-ancestor "$commit" origin/main \
             || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
-          passed="$(gh run list --workflow ci.yml --branch main --commit "$commit" --status success --json databaseId --jq length)"
+          passed="$(gh run list --workflow ci.yml --event push --branch main --commit "$commit" --status success --json databaseId --jq length)"
           [ "$passed" -ge 1 ] || { echo "::error::CI has not passed on main for $commit"; exit 1; }
 
   build:

@@ -12,7 +12,7 @@ const missing = (wanted, found) => [...wanted].filter((name) => !found.has(name)
 /** The lines of `source` that lie deeper than the line `key:` and right below it. */
 function block(source, key) {
   const lines = source.split('\n');
-  const start = lines.findIndex((line) => line.trim() === `${key}:`);
+  const start = lines.findIndex((line) => line.replace(/\s#.*/, '').trim() === `${key}:`);
   if (start < 0) return '';
   const depth = (line) => line.length - line.trimStart().length;
   const rest = lines.slice(start + 1);
@@ -22,7 +22,8 @@ function block(source, key) {
 
 export function problems({ caller, build, builder, packageJson, cargoLock }) {
   const found = [];
-  const used = names(build, /\$\{\{\s*secrets\.([A-Z0-9_]+)/g);
+  const expressions = [...build.matchAll(/\$\{\{.*?\}\}/gs)].join('\n');
+  const used = names(expressions, /\bsecrets(?:\.|\[')([A-Z0-9_]+)/g);
   // A reusable workflow gets a secret of an environment only from its caller, and otherwise an empty text and no error.
   for (const name of missing(used, names(block(build, 'secrets'), /^\s+([A-Z0-9_]+):/gm))) {
     found.push(`release-build.yml reads ${name} and does not declare it under workflow_call.secrets`);
