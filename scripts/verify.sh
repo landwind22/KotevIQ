@@ -17,6 +17,9 @@ node scripts/check-doc-pointers.mjs
 step "capabilities"
 node scripts/check-capabilities.mjs
 
+step "release"
+node scripts/check-release.mjs
+
 step "spelling"
 # CI runs typos too; locally it is skipped only when the tool is not installed.
 if command -v typos >/dev/null 2>&1; then

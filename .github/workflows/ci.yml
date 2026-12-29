@@ -278,7 +278,7 @@ jobs:
       - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --min-severity low .github/workflows
+        run: zizmor --min-severity low .github/workflows .github/actions
       - name: Opengrep rule tests
         run: opengrep test --config .opengrep/rules .opengrep/fixtures
       # Results stay on the runner as an artifact. No source code goes to a hosted scanner.

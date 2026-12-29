@@ -1,8 +1,8 @@
 # How to publish a release
 
 Use this guide when you are a KotevIQ maintainer with access to the protected `release` environment on
-GitHub. **No release has been published yet, so the workflows below have never run.** Expect to correct
-them the first time.
+GitHub. **No release has been published yet, so the workflows below have never run with real keys.** The trial
+build walks the same steps without them ([ADR-0087](../adr/ADR-0087-a-trial-build-walks-the-path-of-a-release-before-anybody-pushes-a-tag.md)).
 
 ## Before the first release
 
@@ -21,11 +21,19 @@ Set these secrets in the `release` environment. The release stops when one is mi
 Keep a copy of the update key and its password in a second safe place. An installed app accepts updates
 signed with that key only. If you lose it, every customer must install the next version by hand.
 
+## Try an installer first
+
+Run `gh workflow run trial-build.yml --ref <branch>`, or open the workflow **trial-build** on GitHub and choose
+**Run workflow**. It makes `TRIAL-…exe` and `TRIAL-…deb`, installs each on a clean machine and reads PDFs with it. You
+can download them from the run for a week. Use them on a test PC only: they are not signed, and they take no licence
+and no update.
+
 ## Publish
 
 1. Set the version in `apps/desktop/src-tauri/tauri.conf.json` and merge it. The version must be higher
    than the last one, or no app takes the update.
-2. Push the tag of that version, for example `v0.2.0`. The build refuses a tag that does not match.
+2. Wait until CI has passed on `main`. Then push the tag of that version, for example `v0.2.0`. The build refuses a tag
+   that does not match, and a commit that is not on `main` or on which CI has not passed there.
    `release.yml` builds, signs and attests the installers, and makes a draft release on GitHub.
 3. Check the result as a customer would ([how to verify a release](verify-a-release.md)).
 4. Install it on a Windows PC that has the previous version. Open a tender, and send yourself a

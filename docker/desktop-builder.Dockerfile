@@ -6,11 +6,12 @@ ARG RUST_VERSION=1.101.0
 ARG NODE_MAJOR=24
 ARG PNPM_VERSION=11.20.0
 ARG UV_VERSION=0.13.4
-ARG TAURI_CLI_VERSION=2.10.0
+ARG TAURI_CLI_VERSION=2.13.1
 ARG LINUX_BUNDLES=deb
 ARG WORKER_EXTRAS=0
 ARG TAURI_UPDATER_PUBKEY=""
 ARG TAURI_UPDATER_ENDPOINT=""
+ARG KOTEV_LICENCE_VENDOR_PUBKEY=""
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_HOME=/root/.cargo \
@@ -60,6 +61,7 @@ COPY services ./services
 COPY eval ./eval
 COPY worker ./worker
 COPY apps/desktop ./apps/desktop
+COPY scripts/bundle-config.mjs ./scripts/bundle-config.mjs
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ "${WORKER_EXTRAS}" = "1" ]; then \
@@ -80,9 +82,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 RUN --mount=type=cache,target=/root/.cargo/registry,sharing=locked \
     --mount=type=cache,target=/root/.cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    test -n "${TAURI_UPDATER_PUBKEY}" || { echo "ERROR: pass --build-arg TAURI_UPDATER_PUBKEY=<key>" >&2; exit 1; } && \
-    case "${TAURI_UPDATER_ENDPOINT}" in https://*) ;; *) echo "ERROR: pass --build-arg TAURI_UPDATER_ENDPOINT=https://..." >&2; exit 1 ;; esac && \
-    node -e 'process.stdout.write(JSON.stringify({bundle:{createUpdaterArtifacts:false,resources:{"resources/kotev-worker":"kotev-worker"}},plugins:{updater:{pubkey:process.env.TAURI_UPDATER_PUBKEY,endpoints:[process.env.TAURI_UPDATER_ENDPOINT]}}}));' > /tmp/linux-bundle.json && \
+    node scripts/bundle-config.mjs > /tmp/linux-bundle.json && \
     rm -rf /src/target/release/bundle && \
     (cd apps/desktop/src-tauri && cargo tauri build --features shell --bundles "${LINUX_BUNDLES}" --config /tmp/linux-bundle.json) && \
     rm -rf /out && mkdir -p /out && \

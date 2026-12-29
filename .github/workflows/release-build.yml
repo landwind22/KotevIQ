@@ -4,6 +4,21 @@ name: release-build
 
 on:
   workflow_call:
+    # Secrets of the `release` environment. `required` checks that the caller passes one, not that it has a value, so
+    # the first step below checks the values.
+    secrets:
+      KOTEV_LICENCE_VENDOR_PUBKEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: true
+      TAURI_UPDATER_ENDPOINT:
+        required: true
+      TAURI_UPDATER_PUBKEY:
+        required: true
+      WINDOWS_SIGN_COMMAND:
+        required: true
 
 permissions: {}
 
@@ -35,6 +50,8 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
           TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
           KOTEV_LICENCE_VENDOR_PUBKEY: ${{ secrets.KOTEV_LICENCE_VENDOR_PUBKEY }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_WINDOWS_SIGNING: ${{ secrets.WINDOWS_SIGN_COMMAND != '' }}
         run: |
           missing=0
           need() { [ -e "$1" ] || { echo "::error::Missing $1: $2"; missing=1; }; }
@@ -46,44 +63,17 @@ jobs:
             || { echo "::error::Missing TAURI_UPDATER_PUBKEY secret in release environment"; missing=1; }
           [[ "$TAURI_UPDATER_ENDPOINT" == https://* ]] \
             || { echo "::error::Missing or non-HTTPS TAURI_UPDATER_ENDPOINT secret"; missing=1; }
+          [ "$HAS_SIGNING_KEY" = true ] \
+            || { echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY secret in release environment"; missing=1; }
+          [ "$HAS_WINDOWS_SIGNING" = true ] \
+            || echo "::warning::No WINDOWS_SIGN_COMMAND, so Windows will warn whoever opens these installers"
           [[ "$KOTEV_LICENCE_VENDOR_PUBKEY" =~ ^[0-9a-f]{64}$ ]] \
             || { echo "::error::KOTEV_LICENCE_VENDOR_PUBKEY is not the output of kotev-licence public-key"; missing=1; }
           version="$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
           [ "v$version" = "$GITHUB_REF_NAME" ] \
             || { echo "::error::The tag is $GITHUB_REF_NAME and tauri.conf.json says $version"; missing=1; }
           exit "$missing"
-      - name: Set deterministic SOURCE_DATE_EPOCH
-        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
-      - name: Install the toolchain from rust-toolchain.toml
-        run: rustup toolchain install
-      # The same Perl as the merge gate uses, for the vendored OpenSSL build (see ci.yml).
-      - name: Use Strawberry Perl for the vendored OpenSSL build
-        run: |
-          test -x /c/Strawberry/perl/bin/perl.exe
-          echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: "11.20.0"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.4"
-          enable-cache: false
-      - name: Install interface dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build and smoke-test the worker sidecar bundle
-        run: |
-          uv run --directory worker --frozen --no-dev --all-extras --group packaging python fetch_models.py
-          uv run --directory worker --frozen --no-dev --all-extras --group packaging \
-            pyinstaller --clean --noconfirm kotev-worker.spec
-          rm -rf apps/desktop/src-tauri/resources/kotev-worker
-          mkdir -p apps/desktop/src-tauri/resources
-          cp -r worker/dist/kotev-worker apps/desktop/src-tauri/resources/kotev-worker
-          uv run --directory worker --frozen --no-dev --all-extras --group packaging python \
-            tests/smoke_packaged.py ../apps/desktop/src-tauri/resources/kotev-worker/kotev-worker.exe
+      - uses: ./.github/actions/installer-parts # zizmor: ignore[self-repository]
       - name: Build the NSIS and MSI installers
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -93,21 +83,9 @@ jobs:
           WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
           KOTEV_LICENCE_VENDOR_PUBKEY: ${{ secrets.KOTEV_LICENCE_VENDOR_PUBKEY }}
         run: |
-          node -e '
-            const cfg = {
-              bundle: { resources: { "resources/kotev-worker": "kotev-worker" } },
-              plugins: {
-                updater: {
-                  pubkey: process.env.TAURI_UPDATER_PUBKEY,
-                  endpoints: [process.env.TAURI_UPDATER_ENDPOINT],
-                },
-              },
-            };
-            if (process.env.WINDOWS_SIGN_COMMAND) {
-              cfg.bundle.windows = { signCommand: process.env.WINDOWS_SIGN_COMMAND };
-            }
-            process.stdout.write(JSON.stringify(cfg));
-          ' > "$RUNNER_TEMP/release-tauri.json"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" # the commit's time, so two builds of it are alike
+          export SOURCE_DATE_EPOCH
+          node scripts/bundle-config.mjs > "$RUNNER_TEMP/release-tauri.json"
           pnpm --dir apps/desktop exec tauri build --bundles nsis,msi --config "$RUNNER_TEMP/release-tauri.json"
       # Every installer needs its updater signature (.sig). A missing one fails the release.
       - name: Collect the installers and their updater signatures

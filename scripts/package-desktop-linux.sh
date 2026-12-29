@@ -9,6 +9,7 @@ LINUX_BUNDLES="deb"
 WORKER_EXTRAS="0"
 UPDATER_PUBKEY="${TAURI_UPDATER_PUBKEY:-}"
 UPDATER_ENDPOINT="${TAURI_UPDATER_ENDPOINT:-}"
+VENDOR_PUBKEY="${KOTEV_LICENCE_VENDOR_PUBKEY:-}"
 
 usage() {
   cat <<'EOF'
@@ -23,6 +24,7 @@ Options:
   --all-extras              Include optional Docling/OCR/Presidio worker extras
   --updater-pubkey KEY      Tauri updater public key (or set TAURI_UPDATER_PUBKEY)
   --updater-endpoint URL    HTTPS Tauri updater endpoint (or set TAURI_UPDATER_ENDPOINT)
+  --vendor-pubkey HEX       Licence key of the vendor (or set KOTEV_LICENCE_VENDOR_PUBKEY)
   -h, --help                Show this help message
 EOF
 }
@@ -33,6 +35,7 @@ while [ "$#" -gt 0 ]; do
     --all-extras) WORKER_EXTRAS="1"; shift ;;
     --updater-pubkey) UPDATER_PUBKEY="$2"; shift 2 ;;
     --updater-endpoint) UPDATER_ENDPOINT="$2"; shift 2 ;;
+    --vendor-pubkey) VENDOR_PUBKEY="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     -*) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     *)
@@ -59,6 +62,12 @@ if [ -z "$UPDATER_PUBKEY" ] || [[ "$UPDATER_ENDPOINT" != https://* ]]; then
   exit 1
 fi
 
+if [[ ! "$VENDOR_PUBKEY" =~ ^[0-9a-f]{64}$ ]]; then
+  printf 'ERROR: Release Linux builds require --vendor-pubkey, the output of kotev-licence public-key\n' >&2
+  printf '(or KOTEV_LICENCE_VENDOR_PUBKEY in the environment). Without it the app refuses every licence.\n' >&2
+  exit 1
+fi
+
 mkdir -p "$OUT_DIR"
 cd "$ROOT_DIR"
 
@@ -69,6 +78,7 @@ BUILD_ARGS=(
   --build-arg "WORKER_EXTRAS=${WORKER_EXTRAS}"
   --build-arg "TAURI_UPDATER_PUBKEY=${UPDATER_PUBKEY}"
   --build-arg "TAURI_UPDATER_ENDPOINT=${UPDATER_ENDPOINT}"
+  --build-arg "KOTEV_LICENCE_VENDOR_PUBKEY=${VENDOR_PUBKEY}"
   --output "type=local,dest=${OUT_DIR}"
   .
 )
