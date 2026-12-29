@@ -40,10 +40,10 @@ export function compare(survivors, accepted, incomplete = false) {
 
 function main([folder, option]) {
   const reports = globSync(join(folder, '**/*.txt'));
-  const read = (name) => reports.filter((path) => basename(path) === name).map((path) => readFileSync(path, 'utf8')).join('\n');
-  if (lines(read('caught.txt')).length === 0) throw new Error(`no report of a mutation run in ${folder}`);
+  const missed = reports.filter((path) => basename(path) === 'missed.txt');
+  if (missed.length === 0) throw new Error(`no report of a mutation run in ${folder}`);
   // A change that makes a test hang was noticed. Whether it ends as a timeout or as a failure depends on the machine.
-  const survivors = read('missed.txt');
+  const survivors = missed.map((path) => readFileSync(path, 'utf8')).join('\n');
   if (option === '--write') {
     writeFileSync(LIST, `${HEAD}${lines(survivors).map(known).sort().join('\n')}\n`);
     return 0;
