@@ -38,10 +38,15 @@ fault ([disclosure policy](../security/disclosure-policy.md)).
 2. Repeat the run on your PC, on the commit of that run, with the target and the seed that the job names:
 
    ```bash
-   cargo +nightly-2026-12-15 fuzz run <target> -- -seed=<seed> -max_total_time=1800
+   rustup toolchain install nightly-2026-12-15 --profile minimal --component rust-src
+   cargo install cargo-fuzz --version 0.13.2 --locked
+   cargo +nightly-2026-12-15 fuzz run --target x86_64-unknown-linux-gnu <target> "$(mktemp -d)" -- \
+     -seed=<seed> -max_total_time=1800 -rss_limit_mb=4096
    ```
 
-   It stops at the same input and writes it to `fuzz/artifacts/<target>/`.
+   This starts as the run did, on Linux with an x86-64 processor and without inputs from earlier runs. It should come to
+   the same input, and writes that to `fuzz/artifacts/<target>/`. If it finds nothing, run it longer or with other
+   seeds: a fault that depends on time or memory does not always come back.
 3. Add the input to the smoke tests of that parser, see them fail, and then fix the parser. Publish the input with the
    fix, not before it.
 

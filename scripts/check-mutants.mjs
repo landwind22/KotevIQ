@@ -2,8 +2,9 @@
 // Holds the result of a mutation run against scripts/mutants-accepted.txt. A survivor is a change to the code that no
 // test noticed. Those on the list are known, and the list may only get shorter (ADR-0088).
 //
-// Usage: check-mutants.mjs <folder with the reports of the shards> [--write]
+// Usage: check-mutants.mjs <folder with the reports of the shards> [--write | --incomplete]
 //   --write replaces the list with the survivors of this run
+//   --incomplete is for a run of which a part is missing: a change that it does not report was not noticed by a test
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,7 +26,7 @@ function count(names) {
   return counts;
 }
 
-export function compare(survivors, accepted) {
+export function compare(survivors, accepted, incomplete = false) {
   const allowed = count(lines(accepted));
   const found = [];
   for (const survivor of lines(survivors)) {
@@ -33,21 +34,21 @@ export function compare(survivors, accepted) {
     if (left > 0) allowed.set(known(survivor), left - 1);
     else found.push(survivor);
   }
-  const caught = [...allowed].flatMap(([name, left]) => Array(left).fill(name));
+  const caught = incomplete ? [] : [...allowed].flatMap(([name, left]) => Array(left).fill(name));
   return { found, caught };
 }
 
-function main([folder, write]) {
+function main([folder, option]) {
   const reports = globSync(join(folder, '**/*.txt'));
   const read = (name) => reports.filter((path) => basename(path) === name).map((path) => readFileSync(path, 'utf8')).join('\n');
   if (lines(read('caught.txt')).length === 0) throw new Error(`no report of a mutation run in ${folder}`);
   // A change that makes a test hang was noticed. Whether it ends as a timeout or as a failure depends on the machine.
   const survivors = read('missed.txt');
-  if (write === '--write') {
+  if (option === '--write') {
     writeFileSync(LIST, `${HEAD}${lines(survivors).map(known).sort().join('\n')}\n`);
     return 0;
   }
-  const { found, caught } = compare(survivors, readFileSync(LIST, 'utf8'));
+  const { found, caught } = compare(survivors, readFileSync(LIST, 'utf8'), option === '--incomplete');
   for (const name of found) console.log(`- no test notices this change: \`${name}\``);
   for (const name of caught) console.log(`- a test notices this one now, so take it off ${LIST}: \`${name}\``);
   return found.length + caught.length;

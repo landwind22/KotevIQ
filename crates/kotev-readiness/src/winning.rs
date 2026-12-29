@@ -66,7 +66,8 @@ pub enum Factor {
 impl BidProfile {
     /// Whether the bid has it. `None` when nobody knows, and then the bid stands on neither side.
     fn has(&self, factor: &Factor) -> Option<bool> {
-        let named = |own: &Option<String>, name: &String| own.as_ref().map(|own| same_name(own) == same_name(name));
+        let known = |own: &Option<String>| own.as_deref().map(same_name).filter(|own| !own.is_empty());
+        let named = |own: &Option<String>, name: &str| known(own).map(|own| own == same_name(name));
         let seen = |test: fn(Seen) -> bool| self.seen.map(test);
         match factor {
             Factor::Buyer { name } => named(&self.buyer, name),

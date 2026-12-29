@@ -28,9 +28,10 @@ Chosen option: one script, `scripts/third-party-notices.mjs`.
 1. **It writes `THIRD-PARTY-NOTICES.txt` during each installer build**, from the versions that this installer holds. The
    file lies beside the program. A trial build checks that the installed app has it.
 2. **It covers the crates that are linked in**, also the C source of OpenSSL and SQLCipher, the packages of the
-   interface, Python and the packages of the worker, and the models that `worker/models.json` fetches.
+   interface, Python and the packages of the worker, and the models that were packed with it. A model that the
+   [AI inventory](../../governance/ai_risk_manifest.yaml) does not name stops the build.
 3. **It stops the build** for a part that names no licence, that has no text, or whose licence is the GPL, the AGPL or one
-   that forbids a commercial use. A choice such as "MIT or GPL" passes.
+   that forbids a commercial use. A choice such as "MIT or GPL" passes, and "MIT and GPL" does not.
 4. **Two packing tools are named exceptions.** PyInstaller is under the GPL, and
    [an exception allows its boot program in any program](https://pyinstaller.org/en/stable/license.html). Of its community
    hooks, only those that run in the packed program ship, and they are under Apache-2.0.

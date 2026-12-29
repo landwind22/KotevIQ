@@ -147,8 +147,9 @@ jobs:
             echo "[The last nightly run]($RUN) found this. The run holds the reports, and docs/runbooks/read-the-nightly-report.md says what to do."
             echo
             [ "$FUZZ" = success ] || { clean=false; echo "- fuzzing: $FUZZ. The jobs name the target and the seed."; }
-            [ "$MUTANTS" = success ] || { clean=false; echo "- mutation tests: $MUTANTS, so the list below is not whole"; }
-            node scripts/check-mutants.mjs reports || clean=false
+            reports=(reports)
+            [ "$MUTANTS" = success ] || { clean=false; reports+=(--incomplete); echo "- mutation tests: $MUTANTS, so the list below is not whole"; }
+            node scripts/check-mutants.mjs "${reports[@]}" || clean=false
           } > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           echo "clean=$clean" >> "$GITHUB_OUTPUT"

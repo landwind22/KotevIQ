@@ -340,7 +340,7 @@ fn fr_109_one_buyer_under_two_spellings_is_one_buyer_and_an_empty_name_is_none()
         .map(|p| (p.factor.clone(), p.with.won, p.with.bids, p.without.won, p.without.bids, p.in_this_bid))
         .collect();
     let named = |name: &str| Factor::Buyer { name: name.to_owned() };
-    assert_eq!(found, [(named("Delta Gas  Ltd"), 3, 3, 1, 5, true), (named("Coast Rail"), 0, 3, 4, 5, false)]);
+    assert_eq!(found, [(named("Delta Gas  Ltd"), 3, 3, 0, 3, true), (named("Coast Rail"), 0, 3, 3, 3, false)]);
 }
 
 #[test]

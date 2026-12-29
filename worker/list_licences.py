@@ -34,7 +34,9 @@ def licence(dist: Distribution) -> str:
     if stated and "\n" not in stated and len(stated) < LONGEST_NAME:
         return stated
     classifiers = dist.metadata.get_all("Classifier") or []
-    return " AND ".join(c.split(" :: ")[-1] for c in classifiers if c.startswith("License :: ")) or ""
+    names = [c.split(" :: ")[-1] for c in classifiers if c.startswith("License :: ")]
+    # A slash in a classifier, as in "Other/Proprietary License", leaves no choice.
+    return " AND ".join(name.replace("/", " or ") for name in names)
 
 
 def interpreter() -> dict[str, object]:

@@ -16,4 +16,5 @@ test('a new survivor is named with its place, also when it reads like a known on
 
 test('one that a test notices now has to leave the list', () => {
   assert.deepEqual(compare('', accepted), { found: [], caught: [known(at('1:1'))] });
+  assert.deepEqual(compare(at('3:1', 'delete !'), accepted, true), { found: [at('3:1', 'delete !')], caught: [] }, 'a part is missing');
 });
