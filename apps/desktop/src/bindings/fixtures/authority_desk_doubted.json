@@ -34,7 +34,7 @@
     "open_doubts": 1,
     "open_critical": 0,
     "ready": false,
-    "grade": null,
+    "good": false,
     "close_call": false,
     "counts": {
       "answered": 3,
@@ -119,7 +119,7 @@
     "computed_at": 1801569600000,
     "rule": {
       "kind": "others",
-      "at_least_bp": 8000
+      "at_least_bp": 9000
     }
   },
   "rules": {

@@ -160,7 +160,7 @@ impl ReadinessCalculator for Rail {
             blocked: !state.blocking_gaps(today).is_empty(),
             open_doubts: u32::try_from(state.open_doubts().count()).unwrap(),
             open_critical: 0,
-            preferred: state.rules.release.is_preferred(&score),
+            nearly_reached: state.rules.release.is_nearly_reached(&score),
             close_call: false,
             sections,
             computed_at: at,

@@ -5,9 +5,9 @@ import { countingOf, decidingScore } from "../../bindings/gates";
 import {
   type AuthorityDesk,
   type Department,
+  GOOD_BP,
   INTERMEDIATE_BP,
   type PlainDate,
-  PREFERRED_BP,
   type ReadinessDetail,
   type Requirement,
   type ScoreLine,
@@ -70,7 +70,7 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
   const { rule, score, others_basis_points } = desk.readiness;
   const { at_least_bp } = rule;
   const { of } = decidingScore(rule, score?.basis_points ?? null, others_basis_points);
-  const marks = [INTERMEDIATE_BP, at_least_bp, ...(at_least_bp < PREFERRED_BP ? [PREFERRED_BP] : [])];
+  const marks = [INTERMEDIATE_BP, ...(at_least_bp > GOOD_BP ? [GOOD_BP] : []), at_least_bp];
   const width = 640;
   const height = 188;
   const padL = 56;
@@ -674,7 +674,7 @@ export function ReadinessScreen({ tenderId }: { tenderId: TenderId }) {
             score={readiness.score}
             blocked={readiness.blocked}
             held={readiness.open_critical > 0}
-            grade={readiness.grade}
+            good={readiness.good}
           />
         </div>
       </header>

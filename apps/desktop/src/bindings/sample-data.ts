@@ -664,7 +664,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       snapshots_used: 4,
       velocity_bp_per_day: 280,
       projected_bp_at_deadline: 10_000,
-      estimated_days_to_go: null,
+      estimated_days_to_go: 3,
       risk: "at_risk",
     },
     bid_advisory: {
@@ -679,7 +679,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
       historical_win_ci_high_bp: null,
       dimensions: [
         { code: "gate_compliance", status: "critical", value_bp: null, detail_count: 2 },
-        { code: "readiness_score", status: "strong", value_bp: 8333, detail_count: 8_000 },
+        { code: "readiness_score", status: "caution", value_bp: 8333, detail_count: 9_000 },
         { code: "schedule_margin", status: "caution", value_bp: null, detail_count: 12 },
         { code: "evidence_freshness", status: "critical", value_bp: null, detail_count: 1 },
         { code: "historical_win_rate", status: "insufficient_data", value_bp: null, detail_count: 1 },
@@ -722,10 +722,10 @@ export function sampleFinalPolish(
     open_critical: 0,
     overall_basis_points: 7058,
     others_basis_points: 8333,
-    overall_band: "go",
+    overall_band: "intermediate",
     ready: false,
-    grade: null,
-    rule: { kind: "others", at_least_bp: 8_000 },
+    good: false,
+    rule: { kind: "others", at_least_bp: 9_000 },
     not_in_tender: [],
     suggestions: [
       {

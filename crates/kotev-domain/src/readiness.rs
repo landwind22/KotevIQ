@@ -1,7 +1,7 @@
 //! Compliance Rail vocabulary: bands, the release rule and exact score arithmetic (FR-40, FR-41).
 //!
 //! Scores are summed in whole numbers, weight thousandths times quarter points, so a tender at
-//! exactly 80% is GO on every PC. Floating point would decide that case by rounding error.
+//! exactly its least score is GO on every PC. Floating point would decide that case by rounding error.
 
 use std::collections::BTreeMap;
 
@@ -23,8 +23,8 @@ pub enum Band {
 /// Where NO-GO ends, in basis points.
 pub const INTERMEDIATE_BP: u16 = 6_000;
 
-/// The level that a bid should aim for, in basis points. One that reaches its rule and not this may go out all the same.
-pub const PREFERRED_BP: u16 = 9_000;
+/// From here a bid is a good one, in basis points. It may still not go out before it reaches the least score of its rule.
+pub const GOOD_BP: u16 = 8_000;
 
 /// So near to the least score, a small change of one weight can turn the answer over (ADR-0082).
 const CLOSE_CALL_BP: u16 = 200;
@@ -32,14 +32,6 @@ const CLOSE_CALL_BP: u16 = 200;
 /// Which formula made a score. A saved score names it, so that nobody compares two that were counted differently.
 /// Model 1 counted "partly met" as half with or without a document, and "met" without one as nothing.
 pub const READINESS_MODEL: u16 = 2;
-
-/// How good a bid is that may go out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Grade {
-    Good,
-    Preferred,
-}
 
 /// The least score that lets a bid go out, in basis points: 70% to 100% (FR-95).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -82,9 +74,9 @@ pub enum ReleaseRule {
 }
 
 impl Default for ReleaseRule {
-    /// The client's choice: the gates at 100%, and everything else at 80% or more (ADR-0080).
+    /// The owner's choice: the gates at 100%, and everything else at 90% or more (ADR-0083).
     fn default() -> Self {
-        Self::Others(Threshold(8_000))
+        Self::Others(Threshold(9_000))
     }
 }
 
@@ -111,10 +103,9 @@ impl ReleaseRule {
         }
     }
 
-    /// Whether the score reaches the level that a bid should aim for.
-    pub fn is_preferred(self, score: &Scored) -> bool {
-        let deciding = self.deciding(score);
-        !deciding.is_empty() && deciding.reaches(PREFERRED_BP.max(self.threshold().get()))
+    /// Whether the score is a good one that the rule does not accept yet.
+    pub fn is_nearly_reached(self, score: &Scored) -> bool {
+        self.band(score) == Some(Band::Intermediate) && self.deciding(score).reaches(GOOD_BP)
     }
 
     /// Whether the score stands so near to the least one that the weights decide the answer.
@@ -302,8 +293,8 @@ pub struct TenderReadiness {
     pub open_doubts: u32,
     /// Critical requirements at zero. Mandatory gates are counted beside them.
     pub open_critical: u32,
-    /// The score reaches [`PREFERRED_BP`].
-    pub preferred: bool,
+    /// The score reaches [`GOOD_BP`] and not yet the least one.
+    pub nearly_reached: bool,
     /// The score is within two points of the least one.
     pub close_call: bool,
     pub sections: Vec<SectionReadiness>,
@@ -314,12 +305,16 @@ impl TenderReadiness {
     /// Whether the bid may be released: every gate is closed, every doubt is settled, no critical requirement stands at
     /// zero and the score reaches the rule of the tender.
     pub fn is_ready(&self) -> bool {
-        !self.blocked && self.open_doubts == 0 && self.open_critical == 0 && self.band == Some(Band::Go)
+        self.nothing_but_the_score_holds() && self.band == Some(Band::Go)
     }
 
-    /// `None` for a bid that may not go out, whatever it scores.
-    pub fn grade(&self) -> Option<Grade> {
-        self.is_ready().then_some(if self.preferred { Grade::Preferred } else { Grade::Good })
+    /// A good bid that may not go out yet: it lacks nothing but the last points of its score.
+    pub fn is_good(&self) -> bool {
+        self.nothing_but_the_score_holds() && self.nearly_reached
+    }
+
+    fn nothing_but_the_score_holds(&self) -> bool {
+        !self.blocked && self.open_doubts == 0 && self.open_critical == 0
     }
 
     pub fn counts(&self) -> ItemCounts {
@@ -422,8 +417,8 @@ mod tests {
     }
 
     #[test]
-    fn fr_95_a_bid_without_rules_of_its_own_asks_for_80_percent_beside_the_gates() {
-        assert_eq!(ReleaseRule::default(), OTHERS_80);
+    fn fr_95_a_bid_without_rules_of_its_own_asks_for_90_percent_beside_the_gates() {
+        assert_eq!(ReleaseRule::default(), ReleaseRule::Others(Threshold(9_000)));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use common::{
 use kotev_desktop::ErrorCode;
 use kotev_domain::event::{EventBody, ImportedForPolish, ManifestEntry, ManifestPublished, RequirementOverridden};
 use kotev_domain::ids::{ReqId, SectionId, WorkpackId};
-use kotev_domain::readiness::{Band, Grade, ReleaseRule, Threshold};
+use kotev_domain::readiness::{Band, ReleaseRule, Threshold};
 use kotev_domain::tender::{AiOutput, Counting, DoubtKind, Importance, Requirement, RequirementStatus, TenderStatus};
 use kotev_testkit::fixtures::{evidence, text};
 
@@ -53,13 +53,19 @@ fn fr_95_closed_gates_release_a_bid_only_when_its_score_reaches_the_rule_that_th
 
     // One gate in full, two others in full and two by half are 80% of everything, and 75% of what is no gate.
     let polish = authority.final_polish(wp).unwrap();
-    assert_eq!((polish.blocked, polish.ready, polish.rule), (false, false, others(8_000)));
+    assert_eq!((polish.blocked, polish.ready, polish.rule), (false, false, others(9_000)));
     assert_eq!((polish.overall_basis_points, polish.others_basis_points), (Some(8_000), Some(7_500)));
     for rule in [overall(9_000), others(8_000), overall(8_100)] {
         let desk = authority.set_bid_rules(wp, rule, Vec::new()).unwrap();
         assert_eq!((desk.readiness.rule, desk.readiness.ready), (rule, false));
         assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::Refused);
     }
+
+    // Over 80% it is a good bid, and a good one still stays.
+    let desk = authority.set_bid_rules(wp, overall(9_000), Vec::new()).unwrap();
+    assert_eq!((desk.readiness.good, desk.readiness.ready), (true, false));
+    assert!(authority.final_polish(wp).unwrap().good);
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::Refused);
 
     let desk = authority.set_bid_rules(wp, others(7_500), Vec::new()).unwrap();
     assert!(desk.readiness.ready, "the same bid, under the other rule");
@@ -181,7 +187,7 @@ fn fr_95_a_critical_requirement_that_nobody_met_holds_the_release_on_every_pc() 
     assert_eq!(lead.unwrap_err().code, ErrorCode::NotAllowed);
     let desk = ruled(&team.bid_manager, statistics, Importance::Critical, true).unwrap();
     assert_eq!((desk.readiness.basis_points, desk.readiness.band), (Some(8_000), Some(Band::Go)));
-    assert_eq!((desk.readiness.open_critical, desk.readiness.ready, desk.readiness.grade), (1, false, None));
+    assert_eq!((desk.readiness.open_critical, desk.readiness.ready, desk.readiness.good), (1, false, false));
     // The Authority set the status of this one, so a Bid Manager does not take it out.
     let certificate = clause(&team.authority, wp, "6.1").req_id;
     let refused = ruled(&team.bid_manager, certificate, Importance::Normal, false).unwrap_err();
@@ -190,7 +196,7 @@ fn fr_95_a_critical_requirement_that_nobody_met_holds_the_release_on_every_pc() 
 
     assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::Refused);
     let desk = ruled(&team.authority, statistics, Importance::Critical, false).unwrap();
-    assert_eq!((desk.readiness.open_critical, desk.readiness.grade), (0, Some(Grade::Preferred)));
+    assert_eq!((desk.readiness.open_critical, desk.readiness.ready), (0, true));
     assert_eq!(desk.readiness.counts.not_applicable, 1);
     authority.release_bid(wp).unwrap();
 }
@@ -208,7 +214,7 @@ fn fr_95_the_next_bid_starts_with_the_last_rules_whoever_opens_it() {
     // A Bid Manager cannot set rules, so their tender gets them when the Authority confirms its deadline.
     let bid_manager = team.bid_manager.app();
     let theirs = bid_manager.create_workpack_view("Road signs", None, None, None, &[]).unwrap().tender_id;
-    assert_eq!(bid_manager.authority_desk(theirs).unwrap().readiness.rule, others(8_000));
+    assert_eq!(bid_manager.authority_desk(theirs).unwrap().readiness.rule, others(9_000));
     team.sync_all();
     authority.join_workpack_view(theirs).unwrap();
     // The form starts with the saved list. An empty one would replace it by whatever is typed first.

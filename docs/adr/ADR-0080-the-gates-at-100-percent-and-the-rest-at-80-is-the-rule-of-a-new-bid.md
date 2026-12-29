@@ -2,6 +2,7 @@
 status: accepted
 date: 2026-12-29
 decision-makers: repository owner
+amended-by: ADR-0083
 ---
 
 # The gates at 100% and the rest at 80% is the rule of a new bid

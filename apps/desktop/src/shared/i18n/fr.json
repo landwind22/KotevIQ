@@ -74,11 +74,11 @@
   "band": {
     "go": "GO",
     "intermediate": "INTERMÉDIAIRE",
+    "good": "BONNE, PAS PRÊTE",
     "no_go": "NO-GO",
     "blocked": "NON CONFORME",
     "unscored": "Sans note",
-    "held": "EN SUSPENS",
-    "withGrade": "{{word}}, {{grade}}"
+    "held": "EN SUSPENS"
   },
   "countdown": {
     "left": "Encore {{a}} {{b}}",
@@ -468,7 +468,8 @@
     },
     "rules": {
       "title": "Règles de cette offre",
-      "ready": "Prête à diffuser : {{grade}}",
+      "ready": "Prête à diffuser",
+      "good": "Bonne, mais pas encore prête à diffuser",
       "notReady": "Pas encore prête à diffuser",
       "now": {
         "overall": "Cette offre est prête quand chaque condition obligatoire est close, qu’aucune exigence critique n’est à 0, qu’aucun signalement sur le travail de l’IA n’est ouvert et que toutes ses exigences ensemble atteignent au moins {{least}}.",
@@ -586,7 +587,7 @@
           "either": "Avec ou sans"
         },
         "release": "L’offre peut être diffusée quand chaque condition obligatoire est close, qu’aucune exigence critique n’est à 0, qu’aucun signalement sur le travail de l’IA n’est ouvert et que le score atteint {{least}}.",
-        "grades": "C’est alors une bonne offre, et à partir de {{preferred}} une offre préférée."
+        "good": "À partir de {{good}}, une offre que rien d’autre ne retient est bonne. Elle n’est pas encore prête."
       },
       "changed": "Exigences qui comptent autrement que l’application les a lues",
       "column": {
@@ -779,16 +780,13 @@
       "overall": "Toutes les conditions obligatoires sont closes. Toutes les exigences ensemble atteignent {{score}}, et les règles de cette offre demandent {{least}}.",
       "others": "Toutes les conditions obligatoires sont closes. Les autres exigences atteignent {{score}}, et les règles de cette offre demandent {{least}}."
     },
+    "releaseGood": "C’est une bonne offre, mais elle n’est pas encore prête.",
     "releaseNotInTender": "Aucune exigence lue par KotevIQ dans ce dossier ne nomme {{names}}. D’après la liste de cette offre, elle est indispensable. Cherchez dans les documents avant de diffuser l’offre.",
     "reason": {
       "label": "Motif de votre décision",
       "hint": "Nécessaire pour accepter le texte. Le responsable de la section le lit avec l’offre diffusée.",
       "missing": "Dites pourquoi ce texte entre dans l’offre, puis acceptez-le.",
       "given": "Motif : {{reason}}"
-    },
-    "releaseGrade": {
-      "good": "C’est une bonne offre. À partir de {{preferred}}, ce serait une offre préférée.",
-      "preferred": "C’est une offre préférée : son score atteint au moins {{preferred}}."
     }
   },
   "alerts": {
@@ -2102,10 +2100,6 @@
       "failed": "L’appel d’offres n’a pas été ajouté. Réessayez.",
       "notCorrected": "La correction n’a pas été enregistrée. Réessayez."
     }
-  },
-  "grade": {
-    "good": "bonne",
-    "preferred": "préférée"
   },
   "counting": {
     "normal": "Normale",

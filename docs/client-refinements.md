@@ -8,7 +8,7 @@ does now, what it does not do, and what only the client can decide. It describes
 | Request | Question | Answer |
 |---|---|---|
 | 3 | Which components are mandatory gates? You wrote that you will send a list | **Open.** Until then the words of the tender decide: "disqualified", "rejected", "non-responsive" and similar. The Authority enters your list on the Readiness screen, and it applies to the next bids too |
-| 4 | One threshold of 90%, or the dual one? | **Decided on 29 December 2026: the dual one.** Every mandatory gate is closed, and everything else scores at least 80% |
+| 4 | One threshold of 90%, or the dual one? | **Decided on 29 December 2026: the dual one, at 90%.** Every mandatory gate is closed, and everything else scores at least 90%. From 80% a bid is good, and it may not go out yet |
 | 5 | Which French word? | **Open, to be checked later.** "Stopper" in English, "Point bloquant" in French until then |
 | 7 | What do you mean by "open sources"? | **Decided on 29 December 2026:** libraries, models and public resources that anybody may use for free |
 
@@ -52,25 +52,26 @@ release. It reads requirements in English only ([gap G-37](production-gaps.md)).
 
 Record: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md).
 
-### 4. Ready for release: gates at 100%, everything else at 80%
+### 4. Ready for release: gates at 100%, everything else at 90%
 
-A bid is ready when every mandatory gate is closed and everything else scores at least 80%. The app refuses a release that
-misses either. The Authority can set another score, or 90% over everything. The next bids then start with that rule, and
+A bid is ready when every mandatory gate is closed and everything else scores at least 90%. The app refuses a release that
+misses either. The Authority can set another score, or one score over everything. The next bids then start with that rule, and
 the Authority can change it for each one. Public buyers work the same
 way: they check mandatory criteria first, each as met or not met, and give points to
 the rest
 ([Treasury Board of Canada](https://www.canada.ca/en/treasury-board-secretariat/corporate/organization/professional-audit-support-services/evaluation-criteria.html),
 [World Bank](https://www.worldbank.org/ext/en/what-we-do/project-procurement/rated-criteria)). That is why we recommend the
-dual rule, and it is the default now. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100%
+dual rule, and it is the default now, with your 90%. A blanket 90% can hide an open gate, so KotevIQ keeps the gates at 100%
 under both rules.
 
 Your compliance model is in this score now. The answer to a requirement and its document each count, and a critical
-requirement weighs three times as much as a normal one. At 80% a bid is good, and from 90% it is preferred. The Readiness
-screen shows the sums, and [How readiness is counted](reference/readiness-model.md) has the formula and an example.
+requirement weighs three times as much as a normal one. From 80% a bid is good but not ready yet, and from 90% it is
+ready. The Readiness screen shows the sums, and [How readiness is counted](reference/readiness-model.md) has the formula and an example.
 
 Records: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md),
 [ADR-0080](adr/ADR-0080-the-gates-at-100-percent-and-the-rest-at-80-is-the-rule-of-a-new-bid.md),
-[ADR-0082](adr/ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md).
+[ADR-0082](adr/ADR-0082-readiness-counts-the-answer-and-its-document-and-shows-its-sums.md),
+[ADR-0083](adr/ADR-0083-a-bid-is-ready-from-90-percent-and-good-from-80.md).
 
 ### 5. "Stopper" replaces "Block Bid"
 

@@ -11,10 +11,10 @@
   "others_basis_points": 6666,
   "overall_band": "intermediate",
   "ready": false,
-  "grade": null,
+  "good": false,
   "rule": {
     "kind": "others",
-    "at_least_bp": 8000
+    "at_least_bp": 9000
   },
   "not_in_tender": [],
   "suggestions": [

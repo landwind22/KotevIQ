@@ -8,7 +8,7 @@ use kotev_domain::event::{
 use kotev_domain::gates::MandatoryComponents;
 use kotev_domain::ids::{MissingItemId, ReqId};
 use kotev_domain::readiness::{
-    Band, Grade, ItemCounts, ReleaseRule, ScoreChange, ScoreReason, Scored, TenderReadiness, Threshold, explain_change,
+    Band, ItemCounts, ReleaseRule, ScoreChange, ScoreReason, Scored, TenderReadiness, Threshold, explain_change,
 };
 use kotev_domain::tender::{Counting, DocKind, Importance, RequirementStatus, Score, Supersession};
 use kotev_readiness::{ActionKind, Rail, action_bucket, expiring_evidence};
@@ -209,7 +209,7 @@ fn fr_95_the_authority_chooses_the_rule_and_the_gates_stand_under_either() {
     let whole = rail(&w, at);
     assert_eq!((whole.band, whole.score.all.basis_points()), (Some(Band::Intermediate), Some(6_666)));
 
-    set_rules(&mut w, ReleaseRule::default(), &[]);
+    set_rules(&mut w, ReleaseRule::Others(Threshold::new(8_000).unwrap()), &[]);
     let others = rail(&w, at);
     assert_eq!((others.band, others.score.others.basis_points()), (Some(Band::Go), Some(8_000)));
     assert!(others.blocked && !others.is_ready(), "the open gate holds the bid whatever the others score");
@@ -416,7 +416,7 @@ fn fr_95_a_critical_requirement_at_zero_holds_the_bid_whatever_the_score() {
     answer_hse(&mut w, met.clone());
     let held = rail(&w, NOON);
     assert_eq!((held.score.others.basis_points(), held.band), (Some(9_062), Some(Band::Go)));
-    assert_eq!((held.open_critical, held.is_ready(), held.grade()), (1, false, None));
+    assert_eq!((held.open_critical, held.is_ready(), held.is_good()), (1, false, false));
 
     answer_hse(&mut w, met.into_iter().chain([(reqs[29], PartlyMet, false)]).collect());
     let begun = rail(&w, NOON);
@@ -424,23 +424,21 @@ fn fr_95_a_critical_requirement_at_zero_holds_the_bid_whatever_the_score() {
 }
 
 #[test]
-fn fr_95_a_bid_that_may_go_out_is_good_from_80_and_preferred_from_90_percent() {
-    for (met, grade, close_call) in [
-        (7, None, false),
-        (8, Some(Grade::Good), true),
-        (9, Some(Grade::Preferred), false),
-        (10, Some(Grade::Preferred), false),
-    ] {
+fn fr_95_a_bid_is_good_from_80_and_may_go_out_from_90_percent() {
+    for (met, good, ready, close_call) in
+        [(7, false, false, false), (8, true, false, false), (9, false, true, true), (10, false, true, false)]
+    {
         let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 10]);
         answer_hse(&mut w, reqs[..met].iter().map(|r| (*r, Met, true)).collect());
         let readiness = rail(&w, NOON);
-        assert_eq!((readiness.grade(), readiness.close_call), (grade, close_call), "{met} of 10");
+        let said = (readiness.is_good(), readiness.is_ready(), readiness.close_call);
+        assert_eq!(said, (good, ready, close_call), "{met} of 10");
     }
 }
 
 #[test]
 fn fr_95_a_score_two_points_from_the_least_one_is_a_close_call() {
-    for (met, close_call) in [(38, false), (39, true), (41, true), (42, false)] {
+    for (met, close_call) in [(43, false), (44, true), (46, true), (47, false)] {
         let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 50]);
         answer_hse(&mut w, reqs[..met].iter().map(|r| (*r, Met, true)).collect());
         assert_eq!(rail(&w, NOON).close_call, close_call, "{met} of 50");

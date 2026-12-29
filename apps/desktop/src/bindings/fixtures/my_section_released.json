@@ -93,7 +93,7 @@
   },
   "rule": {
     "kind": "others",
-    "at_least_bp": 8000
+    "at_least_bp": 9000
   },
   "requirements": [
     {

@@ -74,11 +74,11 @@
   "band": {
     "go": "GO",
     "intermediate": "INTERMEDIATE",
+    "good": "GOOD, NOT READY",
     "no_go": "NO-GO",
     "blocked": "NON-CONFORMING",
     "unscored": "Not scored",
-    "held": "ON HOLD",
-    "withGrade": "{{word}}, {{grade}}"
+    "held": "ON HOLD"
   },
   "countdown": {
     "left": "{{a}} {{b}} left",
@@ -468,7 +468,8 @@
     },
     "rules": {
       "title": "Rules of this bid",
-      "ready": "Ready for release: {{grade}}",
+      "ready": "Ready for release",
+      "good": "Good, but not ready for release yet",
       "notReady": "Not ready for release",
       "now": {
         "overall": "This bid is ready when every mandatory gate is closed, no critical requirement stands at 0, no flag on the work of the AI is open, and all its requirements together score at least {{least}}.",
@@ -586,7 +587,7 @@
           "either": "With or without"
         },
         "release": "The bid may be released when every mandatory gate is closed, no critical requirement stands at 0, no flag on the work of the AI is open, and the score reaches {{least}}.",
-        "grades": "It is then a good bid, and from {{preferred}} a preferred one."
+        "good": "From {{good}}, a bid that nothing else holds is good. It is not ready yet."
       },
       "changed": "Requirements that count in another way than the app read them",
       "column": {
@@ -779,16 +780,13 @@
       "overall": "All mandatory gates are closed. All requirements together score {{score}}, and the rules of this bid ask for {{least}}.",
       "others": "All mandatory gates are closed. The other requirements score {{score}}, and the rules of this bid ask for {{least}}."
     },
+    "releaseGood": "It is a good bid, but not a ready one yet.",
     "releaseNotInTender": "No requirement that KotevIQ read from this tender names {{names}}. The list of this bid says that the bid cannot do without it. Look for it in the tender documents before you release.",
     "reason": {
       "label": "Reason for your decision",
       "hint": "Needed to accept the text. The lead of the section reads it with the released bid.",
       "missing": "Say why this text goes into the bid, then accept it.",
       "given": "Reason: {{reason}}"
-    },
-    "releaseGrade": {
-      "good": "This is a good bid. From {{preferred}} it would be a preferred one.",
-      "preferred": "This is a preferred bid: it scores {{preferred}} or more."
     }
   },
   "alerts": {
@@ -2102,10 +2100,6 @@
       "failed": "The tender was not added. Try again.",
       "notCorrected": "The correction was not saved. Try again."
     }
-  },
-  "grade": {
-    "good": "good",
-    "preferred": "preferred"
   },
   "counting": {
     "normal": "Normal",
