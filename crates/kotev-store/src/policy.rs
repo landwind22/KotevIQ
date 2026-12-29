@@ -4,7 +4,7 @@
 use kotev_app::ports::{LocalPolicy, PortError, PortErrorKind, PortResult};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::{DeviceId, SectionId};
-use kotev_domain::names::OrganisationNames;
+use kotev_domain::names::{ClientNames, OrganisationNames};
 use kotev_domain::policy::OrgPolicy;
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
@@ -19,13 +19,23 @@ pub struct StatusSwitch {
     pub visible: bool,
 }
 
-/// The organisation's names (FR-106), as one signed file states them.
+/// The organisation's names (FR-106) and those of other clients (FR-34, FR-16), as one signed file states them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedNames {
     pub signer: DeviceId,
     /// Grows with each change that one signer makes.
     pub serial: u32,
     pub names: OrganisationNames,
+    /// A text that holds one of these says something about somebody else.
+    pub clients: ClientNames,
+}
+
+impl SignedNames {
+    /// Both lists as the store keeps them.
+    fn lists(&self) -> PortResult<[String; 2]> {
+        let names = serde_json::to_string(&self.names).map_err(|_| encoding_error())?;
+        Ok([names, serde_json::to_string(&self.clients).map_err(|_| encoding_error())?])
+    }
 }
 
 const NO_NUMBER_LEFT: PortError = PortError::new(PortErrorKind::Invalid, "the names have no number left");
@@ -62,15 +72,16 @@ impl Store {
     /// Remembers `signed` from the shared folder, unless this PC holds the same or newer names from the same signer,
     /// or names that have yet to reach the folder.
     pub fn accept_organisation_names(&self, signed: &SignedNames) -> PortResult<()> {
-        let names = serde_json::to_string(&signed.names).map_err(|_| encoding_error())?;
+        let [names, clients] = signed.lists()?;
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO organisation_names (id, signer_device_id, serial, names) VALUES (1, ?1, ?2, ?3)
+                "INSERT INTO organisation_names (id, signer_device_id, serial, names, clients)
+                 VALUES (1, ?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE
                  SET signer_device_id = excluded.signer_device_id, serial = excluded.serial, names = excluded.names,
-                     is_waiting = 0
+                     clients = excluded.clients, is_waiting = 0
                  WHERE signer_device_id <> excluded.signer_device_id OR (serial < excluded.serial AND NOT is_waiting)",
-                rusqlite::params![signed.signer.to_string(), signed.serial, names],
+                rusqlite::params![signed.signer.to_string(), signed.serial, names, clients],
             )
             .map_err(db("save the organisation's names"))?;
             Ok(())
@@ -81,19 +92,20 @@ impl Store {
     /// until the shared folder holds them. Their number is the one offered, or the next one when this signer used
     /// that already.
     pub fn enter_organisation_names(&self, signed: &SignedNames, change: AuditEntry) -> PortResult<()> {
-        let names = serde_json::to_string(&signed.names).map_err(|_| encoding_error())?;
+        let [names, clients] = signed.lists()?;
         self.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a change"))?;
             let changed = tx
                 .execute(
-                    "INSERT INTO organisation_names (id, signer_device_id, serial, names, is_waiting)
-                     VALUES (1, ?1, ?2, ?3, 1)
+                    "INSERT INTO organisation_names (id, signer_device_id, serial, names, is_waiting, clients)
+                     VALUES (1, ?1, ?2, ?3, 1, ?5)
                      ON CONFLICT (id) DO UPDATE
                      SET serial = CASE WHEN signer_device_id = excluded.signer_device_id
                                        THEN MAX(excluded.serial, serial + 1) ELSE excluded.serial END,
-                         signer_device_id = excluded.signer_device_id, names = excluded.names, is_waiting = 1
+                         signer_device_id = excluded.signer_device_id, names = excluded.names,
+                         clients = excluded.clients, is_waiting = 1
                      WHERE signer_device_id <> excluded.signer_device_id OR serial < ?4",
-                    rusqlite::params![signed.signer.to_string(), signed.serial, names, u32::MAX],
+                    rusqlite::params![signed.signer.to_string(), signed.serial, names, u32::MAX, clients],
                 )
                 .map_err(db("save the entered names"))?;
             if changed == 0 {
@@ -116,11 +128,11 @@ impl Store {
 
     /// The shared folder holds `signed`.
     pub fn organisation_names_arrived(&self, signed: &SignedNames) -> PortResult<()> {
-        let names = serde_json::to_string(&signed.names).map_err(|_| encoding_error())?;
+        let [names, clients] = signed.lists()?;
         self.with_conn(|conn| {
             conn.execute(
-                "UPDATE organisation_names SET is_waiting = 0 WHERE serial = ?1 AND names = ?2",
-                rusqlite::params![signed.serial, names],
+                "UPDATE organisation_names SET is_waiting = 0 WHERE serial = ?1 AND names = ?2 AND clients = ?3",
+                rusqlite::params![signed.serial, names, clients],
             )
             .map_err(db("note that the names arrived"))?;
             Ok(())
@@ -131,17 +143,19 @@ impl Store {
     pub fn organisation_names(&self) -> PortResult<Option<SignedNames>> {
         const CORRUPT: PortError = PortError::new(PortErrorKind::Corrupt, "the organisation's names");
         let row = self.with_read_conn(|conn| {
-            conn.query_row("SELECT signer_device_id, serial, names FROM organisation_names WHERE id = 1", [], |row| {
-                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?))
+            let sql = "SELECT signer_device_id, serial, names, clients FROM organisation_names WHERE id = 1";
+            conn.query_row(sql, [], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
             })
             .optional()
             .map_err(db("read the organisation's names"))
         })?;
-        row.map(|(signer, serial, names)| {
+        row.map(|(signer, serial, names, clients)| {
             Ok(SignedNames {
                 signer: signer.parse().map_err(|_| CORRUPT)?,
                 serial,
                 names: serde_json::from_str(&names).map_err(|_| CORRUPT)?,
+                clients: serde_json::from_str(&clients).map_err(|_| CORRUPT)?,
             })
         })
         .transpose()

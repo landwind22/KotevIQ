@@ -300,6 +300,30 @@
       "unknown": "Origine inconnue"
     },
     "ownershipUnknown": "KotevIQ ne peut pas dire à qui appartiennent ces documents, car ce PC n’a pas encore les noms de votre organisation. L’Autorité les saisit dans l’écran Organisation, et un PC les reçoit s’il utilise le même dossier partagé des Work Packs.",
+    "reuse": {
+      "age": {
+        "expired": "Validité terminée",
+        "old_certificate": "Certificat sans date récente",
+        "old_price": "Prix sans date récente"
+      },
+      "flagsLabel": "Ce que KotevIQ a trouvé dans ce fichier",
+      "flags": {
+        "identity_document": "Pièce d’identité",
+        "director_personal_details": "Données personnelles de dirigeants",
+        "confidential": "Confidentiel",
+        "past_client_material": "Contenu d’un autre client"
+      },
+      "namesClient": "Cite un autre client : {{name}}",
+      "held": "KotevIQ n’utilise pas ce passage tant qu’une personne ne l’a pas autorisé. Lisez d’abord le fichier. Si son texte peut servir dans une offre, autorisez le fichier avec ces avertissements.",
+      "clientHeld": "KotevIQ n’utilise ce passage dans aucune suggestion ni aucune proposition tant qu’une personne ne l’a pas autorisé, car il cite un autre client. Son fichier peut quand même servir de preuve.",
+      "allowed": "Une personne sur ce PC a autorisé le fichier avec ces avertissements : KotevIQ utilise ce passage.",
+      "allow": "Autoriser ce fichier",
+      "allowNamed": "Autoriser ce fichier : {{name}}",
+      "holdBack": "Ne plus l’autoriser",
+      "holdBackNamed": "Ne plus l’autoriser : {{name}}",
+      "failed": "La décision n’a pas été enregistrée. Réessayez.",
+      "attachRefused": "Ce fichier n’a pas été joint, car KotevIQ le retient. Trouvez-le avec la recherche ci-dessus, lisez-le et autorisez-le. Joignez-le ensuite de nouveau."
+    },
     "targetRequirement": "Exigence cible",
     "supersededCount": "Clauses remplacées conservées pour audit : {{n}}",
     "rateUsefulForgotten": "Utile et oublié",
@@ -656,6 +680,8 @@
       "gap": {
         "no_matching_files": "{{place}} : rien dans vos fichiers ne correspond. Dans Opérations, ajoutez le dossier d’offres passées qui contient la preuve, puis réessayez.",
         "only_files_of_others": "{{place}} : les fichiers qui conviennent ne citent pas votre organisation, donc rien n’a été rédigé. Si l’un d’eux est à vous, ajoutez dans l’écran Organisation le nom qu’il utilise.",
+        "only_held_files": "{{place}} : les fichiers qui conviennent sont retenus, donc rien n’a été rédigé. Trouvez-les avec la recherche dans les offres passées, dans l’écran Opérations, lisez-les et autorisez ceux qui peuvent servir.",
+        "only_held_offers": "{{place}} : les passages que le Responsable d’offre a proposés citent un autre client, donc rien n’a été rédigé. Le Responsable d’offre peut les autoriser sur le PC qui contient les fichiers. Si aucun avertissement ne s’y affiche, saisissez d’abord le client dans l’écran Organisation.",
         "no_answer_in_files": "{{place}} : vos fichiers ne répondent pas à cette exigence ; rien n’a été rédigé.",
         "unusable_reply": "{{place}} : l’IA n’a pas donné de réponse utilisable. Réessayez.",
         "failed_checks": "{{place}} : le texte a échoué à un contrôle et a été écarté."
@@ -676,7 +702,9 @@
       "refused": "Rien n’a été rédigé. L’exigence a déjà une suggestion, ou l’offre a été diffusée.",
       "failed": "Rien n’a été rédigé. Réessayez.",
       "show": "Afficher la suggestion",
-      "leftOut": "Écartés, car ils ne citent pas votre organisation :"
+      "leftOut": "Écartés, car ils ne citent pas votre organisation :",
+      "heldBack": "Retenus jusqu’à ce qu’une personne sur ce PC les autorise :",
+      "heldOffers": "Passages proposés qui citent un autre client et attendent le Responsable d’offre :"
     },
     "aiBadge": "Suggestion rédigée par IA",
     "filterLabel": "Filtre de file",
@@ -703,11 +731,21 @@
       "consistency": "Cohérence",
       "coverage": "Couverture source"
     },
-    "checksClients": "Le contrôle de confidentialité connaît les adresses e-mail et les acheteurs des autres appels d’offres dans KotevIQ. Cherchez vous-même les noms d’autres clients.",
+    "checksClients": "Le contrôle de confidentialité connaît les adresses e-mail, les acheteurs des autres appels d’offres dans KotevIQ et les clients saisis dans l’écran Organisation. Cherchez vous-même tout autre nom.",
     "whoseDocument": "KotevIQ ne sait pas à qui appartient ce document. Vérifiez qu’il concerne votre organisation, et non un partenaire, un fournisseur ou un client.",
     "ownDocument": "Ce document cite votre organisation. Vérifiez que le passage parle bien de vous, et non d’un partenaire qu’il cite aussi.",
     "sourceNotOurs": "sa source est un document d’appel d’offres ou ne cite pas votre organisation. Rejetez-la et demandez-en une autre. Si le document est à vous, ajoutez dans l’écran Organisation le nom qu’il utilise.",
+    "sourceHeldBack": "KotevIQ retient le fichier de sa source depuis la rédaction. Trouvez le fichier avec la recherche dans les offres passées, dans l’écran Opérations, lisez-le et autorisez-le, ou rejetez cette suggestion et demandez-en une autre.",
+    "offerHeldBack": "le passage que le Responsable d’offre a proposé pour elle est retenu depuis la rédaction. Demandez au Responsable d’offre de lire le fichier et de l’autoriser. Si aucun avertissement ne s’affiche sur son PC, saisissez d’abord dans l’écran Organisation le client que le passage cite. Ou rejetez cette suggestion et demandez-en une autre.",
+    "namesOtherClient": "elle cite un autre client, que KotevIQ ne connaissait pas lors de la rédaction. Rejetez-la et demandez-en une autre.",
     "sourceGone": "sa source a été modifiée ou supprimée après la rédaction : KotevIQ ne peut plus dire à qui elle appartenait. Rejetez-la et demandez-en une autre.",
+    "lostProof": {
+      "source_held_back": "KotevIQ retient le fichier de sa source depuis que vous avez accepté ce texte : l’offre ne peut pas être diffusée avec lui. Revenez sur la décision. Ou lisez le fichier et autorisez-le avec la recherche dans les offres passées, dans l’écran Opérations.",
+      "offer_held_back": "Le passage que le Responsable d’offre a proposé est retenu depuis que vous avez accepté ce texte : l’offre ne peut pas être diffusée avec lui. Revenez sur la décision. Ou demandez au Responsable d’offre de lire le fichier et de l’autoriser. Si aucun avertissement ne s’affiche sur son PC, saisissez d’abord dans l’écran Organisation le client que le passage cite.",
+      "names_other_client": "Il cite un autre client, que KotevIQ ne connaissait pas quand vous avez accepté ce texte : l’offre ne peut pas être diffusée avec lui. Revenez sur la décision, rejetez le texte et demandez-en un autre.",
+      "source_not_ours": "Sa source est un document d’appel d’offres ou ne cite plus votre organisation. Relisez le texte et revenez sur la décision s’il ne parle pas de vous.",
+      "source_gone": "Sa source a été modifiée ou supprimée après que vous avez accepté ce texte. Relisez le texte et revenez sur la décision si vous n’en êtes plus sûr."
+    },
     "passageGone": "KotevIQ n’a plus le texte de cette source.",
     "checksUnread": "Le contrôle de cohérence ne peut pas lire les brouillons de {{sections}}, car ce sont des fichiers. Comparez vous-même le texte avec eux.",
     "checkPass": "Validé",
@@ -738,6 +776,9 @@
       "clause_replaced": "Clause hors de l’offre",
       "found_wrong": "Trouvé faux",
       "source_not_ours": "Source hors organisation",
+      "source_held_back": "Source retenue",
+      "offer_held_back": "Passage proposé retenu",
+      "names_other_client": "Cite un autre client",
       "source_gone": "Source modifiée ou supprimée"
     },
     "announced": {
@@ -756,6 +797,8 @@
     "releaseTooLong": "L’offre n’a pas été diffusée, car les textes acceptés et leurs motifs sont trop longs pour un seul envoi. Revenez sur les plus longs, puis acceptez-les de nouveau avec un motif plus court. Si cela ne suffit pas, laissez de côté certains des textes.",
     "releaseUnexplained_one": "Le texte accepté pour la clause {{clauses}} n’a pas de motif, car une ancienne version de KotevIQ n’en demandait pas. Revenez sur cette décision, puis acceptez de nouveau le texte avec un motif. Vous pourrez ensuite diffuser l’offre.",
     "releaseUnexplained_other": "Les textes acceptés pour les clauses {{clauses}} n’ont pas de motif, car une ancienne version de KotevIQ n’en demandait pas. Revenez sur ces décisions, puis acceptez de nouveau les textes avec un motif. Vous pourrez ensuite diffuser l’offre.",
+    "releaseHeldBack_one": "L’offre ne peut pas être diffusée avec le texte accepté pour la clause {{clauses}}, car il cite un autre client ou KotevIQ retient sa source. Sélectionnez le texte dans la liste pour voir ce que vous pouvez faire.",
+    "releaseHeldBack_other": "L’offre ne peut pas être diffusée avec les textes acceptés pour les clauses {{clauses}}, car ils citent un autre client ou KotevIQ retient leurs sources. Sélectionnez chaque texte dans la liste pour voir ce que vous pouvez faire.",
     "releaseUnavailable": "Le dossier d’offre n’a pas été assemblé et rien n’a été diffusé. Synchronisez pour recevoir chaque brouillon de section, et vérifiez que ce PC a de l’espace disque libre. Puis réessayez.",
     "releasedBanner": "Offre approuvée et diffusée. Les insertions acceptées sont scellées dans le dossier d’offre.",
     "hygieneTitle": "Signes d’une revue précipitée",
@@ -1576,10 +1619,22 @@
     "save": "Enregistrer les noms",
     "saved": "Les noms sont enregistrés. Les PC qui utilisent le même dossier partagé des Work Packs les reçoivent dès que ce PC et eux peuvent y accéder.",
     "removed": "Les noms sont supprimés. KotevIQ ne peut pas distinguer vos fichiers de ceux des autres tant que vous n’en saisissez pas un.",
-    "invalid": "Rien n’a été enregistré. Chaque nom doit avoir au moins deux lettres et au plus 120 caractères, et une terminaison comme « Ltd » seule n’est pas un nom. Vous pouvez saisir jusqu’à 20 noms.",
+    "invalid": "Rien n’a été enregistré. Chaque nom doit avoir au moins deux lettres et au plus 120 caractères, et une terminaison comme « Ltd » seule n’est pas un nom. Un nom ne peut pas figurer aussi dans la liste des autres clients. Vous pouvez saisir jusqu’à 20 noms.",
     "failed": "Les noms n’ont pas été enregistrés. Réessayez.",
     "askAuthority": "Ce PC n’a encore aucun nom : KotevIQ ne peut donc pas distinguer vos fichiers de ceux des autres. L’Autorité les saisit, et un PC les reçoit s’il utilise le même dossier partagé des Work Packs.",
     "unread": "Les noms n’ont pas pu être lus."
+  },
+  "clientNames": {
+    "title": "Noms des autres clients",
+    "body": "Une suggestion qui cite l’un de ces clients est écartée, comme celle qui cite l’acheteur d’un autre appel d’offres dans KotevIQ. La recherche signale chaque passage qui en cite un, et KotevIQ ne l’utilise dans aucune suggestion ni aucune proposition tant qu’une personne ne l’a pas autorisé. Dans un appel d’offres, KotevIQ ne recherche pas son acheteur, ni une forme courte faite des mots ou des initiales de celui-ci. Dans un appel d’offres sans acheteur, il recherche tous les clients.",
+    "label": "Clients, un par ligne",
+    "hint": "Saisissez chaque client sous le nom que vos documents utilisent, ainsi que sa forme courte. Évitez une forme courte qui est aussi un mot courant ou un lieu.",
+    "save": "Enregistrer les clients",
+    "saved": "Les clients sont enregistrés. Les PC qui utilisent le même dossier partagé des Work Packs les reçoivent dès que ce PC et eux peuvent y accéder.",
+    "removed": "Les clients sont supprimés. KotevIQ ne cherche plus que les acheteurs des autres appels d’offres.",
+    "invalid": "Rien n’a été enregistré. Chaque nom doit avoir au moins deux lettres et au plus 120 caractères, et une terminaison comme « Ltd » seule n’est pas un nom. Les noms de votre propre organisation n’ont pas leur place ici. Vous pouvez saisir jusqu’à 100 noms.",
+    "failed": "Les clients n’ont pas été enregistrés. Réessayez.",
+    "none": "L’Autorité n’a encore saisi aucun autre client."
   },
   "place": {
     "title": "Emplacement des Work Packs",
@@ -1988,6 +2043,11 @@
     },
     "sentLater": "Proposé sur ce PC. Le dossier partagé est inaccessible : l’Autorité recevra le passage dès que KotevIQ pourra de nouveau y écrire.",
     "withdrawnLater": "{{title}} est retiré sur ce PC. L’Autorité peut encore s’en servir tant que KotevIQ ne peut pas écrire dans le dossier partagé.",
+    "held": "L’Autorité ne reçoit pas ce passage, car son fichier est retenu sur ce PC. Trouvez-le avec la recherche ci-dessus et autorisez-le si son texte peut servir.",
+    "withheld": {
+      "held_here": "Aucune suggestion ne s’appuie sur ce passage pour l’instant, car ce PC retient le même document. Trouvez-le avec la recherche dans les offres passées, dans l’écran Opérations, lisez-le et autorisez-le si son texte peut servir.",
+      "names_client": "Aucune suggestion ne s’appuie sur ce passage pour l’instant, car il cite un autre client. Le Responsable d’offre peut l’autoriser sur le PC qui contient le fichier. Si aucun avertissement ne s’y affiche, saisissez d’abord le client dans l’écran Organisation, pour que chaque PC recherche ce nom."
+    },
     "noProof": "Aucun projet de texte ne s’appuie sur ce passage pour l’instant. KotevIQ n’a pas trouvé le nom de votre organisation dans son document.",
     "fromTender": "Aucun projet de texte ne s’appuie sur ce passage. Il vient d’un document d’appel d’offres, qui dit ce qu’un soumissionnaire doit détenir et ne prouve rien sur votre organisation.",
     "readFailed": "La liste des passages proposés n’a pas pu être lue. Elle se recharge d’elle-même.",

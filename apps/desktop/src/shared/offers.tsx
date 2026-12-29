@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { OfferedPassage, ReqId, TenderId } from "../bindings/schema";
 import { useApi, useSession } from "./core";
-import { OwnershipChip } from "./heritage-hit";
 import { asLanguage, formatCount, formatInstant, formatPlainDate } from "./i18n/format";
+import { OwnershipChip } from "./ownership-chip";
 import { MoreRows, useFirstRows } from "./ui/long-list";
 import { InlineAlert } from "./ui/notice";
 import { Panel } from "./ui/panel";
@@ -41,7 +41,7 @@ export function useOfferedWhat() {
 function OfferedRow({ offer, action }: { offer: OfferedPassage; action?: ReactNode }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
-  const userZone = useSession().time_zone;
+  const { role, time_zone: userZone } = useSession();
   const place =
     offer.clause_ref === null
       ? t("sourceViewer.pageOnly", { page: formatCount(offer.clause_page, lng) })
@@ -60,6 +60,11 @@ function OfferedRow({ offer, action }: { offer: OfferedPassage; action?: ReactNo
         <p className="min-w-0 break-words font-medium">{offer.title}</p>
         <OwnershipChip ownership={offer.ownership} />
       </div>
+      {offer.withheld !== null && (
+        <p className="max-w-[var(--prose-measure)] text-mid">
+          {t(role === "authority" ? `offers.withheld.${offer.withheld}` : "offers.held")}
+        </p>
+      )}
       {!offer.may_prove && (
         <p className="max-w-[var(--prose-measure)] text-mid">
           {t(offer.ownership === "not_ours" ? "offers.fromTender" : "offers.noProof")}
@@ -112,7 +117,9 @@ export function OfferedRows({
 /** Says that the draft for a requirement rests on what the Bid Manager offered. */
 export function OfferedFirst({ tenderId, reqId }: { tenderId: TenderId; reqId: ReqId }) {
   const { t } = useTranslation();
-  const isOffered = useOffers(tenderId).data?.offers.some((offer) => offer.req_id === reqId && offer.may_prove);
+  const isOffered = useOffers(tenderId).data?.offers.some(
+    (offer) => offer.req_id === reqId && offer.may_prove && offer.withheld === null,
+  );
   return isOffered ? <p className="max-w-[var(--prose-measure)] text-sm">{t("offers.usedFirst")}</p> : null;
 }
 

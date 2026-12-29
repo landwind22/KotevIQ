@@ -15,13 +15,14 @@ use kotev_crypto::directory::{DirectoryEntry, VerifiedDirectory};
 use kotev_crypto::object::{open_object, seal_object_chunked};
 use kotev_crypto::wrap::{open_bytes, seal_bytes};
 use kotev_crypto::{DevicePublic, Framed, Signature, names};
-use kotev_domain::ids::{DeviceId, KeyId, ReqId, Uuid7, WorkpackId};
+use kotev_domain::ids::{DeviceId, KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::org::Role;
 use kotev_domain::state::TenderState;
+use kotev_domain::suggestion::{Origin, SuggestionSource};
 use kotev_domain::tender::{NonEmptyText, PageNo, Requirement, Sha256Hex, TenderStatus};
 use kotev_domain::time::{PlainDate, UtcMillis};
 use kotev_heritage::Ownership;
-use kotev_store::{NameSearch, Offer, OfferList, SignedNames, StoredSuggestion};
+use kotev_store::{IndexedChunk, NameSearch, Offer, OfferList, SignedNames, StoredSuggestion};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -30,8 +31,9 @@ use crate::ceremonies::Withdrawn;
 use crate::error::{CommandError, ErrorCode};
 use crate::organisation_names::{FileOwnership, ownership_code};
 use crate::polish_drafts::require_before_release;
+use crate::reuse::{OtherClients, ReuseCheck};
 use crate::team_files::{active_entry, id_bytes, read_small_json, write_json};
-use crate::views::{own_files, strip_path_segments};
+use crate::views::{Sources, own_files, strip_path_segments};
 
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
@@ -44,6 +46,8 @@ const OFFERS_PURPOSE: &str = "KotevIQ/offered-passages/v1";
 const OFFERS_SIGNATURE: &str = "KotevIQ/offered-passages/signature/v1";
 /// More than a person reads for one bid. The file with them stays far below what a PC reads from the shared folder.
 const MAX_OFFERS: usize = 100;
+/// The offers of a list that the Authority gets no word of.
+const MAX_HELD: usize = 1000;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +113,33 @@ fn bid_managers_pc<'a>(
     active_entry(directory, device_id).filter(|pc| pc.role == Role::BidManager && !withdrawn.holds(pc))
 }
 
+/// Why no draft may rest on an offered passage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Withheld {
+    /// This PC holds its document back, so somebody can allow it here.
+    HeldHere,
+    /// It names a client that the Bid Manager was not told of. Only they have the file, so only they can allow it.
+    NamesClient,
+}
+
+/// What a list says. The PC of the Authority gets this, without the passages of a file that is held back.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listed<O> {
+    offers: Vec<O>,
+    /// The offers that stay behind, by ID, so that no text is released that was accepted from one of them. An offer that
+    /// was taken back while its file was held back stays here: nobody allowed its words.
+    held: BTreeSet<Uuid7>,
+}
+
+impl Listed<Offer> {
+    fn of(kept: Option<OfferList>) -> Self {
+        let (offers, held) = kept.map_or_default(|list| (list.offers, list.held));
+        Self { offers, held }
+    }
+}
+
 const fn searched(names: &SignedNames, is_named: bool) -> NameSearch {
     NameSearch { signer: names.signer, serial: names.serial, is_named }
 }
@@ -142,13 +173,17 @@ pub struct OfferView {
     pub note: Option<NonEmptyText>,
     pub by_person: NonEmptyText,
     pub offered_at: UtcMillis,
+    /// None while a draft may rest on it. On the PC that offers it, the Authority does not get it for as long as its
+    /// file is held back.
+    pub withheld: Option<Withheld>,
 }
 
 impl App {
     /// The passages that were offered for a tender: on the PC of a Bid Manager the own ones, and on the PC of the
     /// Authority those of every Bid Manager.
     pub fn offers(&self, tender_id: WorkpackId) -> Result<OffersView, CommandError> {
-        if !self.actor()?.runs_the_bid() {
+        let actor = self.actor()?;
+        if !actor.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
         // Without the shared folder the Authority still sees what this PC took in before.
@@ -166,10 +201,14 @@ impl App {
         let unsent = !self.place.is_hosted() && own.is_some_and(|list| list.sent_to != authority);
         let whose = self.whose_offers(tender_id, &state)?;
         let mut offers = Vec::new();
-        for (offered_by, offer) in self.offered(tender_id)? {
+        let offered = self.offered(tender_id)?;
+        let other_clients = self.known_tenders(tender_id, &state)?.other_clients;
+        let withheld = self.withheld(offered.iter().map(|(_, offer)| offer), &other_clients)?;
+        for (offered_by, offer) in offered {
             let Some(clause) = state.successor_of(offer.req_id).ok().and_then(|id| state.requirements.get(&id)) else {
                 continue;
             };
+            let withheld = withheld.get(&offer.offer_id).copied();
             offers.push(OfferView {
                 offer_id: offer.offer_id,
                 req_id: clause.req_id,
@@ -186,6 +225,8 @@ impl App {
                 note: offer.note,
                 by_person: self.display_person(offered_by, Role::BidManager, None)?,
                 offered_at: offer.offered_at,
+                // The PC that offers a passage has its file.
+                withheld: withheld.map(|why| if actor.is_authority() { why } else { Withheld::HeldHere }),
             });
         }
         offers.sort_by_key(|offer| std::cmp::Reverse(offer.offered_at));
@@ -213,14 +254,22 @@ impl App {
             return Err(NOT_FOUND);
         }
         // A tender says what a bidder must hold, which proves nothing about this one.
-        if self.known_tenders(tender_id, &state)?.documents.contains(content) {
+        let tenders = self.known_tenders(tender_id, &state)?;
+        if tenders.documents.contains(content) {
             return Err(REFUSED);
         }
         let mut same = self.store.passages_of(content)?;
         same.retain(|chunk| passage_hash(&chunk.text).is_ok_and(|hash| hash == *passage));
         let whose = self.whose_files(&same.iter().map(|chunk| chunk.file_id).collect())?;
-        let Some(chunk) = same.iter().find(|chunk| whose.may_prove(chunk.file_id)) else {
+        let texts = same.iter().map(|chunk| (chunk.chunk_rowid, chunk.file_id, chunk.text.as_str()));
+        let checks = self.check_reuse(texts, &tenders.other_clients)?;
+        let is_held = |chunk: &IndexedChunk| checks.get(&chunk.chunk_rowid).is_none_or(|check| check.is_held);
+        let mut own = same.iter().filter(|chunk| whose.may_prove(chunk.file_id)).peekable();
+        if own.peek().is_none() {
             return Err(if same.is_empty() { NOT_FOUND } else { REFUSED });
+        }
+        let Some(chunk) = own.find(|chunk| !is_held(chunk)) else {
+            return Err(CommandError::new(ErrorCode::HeldBack));
         };
         let offer = Offer {
             offer_id: self.ids.next(),
@@ -233,8 +282,10 @@ impl App {
             names: self.names_to_search()?.map(|names| searched(&names, whose.of(chunk.file_id) == Ownership::Ours)),
             note,
             offered_at: self.clock.now(),
+            is_held: false,
+            told_clients: checks.get(&chunk.chunk_rowid).map_or_default(|check| check.warnings.clients.clone()),
         };
-        self.change_offers(tender_id, "PassageOffered", |offers| {
+        self.change_offers(tender_id, "PassageOffered", |Listed { offers, .. }| {
             let is_same =
                 |had: &&mut Offer| state.successor_of(had.req_id) == Ok(offer.req_id) && had.passage == offer.passage;
             if let Some(had) = offers.iter_mut().find(is_same) {
@@ -263,8 +314,12 @@ impl App {
         if self.actor()?.role != Role::BidManager {
             return Err(NOT_ALLOWED);
         }
-        self.change_offers(tender_id, "OfferWithdrawn", |offers| {
+        self.change_offers(tender_id, "OfferWithdrawn", |Listed { offers, held }| {
             let withdrawn = offers.iter().position(|offer| offer.offer_id == offer_id).map(|at| offers.remove(at));
+            held.extend(withdrawn.iter().filter(|offer| offer.is_held).map(|offer| offer.offer_id));
+            while held.len() > MAX_HELD - MAX_OFFERS {
+                held.pop_first();
+            }
             Ok(withdrawn.map(|offer| (offer.offer_id, offer.req_id)))
         })?;
         self.offers(tender_id)
@@ -275,14 +330,14 @@ impl App {
         &self,
         tender_id: WorkpackId,
         event_type: &str,
-        change: impl FnOnce(&mut Vec<Offer>) -> Result<Option<(Uuid7, ReqId)>, CommandError>,
+        change: impl FnOnce(&mut Listed<Offer>) -> Result<Option<(Uuid7, ReqId)>, CommandError>,
     ) -> Result<(), CommandError> {
         let _turn = self.offer_list.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = self.own_offers(tender_id)?;
         let last = self.last_number(tender_id, kept.as_ref());
-        let mut offers = kept.map_or_default(|list| list.offers);
-        let Some((offer_id, req_id)) = change(&mut offers)? else { return Ok(()) };
-        let next = self.next_list(tender_id, last, offers)?;
+        let mut listed = Listed::of(kept);
+        let Some((offer_id, req_id)) = change(&mut listed)? else { return Ok(()) };
+        let next = self.next_list(tender_id, last, listed)?;
         if !self.store.change_offers(&next, self.change_entry(event_type, &format!("{req_id}/{offer_id}"))?)? {
             return Err(NOT_FOUND);
         }
@@ -302,14 +357,14 @@ impl App {
         &self,
         tender_id: WorkpackId,
         last: Option<UtcMillis>,
-        offers: Vec<Offer>,
+        Listed { offers, held }: Listed<Offer>,
     ) -> Result<OfferList, CommandError> {
         let actor = self.actor()?;
         let now = self.clock.now();
         let after = last.and_then(|at| UtcMillis::new(at.get().saturating_add(1)).ok());
         let written_at = after.map_or(now, |after| after.max(now));
         let (device_id, offered_by) = (actor.device_id, actor.key_id);
-        Ok(OfferList { tender_id, device_id, offered_by, written_at, sent_to: None, offers })
+        Ok(OfferList { tender_id, device_id, offered_by, written_at, sent_to: None, offers, held })
     }
 
     fn own_offers(&self, tender_id: WorkpackId) -> PortResult<Option<OfferList>> {
@@ -332,6 +387,27 @@ impl App {
             bid_managers_pc(&directory, &withdrawn, list.device_id).is_some_and(|pc| pc.key_id == list.offered_by)
         });
         Ok(lists.into_iter().flat_map(|list| list.offers.into_iter().map(move |o| (list.offered_by, o))).collect())
+    }
+
+    /// The offers that no draft may rest on.
+    pub(crate) fn withheld<'a>(
+        &self,
+        offers: impl Iterator<Item = &'a Offer> + Clone,
+        other_clients: &[String],
+    ) -> PortResult<BTreeMap<Uuid7, Withheld>> {
+        // This PC may hold the same document, under a name that says more.
+        let held = self.held_files(&offers.clone().map(|offer| offer.content.clone()).collect())?;
+        let other_clients = OtherClients::new(other_clients);
+        let why = |offer: &Offer| {
+            // The PC that offers it told the Bid Manager of the clients that it knew, and this one can know of another.
+            let named = other_clients.named_in(offer.passage.as_str(), &offer.told_clients);
+            if offer.is_held || held.contains(&offer.content) {
+                Some(Withheld::HeldHere)
+            } else {
+                (!named.is_subset(&offer.told_clients)).then_some(Withheld::NamesClient)
+            }
+        };
+        Ok(offers.filter_map(|offer| Some((offer.offer_id, why(offer)?))).collect())
     }
 
     /// The passages that are offered for a clause, under whichever wording, the latest first.
@@ -379,11 +455,58 @@ impl App {
         tender_id: WorkpackId,
         state: &TenderState,
         items: &[StoredSuggestion],
-    ) -> Result<FileOwnership, CommandError> {
-        let sources: BTreeSet<Uuid7> = items.iter().flat_map(own_files).collect();
+    ) -> Result<Sources, CommandError> {
+        let mut sources: BTreeSet<Uuid7> = items.iter().flat_map(own_files).collect();
+        let moved = self.store.moved_sources(&sources)?;
+        sources.extend(moved.values());
         let mut whose = self.whose_files(&sources)?;
+        whose.follow(&moved);
         whose.add(self.whose_offers(tender_id, state)?);
-        Ok(whose)
+        let held = self.held_suggestions(tender_id, state, items, &moved)?;
+        Ok(Sources { whose, held })
+    }
+
+    /// Why some of these suggestions, whatever was decided on them, cannot go into the bid now.
+    fn held_suggestions(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+        items: &[StoredSuggestion],
+        moved: &BTreeMap<Uuid7, Uuid7>,
+    ) -> Result<BTreeMap<SuggestionId, &'static str>, CommandError> {
+        let other_clients = self.known_tenders(tender_id, state)?.other_clients;
+        let cited = items.iter().filter(|item| item.origin == Origin::OwnRecord).flat_map(|item| {
+            let own = item.sources.iter().enumerate().filter(|(_, source)| source.offered_by.is_none());
+            own.filter_map(|(n, source)| {
+                let text = source.passage.as_ref().map_or("", NonEmptyText::as_str);
+                let file = source.source_ref.as_str().parse().ok()?;
+                Some(((item.suggestion_id, n), moved.get(&file).copied().unwrap_or(file), text))
+            })
+        });
+        let checks = self.check_reuse(cited, &other_clients)?;
+        let own_files: BTreeSet<_> =
+            checks.into_iter().filter(|(_, check)| check.is_held).map(|((suggestion, _), _)| suggestion).collect();
+        // Also those of a PC that is no longer in use, because the text that was accepted from one is still in the bid.
+        let lists = self.store.offers_for_tender(tender_id)?;
+        let withheld = self.withheld(lists.iter().flat_map(|list| &list.offers), &other_clients)?;
+        let held_there: BTreeSet<Uuid7> = lists.iter().flat_map(|list| &list.held).copied().collect();
+        let other_clients = OtherClients::new(&other_clients);
+        let why = |item: &StoredSuggestion| {
+            let of =
+                |source: &SuggestionSource| source.offered_by.and(source.source_ref.as_str().parse::<Uuid7>().ok());
+            let offers: Vec<Uuid7> = item.sources.iter().filter_map(of).collect();
+            let is_withheld = |why| offers.iter().any(|offer| withheld.get(offer) == Some(&why));
+            // A person who allows a file allows its words to be read again, and no text that names somebody else.
+            if !other_clients.named_in(item.text.as_str(), &BTreeSet::new()).is_empty() {
+                Some("names_other_client")
+            } else if own_files.contains(&item.suggestion_id) || is_withheld(Withheld::HeldHere) {
+                Some("source_held_back")
+            } else {
+                let is_there = is_withheld(Withheld::NamesClient) || offers.iter().any(|o| held_there.contains(o));
+                is_there.then_some("offer_held_back")
+            }
+        };
+        Ok(items.iter().filter_map(|item| Some((item.suggestion_id, why(item)?))).collect())
     }
 
     fn names_to_search(&self) -> PortResult<Option<SignedNames>> {
@@ -405,7 +528,9 @@ impl App {
         let recipient = active_entry(&directory, sealed_for).ok_or(NOT_LISTED)?.device;
         let (_, state) = self.tender(list.tender_id)?;
         let key = self.current_content_key(list.tender_id, &state)?;
-        let plain = serde_json::to_vec(&list.offers).map_err(|_| INVALID)?;
+        let (here, offers): (Vec<_>, Vec<_>) = list.offers.iter().partition(|offer| offer.is_held);
+        let held = here.into_iter().map(|offer| offer.offer_id).chain(list.held.iter().copied()).collect();
+        let plain = serde_json::to_vec(&Listed { offers, held }).map_err(|_| INVALID)?;
         let for_the_tender = seal_object_chunked(&plain, &key, self.entropy.as_ref())?.bytes;
         let OfferList { tender_id, device_id: signer_device_id, written_at, .. } = *list;
         let route = SealedRoute { tender_id, signer_device_id, sealed_for, written_at };
@@ -451,12 +576,17 @@ impl App {
             route.written_at == list.written_at && list.sent_to == authority && Some(route.sealed_for) == authority
         });
         let last = self.last_number(tender_id, kept.as_ref());
-        let mut offers = kept.map_or_default(|list| list.offers);
-        let is_renamed = self.name_offers(&mut offers)?;
-        if is_current && !is_renamed {
+        let mut listed = Listed::of(kept);
+        let is_changed = self.name_offers(&mut listed.offers)? | self.hold_offers(tender_id, &mut listed.offers)?;
+        if is_current && !is_changed {
             return Ok(());
         }
-        self.publish_offers(&self.next_list(tender_id, last, offers)?)
+        let next = self.next_list(tender_id, last, listed)?;
+        if is_changed {
+            // Before the folder, which can be out of reach: the view says then that the Authority does not know yet.
+            self.store.keep_offers(&next)?;
+        }
+        self.publish_offers(&next)
     }
 
     /// The Authority can enter the names of the organisation, or correct them, after a passage was offered. Searches the
@@ -481,6 +611,40 @@ impl App {
             offer.names = Some(searched(&names, files.iter().any(|file| whose.of(*file) == Ownership::Ours)));
         }
         Ok(true)
+    }
+
+    /// A person can hold a file back after a passage of it was offered, and the Authority can enter one more client. Says
+    /// whether that changed what the Authority may get. A document that left the index keeps what it had, and is held back
+    /// when its passage names a client that nobody was told of.
+    fn hold_offers(&self, tender_id: WorkpackId, offers: &mut [Offer]) -> Result<bool, CommandError> {
+        if offers.is_empty() {
+            return Ok(false);
+        }
+        let mut texts = Vec::new();
+        for offer in &*offers {
+            let file = self.store.files_with(&offer.content)?.first().copied();
+            texts.extend(file.map(|file| (offer.offer_id, file, offer.passage.clone())));
+        }
+        let (_, state) = self.tender(tender_id)?;
+        let other_clients = self.known_tenders(tender_id, &state)?.other_clients;
+        let checks =
+            self.check_reuse(texts.iter().map(|(id, file, text)| (*id, *file, text.as_str())), &other_clients)?;
+        let clients = OtherClients::new(&other_clients);
+        let mut is_changed = false;
+        for offer in offers {
+            let Some(ReuseCheck { warnings, is_held, .. }) = checks.get(&offer.offer_id) else {
+                let named = clients.named_in(offer.passage.as_str(), &offer.told_clients);
+                if !offer.is_held && !named.is_subset(&offer.told_clients) {
+                    offer.is_held = true;
+                    is_changed = true;
+                }
+                continue;
+            };
+            is_changed |= offer.is_held != *is_held || offer.told_clients != warnings.clients;
+            offer.is_held = *is_held;
+            offer.told_clients.clone_from(&warnings.clients);
+        }
+        Ok(is_changed)
     }
 
     /// Removes the files of the tenders that were deleted. On the PC of the Authority it also takes in what the Bid
@@ -523,15 +687,17 @@ impl App {
         let for_the_tender = open_bytes(&self.identity, &file.route.purpose(), &file.sealed).ok()?;
         let named = names::version_id(&for_the_tender);
         let plain = open_object(&for_the_tender, tender_id, named, self.store.as_ref()).ok()?;
-        let offers: Vec<Offer> = serde_json::from_slice(&plain).ok()?;
+        let Listed::<Offer> { offers, held } = serde_json::from_slice(&plain).ok()?;
         let is_clean = |offer: &Offer| strip_path_segments(offer.title.as_str()).is_ok_and(|name| name == offer.title);
-        (offers.len() <= MAX_OFFERS && offers.iter().all(is_clean)).then_some(OfferList {
+        let fits = offers.len() <= MAX_OFFERS && held.len() <= MAX_HELD;
+        (fits && offers.iter().all(is_clean)).then_some(OfferList {
             tender_id,
             device_id: signer_device_id,
             offered_by: signer.key_id,
             written_at,
             sent_to: None,
             offers,
+            held,
         })
     }
 }

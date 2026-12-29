@@ -52,6 +52,7 @@
       },
       "state": "passed_checks",
       "decided": null,
+      "lost_proof": null,
       "refusal_reason": null,
       "lead": {
         "owner": "HSE lead",

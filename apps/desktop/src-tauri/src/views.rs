@@ -16,7 +16,6 @@ use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish, Missin
 use kotev_domain::ids::{DocId, KeyId, MilestoneId, ReqId, SectionId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::notification::NotificationStatus;
 use kotev_domain::org::{Department, KeyHolder, KeyStatus, Role};
-use kotev_domain::policy::OwnershipRule;
 use kotev_domain::readiness::{
     Band, ItemCounts, READINESS_MODEL, ReleaseRule, ScoreChange, ScoreLine, TenderReadiness,
 };
@@ -27,7 +26,7 @@ use kotev_domain::tender::{
     RequirementStatus, Section, Sha256Hex, Tender, TenderDocument, TenderStatus,
 };
 use kotev_domain::time::{Deadline, PlainDate, TzName, UtcMillis};
-use kotev_heritage::{Ownership, RRF_K};
+use kotev_heritage::{Ownership, PrivacyFlag, RRF_K};
 use kotev_readiness::quality::Recurring;
 use kotev_readiness::{
     BidAdvisory, ExpiringEvidenceAlert, HistoricalOutcomeSample, Rail, ReadinessForecast, SnapshotSample, bid_advisory,
@@ -54,10 +53,11 @@ use crate::operations::InAppAlertView;
 use crate::organisation_names::{FileOwnership, ownership_code};
 use crate::owners::{belongs_to, owned_section, owned_sections, visible_requirements};
 use crate::passages::Passages;
-use crate::polish_drafts::require_before_release;
+use crate::polish_drafts::{KnownTenders, require_before_release};
 use crate::release_review::{
     OwnReleaseView, ReleaseReviewsView, own_release, release_reviews, review_alert_key, reviews_due,
 };
+use crate::reuse::{Judged, Warnings, judge};
 
 /// Who is signed in on this PC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -379,6 +379,8 @@ pub struct SuggestionView {
     pub checks: Option<SuggestionChecksView>,
     pub state: &'static str,
     pub decided: Option<SuggestionDecidedView>,
+    /// Why the sources of an accepted text prove nothing any more. The bid is not released while one is held back.
+    pub lost_proof: Option<&'static str>,
     pub refusal_reason: Option<NonEmptyText>,
     /// What the lead of the section wrote about the clause. The Authority reads it before the decision.
     pub lead: LeadInputView,
@@ -546,7 +548,16 @@ pub struct HeritageHitView {
     pub effective_date: Option<PlainDate>,
     pub doc_date: Option<PlainDate>,
     pub expires_on: Option<PlainDate>,
-    pub stale: bool,
+    /// Why what it states may hold no more: `expired`, `old_certificate` or `old_price`.
+    pub age: Vec<&'static str>,
+    /// What its file holds that not everybody may read (FR-16).
+    pub flags: BTreeSet<PrivacyFlag>,
+    /// The other clients that the passage names.
+    pub other_clients: BTreeSet<String>,
+    /// Whether a flag of the file was not allowed, so that it cannot be evidence.
+    pub is_file_held: bool,
+    /// Nothing of it is used again until a person on this PC allows its file.
+    pub is_held: bool,
     pub page: Option<PageNo>,
     pub rrf_score_bp: u16,
     pub lexical_rank: Option<u32>,
@@ -893,7 +904,7 @@ impl App {
         let open_gates = readiness.sections.iter().map(|s| s.gate_open).sum();
         let released = matches!(tender.status, TenderStatus::Approved | TenderStatus::Submitted);
         let (stored, steps) = self.store.suggestion_record(tender_id)?;
-        let whose = self.whose_sources(tender_id, &state, &stored)?;
+        let sources = self.whose_sources(tender_id, &state, &stored)?;
         let offering = self.who_offered(&stored)?;
         let leads = self.lead_inputs(tender_id, &state, stored.iter().map(|item| item.req_id))?;
         let mut suggestions = Vec::with_capacity(stored.len());
@@ -901,7 +912,7 @@ impl App {
             let decided = steps.iter().rfind(|step| step.suggestion_id == item.suggestion_id);
             let decided = decided.map(|step| self.decided_view(step)).transpose()?.flatten();
             let Some(lead) = leads.get(&item.req_id).cloned() else { continue };
-            suggestions.extend(build_suggestion_view(&state, item, decided, lead, released, &whose, &offering)?);
+            suggestions.extend(build_suggestion_view(&state, item, decided, lead, released, &sources, &offering)?);
         }
         let automation_hygiene = self.build_operational_analytics_view(tender_id)?.automation_hygiene;
         Ok(FinalPolishView {
@@ -987,7 +998,7 @@ impl App {
     }
 
     /// The accepted texts that go into the bid. One for a clause that an addendum replaced stays out, and so does
-    /// one that the Authority struck.
+    /// one that the Authority struck. There are none while a source of one of them is held back (ADR-0092).
     fn accepted_texts(
         &self,
         tender_id: WorkpackId,
@@ -999,6 +1010,9 @@ impl App {
                 && clause_stands(state, s.req_id)
                 && !state.found_wrong(s.req_id, &s.text)
         });
+        if !self.whose_sources(tender_id, state, &stored)?.held.is_empty() {
+            return Err(CommandError::new(ErrorCode::HeldBack));
+        }
         Ok(stored)
     }
 
@@ -1011,6 +1025,8 @@ impl App {
         // sync can take something in while this runs, so the rule is asked again of the state that each event is added
         // to, at the time of the event.
         let actor = self.actor_after_first_pull(tender_id)?;
+        // The Bid Manager can have held a file back a minute ago. Without the folder, what this PC took in last counts.
+        let _ = self.collect_offers();
         let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         if !self.readiness(&state).ready {
@@ -1324,12 +1340,13 @@ impl App {
         let saved_ratings = self.ratings_for_search(&state, key_id, tender_id)?;
         let trimmed = query.trim();
         let embedder = self.embedder_client();
-        let no_tender = BTreeSet::new();
-        let (passages, used_vector) = if trimmed.is_empty() {
+        // The documents of a tender are found here like any other. No draft rests on them.
+        let tenders = KnownTenders { documents: BTreeSet::new(), ..self.known_tenders(tender_id, &state)? };
+        let (mut passages, used_vector) = if trimmed.is_empty() {
             (Passages::default(), false)
         } else if let Some(client) = embedder.as_ref() {
             let started = Instant::now();
-            match self.find_passages(Some(client as &dyn Embedder), trimmed, &no_tender) {
+            match self.find_passages(Some(client as &dyn Embedder), trimmed, &tenders) {
                 Ok(passages) => {
                     let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
                         ts: self.clock.now(),
@@ -1356,47 +1373,49 @@ impl App {
                         error_type: Some(format!("{:?}", err.kind)),
                         rss_mib: None,
                     });
-                    (self.find_passages(None, trimmed, &no_tender)?, false)
+                    (self.find_passages(None, trimmed, &tenders)?, false)
                 }
             }
         } else {
-            (self.find_passages(None, trimmed, &no_tender)?, false)
+            (self.find_passages(None, trimmed, &tenders)?, false)
         };
-        let Passages { found, whose } = passages;
         let max_score = (if used_vector { 2.0 } else { 1.0 }) / f64::from(RRF_K + 1);
-        let mut hits = Vec::with_capacity(found.len());
-        for (entry, chunk) in found {
-            let scaled = ((entry.score / max_score) * 10_000.0).round().clamp(0.0, 10_000.0);
+        let judged = judge(&mut passages, &self.store.org_policy()?, state.today(self.clock.now()));
+        let mut hits = Vec::with_capacity(judged.len());
+        for Judged { place, passage: chunk, expires_on, age } in judged {
+            let scaled = ((place.fused_score / max_score) * 10_000.0).round().clamp(0.0, 10_000.0);
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0.0..=10000.0")]
             let rrf_score_bp = scaled as u16;
             let excerpt_raw: String = chunk.text.chars().take(400).collect();
             let title = strip_path_segments(&chunk.file_name)?;
             let rated = saved_ratings.get(chunk.sha256.as_str()).copied();
+            let Warnings { flags, clients: other_clients } =
+                passages.checks.get(&chunk.chunk_rowid).map_or_default(|check| check.warnings.clone());
             hits.push(HeritageHitView {
                 hit_id: self.ids.next(),
                 title,
                 excerpt: non_empty(excerpt_raw.trim()).unwrap_or(non_empty("Indexed passage")?),
                 origin: Origin::OwnRecord,
-                ownership: ownership_code(whose.of(chunk.file_id)),
+                ownership: ownership_code(place.ownership),
                 source: None,
                 jurisdiction: None,
                 effective_date: None,
                 doc_date: chunk.doc_date,
-                expires_on: None,
-                stale: false,
+                expires_on,
+                age,
+                is_held: passages.is_held(&chunk),
+                is_file_held: passages.checks.get(&chunk.chunk_rowid).is_none_or(|check| check.is_file_held),
+                flags,
+                other_clients,
                 page: chunk.page,
                 rrf_score_bp,
-                lexical_rank: entry.keyword_rank,
-                semantic_rank: entry.vector_rank,
+                lexical_rank: place.keyword_rank,
+                semantic_rank: place.vector_rank,
                 content_hash: chunk.sha256.clone(),
                 passage_hash: passage_hash(&chunk.text)?,
                 rated_useful: rated.map(|(u, _)| u),
                 rated_forgotten: rated.map(|(_, f)| f),
             });
-        }
-        if self.store.org_policy()?.ownership_rule == OwnershipRule::OursFirst {
-            // A stable sort: within each group the best match stays first.
-            hits.sort_by_key(|hit| hit.ownership == ownership_code(Ownership::NotOurs));
         }
         let engine = if used_vector {
             "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF"
@@ -1465,6 +1484,9 @@ impl App {
         let (_, state) = self.tender(input.tender_id)?;
         let (section, req) = self.answerable(&state, key_id, input.req_id)?;
         let version = section.versions.last().ok_or(NOT_ALLOWED)?;
+        if self.is_file_held(&input.content_hash)? {
+            return Err(CommandError::new(ErrorCode::HeldBack));
+        }
         let today = state.today(self.clock.now());
         let new_evidence = kotev_domain::tender::EvidenceRef {
             evidence_id: self.ids.next().into(),
@@ -1666,18 +1688,29 @@ fn source_ownership(source: &SuggestionSource, whose: &FileOwnership) -> Ownersh
     source.source_ref.as_str().parse().map_or(Ownership::Unknown, |file| whose.of(file))
 }
 
-/// Why the sources of a suggestion prove nothing about this organisation. Once it has a name, each of them has to
-/// be a file that names it. One that changed or left the index since the draft cannot be told from a file of
+/// Whose documents the sources of some suggestions are.
+pub(crate) struct Sources {
+    pub whose: FileOwnership,
+    /// The suggestions that cannot go into the bid now, with the reason: `names_other_client`, or a source that is held
+    /// back since the draft on this PC (`source_held_back`) or for the Bid Manager to decide (`offer_held_back`).
+    pub held: BTreeMap<SuggestionId, &'static str>,
+}
+
+/// Why a suggestion that passed its checks cannot be accepted. Once the organisation has a name, each source has to be a
+/// file that names it. One that changed or left the index since the draft cannot be told from a file of
 /// others, so it is no proof either, and taking the names back does not make it one.
-fn no_proof(item: &kotev_store::StoredSuggestion, whose: &FileOwnership) -> Option<&'static str> {
-    if item.origin != Origin::OwnRecord {
-        return None;
+fn no_proof(item: &kotev_store::StoredSuggestion, sources: &Sources) -> Option<&'static str> {
+    let Sources { whose, held } = sources;
+    let held = held.get(&item.suggestion_id).copied();
+    if item.origin != Origin::OwnRecord || held == Some("names_other_client") {
+        return held;
     }
     if item.sources.iter().any(|source| source_ownership(source, whose) == Ownership::NotOurs) {
         return Some("source_not_ours");
     }
     let is_there = |source: &SuggestionSource| source.source_ref.as_str().parse().is_ok_and(|id| whose.may_prove(id));
-    (!item.sources.iter().all(is_there)).then_some("source_gone")
+    // The Authority does not get a passage that the Bid Manager's PC holds back, so it is not there either.
+    held.or_else(|| (!item.sources.iter().all(is_there)).then_some("source_gone"))
 }
 
 fn build_suggestion_view(
@@ -1686,14 +1719,14 @@ fn build_suggestion_view(
     decided: Option<SuggestionDecidedView>,
     lead: LeadInputView,
     released: bool,
-    whose: &FileOwnership,
+    sources: &Sources,
     offering: &BTreeMap<KeyId, NonEmptyText>,
 ) -> Result<Option<SuggestionView>, CommandError> {
     let Some(req) = state.requirements.get(&item.req_id) else { return Ok(None) };
     let Some(sec) = state.sections.get(&req.section_id) else { return Ok(None) };
     let all_ok = item.checks.all_passed();
     let has_source = !item.sources.is_empty();
-    let no_proof = no_proof(&item, whose);
+    let no_proof = no_proof(&item, sources);
     let view_state = match item.decision {
         _ if !req.is_asked() => "clause_replaced",
         _ if state.found_wrong(item.req_id, &item.text) => "found_wrong",
@@ -1703,6 +1736,8 @@ fn build_suggestion_view(
         SuggestionDecision::Proposed if all_ok && has_source => no_proof.unwrap_or("passed_checks"),
         SuggestionDecision::Proposed => "failed_checks",
     };
+    let held = sources.held.get(&item.suggestion_id).copied();
+    let lost_proof = held.or(no_proof).filter(|_| view_state == "accepted");
     let refusal_reason = if !has_source {
         Some(non_empty("Blocked by rule C-09: suggestion cites no verified source")?)
     } else if !all_ok {
@@ -1716,7 +1751,8 @@ fn build_suggestion_view(
         .map(|src| -> Result<SuggestionSourceView, CommandError> {
             let clean_ref = strip_path_segments(src.source_ref.as_str())?;
             Ok(SuggestionSourceView {
-                ownership: (item.origin == Origin::OwnRecord).then(|| ownership_code(source_ownership(&src, whose))),
+                ownership: (item.origin == Origin::OwnRecord)
+                    .then(|| ownership_code(source_ownership(&src, &sources.whose))),
                 title: src.title.unwrap_or_else(|| clean_ref.clone()),
                 source_ref: clean_ref,
                 doc_id: None,
@@ -1760,6 +1796,7 @@ fn build_suggestion_view(
         }),
         state: view_state,
         decided,
+        lost_proof,
         refusal_reason,
         lead,
     }))

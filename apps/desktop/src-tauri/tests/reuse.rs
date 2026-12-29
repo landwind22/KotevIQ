@@ -1,0 +1,370 @@
+//! What a search warns of before the words of a file are used again, and the decision of a person that lifts a warning
+//! (UC-04, FR-13, FR-16, ADR-0092).
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a panic in a test is a failed assertion")]
+
+mod common;
+
+use std::path::Path;
+
+use common::{Pc, Team, gate, hse_section, index_files, offer, open_tender};
+use kotev_desktop::ErrorCode;
+use kotev_desktop::offers::Withheld;
+use kotev_desktop::reminders::Addresses;
+use kotev_desktop::reuse::Warnings;
+use kotev_desktop::views::{AttachEvidenceInput, HeritageHitView};
+use kotev_domain::ids::WorkpackId;
+use kotev_domain::tender::EvidenceForm;
+use kotev_store::{NewChunk, SourceFile};
+use kotev_testkit::fixtures::{id, sha, ts};
+
+fn past_bids(team: &Team, pc: &Pc, files: &[(&str, &str)]) {
+    index_files(pc, &team.root.path().join("past-bids"), files);
+}
+
+fn hit(pc: &Pc, wp: WorkpackId, words: &str, file: &str) -> HeritageHitView {
+    let hits = pc.app().heritage_search(wp, words).unwrap().hits;
+    hits.into_iter().find(|hit| hit.title.as_str() == file).unwrap()
+}
+
+/// What a person sees: the warnings and whether the passage is held back.
+fn warned(hit: &HeritageHitView) -> (Vec<String>, bool) {
+    let flags = hit.flags.iter().map(|flag| format!("{flag:?}"));
+    (flags.chain(hit.other_clients.iter().cloned()).collect(), hit.is_held)
+}
+
+fn told(warnings: &[&str], is_held: bool) -> (Vec<String>, bool) {
+    (warnings.iter().map(|&warning| warning.to_owned()).collect(), is_held)
+}
+
+/// Allows the file of a passage with the warnings that the search shows.
+fn allow(pc: &Pc, hit: &HeritageHitView) {
+    let shown = Warnings { flags: hit.flags.clone(), clients: hit.other_clients.clone() };
+    let reuse = pc.app().allow_reuse(hit.content_hash.clone(), Some(&shown)).unwrap();
+    assert!(reuse.allowed.flags.is_superset(&shown.flags) && reuse.allowed.clients.is_superset(&shown.clients));
+}
+
+fn enter(team: &Team, names: &[&str], clients: &[&str]) {
+    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    team.authority.app().set_organisation_names_view(list(names), list(clients)).unwrap();
+}
+
+/// The pass that each PC makes every minute.
+fn pass(pc: &Pc) {
+    pc.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+}
+
+#[test]
+fn fr_13_a_search_says_what_has_run_out_by_the_dates_that_the_passage_states() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(
+        &team,
+        &team.hse_lead,
+        &[
+            ("ended.txt", "Fire training record, valid until 31 December 2026."),
+            ("current.txt", "Fire training record, valid until 31 December 2027."),
+            ("Fire certificate.txt", "Fire training record of the yard."),
+            ("prices.txt", "Fire training costs USD 400 for each person."),
+            ("plan.txt", "Fire training takes place in the yard. The last one was finished on 4 March 2021."),
+            ("unreadable.txt", "Fire training record, valid until 05/06/2028."),
+            ("year.txt", "Fire training record, valid until 2027."),
+            ("over.txt", "Fire training record, valid until 30 June 2026. The insurance expired on 31 December 2026."),
+            ("two.txt", "Fire training record, valid until 31 December 2026. The insurance expires on 30 June 2027."),
+        ],
+    );
+    let told = |file: &str| {
+        let hit = hit(&team.hse_lead, wp, "fire training", file);
+        (hit.age, hit.expires_on.map(|day| day.to_string()))
+    };
+    assert_eq!(told("ended.txt"), (vec!["expired"], Some("2026-12-31".to_owned())));
+    assert_eq!(told("current.txt"), (vec![], Some("2027-12-31".to_owned())));
+    assert_eq!(told("Fire certificate.txt"), (vec!["old_certificate"], None), "it states no date");
+    assert_eq!(told("prices.txt"), (vec!["old_price"], None));
+    assert_eq!(told("plan.txt"), (vec![], None), "a plan does not run out");
+    assert_eq!(told("unreadable.txt"), (vec![], None), "nobody knows which month it is");
+    assert_eq!(told("year.txt"), (vec![], Some("2027-12-31".to_owned())), "2027 ends with its last day");
+    assert_eq!(told("two.txt"), (vec!["expired"], Some("2027-06-30".to_owned())), "the next day that something ends");
+    assert_eq!(told("over.txt"), (vec!["expired"], Some("2026-12-31".to_owned())), "all of it is over");
+}
+
+/// An agreement says on its first page that it is confidential, and a search finds its last one.
+#[test]
+fn fr_16_a_file_with_a_privacy_flag_is_used_again_only_after_a_person_allowed_it() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let agreement = "This Non-Disclosure Agreement is made with Okpai Power.\u{c}ISO 45001 certificate HS-4471.";
+    past_bids(&team, &team.bid_manager, &[("agreement.txt", agreement)]);
+    let bid_manager = team.bid_manager.app();
+    let req_id = gate(&team.hse_lead, hse_section());
+    let found = || hit(&team.bid_manager, wp, "ISO 45001 certificate", "agreement.txt");
+    let refused = || offer(&team, wp, req_id, "ISO 45001 certificate").unwrap_err().code;
+
+    let content = found().content_hash;
+    assert_eq!(warned(&found()), told(&["Confidential"], true));
+    assert_eq!(refused(), ErrorCode::HeldBack);
+
+    allow(&team.bid_manager, &found());
+    assert_eq!(warned(&found()), told(&["Confidential"], false), "the flag stays in sight");
+    assert_eq!(offer(&team, wp, req_id, "ISO 45001 certificate").unwrap().offers.len(), 1);
+
+    assert_eq!(bid_manager.allow_reuse(content, None).unwrap().allowed, Warnings::default());
+    assert_eq!(warned(&found()), told(&["Confidential"], true));
+    let log = bid_manager.export_audit_log_json().unwrap();
+    assert_eq!((log.matches("ReuseAllowed").count(), log.matches("ReuseHeldBack").count()), (1, 1));
+
+    // The answer was about this content. Nobody read the next one.
+    allow(&team.bid_manager, &found());
+    past_bids(&team, &team.bid_manager, &[("agreement.txt", &format!("{agreement} Renewed."))]);
+    assert_eq!(warned(&found()), told(&["Confidential"], true));
+    let unknown = bid_manager.allow_reuse(kotev_testkit::fixtures::sha(9), Some(&Warnings::default())).unwrap_err();
+    assert_eq!(unknown.code, ErrorCode::NotFound);
+}
+
+/// The Authority gets no passage of a file that was held back after it was offered, and gets it again with the file.
+#[test]
+fn fr_16_a_passage_that_was_offered_goes_and_comes_back_with_its_file() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.bid_manager, &[("plan.txt", "ISO 45001 certificate, used for Okpai Power.")]);
+    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let offered = || {
+        pass(&team.bid_manager);
+        let own = team.bid_manager.app().offers(wp).unwrap().offers;
+        let [own] = own.as_slice() else { panic!("one offer") };
+        (own.withheld.is_some(), team.authority.app().offers(wp).unwrap().offers.len())
+    };
+    assert_eq!(offered(), (false, 1));
+    enter(&team, &[], &["Okpai Power"]);
+    assert_eq!(offered(), (true, 0), "the Authority entered a client after the offer");
+
+    let found = hit(&team.bid_manager, wp, "ISO 45001 certificate", "plan.txt");
+    assert_eq!(warned(&found), told(&["Okpai Power"], true));
+    allow(&team.bid_manager, &found);
+    assert_eq!(team.authority.app().offers(wp).unwrap().offers.len(), 1, "at once, and not at the next pass");
+    team.bid_manager.app().allow_reuse(found.content_hash, None).unwrap();
+    assert_eq!(team.authority.app().offers(wp).unwrap().offers.len(), 0);
+}
+
+/// The Bid Manager's PC is off, so only the Authority's knows the new client. The Bid Manager holds the file and decides.
+#[test]
+fn fr_16_the_authoritys_pc_also_holds_back_an_offered_passage_that_names_a_client() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let words = "ISO 45001 certificate, used for Okpai Power.";
+    past_bids(&team, &team.bid_manager, &[("plan.txt", words)]);
+    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let withheld = || {
+        let offers = team.authority.app().offers(wp).unwrap().offers;
+        offers.into_iter().map(|offer| offer.withheld).collect::<Vec<_>>()
+    };
+    assert_eq!(withheld(), [None]);
+    enter(&team, &[], &["Okpai Power"]);
+    assert_eq!(withheld(), [Some(Withheld::NamesClient)]);
+    pass(&team.bid_manager);
+    assert_eq!(withheld(), [], "the Bid Manager's PC took it back");
+    allow(&team.bid_manager, &hit(&team.bid_manager, wp, "ISO 45001 certificate", "plan.txt"));
+    assert_eq!(withheld(), [None], "the Bid Manager was told of this client");
+}
+
+/// The Bid Manager's PC has the passage and no longer its document, so nobody can look at the file again.
+#[test]
+fn fr_16_an_offered_passage_whose_file_left_the_index_goes_back_when_it_names_a_client_entered_since() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.bid_manager, &[("plan.txt", "ISO 45001 certificate, used for Okpai Power.")]);
+    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let bid_manager = team.bid_manager.app();
+    bid_manager.wipe_heritage_index().unwrap();
+    let shown = || (bid_manager.offers(wp).unwrap().offers, team.authority.app().offers(wp).unwrap().offers.len());
+    pass(&team.bid_manager);
+    let (own, sent) = shown();
+    assert_eq!((own[0].withheld, sent), (None, 1));
+    enter(&team, &[], &["Okpai Power"]);
+    pass(&team.bid_manager);
+    let (own, sent) = shown();
+    assert_eq!((own[0].withheld, sent), (Some(Withheld::HeldHere), 0));
+}
+
+/// The Authority has the same document under a name that says more, and this PC asks its own person.
+#[test]
+fn fr_16_an_offered_passage_waits_while_the_authoritys_pc_holds_the_same_document_back() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let words = "ISO 45001 certificate of the yard.";
+    past_bids(&team, &team.bid_manager, &[("scan.txt", words)]);
+    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let withheld = || team.authority.app().offers(wp).unwrap().offers[0].withheld;
+    assert_eq!(withheld(), None);
+    index_files(&team.authority, &team.root.path().join("contracts"), &[("Contract with the yard.txt", words)]);
+    assert_eq!(withheld(), Some(Withheld::HeldHere));
+    allow(&team.authority, &hit(&team.authority, wp, "ISO 45001 certificate", "Contract with the yard.txt"));
+    assert_eq!(withheld(), None);
+}
+
+/// The Bid Manager holds a file back away from the office. The window has to say that the Authority still has the words.
+#[test]
+fn fr_16_a_file_that_is_held_back_without_the_shared_folder_says_that_the_authority_does_not_know() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.bid_manager, &[("agreement.txt", "Non-Disclosure Agreement. ISO 45001 certificate.")]);
+    let found = || hit(&team.bid_manager, wp, "ISO 45001 certificate", "agreement.txt");
+    allow(&team.bid_manager, &found());
+    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let away = team.root.path().join("away");
+    std::fs::rename(&team.workpack_dir, &away).unwrap();
+    team.bid_manager.app().allow_reuse(found().content_hash, None).unwrap();
+    let view = || team.bid_manager.app().offers(wp).unwrap();
+    assert_eq!((view().unsent, view().offers[0].withheld), (true, Some(Withheld::HeldHere)));
+    std::fs::rename(&away, &team.workpack_dir).unwrap();
+    pass(&team.bid_manager);
+    assert_eq!((view().unsent, view().offers[0].withheld), (false, Some(Withheld::HeldHere)));
+    assert_eq!(team.authority.app().offers(wp).unwrap().offers, Vec::new());
+}
+
+/// A copy under another name is the same text. A person who allows one of them allows the content.
+#[test]
+fn fr_16_copies_of_one_file_are_judged_alike_whatever_their_names_are() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let words = "ISO 45001 certificate of the yard.";
+    past_bids(&team, &team.bid_manager, &[("scan.txt", words), ("Contract with the yard.txt", words)]);
+    let found = |file: &str| hit(&team.bid_manager, wp, "ISO 45001 certificate", file);
+    let both = || ["scan.txt", "Contract with the yard.txt"].map(|file| warned(&found(file)));
+    assert_eq!(both(), [told(&["PastClientMaterial"], true), told(&["PastClientMaterial"], true)]);
+    let req_id = gate(&team.hse_lead, hse_section());
+    assert_eq!(offer(&team, wp, req_id, "ISO 45001 certificate").unwrap_err().code, ErrorCode::HeldBack);
+    allow(&team.bid_manager, &found("scan.txt"));
+    assert_eq!(both(), [told(&["PastClientMaterial"], false), told(&["PastClientMaterial"], false)]);
+}
+
+/// The name of the ZIP file says nothing of the contract in it.
+#[test]
+fn fr_16_a_contract_in_a_zip_file_is_material_of_a_client() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let index = |n: u64, inside: &str| {
+        let content = sha(u8::try_from(n).unwrap());
+        let file = SourceFile {
+            file_id: id(n),
+            folder_id: id(991),
+            path: Path::new("/past-bids/2024.zip"),
+            sha256: &content,
+            size: 1,
+            modified_at: ts("2027-02-01T08:00:00Z"),
+            margins: "",
+        };
+        let [plan, inside] = ["Plan.docx", inside].map(|name| [name.to_owned()]);
+        let passage = |heading_path, text| NewChunk { page: None, heading_path, text, embedding: None };
+        let passages = [passage(&plan, "Hot work permits."), passage(&inside, "The rates of the yard.")];
+        team.hse_lead.app().index_local_file(&file, &passages).unwrap();
+        warned(&hit(&team.hse_lead, wp, "hot work permits", "2024.zip"))
+    };
+    assert_eq!(index(41, "Rates.docx"), told(&[], false));
+    assert_eq!(index(42, "Contract with Okpai.docx"), told(&["PastClientMaterial"], true));
+    assert_eq!(index(43, "Contract documents/HSE plan.docx"), told(&[], false), "a folder is no document");
+}
+
+/// "Okpai Power Ltd" and "Okpai Power" are one client, and French writes "d'avis" where nobody means "Davis".
+#[test]
+fn fr_16_a_client_is_one_client_in_every_spelling_and_no_word_with_an_elision() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let words = "Hot work permits for Okpai Power Ltd. Sauf erreur d'avis, tout est en ordre.";
+    past_bids(&team, &team.hse_lead, &[("permits.txt", words)]);
+    let found = || {
+        pass(&team.hse_lead);
+        hit(&team.hse_lead, wp, "hot work permits", "permits.txt")
+    };
+    enter(&team, &["Kestrel Marine"], &["Davis"]);
+    assert_eq!(warned(&found()), told(&[], false));
+    enter(&team, &["Kestrel Marine"], &["Okpai Power Ltd"]);
+    allow(&team.hse_lead, &found());
+    enter(&team, &["Kestrel Marine"], &["Okpai Power"]);
+    assert_eq!(warned(&found()), told(&["Okpai Power Ltd"], false), "in the words that the person was told");
+}
+
+#[test]
+fn fr_16_a_file_that_is_held_back_is_no_evidence() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.hse_lead, &[("team.txt", "ISO 45001 lead auditor. Passport No.: A01234567")]);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let found = hit(&team.hse_lead, wp, "ISO 45001", "team.txt");
+    assert_eq!(warned(&found), told(&["IdentityDocument"], true));
+    let attach = || {
+        lead.attach_evidence(AttachEvidenceInput {
+            tender_id: wp,
+            req_id: gate(&team.hse_lead, hse_section()),
+            content_hash: found.content_hash.clone(),
+            form: EvidenceForm::WholeFile,
+            doc_date: None,
+            expires_on: None,
+        })
+    };
+    assert_eq!(attach().unwrap_err().code, ErrorCode::HeldBack);
+    allow(&team.hse_lead, &found);
+    attach().unwrap();
+}
+
+/// Whoever attaches a list of references means to show the clients on it. No suggestion is drafted from it before.
+#[test]
+fn fr_16_a_list_of_references_is_evidence_although_it_names_a_client() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.hse_lead, &[("references.txt", "Hot work permits for Okpai Power.")]);
+    enter(&team, &["Kestrel Marine"], &["Okpai Power"]);
+    pass(&team.hse_lead);
+    let lead = team.hse_lead.app();
+    lead.set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let found = hit(&team.hse_lead, wp, "hot work permits", "references.txt");
+    assert_eq!((found.is_held, found.is_file_held), (true, false));
+    let input = AttachEvidenceInput {
+        tender_id: wp,
+        req_id: gate(&team.hse_lead, hse_section()),
+        content_hash: found.content_hash,
+        form: EvidenceForm::WholeFile,
+        doc_date: None,
+        expires_on: None,
+    };
+    lead.attach_evidence(input).unwrap();
+}
+
+/// A list of references names every client, and its other pages say nothing about them.
+#[test]
+fn fr_16_a_passage_that_names_another_client_is_held_back_and_the_rest_of_its_file_is_not() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let references =
+        "Kestrel Marine: hot work permits for Okpai Power.\u{c}Kestrel Marine: hot work permits in the yard.";
+    past_bids(&team, &team.hse_lead, &[("references.txt", references)]);
+    let hits = || {
+        pass(&team.hse_lead);
+        team.hse_lead.app().heritage_search(wp, "hot work permits").unwrap().hits
+    };
+    let page = |n| hits().into_iter().find(|hit| hit.page.unwrap().get() == n).unwrap();
+    let warned = || [1, 2].map(|n| (n, warned(&page(n))));
+    enter(&team, &["Kestrel Marine"], &[]);
+    assert_eq!(warned(), [(1, told(&[], false)), (2, told(&[], false))]);
+    enter(&team, &["Kestrel Marine"], &["Okpai Power"]);
+    assert_eq!(warned(), [(1, told(&["Okpai Power"], true)), (2, told(&[], false))]);
+    allow(&team.hse_lead, &page(1));
+    assert_eq!(warned(), [(1, told(&["Okpai Power"], false)), (2, told(&[], false))]);
+
+    // Whoever allowed it was told of one client. The next one is another question.
+    enter(&team, &["Kestrel Marine"], &["Okpai Power", "The Yard"]);
+    assert_eq!(warned(), [(1, told(&["Okpai Power"], false)), (2, told(&["The Yard"], true))]);
+    allow(&team.hse_lead, &page(2));
+    assert_eq!(warned(), [(1, told(&["Okpai Power"], false)), (2, told(&["The Yard"], false))]);
+}
+
+#[test]
+fn fr_16_the_buyer_of_a_tender_is_not_another_client_in_that_tender() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let permits = "Hot work permits for the National Energy Authority. The NEA renewed them.";
+    past_bids(&team, &team.hse_lead, &[("permits.txt", permits)]);
+    enter(&team, &["Kestrel Marine"], &["National Energy Authority", "NEA"]);
+    pass(&team.hse_lead);
+    assert_eq!(warned(&hit(&team.hse_lead, wp, "hot work permits", "permits.txt")), told(&[], false));
+}

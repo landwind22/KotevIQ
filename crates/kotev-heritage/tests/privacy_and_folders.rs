@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use kotev_domain::names::OrganisationNames;
 use kotev_heritage::{
-    DocType, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason, decide, ownership,
-    privacy_flags,
+    DocType, FileNotes, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason, decide,
+    ownership, privacy_flags,
 };
 
 fn org() -> OrganisationNames {
@@ -23,6 +23,9 @@ fn fr_16_identity_documents_are_flagged() {
     assert_eq!(flags("Passport No.: A01234567, issued 2022", DocType::Other), [PrivacyFlag::IdentityDocument]);
     assert_eq!(flags("NIN 12345678901", DocType::Other), [PrivacyFlag::IdentityDocument]);
     assert_eq!(flags("P<NGAOKAFOR<<CHIDI<<<<<<<<\nA012345678NGA", DocType::Other), [PrivacyFlag::IdentityDocument]);
+    assert_eq!(flags("Annex P<NGA OKAFOR <<CHIDI <<<<<<<<", DocType::Other), [PrivacyFlag::IdentityDocument]);
+    let far = format!("P<0.05 in the trial of {} and 3 << 5", "the new valve ".repeat(4));
+    assert_eq!(flags(&far, DocType::Other), []);
     assert_eq!(flags("Pipeline inspection passport of the pig launcher", DocType::Other), []);
 }
 
@@ -34,6 +37,9 @@ fn fr_16_directors_personal_details_need_both_a_director_and_a_personal_detail()
     );
     assert_eq!(flags("The Managing Director approved the HSE plan.", DocType::Other), []);
     assert_eq!(flags("Engineer CV. Nationality: Nigerian.", DocType::Cv), []);
+    let mut under_a_heading = FileNotes::default();
+    under_a_heading.add("Annex C\nOur shareholders\n", "Mr A. Bello, date of birth 1970-02-01");
+    assert_eq!(under_a_heading.flags(DocType::Other, &org()), [PrivacyFlag::DirectorPersonalDetails].into());
 }
 
 #[test]
@@ -52,6 +58,105 @@ fn fr_16_past_client_material_is_flagged_by_type_and_by_a_notice_that_is_not_our
         [PrivacyFlag::PastClientMaterial]
     );
     assert_eq!(flags("© 2024 Delta Pipeline Services. All rights reserved.", DocType::MethodStatement), []);
+    for theirs in [
+        "This document remains the property of Shell Petroleum.",
+        "Drawings are property of Shell Petroleum",
+        "Strictly private. Property of Shell Petroleum",
+        "Confidential and property of Shell Petroleum",
+        "Access to the intellectual property of Shell Petroleum",
+        "This drawing is the property of third-party licensors",
+        "Property of Third Street Marine",
+        "The insurer pays for damage to property of third parties. This policy is the property of Shell Petroleum.",
+    ] {
+        assert_eq!(flags(theirs, DocType::Other), [PrivacyFlag::PastClientMaterial], "{theirs}");
+    }
+    let insurance =
+        "The insurer pays for injury or loss of property of third parties and damage to the property of employees.";
+    assert_eq!(flags(insurance, DocType::Certificate), []);
+}
+
+/// The store keeps the notes with a file, and the Authority can enter or change the names later.
+#[test]
+fn fr_16_the_notes_on_a_file_gather_every_passage_and_wait_for_the_names() {
+    let mut notes = FileNotes::default();
+    for text in ["Scope of work", "Passport No.: A01234567", "STRICTLY CONFIDENTIAL", "© 2021 Shell Petroleum"] {
+        notes.add("", text);
+    }
+    let kept: FileNotes = serde_json::from_str(&serde_json::to_string(&notes).unwrap()).unwrap();
+    let found = |names: &OrganisationNames| kept.flags(DocType::Other, names).into_iter().collect::<Vec<_>>();
+    let always = [PrivacyFlag::IdentityDocument, PrivacyFlag::Confidential];
+    assert_eq!(found(&OrganisationNames::default()), always, "nobody can tell yet whose the notice is");
+    assert_eq!(found(&org()), [always[0], always[1], PrivacyFlag::PastClientMaterial]);
+    assert_eq!(found(&OrganisationNames::new(["Shell Petroleum"]).unwrap()), always);
+}
+
+/// A passage joins the lines of a paragraph, and a long paragraph is cut into two passages.
+#[test]
+fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cut() {
+    let found = |before: &str, text: &str| {
+        let mut notes = FileNotes::default();
+        notes.add(before, text);
+        notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
+    };
+    let joined = "Page 3 of the team list P<NGAOKAFOR<<CHIDI<<<<<<<< A012345678NGA";
+    assert_eq!(found("", joined), [PrivacyFlag::IdentityDocument]);
+    assert_eq!(found("this paper is strictly", "confidential and stays here"), [PrivacyFlag::Confidential]);
+    assert_eq!(found("Delta Pipeline Services", "© 2021 Shell Petroleum"), [PrivacyFlag::PastClientMaterial]);
+}
+
+/// The page number makes each notice another one, and a number can be part of the name.
+#[test]
+fn fr_16_a_notice_of_our_own_on_each_page_is_ours_whatever_numbers_it_holds() {
+    let found = |own: &str, notice: &dyn Fn(u32) -> String| {
+        let mut notes = FileNotes::default();
+        (1..=200).for_each(|page| notes.add("", &notice(page)));
+        notes.flags(DocType::Other, &OrganisationNames::new([own]).unwrap()).into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(found("DPS Ltd", &|page| format!("© 2024 DPS Ltd, page {page}")), []);
+    assert_eq!(found("Sector 7 Energy", &|page| format!("© 2026 Sector 7 Energy Ltd, page {page}")), []);
+    let one_of_others = |page| format!("© Sector {} Energy", if page == 150 { 9 } else { 7 });
+    assert_eq!(found("Sector 7 Energy", &one_of_others), [PrivacyFlag::PastClientMaterial]);
+}
+
+/// Nobody looks through more notices than a person ever writes, so such a file may hide one of somebody else.
+#[test]
+fn fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others() {
+    let mut notes = FileNotes::default();
+    (0..5_000).for_each(|n| notes.add("", &format!("© DPS Ltd, notice number {n}")));
+    let flags = notes.flags(DocType::Other, &OrganisationNames::new(["DPS Ltd"]).unwrap());
+    assert!(flags.contains(&PrivacyFlag::PastClientMaterial));
+}
+
+/// "All rights" ends one passage and "reserved by" begins the next.
+#[test]
+fn fr_16_a_notice_that_was_cut_in_two_is_found_once() {
+    let found = |before: &str, text: &str| {
+        let mut notes = FileNotes::default();
+        notes.add("", before);
+        notes.add(before, text);
+        notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
+    };
+    let theirs = [PrivacyFlag::PastClientMaterial];
+    assert_eq!(found("The method statement. All rights", "reserved by Shell Petroleum"), theirs);
+    assert_eq!(found("Shell Petroleum. All rights", "reserved. Hot work"), theirs);
+    assert_eq!(found("The method statement. All rights", "reserved by Delta Pipeline Services"), []);
+    assert_eq!(found("© 2024 Delta Pipeline Services. All rights reserved.", "Hot work permits"), []);
+}
+
+/// A passage about a certificate or a contract does not make its file one, so only the name of the file counts.
+#[test]
+fn fr_13_the_name_of_a_file_states_whether_it_is_a_certificate_or_a_contract() {
+    for (name, doc_type) in [
+        ("ISO-45001-2024-Certificate.pdf", DocType::Certificate),
+        ("Attestation_fiscale 2024.pdf", DocType::Certificate),
+        ("NNPC Contract 2021.docx", DocType::Contract),
+        ("contrat-cadre.pdf", DocType::Contract),
+        ("Subcontractor list.xlsx", DocType::Other),
+        ("Certification procedure.docx", DocType::Other),
+        ("method statement.md", DocType::Other),
+    ] {
+        assert_eq!(DocType::named_by(name), doc_type, "{name}");
+    }
 }
 
 #[test]

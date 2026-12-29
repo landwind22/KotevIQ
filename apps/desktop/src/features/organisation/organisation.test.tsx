@@ -407,6 +407,48 @@ describe("the organisation", () => {
   });
 });
 
+describe("the names of other clients", () => {
+  const clients = async () => within(await screen.findByRole("region", { name: "Names of other clients" }));
+
+  it("fr_34_the_authority_enters_them_and_the_own_names_stay_as_they_are", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const { core, missingKeys } = await renderApp({ path: ORG, world });
+    const field = (await clients()).getByRole("textbox", { name: "Clients, one on each line" });
+    await user.type(field, "Okpai Power{Enter}Harbour Authority");
+    await user.click((await clients()).getByRole("button", { name: "Save the clients" }));
+    expect(await (await clients()).findByText(/^The clients are saved/)).toBeTruthy();
+    expect(core.calls.find((call) => call.command === "set_organisation_names")?.args).toEqual({
+      names: ["Kestrel Marine Ltd"],
+      clients: ["Okpai Power", "Harbour Authority"],
+    });
+    const own = within(screen.getByRole("region", { name: "Names of your organisation" }));
+    await user.type(own.getByRole("textbox"), "{Enter}KML");
+    await user.click(own.getByRole("button", { name: "Save the names" }));
+    expect(await own.findByText(/^The names are saved/)).toBeTruthy();
+    expect(world.clientNames).toEqual(["Okpai Power", "Harbour Authority"]);
+
+    await user.type(field, "{Enter}Kestrel Marine");
+    await user.click((await clients()).getByRole("button", { name: "Save the clients" }));
+    expect(await (await clients()).findByText(/The names of your own organisation do not belong here/)).toBeTruthy();
+    expect(world.clientNames).toEqual(["Okpai Power", "Harbour Authority"]);
+    await expectNoAxeViolations();
+    expect(missingKeys).toEqual([]);
+  });
+
+  it("fr_34_the_others_read_them_and_cannot_change_them", async () => {
+    const world = sampleWorld();
+    world.session = { ...world.session, role: "bid_manager", person: "Ibrahim Sule" };
+    const { unmount } = await renderApp({ path: ORG, world });
+    expect((await clients()).getByText("The Authority entered no other clients yet.")).toBeTruthy();
+    unmount();
+    world.clientNames = ["Okpai Power"];
+    await renderApp({ path: ORG, world });
+    expect((await clients()).getByText("Okpai Power")).toBeTruthy();
+    expect((await clients()).queryByRole("textbox")).toBeNull();
+  });
+});
+
 describe("the licence of this PC", () => {
   const licencePanel = (name = "Licence of this PC") => screen.findByRole("region", { name });
 

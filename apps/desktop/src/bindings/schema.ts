@@ -654,6 +654,7 @@ export const ErrorCode = z.enum([
   "file_not_opened",
   "file_type_not_read",
   "already_added",
+  "held_back",
 ]);
 export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
 
@@ -834,6 +835,18 @@ const SuggestionState = z.enum([
   "clause_replaced",
   "found_wrong",
   "source_not_ours",
+  "source_held_back",
+  "offer_held_back",
+  "names_other_client",
+  "source_gone",
+]);
+
+/** What became of an accepted text or its sources since the decision. */
+const LostProof = z.enum([
+  "source_not_ours",
+  "source_held_back",
+  "offer_held_back",
+  "names_other_client",
   "source_gone",
 ]);
 
@@ -967,6 +980,8 @@ const SuggestionView = z
     checks: SuggestionChecks.nullable(),
     state: SuggestionState,
     decided: SuggestionDecided.nullable(),
+    /** Null for a text that is not accepted. The bid is not released with one that is held back or names a client. */
+    lost_proof: LostProof.nullable(),
     refusal_reason: NonEmptyText.nullable(),
     lead: LeadInput,
   })
@@ -1078,6 +1093,8 @@ export const DraftOutcome = z.discriminatedUnion("result", [
     reason: z.enum([
       "no_matching_files",
       "only_files_of_others",
+      "only_held_files",
+      "only_held_offers",
       "no_answer_in_files",
       "unusable_reply",
       "failed_checks",
@@ -1092,6 +1109,10 @@ export const SuggestionDraft = z.strictObject({
   outcome: DraftOutcome,
   /** The files that fit and were not used, because they do not name the organisation. */
   left_out: z.array(NonEmptyText),
+  /** The own files that fit and wait until somebody allows them. */
+  held_back: z.array(NonEmptyText),
+  /** The files of the offered passages that wait until the Bid Manager allows them. */
+  held_offers: z.array(NonEmptyText),
 });
 
 const AlertCode = z.enum(["N-01", "N-03", "N-04", "N-17", "N-19"]);
@@ -1288,6 +1309,14 @@ export const PilotMetrics = z.strictObject({
   operational_analytics: OperationalAnalytics,
 });
 
+const PrivacyFlag = z.enum(["identity_document", "director_personal_details", "confidential", "past_client_material"]);
+
+/** Every warning that a person on this PC allowed for a file. */
+export const Reuse = z.strictObject({
+  content_hash: Sha256Hex,
+  allowed: z.strictObject({ flags: z.array(PrivacyFlag), clients: z.array(z.string()) }),
+});
+
 export const MatchRatingAck = z.strictObject({
   content_hash: Sha256Hex,
   department: Department,
@@ -1321,7 +1350,16 @@ const HeritageHit = z
     effective_date: PlainDate.nullable(),
     doc_date: PlainDate.nullable(),
     expires_on: PlainDate.nullable(),
-    stale: z.boolean(),
+    /** Why what it states may hold no more. */
+    age: z.array(z.enum(["expired", "old_certificate", "old_price"])),
+    /** What its file holds that not everybody may read. */
+    flags: z.array(PrivacyFlag),
+    /** The other clients that the passage names. */
+    other_clients: z.array(z.string()),
+    /** Whether a flag of the file was not allowed, so that it cannot be evidence. */
+    is_file_held: z.boolean(),
+    /** Nothing of it is used again until a person on this PC allows what it warns of. */
+    is_held: z.boolean(),
     page: PageNo.nullable(),
     rrf_score_bp: BasisPoints,
     lexical_rank: z.int().min(1).nullable(),
@@ -1363,6 +1401,11 @@ const OfferedPassage = z.strictObject({
   note: NonEmptyText.nullable(),
   by_person: NonEmptyText,
   offered_at: UtcMillis,
+  /**
+   * Why no draft may rest on it: this PC holds its document back, or it names a client that the Bid Manager was not told
+   * of. Null while one may.
+   */
+  withheld: z.enum(["held_here", "names_client"]).nullable(),
 });
 
 export const OfferedPassages = z.strictObject({
@@ -1715,7 +1758,11 @@ export const CalendarIcs = NonEmptyText;
 export const AuditLogJson = NonEmptyText;
 
 export const AuthorityStatus = z.strictObject({ visible: z.boolean() });
-export const OrganisationNames = z.strictObject({ names: z.array(NonEmptyText) });
+export const OrganisationNames = z.strictObject({
+  names: z.array(NonEmptyText),
+  /** The other clients. */
+  clients: z.array(NonEmptyText),
+});
 export const WinDraft = z.strictObject({
   summary: z.string(),
   themes: z.array(z.string()),
@@ -1817,6 +1864,7 @@ export type ProvenSet = z.infer<typeof ProvenSet>;
 export type HandedOver = z.infer<typeof HandedOver>;
 export type ExportFormat = "csv" | "json";
 export type DatasetKind = "synthetic" | "pilot";
+export type Reuse = z.infer<typeof Reuse>;
 export type MatchRatingAck = z.infer<typeof MatchRatingAck>;
 export type ImportScorecardsResult = z.infer<typeof ImportScorecardsResult>;
 export type SignedAnalyticsBundle = z.infer<typeof SignedAnalyticsBundle>;

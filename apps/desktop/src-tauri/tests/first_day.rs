@@ -184,7 +184,7 @@ fn c_19_only_signed_files_move_to_a_new_work_pack_folder() {
     start_organisation(pc.app(), "Ngozi Eze");
     pc.app().save_notification_settings_view(Some("ngozi@example.com"), None, None, "Africa/Lagos", false).unwrap();
     pc.app().set_with_authority_visible_view(true).unwrap();
-    pc.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    pc.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     for (name, text) in [("payroll.json", "{}"), ("alert-address-notes.json", "{}"), ("proven-set-notes.json", "{}")] {
         std::fs::write(pc.workpack_dir.join(name), text).unwrap();
     }

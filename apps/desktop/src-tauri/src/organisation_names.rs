@@ -1,7 +1,8 @@
-//! The names the organisation goes by (FR-106). They tell its own documents from those of a partner, a
-//! supplier or a client (ADR-0071).
+//! The names the organisation goes by (FR-106) and those of its other clients (FR-16, FR-34). The first tell its own
+//! documents from those of a partner, a supplier or a client (ADR-0071). The others tell what no text for this client
+//! may say (ADR-0092).
 //!
-//! The Authority enters them, and every PC of the team needs them, because each searches its own files.
+//! The Authority enters both, and every PC of the team needs them, because each searches its own files.
 //! They travel as one file in the shared folder, signed by the Authority's PC and sealed to each active PC.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +13,7 @@ use kotev_crypto::directory::VerifiedDirectory;
 use kotev_crypto::wrap::{open_bytes, seal_bytes};
 use kotev_crypto::{Framed, Signature};
 use kotev_domain::ids::{DeviceId, Uuid7};
-use kotev_domain::names::OrganisationNames;
+use kotev_domain::names::{ClientNames, OrganisationNames, same_name};
 use kotev_heritage::{Ownership, ownership};
 use kotev_store::SignedNames;
 use serde::{Deserialize, Serialize};
@@ -22,13 +23,29 @@ use crate::error::{CommandError, ErrorCode};
 use crate::team_files::{active_entry, id_bytes, read_small_json, write_json};
 
 pub(crate) const ORGANISATION_NAMES_FILE: &str = "organisation-names.json";
-const PURPOSE: &str = "KotevIQ/organisation-names/v1";
-const SIGNATURE: &str = "KotevIQ/organisation-names/signature/v1";
+const PURPOSE: &str = "KotevIQ/organisation-names/v2";
+const SIGNATURE: &str = "KotevIQ/organisation-names/signature/v2";
 
 /// The names as every PC of the team shows them. Only the Authority changes them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OrganisationNamesView {
     pub names: Vec<String>,
+    /// The other clients.
+    pub clients: Vec<String>,
+}
+
+/// What is sealed to each PC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BothLists {
+    names: OrganisationNames,
+    clients: ClientNames,
+}
+
+impl From<SignedNames> for BothLists {
+    fn from(SignedNames { names, clients, .. }: SignedNames) -> Self {
+        Self { names, clients }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,23 +93,25 @@ impl FileOwnership {
         self.files.get(&file).copied().unwrap_or(Ownership::Unknown)
     }
 
-    pub(crate) fn knows(&self, file: Uuid7) -> bool {
-        self.files.contains_key(&file)
-    }
-
     /// Whether the text of a file may prove something about the organisation. Once it has a name, the file has to
     /// hold it. A file that left the index proves nothing, because nobody can tell whose it was.
     pub(crate) fn may_prove(&self, file: Uuid7) -> bool {
         match self.of(file) {
             Ownership::Ours => true,
             Ownership::NotOurs => false,
-            Ownership::Unknown => !self.named && self.knows(file),
+            Ownership::Unknown => !self.named && self.files.contains_key(&file),
         }
     }
 
     pub(crate) fn add(&mut self, more: Self) {
         self.named |= more.named;
         self.files.extend(more.files);
+    }
+
+    /// Says of each of these files what it says of the one that took its place.
+    pub(crate) fn follow(&mut self, moved: &BTreeMap<Uuid7, Uuid7>) {
+        let known = moved.iter().filter_map(|(was, now)| Some((*was, *self.files.get(now)?)));
+        self.files.extend(known.collect::<Vec<_>>());
     }
 }
 
@@ -108,28 +127,45 @@ pub(crate) const fn ownership_code(ownership: Ownership) -> &'static str {
 impl App {
     pub fn organisation_names_view(&self) -> Result<OrganisationNamesView, CommandError> {
         let _ = self.collect_organisation_names();
-        Ok(OrganisationNamesView { names: self.organisation_names()?.into() })
+        self.names_view()
     }
 
-    /// Replaces the names. An empty list takes them all back, and then nobody can tell whose a file is.
-    pub fn set_organisation_names_view(&self, names: Vec<String>) -> Result<OrganisationNamesView, CommandError> {
+    fn names_view(&self) -> Result<OrganisationNamesView, CommandError> {
+        let BothLists { names, clients } = self.store.organisation_names()?.map_or_default(BothLists::from);
+        Ok(OrganisationNamesView { names: names.into(), clients: clients.into() })
+    }
+
+    /// Replaces the names of the organisation and those of its other clients. An empty list takes them all back.
+    /// Without a name of its own nobody can tell whose a file is.
+    pub fn set_organisation_names_view(
+        &self,
+        names: Vec<String>,
+        clients: Vec<String>,
+    ) -> Result<OrganisationNamesView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(CommandError::new(ErrorCode::NotAllowed));
         }
         let names = OrganisationNames::try_from(names).map_err(|_| CommandError::new(ErrorCode::Invalid))?;
+        let clients = ClientNames::try_from(clients).map_err(|_| CommandError::new(ErrorCode::Invalid))?;
+        // Every own document would be held back as another client's.
+        if clients.as_slice().iter().any(|client| names.as_slice().iter().any(|own| same_name(own, client))) {
+            return Err(CommandError::new(ErrorCode::Invalid));
+        }
+        let entered = BothLists { names, clients };
         // A PC that was restored from a backup may know an older number than the shared folder.
         let _ = self.collect_organisation_names();
-        let last = self.store.organisation_names()?;
-        if last.as_ref().map_or(!names.is_empty(), |signed| signed.names != names) {
+        if self.store.organisation_names()?.map_or_default(BothLists::from) != entered {
             // The number is the time in seconds. A PC that was restored from a backup, with the folder out of reach,
             // cannot know which numbers the others have seen, and they refuse one that is not higher.
             let serial = u32::try_from(self.clock.now().get() / 1000).unwrap_or(0).max(1);
             let change = self.change_entry("OrganisationNamesChanged", "organisation-names")?;
-            self.store.enter_organisation_names(&SignedNames { signer: self.device_id(), serial, names }, change)?;
+            let BothLists { names, clients } = entered;
+            let signed = SignedNames { signer: self.device_id(), serial, names, clients };
+            self.store.enter_organisation_names(&signed, change)?;
         }
         // They hold on this PC from here on. When the shared folder is out of reach, the next pass writes them.
         let _ = self.repair_organisation_names();
-        Ok(OrganisationNamesView { names: self.organisation_names()?.into() })
+        self.names_view()
     }
 
     /// The newest names that this PC took in. Each pass looks for newer ones, and no search waits for the folder.
@@ -156,8 +192,8 @@ impl App {
     }
 
     fn write_organisation_names(&self, signed: &SignedNames) -> PortResult<()> {
-        let SignedNames { signer, serial, names } = signed;
-        let plain = serde_json::to_vec(names).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+        let SignedNames { signer, serial, .. } = signed;
+        let plain = serde_json::to_vec(&BothLists::from(signed.clone())).map_err(|_| DATA_DIR_UNAVAILABLE)?;
         let mut sealed = BTreeMap::new();
         for device in self.org.current()?.active_devices() {
             let purpose = purpose(*signer, *serial, device.device_id);
@@ -177,9 +213,9 @@ impl App {
         authority.device.ed25519_public.verify(&message(signer, serial, &sealed), &signature).ok()?;
         let mine = sealed.get(&self.device_id())?;
         let plain = open_bytes(&self.identity, &purpose(signer, serial, self.device_id()), mine).ok()?;
-        let names = serde_json::from_slice(&plain).ok()?;
+        let BothLists { names, clients } = serde_json::from_slice(&plain).ok()?;
         let for_everyone = directory.active_devices().iter().all(|pc| sealed.contains_key(&pc.device_id));
-        Some((SignedNames { signer, serial, names }, for_everyone))
+        Some((SignedNames { signer, serial, names, clients }, for_everyone))
     }
 
     /// Takes in the names in the shared folder when they are newer than those that this PC knows.

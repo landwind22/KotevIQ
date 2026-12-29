@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { type FormEvent, Fragment, startTransition, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
@@ -495,6 +496,12 @@ function RateHit({
   );
 }
 
+function attachFailure(t: TFunction, error: unknown) {
+  const code = error instanceof CoreRefusal ? error.code : null;
+  if (code === "not_allowed") return t("workspace.privateEditRefused");
+  return t(code === "held_back" ? "workspace.reuse.attachRefused" : "workspace.attachFailed");
+}
+
 function LocalEvidenceForm({
   tenderId,
   sectionKey,
@@ -542,11 +549,7 @@ function LocalEvidenceForm({
       onAttached();
     },
     onError: (error) => {
-      if (error instanceof CoreRefusal && error.code === "not_allowed") {
-        setErrorMsg(t("workspace.privateEditRefused"));
-      } else {
-        setErrorMsg(t("workspace.attachFailed"));
-      }
+      setErrorMsg(attachFailure(t, error));
     },
   });
 
@@ -633,11 +636,7 @@ function HeritageSearchPanel({
     },
     onError: (error) => {
       setNotice(null);
-      if (error instanceof CoreRefusal && error.code === "not_allowed") {
-        setAttachError(t("workspace.privateEditRefused"));
-      } else {
-        setAttachError(t("workspace.attachFailed"));
-      }
+      setAttachError(attachFailure(t, error));
     },
   });
 
@@ -698,9 +697,11 @@ function HeritageSearchPanel({
           {hits.map((hit) => (
             <HeritageHitRow
               key={hit.hit_id}
+              tenderId={tenderId}
               hit={hit}
               action={
-                effectiveTarget !== null && (
+                effectiveTarget !== null &&
+                !hit.is_file_held && (
                   <Button disabled={attachMutation.isPending} onClick={() => attachMutation.mutate(hit)}>
                     {t("workspace.attachButton")}
                   </Button>

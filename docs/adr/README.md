@@ -101,6 +101,7 @@ it.
 | [ADR-0088](ADR-0088-the-slow-tests-run-every-night-and-their-findings-open-an-issue.md) | The slow tests run every night, and their findings open an issue | accepted | not reviewed |
 | [ADR-0089](ADR-0089-the-installer-carries-the-notices-of-everything-from-outside.md) | The installer carries the notices of everything from outside | accepted | not reviewed |
 | [ADR-0091](ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md) | A new recovery kit vouches for what the earlier ones attested | accepted | AI agent; owner review pending |
+| [ADR-0092](ADR-0092-a-search-warns-of-a-file-before-its-words-are-used-again-and-a-person-lifts-the-warning.md) | A search warns of a file before its words are used again, and a person lifts the warning | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

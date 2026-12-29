@@ -47,6 +47,7 @@ mod pst;
 pub mod release_review;
 pub mod reminders;
 pub mod retention;
+pub mod reuse;
 pub mod secrets;
 #[cfg(feature = "shell")]
 pub mod shell;

@@ -35,6 +35,10 @@ groupe = "groupe"
 garantie = "garantie"
 garanties = "garanties"
 registre = "registre"
+# French words for a certificate and a contract in the names of files, for the rules that tell what a file is.
+certificat = "certificat"
+certificats = "certificats"
+contrats = "contrats"
 # "Candidat", the French word for a bidder, in the list of words that every clause has.
 candidat = "candidat"
 # French words in the test that rejects the retired privacy claims in both interface languages.

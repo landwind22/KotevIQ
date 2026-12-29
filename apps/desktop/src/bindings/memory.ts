@@ -62,6 +62,7 @@ import type {
   PilotMetrics,
   ReadinessDetail,
   RequirementStatus,
+  Reuse,
   SectionDraft,
   SectionWorkspace,
   Session,
@@ -140,6 +141,10 @@ export interface MemoryWorld {
   isHosted?: boolean;
   /** Empty until the Authority enters them, and then nobody can tell whose a file is. */
   organisationNames: string[];
+  /** The other clients that the Authority entered. */
+  clientNames?: string[];
+  /** What a person on this PC allowed for a file, by its content. */
+  reuseAllowed?: Record<string, z.input<typeof Reuse>["allowed"]>;
   /** Tender-zone calendar day used when evaluating evidence expiry during interactive updates. */
   today: string;
   enrolment?: { refusal: ErrorCode | null };
@@ -920,6 +925,7 @@ const NEEDS_ENROLMENT = new Set([
   "rule_on_counting",
   "raise_doubt",
   "settle_doubt",
+  "allow_reuse",
   "rate_heritage_match",
   "import_evaluator_scorecards",
   "import_eval_report",
@@ -1235,13 +1241,23 @@ function requireAuthorityBeforeRelease(world: MemoryWorld) {
 const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
   world.finalPolish.suggestions.some(
     (item) =>
-      item.req_id === reqId && ["accepted", "passed_checks", "source_not_ours", "source_gone"].includes(item.state),
+      item.req_id === reqId &&
+      [
+        "accepted",
+        "passed_checks",
+        "source_not_ours",
+        "source_held_back",
+        "offer_held_back",
+        "names_other_client",
+        "source_gone",
+      ].includes(item.state),
   );
 
 /** The sample model repeats the title of a record that a department holds for the requirement. */
 /** What a draft rests on: a passage that a person chose for the requirement, before a record that the search finds. */
 function proofFor(world: MemoryWorld, reqId: string) {
-  const offer = world.offers?.find((one) => one.req_id === reqId && one.may_prove);
+  const isFree = (text: string) => !isHeld(world, (hit) => hit.excerpt === text);
+  const offer = world.offers?.find((one) => one.req_id === reqId && one.may_prove && isFree(one.passage));
   if (offer) {
     const { title, page, doc_date, passage, by_person } = offer;
     return { name: title, stale: false, source: { title, page, doc_date, passage, offered_by: by_person } };
@@ -1266,6 +1282,8 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     polish: polishReply(world),
     outcome: { result: "gap" as const, reason, findings },
     left_out: [],
+    held_back: [],
+    held_offers: [],
   });
   const proof = proofFor(world, target.req_id);
   if (proof === null) return gap("no_matching_files");
@@ -1296,12 +1314,15 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     checks: { freshness: true, confidentiality: true, consistency: true, coverage: true },
     state: "passed_checks",
     decided: null,
+    lost_proof: null,
     refusal_reason: null,
   });
   return {
     polish: polishReply(world),
     outcome: { result: "suggested" as const, suggestion_id: suggestionId },
     left_out: [],
+    held_back: [],
+    held_offers: [],
   };
 }
 
@@ -1309,12 +1330,26 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
 function undecidedState(world: MemoryWorld, item: WireSuggestion): WireSuggestion["state"] {
   const { freshness, confidentiality, consistency, coverage } = item.checks ?? {};
   if (!(freshness && confidentiality && consistency && coverage) || item.sources.length === 0) return "failed_checks";
+  return noProof(world, item) ?? "passed_checks";
+}
+
+/** Why the text cannot go into the bid now, whatever was decided on it. */
+function whyHeld(world: MemoryWorld, item: WireSuggestion): WireSuggestion["lost_proof"] {
+  if (clientsIn(world, item.text).length > 0) return "names_other_client";
+  const held = item.sources.filter(({ passage }) => passage && isHeld(world, (hit) => hit.excerpt === passage));
+  if (held.length === 0) return null;
+  return held.some((source) => source.offered_by === null) ? "source_held_back" : "offer_held_back";
+}
+
+function noProof(world: MemoryWorld, item: WireSuggestion): WireSuggestion["lost_proof"] {
+  const held = whyHeld(world, item);
+  if (held === "names_other_client") return held;
   const comesFrom = (ownership: string) => item.sources.some((source) => source.ownership === ownership);
   if (comesFrom("not_ours")) return "source_not_ours";
   // An offered passage comes from no file on this PC, so it outlasts the index.
   const hasLeft = world.heritageWiped && item.sources.some((source) => source.offered_by === null);
   const isGone = world.finalPolish.organisation_named || hasLeft;
-  return isGone && comesFrom("unknown") ? "source_gone" : "passed_checks";
+  return held ?? (isGone && comesFrom("unknown") ? "source_gone" : null);
 }
 
 /** Says anew whose documents the sources are. `toldFrom` gives the label of a source that has one. */
@@ -1328,8 +1363,9 @@ function relabelSources(world: MemoryWorld, toldFrom: (ownership: string) => "ou
   }
 }
 
-/** Works out again whether an undecided suggestion can be accepted. */
+/** Works out again whether an undecided suggestion can be accepted, and what became of the sources of an accepted one. */
 function restate(world: MemoryWorld, item: WireSuggestion) {
+  item.lost_proof = item.state === "accepted" ? (whyHeld(world, item) ?? noProof(world, item)) : null;
   const isOver = item.state === "clause_replaced" || item.state === "found_wrong";
   if (item.decided === null && !isOver) item.state = undecidedState(world, item);
 }
@@ -1341,6 +1377,7 @@ function handleTakeBackSuggestion(world: MemoryWorld, args: Record<string, unkno
   if (item.decided === null || !clauseStands(world, item.req_id)) throw refusal("refused");
   if (item.state === "rejected" && hasUsableSuggestion(world, item.req_id)) throw refusal("refused");
   item.decided = null;
+  item.lost_proof = null;
   item.state = undecidedState(world, item);
   recordChange(world, { reqId: item.req_id, what: decidedText(item, "taken_back"), reason: null, at: SAMPLE_NOW });
   return polishReply(world);
@@ -1367,6 +1404,12 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
 
 const sampleApproval = (round: number) => id(900 + round);
 
+const plainText = (text: string) => text.replace(/[™℠]/g, " ").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** The words of a plain text that names are compared on. */
+const nameWords = (plain: string) =>
+  (plain.match(/[\p{L}\d]+/gu) ?? []).filter((word) => !["and", "et", "of", "the"].includes(word));
+
 /** The endings that `kotev_domain::names` leaves out of a name. */
 const LEGAL_ENDINGS = new Set(
   (
@@ -1377,9 +1420,8 @@ const LEGAL_ENDINGS = new Set(
 
 /** What the core matches a name on: no accents, no "and", no legal ending. Null when that says nothing. */
 function nameKey(name: string): string | null {
-  const plain = name.replace(/[™℠]/g, " ").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-  const words = plain.replace(/(?<=(?<!\p{L})\p{L})\.(?=\p{L})/gu, "").match(/[\p{L}\d]+/gu) ?? [];
-  const key = words.filter((word) => !["and", "et", "of", "the"].includes(word));
+  const plain = plainText(name);
+  const key = nameWords(plain.replace(/(?<=(?<!\p{L})\p{L})\.(?=\p{L})/gu, ""));
   while (key.length > 1 && LEGAL_ENDINGS.has(key.at(-1) ?? "")) key.pop();
   const joined = key.join("");
   const letters = joined.match(/\p{L}/gu)?.length ?? 0;
@@ -1388,25 +1430,97 @@ function nameKey(name: string): string | null {
   return /['\u2018\u2019\u02bc]/.test(plain) ? `${joined}'` : joined;
 }
 
-function handleSetOrganisationNames(world: MemoryWorld, args: Record<string, unknown> | undefined) {
-  if (world.session.role !== "authority") throw refusal("not_allowed");
-  const entered = Array.isArray(args?.names) ? args.names.map((name) => String(name).trim()) : [];
+/** Whether a text of these words says the name, in whole words that can be joined or apart. */
+function saysName(words: readonly string[], name: string): boolean {
+  const key = nameKey(name)?.replace("'", "");
+  return words.some((_, start) => {
+    let left = key ?? "";
+    for (const word of words.slice(start)) {
+      if (left === "" || !left.startsWith(word)) break;
+      left = left.slice(word.length);
+    }
+    return key !== undefined && left === "";
+  });
+}
+
+/** The other clients that a text names. The buyer of the tender and its short forms are not looked for. */
+function clientsIn(world: MemoryWorld, text: string): string[] {
+  const buyer = nameWords(plainText(world.desk.tender.buyer ?? ""));
+  const initials = (words: readonly string[]) => words.map((word) => word[0]).join("");
+  const isBuyer = (name: string) =>
+    saysName(buyer, name) ||
+    nameKey(name) === initials(buyer) ||
+    initials(nameWords(plainText(name))) === buyer.join("");
+  const words = nameWords(plainText(text));
+  return (world.clientNames ?? []).filter((name) => !isBuyer(name) && saysName(words, name));
+}
+
+const bothLists = (world: MemoryWorld) => ({ names: world.organisationNames, clients: world.clientNames ?? [] });
+
+/** Each name once, by what it is compared on. */
+function enteredNames(entered: unknown, most: number): Map<string, string> {
   const byKey = new Map<string, string>();
-  for (const name of entered.filter((name) => name !== "")) {
+  for (const name of Array.isArray(entered) ? entered.map((one) => String(one).trim()) : []) {
+    if (name === "") continue;
     const key = nameKey(name);
     if (key === null) throw refusal("invalid");
     if (!byKey.has(key)) byKey.set(key, name);
   }
-  const names = [...byKey.values()];
-  if (names.length > 20) throw refusal("invalid");
+  if (byKey.size > most) throw refusal("invalid");
+  return byKey;
+}
+
+function handleSetOrganisationNames(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  const own = enteredNames(args?.names, 20);
+  const clients = enteredNames(args?.clients, 100);
+  // "Loreal" is the organisation too when it goes by "L'Oréal".
+  const same = new Set([...own.keys()].map((key) => key.replace("'", "")));
+  if ([...clients.keys()].some((key) => same.has(key.replace("'", "")))) throw refusal("invalid");
+  world.clientNames = [...clients.values()];
+  const names = [...own.values()];
   const wasNamed = world.organisationNames.length > 0;
   world.organisationNames = names;
   world.finalPolish.organisation_named = names.length > 0;
   if (names.length === 0) relabelSources(world, () => "unknown");
   // The files of the sample world are the organisation's own.
   else if (!(wasNamed || world.heritageWiped)) relabelSources(world, () => "ours");
-  return { names };
+  warnAgain(world);
+  return bothLists(world);
 }
+
+function handleAllowReuse(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  const same = Object.values(world.heritageCorpus)
+    .flat()
+    .filter((hit) => hit.content_hash === args?.contentHash);
+  const content = same[0]?.content_hash;
+  if (content === undefined) throw refusal("not_found");
+  const had = world.reuseAllowed?.[content] ?? { flags: [], clients: [] };
+  const [flags, clients] = [args?.flags as typeof had.flags, args?.clients as string[]];
+  const allowed =
+    args?.isAllowed === true
+      ? { flags: [...new Set([...had.flags, ...flags])], clients: [...new Set([...had.clients, ...clients])] }
+      : { flags: [], clients: [] };
+  world.reuseAllowed = { ...world.reuseAllowed, [content]: allowed };
+  warnAgain(world);
+  return { content_hash: content, allowed };
+}
+
+/** Works out which passages are held back, and what that means for the suggestions that rest on them. */
+function warnAgain(world: MemoryWorld) {
+  for (const hit of Object.values(world.heritageCorpus).flat()) {
+    const allowed = world.reuseAllowed?.[hit.content_hash] ?? { flags: [], clients: [] };
+    if (world.clientNames) hit.other_clients = clientsIn(world, hit.excerpt);
+    hit.is_file_held = hit.flags.some((flag) => !allowed.flags.includes(flag));
+    hit.is_held = hit.is_file_held || hit.other_clients.some((client) => !allowed.clients.includes(client));
+  }
+  for (const item of world.finalPolish.suggestions) restate(world, item);
+}
+
+const isHeld = (world: MemoryWorld, isIt: (hit: WireHeritageHit) => boolean) =>
+  Object.values(world.heritageCorpus)
+    .flat()
+    .some((hit) => isIt(hit) && hit.is_held);
 
 /** Puts out the next round on every PC of the sample world. */
 export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
@@ -1765,6 +1879,7 @@ function handleReleaseBid(world: MemoryWorld) {
   const isUnexplained = (item: MemoryWorld["finalPolish"]["suggestions"][number]) =>
     item.state === "accepted" && !item.decided?.reason;
   if (!world.finalPolish.ready || inTheBid(world).some(isUnexplained)) throw refusal("refused");
+  if (inTheBid(world).some((item) => whyHeld(world, item) !== null)) throw refusal("held_back");
   releaseSampleBid(world);
   world.finalPolish.bid_pack = {
     file_name: `${world.finalPolish.tender_title} - round ${world.finalPolish.round}.zip`,
@@ -1772,7 +1887,10 @@ function handleReleaseBid(world: MemoryWorld) {
     section_files: 2,
     released_at: SAMPLE_NOW,
   };
-  for (const item of inTheBid(world)) item.state = "released";
+  for (const item of inTheBid(world)) {
+    item.state = "released";
+    item.lost_proof = null;
+  }
   return polishReply(world);
 }
 
@@ -1810,11 +1928,13 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
     closed: BEFORE_RELEASE.has(status) ? closed : over,
     unsent: world.offersUnsent ?? false,
     // Each goes on to the new words of its clause.
-    offers: (world.offers ?? []).map((offer) => {
+    offers: (world.offers ?? []).flatMap((offer) => {
+      const withheld = isHeld(world, (hit) => hit.excerpt === offer.passage) ? ("held_here" as const) : null;
+      if (withheld && world.session.role === "authority") return [];
       const clause = wordingsFrom(world, offer.req_id).at(-1);
-      if (!clause) return { ...offer, stands: false };
+      if (!clause) return { ...offer, withheld, stands: false };
       const { req_id, clause_ref, page, quote } = clause;
-      return { ...offer, req_id, clause_ref, clause_page: page, quote, stands: isAsked(clause) };
+      return { ...offer, withheld, req_id, clause_ref, clause_page: page, quote, stands: isAsked(clause) };
     }),
   };
 }
@@ -1830,6 +1950,7 @@ function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | 
   if (!clause || !hit) throw refusal("not_found");
   const ownership = world.organisationNames.length > 0 ? hit.ownership : "unknown";
   if (ownership === "not_ours") throw refusal("refused");
+  if (hit.is_held) throw refusal("held_back");
   const note = (args?.note ?? null) as string | null;
   const isSame = (had: (typeof offers)[number]) => had.req_id === clause.req_id && had.passage === hit.excerpt;
   if (offers.some(isSame)) {
@@ -1853,6 +1974,7 @@ function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | 
       note,
       by_person: world.session.person,
       offered_at: SAMPLE_NOW,
+      withheld: null,
     };
     world.offers = [offer, ...offers];
   }
@@ -1886,6 +2008,9 @@ function handleUpdateStatus(world: MemoryWorld, args: Record<string, unknown> | 
 function handleAttachEvidence(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
   const reqId = String(args?.reqId ?? "");
   const target = requireOwnedPublishedTarget(world, reqId);
+  const file = args?.contentHash;
+  // A person who attaches a list of references means to show the clients that it names.
+  if (isHeld(world, (hit) => hit.content_hash === file && hit.is_file_held)) throw refusal("held_back");
   const ev = {
     evidence_id: id(900 + nextSeq()),
     form: (args?.form ?? "whole_file") as EvidenceForm,
@@ -2722,6 +2847,7 @@ function handleGenerateOnlineDraft(
       checks: { freshness: true, confidentiality: true, consistency: true, coverage: false },
       state: "failed_checks",
       decided: null,
+      lost_proof: null,
       refusal_reason: "External online draft requires local source verification before acceptance (C-09).",
     });
   }
@@ -3385,6 +3511,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       recomputeWorldReadiness(world);
       return syncOperationsSnapshot(world);
     },
+    allow_reuse: (args) => handleAllowReuse(world, args),
     rate_heritage_match: (args) => {
       checkTenderId(world, args);
       return handleRateHeritageMatch(world, args);
@@ -3735,7 +3862,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       };
       return { visible: world.gaps.withAuthorityVisible };
     },
-    organisation_names: () => ({ names: world.organisationNames }),
+    organisation_names: () => bothLists(world),
     set_organisation_names: (args) => handleSetOrganisationNames(world, args),
     draft_win_themes: (args) => {
       checkTenderId(world, args);

@@ -509,6 +509,9 @@ pub struct StatedDates {
     pub ended: Option<String>,
     /// The standards of the certificates that the passage says still hold.
     pub current: Vec<FactKey>,
+    /// Each day on which the passage says that a validity ends or ended. For a month or a year alone it is the last day,
+    /// because "valid until June 2027" holds all of June.
+    pub ends: BTreeSet<PlainDate>,
 }
 
 const EXPIRY_WORDS: &[&str] = &["expire", "expires", "expired", "expiry", "expiration", "expiring", "lapse", "lapses"];
@@ -675,6 +678,10 @@ impl Passage<'_, '_> {
     }
 }
 
+fn last_day(year: i16, month: i8) -> Option<PlainDate> {
+    (28..=31).rev().find_map(|day| PlainDate::new(year, month, day).ok())
+}
+
 /// Reads the dates of a passage. A month without a day counts from its first day, and a year from its first
 /// month: the older reading.
 pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
@@ -706,7 +713,15 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         };
         let is_date = matches!(fact.key, FactKey::Date { .. });
         let end = unreadable_to.unwrap_or(last);
-        match (passage.role(first, previous), readable) {
+        let role = passage.role(first, previous);
+        if role == Role::Ends && readable.is_some() {
+            stated.ends.extend(match fact.key {
+                FactKey::Date { day: Some(_), .. } => readable,
+                FactKey::Date { year, month, .. } => last_day(year, month),
+                _ => year_of(&tokens[first]).and_then(|year| last_day(year, 12)),
+            });
+        }
+        match (role, readable) {
             (Role::Ends, Some(day)) if day >= today => ends.push(first),
             (Role::Ends, _) => {
                 let words = passage.text[tokens[first].start..tokens[end].end].to_owned();

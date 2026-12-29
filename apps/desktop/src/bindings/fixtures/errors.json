@@ -114,5 +114,9 @@
   {
     "code": "already_added",
     "message": "This file was already added to the tender."
+  },
+  {
+    "code": "held_back",
+    "message": "This file is held back until a person on this PC allows it."
   }
 ]

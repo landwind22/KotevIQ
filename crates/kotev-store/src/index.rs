@@ -5,13 +5,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kotev_app::ports::{ChunkIndex, IndexHit, PortError, PortErrorKind, PortResult};
+use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::Uuid7;
 use kotev_domain::names::OrganisationNames;
 use kotev_domain::tender::{PageNo, Sha256Hex};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use rusqlite::{OptionalExtension, Rows, Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, Row, Rows, Transaction, TransactionBehavior};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-use crate::{Store, db, encoding_error};
+use crate::{Store, audit, db, encoding_error};
 
 /// The embedding width `chunk_vec` stores: native 1,024-dimensional dense vectors from
 /// `BAAI/bge-m3` (ADR-0057).
@@ -227,8 +230,7 @@ impl Store {
                         .map(str::parse::<PlainDate>)
                         .transpose()
                         .map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk doc_date"))?;
-                    let file_name =
-                        raw_path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned();
+                    let file_name = file_name(&raw_path);
                     out.insert(
                         chunk_rowid,
                         IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date },
@@ -269,6 +271,139 @@ impl Store {
     }
 }
 
+/// A file of the index with what was gathered from its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotedFile<T> {
+    /// The name of the file, and for a ZIP file those of the documents in it.
+    pub names: BTreeSet<String>,
+    pub sha256: Sha256Hex,
+    pub notes: T,
+}
+
+impl Store {
+    /// What `add` gathers from the text of each of `files`: its page headers and footers, its headings and its
+    /// passages, each after its headings and the last words of the passage before it. It is kept until the file is read again, because a
+    /// search asks for whole files. A file that is not in the index is left out.
+    pub fn file_notes<T: Default + Serialize + DeserializeOwned>(
+        &self,
+        files: &BTreeSet<Uuid7>,
+        add: impl Fn(&mut T, &str, &str),
+    ) -> PortResult<BTreeMap<Uuid7, NotedFile<T>>> {
+        let read = || db("read the notes on a file");
+        let (mut notes, mut made) = (BTreeMap::new(), Vec::new());
+        self.with_read_conn(|conn| {
+            let mut about = conn
+                .prepare_cached(
+                    "SELECT privacy_flags, margins, sha256, path, text_no FROM source_file WHERE file_id = ?1",
+                )
+                .map_err(read())?;
+            let mut passages = conn
+                .prepare_cached("SELECT text, heading_path FROM chunk WHERE file_id = ?1 ORDER BY chunk_rowid")
+                .map_err(read())?;
+            let mut documents = conn
+                .prepare_cached("SELECT DISTINCT json_extract(heading_path, '$[0]') FROM chunk WHERE file_id = ?1")
+                .map_err(read())?;
+            for file_id in files {
+                let id = file_id.to_string();
+                let about = about.query_row([&id], |row| {
+                    let (kept, margins): (Option<String>, String) = (row.get(0)?, row.get(1)?);
+                    Ok((kept, margins, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?))
+                });
+                let Some((kept, margins, sha256, path, text_no)) = about.optional().map_err(read())? else { continue };
+                let sha256 =
+                    Sha256Hex::parse(&sha256).map_err(|_| PortError::new(PortErrorKind::Corrupt, "file sha256"))?;
+                let mut names = BTreeSet::from([file_name(&path)]);
+                if path.to_ascii_lowercase().ends_with(".zip") {
+                    let rows = documents.query_map([&id], |row| row.get::<_, Option<String>>(0)).map_err(read())?;
+                    let inside: Vec<_> = rows.collect::<Result<_, _>>().map_err(read())?;
+                    names.extend(inside.into_iter().flatten().map(|path| file_name(&path)));
+                }
+                if let Some(kept) = kept.and_then(|kept| serde_json::from_str(&kept).ok()) {
+                    notes.insert(*file_id, NotedFile { names, sha256, notes: kept });
+                    continue;
+                }
+                let mut note = T::default();
+                margins.split("\n\n").for_each(|margin| add(&mut note, "", margin));
+                let mut rows = passages.query([&id]).map_err(read())?;
+                let mut before = String::new();
+                while let Some(row) = rows.next().map_err(read())? {
+                    let text: String = row.get(0).map_err(read())?;
+                    let mut context = headings(row, 1)?;
+                    for heading in &context {
+                        add(&mut note, "", heading);
+                    }
+                    context.push(last_words(&before).to_owned());
+                    add(&mut note, &context.join("\n"), &text);
+                    before = text;
+                }
+                made.push((id, text_no, serde_json::to_string(&note).map_err(|_| encoding_error())?));
+                notes.insert(*file_id, NotedFile { names, sha256, notes: note });
+            }
+            Ok(())
+        })?;
+        if !made.is_empty() {
+            self.with_conn(|conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(read())?;
+                for (id, text_no, note) in made {
+                    // Not when the file was read again meanwhile and says something else now.
+                    let sql = "UPDATE source_file SET privacy_flags = ?3 WHERE file_id = ?1 AND text_no = ?2";
+                    tx.execute(sql, rusqlite::params![id, text_no, note]).map_err(read())?;
+                }
+                tx.commit().map_err(read())
+            })?;
+        }
+        Ok(notes)
+    }
+
+    /// The flags that a person of this PC was told of when they allowed each of these files to be used again. A file
+    /// that nobody allowed is left out.
+    pub fn reuse_allowed(&self, files: &BTreeSet<Sha256Hex>) -> PortResult<BTreeMap<Sha256Hex, String>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT flags FROM reuse_allowed WHERE sha256 = ?1")
+                .map_err(db("read what may be used again"))?;
+            let mut allowed = BTreeMap::new();
+            for file in files {
+                let flags = stmt.query_row([file.as_str()], |row| row.get(0)).optional();
+                if let Some(flags) = flags.map_err(db("read what may be used again"))? {
+                    allowed.insert(file.clone(), flags);
+                }
+            }
+            Ok(allowed)
+        })
+    }
+
+    /// Allows the file with this content to be used again although it has these flags, or with `None` holds it back,
+    /// together with the audit entry of the person who decided.
+    pub fn allow_reuse(&self, content: &Sha256Hex, flags: Option<&str>, change: AuditEntry) -> PortResult<()> {
+        self.with_conn(|conn| {
+            let saving = || db("save what may be used again");
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(saving())?;
+            tx.execute("DELETE FROM reuse_allowed WHERE sha256 = ?1", [content.as_str()]).map_err(saving())?;
+            if let Some(flags) = flags {
+                tx.execute(
+                    "INSERT INTO reuse_allowed (sha256, flags, allowed_by, allowed_at) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![content.as_str(), flags, change.actor_key_id.to_string(), change.ts.get()],
+                )
+                .map_err(saving())?;
+            }
+            audit::append(&tx, self.digest.as_ref(), change)?;
+            tx.commit().map_err(saving())
+        })
+    }
+}
+
+/// The name of a file, without its folder.
+fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned()
+}
+
+/// The headings above a passage, outermost first.
+fn headings(row: &Row<'_>, column: usize) -> PortResult<Vec<String>> {
+    let json: Option<String> = row.get(column).map_err(db("read an indexed file"))?;
+    Ok(json.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default())
+}
+
 /// The first heading of a passage in a ZIP file is the path of its document, and a folder in it may bear any name.
 /// Any other file is one document. A document without a passage has no text, so nobody ever reads it as proof.
 fn each_document_holds(mut rows: Rows<'_>, is_pack: bool, holds: impl Fn(&str) -> bool) -> PortResult<bool> {
@@ -276,9 +411,7 @@ fn each_document_holds(mut rows: Rows<'_>, is_pack: bool, holds: impl Fn(&str) -
     let mut documents: BTreeMap<String, bool> = BTreeMap::new();
     let (mut document, mut page, mut text) = (String::new(), None, String::new());
     while let Some(row) = rows.next().map_err(read())? {
-        let headings: Option<String> = row.get(1).map_err(read())?;
-        let headings: Vec<String> = headings.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
-        let mut headings = headings.into_iter().peekable();
+        let mut headings = headings(row, 1)?.into_iter().peekable();
         document = headings.next_if(|_| is_pack).unwrap_or(document);
         // Each document in a ZIP file has pages of its own.
         let page_before: Option<u32> = std::mem::replace(&mut page, row.get(2).map_err(read())?);
@@ -320,8 +453,8 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
     tx.execute("DELETE FROM source_file WHERE file_id = ?1 OR path = ?2", [&file_id, path])
         .map_err(db("replace an indexed file"))?;
     tx.execute(
-        "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at, margins)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at, margins, text_no)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, random())",
         rusqlite::params![
             file_id,
             file.folder_id.to_string(),
@@ -401,9 +534,10 @@ impl Store {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db("wipe the heritage index"))?;
             tx.execute_batch(
-                "UPDATE suggestion_source SET title = NULL, passage = NULL WHERE offered_by IS NULL;
+                "UPDATE suggestion_source SET title = NULL, passage = NULL, content = NULL WHERE offered_by IS NULL;
                  DELETE FROM match;
                  DELETE FROM match_rating;
+                 DELETE FROM reuse_allowed;
                  DELETE FROM source_file;
                  INSERT INTO chunk_fts(chunk_fts) VALUES ('rebuild');",
             )

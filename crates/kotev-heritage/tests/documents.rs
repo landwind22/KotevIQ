@@ -126,7 +126,7 @@ fn fr_15_a_tax_clearance_brief_names_the_tax_authority() {
 
 #[test]
 fn fr_105_useful_and_forgotten_documents_are_counted_once_each() {
-    let rated = |req: u64, file: i64, rating: Rating| RatedMatch { req_id: id(req), file_id: FileId(file), rating };
+    let rated = |req: u64, file: u64, rating: Rating| RatedMatch { req_id: id(req), file_id: FileId(id(file)), rating };
     let ratings = [
         rated(1, 10, Rating::UsefulAndForgotten),
         rated(2, 10, Rating::UsefulAndForgotten),

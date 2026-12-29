@@ -1,36 +1,19 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { HeritageHit } from "../bindings/schema";
+import type { HeritageHit, TenderId } from "../bindings/schema";
 import { asLanguage, formatCount, formatPlainDate } from "./i18n/format";
-import type { ChipLook } from "./ui/chip";
-import { AlertIcon, ExternalIcon, GoIcon, UnscoredIcon } from "./ui/icons";
-
-const OWNERSHIP_LOOK: Record<HeritageHit["ownership"], ChipLook> = {
-  ours: { icon: GoIcon, className: "border-go bg-go-wash text-go" },
-  not_ours: { icon: AlertIcon, className: "border-mid bg-mid-wash text-mid" },
-  unknown: { icon: UnscoredIcon, className: "border-rule-strong border-dashed text-ink-2" },
-};
-
-/** Whose document it is, by the names of the organisation. */
-export function OwnershipChip({ ownership }: { ownership: HeritageHit["ownership"] }) {
-  const { t } = useTranslation();
-  const { icon: Icon, className } = OWNERSHIP_LOOK[ownership];
-  return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 font-semibold text-xs ${className}`}
-    >
-      <Icon />
-      {t(`workspace.ownership.${ownership}`)}
-    </span>
-  );
-}
+import { OwnershipChip } from "./ownership-chip";
+import { ReuseHold } from "./reuse-hold";
+import { AlertIcon, ExternalIcon } from "./ui/icons";
 
 /** One passage from the documents that this PC has indexed, with whose it is and where it stands. */
 export function HeritageHitRow({
+  tenderId,
   hit,
   action,
   children,
 }: {
+  tenderId: TenderId;
   hit: HeritageHit;
   /** Stands beside the labels, for a screen where the user can act on the passage. */
   action?: ReactNode;
@@ -53,12 +36,12 @@ export function HeritageHitRow({
             </span>
           )}
           <OwnershipChip ownership={hit.ownership} />
-          {hit.stale && (
-            <span className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
+          {hit.age.map((why) => (
+            <span key={why} className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
               <AlertIcon />
-              {t("material.stale")}
+              {t(`workspace.reuse.age.${why}`)}
             </span>
-          )}
+          ))}
           <span className="font-semibold text-xs">
             {t("workspace.heritageRrf", { score: formatCount(Math.floor(hit.rrf_score_bp / 100), lng) })}
           </span>
@@ -73,7 +56,10 @@ export function HeritageHitRow({
           hit.jurisdiction,
           hit.effective_date && t("material.effective", { date: formatPlainDate(hit.effective_date, lng) }),
           hit.doc_date && t("explain.dated", { date: formatPlainDate(hit.doc_date, lng) }),
-          hit.expires_on && t("explain.expires", { date: formatPlainDate(hit.expires_on, lng) }),
+          hit.expires_on &&
+            t(hit.age.includes("expired") ? "explain.expired" : "explain.expires", {
+              date: formatPlainDate(hit.expires_on, lng),
+            }),
           hit.lexical_rank !== null &&
             hit.semantic_rank !== null &&
             t("workspace.heritageRanks", {
@@ -84,6 +70,7 @@ export function HeritageHitRow({
           .filter(Boolean)
           .join(" · ")}
       </p>
+      {hit.flags.length + hit.other_clients.length > 0 && <ReuseHold tenderId={tenderId} hit={hit} />}
       {children}
     </li>
   );

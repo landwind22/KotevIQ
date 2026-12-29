@@ -77,6 +77,7 @@ const COMMANDS: &[&str] = &[
     "rule_on_counting",
     "raise_doubt",
     "settle_doubt",
+    "allow_reuse",
     "rate_heritage_match",
     "import_evaluator_scorecards",
     "import_eval_report",

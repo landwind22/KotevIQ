@@ -68,6 +68,8 @@ pub enum ErrorCode {
     FileTypeNotRead,
     /// The tender holds a document with the same content.
     AlreadyAdded,
+    /// The file has a privacy flag that nobody on this PC allowed yet (ADR-0092).
+    HeldBack,
 }
 
 /// A failed command, as the interface receives it.
@@ -125,6 +127,7 @@ impl CommandError {
             ErrorCode::FileNotOpened => "The file has a password, or this PC does not let KotevIQ open it.",
             ErrorCode::FileTypeNotRead => "KotevIQ cannot read this type of file on this PC.",
             ErrorCode::AlreadyAdded => "This file was already added to the tender.",
+            ErrorCode::HeldBack => "This file is held back until a person on this PC allows it.",
         };
         Self { code, message }
     }

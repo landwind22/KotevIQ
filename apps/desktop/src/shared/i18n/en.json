@@ -300,6 +300,30 @@
       "unknown": "Owner not known"
     },
     "ownershipUnknown": "KotevIQ cannot tell whose documents these are, because this PC does not have the names of your organisation yet. The Authority enters them on the Organisation screen, and a PC gets them when it uses the same shared Work Pack folder.",
+    "reuse": {
+      "age": {
+        "expired": "Validity ended",
+        "old_certificate": "Certificate with no recent date",
+        "old_price": "Price with no recent date"
+      },
+      "flagsLabel": "What KotevIQ found in this file",
+      "flags": {
+        "identity_document": "Identity document",
+        "director_personal_details": "Personal details of directors",
+        "confidential": "Confidential",
+        "past_client_material": "Material of another client"
+      },
+      "namesClient": "Names another client: {{name}}",
+      "held": "KotevIQ does not use this passage until a person allows it. Read the file first. If its text may be used in a bid, allow the file with these warnings.",
+      "clientHeld": "KotevIQ uses this passage in no suggestion and no offer until a person allows it, because it names another client. Its file can still be evidence.",
+      "allowed": "A person on this PC allowed the file with these warnings, so KotevIQ uses this passage.",
+      "allow": "Allow this file",
+      "allowNamed": "Allow this file: {{name}}",
+      "holdBack": "Hold it back again",
+      "holdBackNamed": "Hold it back again: {{name}}",
+      "failed": "The decision was not saved. Try again.",
+      "attachRefused": "This file was not attached, because KotevIQ holds it back. Find it in the search above, read it and allow it. Then attach it again."
+    },
     "targetRequirement": "Target requirement",
     "supersededCount": "Superseded clauses kept for audit: {{n}}",
     "rateUsefulForgotten": "Useful & forgotten",
@@ -656,6 +680,8 @@
       "gap": {
         "no_matching_files": "{{place}}: nothing in your files fits. Under Operations, add the folder of past bids that holds the proof, then try again.",
         "only_files_of_others": "{{place}}: the files that fit do not name your organisation, so nothing was drafted. If one is yours, add the name that it uses on the Organisation screen.",
+        "only_held_files": "{{place}}: the files that fit are held back, so nothing was drafted. Find them with Search past bids under Operations, read them, and allow the ones that may be used.",
+        "only_held_offers": "{{place}}: the passages that the Bid Manager offered name another client, so nothing was drafted. The Bid Manager can allow them on the PC that holds the files. If no warning shows there, enter the client on the Organisation screen first.",
         "no_answer_in_files": "{{place}}: your files do not answer this requirement, so nothing was drafted.",
         "unusable_reply": "{{place}}: the AI gave no usable answer. Try again.",
         "failed_checks": "{{place}}: the text failed a check and was discarded."
@@ -676,7 +702,9 @@
       "refused": "Nothing was drafted. The requirement has a suggestion by now, or the bid was released.",
       "failed": "Nothing was drafted. Try again.",
       "show": "Show the suggestion",
-      "leftOut": "Left out, because they do not name your organisation:"
+      "leftOut": "Left out, because they do not name your organisation:",
+      "heldBack": "Held back until somebody on this PC allows them:",
+      "heldOffers": "Offered passages that name another client and wait for the Bid Manager:"
     },
     "aiBadge": "AI-drafted suggestion",
     "filterLabel": "Queue filter",
@@ -703,11 +731,21 @@
       "consistency": "Consistency",
       "coverage": "Source coverage"
     },
-    "checksClients": "The confidentiality check knows email addresses and the buyers of the other tenders in KotevIQ. Look for the names of other clients yourself.",
+    "checksClients": "The confidentiality check knows email addresses, the buyers of the other tenders in KotevIQ, and the clients listed on the Organisation screen. Look for any other name yourself.",
     "whoseDocument": "KotevIQ cannot tell whose document this is. Check that it is about your organisation and not a partner, a supplier or a client.",
     "ownDocument": "This document names your organisation. Check that the passage is about you and not about a partner that it names too.",
     "sourceNotOurs": "its source is a tender document or does not name your organisation. Reject it and ask for another one. If the document is yours, add the name that it uses on the Organisation screen.",
+    "sourceHeldBack": "KotevIQ holds the file of its source back since the draft. Find the file with Search past bids under Operations, read it and allow it, or reject this suggestion and ask for another one.",
+    "offerHeldBack": "the passage that the Bid Manager offered for it is held back since the draft. Ask the Bid Manager to read the file and allow it. If no warning shows on that PC, enter the client that the passage names on the Organisation screen first. Or reject this suggestion and ask for another one.",
+    "namesOtherClient": "it names another client, which KotevIQ did not know when it drafted the text. Reject it and ask for another one.",
     "sourceGone": "its source was changed or removed after the draft, so KotevIQ cannot tell whose document it was. Reject it and ask for another one.",
+    "lostProof": {
+      "source_held_back": "KotevIQ has held the file of its source back since you accepted this text, so the bid cannot be released with it. Take the decision back. Or read the file, and allow it with Search past bids under Operations.",
+      "offer_held_back": "The passage that the Bid Manager offered has been held back since you accepted this text, so the bid cannot be released with it. Take the decision back. Or ask the Bid Manager to read the file and allow it. If no warning shows on that PC, enter the client that the passage names on the Organisation screen first.",
+      "names_other_client": "It names another client, which KotevIQ did not know when you accepted this text, so the bid cannot be released with it. Take the decision back, reject the text and ask for another one.",
+      "source_not_ours": "Its source is a tender document or no longer names your organisation. Read the text again, and take the decision back if it is not about you.",
+      "source_gone": "Its source was changed or removed after you accepted this text. Read the text again, and take the decision back if you are no longer sure of it."
+    },
     "passageGone": "KotevIQ no longer has the text of this source.",
     "checksUnread": "The consistency check cannot read the drafts of {{sections}}, because they are files. Compare the text with them yourself.",
     "checkPass": "Passed",
@@ -738,6 +776,9 @@
       "clause_replaced": "Clause not in the bid",
       "found_wrong": "Found wrong",
       "source_not_ours": "Source not ours",
+      "source_held_back": "Source held back",
+      "offer_held_back": "Offered passage held back",
+      "names_other_client": "Names another client",
       "source_gone": "Source changed or removed"
     },
     "announced": {
@@ -756,6 +797,8 @@
     "releaseTooLong": "The bid was not released, because the accepted texts and their reasons are too long to send together. Take back the longest ones, and accept them again with a shorter reason. If that is not enough, leave some of the texts out.",
     "releaseUnexplained_one": "The accepted text for clause {{clauses}} has no reason, because an older version of KotevIQ did not ask for one. Take that decision back, and accept the text again with a reason. Then you can release the bid.",
     "releaseUnexplained_other": "The accepted texts for clauses {{clauses}} have no reason, because an older version of KotevIQ did not ask for one. Take those decisions back, and accept the texts again with a reason. Then you can release the bid.",
+    "releaseHeldBack_one": "The bid cannot be released with the accepted text for clause {{clauses}}, because it names another client or KotevIQ holds its source back. Select the text in the list to see what you can do.",
+    "releaseHeldBack_other": "The bid cannot be released with the accepted texts for clauses {{clauses}}, because they name another client or KotevIQ holds their sources back. Select each text in the list to see what you can do.",
     "releaseUnavailable": "The bid pack was not put together, so nothing was released. Sync to get every section draft, and check that this PC has free disk space. Then try again.",
     "releasedBanner": "Bid approved and released. Accepted insertions are sealed in the bid pack.",
     "hygieneTitle": "Signs of a hurried review",
@@ -1576,10 +1619,22 @@
     "save": "Save the names",
     "saved": "The names are saved. PCs that use the same shared Work Pack folder get them as soon as this PC and they can reach it.",
     "removed": "The names are removed. KotevIQ cannot tell your files from those of others until you enter one.",
-    "invalid": "Nothing was saved. Each name needs at least two letters and at most 120 characters, and an ending such as “Ltd” alone is not a name. You can enter up to 20 names.",
+    "invalid": "Nothing was saved. Each name needs at least two letters and at most 120 characters, and an ending such as “Ltd” alone is not a name. A name cannot also be in the list of other clients. You can enter up to 20 names.",
     "failed": "The names were not saved. Try again.",
     "askAuthority": "This PC has no names yet, so KotevIQ cannot tell your files from those of others. The Authority enters them, and a PC gets them when it uses the same shared Work Pack folder.",
     "unread": "The names could not be read."
+  },
+  "clientNames": {
+    "title": "Names of other clients",
+    "body": "A suggestion that names one of these clients is discarded, and so is one that names the buyer of another tender in KotevIQ. The search marks each passage that names one, and KotevIQ uses it in no suggestion and no offer until a person allows it. In a tender, KotevIQ does not look for its buyer, nor for a short form made of the buyer's words or initials. In a tender without a buyer it looks for every client.",
+    "label": "Clients, one on each line",
+    "hint": "Enter each client by the name that your documents use, and its short form. Leave out a short form that is also a common word or a place.",
+    "save": "Save the clients",
+    "saved": "The clients are saved. PCs that use the same shared Work Pack folder get them as soon as this PC and they can reach it.",
+    "removed": "The clients are removed. KotevIQ now looks only for the buyers of the other tenders.",
+    "invalid": "Nothing was saved. Each name needs at least two letters and at most 120 characters, and an ending such as “Ltd” alone is not a name. The names of your own organisation do not belong here. You can enter up to 100 names.",
+    "failed": "The clients were not saved. Try again.",
+    "none": "The Authority entered no other clients yet."
   },
   "place": {
     "title": "Where Work Packs are kept",
@@ -1988,6 +2043,11 @@
     },
     "sentLater": "Offered on this PC. The shared folder is out of reach, so the Authority gets the passage once KotevIQ can write to the folder again.",
     "withdrawnLater": "{{title}} is taken back on this PC. The Authority can still use it until KotevIQ can write to the shared folder again.",
+    "held": "The Authority does not get this passage, because its file is held back on this PC. Find it with the search above, and allow it if its text may be used.",
+    "withheld": {
+      "held_here": "No draft rests on this passage for now, because this PC holds the same document back. Find it with Search past bids under Operations, read it, and allow it if its text may be used.",
+      "names_client": "No draft rests on this passage for now, because it names another client. The Bid Manager can allow it on the PC that holds the file. If no warning shows there, enter the client on the Organisation screen first, so that every PC looks for the name."
+    },
     "noProof": "No draft rests on this passage for now. KotevIQ has not found the name of your organisation in its document.",
     "fromTender": "No draft rests on this passage. It is from a tender document, which says what a bidder must hold and proves nothing about your organisation.",
     "readFailed": "The list of offered passages could not be read. It loads again by itself.",

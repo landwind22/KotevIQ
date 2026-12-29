@@ -165,6 +165,50 @@ pub fn same_name(a: &str, b: &str) -> bool {
     name_key(a).concat() == name_key(b).concat()
 }
 
+/// Small words that an abbreviation can leave out: "DGI" is the "Direction générale des impôts".
+const PARTICLES: &[&str] = &["a", "au", "aux", "de", "des", "du", "en", "for", "in", "la", "le", "les", "on", "pour"];
+
+/// Whether somebody who writes `name` can mean `whole`: it is the same name, a part of it, or one of the two is short for
+/// the other. "NEA", "Energy Authority" and "National Energy Authority (NEA)" can all stand for the "National Energy
+/// Authority". A longer name is another one: "Shell Petroleum" is not "Shell".
+pub fn can_mean(name: &str, whole: &str) -> bool {
+    let [name, whole] = [name, whole].map(|name| join_initials(&fold(name)));
+    let (name, whole) = (spelled_out(&name), spelled_out(&whole));
+    let is_short = |letters: &str, name: &str| matches!(name_key(letters).as_slice(), [letters] if is_short_for(letters, &split_all(name).collect::<Vec<_>>()));
+    same_name(name, whole)
+        || mentions(&name_words(whole), &name_key(name))
+        || is_short(name, whole)
+        || is_short(whole, name)
+}
+
+/// `folded` without its short form at the end or the beginning: "National Energy Authority (NEA)".
+fn spelled_out(folded: &str) -> &str {
+    let words: Vec<Word<'_>> = split_all(folded).collect();
+    match words.as_slice() {
+        [name @ .., short] if is_short_for(short.text, name) => {
+            folded.rsplit_once(short.text).map_or(folded, |(name, _)| name)
+        }
+        [short, name @ ..] if is_short_for(short.text, name) => {
+            folded.split_once(short.text).map_or(folded, |(_, name)| name)
+        }
+        _ => folded,
+    }
+}
+
+/// Nobody shortens more than sixteen words, and [`are_initials`] tries each small word both ways.
+fn is_short_for(letters: &str, words: &[Word<'_>]) -> bool {
+    letters.chars().count() > 1 && words.len() <= 16 && are_initials(letters, words)
+}
+
+fn are_initials(letters: &str, words: &[Word<'_>]) -> bool {
+    let Some((word, rest)) = words.split_first() else { return letters.is_empty() };
+    let takes_one = word.text.chars().next().and_then(|first| letters.strip_prefix(first));
+    let can_be_left_out = word.is_elided
+        || word.is_possessive
+        || [IGNORED, PARTICLES, LEGAL_SUFFIXES].iter().any(|small| small.contains(&word.text));
+    takes_one.is_some_and(|left| are_initials(left, rest)) || can_be_left_out && are_initials(letters, rest)
+}
+
 /// Whether `key` appears in `words` as whole consecutive words, however the words are spaced or
 /// joined: "petro nova" and "petronova" both hold the key "petronova", and the key "petro nova"
 /// is held by both. "acme" does not hold "acme oil", and "acmeco" does not hold "acme".
@@ -187,15 +231,19 @@ fn found_in<'a>(words: &'a [Word<'a>], joined_key: &'a str) -> impl Iterator<Ite
     })
 }
 
-/// What a text is searched for.
+/// A name as a text is searched for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Key {
+pub struct Key {
     /// The [`name_key`] as one word.
     joined: String,
     has_apostrophe: bool,
 }
 
 impl Key {
+    pub fn of(name: &str) -> Self {
+        Self { joined: name_key(name).concat(), has_apostrophe: fold(name).contains('\'') }
+    }
+
     /// Whether these words, which make up the name, stand for it. "d'avis" makes up "Davis" and is not that name,
     /// so an elision before one word counts only for a name that is written with an apostrophe itself.
     const fn is_meant_by(&self, words: &[Word<'_>]) -> bool {
@@ -203,17 +251,37 @@ impl Key {
     }
 }
 
+/// Those of `names` that `text` holds. A missed name shows one client's business to another, so an elision before a
+/// capital counts as part of a name: "L'Oréal" is the client "Loreal", and "d'avis" is nobody.
+pub fn names_in<'a, T>(text: &str, names: &'a [(T, Key)]) -> Vec<&'a T> {
+    let mut next = text.chars().skip(1);
+    let apart = |c| {
+        let is_before_a_capital = next.next().is_some_and(char::is_uppercase);
+        if is_before_a_capital && matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{2bc}') { ' ' } else { c }
+    };
+    let folded = fold(&text.chars().map(apart).collect::<String>());
+    let words: Vec<Word<'_>> = split_folded(&folded).collect();
+    let is_named = |key: &Key| found_in(&words, &key.joined).any(|run| key.is_meant_by(run));
+    names.iter().filter(|(_, key)| is_named(key)).map(|(name, _)| name).collect()
+}
+
 /// The names that the own organisation goes by, as the Authority entered them: its full name, its short
 /// form, and those of its subsidiaries.
+pub type OrganisationNames = NameList<20>;
+
+/// The names of other clients, as the Authority entered them. A text that holds one says something about somebody else.
+pub type ClientNames = NameList<100>;
+
+/// Up to `MOST` names, each kept once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
-pub struct OrganisationNames {
+pub struct NameList<const MOST: usize> {
     names: Vec<String>,
     keys: Vec<Key>,
 }
 
-impl OrganisationNames {
-    pub const MOST: usize = 20;
+impl<const MOST: usize> NameList<MOST> {
+    pub const MOST: usize = MOST;
     pub const MOST_CHARS: usize = 120;
 
     /// Keeps each name once. A name that says nothing about one organisation is refused: one letter, a
@@ -227,7 +295,7 @@ impl OrganisationNames {
             if letters < 2 || only_a_suffix || name.chars().count() > Self::MOST_CHARS {
                 return Err(DomainError::UnusableName);
             }
-            let key = Key { joined: key.concat(), has_apostrophe: fold(name).contains('\'') };
+            let key = Key::of(name);
             if !kept.keys.contains(&key) {
                 kept.names.push(name.split_whitespace().collect::<Vec<_>>().join(" "));
                 kept.keys.push(key);
@@ -252,7 +320,7 @@ impl OrganisationNames {
     }
 }
 
-impl TryFrom<Vec<String>> for OrganisationNames {
+impl<const MOST: usize> TryFrom<Vec<String>> for NameList<MOST> {
     type Error = DomainError;
 
     fn try_from(names: Vec<String>) -> Result<Self, DomainError> {
@@ -260,8 +328,8 @@ impl TryFrom<Vec<String>> for OrganisationNames {
     }
 }
 
-impl From<OrganisationNames> for Vec<String> {
-    fn from(names: OrganisationNames) -> Self {
+impl<const MOST: usize> From<NameList<MOST>> for Vec<String> {
+    fn from(names: NameList<MOST>) -> Self {
         names.names
     }
 }
@@ -271,6 +339,41 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
 
     use super::*;
+
+    #[test]
+    fn fr_34_a_part_of_a_name_and_its_first_letters_can_mean_the_whole() {
+        for (name, whole) in [
+            ("National Energy Authority Ltd", "The National Energy Authority"),
+            ("NEA", "National Energy Authority"),
+            ("N.E.A.", "National Energy Authority"),
+            ("NEA", "National Energy Authority (NEA)"),
+            ("National Energy Authority", "National Energy Authority (NEA)"),
+            ("MOH", "Ministry of Health"),
+            ("DGI", "Direction générale des impôts"),
+            ("DD", "Direction des domaines"),
+            ("NNPC", "Nigerian National Petroleum Corporation"),
+            ("NNP", "Nigerian National Petroleum Corporation"),
+            ("National Energy Authority", "NEA"),
+            ("The National Energy Authority Ltd", "N.E.A."),
+            ("National Energy Authority (NEA)", "National Energy Authority"),
+            ("NEA - National Energy Authority", "National Energy Authority"),
+            ("National Energy Authority (NEA)", "NEA"),
+        ] {
+            assert!(can_mean(name, whole), "{name} for {whole}");
+        }
+        for (name, whole) in [
+            ("Okpai Power", "National Energy Authority"),
+            ("NE", "National Energy Authority"),
+            ("NEAT", "National Energy Authority"),
+            ("National Energy Authority of Ghana", "National Energy Authority"),
+            ("Shell Petroleum", "Shell"),
+            ("Shell Petroleum (SP)", "Shell"),
+            ("Energy", ""),
+            ("", "National Energy Authority"),
+        ] {
+            assert!(!can_mean(name, whole), "{name} for {whole}");
+        }
+    }
 
     #[test]
     fn accents_ligatures_and_letters_that_stand_for_two_compare_equal() {
@@ -319,6 +422,18 @@ mod tests {
             ("S.O.N.A.B.", "Saipem et son personnel"),
         ] {
             assert!(!OrganisationNames::new([name]).unwrap().named_in(text), "{name} in {text}");
+        }
+    }
+
+    #[test]
+    fn fr_34_a_client_is_found_behind_an_elision_when_the_text_writes_a_name() {
+        let clients = ["Loreal", "Davis SARL", "Okpai Power"].map(|name| (name, Key::of(name)));
+        for (text, named) in [
+            ("Permis de travail de L\u{2019}Oréal", vec![&"Loreal"]),
+            ("Références de D'Avis et d'Okpai Power", vec![&"Davis SARL", &"Okpai Power"]),
+            ("Sauf erreur d\u{2019}avis, tout est en ordre.", vec![]),
+        ] {
+            assert_eq!(names_in(text, &clients), named, "{text}");
         }
     }
 

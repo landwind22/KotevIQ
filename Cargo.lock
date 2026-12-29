@@ -2554,6 +2554,8 @@ dependencies = [
  "kotev-store",
  "kotev-testkit",
  "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

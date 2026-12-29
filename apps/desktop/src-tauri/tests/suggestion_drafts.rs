@@ -21,6 +21,8 @@ use kotev_crypto::DeviceIdentity;
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::polish_drafts::{DraftFinding, DraftOutcome};
+use kotev_desktop::reuse::Warnings;
+use kotev_desktop::views::HeritageHitView;
 use kotev_desktop::{App, ErrorCode};
 use kotev_domain::event::{DocumentAdded, EventBody, TenderCreated};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
@@ -105,6 +107,12 @@ fn user_message(stream: &TcpStream) -> String {
     let body: Value = serde_json::from_slice(&body).unwrap();
     let messages = body["messages"].as_array().unwrap();
     messages.iter().find(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap().to_owned()
+}
+
+/// Allows the file of a passage with the warnings that the search shows.
+fn allow(app: &App, hit: &HeritageHitView) {
+    let shown = Warnings { flags: hit.flags.clone(), clients: hit.other_clients.clone() };
+    app.allow_reuse(hit.content_hash.clone(), Some(&shown)).unwrap();
 }
 
 /// Indexes a folder with these files on the Authority's PC.
@@ -384,13 +392,21 @@ fn c_09_a_text_that_names_the_buyer_of_another_tender_is_discarded() {
     let team = Team::enrolled();
     let (wp, req_id) = tender_with_the_certificate(&team);
     second_tender(&team, "Harbour Authority", "Quay wall repairs.");
-    own_files(&team, &[("iso-45001.txt", &format!("{CERTIFICATE} Accepted by Harbour Authority."))]);
     let _model =
         ScriptedModel::says(&format!("{ANSWER} Harbour Authority accepted it."), &["S1"]).runs_on(&team.authority);
-    let drafted = team.authority.app().draft_suggestion(wp, req_id).unwrap();
-    let (reason, findings) = gap(drafted.outcome);
+    let authority = team.authority.app();
+    let (reason, findings) = gap(authority.draft_suggestion(wp, req_id).unwrap().outcome);
     assert_eq!(reason, "failed_checks");
     let named = DraftFinding { kind: "names_other_client", words: Some("Harbour Authority".to_owned()) };
+    assert!(findings.contains(&named), "{findings:?}");
+
+    // A person can allow a file that names the buyer. The text that comes of it still may not.
+    own_files(&team, &[("iso-45001.txt", &format!("{CERTIFICATE} Accepted by Harbour Authority."))]);
+    assert_eq!(gap(authority.draft_suggestion(wp, req_id).unwrap().outcome).0, "only_held_files");
+    let found = authority.heritage_search(wp, "ISO 45001 certificate").unwrap();
+    allow(authority, &found.hits[0]);
+    let (reason, findings) = gap(authority.draft_suggestion(wp, req_id).unwrap().outcome);
+    assert_eq!(reason, "failed_checks");
     assert!(findings.contains(&named), "{findings:?}");
 }
 
@@ -431,7 +447,7 @@ fn fr_106_a_file_that_does_not_name_the_organisation_is_no_proof() {
     let partner = format!("Issued to Saipem Contracting. {CERTIFICATE}");
     own_files(&team, &[("partner-iso.txt", &partner)]);
     let authority = team.authority.app();
-    authority.set_organisation_names_view(vec!["Kestrel Marine Ltd".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Kestrel Marine Ltd".to_owned()], Vec::new()).unwrap();
     let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
 
     let left_out = BTreeSet::from(["partner-iso.txt".to_owned()]);
@@ -460,12 +476,267 @@ fn fr_106_a_file_left_out_is_named_when_the_own_files_give_no_answer() {
     let plan = "Kestrel Marine: the ISO 45001 certificate register is kept by the HSE manager.";
     own_files(&team, &[("iso.txt", CERTIFICATE), ("register.txt", plan)]);
     let authority = team.authority.app();
-    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     let nothing = json!({ "answered": false, "text": "", "sources": [] }).to_string();
     let _model = ScriptedModel::start(move || nothing.clone()).runs_on(&team.authority);
     let drafted = authority.draft_suggestion(wp, req_id).unwrap();
     assert_eq!(gap(drafted.outcome), ("no_answer_in_files", Vec::new()));
     assert_eq!(drafted.left_out, ["iso.txt".to_owned()].into());
+}
+
+/// The model reads nothing of a file that is held back, and the reply names the file to look at.
+#[test]
+fn fr_16_a_file_that_is_held_back_is_drafted_from_only_after_a_person_allowed_it() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    own_files(&team, &[("iso.txt", &format!("STRICTLY CONFIDENTIAL. {CERTIFICATE}"))]);
+    let authority = team.authority.app();
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert_eq!(gap(drafted.outcome), ("only_held_files", Vec::new()));
+    assert_eq!((drafted.held_back, drafted.left_out), (["iso.txt".to_owned()].into(), BTreeSet::new()));
+    assert_eq!(model.asked().len(), 0, "the model never reads it");
+
+    let found = authority.heritage_search(wp, "ISO 45001 certificate").unwrap();
+    allow(authority, &found.hits[0]);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);
+    assert_eq!(drafted.held_back, BTreeSet::new());
+
+    // A person who holds the file back again means its words too, wherever they are by now.
+    let id = drafted.polish.suggestions[0].suggestion_id;
+    authority.allow_reuse(found.hits[0].content_hash.clone(), None).unwrap();
+    assert_eq!(authority.final_polish(wp).unwrap().suggestions[0].state, "source_held_back");
+    let accept = || authority.decide_suggestion(wp, id, true, "The draft names no certificate");
+    assert_eq!(accept().unwrap_err().code, ErrorCode::Refused);
+    allow(authority, &found.hits[0]);
+    assert_eq!(accept().unwrap().suggestions[0].state, "accepted");
+}
+
+/// Nobody reads the text again between the decision and the release, so the release asks once more.
+#[test]
+fn fr_16_a_bid_is_not_released_with_the_words_of_a_file_that_was_held_back_since() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    own_files(&team, &[("iso.txt", &format!("STRICTLY CONFIDENTIAL. {CERTIFICATE}"))]);
+    let authority = team.authority.app();
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let found = authority.heritage_search(wp, "ISO 45001 certificate").unwrap();
+    allow(authority, &found.hits[0]);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    let id = drafted.polish.suggestions[0].suggestion_id;
+    authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap();
+    make_ready(&team, wp);
+
+    authority.allow_reuse(found.hits[0].content_hash.clone(), None).unwrap();
+    let told = || {
+        let shown = authority.final_polish(wp).unwrap();
+        (shown.suggestions[0].state, shown.suggestions[0].lost_proof, shown.ready)
+    };
+    assert_eq!(told(), ("accepted", Some("source_held_back"), true));
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack);
+    assert!(authority.final_polish(wp).unwrap().bid_pack.is_none());
+    allow(authority, &found.hits[0]);
+    assert_eq!(told(), ("accepted", None, true));
+    let released = authority.release_bid(wp).unwrap();
+    authority.allow_reuse(found.hits[0].content_hash.clone(), None).unwrap();
+    assert_eq!((released.suggestions[0].state, told().1), ("released", None), "what is out is out");
+}
+
+/// A file that somebody saves in another folder is the same file, so it is still the source and still held back.
+#[test]
+fn fr_16_a_file_that_was_moved_is_still_the_source_that_is_held_back() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let words = format!("STRICTLY CONFIDENTIAL. {CERTIFICATE}");
+    own_files(&team, &[("iso.txt", &words)]);
+    let authority = team.authority.app();
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let found = authority.heritage_search(wp, "ISO 45001 certificate").unwrap();
+    allow(authority, &found.hits[0]);
+    let id = authority.draft_suggestion(wp, req_id).unwrap().polish.suggestions[0].suggestion_id;
+    authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap();
+    make_ready(&team, wp);
+
+    std::fs::remove_file(team.root.path().join("our-files").join("iso.txt")).unwrap();
+    own_files(&team, &[("certificates 2026.txt", &words)]);
+    let lost = || authority.final_polish(wp).unwrap().suggestions[0].lost_proof;
+    assert_eq!(lost(), None, "the same bytes under another name");
+    authority.allow_reuse(found.hits[0].content_hash.clone(), None).unwrap();
+    assert_eq!(lost(), Some("source_held_back"));
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack);
+
+    authority.wipe_heritage_index().unwrap();
+    own_files(&team, &[]);
+    assert_eq!(lost(), Some("source_gone"), "a wiped index keeps nothing that knows the file again");
+}
+
+/// Whoever allows a file allows its words to be read again. The text for this buyer still names nobody else.
+#[test]
+fn fr_16_a_text_that_names_a_client_entered_since_stays_out_of_the_bid_whatever_file_is_allowed() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let (wp, req_id) = tender_with_the_certificate(&team);
+    let authority = team.authority.app();
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let id = authority.draft_suggestion(wp, req_id).unwrap().polish.suggestions[0].suggestion_id;
+    let accept = || authority.decide_suggestion(wp, id, true, "The draft names no certificate");
+    let shown = || {
+        let suggestion = authority.final_polish(wp).unwrap().suggestions.remove(0);
+        (suggestion.state, suggestion.lost_proof)
+    };
+    let enter = |clients: &[&str]| {
+        let clients = clients.iter().map(|&client| client.to_owned()).collect();
+        authority.set_organisation_names_view(Vec::new(), clients).unwrap();
+    };
+
+    enter(&["Bureau Veritas"]);
+    allow(authority, &authority.heritage_search(wp, "ISO 45001 certificate").unwrap().hits[0]);
+    assert_eq!(shown(), ("names_other_client", None));
+    assert_eq!(accept().unwrap_err().code, ErrorCode::Refused);
+    enter(&[]);
+    assert_eq!(accept().unwrap().suggestions[0].state, "accepted");
+    make_ready(&team, wp);
+    enter(&["Bureau Veritas"]);
+    assert_eq!(shown(), ("accepted", Some("names_other_client")));
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack);
+    authority.take_back_suggestion(wp, id).unwrap();
+    assert_eq!(authority.decide_suggestion(wp, id, false, "").unwrap().suggestions[0].state, "rejected");
+    authority.release_bid(wp).unwrap();
+}
+
+/// The Authority's PC gets no word of a passage whose file is held back since, and still knows what rests on it.
+#[test]
+fn fr_16_a_bid_is_not_released_with_the_words_of_an_offer_that_was_held_back_since() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let folder = team.root.path().join("bid-manager");
+    index_files(&team.bid_manager, &folder, &[("iso.txt", &format!("STRICTLY CONFIDENTIAL. {CERTIFICATE}"))]);
+    let bid_manager = team.bid_manager.app();
+    let found = bid_manager.heritage_search(wp, "ISO 45001 certificate").unwrap();
+    allow(bid_manager, &found.hits[0]);
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    let authority = team.authority.app();
+    authority.offers(wp).unwrap();
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let id = authority.draft_suggestion(wp, req_id).unwrap().polish.suggestions[0].suggestion_id;
+    let content = || found.hits[0].content_hash.clone();
+    let shown = || {
+        authority.offers(wp).unwrap();
+        let suggestion = authority.final_polish(wp).unwrap().suggestions.remove(0);
+        (suggestion.state, suggestion.lost_proof)
+    };
+    let accept = || authority.decide_suggestion(wp, id, true, "The draft names no certificate");
+
+    bid_manager.allow_reuse(content(), None).unwrap();
+    assert_eq!(shown(), ("offer_held_back", None));
+    assert_eq!(accept().unwrap_err().code, ErrorCode::Refused);
+    allow(bid_manager, &found.hits[0]);
+    assert_eq!(shown(), ("passed_checks", None));
+    accept().unwrap();
+    make_ready(&team, wp);
+
+    bid_manager.allow_reuse(content(), None).unwrap();
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack, "without a look at the offers first");
+    assert_eq!(shown(), ("accepted", Some("offer_held_back")));
+    allow(bid_manager, &found.hits[0]);
+    assert_eq!(shown(), ("accepted", None));
+
+    bid_manager.allow_reuse(content(), None).unwrap();
+    let offer_id = bid_manager.offers(wp).unwrap().offers[0].offer_id;
+    assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap().offers, []);
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack, "nobody allowed these words");
+    assert_eq!(shown(), ("accepted", Some("offer_held_back")));
+    authority.take_back_suggestion(wp, id).unwrap();
+    authority.decide_suggestion(wp, id, false, "").unwrap();
+    authority.release_bid(wp).unwrap();
+}
+
+/// The Bid Manager gets a new laptop. What the old one offered is still in the bid.
+#[test]
+fn fr_16_a_text_from_the_offer_of_a_pc_that_is_out_of_use_is_still_checked() {
+    if !loopback_is_up() {
+        return;
+    }
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let words = format!("{CERTIFICATE} Used for Okpai Power.");
+    index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &[("iso.txt", &words)]);
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    let authority = team.authority.app();
+    authority.offers(wp).unwrap();
+    let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let id = authority.draft_suggestion(wp, req_id).unwrap().polish.suggestions[0].suggestion_id;
+    authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap();
+    authority.set_organisation_names_view(Vec::new(), vec!["Okpai Power".to_owned()]).unwrap();
+    let lost = |team: &Team| team.authority.app().final_polish(wp).unwrap().suggestions[0].lost_proof;
+    assert_eq!(lost(&team), Some("offer_held_back"));
+
+    let old = team.bid_manager.app().device_id();
+    for entry in team.listed.devices.iter_mut().filter(|entry| entry.device.device_id == old) {
+        entry.status = DeviceStatus::Inactive;
+    }
+    sign_next(team.authority.app(), &mut team.listed);
+    assert_eq!(team.authority.app().offers(wp).unwrap().offers, []);
+    assert_eq!(lost(&team), Some("offer_held_back"));
+}
+
+/// A client that never had a tender on this PC is known only from the list that the Authority entered.
+#[test]
+fn fr_34_a_draft_that_names_an_entered_client_fails_the_confidentiality_check() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let (wp, req_id) = tender_with_the_certificate(&team);
+    let authority = team.authority.app();
+    let answer = format!("{ANSWER} We used it for Okpai Power.");
+    let _model = ScriptedModel::says(&answer, &["S1"]).runs_on(&team.authority);
+    authority.set_organisation_names_view(Vec::new(), vec!["Okpai Power".to_owned()]).unwrap();
+    let (reason, findings) = gap(authority.draft_suggestion(wp, req_id).unwrap().outcome);
+    assert_eq!(reason, "failed_checks");
+    assert!(findings.iter().any(|finding| format!("{finding:?}").contains("Okpai Power")), "{findings:?}");
+}
+
+/// The Authority cannot allow a file that only the Bid Manager has, so the reply names it apart from the own ones.
+#[test]
+fn fr_16_a_draft_without_the_offer_that_names_a_client_says_that_the_bid_manager_decides() {
+    if !loopback_is_up() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &[("iso.txt", CERTIFICATE)]);
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    let authority = team.authority.app();
+    authority.offers(wp).unwrap();
+    authority.set_organisation_names_view(Vec::new(), vec!["Bureau Veritas".to_owned()]).unwrap();
+    let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+    let drafted = authority.draft_suggestion(wp, req_id).unwrap();
+    assert_eq!(gap(drafted.outcome), ("only_held_offers", Vec::new()));
+    assert_eq!((drafted.held_offers, drafted.held_back), (["iso.txt".to_owned()].into(), BTreeSet::new()));
+    assert_eq!(model.asked().len(), 0);
 }
 
 /// A suggestion can be older than the names.
@@ -484,7 +755,7 @@ fn fr_106_a_suggestion_from_a_file_of_others_cannot_be_accepted_once_the_names_a
     assert_eq!((suggestion.state, suggestion.sources[0].ownership), ("passed_checks", Some("unknown")));
     assert!(!drafted.organisation_named);
 
-    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     let shown = authority.final_polish(wp).unwrap();
     assert!(shown.organisation_named);
     assert_eq!(shown.suggestions[0].state, "source_not_ours");
@@ -520,7 +791,7 @@ fn fr_106_a_suggestion_whose_file_left_the_index_cannot_be_accepted_once_the_nam
             (suggestion.state, suggestion.sources[0].ownership)
         };
         assert_eq!(shown(), ("passed_checks", Some("unknown")), "nobody entered a name yet");
-        authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+        authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
         own_files(&team, &[("iso.txt", &content)]);
         assert_eq!(shown(), while_known, "a file that was saved again unchanged is the same file");
 
@@ -530,7 +801,7 @@ fn fr_106_a_suggestion_whose_file_left_the_index_cannot_be_accepted_once_the_nam
             authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap_err().code,
             ErrorCode::Refused
         );
-        authority.set_organisation_names_view(Vec::new()).unwrap();
+        authority.set_organisation_names_view(Vec::new(), Vec::new()).unwrap();
         assert_eq!(shown(), ("source_gone", Some("unknown")), "taking the names back proves nothing");
         assert_eq!(
             authority.decide_suggestion(wp, id, true, "The draft names no certificate").unwrap_err().code,
@@ -558,7 +829,7 @@ fn fr_106_an_own_file_is_found_behind_a_thick_file_of_others() {
     let own = format!("Issued to Kestrel Marine. {CERTIFICATE}");
     own_files(&team, &[("saipem-manual.txt", &manual), ("own-iso.txt", &own)]);
     let authority = team.authority.app();
-    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     let model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
     let drafted = authority.draft_suggestion(wp, req_id).unwrap();
     assert!(matches!(drafted.outcome, DraftOutcome::Suggested { .. }), "{:?}", drafted.outcome);

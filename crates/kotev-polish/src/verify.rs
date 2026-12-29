@@ -22,7 +22,7 @@
 //!   that states a past last day proves nothing, whatever the suggestion says, because a tax clearance or an
 //!   insurance holds no fact that these checks read.
 
-use kotev_domain::names::{mentions, name_key, name_words};
+use kotev_domain::names::{Key, names_in};
 use kotev_domain::policy::{DatedFact, OrgPolicy};
 use kotev_domain::suggestion::Checks;
 use kotev_domain::time::PlainDate;
@@ -221,9 +221,9 @@ pub fn verify(
             findings.push(Finding::NotInSource { fact: claim.text.clone() });
         }
     }
-    let suggestion_words = name_words(suggestion);
-    for name in other_clients.iter().filter(|name| mentions(&suggestion_words, &name_key(name))) {
-        findings.push(Finding::NamesOtherClient { name: name.clone() });
+    let clients: Vec<_> = other_clients.iter().map(|name| (name, Key::of(name))).collect();
+    for name in names_in(suggestion, &clients) {
+        findings.push(Finding::NamesOtherClient { name: (*name).clone() });
     }
     if has_email(suggestion) {
         findings.push(Finding::PersonalData);

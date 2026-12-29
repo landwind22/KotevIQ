@@ -349,7 +349,7 @@ describe("Final Polish screen", () => {
     const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
     expect(inspector.getByText("HSE plan, Escravos spur line 2025.pdf")).toBeTruthy();
     expect(inspector.getByText(/Approved for use in bids/)).toBeTruthy();
-    expect(inspector.getByText(/Look for the names of other clients yourself/)).toBeTruthy();
+    expect(inspector.getByText(/the clients listed on the Organisation screen/)).toBeTruthy();
     expect(inspector.queryByRole("button", { name: "Take back the decision" })).toBeNull();
 
     await user.type(reasonField(), "The draft holds no HSE plan");
@@ -453,6 +453,96 @@ describe("Final Polish screen", () => {
     await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
   });
 
+  it("fr_16_a_suggestion_whose_source_is_held_back_since_the_draft_can_only_be_rejected", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const [first] = world.finalPolish.suggestions;
+    if (first) first.state = "source_held_back";
+    const { core } = await renderApp({ path: POLISH, world });
+    const inspector = within(await screen.findByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Source held back")).toBeTruthy();
+    expect(inspector.getByText(/holds the file of its source back since the draft/)).toBeTruthy();
+    expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(window, { key: "a" });
+    expect(core.calls.some((call) => call.command === "decide_suggestion")).toBe(false);
+    await expectNoAxeViolations();
+    await user.selectOptions(screen.getByLabelText("Queue filter"), "Failed checks / blocked");
+    await user.click(inspector.getByRole("button", { name: "Reject insertion" }));
+    await waitFor(() => expect(screen.getByText("Decided 2 of 6")).toBeTruthy());
+  });
+
+  it("fr_16_a_text_that_names_a_client_entered_since_holds_the_release_whatever_was_allowed", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const accepted = world.finalPolish.suggestions.find((s) => s.state === "accepted");
+    if (!accepted) throw new Error("fixture changed");
+    accepted.text += " As for Okpai Power.";
+    const { core } = await renderApp({ world, now, path: POLISH });
+    const enter = (clients: string[]) =>
+      core.transport("set_organisation_names", { names: world.organisationNames, clients });
+    const release = within(await screen.findByRole("region", { name: "Release the bid" }));
+    const button = () => release.getByRole("button", { name: "Approve & Release bid" });
+    // The buyer of this tender is Delta Gas Transmission, and "place" says nothing about Ace.
+    accepted.text += " The place is Delta Gas territory.";
+    await enter(["Delta Gas", "Ace"]);
+    expect(accepted.lost_proof).toBeNull();
+    await enter(["Delta Gas", "Ace", "Okpai"]);
+    await expect(core.transport("release_bid", { tenderId: ids.tender })).rejects.toMatchObject({ code: "held_back" });
+
+    await user.click(button());
+    await user.click(await screen.findByRole("button", { name: "Release the bid" }));
+    expect(await release.findByText(/because it names another client or KotevIQ holds its source back/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: new RegExp(accepted.anchor) }));
+    const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Names another client")).toBeTruthy();
+    expect(inspector.getByText(/did not know when you accepted this text/)).toBeTruthy();
+    expect(inspector.getByText("Confidentiality").parentElement?.textContent).toContain("Failed");
+    await expectNoAxeViolations();
+    await user.click(inspector.getByRole("button", { name: "Take back the decision" }));
+    expect(await inspector.findByText(/did not know when it drafted the text/)).toBeTruthy();
+    expect(inspector.getByRole("button", { name: "Accept insertion" })).toHaveProperty("disabled", true);
+    await waitFor(() => expect(button().hasAttribute("disabled")).toBe(false));
+  });
+
+  it("fr_16_a_text_whose_source_is_held_back_since_the_decision_holds_the_release", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    const accepted = world.finalPolish.suggestions.find((s) => s.state === "accepted");
+    const [source] = accepted?.sources ?? [];
+    if (!accepted || !source) throw new Error("fixture changed");
+    const [hit] = world.heritageCorpus.hse;
+    if (!hit) throw new Error("fixture changed");
+    source.passage = hit.excerpt;
+    const { core } = await renderApp({ world, now, path: POLISH });
+    const release = within(await screen.findByRole("region", { name: "Release the bid" }));
+    const button = () => release.getByRole("button", { name: "Approve & Release bid" });
+    expect(button().hasAttribute("disabled")).toBe(false);
+
+    hit.flags = ["confidential"];
+    await core.transport("allow_reuse", {
+      contentHash: hit.content_hash,
+      isAllowed: false,
+      flags: [],
+      clients: [],
+    });
+    await expect(core.transport("release_bid", { tenderId: ids.tender })).rejects.toMatchObject({ code: "held_back" });
+    await user.click(button());
+    await user.click(await screen.findByRole("button", { name: "Release the bid" }));
+    const notice = new RegExp(`cannot be released with the accepted text for clause ${accepted.clause_ref}`);
+    expect(await release.findByText(notice)).toBeTruthy();
+    expect(release.getByText(/something in the bid changed meanwhile/)).toBeTruthy();
+    expect(button().hasAttribute("disabled")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: new RegExp(accepted.anchor) }));
+    const inspector = within(screen.getByRole("region", { name: "Review this suggestion" }));
+    expect(inspector.getByText("Source held back")).toBeTruthy();
+    expect(inspector.getByText(/since you accepted this text/)).toBeTruthy();
+    await expectNoAxeViolations();
+    await user.click(inspector.getByRole("button", { name: "Take back the decision" }));
+    await waitFor(() => expect(button().hasAttribute("disabled")).toBe(false));
+    expect(release.queryByText(notice)).toBeNull();
+  });
+
   it("fr_106_asks_for_the_names_of_the_organisation_and_says_which_file_was_left_out", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();
@@ -470,6 +560,8 @@ describe("Final Polish screen", () => {
                 findings: [],
               },
               left_out: ["partner-iso.pdf"],
+              held_back: [],
+              held_offers: [],
             }
           : transport(command, args),
     });
@@ -494,6 +586,34 @@ describe("Final Polish screen", () => {
     const panel = await askFor(user, ids.req.hsePlan);
     expect(await panel.findByRole("button", { name: "Show the suggestion" })).toBeTruthy();
     expect(panel.getByText("letterless-iso.pdf")).toBeTruthy();
+  });
+
+  it("fr_16_names_the_file_that_is_held_back_and_says_where_to_allow_it", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    await renderApp({
+      path: POLISH,
+      world,
+      around: (transport) => async (command, args) =>
+        command === "draft_suggestion"
+          ? {
+              polish: polishReply(world),
+              outcome: { result: "gap", reason: "only_held_files", findings: [] },
+              left_out: [],
+              held_back: ["team-passports.pdf"],
+              held_offers: ["references.pdf"],
+            }
+          : transport(command, args),
+    });
+    const panel = await askFor(user, ids.req.hsePlan);
+    expect(
+      await panel.findByText(/Find them with Search past bids under Operations, read them, and allow/),
+    ).toBeTruthy();
+    expect(panel.getByText("Held back until somebody on this PC allows them:")).toBeTruthy();
+    expect(panel.getByText("team-passports.pdf")).toBeTruthy();
+    expect(panel.getByText(/^Offered passages that name another client/)).toBeTruthy();
+    expect(panel.getByText("references.pdf")).toBeTruthy();
+    expect(panel.queryByText(/^Left out/)).toBeNull();
   });
 
   it("uc_08_a_wipe_of_the_index_takes_the_passages_off_the_screen", async () => {

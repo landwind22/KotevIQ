@@ -35,6 +35,7 @@ use crate::mode_b::{ConfigureModeBInput, GenerateOnlineDraftInput, OnlineDraftRe
 use crate::navigation::is_app_url;
 use crate::owners::SectionOwnerInput;
 use crate::reminders::{Addresses, NotificationRoutesInput, Routes, WINDOW_TICK, WindowTick, default_data_dir};
+use crate::reuse::Warnings;
 use crate::updates::{UpdateState, UpdateView, names_a_server};
 use crate::views::AttachEvidenceInput;
 
@@ -807,8 +808,12 @@ async fn organisation_names(core: State<'_, Core>) -> Result<WireReply, CommandE
 }
 
 #[tauri::command]
-async fn set_organisation_names(core: State<'_, Core>, names: Vec<String>) -> Result<WireReply, CommandError> {
-    on_core(core, move |app| app.set_organisation_names_view(names)).await
+async fn set_organisation_names(
+    core: State<'_, Core>,
+    names: Vec<String>,
+    clients: Vec<String>,
+) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.set_organisation_names_view(names, clients)).await
 }
 
 #[tauri::command]
@@ -1049,6 +1054,20 @@ async fn settle_doubt(
     };
     let reason = NonEmptyText::new(&reason).map_err(|_| INVALID)?;
     on_core(core, move |app| app.settle_doubt(tender_id, doubt_id, finding, &reason)).await
+}
+
+#[tauri::command]
+async fn allow_reuse(
+    core: State<'_, Core>,
+    content_hash: String,
+    flags: Vec<String>,
+    clients: Vec<String>,
+    is_allowed: bool,
+) -> Result<WireReply, CommandError> {
+    let content_hash = Sha256Hex::parse(&content_hash).map_err(|_| INVALID)?;
+    let shown = serde_json::json!({ "flags": flags, "clients": clients });
+    let shown = serde_json::from_value::<Warnings>(shown).map_err(|_| INVALID)?;
+    on_core(core, move |app| app.allow_reuse(content_hash, is_allowed.then_some(&shown))).await
 }
 
 #[tauri::command]
@@ -1779,6 +1798,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         rule_on_counting,
         raise_doubt,
         settle_doubt,
+        allow_reuse,
         rate_heritage_match,
         import_evaluator_scorecards,
         import_eval_report,

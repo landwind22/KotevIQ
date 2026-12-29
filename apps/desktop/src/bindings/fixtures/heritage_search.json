@@ -13,7 +13,13 @@
       "effective_date": null,
       "doc_date": null,
       "expires_on": null,
-      "stale": false,
+      "age": [
+        "old_certificate"
+      ],
+      "flags": [],
+      "other_clients": [],
+      "is_file_held": false,
+      "is_held": false,
       "page": 1,
       "rrf_score_bp": 10000,
       "lexical_rank": 1,

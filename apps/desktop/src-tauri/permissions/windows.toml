@@ -78,6 +78,7 @@ permissions = [
   "allow-raise-doubt",
   "allow-settle-doubt",
   "allow-rate-heritage-match",
+  "allow-allow-reuse",
   "allow-import-evaluator-scorecards",
   "allow-import-eval-report",
   "allow-export-analytics-bundle",

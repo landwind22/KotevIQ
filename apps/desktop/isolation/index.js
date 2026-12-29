@@ -192,7 +192,7 @@ const ARGUMENTS = {
   with_authority_visible: {},
   set_with_authority_visible: { visible: isBool },
   organisation_names: {},
-  set_organisation_names: { names: isNameList },
+  set_organisation_names: { names: isNameList, clients: isNameList },
   draft_win_themes: { tenderId: isSha256Hex },
   layout_check: { tenderId: isSha256Hex },
   installed_library: {},
@@ -232,6 +232,7 @@ const ARGUMENTS = {
     reason: isNonEmptyShortText,
   },
   override_requirement: { tenderId: isSha256Hex, reqId: isId, status: isReqStatus, reason: isNonEmptyShortText },
+  allow_reuse: { contentHash: isSha256Hex, flags: isNameList, clients: isNameList, isAllowed: isBool },
   rate_heritage_match: {
     tenderId: isSha256Hex,
     sectionId: isId,

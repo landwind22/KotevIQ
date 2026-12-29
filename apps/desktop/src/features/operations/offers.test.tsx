@@ -1,9 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { createApi } from "../../bindings/api";
+import { createApi, type Transport } from "../../bindings/api";
 import { ids, type MemoryWorld, memoryCore, releaseSampleBid, SAMPLE_NOW, sampleWorld } from "../../bindings/memory";
-import { ReqId, TenderId } from "../../bindings/schema";
+import { OfferedPassages, ReqId, TenderId } from "../../bindings/schema";
 import { COLD, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const OPS = `/tenders/${ids.tender}/operations`;
@@ -42,6 +42,62 @@ async function offerLedger(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(document.activeElement).toBe(said));
   return past;
 }
+
+describe("A file that a search holds back", () => {
+  const PASSPORTS = "Directors' CVs and passport copies 2026";
+
+  it("fr_16_is_offered_only_after_a_person_allowed_it_and_can_be_held_back_again", async () => {
+    const user = userEvent.setup();
+    const { core, missingKeys } = await renderApp({ path: OPS, world: asBidManager() });
+    const past = await search(user, "passport");
+    const row = past.getByText(PASSPORTS).closest("li");
+    if (!row) throw new Error("the passage is not in a list");
+    const hit = within(row);
+    const flags = within(hit.getByRole("list", { name: "What KotevIQ found in this file" }));
+    expect(flags.getAllByRole("listitem").map((flag) => flag.textContent)).toEqual([
+      "Identity document",
+      "Personal details of directors",
+    ]);
+    expect(hit.queryByRole("button", { name: /^Offer to the Authority/ })).toBeNull();
+    await expectNoAxeViolations();
+
+    await user.click(hit.getByRole("button", { name: `Allow this file: ${PASSPORTS}` }));
+    expect(await hit.findByRole("button", { name: /^Offer to the Authority/ })).toBeTruthy();
+    expect(hit.getByRole("status").textContent).toMatch(/^A person on this PC allowed the file with these warnings/);
+    expect(core.calls.find((call) => call.command === "allow_reuse")?.args).toEqual({
+      contentHash: "64".repeat(32),
+      flags: ["identity_document", "director_personal_details"],
+      clients: [],
+      isAllowed: true,
+    });
+    await user.click(hit.getByRole("button", { name: `Hold it back again: ${PASSPORTS}` }));
+    await waitFor(() => expect(hit.queryByRole("button", { name: /^Offer to the Authority/ })).toBeNull());
+    expect(missingKeys).toEqual([]);
+  });
+
+  it("fr_16_a_decision_that_was_not_saved_says_so_and_changes_nothing", async () => {
+    const user = userEvent.setup();
+    await renderApp({
+      path: OPS,
+      world: asBidManager(),
+      around: (transport) => async (command, args) => {
+        if (command === "allow_reuse") throw { code: "unavailable", message: "" };
+        return transport(command, args);
+      },
+    });
+    const past = await search(user, "passport");
+    await user.click(past.getByRole("button", { name: `Allow this file: ${PASSPORTS}` }));
+    expect(await past.findByText("The decision was not saved. Try again.")).toBeTruthy();
+    expect(past.getByRole("button", { name: `Allow this file: ${PASSPORTS}` })).toBeTruthy();
+  });
+
+  it("fr_13_a_passage_whose_validity_has_ended_says_so", async () => {
+    const user = userEvent.setup();
+    await renderApp({ path: OPS, world: asBidManager() });
+    const past = await search(user, "statistics");
+    expect(past.getByText("Validity ended")).toBeTruthy();
+  });
+});
 
 describe("Passages that the Bid Manager offers", () => {
   it("fr_110_the_bid_manager_offers_a_passage_for_a_requirement_and_takes_it_back", async () => {
@@ -196,6 +252,44 @@ describe("Passages that the Bid Manager offers", () => {
     expect(theirs.getByText(/^No draft rests on this passage\. It is from a tender document/)).toBeTruthy();
     expect(theirs.getByText("Not ours")).toBeTruthy();
     expect(theirs.queryByText(/has not found the name/)).toBeNull();
+  });
+
+  it("fr_16_an_offer_that_is_held_back_later_tells_each_reader_what_they_can_do", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    const first = await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    first.unmount();
+    const because =
+      (withheld: "held_here" | "names_client") =>
+      (transport: Transport) =>
+      async (command: string, args?: Record<string, unknown>) => {
+        const reply = await transport(command, args);
+        if (command !== "offered_passages") return reply;
+        const { offers, ...rest } = OfferedPassages.parse(reply);
+        return { ...rest, offers: offers.map((offer) => ({ ...offer, withheld })) };
+      };
+    const mine = await renderApp({ path: OPS, world, around: because("held_here") });
+    const own = await region("Offered to the Authority");
+    expect(
+      await own.findByText(/^The Authority does not get this passage, because its file is held back/),
+    ).toBeTruthy();
+    mine.unmount();
+
+    const other = await renderApp({ path: POLISH, world: asAuthority(world), around: because("names_client") });
+    const theirs = await region("Offered by the Bid Manager");
+    expect(theirs.getByText(/^No draft rests on this passage for now, because it names another client/)).toBeTruthy();
+    expect(theirs.queryByText(/held back on this PC|holds the same document back/)).toBeNull();
+    await expectNoAxeViolations();
+    const draft = within(await screen.findByRole("region", { name: "Ask for a suggestion" }));
+    const clause = world.offers?.[0]?.req_id ?? "";
+    await user.selectOptions(draft.getByRole("combobox"), clause);
+    expect(draft.queryByText(/The draft rests on it first/)).toBeNull();
+    other.unmount();
+
+    await renderApp({ path: POLISH, world: asAuthority(world), around: because("held_here") });
+    const here = await region("Offered by the Bid Manager");
+    expect(here.getByText(/because this PC holds the same document back/)).toBeTruthy();
   });
 
   it("fr_110_a_passage_for_a_clause_that_does_not_apply_says_that_it_is_not_in_the_bid", async () => {

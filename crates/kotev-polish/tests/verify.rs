@@ -371,6 +371,26 @@ fn fr_92_the_end_of_past_work_is_no_last_day() {
     }
 }
 
+/// A search shows these days next to the passage, so a day that something was issued or finished is not one of them.
+#[test]
+fn fr_13_the_days_on_which_a_validity_ends_are_told_from_all_other_days() {
+    for (text, ends) in [
+        ("Certificate for ISO 9001, issued on 4 February 2024 and valid until 3 February 2027.", vec!["2027-02-03"]),
+        (
+            "Tax clearance valid until 31 December 2025. The insurance expires on 30 June 2027.",
+            vec!["2025-12-31", "2027-06-30"],
+        ),
+        ("The spur line was finished on 4 March 2021.", vec![]),
+        // Whoever writes a month or a year means its last day.
+        ("Tax clearance valid until February 2028.", vec!["2028-02-29"]),
+        ("Tax clearance valid until 2027.", vec!["2027-12-31"]),
+        ("Tax clearance valid until 05/06/2028.", vec![]),
+    ] {
+        let found: Vec<_> = stated_dates(text, date(TODAY)).ends.into_iter().collect();
+        assert_eq!(found, ends.into_iter().map(date).collect::<Vec<_>>(), "{text}");
+    }
+}
+
 /// A tax clearance or an insurance has no number that the checks read, and it runs out all the same.
 #[test]
 fn fr_92_a_source_past_its_last_day_proves_nothing_whatever_the_text_says() {

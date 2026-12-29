@@ -2,6 +2,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CoreRefusal } from "../../bindings/api";
+import type { OrganisationNames } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
@@ -12,7 +13,14 @@ import { Panel } from "../../shared/ui/panel";
 
 const SAVE = ["set-organisation-names"];
 
-function NamesForm({ names }: { names: readonly string[] }) {
+type List = keyof OrganisationNames;
+
+const TEXTS = { names: "organisationNames", clients: "clientNames" } as const satisfies Record<List, string>;
+
+/** Both lists are one signed file, so each save sends the other one as it is. */
+function NamesForm({ list, lists }: { list: List; lists: OrganisationNames }) {
+  const names = lists[list];
+  const texts = TEXTS[list];
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
@@ -25,7 +33,7 @@ function NamesForm({ names }: { names: readonly string[] }) {
     mutationKey: SAVE,
     // A column that was copied from a spreadsheet may hold tabs.
     mutationFn: (text: string) =>
-      api.setOrganisationNames({ names: text.split(/[\n\t]/).filter((name) => name.trim() !== "") }),
+      api.setOrganisationNames({ ...lists, [list]: text.split(/[\n\t]/).filter((name) => name.trim() !== "") }),
     onSuccess: async (saved, text) => {
       // A read that began before the save would put the old names back.
       await queryClient.cancelQueries({ queryKey: ["organisation-names"] });
@@ -39,11 +47,10 @@ function NamesForm({ names }: { names: readonly string[] }) {
   });
   const invalid = save.error instanceof CoreRefusal && save.error.code === "invalid";
   let failure: string | null = null;
-  if (save.error) failure = t(invalid ? "organisationNames.invalid" : "organisationNames.failed");
+  if (save.error) failure = t(`${texts}.${invalid ? "invalid" : "failed"}`);
   let saved: string | null = null;
   // Not while something typed since waits to be saved.
-  if (save.isSuccess && typed === null)
-    saved = t(names.length > 0 ? "organisationNames.saved" : "organisationNames.removed");
+  if (save.isSuccess && typed === null) saved = t(`${texts}.${names.length > 0 ? "saved" : "removed"}`);
   return (
     <form
       className="flex flex-col items-start gap-3"
@@ -53,8 +60,8 @@ function NamesForm({ names }: { names: readonly string[] }) {
       }}
     >
       <Field
-        label={t("organisationNames.label")}
-        hint={t("organisationNames.hint")}
+        label={t(`${texts}.label`)}
+        hint={t(`${texts}.hint`)}
         refusedBy={invalid ? alertId : undefined}
         className="w-full max-w-[var(--prose-measure)]"
       >
@@ -70,7 +77,7 @@ function NamesForm({ names }: { names: readonly string[] }) {
         />
       </Field>
       <Button type="submit" disabled={saving}>
-        {t("organisationNames.save")}
+        {t(`${texts}.save`)}
       </Button>
       <StatusRegion tone="go" message={saved} />
       <InlineAlert id={alertId} message={failure} />
@@ -78,7 +85,23 @@ function NamesForm({ names }: { names: readonly string[] }) {
   );
 }
 
-/** The names that tell the organisation's own files from those of others (FR-106). */
+function Names({ names }: { names: readonly string[] }) {
+  if (names.length === 0) return null;
+  return (
+    <ul className="max-w-[var(--prose-measure)] list-disc pl-5 text-sm">
+      {names.map((name) => (
+        <li key={name} className="break-words">
+          {name}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The names that tell the organisation's own files from those of others (FR-106), and the clients that no text for
+ * another one may name (FR-34).
+ */
 export function OrganisationNamesPanel() {
   const { t } = useTranslation();
   const api = useApi();
@@ -98,31 +121,32 @@ export function OrganisationNamesPanel() {
     );
   }
   const missing = data.names.length === 0;
+  const isAuthority = session.role === "authority";
   return (
-    <Panel
-      title={t("organisationNames.title")}
-      headerAction={
-        missing && (
-          <Chip wrap look={{ icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" }}>
-            {t("organisationNames.missing")}
-          </Chip>
-        )
-      }
-    >
-      <p className="max-w-[var(--prose-measure)] text-sm">{t("organisationNames.body")}</p>
-      {session.role === "authority" && <NamesForm names={data.names} />}
-      {session.role !== "authority" && missing && (
-        <p className="max-w-[var(--prose-measure)] text-sm">{t("organisationNames.askAuthority")}</p>
-      )}
-      {session.role !== "authority" && !missing && (
-        <ul className="max-w-[var(--prose-measure)] list-disc pl-5 text-sm">
-          {data.names.map((name) => (
-            <li key={name} className="break-words">
-              {name}
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
+    <>
+      <Panel
+        title={t("organisationNames.title")}
+        headerAction={
+          missing && (
+            <Chip wrap look={{ icon: AlertIcon, className: "text-mid bg-mid-wash border-mid" }}>
+              {t("organisationNames.missing")}
+            </Chip>
+          )
+        }
+      >
+        <p className="max-w-[var(--prose-measure)] text-sm">{t("organisationNames.body")}</p>
+        {isAuthority && <NamesForm list="names" lists={data} />}
+        {!isAuthority && missing && (
+          <p className="max-w-[var(--prose-measure)] text-sm">{t("organisationNames.askAuthority")}</p>
+        )}
+        {!isAuthority && <Names names={data.names} />}
+      </Panel>
+      <Panel title={t("clientNames.title")}>
+        <p className="max-w-[var(--prose-measure)] text-sm">{t("clientNames.body")}</p>
+        {isAuthority && <NamesForm list="clients" lists={data} />}
+        {!isAuthority && data.clients.length === 0 && <p className="text-sm">{t("clientNames.none")}</p>}
+        {!isAuthority && <Names names={data.clients} />}
+      </Panel>
+    </>
   );
 }

@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -12,7 +13,7 @@ use kotev_app::ports::{
 };
 use kotev_domain::audit::{AuditEntry, ChainBreak, verify_chain};
 use kotev_domain::ids::{Uuid7, WorkpackId};
-use kotev_domain::names::OrganisationNames;
+use kotev_domain::names::{ClientNames, OrganisationNames};
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::tender::PageNo;
 use kotev_domain::time::UtcMillis;
@@ -594,6 +595,7 @@ fn fr_106_older_names_from_the_same_signer_are_not_accepted_again() {
         signer: id(signer),
         serial,
         names: OrganisationNames::new([name]).unwrap(),
+        clients: ClientNames::new(["Okpai Power"]).unwrap(),
     };
     assert_eq!(t.store.organisation_names().unwrap(), None);
     for offered in [signed(1, 2, "Kestrel Marine"), signed(1, 1, "Saipem"), signed(1, 2, "Saipem")] {
@@ -630,8 +632,12 @@ fn fr_106_older_names_from_the_same_signer_are_not_accepted_again() {
 #[test]
 fn fr_106_entered_names_and_their_audit_entry_are_saved_together_or_not_at_all() {
     let t = temp_store();
-    let signed =
-        |serial, name: &str| SignedNames { signer: id(1), serial, names: OrganisationNames::new([name]).unwrap() };
+    let signed = |serial, name: &str| SignedNames {
+        signer: id(1),
+        serial,
+        names: OrganisationNames::new([name]).unwrap(),
+        clients: ClientNames::default(),
+    };
     let last = signed(u32::MAX, "Kestrel Marine");
     t.store.enter_organisation_names(&last, entry(1)).unwrap();
     assert_eq!(t.store.records().unwrap().len(), 1);
@@ -659,6 +665,7 @@ fn fr_110_a_change_of_the_offered_passages_and_its_audit_entry_are_saved_togethe
         written_at: UtcMillis::new(at).unwrap(),
         sent_to: None,
         offers: Vec::new(),
+        held: [id(3)].into(),
     };
     let t = temp_store();
     assert!(t.store.change_offers(&list(5), entry(1)).unwrap());
@@ -830,6 +837,84 @@ fn fr_106_a_file_that_is_read_again_unchanged_keeps_its_id_and_a_changed_one_doe
     assert_eq!(ids(), [uuid7(1), uuid7(3)], "a copy is a file of its own");
     index(4, "/records/iso.pdf", 2);
     assert_eq!(ids(), [uuid7(3), uuid7(4)]);
+}
+
+/// The notes on a file cost a walk over all its text, and a search needs them for each file that it finds.
+#[test]
+fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again() {
+    let t = temp_store();
+    let index = |content: u8, text: &str| {
+        let digest = sha(content);
+        let headings = ["Annex: passports".to_owned()];
+        let file = SourceFile {
+            file_id: uuid7(1),
+            folder_id: uuid7(99),
+            path: Path::new("/records/team.pdf"),
+            sha256: &digest,
+            size: 1,
+            modified_at: ts("2027-02-01T10:00:00Z"),
+            margins: "Strictly confidential\n\nPage 1",
+        };
+        let texts = [text, "of the crew"];
+        let chunks =
+            texts.map(|text| NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: None });
+        t.store.index_file(&file, &chunks).unwrap();
+    };
+    let walked = std::cell::Cell::new(0);
+    let notes = || {
+        let add = |all: &mut Vec<String>, before: &str, text: &str| {
+            walked.set(walked.get() + 1);
+            all.push(format!("{before}|{text}"));
+        };
+        let files = t.store.file_notes(&[uuid7(1), uuid7(2)].into(), add).unwrap();
+        files.into_values().map(|file| (file.names, file.notes)).collect::<Vec<_>>()
+    };
+    let expected = |text: &str| {
+        let heading = "|Annex: passports";
+        let [first, second] = [format!("Annex: passports\n|{text}"), format!("Annex: passports\n{text}|of the crew")];
+        let walk = ["|Strictly confidential", "|Page 1", heading, &first, heading, &second];
+        vec![(["team.pdf".to_owned()].into(), walk.map(str::to_owned).to_vec())]
+    };
+    index(1, "The names");
+    assert_eq!(notes(), expected("The names"), "a file that is not in the index is left out");
+    assert_eq!((notes(), walked.get()), (expected("The names"), 6));
+    index(1, "The names and the birthdays");
+    assert_eq!(notes(), expected("The names and the birthdays"), "a better reader finds more in the same file");
+    index(2, "The birthdays");
+    assert_eq!(notes(), expected("The birthdays"));
+
+    index(3, "A scan without text");
+    let read_again = std::cell::Cell::new(false);
+    let add = |_: &mut Vec<String>, _: &str, _: &str| {
+        if !read_again.replace(true) {
+            index(3, "The passports");
+        }
+    };
+    t.store.file_notes(&[uuid7(1)].into(), add).unwrap();
+    assert_eq!(notes(), expected("The passports"), "notes on the text before are not those of the text now");
+}
+
+#[test]
+fn fr_16_what_may_be_used_again_and_its_audit_entry_are_saved_together_or_not_at_all() {
+    let t = temp_store();
+    let allowed = || t.store.reuse_allowed(&[sha(1), sha(2)].into()).unwrap();
+    t.store.allow_reuse(&sha(1), Some("told"), entry(1)).unwrap();
+    assert_eq!(allowed(), [(sha(1), "told".to_owned())].into());
+    t.store.allow_reuse(&sha(1), Some("told more"), entry(2)).unwrap();
+    assert_eq!(allowed(), [(sha(1), "told more".to_owned())].into());
+    t.store.allow_reuse(&sha(1), None, entry(3)).unwrap();
+    assert_eq!(allowed(), BTreeMap::new());
+    assert_eq!(t.store.records().unwrap().len(), 3);
+
+    t.store.allow_reuse(&sha(1), Some("told"), entry(4)).unwrap();
+    t.store.wipe_heritage_index().unwrap();
+    assert_eq!(allowed(), BTreeMap::new(), "a wiped index keeps nothing about its files");
+
+    raw(&t.path)
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    t.store.allow_reuse(&sha(2), Some("told"), entry(5)).unwrap_err();
+    assert_eq!(allowed(), BTreeMap::new());
 }
 
 #[test]

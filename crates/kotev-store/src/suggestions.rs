@@ -2,15 +2,15 @@
 //!
 //! SQLite trigger `t08_accept_needs_source` enforces rule C-09 directly at the database layer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::{KeyId, ReqId, SuggestionId, WorkpackId};
+use kotev_domain::ids::{KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{LeadInput, NonEmptyText, PageNo};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use crate::{Store, audit, db, encoding_error};
 
@@ -136,8 +136,9 @@ impl Store {
             for ((src_ref, page), SourceMeta { title, doc_date, stale, passages, offered_by }) in unique_sources {
                 let passage = (!passages.is_empty()).then(|| passages.join("\n\n"));
                 tx.execute(
-                    "INSERT INTO suggestion_source (suggestion_id, source_ref, page, doc_date, stale, title, passage, offered_by)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO suggestion_source
+                        (suggestion_id, source_ref, page, doc_date, stale, title, passage, offered_by, content)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT sha256 FROM source_file WHERE file_id = ?2))",
                     params![
                         id,
                         src_ref,
@@ -153,6 +154,29 @@ impl Store {
             }
             audit::append(&tx, self.digest.as_ref(), change)?;
             tx.commit().map_err(db("commit saving suggestion"))
+        })
+    }
+
+    /// For each of `files` that a suggestion cites and that is no longer in the index, one with the same content that
+    /// is: the file was moved, renamed or saved again, or there is a copy of it.
+    pub fn moved_sources(&self, files: &BTreeSet<Uuid7>) -> PortResult<BTreeMap<Uuid7, Uuid7>> {
+        let failed = || db("look for a file that was moved");
+        self.with_read_conn(|conn| {
+            let mut find = conn
+                .prepare_cached(
+                    "SELECT f.file_id FROM suggestion_source ss JOIN source_file f ON f.sha256 = ss.content
+                     WHERE ss.source_ref = ?1 AND NOT EXISTS (SELECT 1 FROM source_file WHERE file_id = ?1)
+                     ORDER BY f.file_id LIMIT 1",
+                )
+                .map_err(failed())?;
+            let mut moved = BTreeMap::new();
+            for file in files {
+                let now = find.query_row([file.to_string()], |row| row.get::<_, String>(0)).optional();
+                if let Some(now) = now.map_err(failed())? {
+                    moved.insert(*file, now.parse().map_err(|_| corrupt())?);
+                }
+            }
+            Ok(moved)
         })
     }
 

@@ -65,6 +65,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 28 | `0028_how_a_requirement_counts.sql` | Drops trigger T-03; `readiness_line` takes the score 0.25, the new reasons, and whether the line is a gate and needs a document; both snapshot tables keep the number of the formula and six counts, and `tender_readiness_snapshot` also what moved the score (ADR-0082) |
 | 29 | `0029_the_index_forgets.sql` | Deletes the text of files that are locked now, and writes the word index anew without the words of files that left it (ADR-0084) |
 | 30 | `0030_what_the_recovery_kit_attested.sql` | Adds `attested_event`, the events that a recovery kit attested (ADR-0091) |
+| 31 | `0031_what_a_search_warns_of.sql` | `reuse_allowed`, the flagged files that a person on this PC allowed to be used again; adds `organisation_names.clients`, the names of other clients; clears `source_file.privacy_flags`, which now keeps what the rules found in a file; adds `offered_passages.held`, the IDs of the offers that the Authority does not get, and `suggestion_source.content`, the hash that finds a source again after it was moved (ADR-0092) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -133,9 +134,9 @@ Nothing in these tables is synced.
 | Table | Key | Holds |
 |---|---|---|
 | `audit_event` | `seq` | The hash-chained audit log (C-14). Append-only. |
-| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09), each source with its file name, its passage and, for a passage from the Bid Manager, who offered it |
+| `suggestion`, `suggestion_source` | `suggestion_id`; `suggestion_id`, `source_ref`, `page` | Final Polish suggestions on the Authority's PC (C-09), each source with its file name, its passage, the hash of its content and, for a passage from the Bid Manager, who offered it |
 | `suggestion_decision` | `decision_no` | Each decision on a suggestion as it was made: who, when, why, and which draft of the lead counted (ADR-0075). A decision that is taken back stays |
-| `offered_passages` | `tender_id`, `device_id` | The passages that a Bid Manager's PC offers to the Authority, as one JSON list with the time it was written and the Authority's PC that it was last written for (`FR-110`, ADR-0078). They are on that PC and on the Authority's. A shred deletes them |
+| `offered_passages` | `tender_id`, `device_id` | The passages that a Bid Manager's PC offers to the Authority, as one JSON list with the time it was written, the IDs of the offers that are held back and the Authority's PC that it was last written for (`FR-110`, ADR-0078, ADR-0092). They are on that PC and on the Authority's. A shred deletes them |
 | `notification` | `notification_id`; unique `dedupe_key` | One reminder row per slot and generation: the deadline it was planned for, its status, and `claimed_at` exactly when it is being sent or `retry_at` exactly when it failed. No message text: the message is built from the tender at send time (C-12, ADR-0029) |
 | `reminder_log` | `attempt_id`; unique (`notification_id`, `attempt_no`) | One row per send attempt: its time, the late flag, the route, standby `device_id`, and a provider reference or a fixed error text. Never the message or the address. The Authority PC and the named standby PC also publish those external attempts, signed, into the shared Work Pack folder |
 | `staged_trigger` | `trigger_id` | The copies of a reminder placed outside the app. A tick records each ntfy sequence ID and calendar UID, and a moved deadline withdraws them (`e_02_a_staged_copy_is_recorded_and_withdrawn_when_the_row_is_cancelled`) |
@@ -145,6 +146,7 @@ Nothing in these tables is synced.
 | `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event |
 | `heritage_folder` | `folder_path` | Local read-only folder allow/exclude rules (`FR-10`, `UC-03`) — never leaves this PC |
 | `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`), purged per tender on shred after rolling numeric counts into `dept_roi_rollup` |
+| `reuse_allowed` | `sha256` | The files with a privacy flag that a person on this PC allowed to be used again, by content, with the flags that they were told of (`FR-16`, ADR-0092). A wipe of the index deletes it |
 | `tender_readiness_snapshot` | `snapshot_id` | Per-tender persisted readiness trend snapshots appended when overall score, band, or open gates change |
 | `tender_analytics_stamp` | `tender_id` | When the tender was GO for the first time (`first_go_at`) |
 | `evaluator_scorecard` | `tender_label` | Imported blind evaluator scorecards (`FR-100`, CSV/JSON, zero tender prose or paths) |
@@ -153,7 +155,7 @@ Nothing in these tables is synced.
 | `audit_checkpoint` | `id` = 1 | Incremental `O(Δ)` audit chain verification checkpoint (`last_seq`, `last_hash`, `verified_at`) |
 | `dept_roi_rollup` | (`quarter`, `department`) | Shred-surviving numeric quarterly ROI counters (`useful_forgotten`, `useful_known`, `not_useful`, `tender_count`); surfaced only when `tender_count >= 5` (NIST SP 800-226) |
 | `org_policy` | `id` = 1 | The organisation policy as JSON, including the standby PC the Authority named |
-| `organisation_names` | `id` = 1 | The newest names of the organisation that this PC took in, with the PC that signed them and their number (ADR-0071) |
+| `organisation_names` | `id` = 1 | The newest names of the organisation and of other clients that this PC took in, with the PC that signed them and their number (ADR-0071, ADR-0092) |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
 | `content_key` | `workpack_id`, `epoch` | The 32-byte content key of each tender and key epoch this PC holds. `Store` implements `kotev_crypto::KeyVault` over it. No rowid, so a key is in one b-tree only. |
 | `pinned_directory` | `id` = 1 | The one Authority key this PC trusts, the organisation ID, the highest directory serial accepted and that signed directory (ADR-0015, ADR-0016). `Store` implements `kotev_crypto::enrolment::PinStore` over it. |

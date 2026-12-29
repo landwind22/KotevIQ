@@ -8,16 +8,18 @@
 
 use std::collections::BTreeSet;
 
+use kotev_domain::ids::Uuid7;
 use kotev_domain::policy::{OrgPolicy, OwnershipRule};
 use kotev_domain::time::PlainDate;
 
 use crate::fusion::Fused;
 use crate::privacy::PrivacyFlag;
+use crate::text::{has_any, words};
 use crate::validity::{ValidityFlag, validity_flags};
 
 /// A file in this PC's index. Local only: it is never synced, and its path stays in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FileId(pub i64);
+pub struct FileId(pub Uuid7);
 
 /// Document types a Heritage Map shows (FR-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,6 +32,21 @@ pub enum DocType {
     Cv,
     HsePolicy,
     Other,
+}
+
+/// The words by which the name of a file states one of the types that a rule treats in its own way, in English and
+/// French.
+const TYPE_WORDS: &[(DocType, &[&str])] = &[
+    (DocType::Certificate, &["certificate", "certificates", "certificat", "certificats", "attestation"]),
+    (DocType::Contract, &["contract", "contracts", "contrat", "contrats"]),
+];
+
+impl DocType {
+    /// The type that the name of a file states, or `Other`.
+    pub fn named_by(file_name: &str) -> Self {
+        let words = words(file_name);
+        TYPE_WORDS.iter().find(|(_, phrases)| has_any(&words, phrases)).map_or(Self::Other, |(doc_type, _)| *doc_type)
+    }
 }
 
 /// Whether a document belongs to the organisation: issued by it or to it, or naming it (FR-106).

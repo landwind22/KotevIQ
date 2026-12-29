@@ -432,6 +432,35 @@ describe("Section workspace", () => {
     await expectNoAxeViolations();
   });
 
+  it("fr_16_a_file_that_is_held_back_offers_no_attachment_and_the_refusal_names_the_reason", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    for (const section of world.desk.sections) if (section.section_id === ids.section.hse) section.status = "published";
+    recomputeWorldReadiness(world);
+    const hit = world.heritageCorpus.hse.find((one) => one.title.startsWith("Renewed ISO 45001"));
+    if (!hit) throw new Error("fixture changed");
+    await renderApp({ world });
+    const heritage = within(await screen.findByRole("region", { name: "Search past bids" }));
+    await user.type(heritage.getByLabelText(/Search past bids/), "ISO 45001");
+    await user.click(heritage.getByRole("button", { name: "Search" }));
+    const row = within((await heritage.findByText(hit.title)).closest("li") as HTMLElement);
+    // The Authority entered the names of the organisation after the search.
+    const warnings = { flags: ["past_client_material"], other_clients: ["Okpai Power"] };
+    Object.assign(hit, { ...warnings, is_held: true, is_file_held: true });
+    await user.click(row.getByRole("button", { name: "Attach to requirement" }));
+    expect(await heritage.findByText(/^This file was not attached, because KotevIQ holds it back/)).toBeTruthy();
+    await user.click(heritage.getByRole("button", { name: "Search" }));
+    expect(await row.findByText("Material of another client")).toBeTruthy();
+    expect(row.getByText("Names another client: Okpai Power")).toBeTruthy();
+    expect(row.queryByRole("button", { name: "Attach to requirement" })).toBeNull();
+
+    // A list of references names clients, and whoever attaches it means to show them.
+    Object.assign(hit, { flags: [], is_file_held: false });
+    await user.click(heritage.getByRole("button", { name: "Search" }));
+    expect(await row.findByText(/Its file can still be evidence/)).toBeTruthy();
+    expect(row.getByRole("button", { name: "Attach to requirement" })).toBeTruthy();
+  });
+
   it("fr_105_rates_heritage_matches_useful_forgotten_useful_known_and_not_useful", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });

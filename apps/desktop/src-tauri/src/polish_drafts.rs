@@ -8,7 +8,7 @@ use std::time::Duration;
 use kotev_app::ports::{Embedder, LocalPolicy as _};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::{KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
-use kotev_domain::names::same_name;
+use kotev_domain::names::{Key, can_mean};
 use kotev_domain::policy::DatedFact;
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Origin;
@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 use crate::analytics::TelemetryGenerator;
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
-use crate::passages::Passages;
+use crate::offers::Withheld;
 use crate::views::{FinalPolishView, clause_stands, polish_round};
 
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -45,6 +45,19 @@ pub struct SuggestionDraftView {
     /// The files that would have been used if they named the organisation. One of them may be an own file with a
     /// better proof, whatever came of the draft.
     pub left_out: BTreeSet<String>,
+    /// The own files that would have been used if somebody had allowed it. They hold personal or confidential details,
+    /// or another client's material.
+    pub held_back: BTreeSet<String>,
+    /// The offered passages, by the name of their file, that would have been used if the Bid Manager had allowed them.
+    pub held_offers: BTreeSet<String>,
+}
+
+/// The files that a draft does without, by name.
+#[derive(Debug, Default)]
+struct WithoutFiles {
+    of_others: BTreeSet<String>,
+    held_back: BTreeSet<String>,
+    held_offers: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -140,7 +153,7 @@ impl App {
         let model = self.generator_client(DRAFT_TIMEOUT).ok_or(UNAVAILABLE)?;
         let (state, requirement) = self.wants_a_suggestion(tender_id, req_id)?;
         let elsewhere = self.known_tenders(tender_id, &state)?;
-        let (candidates, left_out) = self.proofs(tender_id, &state, &requirement, &elsewhere.documents)?;
+        let (candidates, without) = self.proofs(tender_id, &state, &requirement, &elsewhere)?;
         let request = PolishRequest {
             req_id,
             round: polish_round(&state),
@@ -148,7 +161,7 @@ impl App {
             anchor: &anchor_of(&requirement)?,
             candidates: &candidates,
             draft: &self.draft_texts(tender_id, &state)?.texts.join("\n"),
-            other_clients: &elsewhere.other_buyers,
+            other_clients: &elsewhere.other_clients,
             policy: &self.store.org_policy()?,
             today: state.today(self.clock.now()),
         };
@@ -165,7 +178,13 @@ impl App {
                 self.save_suggestion(tender_id, &suggestion)?;
                 DraftOutcome::Suggested { suggestion_id: suggestion.suggestion_id }
             }
-            Ok(Polished::Gap(gap)) if gap.reason == GapReason::NoProvenContent && !left_out.is_empty() => {
+            Ok(Polished::Gap(gap)) if gap.reason == GapReason::NoProvenContent && !without.held_back.is_empty() => {
+                DraftOutcome::Gap { reason: "only_held_files", findings: Vec::new() }
+            }
+            Ok(Polished::Gap(gap)) if gap.reason == GapReason::NoProvenContent && !without.held_offers.is_empty() => {
+                DraftOutcome::Gap { reason: "only_held_offers", findings: Vec::new() }
+            }
+            Ok(Polished::Gap(gap)) if gap.reason == GapReason::NoProvenContent && !without.of_others.is_empty() => {
                 DraftOutcome::Gap { reason: "only_files_of_others", findings: Vec::new() }
             }
             Ok(Polished::Gap(gap)) => gap.reason.into(),
@@ -173,7 +192,8 @@ impl App {
             Err(PolishError::Generator(_)) => return Err(UNAVAILABLE),
             Err(PolishError::Domain(_)) => return Err(INVALID),
         };
-        Ok(SuggestionDraftView { polish: self.final_polish(tender_id)?, outcome, left_out })
+        let WithoutFiles { of_others: left_out, held_back, held_offers } = without;
+        Ok(SuggestionDraftView { polish: self.final_polish(tender_id)?, outcome, left_out, held_back, held_offers })
     }
 
     /// Takes back what the Authority decided on a suggestion, which then waits for a decision again.
@@ -287,66 +307,85 @@ impl App {
         tender_id: WorkpackId,
         state: &TenderState,
     ) -> Result<KnownTenders, CommandError> {
-        let mut known = KnownTenders { documents: document_hashes(state), other_buyers: Vec::new() };
         let buyer = state.tender.as_ref().and_then(|t| t.buyer.as_deref());
+        let is_other = |name: &String| buyer.is_none_or(|ours| !can_mean(name, ours));
+        let clients: Vec<String> = self.store.organisation_names()?.map_or_default(|signed| signed.clients).into();
+        let other_clients = clients.into_iter().filter(is_other).collect();
+        let mut known = KnownTenders { documents: document_hashes(state), other_clients };
         for other in self.workpacks()?.into_iter().filter(|id| *id != tender_id) {
             // One tender that cannot be read stops the work on no other.
             let Ok(view) = self.service.view(other) else { continue };
             known.documents.extend(document_hashes(&view.state));
             let name = view.state.tender.and_then(|t| t.buyer).filter(|name| !name.trim().is_empty());
-            known.other_buyers.extend(name.filter(|name| buyer.is_none_or(|ours| !same_name(ours, name))));
+            // Kept beside a name with other letters or another apostrophe, because a text is searched for each.
+            let is_new = |name: &String| !known.other_clients.iter().any(|had| Key::of(had) == Key::of(name));
+            let name = name.filter(|name| is_other(name) && is_new(name));
+            known.other_clients.extend(name);
         }
         Ok(known)
     }
 
     /// The best passages of the organisation's own files on this PC, and the names of the files that would have
-    /// given one but do not name the organisation (FR-106). A tender says what a bidder must hold, which proves
-    /// nothing about this one, so the documents of every tender that this PC knows are left out too.
+    /// given one but do not name the organisation (FR-106) or wait for somebody to allow them (FR-16). A tender says
+    /// what a bidder must hold, which proves nothing about this one, so the documents of every tender that this PC
+    /// knows are left out too.
     fn own_passages(
         &self,
         query: &str,
-        tenders: &BTreeSet<Sha256Hex>,
-    ) -> Result<(Vec<IndexedChunk>, BTreeSet<String>), CommandError> {
+        tenders: &KnownTenders,
+    ) -> Result<(Vec<IndexedChunk>, WithoutFiles), CommandError> {
         let embedder = self.embedder_client();
         let by_meaning =
             embedder.as_ref().and_then(|client| self.find_passages(Some(client as &dyn Embedder), query, tenders).ok());
-        let Passages { found, whose } = match by_meaning {
+        let mut passages = match by_meaning {
             Some(passages) => passages,
             None => self.find_passages(None, query, tenders)?,
         };
-        let (mut own, mut left_out) = (Vec::new(), BTreeSet::new());
-        for (_, chunk) in found.into_iter().filter(|(_, chunk)| !tenders.contains(&chunk.sha256)) {
+        let found = std::mem::take(&mut passages.found);
+        let (mut own, mut without) = (Vec::new(), WithoutFiles::default());
+        for (_, chunk) in found.into_iter().filter(|(_, chunk)| !tenders.documents.contains(&chunk.sha256)) {
             if own.len() == MAX_CANDIDATES {
                 break;
             }
-            if whose.may_prove(chunk.file_id) {
+            if passages.may_use(&chunk) {
                 own.push(chunk);
-            } else if whose.of(chunk.file_id) == Ownership::NotOurs {
-                left_out.insert(chunk.file_name);
+            } else if passages.whose.may_prove(chunk.file_id) {
+                without.held_back.insert(chunk.file_name);
+            } else if passages.whose.of(chunk.file_id) == Ownership::NotOurs {
+                without.of_others.insert(chunk.file_name);
             }
         }
-        Ok((own, left_out))
+        Ok((own, without))
     }
 
-    /// What a text for this requirement may rest on, and the names of the files that prove nothing about the
-    /// organisation. The passages that a Bid Manager offers for it come first: a person chose them.
+    /// What a text for this requirement may rest on, and the names of the files that it does without. The passages that
+    /// a Bid Manager offers for it come first: a person chose them.
     fn proofs(
         &self,
         tender_id: WorkpackId,
         state: &TenderState,
         requirement: &Requirement,
-        tenders: &BTreeSet<Sha256Hex>,
-    ) -> Result<(Vec<Candidate>, BTreeSet<String>), CommandError> {
+        tenders: &KnownTenders,
+    ) -> Result<(Vec<Candidate>, WithoutFiles), CommandError> {
         let whose = self.whose_offers(tender_id, state)?;
         let (offered, no_proof): (Vec<_>, Vec<_>) = self
             .offered_for(tender_id, state, requirement.req_id)?
             .into_iter()
             .partition(|(_, offer)| whose.may_prove(offer.offer_id));
-        let (mut own, mut left_out) = self.own_passages(requirement.quote.as_str(), tenders)?;
-        left_out.extend(no_proof.into_iter().map(|(_, offer)| offer.title.as_str().to_owned()));
+        let withheld = self.withheld(offered.iter().map(|(_, offer)| offer), &tenders.other_clients)?;
+        let (mut own, mut without) = self.own_passages(requirement.quote.as_str(), tenders)?;
+        for (_, offer) in &offered {
+            let names = match withheld.get(&offer.offer_id) {
+                None => continue,
+                Some(Withheld::HeldHere) => &mut without.held_back,
+                Some(Withheld::NamesClient) => &mut without.held_offers,
+            };
+            names.insert(offer.title.as_str().to_owned());
+        }
+        without.of_others.extend(no_proof.into_iter().map(|(_, offer)| offer.title.as_str().to_owned()));
         let is_among = |had: &[Candidate], text: &str| had.iter().any(|one| one.text.trim() == text.trim());
         let mut candidates = Vec::new();
-        for (by, offer) in offered {
+        for (by, offer) in offered.into_iter().filter(|(_, offer)| !withheld.contains_key(&offer.offer_id)) {
             // Two people may offer the same passage.
             if !is_among(&candidates, offer.passage.as_str()) {
                 candidates.push(offered_candidate(by, offer)?);
@@ -362,7 +401,7 @@ impl App {
             }
         }
         candidates.truncate(MAX_CANDIDATES);
-        Ok((candidates, left_out))
+        Ok((candidates, without))
     }
 
     /// Whether every file that these come from is in the index as it was, and every offered passage still offered. A
@@ -399,11 +438,13 @@ fn candidate(passage: &IndexedChunk) -> Result<Candidate, CommandError> {
     })
 }
 
-/// What the tenders on this PC say that a suggestion must not repeat.
+/// What the tenders on this PC and the names that the Authority entered say about other clients.
+#[derive(Default)]
 pub(crate) struct KnownTenders {
     pub documents: BTreeSet<Sha256Hex>,
-    /// The confidentiality check looks for these. It knows no client that never had a tender on this PC.
-    other_buyers: Vec<String>,
+    /// The names that no text for this tender may say, and that hold a passage back. A client that never had a tender on
+    /// this PC and that the Authority did not enter is not among them.
+    pub other_clients: Vec<String>,
 }
 
 fn document_hashes(state: &TenderState) -> BTreeSet<Sha256Hex> {

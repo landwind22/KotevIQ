@@ -208,7 +208,7 @@ fn fr_110_only_a_passage_that_can_prove_something_is_offered_and_only_until_the_
     };
     assert_eq!(refused(tender, req_id), ErrorCode::Refused);
 
-    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     pass(bid_manager);
     let hits = bid_manager.heritage_search(wp, "ISO 9001 certificate quality").unwrap().hits;
     let others = hits.iter().find(|hit| hit.title.as_str() == "partner.txt").unwrap();
@@ -260,7 +260,7 @@ fn sealed_list(team: &Team, wp: WorkpackId, named: DeviceId, signer: &DeviceIden
         fields.push(rest);
         Framed::new(label, &fields)
     };
-    let plain = serde_json::to_vec(offers).unwrap();
+    let plain = serde_json::to_vec(&json!({ "offers": offers, "held": [] })).unwrap();
     let for_the_tender = seal_object_chunked(&plain, &key, &entropy).unwrap().bytes;
     let sealed =
         seal_bytes(&authority, &framed("KotevIQ/offered-passages/v1", &[]), &for_the_tender, &entropy).unwrap();
@@ -357,7 +357,7 @@ fn fr_110_whose_document_it_is_follows_the_names_of_the_organisation() {
     offer(&team, wp, req_id, WORDS).unwrap();
     assert_eq!(whose(authority), [("unknown", true)]);
 
-    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     assert_eq!(whose(authority), [("unknown", false)], "nobody has looked for the name in the document yet");
     pass(bid_manager);
     for app in [bid_manager, authority] {
@@ -367,13 +367,13 @@ fn fr_110_whose_document_it_is_follows_the_names_of_the_organisation() {
     pass(bid_manager);
     assert_eq!(std::fs::read(file(&team)).unwrap(), written, "nothing changed, so nothing is written");
 
-    authority.set_organisation_names_view(vec!["Gannet Offshore".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Gannet Offshore".to_owned()], Vec::new()).unwrap();
     assert_eq!(whose(authority), [("unknown", false)], "the document was searched for the names before");
     pass(bid_manager);
     assert_eq!(whose(authority), [("unknown", false)]);
     // A person who looks for the document again has it back in the index, and it is searched then.
     bid_manager.wipe_heritage_index().unwrap();
-    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     pass(bid_manager);
     assert_eq!(whose(authority), [("unknown", false)]);
     index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &[]);
@@ -381,7 +381,7 @@ fn fr_110_whose_document_it_is_follows_the_names_of_the_organisation() {
     assert_eq!(whose(authority), [("ours", true)]);
     // Once more out of the index, the document does not keep an answer for names that were taken back.
     bid_manager.wipe_heritage_index().unwrap();
-    authority.set_organisation_names_view(vec!["Gannet Offshore".to_owned()]).unwrap();
+    authority.set_organisation_names_view(vec!["Gannet Offshore".to_owned()], Vec::new()).unwrap();
     pass(bid_manager);
     for app in [bid_manager, authority] {
         assert_eq!(whose(app), [("unknown", false)]);
@@ -393,7 +393,7 @@ fn fr_110_whose_document_it_is_follows_the_names_of_the_organisation() {
 fn fr_110_a_new_name_that_could_not_be_written_is_written_on_a_later_pass() {
     let (team, wp, req_id) = scene();
     offer(&team, wp, req_id, WORDS).unwrap();
-    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     let place = file(&team);
     std::fs::remove_file(&place).unwrap();
     std::fs::create_dir(&place).unwrap();
@@ -413,7 +413,7 @@ fn fr_110_the_same_words_from_a_better_document_take_the_place_of_the_first_offe
     std::fs::remove_file(folder.join("iso-45001.txt")).unwrap();
     index_files(&team.bid_manager, &folder, &[("draft.txt", words)]);
     let first = offer(&team, wp, req_id, WORDS).unwrap().offers.remove(0);
-    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     pass(bid_manager);
 
     // A page of its own holds the name, so the passage has the same words.

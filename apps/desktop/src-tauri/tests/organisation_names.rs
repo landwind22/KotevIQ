@@ -25,7 +25,7 @@ use serde_json::json;
 const FILE: &str = "organisation-names.json";
 
 fn enter(pc: &Pc, names: &[&str]) {
-    pc.app().set_organisation_names_view(names.iter().map(|name| (*name).to_owned()).collect()).unwrap();
+    pc.app().set_organisation_names_view(names.iter().map(|name| (*name).to_owned()).collect(), Vec::new()).unwrap();
 }
 
 fn known(pc: &Pc) -> Vec<String> {
@@ -159,10 +159,32 @@ fn fr_106_a_thick_file_of_others_does_not_push_the_own_ones_off_the_list() {
     assert_eq!(found(), (21, "own.txt".to_owned()));
 }
 
+/// Both lists are one signed file, so they arrive together. A name in both would make every own file one of a client.
+#[test]
+fn fr_34_the_names_of_other_clients_reach_every_pc_and_none_of_them_is_an_own_one() {
+    let team = Team::enrolled();
+    let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let enter =
+        |names: &[&str], clients: &[&str]| team.authority.app().set_organisation_names_view(list(names), list(clients));
+    enter(&["Kestrel Marine Ltd"], &["Okpai Power", " okpai  power plc"]).unwrap();
+    pass(&team.authority);
+    for pc in team.pcs() {
+        pass(pc);
+        let view = pc.app().organisation_names_view().unwrap();
+        assert_eq!((view.names, view.clients), (list(&["Kestrel Marine Ltd"]), list(&["Okpai Power"])));
+    }
+    for clients in [&["KESTREL MARINE"][..], &["Ltd"]] {
+        assert_eq!(enter(&["Kestrel Marine Ltd"], clients).unwrap_err().code, ErrorCode::Invalid, "{clients:?}");
+    }
+    let refused = team.bid_manager.app().set_organisation_names_view(Vec::new(), list(&["Saipem"]));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NotAllowed);
+}
+
 #[test]
 fn fr_106_only_the_authority_changes_the_names_and_only_to_ones_that_say_something() {
     let team = Team::enrolled();
-    let change = |pc: &Pc, name: &str| pc.app().set_organisation_names_view(vec![name.to_owned()]).unwrap_err().code;
+    let change =
+        |pc: &Pc, name: &str| pc.app().set_organisation_names_view(vec![name.to_owned()], Vec::new()).unwrap_err().code;
     enter(&team.authority, &[" Kestrel  Marine Ltd ", "", "KESTREL MARINE"]);
     assert_eq!(change(&team.bid_manager, "Saipem"), ErrorCode::NotAllowed);
     assert_eq!(change(&team.hse_lead, "Saipem"), ErrorCode::NotAllowed);
@@ -211,8 +233,9 @@ fn sealed_names(devices: &[DevicePublic], named: DeviceId, signer: &DeviceIdenti
         .iter()
         .map(|device| {
             let fields: [&[u8]; 3] = [&id, &serial, &bytes(device.device_id)];
-            let purpose = Framed::new("KotevIQ/organisation-names/v1", &fields);
-            let text = seal_bytes(device, &purpose, br#"["Saipem"]"#, &SeededEntropy::new(77)).unwrap();
+            let purpose = Framed::new("KotevIQ/organisation-names/v2", &fields);
+            let text =
+                seal_bytes(device, &purpose, br#"{"names":["Saipem"],"clients":[]}"#, &SeededEntropy::new(77)).unwrap();
             (device.device_id, text)
         })
         .collect();
@@ -221,7 +244,7 @@ fn sealed_names(devices: &[DevicePublic], named: DeviceId, signer: &DeviceIdenti
     for (device, text) in &entries {
         parts.extend([&device[..], text.as_bytes()]);
     }
-    let signature = signer.sign(&Framed::new("KotevIQ/organisation-names/signature/v1", &parts));
+    let signature = signer.sign(&Framed::new("KotevIQ/organisation-names/signature/v2", &parts));
     json!({ "signer_device_id": named, "serial": NEWER, "sealed": sealed, "signature": signature }).to_string()
 }
 

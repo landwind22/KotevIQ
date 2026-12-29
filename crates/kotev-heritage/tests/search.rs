@@ -10,7 +10,7 @@ use kotev_heritage::{
     ChunkView, DocType, FileId, Fused, Hold, Match, Ownership, PolicyVersion, PrivacyFlag, RRF_K, Reuse, SourceFile,
     ValidityFlag, fuse, hybrid_search, rank, superseded_policies, validity_flags,
 };
-use kotev_testkit::fixtures::date;
+use kotev_testkit::fixtures::{date, id};
 
 fn hits(rowids: &[i64]) -> Vec<IndexHit> {
     rowids.iter().zip(1..).map(|(rowid, rank)| IndexHit { chunk_rowid: *rowid, rank }).collect()
@@ -101,9 +101,13 @@ fn uc_04_an_embedder_failure_is_reported_not_hidden() {
     assert_eq!(hybrid_search(&index(), Some(&empty), "q", 5).unwrap_err().kind, PortErrorKind::Invalid);
 }
 
-fn file(id: i64, ownership: Ownership, proven: bool) -> SourceFile {
+fn fid(n: u64) -> FileId {
+    FileId(id(n))
+}
+
+fn file(n: u64, ownership: Ownership, proven: bool) -> SourceFile {
     SourceFile {
-        file_id: FileId(id),
+        file_id: fid(n),
         doc_type: DocType::Other,
         doc_date: Some(date("2026-06-01")),
         expires_on: None,
@@ -136,8 +140,12 @@ fn fr_14_and_fr_106_proven_first_then_ours_then_search_order_and_not_ours_is_sho
     let fused = fuse(&hits(&[1, 2, 3, 4, 99]), &[]);
     let map = ranked(&files, &fused, &OrgPolicy::default());
 
-    assert_eq!(map.iter().map(|m| m.file_id.0).collect::<Vec<_>>(), [3, 2, 4, 1], "row 99 has no file and is left out");
-    let not_ours: Vec<i64> = map.iter().filter(|m| m.ownership == Ownership::NotOurs).map(|m| m.file_id.0).collect();
+    assert_eq!(
+        map.iter().map(|m| m.chunk_rowid).collect::<Vec<_>>(),
+        [3, 2, 4, 1],
+        "row 99 has no file and is left out"
+    );
+    let not_ours: Vec<i64> = map.iter().filter(|m| m.ownership == Ownership::NotOurs).map(|m| m.chunk_rowid).collect();
     assert_eq!(not_ours, [3, 1], "documents that are not ours are shown and labelled");
     assert!(map.iter().filter(|m| m.ownership == Ownership::NotOurs).all(|m| m.holds.contains(&Hold::NotOurs)));
 }
@@ -147,7 +155,7 @@ fn fr_106_with_all_equal_ownership_only_the_proven_set_reorders() {
     let files = BTreeMap::from([(1, file(1, Ownership::NotOurs, false)), (2, file(2, Ownership::Ours, false))]);
     let policy = OrgPolicy { ownership_rule: OwnershipRule::AllEqual, ..OrgPolicy::default() };
     let map = ranked(&files, &fuse(&hits(&[1, 2]), &[]), &policy);
-    assert_eq!(map.iter().map(|m| m.file_id.0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(map.iter().map(|m| m.chunk_rowid).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(map[0].reuse(&BTreeSet::new()), Reuse::Allowed);
 }
 
@@ -244,12 +252,12 @@ fn fr_92_a_price_or_certificate_of_unknown_date_is_flagged_whatever_the_limit() 
 #[test]
 fn fr_13_an_older_policy_with_the_same_title_is_superseded() {
     let versions = [
-        PolicyVersion { file_id: FileId(1), title: "HSE Policy", doc_date: date("2023-01-01") },
-        PolicyVersion { file_id: FileId(2), title: "hse policy.", doc_date: date("2025-01-01") },
-        PolicyVersion { file_id: FileId(3), title: "Drug and Alcohol Policy", doc_date: date("2020-01-01") },
-        PolicyVersion { file_id: FileId(4), title: "", doc_date: date("2019-01-01") },
+        PolicyVersion { file_id: fid(1), title: "HSE Policy", doc_date: date("2023-01-01") },
+        PolicyVersion { file_id: fid(2), title: "hse policy.", doc_date: date("2025-01-01") },
+        PolicyVersion { file_id: fid(3), title: "Drug and Alcohol Policy", doc_date: date("2020-01-01") },
+        PolicyVersion { file_id: fid(4), title: "", doc_date: date("2019-01-01") },
     ];
-    assert_eq!(superseded_policies(&versions), BTreeSet::from([FileId(1)]));
+    assert_eq!(superseded_policies(&versions), BTreeSet::from([fid(1)]));
     let mut old = file(1, Ownership::Ours, false);
     old.superseded = true;
     assert_eq!(flags(&old, "policy", &OrgPolicy::default()), [ValidityFlag::SupersededPolicy]);

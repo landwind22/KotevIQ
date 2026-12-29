@@ -68,7 +68,9 @@ asked it to. The sample data hid that. The settings would not have worked either
   a certificate that the files do not hold, one of the other wordings named two that they do. The Authority
   has to compare the text with what the tender asks.
 - Bad: the confidentiality check knows email addresses and the buyers of the other tenders on this PC. It
-  cannot know a client that never had a tender here. The screen says so (G-30).
+  cannot know a client that never had a tender here. Since
+  [ADR-0092](ADR-0092-a-search-warns-of-a-file-before-its-words-are-used-again-and-a-person-lifts-the-warning.md)
+  the Authority can list such clients, and the check knows those too.
 - Bad: the rules for dates read English words such as "valid until" and "expiry". They refuse a text when in
   doubt, so a good certificate can be refused too, and an unusual wording can still hide a last day.
 - Bad: a tender that this PC cannot open is skipped, so its buyer is not looked for and its documents can be

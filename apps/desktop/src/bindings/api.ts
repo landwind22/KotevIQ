@@ -75,6 +75,7 @@ import {
   type ReleaseRule,
   type ReqId,
   type RequirementStatus,
+  Reuse,
   SectionDraft,
   type SectionId,
   SectionOwners,
@@ -293,6 +294,13 @@ export interface Api {
     status: RequirementStatus;
     reason: string;
   }): Promise<OperationsOverview>;
+  /** Allows a file with the warnings that the person was shown, or holds it back again. */
+  allowReuse(args: {
+    contentHash: Sha256Hex;
+    flags: Reuse["allowed"]["flags"];
+    clients: string[];
+    isAllowed: boolean;
+  }): Promise<Reuse>;
   rateHeritageMatch(args: {
     tenderId: TenderId;
     sectionId: SectionId;
@@ -439,7 +447,7 @@ export interface Api {
   withAuthorityVisible(): Promise<AuthorityStatus>;
   setWithAuthorityVisible(args: { visible: boolean }): Promise<AuthorityStatus>;
   organisationNames(): Promise<OrganisationNames>;
-  setOrganisationNames(args: { names: string[] }): Promise<OrganisationNames>;
+  setOrganisationNames(args: { names: string[]; clients: string[] }): Promise<OrganisationNames>;
   draftWinThemes(args: { tenderId: TenderId }): Promise<WinDraft>;
   layoutCheck(args: { tenderId: TenderId }): Promise<LayoutCheck>;
   installedLibrary(): Promise<LibraryInstall>;
@@ -568,6 +576,7 @@ export function createApi(raw: Transport): Api {
     raiseDoubt: (args) => call(transport, AuthorityDesk, "raise_doubt", args),
     settleDoubt: (args) => call(transport, AuthorityDesk, "settle_doubt", args),
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
+    allowReuse: (args) => call(transport, Reuse, "allow_reuse", args),
     rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
     importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),
     importEvalReport: (args) => call(transport, PilotMetrics, "import_eval_report", args),

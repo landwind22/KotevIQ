@@ -53,8 +53,8 @@ export function PastBidSearch({ tenderId }: { tenderId: TenderId }) {
       {hits && hits.length > 0 && (
         <ul aria-label={t("operations.pastBids.found")} className="flex flex-col gap-2">
           {hits.map((hit) => (
-            <HeritageHitRow key={hit.hit_id} hit={hit}>
-              {isBidManager && <OfferPassage tenderId={tenderId} hit={hit} />}
+            <HeritageHitRow key={hit.hit_id} tenderId={tenderId} hit={hit}>
+              {isBidManager && !hit.is_held && <OfferPassage tenderId={tenderId} hit={hit} />}
             </HeritageHitRow>
           ))}
         </ul>

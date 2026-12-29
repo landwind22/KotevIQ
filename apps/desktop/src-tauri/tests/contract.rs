@@ -35,7 +35,7 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/fixtures").join(format!("{name}.json"))
 }
 
-const ERROR_CODES: [ErrorCode; 29] = [
+const ERROR_CODES: [ErrorCode; 30] = [
     ErrorCode::NotEnrolled,
     ErrorCode::NotAllowed,
     ErrorCode::NotFound,
@@ -65,6 +65,7 @@ const ERROR_CODES: [ErrorCode; 29] = [
     ErrorCode::FileNotOpened,
     ErrorCode::FileTypeNotRead,
     ErrorCode::AlreadyAdded,
+    ErrorCode::HeldBack,
 ];
 
 fn pretty(view: &impl Serialize) -> String {
@@ -162,7 +163,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     ]);
     // The certificate names nobody, so nobody could accept it once the organisation has names.
     authority.decide_suggestion(tender_id(), id(910), true, "The draft leaves the date of expiry open").unwrap();
-    let names = authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    let names = authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     views.push(("organisation_names", pretty(&names)));
     make_ready(&team, workpack_id);
     authority.release_bid(tender_id()).unwrap();
@@ -194,7 +195,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
 fn offered_passages() -> String {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
-    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()]).unwrap();
+    team.authority.app().set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
     team.sync_all();
     let certificate = [("iso-45001.txt", "ISO 45001 certificate HS-4471 of Kestrel Marine, issued by Bureau Veritas.")];
     index_files(&team.bid_manager, &team.root.path().join("bid-manager"), &certificate);

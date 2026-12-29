@@ -63,19 +63,48 @@ const STATE_LOOK: Record<Suggestion["state"], ChipLook> = {
   clause_replaced: { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" },
   found_wrong: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
   source_not_ours: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
+  source_held_back: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
+  offer_held_back: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
+  names_other_client: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
   source_gone: { icon: BlockedIcon, className: "text-nogo bg-nogo-wash border-nogo" },
 };
 
+/** Why a suggestion that passed its checks cannot be accepted any more. */
+const WHY_BLOCKED = {
+  source_not_ours: "polish.sourceNotOurs",
+  source_held_back: "polish.sourceHeldBack",
+  offer_held_back: "polish.offerHeldBack",
+  names_other_client: "polish.namesOtherClient",
+  source_gone: "polish.sourceGone",
+} as const;
+
+const isBlocked = (state: Suggestion["state"]): state is keyof typeof WHY_BLOCKED => state in WHY_BLOCKED;
+
 function blockedReason(t: TFunction, item: Suggestion): string {
-  if (item.state === "source_not_ours") return t("polish.sourceNotOurs");
-  if (item.state === "source_gone") return t("polish.sourceGone");
+  if (isBlocked(item.state)) return t(WHY_BLOCKED[item.state]);
   return item.refusal_reason ?? t("polish.noSources");
 }
 
-const BLOCKED = new Set<Suggestion["state"]>(["source_not_ours", "source_gone", "found_wrong"]);
+/** The bid is not released with an accepted text while one of these holds of it. */
+const HOLDS_THE_RELEASE = new Set<Suggestion["lost_proof"]>([
+  "source_held_back",
+  "offer_held_back",
+  "names_other_client",
+]);
+
+/** What a decision came to, and that the sources of an accepted text prove nothing any more. */
+function StateChips({ item }: { item: Suggestion }) {
+  const { t } = useTranslation();
+  const states = item.lost_proof === null ? [item.state] : [item.state, item.lost_proof];
+  return states.map((state) => (
+    <Chip key={state} wrap look={STATE_LOOK[state]}>
+      {t(`polish.state.${state}`)}
+    </Chip>
+  ));
+}
 
 /** The queue filter that shows a suggestion. One whose source is no proof is blocked too. */
-const filterOf = (item: Suggestion) => (BLOCKED.has(item.state) ? "failed_checks" : item.state);
+const filterOf = ({ state }: Suggestion) => (isBlocked(state) || state === "found_wrong" ? "failed_checks" : state);
 
 /** Why nobody can decide on a suggestion any more, whatever becomes of the bid. */
 function whyOver(state: Suggestion["state"]) {
@@ -143,12 +172,14 @@ function ChecksMatrix({ item, unreadDrafts }: { item: Suggestion; unreadDrafts: 
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const keys = ["freshness", "confidentiality", "consistency", "coverage"] as const;
+  // The check ran on the draft, and the client was entered since.
+  const namesAClient = [item.state, item.lost_proof].includes("names_other_client");
   return (
     <div className="flex flex-col gap-2">
       <h3 className="font-semibold text-sm">{t("polish.checksTitle")}</h3>
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {keys.map((key) => {
-          const ok = item.checks?.[key] === true;
+          const ok = item.checks?.[key] === true && !(key === "confidentiality" && namesAClient);
           return (
             <div
               key={key}
@@ -294,9 +325,7 @@ function SuggestionInspector({
               <AiDraftIcon />
               {t("polish.aiBadge")}
             </span>
-            <Chip wrap look={STATE_LOOK[item.state]}>
-              {t(`polish.state.${item.state}`)}
-            </Chip>
+            <StateChips item={item} />
             <span className="text-ink-2 text-xs">{t(`department.${item.department}`)}</span>
           </div>
           <h3 className="font-semibold text-base leading-[1.35]">{item.anchor}</h3>
@@ -337,6 +366,13 @@ function SuggestionInspector({
           (!acceptable && !locked && !released ? t("polish.blockedNotice", { reason: blockedReason(t, item) }) : null)
         }
       />
+
+      {item.lost_proof !== null && (
+        <p className="flex max-w-[var(--prose-measure)] items-start gap-2 font-medium text-nogo text-sm">
+          <BlockedIcon />
+          {t(`polish.lostProof.${item.lost_proof}`)}
+        </p>
+      )}
 
       {item.decided && (
         <div className="flex max-w-[var(--prose-measure)] flex-col gap-1 text-sm">
@@ -436,6 +472,42 @@ function Standing({ polish }: { polish: FinalPolish }) {
   return <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{text}</p>;
 }
 
+function whyNotReleased(error: Error) {
+  switch (error instanceof CoreRefusal ? error.code : null) {
+    case "unavailable":
+      return "polish.releaseUnavailable";
+    case "refused":
+    case "held_back":
+      return "polish.releaseRefused";
+    case "invalid":
+      return "polish.releaseTooLong";
+    default:
+      return "polish.releaseFailed";
+  }
+}
+
+/** The accepted texts that the bid cannot be released with. */
+function HoldsTheRelease({
+  why,
+  texts,
+}: {
+  why: "polish.releaseUnexplained" | "polish.releaseHeldBack";
+  texts: readonly Suggestion[];
+}) {
+  const { t, i18n } = useTranslation();
+  if (texts.length === 0) return null;
+  const clauses = formatNames(
+    texts.map((s) => s.clause_ref ?? "?"),
+    asLanguage(i18n.language),
+  );
+  return (
+    <p className="flex max-w-[var(--prose-measure)] items-start gap-2 font-medium text-nogo text-sm">
+      <BlockedIcon />
+      {t(why, { count: texts.length, clauses })}
+    </p>
+  );
+}
+
 function ReleaseBar({
   polish,
   desk,
@@ -456,13 +528,9 @@ function ReleaseBar({
   const approved =
     !sentBack &&
     (polish.tender_status === "approved" || polish.tender_status === "submitted" || polish.bid_pack !== null);
-  const code = error instanceof CoreRefusal ? error.code : null;
-  let failureMessage = error === null ? null : t("polish.releaseFailed");
-  if (code === "unavailable") failureMessage = t("polish.releaseUnavailable");
-  if (code === "refused") failureMessage = t("polish.releaseRefused");
-  if (code === "invalid") failureMessage = t("polish.releaseTooLong");
   // Accepted in a version of the app that did not ask why. The core releases no text without a reason.
   const unexplained = polish.suggestions.filter((s) => s.state === "accepted" && !s.decided?.reason);
+  const heldBack = polish.suggestions.filter((s) => HOLDS_THE_RELEASE.has(s.lost_proof));
   /** The bid pack will not hold these. */
   const withoutDraft = desk.sections.filter((s) => s.versions.length === 0).map((s) => s.department);
 
@@ -477,7 +545,7 @@ function ReleaseBar({
           })}
           confirmLabel={t("polish.releaseConfirmButton")}
           onConfirm={onRelease}
-          disabled={approved || !polish.ready || unexplained.length > 0 || busy}
+          disabled={approved || !polish.ready || unexplained.length + heldBack.length > 0 || busy}
         >
           <LockIcon />
           {t("polish.releaseButton")}
@@ -504,18 +572,8 @@ function ReleaseBar({
           {t("polish.releaseNotInTender", { names: formatNames(polish.not_in_tender, lng) })}
         </p>
       )}
-      {!approved && unexplained.length > 0 && (
-        <p className="flex max-w-[var(--prose-measure)] items-start gap-2 font-medium text-nogo text-sm">
-          <BlockedIcon />
-          {t("polish.releaseUnexplained", {
-            count: unexplained.length,
-            clauses: formatNames(
-              unexplained.map((s) => s.clause_ref ?? "?"),
-              lng,
-            ),
-          })}
-        </p>
-      )}
+      {!approved && <HoldsTheRelease why="polish.releaseUnexplained" texts={unexplained} />}
+      {!approved && <HoldsTheRelease why="polish.releaseHeldBack" texts={heldBack} />}
       {!approved && withoutDraft.length > 0 && (
         <p className="max-w-[var(--prose-measure)] text-sm">
           {t("polish.releaseWithoutDraft", {
@@ -526,7 +584,7 @@ function ReleaseBar({
           })}
         </p>
       )}
-      <InlineAlert message={failureMessage} />
+      <InlineAlert message={error === null ? null : t(whyNotReleased(error))} />
     </Panel>
   );
 }
@@ -799,9 +857,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Chip wrap look={STATE_LOOK[item.state]}>
-                          {t(`polish.state.${item.state}`)}
-                        </Chip>
+                        <StateChips item={item} />
                         {item.origin === "external" && (
                           <span className="inline-flex items-center gap-1 rounded-sm border border-ext bg-ext-wash px-1.5 py-0.5 font-semibold text-ext text-xs">
                             <ExternalIcon />

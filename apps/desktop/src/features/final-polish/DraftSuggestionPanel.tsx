@@ -31,6 +31,9 @@ const USABLE = new Set<FinalPolish["suggestions"][number]["state"]>([
   "accepted",
   "passed_checks",
   "source_not_ours",
+  "source_held_back",
+  "offer_held_back",
+  "names_other_client",
   "source_gone",
 ]);
 
@@ -51,6 +54,22 @@ function Findings({ findings }: { findings: readonly Finding[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+function FilesNotUsed({ why, names }: { why: string; names: readonly string[] }) {
+  if (names.length === 0) return null;
+  return (
+    <div className="max-w-[var(--prose-measure)] text-sm">
+      <p>{why}</p>
+      <ul className="list-disc pl-5">
+        {names.map((name) => (
+          <li key={name} className="break-words">
+            {name}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -95,6 +114,8 @@ export function DraftSuggestionPanel({
       error: state.error,
       outcome: (state.data as SuggestionDraft | undefined)?.outcome,
       leftOut: (state.data as SuggestionDraft | undefined)?.left_out ?? [],
+      heldBack: (state.data as SuggestionDraft | undefined)?.held_back ?? [],
+      heldOffers: (state.data as SuggestionDraft | undefined)?.held_offers ?? [],
       wanted: state.variables as Requirement | undefined,
     }),
   }).at(-1);
@@ -177,17 +198,12 @@ export function DraftSuggestionPanel({
         <Button onClick={() => onShow(ready.suggestion_id)}>{t("polish.draft.show")}</Button>
       )}
       {!running && last?.outcome?.result === "gap" && <Gap gap={last.outcome} tenderId={tenderId} />}
-      {!running && last !== undefined && last.leftOut.length > 0 && (
-        <div className="max-w-[var(--prose-measure)] text-sm">
-          <p>{t("polish.draft.leftOut")}</p>
-          <ul className="list-disc pl-5">
-            {last.leftOut.map((name) => (
-              <li key={name} className="break-words">
-                {name}
-              </li>
-            ))}
-          </ul>
-        </div>
+      {!running && last !== undefined && (
+        <>
+          <FilesNotUsed why={t("polish.draft.leftOut")} names={last.leftOut} />
+          <FilesNotUsed why={t("polish.draft.heldBack")} names={last.heldBack} />
+          <FilesNotUsed why={t("polish.draft.heldOffers")} names={last.heldOffers} />
+        </>
       )}
       <InlineAlert message={last?.error ? failureText(t, last.error) : null} />
     </Panel>

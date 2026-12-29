@@ -17,7 +17,8 @@
       "may_prove": false,
       "note": "The latest certificate",
       "by_person": "Bid Manager",
-      "offered_at": 1801476000000
+      "offered_at": 1801476000000,
+      "withheld": null
     }
   ]
 }
