@@ -14,12 +14,12 @@ use kotev_domain::event::{
     EventBody, OutcomeRecorded, RequirementsExtracted, ShredReason, Superseded, TenderShredRequested,
 };
 use kotev_domain::ids::VersionId;
-use kotev_domain::readiness::{Band, READINESS_MODEL, ScoreChange};
+use kotev_domain::readiness::{READINESS_MODEL, ScoreChange};
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{DocKind, LeadDraft, LeadInput, Outcome, PageNo, RequirementStatus, Supersession};
 use kotev_store::{
-    AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StepKind, Store, StoredEvalRun, StoredEvaluatorScorecard,
-    SuggestionDecision, SuggestionStep,
+    AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StepKind, Store, StoredEvalRun, SuggestionDecision,
+    SuggestionStep,
 };
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
@@ -133,21 +133,8 @@ fn ai_telemetry_ring_summarizes_percentiles_and_prunes_above_cap() {
 }
 
 #[test]
-fn fr_100_scorecards_and_eval_run_ledger_round_trip() {
+fn fr_100_the_eval_run_ledger_round_trips() {
     let t = temp_store();
-    let card = StoredEvaluatorScorecard {
-        scorecard_id: id(101),
-        tender_label: "Pilot Tender 01".into(),
-        rail_basis_points: 9_920,
-        rail_band: Band::Go,
-        blind_evaluator_basis_points: 9_880,
-        blind_evaluator_band: Band::Intermediate,
-        gates_matched: true,
-        imported_at: ts("2027-02-15T12:00:00Z"),
-    };
-    t.store.save_evaluator_scorecard(&card).unwrap();
-    assert_eq!(t.store.evaluator_scorecards().unwrap(), vec![card]);
-
     let run = StoredEvalRun {
         run_id: id(102),
         fixture_id: "t01-t03 smoke".into(),

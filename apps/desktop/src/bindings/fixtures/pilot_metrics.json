@@ -1,17 +1,16 @@
 {
   "dataset_kind": "synthetic",
-  "dataset_note": "No live pilot ratings or blind evaluator scorecards recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance.",
+  "dataset_note": "No live pilot ratings or scores of blind tests recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance.",
   "useful_forgotten": [],
   "dept_roi_rollups": [],
   "suppressed_roi_cohorts": 0,
-  "evaluator_agreement": [],
-  "evaluator_summary": {
-    "tender_count": 0,
-    "mean_abs_delta_bp": 0,
-    "signed_bias_bp": 0,
-    "gates_matched_count": 0,
-    "cohens_kappa_thousandths": null
+  "blind_test": {
+    "state": "not_released",
+    "agreed_gap_bp": null,
+    "scored": [],
+    "has_packs": false
   },
+  "blind_scores": [],
   "benchmark_runs": [
     {
       "fixture_id": "t01-t03 synthetic golden suite",

@@ -1,5 +1,5 @@
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ExportFormat, PilotMetrics, TenderId } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
@@ -10,17 +10,15 @@ import {
   formatHundredths,
   formatPercent,
   formatPlainDate,
-  formatSignedDeltaBp,
   type Language,
 } from "../../shared/i18n/format";
-import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
-import { Field, SelectInput, TextArea } from "../../shared/ui/field";
-import { AlertIcon, BlockedIcon, GoIcon, LockIcon, NoGoIcon } from "../../shared/ui/icons";
+import { AlertIcon, BlockedIcon, GoIcon, LockIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
+import { BlindTest } from "./BlindTest";
 import { ImportEvalReport } from "./ImportEvalReport";
 
 function downloadBundle(filename: string, mime: string, content: string) {
@@ -188,154 +186,6 @@ function UsefulForgottenSection({ metrics, lng }: { metrics: PilotMetrics; lng: 
           })}
         </tbody>
       </DataTable>
-    </Panel>
-  );
-}
-
-function EvaluatorAgreementSection({
-  tenderId,
-  metrics,
-  lng,
-}: {
-  tenderId: TenderId;
-  metrics: PilotMetrics;
-  lng: Language;
-}) {
-  const { t } = useTranslation();
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const [format, setFormat] = useState<ExportFormat>("csv");
-  const [payload, setPayload] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const importMutation = useMutation({
-    mutationFn: () => api.importEvaluatorScorecards({ format, payload }),
-    onSuccess: (res) => {
-      setErrorMsg(null);
-      setPayload("");
-      setNotice(
-        t("pilot.importSuccess", {
-          imported: formatCount(res.imported, lng),
-          total: formatCount(res.total_scorecards, lng),
-        }),
-      );
-      void queryClient.invalidateQueries({ queryKey: ["pilot-metrics", tenderId] });
-    },
-    onError: () => {
-      setNotice(null);
-      setErrorMsg(t("pilot.importFailed"));
-    },
-  });
-
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (payload.trim()) importMutation.mutate();
-  };
-
-  const s = metrics.evaluator_summary;
-  const kappaDisplay =
-    s.cohens_kappa_thousandths !== null
-      ? formatFixed(s.cohens_kappa_thousandths / 1000, 3, lng)
-      : t("pilot.notApplicable");
-
-  return (
-    <Panel title={t("pilot.agreementTitle")}>
-      {s.tender_count > 0 && (
-        <p className="border border-rule bg-paper px-3 py-2 font-mono text-ink text-xs">
-          {t("pilot.agreementSummary", {
-            n: formatCount(s.tender_count, lng),
-            mae: formatPercent(s.mean_abs_delta_bp, lng),
-            bias: formatSignedDeltaBp(s.signed_bias_bp, lng),
-            gates: formatCount(s.gates_matched_count, lng),
-            kappa: kappaDisplay,
-          })}
-        </p>
-      )}
-      {metrics.evaluator_agreement.length > 0 && (
-        <DataTable caption={t("pilot.agreementTitle")}>
-          <thead className="border-rule-strong border-b text-ink-2">
-            <tr>
-              <th scope="col" className={TH_CLASS}>
-                {t("pilot.colTender")}
-              </th>
-              <th scope="col" className={TH_CLASS}>
-                {t("pilot.colRail")}
-              </th>
-              <th scope="col" className={TH_CLASS}>
-                {t("pilot.colBlind")}
-              </th>
-              <th scope="col" className={`${TH_CLASS} text-right`}>
-                {t("pilot.colDelta")}
-              </th>
-              <th scope="col" className={TH_CLASS}>
-                {t("pilot.colGatesMatch")}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {metrics.evaluator_agreement.map((row) => (
-              <tr key={row.tender_label} className="border-rule border-b align-top">
-                <th scope="row" className={ROW_TH_CLASS}>
-                  {row.tender_label}
-                </th>
-                <td className={TD_CLASS}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold">{formatPercent(row.rail_basis_points, lng)}</span>
-                    <VerdictChip score={{ basis_points: row.rail_basis_points, band: row.rail_band }} blocked={false} />
-                  </div>
-                </td>
-                <td className={TD_CLASS}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold">{formatPercent(row.blind_evaluator_basis_points, lng)}</span>
-                    <VerdictChip
-                      score={{ basis_points: row.blind_evaluator_basis_points, band: row.blind_evaluator_band }}
-                      blocked={false}
-                    />
-                  </div>
-                </td>
-                <td className={`${TD_CLASS} text-right font-mono text-xs`}>{formatSignedDeltaBp(row.delta_bp, lng)}</td>
-                <td className={TD_CLASS}>
-                  <Chip
-                    wrap
-                    look={
-                      row.gates_matched
-                        ? { icon: GoIcon, className: "text-go bg-go-wash border-go" }
-                        : { icon: NoGoIcon, className: "text-nogo bg-nogo-wash border-nogo" }
-                    }
-                  >
-                    {row.gates_matched ? t("pilot.gatesAgreed") : t("pilot.gatesDisagreed")}
-                  </Chip>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </DataTable>
-      )}
-      <form onSubmit={submit} className="flex flex-col gap-3 border-rule border-t pt-3">
-        <h3 className="font-semibold text-sm">{t("pilot.importScorecardsTitle")}</h3>
-        <div className="flex flex-wrap items-end gap-3">
-          <Field label={t("pilot.importFormatLabel")}>
-            <SelectInput value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
-              <option value="csv">CSV</option>
-              <option value="json">JSON</option>
-            </SelectInput>
-          </Field>
-          <Button type="submit" disabled={importMutation.isPending || payload.trim().length === 0}>
-            {t("pilot.importSubmit")}
-          </Button>
-        </div>
-        <Field label={t("pilot.importPayloadLabel")}>
-          <TextArea
-            rows={2}
-            value={payload}
-            onChange={(e) => setPayload(e.target.value)}
-            placeholder={t("pilot.importPayloadPlaceholder")}
-          />
-        </Field>
-        <StatusRegion tone="go" message={notice} />
-        <InlineAlert message={errorMsg} />
-      </form>
     </Panel>
   );
 }
@@ -549,7 +399,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
         )}
       </Panel>
 
-      <EvaluatorAgreementSection tenderId={tenderId} metrics={metrics} lng={lng} />
+      <BlindTest tenderId={tenderId} metrics={metrics} lng={lng} />
       <OperationalAndTelemetrySection metrics={metrics} lng={lng} />
 
       <Panel title={t("pilot.benchTitle")}>

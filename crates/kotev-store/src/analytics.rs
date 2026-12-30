@@ -36,18 +36,6 @@ pub struct TenderReadinessPoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredEvaluatorScorecard {
-    pub scorecard_id: Uuid7,
-    pub tender_label: String,
-    pub rail_basis_points: u16,
-    pub rail_band: Band,
-    pub blind_evaluator_basis_points: u16,
-    pub blind_evaluator_band: Band,
-    pub gates_matched: bool,
-    pub imported_at: UtcMillis,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvalRun {
     pub run_id: Uuid7,
     pub fixture_id: String,
@@ -170,14 +158,6 @@ fn parse_band(raw: &str) -> PortResult<Band> {
     }
 }
 
-const fn band_str(band: Band) -> &'static str {
-    match band {
-        Band::Go => "go",
-        Band::Intermediate => "intermediate",
-        Band::NoGo => "no_go",
-    }
-}
-
 fn u32_of(value: i64, field: &'static str) -> PortResult<u32> {
     u32::try_from(value).map_err(|_| corrupt(field))
 }
@@ -259,78 +239,6 @@ impl Store {
                     counts: counts.map(|c| serde_json::from_str(&c).map_err(|_| corrupt("counts"))).transpose()?,
                     change,
                     computed_at: UtcMillis::new(computed_at).map_err(|_| corrupt("computed_at"))?,
-                });
-            }
-            Ok(out)
-        })
-    }
-
-    pub fn save_evaluator_scorecard(&self, card: &StoredEvaluatorScorecard) -> PortResult<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO evaluator_scorecard (
-                    scorecard_id, tender_label, rail_basis_points, rail_band,
-                    blind_evaluator_basis_points, blind_evaluator_band, gates_matched, imported_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT (tender_label) DO UPDATE SET
-                    rail_basis_points = excluded.rail_basis_points,
-                    rail_band = excluded.rail_band,
-                    blind_evaluator_basis_points = excluded.blind_evaluator_basis_points,
-                    blind_evaluator_band = excluded.blind_evaluator_band,
-                    gates_matched = excluded.gates_matched,
-                    imported_at = excluded.imported_at",
-                params![
-                    card.scorecard_id.to_string(),
-                    card.tender_label,
-                    i64::from(card.rail_basis_points),
-                    band_str(card.rail_band),
-                    i64::from(card.blind_evaluator_basis_points),
-                    band_str(card.blind_evaluator_band),
-                    i64::from(card.gates_matched),
-                    card.imported_at.get(),
-                ],
-            )
-            .map_err(db("save an evaluator scorecard"))?;
-            Ok(())
-        })
-    }
-
-    pub fn evaluator_scorecards(&self) -> PortResult<Vec<StoredEvaluatorScorecard>> {
-        self.with_read_conn(|conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT scorecard_id, tender_label, rail_basis_points, rail_band,
-                            blind_evaluator_basis_points, blind_evaluator_band, gates_matched, imported_at
-                     FROM evaluator_scorecard ORDER BY imported_at DESC, tender_label ASC",
-                )
-                .map_err(db("read evaluator scorecards"))?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, i64>(6)?,
-                        row.get::<_, i64>(7)?,
-                    ))
-                })
-                .map_err(db("read evaluator scorecards"))?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (sid, label, rail_bp, rail_band, blind_bp, blind_band, gates, imported) =
-                    row.map_err(db("read an evaluator scorecard"))?;
-                out.push(StoredEvaluatorScorecard {
-                    scorecard_id: sid.parse().map_err(|_| corrupt("scorecard_id"))?,
-                    tender_label: label,
-                    rail_basis_points: u16_of(rail_bp, "rail_basis_points")?,
-                    rail_band: parse_band(&rail_band)?,
-                    blind_evaluator_basis_points: u16_of(blind_bp, "blind_evaluator_basis_points")?,
-                    blind_evaluator_band: parse_band(&blind_band)?,
-                    gates_matched: gates != 0,
-                    imported_at: UtcMillis::new(imported).map_err(|_| corrupt("imported_at"))?,
                 });
             }
             Ok(out)

@@ -19,6 +19,7 @@ pub mod app_lock;
 pub mod bid_control;
 pub mod bid_pack;
 pub mod bid_rules;
+pub mod blind_test;
 pub mod ceremonies;
 pub mod change_trace;
 pub mod diagnostics;

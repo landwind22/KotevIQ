@@ -40,12 +40,12 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::analytics::{
-    AiModelTelemetryView, AutomationHygieneView, DeptRoiRollupView, EvaluatorAgreementSummaryView,
-    OperationalAnalyticsView, approx_tokens, build_evaluator_summary,
+    AiModelTelemetryView, AutomationHygieneView, DeptRoiRollupView, OperationalAnalyticsView, approx_tokens,
 };
 use crate::app::{App, SyncReport};
 use crate::bid_pack::BidPackView;
 use crate::bid_rules::{BidRulesView, not_in_tender};
+use crate::blind_test::{BlindScoreView, BlindTestView};
 use crate::change_trace::{LeadInputView, can_carry};
 use crate::error::{CommandError, ErrorCode};
 use crate::library::LibraryPassageView;
@@ -495,17 +495,6 @@ pub struct DepartmentUsefulView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EvaluatorAgreementView {
-    pub tender_label: NonEmptyText,
-    pub rail_basis_points: u16,
-    pub rail_band: Band,
-    pub blind_evaluator_basis_points: u16,
-    pub blind_evaluator_band: Band,
-    pub gates_matched: bool,
-    pub delta_bp: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BenchmarkRunView {
     pub fixture_id: NonEmptyText,
     pub dataset_kind: &'static str,
@@ -540,8 +529,8 @@ pub struct PilotMetricsView {
     pub useful_forgotten: Vec<DepartmentUsefulView>,
     pub dept_roi_rollups: Vec<DeptRoiRollupView>,
     pub suppressed_roi_cohorts: u32,
-    pub evaluator_agreement: Vec<EvaluatorAgreementView>,
-    pub evaluator_summary: EvaluatorAgreementSummaryView,
+    pub blind_test: BlindTestView,
+    pub blind_scores: Vec<BlindScoreView>,
     pub benchmark_runs: Vec<BenchmarkRunView>,
     pub models: Vec<ModelInventoryView>,
     pub ai_telemetry: Vec<AiModelTelemetryView>,
@@ -1281,13 +1270,13 @@ impl App {
         })
     }
 
-    /// Pilot metrics, FR-105 ratings, FR-100 evaluator agreement, k-anonymous ROI rollups,
+    /// Pilot metrics, FR-105 ratings, FR-100 blind tests, k-anonymous ROI rollups,
     /// verified local AI model inventory, and operational telemetry.
     pub fn pilot_metrics(&self, tender_id: WorkpackId) -> Result<PilotMetricsView, CommandError> {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let _ = self.tender(tender_id)?;
+        let (_, state) = self.tender(tender_id)?;
         let ai_telemetry = self.build_ai_telemetry_views()?;
         let models = build_model_inventory(&ai_telemetry)?;
         let useful_forgotten = self
@@ -1306,33 +1295,19 @@ impl App {
             })
             .collect::<Vec<_>>();
         let (dept_roi_rollups, suppressed_roi_cohorts) = self.build_dept_roi_rollups()?;
-        let evaluator_agreement = self
-            .store
-            .evaluator_scorecards()?
-            .into_iter()
-            .map(|c| -> Result<EvaluatorAgreementView, CommandError> {
-                Ok(EvaluatorAgreementView {
-                    tender_label: non_empty(&c.tender_label)?,
-                    rail_basis_points: c.rail_basis_points,
-                    rail_band: c.rail_band,
-                    blind_evaluator_basis_points: c.blind_evaluator_basis_points,
-                    blind_evaluator_band: c.blind_evaluator_band,
-                    gates_matched: c.gates_matched,
-                    delta_bp: i32::from(c.rail_basis_points) - i32::from(c.blind_evaluator_basis_points),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let evaluator_summary = build_evaluator_summary(&evaluator_agreement);
+        let blind_test = self.blind_test_view(tender_id, &state)?;
+        let blind_scores: Vec<BlindScoreView> =
+            self.store.blind_scores()?.into_iter().map(BlindScoreView::from).collect();
         let benchmark_runs = build_benchmark_runs(self.store.eval_runs()?)?;
         let operational_analytics = self.build_operational_analytics_view(tender_id)?;
         let has_pilot_evidence = !useful_forgotten.is_empty()
-            || !evaluator_agreement.is_empty()
+            || !blind_scores.is_empty()
             || !dept_roi_rollups.is_empty()
             || benchmark_runs.iter().any(|r| r.dataset_kind == "pilot");
         let dataset_note = if has_pilot_evidence {
-            "Live pilot ratings, blind evaluator scorecards, or imported pilot benchmarks from this PC. Any benchmark row labelled Synthetic reflects golden test fixtures, never live bids."
+            "Live pilot ratings, scores of blind tests, or imported pilot benchmarks from this PC. Any benchmark row labelled Synthetic reflects golden test fixtures, never live bids."
         } else {
-            "No live pilot ratings or blind evaluator scorecards recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance."
+            "No live pilot ratings or scores of blind tests recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance."
         };
         Ok(PilotMetricsView {
             dataset_kind: if has_pilot_evidence { "pilot" } else { "synthetic" },
@@ -1340,8 +1315,8 @@ impl App {
             useful_forgotten,
             dept_roi_rollups,
             suppressed_roi_cohorts,
-            evaluator_agreement,
-            evaluator_summary,
+            blind_test,
+            blind_scores,
             benchmark_runs,
             models,
             ai_telemetry,

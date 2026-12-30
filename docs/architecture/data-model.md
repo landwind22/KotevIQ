@@ -67,6 +67,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 30 | `0030_what_the_recovery_kit_attested.sql` | Adds `attested_event`, the events that a recovery kit attested (ADR-0091) |
 | 31 | `0031_what_a_search_warns_of.sql` | `reuse_allowed`, the flagged files that a person on this PC allowed to be used again; adds `organisation_names.clients`, the names of other clients; clears `source_file.privacy_flags`, which now keeps what the rules found in a file; adds `chunk.goes_on`, whether the next passage goes on with the same paragraph; adds `offered_passages.held`, the IDs of the offers that the Authority does not get, and `suggestion_source.content`, the hash that finds a source again after it was moved (ADR-0092) |
 | 32 | `0032_the_library_is_searched.sql` | Drops `reference_library_source`; adds `library_source` and the word index `library_passage`, so a search can find the texts of the Reference Library (ADR-0093) |
+| 33 | `0033_the_blind_test.sql` | Drops `evaluator_scorecard`; adds `blind_pack` and `blind_score`, the blind test of a released bid (ADR-0094) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -151,7 +152,8 @@ Nothing in these tables is synced.
 | `library_source`, `library_passage` | `name`; none | The installed Reference Library (`FR-94`, ADR-0093): each source with its licence, rights, country, day of effect and whole text, and the passages of that text in an FTS5 table. A new library replaces every row. The index of past bids is in other tables, and a wipe of it leaves the library in place |
 | `tender_readiness_snapshot` | `snapshot_id` | Per-tender persisted readiness trend snapshots appended when overall score, band, or open gates change |
 | `tender_analytics_stamp` | `tender_id` | When the tender was GO for the first time (`first_go_at`) |
-| `evaluator_scorecard` | `tender_label` | Imported blind evaluator scorecards (`FR-100`, CSV/JSON, zero tender prose or paths) |
+| `blind_pack` | (`tender_id`, `round`, `evaluator`) | What each of the two evaluators of a release got: the code of the sheet, which version comes first, the accepted difference, and the requirement IDs with their weights (`FR-100`, ADR-0094). It never leaves this PC and goes with the tender |
+| `blind_score` | (`tender_id`, `round`, `evaluator`) | What an evaluator found, as numbers beside the title of the tender (`FR-100`, ADR-0094). It outlives the tender |
 | `eval_run_ledger` | `run_id` | Persisted `kotev-eval` run summaries with provenance (`synthetic` vs `pilot`) and calibration metrics (Brier, ECE, macro-F1) |
 | `ai_telemetry_ring` | `telemetry_id` | Bounded (2,000 rows) OTel GenAI `gen_ai.*` local inference/embedding ring buffer (zero prompts/prose) |
 | `audit_checkpoint` | `id` = 1 | Incremental `O(Δ)` audit chain verification checkpoint (`last_seq`, `last_hash`, `verified_at`) |

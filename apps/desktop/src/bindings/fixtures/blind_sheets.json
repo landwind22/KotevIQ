@@ -1,0 +1,16 @@
+[
+  {
+    "outcome": "recorded",
+    "evaluator": 1
+  },
+  {
+    "outcome": "not_ours"
+  },
+  {
+    "outcome": "unfinished",
+    "rows": [
+      3,
+      7
+    ]
+  }
+]

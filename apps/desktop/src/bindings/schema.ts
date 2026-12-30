@@ -1180,16 +1180,6 @@ const DepartmentUseful = z.strictObject({
   total_rated: z.int().min(0),
 });
 
-const EvaluatorAgreement = z.strictObject({
-  tender_label: NonEmptyText,
-  rail_basis_points: BasisPoints,
-  rail_band: Band,
-  blind_evaluator_basis_points: BasisPoints,
-  blind_evaluator_band: Band,
-  gates_matched: z.boolean(),
-  delta_bp: z.int(),
-});
-
 const DeptRoiRollup = z.strictObject({
   quarter: NonEmptyText,
   department: Department,
@@ -1197,14 +1187,6 @@ const DeptRoiRollup = z.strictObject({
   useful_known: z.int().min(0),
   useful_forgotten: z.int().min(0),
   not_useful: z.int().min(0),
-});
-
-const EvaluatorAgreementSummary = z.strictObject({
-  tender_count: z.int().min(0),
-  mean_abs_delta_bp: z.int().min(0),
-  signed_bias_bp: z.int(),
-  gates_matched_count: z.int().min(0),
-  cohens_kappa_thousandths: z.int().nullable(),
 });
 
 const BenchmarkRun = z.strictObject({
@@ -1297,14 +1279,45 @@ const OperationalAnalytics = z.strictObject({
   addendum_count: z.int().min(0),
 });
 
+const Evaluator = z.union([z.literal(1), z.literal(2)]);
+
+/** Whether the released bid can be scored, and how far its blind test got. */
+const BlindTest = z.strictObject({
+  state: z.enum(["not_released", "unchanged", "ready"]),
+  agreed_gap_bp: BasisPoints.nullable(),
+  scored: z.array(Evaluator),
+  /** Whether a sheet of this tender can come back, also from a round before this one. */
+  has_packs: z.boolean(),
+});
+
+const BlindScore = z.strictObject({
+  tender_id: TenderId,
+  title: NonEmptyText,
+  round: z.int().min(1),
+  evaluator: Evaluator,
+  original_bp: BasisPoints,
+  polished_bp: BasisPoints,
+  rail_bp: BasisPoints,
+  agreed_gap_bp: BasisPoints,
+  is_within_gap: z.boolean(),
+  no_answer_found: z.int().min(0),
+});
+
+/** What the app made of a score sheet that came back. */
+export const BlindSheet = z.discriminatedUnion("outcome", [
+  z.strictObject({ outcome: z.literal("recorded"), evaluator: Evaluator }),
+  z.strictObject({ outcome: z.literal("not_ours") }),
+  z.strictObject({ outcome: z.literal("unfinished"), rows: z.array(z.int().min(1)).min(1) }),
+]);
+
 export const PilotMetrics = z.strictObject({
   dataset_kind: z.enum(["synthetic", "pilot"]),
   dataset_note: NonEmptyText,
   useful_forgotten: z.array(DepartmentUseful),
   dept_roi_rollups: z.array(DeptRoiRollup),
   suppressed_roi_cohorts: z.int().min(0),
-  evaluator_agreement: z.array(EvaluatorAgreement),
-  evaluator_summary: EvaluatorAgreementSummary,
+  blind_test: BlindTest,
+  blind_scores: z.array(BlindScore),
   benchmark_runs: z.array(BenchmarkRun),
   models: z.array(ModelInventory),
   ai_telemetry: z.array(AiModelTelemetry),
@@ -1324,11 +1337,6 @@ export const MatchRatingAck = z.strictObject({
   department: Department,
   useful: z.boolean(),
   forgotten: z.boolean(),
-});
-
-export const ImportScorecardsResult = z.strictObject({
-  imported: z.int().min(0),
-  total_scorecards: z.int().min(0),
 });
 
 export const SignedAnalyticsBundle = z.strictObject({
@@ -1897,7 +1905,8 @@ export type ExportFormat = "csv" | "json";
 export type DatasetKind = "synthetic" | "pilot";
 export type Reuse = z.infer<typeof Reuse>;
 export type MatchRatingAck = z.infer<typeof MatchRatingAck>;
-export type ImportScorecardsResult = z.infer<typeof ImportScorecardsResult>;
+export type BlindSheet = z.infer<typeof BlindSheet>;
+export type Evaluator = z.infer<typeof Evaluator>;
 export type SignedAnalyticsBundle = z.infer<typeof SignedAnalyticsBundle>;
 
 export type ErrorCode = z.infer<typeof ErrorCode>;

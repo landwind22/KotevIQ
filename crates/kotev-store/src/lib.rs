@@ -16,6 +16,7 @@
 mod analytics;
 mod archive;
 mod audit;
+mod blind_test;
 mod index;
 mod jobs;
 mod keys;
@@ -44,10 +45,11 @@ use zeroize::Zeroizing;
 pub use analytics::{
     AiModelTelemetrySummary, AiTelemetryEvent, AutomationHygieneSummary, ChannelDeliveryMetric, DeptRoiRollup,
     JobQueueSummary, MIN_ROI_COHORT_TENDERS, OperationalAnalytics, PolishRoiSummary, RAPID_ACCEPT_THRESHOLD_MS,
-    ReminderSlaSummary, StoredEvalRun, StoredEvaluatorScorecard, TenderReadinessPoint,
+    ReminderSlaSummary, StoredEvalRun, TenderReadinessPoint,
 };
 pub use archive::{ProvenSetHandover, ProvenSetItem};
 pub use audit::AuditVerification;
+pub use blind_test::{BlindPack, BlindScore};
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, NotedFile, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};

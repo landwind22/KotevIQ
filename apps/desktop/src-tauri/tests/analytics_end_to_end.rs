@@ -1,6 +1,6 @@
-//! End-to-end integration tests for enterprise analytics, FR-105 match rating, FR-100 blind
-//! evaluator scorecard import (CSV & JSON), `kotev-eval` report ledger import, signed C-19-clean
-//! analytics bundle export, automation-bias hygiene, `Outcome::NoBid`, and overrun `hours_delta`.
+//! End-to-end integration tests for enterprise analytics, FR-105 match rating, `kotev-eval` report
+//! ledger import, signed C-19-clean analytics bundle export, automation-bias hygiene, `Outcome::NoBid`,
+//! and overrun `hours_delta`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
 mod common;
@@ -53,21 +53,6 @@ fn an_01_to_an_20_full_analytics_and_decision_support_pipeline() {
     assert_eq!(search.hits[0].rated_useful, Some(true));
     assert_eq!(search.hits[0].rated_forgotten, Some(true));
 
-    let csv = "tender_label,rail_basis_points,rail_band,blind_evaluator_basis_points,blind_evaluator_band,gates_matched\n\
-               Pilot-01,9920,go,9900,go,true\n\
-               Pilot-02,6500,intermediate,6400,intermediate,true\n";
-    assert_eq!(lead.import_evaluator_scorecards("csv", csv).unwrap_err().code, ErrorCode::NotAllowed);
-    assert_eq!(
-        authority.import_evaluator_scorecards("csv", "/bad/path,9900,go,9900,go,true\n").unwrap_err().code,
-        ErrorCode::Invalid
-    );
-    let csv_res = authority.import_evaluator_scorecards("csv", csv).unwrap();
-    assert_eq!((csv_res.imported, csv_res.total_scorecards), (2, 2));
-
-    let json_cards = r#"[{"tender_label":"Pilot-03","rail_basis_points":4500,"rail_band":"no_go","blind_evaluator_basis_points":4600,"blind_evaluator_band":"no_go","gates_matched":true}]"#;
-    let json_res = authority.import_evaluator_scorecards("json", json_cards).unwrap();
-    assert_eq!((json_res.imported, json_res.total_scorecards), (1, 3));
-
     let eval_json = r#"{
         "set": "smoke",
         "overall": {
@@ -91,9 +76,7 @@ fn an_01_to_an_20_full_analytics_and_decision_support_pipeline() {
             Some(9070),
         )
         .unwrap();
-    assert_eq!(pilot_view.dataset_kind, "pilot");
-    assert_eq!(pilot_view.evaluator_summary.tender_count, 3);
-    assert_eq!(pilot_view.evaluator_summary.cohens_kappa_thousandths, Some(1_000));
+    assert_eq!(pilot_view.dataset_kind, "synthetic", "a report on made-up tenders is no pilot");
     assert_eq!(pilot_view.benchmark_runs[0].dataset_kind, "synthetic");
     assert_eq!(pilot_view.benchmark_runs[0].brier_bp, Some(180));
     assert_eq!(pilot_view.benchmark_runs[0].macro_f1_bp, Some(9_840));

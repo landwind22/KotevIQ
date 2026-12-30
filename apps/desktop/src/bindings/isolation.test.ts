@@ -296,10 +296,8 @@ describe("the isolation hook", () => {
         cmd: "rate_heritage_match",
         payload: { tenderId, sectionId, contentHash: "b".repeat(64), useful: true, forgotten: true },
       },
-      {
-        cmd: "import_evaluator_scorecards",
-        payload: { format: "csv", payload: "Pilot-01,9900,go,9900,go,true" },
-      },
+      { cmd: "save_blind_pack", payload: { tenderId, evaluator: 2, agreedGapBp: 1_000, language: "fr" } },
+      { cmd: "read_blind_sheet", payload: { tenderId } },
       {
         cmd: "import_eval_report",
         payload: {
@@ -658,6 +656,10 @@ describe("the isolation hook", () => {
       { cmd: "publish_section_version", payload: { tenderId, sectionId, contentBase64: "not-base64!" } },
       { cmd: "download_section_version", payload: { tenderId, versionId: "/etc/passwd" } },
       { cmd: "save_bid_pack", payload: { tenderId, path: "/home/lead/bid.zip" } },
+      { cmd: "save_blind_pack", payload: { tenderId, evaluator: 3, agreedGapBp: 1_000, language: "fr" } },
+      { cmd: "save_blind_pack", payload: { tenderId, evaluator: 1, agreedGapBp: 0, language: "fr" } },
+      { cmd: "save_blind_pack", payload: { tenderId, evaluator: 1, agreedGapBp: 1_000, language: "de" } },
+      { cmd: "read_blind_sheet", payload: { tenderId, path: "/home/lead/sheet.csv" } },
       {
         cmd: "create_workpack",
         payload: { title: "   ", buyer: null, referenceNo: null, jurisdiction: null, owners: [] },

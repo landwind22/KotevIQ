@@ -26,6 +26,7 @@ use tauri_plugin_shell::process::CommandChild;
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt as _};
 
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, Platform, StartError};
+use crate::blind_test::PackLanguage;
 use crate::diagnostics::{Diagnostics, Event, command_name};
 use crate::doubts::Finding;
 use crate::error::{CommandError, ErrorCode};
@@ -486,6 +487,14 @@ fn parse_binding(value: &str) -> Result<Binding, CommandError> {
         "gate" => Ok(Binding::Gate),
         "required" => Ok(Binding::Required),
         "optional" => Ok(Binding::Optional),
+        _ => Err(INVALID),
+    }
+}
+
+fn parse_pack_language(value: &str) -> Result<PackLanguage, CommandError> {
+    match value {
+        "en" => Ok(PackLanguage::En),
+        "fr" => Ok(PackLanguage::Fr),
         _ => Err(INVALID),
     }
 }
@@ -1086,13 +1095,36 @@ async fn rate_heritage_match(
     on_core(core, move |app| app.rate_heritage_match(tender_id, section_id, content_hash, useful, forgotten)).await
 }
 
+/// Saves the pack of one evaluator (FR-100). The bytes and the path stay in Rust, as for the bid pack.
 #[tauri::command]
-async fn import_evaluator_scorecards(
+async fn save_blind_pack(
+    window: tauri::WebviewWindow,
     core: State<'_, Core>,
-    format: String,
-    payload: String,
+    tender_id: String,
+    evaluator: u8,
+    agreed_gap_bp: u16,
+    language: String,
 ) -> Result<WireReply, CommandError> {
-    on_core(core, move |app| app.import_evaluator_scorecards(&format, &payload)).await
+    let (tender_id, language) = (parse(&tender_id)?, parse_pack_language(&language)?);
+    let suggested = on_core(core.clone(), move |app| app.blind_pack_file_name(tender_id, evaluator)).await?;
+    let suggested = suggested.0.as_str().ok_or(INVALID)?.to_owned();
+    let Some(path) = pick_save_path(&window, "Save the pack of an evaluator", suggested)? else {
+        return Ok(WireReply(serde_json::Value::Null));
+    };
+    on_core(core, move |app| app.save_blind_pack(tender_id, evaluator, agreed_gap_bp, language, &path)).await
+}
+
+#[tauri::command]
+async fn read_blind_sheet(
+    window: tauri::WebviewWindow,
+    core: State<'_, Core>,
+    tender_id: String,
+) -> Result<WireReply, CommandError> {
+    let tender_id: WorkpackId = parse(&tender_id)?;
+    let Some(path) = pick_named_file(&window, "Choose a score sheet that came back", "Score sheet", &["csv"])? else {
+        return Ok(WireReply(serde_json::Value::Null));
+    };
+    on_core(core, move |app| app.read_blind_sheet(tender_id, &path)).await
 }
 
 #[tauri::command]
@@ -1805,7 +1837,8 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         settle_doubt,
         allow_reuse,
         rate_heritage_match,
-        import_evaluator_scorecards,
+        save_blind_pack,
+        read_blind_sheet,
         import_eval_report,
         export_analytics_bundle,
         mode_b_status,
@@ -2023,7 +2056,8 @@ mod tests {
             assert!(ts.contains(command), "{command}");
         }
         assert!(ts.contains("rate_heritage_match"));
-        assert!(ts.contains("import_evaluator_scorecards"));
+        assert!(ts.contains("save_blind_pack"));
+        assert!(ts.contains("read_blind_sheet"));
         assert!(ts.contains("import_eval_report"));
         assert!(ts.contains("export_analytics_bundle"));
         assert!(ts.contains("mode_b_status"));

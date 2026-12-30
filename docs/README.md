@@ -56,6 +56,7 @@ product cannot be installed and run end to end.
 - [How to read the nightly report](runbooks/read-the-nightly-report.md), for the vendor.
 - [How to pin a model](runbooks/pin-a-model.md) so the app will load it.
 - [How to change a key holder's role](runbooks/change-a-key-holders-role.md).
+- [How to score a released bid blind](runbooks/score-a-bid-blind.md), to see whether Final Polish made it better.
 - [How to delete a tender early](runbooks/delete-a-tender-early.md), with two shares of the
   recovery kit.
 - [How to operate the hosted Work Pack](runbooks/operate-the-hosted-work-pack.md), for the person who runs the server.

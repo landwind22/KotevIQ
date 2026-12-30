@@ -1,10 +1,28 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ids, sampleWorld } from "../../bindings/memory";
+import { buildScenarioWorld } from "../../bindings/sample-scenarios";
 import { expectNoAxeViolations, openTask, renderApp } from "../../test/render";
 
 const PILOT = `/tenders/${ids.tender}/pilot-metrics`;
+
+/** A bid that went out. One text of Final Polish is in it, unless `isPolished` is false. */
+function releasedWorld(isPolished = true) {
+  const world = sampleWorld();
+  world.finalPolish.bid_pack = {
+    file_name: "Bid - round 1.zip",
+    size_bytes: 1,
+    section_files: 0,
+    released_at: Date.parse("2027-02-26T09:00:00Z"),
+  };
+  for (const [at, item] of world.finalPolish.suggestions.entries()) {
+    item.state = isPolished && at === 0 ? "released" : "rejected";
+  }
+  return world;
+}
+
+const blindTest = async () => within(await screen.findByRole("region", { name: "Blind test of the released bid" }));
 
 describe("Pilot metrics screen", () => {
   it("fr_100_and_fr_105_shows_honest_synthetic_disclosure_department_ratings_benchmarks_and_aibom", async () => {
@@ -21,10 +39,9 @@ describe("Pilot metrics screen", () => {
     expect(within(useful).getAllByRole("img").length).toBeGreaterThanOrEqual(5);
     expect(useful.querySelectorAll("pattern").length).toBeGreaterThanOrEqual(3);
 
-    const agreement = screen.getByRole("region", { name: /Score compared with a blind evaluator/ });
-    expect(agreement.textContent).toContain("t01 — Pipeline EPC");
-    expect(agreement.textContent).toContain("Agreed");
-    expect(agreement.textContent).toContain("Cohen's κ");
+    const blind = screen.getByRole("region", { name: "Blind test of the released bid" });
+    expect(within(blind).getByText("You can save the packs once the bid is released.")).toBeTruthy();
+    expect(within(blind).queryByRole("button")).toBeNull();
 
     const bench = screen.getByRole("region", { name: /Accuracy and speed tests/ });
     expect(bench.textContent).toContain("5.43 tok/s");
@@ -38,7 +55,7 @@ describe("Pilot metrics screen", () => {
     expect(models.textContent).toContain("Unknown (refused)");
   });
 
-  it("an_06_an_13_an_14_an_17_an_20_imports_scorecards_shows_k_anon_rollup_telemetry_and_signed_export", async () => {
+  it("an_13_an_14_an_17_an_20_shows_k_anon_rollup_telemetry_and_signed_export", async () => {
     const user = userEvent.setup();
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:kotev-analytics");
     const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
@@ -52,42 +69,6 @@ describe("Pilot metrics screen", () => {
     expect(screen.getByText(/fewer than 5 tenders: 2/)).toBeTruthy();
     expect(screen.getByRole("region", { name: /Work of the AI on this PC/ })).toBeTruthy();
     expect(screen.getByRole("region", { name: /Reminders and reviews/ })).toBeTruthy();
-
-    const textarea = screen.getByLabelText("One line for each tender, without tender text");
-    await user.type(textarea, "/etc/passwd,9900,go,9900,go,true");
-    await user.click(screen.getByRole("button", { name: "Import the scores" }));
-    expect(await screen.findByText(/The scores were not imported/)).toBeTruthy();
-
-    await user.clear(textarea);
-    await user.type(textarea, "Pilot-2026-01,9920,go,9900,go,true");
-    await user.click(screen.getByRole("button", { name: "Import the scores" }));
-    expect(await screen.findByText(/Scores imported: 1\./)).toBeTruthy();
-    expect(await screen.findByText("Live pilot dataset")).toBeTruthy();
-
-    await user.selectOptions(screen.getByLabelText("Format"), "json");
-    await user.clear(textarea);
-    await user.click(textarea);
-    await user.paste("{bad-json");
-    await user.click(screen.getByRole("button", { name: "Import the scores" }));
-    expect(await screen.findByText(/The scores were not imported/)).toBeTruthy();
-
-    await user.clear(textarea);
-    await user.click(textarea);
-    await user.paste(
-      JSON.stringify([
-        {
-          tender_label: "Pilot-2026-02",
-          rail_basis_points: 7200,
-          rail_band: "intermediate",
-          blind_evaluator_basis_points: 7500,
-          blind_evaluator_band: "intermediate",
-          gates_matched: false,
-        },
-      ]),
-    );
-    await user.click(screen.getByRole("button", { name: "Import the scores" }));
-    expect(await screen.findByText("Pilot-2026-02")).toBeTruthy();
-    expect(screen.getByText("Disagreed")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Download signed JSON" }));
     expect(await screen.findByText(/The signed JSON file was downloaded/)).toBeTruthy();
@@ -160,9 +141,134 @@ describe("Pilot metrics screen", () => {
     await expectNoAxeViolations();
   });
 
+  it("fr_100_the_authority_saves_a_pack_for_each_evaluator_and_the_first_one_fixes_the_agreed_gap", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ path: PILOT, world: releasedWorld() });
+    const panel = await blindTest();
+    const gap = panel.getByLabelText("Largest difference you accept, in points");
+    expect(gap).toHaveProperty("value", "10");
+    await user.clear(gap);
+    await user.click(panel.getByRole("button", { name: "Save the pack…" }));
+    expect(core.calls.some((call) => call.command === "save_blind_pack")).toBe(false);
+    await user.type(gap, "8");
+    await user.click(panel.getByRole("button", { name: "Save the pack…" }));
+    expect(await panel.findByText(/^Saved as .* - evaluator 1\.zip\.$/)).toBeTruthy();
+    expect(await panel.findByText(/^Largest difference you accept, in points: 8\./)).toBeTruthy();
+    expect(panel.queryByLabelText("Largest difference you accept, in points")).toBeNull();
+
+    await user.selectOptions(panel.getByLabelText("Evaluator"), "2");
+    await user.selectOptions(panel.getByLabelText("Language of the instructions"), "fr");
+    await user.click(panel.getByRole("button", { name: "Save the pack…" }));
+    expect(await panel.findByText(/^Saved as .* - evaluator 2\.zip\.$/)).toBeTruthy();
+    const saved = core.calls.filter((call) => call.command === "save_blind_pack").map((call) => call.args);
+    expect(saved).toEqual([
+      { tenderId: ids.tender, evaluator: 1, agreedGapBp: 800, language: "en" },
+      { tenderId: ids.tender, evaluator: 2, agreedGapBp: 800, language: "fr" },
+    ]);
+    await expectNoAxeViolations();
+  });
+
+  it("fr_100_the_test_opens_as_soon_as_the_bid_is_released", async () => {
+    const user = userEvent.setup();
+    const { world, now } = buildScenarioWorld("ready_go", "authority");
+    await renderApp({ path: PILOT, world, now });
+    expect((await blindTest()).getByText("You can save the packs once the bid is released.")).toBeTruthy();
+    await user.click(screen.getByRole("link", { name: "Final Polish" }));
+    await user.click(await screen.findByRole("button", { name: "Approve & Release bid" }));
+    await user.click(await screen.findByRole("button", { name: "Release the bid" }));
+    await screen.findByText(/Accepted insertions are sealed/);
+    await user.click(screen.getByRole("link", { name: "Pilot metrics" }));
+    expect(await (await blindTest()).findByRole("button", { name: "Save the pack…" })).toBeTruthy();
+  });
+
+  it("fr_100_a_sheet_that_came_back_is_counted_or_the_reason_is_given", async () => {
+    const user = userEvent.setup();
+    const world = releasedWorld();
+    world.blindGaps = { [world.finalPolish.round]: 1_000 };
+    await renderApp({ path: PILOT, world });
+    const panel = await blindTest();
+    const read = () => user.click(panel.getByRole("button", { name: "Read in a score sheet…" }));
+
+    world.pickedSheet = { outcome: "not_ours" };
+    await read();
+    expect(await panel.findByText(/^This file is no score sheet of this tender/)).toBeTruthy();
+    world.pickedSheet = { outcome: "unfinished", rows: [3, 7] };
+    await read();
+    expect(await panel.findByText(/one of the versions: 3, 7\. Nothing was counted/)).toBeTruthy();
+    world.pickedSheet = { outcome: "unfinished", rows: Array.from({ length: 40 }, (_, at) => at + 1) };
+    await read();
+    expect(await panel.findByText(/14, 15, …\. Nothing was counted/)).toBeTruthy();
+    world.pickedSheet = null;
+    await read();
+    await waitFor(() => expect(panel.queryByText(/Nothing was counted/)).toBeNull());
+
+    delete world.pickedSheet;
+    await read();
+    expect(await panel.findByText("The scores of evaluator 1 are in the table.")).toBeTruthy();
+    await read();
+    expect(await panel.findByText("The scores of evaluator 2 are in the table.")).toBeTruthy();
+    const row = await panel.findByRole("rowheader", {
+      name: new RegExp(`${world.finalPolish.tender_title}.*evaluator 2`),
+    });
+    expect(row.closest("tr")?.textContent).toContain("79%");
+    expect(panel.getByRole("option", { name: "Evaluator 1 (sheet is read in)" })).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
+  it("fr_100_a_pack_that_failed_shows_whether_the_accepted_difference_is_fixed", async () => {
+    const user = userEvent.setup();
+    let fails = true;
+    await renderApp({
+      path: PILOT,
+      world: releasedWorld(),
+      around: (transport) => async (command, args) => {
+        const reply = await transport(command, args);
+        if (command !== "save_blind_pack" || !fails) return reply;
+        fails = false;
+        throw { code: "unavailable" };
+      },
+    });
+    const panel = await blindTest();
+    await user.click(panel.getByRole("button", { name: "Save the pack…" }));
+    expect(await panel.findByText(/^The pack was not saved/)).toBeTruthy();
+    expect(await panel.findByText(/^Largest difference you accept, in points: 10\./)).toBeTruthy();
+  });
+
+  it("fr_100_a_bid_that_was_sent_back_still_takes_the_sheets_of_its_last_round", async () => {
+    const user = userEvent.setup();
+    const world = releasedWorld();
+    world.finalPolish.bid_pack = null;
+    world.blindGaps = { [world.finalPolish.round]: 1_000 };
+    await renderApp({ path: PILOT, world });
+    const panel = await blindTest();
+    expect(panel.getByText("You can save the packs once the bid is released.")).toBeTruthy();
+    expect(panel.queryByRole("button", { name: "Save the pack…" })).toBeNull();
+    await user.click(panel.getByRole("button", { name: "Read in a score sheet…" }));
+    expect(await panel.findByText("The scores of evaluator 1 are in the table.")).toBeTruthy();
+  });
+
+  it("fr_100_a_new_round_asks_for_the_accepted_difference_again", async () => {
+    const world = releasedWorld();
+    world.blindGaps = { [world.finalPolish.round]: 1_000 };
+    world.finalPolish.round += 1;
+    await renderApp({ path: PILOT, world });
+    expect((await blindTest()).getByLabelText("Largest difference you accept, in points")).toBeTruthy();
+  });
+
+  it("fr_100_a_bid_that_final_polish_did_not_change_has_no_blind_test", async () => {
+    await renderApp({ path: PILOT, world: releasedWorld(false) });
+    const panel = await blindTest();
+    expect(panel.getByText(/^Final Polish answered no line of the score sheet/)).toBeTruthy();
+    expect(panel.queryByRole("button")).toBeNull();
+    // The scores of other tenders stay in view, also the one that found no answer to a clause.
+    const other = panel.getByRole("rowheader", { name: /evaluator 2/ }).closest("tr");
+    expect(other?.textContent).toContain("11.6, more than the 10 you accept");
+  });
+
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
-      const { missingKeys, unmount } = await renderApp({ path: PILOT, language });
+      const world = releasedWorld();
+      const { missingKeys, unmount } = await renderApp({ path: PILOT, language, world });
       await expectNoAxeViolations();
       expect(missingKeys).toEqual([]);
       unmount();

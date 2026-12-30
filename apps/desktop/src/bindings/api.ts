@@ -12,6 +12,7 @@ import {
   AuthorityStatus,
   BidPackSaved,
   type Binding,
+  BlindSheet,
   CalendarIcs,
   CeremonyAck,
   ChangeTrace,
@@ -27,6 +28,7 @@ import {
   type Doubt,
   type DoubtId,
   type ErrorCode,
+  type Evaluator,
   type EvidenceForm,
   type ExportFormat,
   FinalPolish,
@@ -34,7 +36,6 @@ import {
   HandedOver,
   HeritageScope,
   HeritageSearch,
-  ImportScorecardsResult,
   type InAppAlert,
   InAppAlertList,
   IndexSummary,
@@ -308,7 +309,15 @@ export interface Api {
     useful: boolean;
     forgotten: boolean;
   }): Promise<MatchRatingAck>;
-  importEvaluatorScorecards(args: { format: ExportFormat; payload: string }): Promise<ImportScorecardsResult>;
+  /** Asks where to save the pack of one evaluator. Null when the person closed the dialog. */
+  saveBlindPack(args: {
+    tenderId: TenderId;
+    evaluator: Evaluator;
+    agreedGapBp: number;
+    language: "en" | "fr";
+  }): Promise<BidPackSaved | null>;
+  /** Asks for a score sheet that came back. Null when the person closed the dialog. */
+  readBlindSheet(args: { tenderId: TenderId }): Promise<BlindSheet | null>;
   importEvalReport(args: {
     tenderId: TenderId;
     payload: string;
@@ -579,7 +588,8 @@ export function createApi(raw: Transport): Api {
     overrideRequirement: (args) => call(transport, OperationsOverview, "override_requirement", args),
     allowReuse: (args) => call(transport, Reuse, "allow_reuse", args),
     rateHeritageMatch: (args) => call(transport, MatchRatingAck, "rate_heritage_match", args),
-    importEvaluatorScorecards: (args) => call(transport, ImportScorecardsResult, "import_evaluator_scorecards", args),
+    saveBlindPack: (args) => call(transport, BidPackSaved.nullable(), "save_blind_pack", args),
+    readBlindSheet: (args) => call(transport, BlindSheet.nullable(), "read_blind_sheet", args),
     importEvalReport: (args) => call(transport, PilotMetrics, "import_eval_report", args),
     exportAnalyticsBundle: (args) => call(transport, SignedAnalyticsBundle, "export_analytics_bundle", args),
     modeBStatus: () => call(transport, ModeBStatus, "mode_b_status"),

@@ -4,6 +4,7 @@ import alertsDelivery from "./fixtures/alerts_delivery.json";
 import authorityDesk from "./fixtures/authority_desk.json";
 import authorityDeskDoubted from "./fixtures/authority_desk_doubted.json";
 import authorityDeskReleased from "./fixtures/authority_desk_released.json";
+import blindSheets from "./fixtures/blind_sheets.json";
 import changeTrace from "./fixtures/change_trace.json";
 import changeTraceBidManager from "./fixtures/change_trace_bid_manager.json";
 import draftOutcomes from "./fixtures/draft_outcomes.json";
@@ -20,6 +21,7 @@ import mySectionWithoutAText from "./fixtures/my_section_without_a_text.json";
 import offeredPassages from "./fixtures/offered_passages.json";
 import organisationNames from "./fixtures/organisation_names.json";
 import pilotMetrics from "./fixtures/pilot_metrics.json";
+import pilotMetricsScored from "./fixtures/pilot_metrics_scored.json";
 import provenSetArchive from "./fixtures/proven_set_archive.json";
 import readinessDetail from "./fixtures/readiness_detail.json";
 import session from "./fixtures/session.json";
@@ -29,6 +31,7 @@ import thisPc from "./fixtures/this_pc.json";
 import {
   AlertsDelivery,
   AuthorityDesk,
+  BlindSheet,
   ChangeTrace,
   CommandError,
   DraftOutcome,
@@ -70,6 +73,8 @@ const replies: [string, z.ZodType, unknown][] = [
   ["draft_outcomes", z.array(DraftOutcome), draftOutcomes],
   ["alerts_delivery", AlertsDelivery, alertsDelivery],
   ["pilot_metrics", PilotMetrics, pilotMetrics],
+  ["pilot_metrics_scored", PilotMetrics, pilotMetricsScored],
+  ["blind_sheets", z.array(BlindSheet), blindSheets],
   ["heritage_search", HeritageSearch, heritageSearch],
   ["heritage_search_in_the_library", HeritageSearch, heritageSearchInTheLibrary],
   ["installed_library", InstalledLibrary, installedLibrary],

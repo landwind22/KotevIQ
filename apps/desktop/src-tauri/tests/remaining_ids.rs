@@ -488,10 +488,56 @@ fn fr_96_a_successor_who_joins_later_reads_what_the_holder_before_them_handed_ov
         .unwrap();
     let directory = authority.sign_directory_view().unwrap().signed;
     successor.app().pin_authority(&directory, &authority.fingerprint_code().unwrap()).unwrap();
-    assert_eq!(successor.app().proven_set_archive_view().unwrap(), []);
-    authority.deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    // The Authority's PC sealed it again when it signed a list that has the successor.
     let archive = successor.app().proven_set_archive_view().unwrap();
     assert_eq!(archive[0].items[0].note, "Use the 2025 yard plan");
+}
+
+/// The Authority can take a PC off the list right after its holder handed over, before any pass has read the file. Once
+/// it is off the list, nobody opens what it signed.
+#[test]
+fn fr_96_what_a_holder_handed_over_a_minute_before_they_left_is_kept() {
+    let left = |leave: &dyn Fn(&Team, &str)| {
+        let team = Team::enrolled();
+        team.hse_lead.app().save_proven_set_item_view("yard-hse-plan.pdf", "Use the 2025 yard plan").unwrap();
+        team.hse_lead.app().hand_over_proven_set_view().unwrap();
+        leave(&team, &team.hse_lead.key_id.to_string());
+        let archive = team.authority.app().proven_set_archive_view().unwrap();
+        archive.iter().flat_map(|handover| &handover.items).map(|item| item.note.clone()).collect::<Vec<_>>()
+    };
+    let kept = ["Use the 2025 yard plan"];
+    let authority = |team: &Team| team.authority.app_arc();
+    assert_eq!(
+        left(&|team, _| {
+            authority(team).mark_directory_inactive_view(team.hse_lead.app().device_id()).unwrap();
+        }),
+        kept,
+        "marked inactive"
+    );
+    assert_eq!(
+        left(&|team, key| {
+            authority(team).revoke_key_view(key).unwrap();
+        }),
+        kept,
+        "revoked"
+    );
+    assert_eq!(
+        left(&|team, key| {
+            let new_pc = Pc::new(team.root.path(), "new-pc", id(9), Role::DepartmentLead, &team.workpack_dir, 9);
+            let shown = new_pc.app().this_pc().unwrap();
+            authority(team)
+                .add_directory_device_view(
+                    &shown.public_keys,
+                    Some(key),
+                    None,
+                    "department_lead",
+                    &shown.fingerprint_code,
+                )
+                .unwrap();
+        }),
+        kept,
+        "another PC for the same key"
+    );
 }
 
 #[test]

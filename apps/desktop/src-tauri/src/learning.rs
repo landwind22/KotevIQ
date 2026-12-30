@@ -118,6 +118,11 @@ impl History {
 }
 
 impl App {
+    /// How the bid scored on the day of the release that the buyer has.
+    pub(crate) fn readiness_of_release(&self, tender_id: WorkpackId) -> Result<TenderReadiness, CommandError> {
+        Ok(self.history(tender_id)?.readiness(self.clock.now()))
+    }
+
     fn history(&self, tender_id: WorkpackId) -> Result<History, AppError> {
         let events = self.store.events(tender_id)?;
         let fold = Fold::of(&events);

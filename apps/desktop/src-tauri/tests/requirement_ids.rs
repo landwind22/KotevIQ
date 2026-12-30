@@ -7,6 +7,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::{
     Pc, Team, answer, finance_section, hse_section, make_ready, open_tender, released_text, requirements_of, sign_next,
@@ -15,7 +16,7 @@ use kotev_crypto::SigningKey;
 use kotev_crypto::directory::DeviceStatus;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_desktop::ErrorCode;
-use kotev_desktop::reminders::Addresses;
+use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::views::AttachEvidenceInput;
 use kotev_domain::event::{
     DocumentAdded, EventBody, ImportedForPolish, MilestoneSet, MissingItemOpened, MissingItemWaived,
@@ -29,6 +30,9 @@ use kotev_domain::tender::{
 use kotev_licensing::{DeviceHash, Licence, issue};
 use kotev_store::TenderOutcome;
 use kotev_testkit::fixtures::{date, id, sha, text, ts};
+
+const VENDOR_KEY_VAR: &str = "KOTEV_LICENCE_VENDOR_PUBKEY";
+const WARNED: &str = "the open app warned of its licence";
 
 fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
@@ -770,6 +774,56 @@ fn n_14_a_licence_inside_thirty_days_raises_the_expiry_alert() {
     let signed = issue(&licence, &vendor).unwrap();
     authority.install_licence(&signed, &vendor.verifying_key()).unwrap().unwrap();
     assert!(alert_codes(&team, wp).iter().any(|code| code == "N-14"));
+}
+
+/// The vendor's key comes with the environment, so the next test runs this in a process of its own.
+#[test]
+#[ignore = "run by n_14_an_app_that_stays_open_warns_when_its_licence_runs_out"]
+fn n_14_each_pass_of_an_open_app_looks_at_the_licence() {
+    if std::env::var_os(VENDOR_KEY_VAR).is_none() {
+        return;
+    }
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let vendor = SigningKey::generate(&SeededEntropy::new(99)).unwrap();
+    let licence = Licence {
+        licence_id: id::<kotev_domain::ids::Uuid7>(500).into(),
+        org_id: id(1),
+        key_id: authority.actor().unwrap().key_id,
+        device_hash: DeviceHash::of(authority.device_id()),
+        package: Package::Core,
+        expires_at: ts("2027-04-20T00:00:00Z"),
+    };
+    authority.install_licence(&issue(&licence, &vendor).unwrap(), &vendor.verifying_key()).unwrap().unwrap();
+    let after_a_pass_at = |now: &str| {
+        team.set_clocks(now);
+        let window =
+            WindowTick::start(team.authority.app_arc(), Duration::from_hours(1), Routes::new(), Addresses::new());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while authority.sync_status().unwrap().last_pass.is_none_or(|pass| pass.at != ts(now)) {
+            assert!(Instant::now() < deadline, "the window never ran its first pass");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        window.unwrap().stop();
+        alert_codes(&team, wp).into_iter().filter(|code| code == "N-14").count()
+    };
+    let counts = ["2027-02-02T09:00:00Z", "2027-04-01T09:00:00Z", "2027-04-02T09:00:00Z", "2027-04-21T09:00:00Z"]
+        .map(after_a_pass_at);
+    assert_eq!(counts, [0, 1, 1, 2], "one warning before the last day, and one after it");
+    println!("{WARNED}");
+}
+
+#[test]
+fn n_14_an_app_that_stays_open_warns_when_its_licence_runs_out() {
+    let vendor = SigningKey::generate(&SeededEntropy::new(99)).unwrap().verifying_key();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["n_14_each_pass_of_an_open_app_looks_at_the_licence", "--exact", "--ignored", "--nocapture"])
+        .env(VENDOR_KEY_VAR, hex::encode(vendor.to_bytes()))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success() && stdout.contains(WARNED), "{stdout}");
 }
 
 #[test]

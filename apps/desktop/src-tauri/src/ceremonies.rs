@@ -595,6 +595,8 @@ impl App {
         &self,
         change: impl FnOnce(&mut Directory) -> Result<(), CommandError>,
     ) -> Result<(u64, Vec<u8>), CommandError> {
+        // Nobody opens what a PC signed once it is off the list, and its holder may have handed over a minute ago.
+        let _ = self.collect_handovers();
         let _turn = self.lock_directory_change();
         let mut next = self.listed_directory()?;
         change(&mut next)?;

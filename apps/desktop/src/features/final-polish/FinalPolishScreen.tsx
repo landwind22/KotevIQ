@@ -676,6 +676,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
       await showReply(queryClient, ["final-polish", tenderId], updated);
       void queryClient.invalidateQueries({ queryKey: ["desk", tenderId] });
       void queryClient.invalidateQueries({ queryKey: ["change-trace", tenderId] });
+      void queryClient.invalidateQueries({ queryKey: ["pilot-metrics", tenderId] });
       if (updated.tender_status === "approved" || updated.tender_status === "submitted") {
         setAnnouncement(t("polish.announced.released"));
       }

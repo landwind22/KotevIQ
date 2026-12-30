@@ -245,6 +245,15 @@ impl ScoreLine {
     }
 }
 
+/// One clause that the evaluators of a blind test score (FR-100).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Criterion {
+    pub req_id: ReqId,
+    pub weight: Weight,
+    /// The Compliance Rail gave the clause every point.
+    pub counted_in_full: bool,
+}
+
 /// How many requirements stand where. The client asked for these beside every saved score.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ItemCounts {

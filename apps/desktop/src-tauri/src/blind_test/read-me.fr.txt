@@ -1,0 +1,12 @@
+Test à l’aveugle d’une offre
+
+Ce dossier contient deux versions d’une même offre. La personne qui vous le remet ne doit pas vous dire en quoi elles diffèrent.
+
+1. Lisez la première version. Remplissez ensuite sa colonne sur la feuille de notes.
+2. Ouvrez seulement alors la deuxième version et remplissez l’autre colonne.
+3. Donnez 0 si la version ne répond pas à l’exigence, 1 si elle y répond en partie et 2 si elle y répond entièrement.
+4. Les documents joints à l’offre, par exemple les certificats, ne sont pas dans ce dossier. Si une exigence en demande un, regardez si la version le nomme.
+5. Les deux versions partagent les fichiers du dossier Sections, s’il existe.
+6. Enregistrez la feuille au format CSV, laissez sa première ligne et les numéros tels quels, et renvoyez-la.
+
+Ne parlez pas de vos notes avec l’autre personne avant le retour des deux feuilles. Les versions sont confidentielles. Supprimez-les quand vous avez terminé.

@@ -176,6 +176,11 @@ export function formatRatio(basisPoints: number, lng: Language): string {
   }).format(basisPoints / 10_000);
 }
 
+/** The distance between two percentages in points, never rounded: 410 basis points show "4.1" in en and "4,1" in fr. */
+export function formatPoints(basisPoints: number, lng: Language): string {
+  return new Intl.NumberFormat(INTL_LOCALE[lng], { maximumFractionDigits: 2 }).format(basisPoints / 100);
+}
+
 /** Signed basis-point delta formatted as a localised percent (e.g. "+1.20%" / "+1,20 %"). */
 export function formatSignedDeltaBp(deltaBp: number, lng: Language): string {
   return new Intl.NumberFormat(INTL_LOCALE[lng], {

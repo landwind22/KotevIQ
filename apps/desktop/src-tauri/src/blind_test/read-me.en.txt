@@ -1,0 +1,12 @@
+Blind test of a bid
+
+This pack holds two versions of one bid. Nobody who gives it to you should tell you how they differ.
+
+1. Read the first version. Then fill in its column on the score sheet.
+2. Only then open the second version and fill in the other column.
+3. Give 0 when the version does not answer the requirement, 1 when it answers a part, and 2 when it answers all of it.
+4. Documents that the bid attaches, such as certificates, are not in this pack. When a requirement asks for one, look at whether the version names it.
+5. Both versions share the files in the folder Sections, when there is one.
+6. Save the sheet as a CSV file, leave its first line and the numbers as they are, and send it back.
+
+Do not talk about your scores with the other evaluator before both sheets are back. The versions are confidential. Delete them when you are done.

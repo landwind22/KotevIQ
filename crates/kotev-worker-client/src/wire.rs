@@ -39,7 +39,8 @@ const MAX_PAGE_CHARS: usize = 2_000_000;
 const MAX_HEADING_DEPTH: usize = 32;
 const MAX_HEADING_CHARS: usize = 1_000;
 const MAX_MARGIN_CHARS: usize = 20_000;
-const MAX_DOCX_PARAGRAPHS: usize = 5_000;
+/// The most paragraphs that the worker puts in one document.
+pub const MAX_DOCX_PARAGRAPHS: usize = 5_000;
 
 static REPLY: LazyLock<Option<Validator>> = LazyLock::new(|| compile(REPLY_SCHEMA));
 static PREFLIGHT: LazyLock<Option<Validator>> = LazyLock::new(|| compile(PREFLIGHT_SCHEMA));

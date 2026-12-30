@@ -1,0 +1,138 @@
+{
+  "dataset_kind": "synthetic",
+  "dataset_note": "No live pilot ratings or scores of blind tests recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance.",
+  "useful_forgotten": [],
+  "dept_roi_rollups": [],
+  "suppressed_roi_cohorts": 0,
+  "blind_test": {
+    "state": "ready",
+    "agreed_gap_bp": 1000,
+    "scored": [
+      1,
+      2
+    ],
+    "has_packs": true
+  },
+  "blind_scores": [
+    {
+      "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+      "title": "Gas Pipeline EPC, Lot 2",
+      "round": 1,
+      "evaluator": 1,
+      "original_bp": 7150,
+      "polished_bp": 8800,
+      "rail_bp": 9210,
+      "agreed_gap_bp": 1000,
+      "is_within_gap": true,
+      "no_answer_found": 0
+    },
+    {
+      "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+      "title": "Gas Pipeline EPC, Lot 2",
+      "round": 1,
+      "evaluator": 2,
+      "original_bp": 7150,
+      "polished_bp": 8050,
+      "rail_bp": 9210,
+      "agreed_gap_bp": 1000,
+      "is_within_gap": false,
+      "no_answer_found": 1
+    }
+  ],
+  "benchmark_runs": [
+    {
+      "fixture_id": "t01-t03 synthetic golden suite",
+      "dataset_kind": "synthetic",
+      "mode": "Qwen3-8B Q4_K_M (CPU)",
+      "requirements_scored": 108,
+      "confident_wrong_met": 0,
+      "decoy_passed": 23,
+      "decoy_total": 23,
+      "median_tok_s_hundredths": 543,
+      "peak_rss_mib": 9070,
+      "brier_bp": null,
+      "ece_bp": null,
+      "macro_f1_bp": null,
+      "measured_on": "2026-12-19"
+    }
+  ],
+  "models": [
+    {
+      "name": "Phi-4-mini-instruct-Q4_K_M.gguf",
+      "role": "Local generation (8 GB tier)",
+      "licence": "MIT",
+      "pin_state": "unpinned",
+      "sha256_prefix": null,
+      "size_mb": null,
+      "status_note": "Unpinned: refused until reviewed GGUF hash is recorded"
+    },
+    {
+      "name": "Qwen3-8B-Q4_K_M.gguf",
+      "role": "Local generation (16 GB tier)",
+      "licence": "Apache-2.0",
+      "pin_state": "pinned",
+      "sha256_prefix": "d98cdcbd03e1",
+      "size_mb": 5028,
+      "status_note": "Pinned SHA-256 verified on reference CPU suite (5.43 tok/s median)"
+    },
+    {
+      "name": "Qwen3-14B-Q4_K_M.gguf",
+      "role": "Local generation (32 GB tier)",
+      "licence": "Apache-2.0",
+      "pin_state": "unpinned",
+      "sha256_prefix": null,
+      "size_mb": null,
+      "status_note": "Unpinned: refused until reviewed GGUF hash is recorded"
+    },
+    {
+      "name": "bge-m3-q8_0.gguf",
+      "role": "Local semantic embeddings (1,024-dim cosine)",
+      "licence": "MIT",
+      "pin_state": "pinned",
+      "sha256_prefix": "aa473d51f451",
+      "size_mb": 635,
+      "status_note": "Pinned SHA-256 verified (ADR-0057, 100+ languages)"
+    }
+  ],
+  "ai_telemetry": [],
+  "operational_analytics": {
+    "reminder_sla": {
+      "total_attempts": 0,
+      "delivered_on_time": 0,
+      "late_deliveries": 0,
+      "failed_attempts": 0,
+      "on_time_bp": null,
+      "channels": []
+    },
+    "polish_roi": {
+      "proposed": 1,
+      "accepted": 0,
+      "rejected": 0,
+      "accept_rate_bp": null,
+      "stale_source_count": 0,
+      "freshness_failures": 0,
+      "confidentiality_failures": 0,
+      "consistency_failures": 0,
+      "coverage_failures": 0
+    },
+    "automation_hygiene": {
+      "rapid_accept_count": 0,
+      "max_rapid_accept_streak": 0,
+      "median_review_ms": null,
+      "override_count": 0,
+      "live_requirement_count": 5,
+      "override_ratio_bp": 0,
+      "rapid_accept_warning": false,
+      "high_override_warning": false
+    },
+    "jobs": {
+      "queued": 0,
+      "running": 0,
+      "done": 0,
+      "failed": 0
+    },
+    "external_sends": [],
+    "deadline_change_count": 0,
+    "addendum_count": 0
+  }
+}

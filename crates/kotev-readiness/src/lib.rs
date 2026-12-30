@@ -4,6 +4,7 @@
 //! holds only ciphertext. The model never decides that a requirement is met: a "met" claim
 //! counts only with unexpired evidence or the Authority's logged reason.
 
+pub mod blind;
 pub mod quality;
 pub mod winning;
 

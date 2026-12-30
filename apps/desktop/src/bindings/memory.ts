@@ -48,6 +48,7 @@ import type {
   AlertsDelivery,
   AuthorityDesk,
   Binding,
+  BlindSheet,
   Counting,
   Department,
   ErrorCode,
@@ -88,6 +89,7 @@ type WireSuggestion = WireFinalPolish["suggestions"][number];
 type WireDraftGap = Extract<z.input<typeof SuggestionDraft>["outcome"], { result: "gap" }>;
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
+type WireBlindSheet = z.input<typeof BlindSheet>;
 type WireOperations = z.input<typeof OperationsOverview>;
 type WireModeBStatus = z.input<typeof ModeBStatus>;
 type WireWorkpackSummary = z.input<typeof WorkpackSummary>;
@@ -120,6 +122,10 @@ export interface MemoryWorld {
     bid_manager: boolean | null;
   };
   pilotMetrics: WirePilotMetrics;
+  /** The largest gap that the people agreed on. The first pack for an evaluator fixes it. */
+  blindGaps?: Record<number, number>;
+  /** The score sheet that the next file dialog gives, or null when the person closes it. */
+  pickedSheet?: WireBlindSheet | null;
   operations: WireOperations;
   sectionAlerts?: { code: string; summary: string; created_at: number }[];
   modeB: WireModeBStatus;
@@ -933,7 +939,8 @@ const NEEDS_ENROLMENT = new Set([
   "settle_doubt",
   "allow_reuse",
   "rate_heritage_match",
-  "import_evaluator_scorecards",
+  "save_blind_pack",
+  "read_blind_sheet",
   "import_eval_report",
   "export_analytics_bundle",
   "mode_b_status",
@@ -2562,105 +2569,72 @@ function handleRateHeritageMatch(world: MemoryWorld, args: Record<string, unknow
   return { content_hash: contentHash, department: ws.section.department, useful, forgotten };
 }
 
-type ScorecardInputRow = {
-  tender_label: string;
-  rail_basis_points: number;
-  rail_band: "go" | "intermediate" | "no_go";
-  blind_evaluator_basis_points: number;
-  blind_evaluator_band: "go" | "intermediate" | "no_go";
-  gates_matched: boolean;
-};
-
-function isSafeLabel(label: string): boolean {
-  return label.length > 0 && !label.includes("/") && !label.includes("\\");
-}
-
-function isValidBp(value: number): boolean {
-  return Number.isInteger(value) && value >= 0 && value <= 10_000;
-}
-
-function parseJsonScorecards(payload: string): ScorecardInputRow[] {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(payload);
-  } catch {
-    throw refusal("invalid");
-  }
-  if (!Array.isArray(raw) || raw.length === 0) throw refusal("invalid");
-  const parsed: ScorecardInputRow[] = [];
-  for (const item of raw as ScorecardInputRow[]) {
-    if (!isSafeLabel(item.tender_label ?? "") || !isValidBp(item.rail_basis_points)) {
-      throw refusal("invalid");
-    }
-    parsed.push(item);
-  }
-  return parsed;
-}
-
-function parseCsvScorecardLine(line: string): ScorecardInputRow {
-  const cols = line.split(",").map((c) => c.trim());
-  const [label, railStr, railBand, blindStr, blindBand, gatesStr] = cols;
-  if (cols.length !== 6 || !label || !railStr || !railBand || !blindStr || !blindBand || !gatesStr) {
-    throw refusal("invalid");
-  }
-  const railBp = Number.parseInt(railStr, 10);
-  const blindBp = Number.parseInt(blindStr, 10);
-  if (!isSafeLabel(label) || !isValidBp(railBp) || !isValidBp(blindBp)) {
-    throw refusal("invalid");
-  }
+function blindTestOf(world: MemoryWorld): WirePilotMetrics["blind_test"] {
+  const { bid_pack, round, suggestions } = world.finalPolish;
+  const without = { agreed_gap_bp: null, scored: [], has_packs: Object.keys(world.blindGaps ?? {}).length > 0 };
+  if (bid_pack === null) return { ...without, state: "not_released" };
+  const lines = world.desk.readiness.sections.flatMap((section) => section.lines.map((line) => line.req_id));
+  const answersALine = suggestions.some((item) => item.state === "released" && lines.includes(item.req_id));
+  if (!answersALine) return { ...without, state: "unchanged" };
   return {
-    tender_label: label,
-    rail_basis_points: railBp,
-    rail_band: railBand as ScorecardInputRow["rail_band"],
-    blind_evaluator_basis_points: blindBp,
-    blind_evaluator_band: blindBand as ScorecardInputRow["blind_evaluator_band"],
-    gates_matched: gatesStr.toLowerCase() === "true" || gatesStr === "1",
+    ...without,
+    state: "ready",
+    agreed_gap_bp: world.blindGaps?.[round] ?? null,
+    scored: scoredIn(world, round),
   };
 }
 
-function parseCsvScorecards(payload: string): ScorecardInputRow[] {
-  const lines = payload
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const dataLines = lines[0]?.split(",")[0]?.trim().toLowerCase() === "tender_label" ? lines.slice(1) : lines;
-  if (dataLines.length === 0) throw refusal("invalid");
-  return dataLines.map(parseCsvScorecardLine);
+function scoredIn(world: MemoryWorld, round: number) {
+  const { tender_id } = world.desk.tender;
+  const scores = world.pilotMetrics.blind_scores.filter((one) => one.tender_id === tender_id && one.round === round);
+  return scores.map((one) => one.evaluator).sort((a, b) => a - b);
 }
 
-function recomputeEvaluatorSummary(world: MemoryWorld) {
-  const all = world.pilotMetrics.evaluator_agreement;
-  const count = Math.max(1, all.length);
-  const absSum = all.reduce((a, r) => a + Math.abs(r.delta_bp), 0);
-  const signedSum = all.reduce((a, r) => a + r.delta_bp, 0);
-  world.pilotMetrics.evaluator_summary = {
-    tender_count: all.length,
-    mean_abs_delta_bp: Math.trunc(absSum / count),
-    signed_bias_bp: Math.trunc(signedSum / count),
-    gates_matched_count: all.filter((r) => r.gates_matched).length,
-    cohens_kappa_thousandths: 1000,
-  };
+function pilotMetricsReply(world: MemoryWorld): WirePilotMetrics {
+  return { ...world.pilotMetrics, blind_test: blindTestOf(world) };
 }
 
-function handleImportScorecards(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+function handleSaveBlindPack(world: MemoryWorld, args: Record<string, unknown> | undefined) {
   if (world.session.role !== "authority") throw refusal("not_allowed");
-  const format = String(args?.format ?? "").toLowerCase();
-  const payload = String(args?.payload ?? "").trim();
-  if (!payload) throw refusal("invalid");
-  let parsed: ScorecardInputRow[];
-  if (format === "json") parsed = parseJsonScorecards(payload);
-  else if (format === "csv") parsed = parseCsvScorecards(payload);
-  else throw refusal("invalid");
+  if (blindTestOf(world).state !== "ready") throw refusal("refused");
+  const gap = Number(args?.agreedGapBp);
+  if (!(gap >= 1 && gap <= 10_000)) throw refusal("invalid");
+  // The first pack of a round fixes the gap, before anybody can know a score.
+  world.blindGaps = { [world.finalPolish.round]: gap, ...world.blindGaps };
+  return { file_name: `${world.finalPolish.tender_title} - evaluator ${args?.evaluator}.zip` };
+}
 
-  for (const row of parsed) {
-    const idx = world.pilotMetrics.evaluator_agreement.findIndex((e) => e.tender_label === row.tender_label);
-    const view = { ...row, delta_bp: row.rail_basis_points - row.blind_evaluator_basis_points };
-    if (idx >= 0) world.pilotMetrics.evaluator_agreement[idx] = view;
-    else world.pilotMetrics.evaluator_agreement.unshift(view);
-  }
-  recomputeEvaluatorSummary(world);
+/** Reads the sheet that a test picked. Without one it is the sheet of the next evaluator, filled in. */
+function handleReadBlindSheet(world: MemoryWorld): WireBlindSheet | null {
+  if (world.session.role !== "authority") throw refusal("not_allowed");
+  if (world.pickedSheet !== undefined) return world.pickedSheet;
+  const latest = Object.entries(world.blindGaps ?? {}).at(-1);
+  if (!latest) return { outcome: "not_ours" };
+  const [round, agreed_gap_bp] = [Number(latest[0]), latest[1]];
+  const evaluator = scoredIn(world, round).includes(1) ? 2 : 1;
+  const { tender_id } = world.desk.tender;
+  const { overall_basis_points, tender_title } = world.finalPolish;
+  const [original_bp, polished_bp] = evaluator === 1 ? [7_400, 8_900] : [7_900, 8_600];
+  const rail_bp = overall_basis_points ?? 0;
+  world.pilotMetrics.blind_scores = [
+    ...world.pilotMetrics.blind_scores.filter(
+      (one) => one.tender_id !== tender_id || one.round !== round || one.evaluator !== evaluator,
+    ),
+    {
+      tender_id,
+      title: tender_title,
+      round,
+      evaluator,
+      original_bp,
+      polished_bp,
+      rail_bp,
+      agreed_gap_bp,
+      is_within_gap: Math.abs(rail_bp - polished_bp) <= agreed_gap_bp,
+      no_answer_found: 0,
+    },
+  ];
   world.pilotMetrics.dataset_kind = "pilot";
-  return { imported: parsed.length, total_scorecards: world.pilotMetrics.evaluator_agreement.length };
+  return { outcome: "recorded", evaluator };
 }
 
 /** The part of a kotev-eval report that the core reads. */
@@ -2704,7 +2678,7 @@ function handleImportEvalReport(world: MemoryWorld, args: Record<string, unknown
     macro_f1_bp: 9850,
     measured_on: String(args?.measuredOn ?? "2026-12-20"),
   });
-  return world.pilotMetrics;
+  return pilotMetricsReply(world);
 }
 
 function computeModeBReadiness(m: WireModeBStatus): WireModeBStatus["readiness"] {
@@ -2993,11 +2967,11 @@ function handleExportAnalyticsBundle(world: MemoryWorld, args: Record<string, un
     format === "json"
       ? JSON.stringify(
           {
-            schema_version: 1,
+            schema_version: 2,
             generated_at: SAMPLE_NOW,
             tender_id: world.desk.tender.tender_id,
             dataset_kind: world.pilotMetrics.dataset_kind,
-            evaluator_summary: world.pilotMetrics.evaluator_summary,
+            blind_scores: world.pilotMetrics.blind_scores.map(({ title: _, is_within_gap: __, ...score }) => score),
             operational_analytics: world.pilotMetrics.operational_analytics,
           },
           null,
@@ -3007,7 +2981,10 @@ function handleExportAnalyticsBundle(world: MemoryWorld, args: Record<string, un
           "section,key,metric,value",
           `portfolio,outcomes,total_logged,${world.operations.success_log.length}`,
           `advisory,current,open_gates,${world.readinessDetail.bid_advisory.open_gate_count}`,
-          `evaluator,summary,tender_count,${world.pilotMetrics.evaluator_summary.tender_count}`,
+          ...world.pilotMetrics.blind_scores.map(
+            (score) =>
+              `blind_test,${score.tender_id}:${score.round}:${score.evaluator},polished_bp,${score.polished_bp}`,
+          ),
         ].join("\n");
   return {
     format: format as "json" | "csv",
@@ -3417,7 +3394,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     pilot_metrics: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "authority") throw refusal("not_allowed");
-      return world.pilotMetrics;
+      return pilotMetricsReply(world);
     },
     heritage_search: (args) => {
       checkTenderId(world, args);
@@ -3637,7 +3614,14 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       checkTenderId(world, args);
       return handleRateHeritageMatch(world, args);
     },
-    import_evaluator_scorecards: (args) => handleImportScorecards(world, args),
+    save_blind_pack: (args) => {
+      checkTenderId(world, args);
+      return handleSaveBlindPack(world, args);
+    },
+    read_blind_sheet: (args) => {
+      checkTenderId(world, args);
+      return handleReadBlindSheet(world);
+    },
     import_eval_report: (args) => {
       checkTenderId(world, args);
       return handleImportEvalReport(world, args);

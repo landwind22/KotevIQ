@@ -263,6 +263,7 @@ impl App {
             }
             Ok(deliveries)
         });
+        self.check_licence();
         let found = PassView::of(at, &synced, &delivered);
         self.diagnostics().record(Event::Pass(found.failure.map(|failure| failure.code)));
         if !self.store_is_sealed() {

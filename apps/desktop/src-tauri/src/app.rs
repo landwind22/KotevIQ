@@ -422,6 +422,8 @@ pub struct App {
     pub(crate) alert_addresses: Mutex<()>,
     /// Held while the list of offered passages is read and written.
     pub(crate) offer_list: Mutex<()>,
+    /// Held from the draw of the packs for a blind test until the file of one is in its folder.
+    pub(crate) blind_draw: Mutex<()>,
     /// Held while a line of the archive is read and written.
     pub(crate) archive: Mutex<()>,
     worker_command: Option<WorkerCommand>,
@@ -563,6 +565,7 @@ impl App {
             intake: Mutex::new(()),
             alert_addresses: Mutex::new(()),
             offer_list: Mutex::default(),
+            blind_draw: Mutex::default(),
             archive: Mutex::new(()),
             worker_command,
             indexing: SharedByRuns::default(),
@@ -597,8 +600,9 @@ impl App {
         Ok(app)
     }
 
-    /// Raises N-14 when this PC's licence is about to run out or has.
-    fn check_licence(&self) {
+    /// Raises N-14 when this PC's licence is about to run out or has. The app can stay open for weeks, so each pass
+    /// looks.
+    pub(crate) fn check_licence(&self) {
         if !self.store_is_sealed()
             && let Some(vendor_key) = crate::licence::vendor_key()
         {

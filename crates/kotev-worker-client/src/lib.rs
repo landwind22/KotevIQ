@@ -14,7 +14,7 @@ mod wire;
 pub use client::{
     BuiltDocx, DocxInsertion, DocxParagraph, DocxRun, RedactedExcerpt, RedactionEngine, WorkerClient, WorkerCommand,
 };
-pub use wire::{PASSWORD_PROTECTED, UNSUPPORTED_FORMAT};
+pub use wire::{MAX_DOCX_PARAGRAPHS, PASSWORD_PROTECTED, UNSUPPORTED_FORMAT};
 
 /// Parses one worker reply line. Untrusted bytes must not panic.
 pub fn check_reply_line(line: &[u8]) -> bool {

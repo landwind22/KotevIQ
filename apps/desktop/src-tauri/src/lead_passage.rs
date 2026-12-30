@@ -108,6 +108,17 @@ impl DraftParts {
     /// A line of the table of contents names every clause and answers none, so a row counts only where nothing else
     /// does, and only for its words.
     pub(crate) fn closest_to(&self, clause_ref: Option<&str>, quote: &str) -> Option<NonEmptyText> {
+        self.closest_parts(clause_ref, quote).and_then(passage)
+    }
+
+    /// The line behind the part that is closest to a clause and behind the rows that belong to it. None at the end of the
+    /// draft, or when no part is close.
+    pub(crate) fn line_behind(&self, clause_ref: Option<&str>, quote: &str) -> Option<usize> {
+        let last = self.closest_parts(clause_ref, quote)?.last()?.line;
+        self.told.iter().map(|part| part.line).find(|line| *line > last)
+    }
+
+    fn closest_parts(&self, clause_ref: Option<&str>, quote: &str) -> Option<&[Part]> {
         let wanted = wanted(quote);
         let scored = (0..self.told.len()).filter_map(|at| {
             let end = self.end_of(at);
@@ -124,7 +135,6 @@ impl DraftParts {
             let close = rows.filter_map(|row| Some(shared(row, &wanted)).filter(|(_, close)| *close).zip(Some(row)));
             close.max_by_key(|((score, _), _)| *score).map(|(_, row)| row)
         })
-        .and_then(passage)
     }
 
     /// A heading takes the part after it along, unless rows of its own answer it. A sentence takes the rest of its line

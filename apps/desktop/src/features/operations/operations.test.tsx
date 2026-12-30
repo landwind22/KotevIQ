@@ -580,9 +580,10 @@ describe("Operations and governance screen", () => {
       leadApi.overrideRequirement({ tenderId, reqId, status: "met", reason: "Not allowed" }),
     ).rejects.toThrow(/not_allowed/);
     await expect(leadApi.exportAnalyticsBundle({ tenderId, format: "json" })).rejects.toThrow(/not_allowed/);
-    await expect(
-      leadApi.importEvaluatorScorecards({ format: "csv", payload: "T1,9900,go,9900,go,true" }),
-    ).rejects.toThrow(/not_allowed/);
+    await expect(leadApi.saveBlindPack({ tenderId, evaluator: 1, agreedGapBp: 1_000, language: "en" })).rejects.toThrow(
+      /not_allowed/,
+    );
+    await expect(leadApi.readBlindSheet({ tenderId })).rejects.toThrow(/not_allowed/);
     const sectionId = (await leadApi.mySection({ tenderId, sectionId: null })).section.section_id;
     await expect(
       leadApi.rateHeritageMatch({ tenderId, sectionId, contentHash: "a".repeat(64), useful: false, forgotten: true }),

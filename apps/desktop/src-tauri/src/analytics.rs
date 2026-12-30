@@ -1,6 +1,5 @@
-//! Enterprise analytics views, FR-105 heritage match rating, FR-100 blind evaluator scorecard
-//! import (CSV/JSON), `kotev-eval` report ledger import, local `OTel` `GenAI` telemetry wrapper,
-//! and Ed25519-signed C-19-clean analytics bundle exports.
+//! Enterprise analytics views, FR-105 heritage match rating, `kotev-eval` report ledger import,
+//! local `OTel` `GenAI` telemetry wrapper, and Ed25519-signed C-19-clean analytics bundle exports.
 
 use std::fmt::Write as _;
 use std::sync::PoisonError;
@@ -11,17 +10,16 @@ use kotev_crypto::Framed;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::{DeviceId, SectionId, WorkpackId};
 use kotev_domain::org::Department;
-use kotev_domain::readiness::Band;
 use kotev_domain::tender::{NonEmptyText, Sha256Hex};
 use kotev_domain::time::{PlainDate, UtcMillis};
-use kotev_store::{AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StoredEvalRun, StoredEvaluatorScorecard};
+use kotev_store::{AiTelemetryEvent, MIN_ROI_COHORT_TENDERS, NewMatchRating, StoredEvalRun};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
 use crate::owners::owned_section;
-use crate::views::{EvaluatorAgreementView, PilotMetricsView, parse_department_name};
+use crate::views::{PilotMetricsView, parse_department_name};
 
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -59,15 +57,6 @@ pub struct DeptRoiRollupView {
     pub useful_known: u32,
     pub useful_forgotten: u32,
     pub not_useful: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-pub struct EvaluatorAgreementSummaryView {
-    pub tender_count: u32,
-    pub mean_abs_delta_bp: u32,
-    pub signed_bias_bp: i32,
-    pub gates_matched_count: u32,
-    pub cohens_kappa_thousandths: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -153,12 +142,6 @@ pub struct OperationalAnalyticsView {
     pub addendum_count: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct ImportScorecardsResultView {
-    pub imported: u32,
-    pub total_scorecards: u32,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SignedAnalyticsBundleView {
     pub format: &'static str,
@@ -167,17 +150,6 @@ pub struct SignedAnalyticsBundleView {
     pub payload_sha256: Sha256Hex,
     pub signature_hex: NonEmptyText,
     pub payload: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ScorecardRowInput {
-    tender_label: String,
-    rail_basis_points: u16,
-    rail_band: Band,
-    blind_evaluator_basis_points: u16,
-    blind_evaluator_band: Band,
-    gates_matched: bool,
 }
 
 #[derive(Deserialize)]
@@ -257,54 +229,6 @@ pub(crate) fn approx_tokens(text: &str) -> u32 {
     u32::try_from(chars.div_ceil(4)).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn build_evaluator_summary(rows: &[EvaluatorAgreementView]) -> EvaluatorAgreementSummaryView {
-    let n = u32::try_from(rows.len()).unwrap_or(u32::MAX);
-    if n == 0 {
-        return EvaluatorAgreementSummaryView::default();
-    }
-    let abs_sum: u64 = rows.iter().map(|r| u64::from(r.delta_bp.unsigned_abs())).sum();
-    let signed_sum: i64 = rows.iter().map(|r| i64::from(r.delta_bp)).sum();
-    let gates_matched_count = u32::try_from(rows.iter().filter(|r| r.gates_matched).count()).unwrap_or(u32::MAX);
-    let mean_abs_delta_bp = u32::try_from(abs_sum / u64::from(n)).unwrap_or(u32::MAX);
-    let signed_bias_bp = i32::try_from(signed_sum / i64::from(n)).unwrap_or(0);
-    let cohens_kappa_thousandths = cohens_kappa_thousandths(rows);
-    EvaluatorAgreementSummaryView {
-        tender_count: n,
-        mean_abs_delta_bp,
-        signed_bias_bp,
-        gates_matched_count,
-        cohens_kappa_thousandths,
-    }
-}
-
-fn cohens_kappa_thousandths(rows: &[EvaluatorAgreementView]) -> Option<i32> {
-    if rows.is_empty() {
-        return None;
-    }
-    let idx = |b: Band| match b {
-        Band::NoGo => 0usize,
-        Band::Intermediate => 1usize,
-        Band::Go => 2usize,
-    };
-    let mut matrix = [[0usize; 3]; 3];
-    for r in rows {
-        matrix[idx(r.rail_band)][idx(r.blind_evaluator_band)] += 1;
-    }
-    let as_f = |v: usize| f64::from(u32::try_from(v).unwrap_or(u32::MAX));
-    let n = as_f(rows.len());
-    let agree: usize = (0..3).map(|i| matrix[i][i]).sum();
-    let po = as_f(agree) / n;
-    let mut pe = 0.0;
-    for i in 0..3 {
-        let row_sum: usize = matrix[i].iter().sum();
-        let col_sum: usize = (0..3).map(|r| matrix[r][i]).sum();
-        pe += (as_f(row_sum) / n) * (as_f(col_sum) / n);
-    }
-    let kappa = if (1.0 - pe).abs() < 1e-12 { 1.0 } else { (po - pe) / (1.0 - pe) };
-    #[expect(clippy::cast_possible_truncation, reason = "kappa is bounded in -1.0..=1.0, scaled by 1000")]
-    Some((kappa.clamp(-1.0, 1.0) * 1_000.0).round() as i32)
-}
-
 fn ratio_bp(part: u32, whole: u32) -> Option<u16> {
     if whole == 0 {
         return None;
@@ -338,57 +262,6 @@ fn validate_label(raw: &str) -> Result<String, CommandError> {
         return Err(INVALID);
     }
     Ok(trimmed.to_owned())
-}
-
-fn parse_band_str(raw: &str) -> Result<Band, CommandError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "go" => Ok(Band::Go),
-        "intermediate" => Ok(Band::Intermediate),
-        "no_go" => Ok(Band::NoGo),
-        _ => Err(INVALID),
-    }
-}
-
-fn parse_bool_str(raw: &str) -> Result<bool, CommandError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => Ok(true),
-        "false" | "0" | "no" => Ok(false),
-        _ => Err(INVALID),
-    }
-}
-
-fn parse_csv_scorecards(payload: &str) -> Result<Vec<ScorecardRowInput>, CommandError> {
-    let mut rows = Vec::new();
-    for (idx, line) in payload.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let cols: Vec<&str> = trimmed.split(',').map(str::trim).collect();
-        if idx == 0 && cols.first().is_some_and(|c| c.eq_ignore_ascii_case("tender_label")) {
-            continue;
-        }
-        if cols.len() != 6 {
-            return Err(INVALID);
-        }
-        let rail_basis_points: u16 = cols[1].parse().map_err(|_| INVALID)?;
-        let blind_evaluator_basis_points: u16 = cols[3].parse().map_err(|_| INVALID)?;
-        if rail_basis_points > 10_000 || blind_evaluator_basis_points > 10_000 {
-            return Err(INVALID);
-        }
-        rows.push(ScorecardRowInput {
-            tender_label: validate_label(cols[0])?,
-            rail_basis_points,
-            rail_band: parse_band_str(cols[2])?,
-            blind_evaluator_basis_points,
-            blind_evaluator_band: parse_band_str(cols[4])?,
-            gates_matched: parse_bool_str(cols[5])?,
-        });
-    }
-    if rows.is_empty() {
-        return Err(INVALID);
-    }
-    Ok(rows)
 }
 
 #[expect(
@@ -535,52 +408,6 @@ impl App {
         Ok(MatchRatingAckView { content_hash, department: dept, useful, forgotten })
     }
 
-    /// Imports FR-100 blind evaluator scorecards in CSV or JSON format (Authority only, zero prose).
-    pub fn import_evaluator_scorecards(
-        &self,
-        format: &str,
-        payload: &str,
-    ) -> Result<ImportScorecardsResultView, CommandError> {
-        if !self.actor()?.is_authority() {
-            return Err(NOT_ALLOWED);
-        }
-        let rows: Vec<ScorecardRowInput> = match format.trim().to_ascii_lowercase().as_str() {
-            "csv" => parse_csv_scorecards(payload)?,
-            "json" => {
-                let parsed: Vec<ScorecardRowInput> = serde_json::from_str(payload).map_err(|_| INVALID)?;
-                if parsed.is_empty() {
-                    return Err(INVALID);
-                }
-                for row in &parsed {
-                    let _ = validate_label(&row.tender_label)?;
-                    if row.rail_basis_points > 10_000 || row.blind_evaluator_basis_points > 10_000 {
-                        return Err(INVALID);
-                    }
-                }
-                parsed
-            }
-            _ => return Err(INVALID),
-        };
-        let now = self.clock.now();
-        let mut imported = 0u32;
-        for row in rows {
-            let label = validate_label(&row.tender_label)?;
-            self.store.save_evaluator_scorecard(&StoredEvaluatorScorecard {
-                scorecard_id: self.ids.next(),
-                tender_label: label,
-                rail_basis_points: row.rail_basis_points,
-                rail_band: row.rail_band,
-                blind_evaluator_basis_points: row.blind_evaluator_basis_points,
-                blind_evaluator_band: row.blind_evaluator_band,
-                gates_matched: row.gates_matched,
-                imported_at: now,
-            })?;
-            imported = imported.saturating_add(1);
-        }
-        let total_scorecards = u32::try_from(self.store.evaluator_scorecards()?.len()).unwrap_or(u32::MAX);
-        Ok(ImportScorecardsResultView { imported, total_scorecards })
-    }
-
     /// Imports a verified `kotev-eval --report` JSON file into the local eval run ledger (Authority only).
     #[expect(clippy::too_many_arguments, reason = "explicit report provenance metadata fields")]
     pub fn import_eval_report(
@@ -661,8 +488,14 @@ fn format_analytics_csv(
         let _ = writeln!(csv, "roi_rollup,{}:{d},tender_count,{}", row.quarter, row.tender_count);
         let _ = writeln!(csv, "roi_rollup,{}:{d},useful_forgotten,{}", row.quarter, row.useful_forgotten);
     }
-    let _ = writeln!(csv, "evaluator,summary,tender_count,{}", metrics.evaluator_summary.tender_count);
-    let _ = writeln!(csv, "evaluator,summary,mean_abs_delta_bp,{}", metrics.evaluator_summary.mean_abs_delta_bp);
+    for score in &metrics.blind_scores {
+        let key = format!("{}:{}:{}", score.tender_id, score.round, score.evaluator);
+        let _ = writeln!(csv, "blind_test,{key},original_bp,{}", score.original_bp);
+        let _ = writeln!(csv, "blind_test,{key},polished_bp,{}", score.polished_bp);
+        let _ = writeln!(csv, "blind_test,{key},rail_bp,{}", score.rail_bp);
+        let _ = writeln!(csv, "blind_test,{key},agreed_gap_bp,{}", score.agreed_gap_bp);
+        let _ = writeln!(csv, "blind_test,{key},no_answer_found,{}", score.no_answer_found);
+    }
     let _ = writeln!(
         csv,
         "hygiene,polish,rapid_accept_count,{}",
@@ -700,8 +533,25 @@ impl App {
 
         let payload = if fmt_tag == "json" {
             let count_of = |o: kotev_store::TenderOutcome| logs.iter().filter(|l| l.outcome == o).count();
+            // The title of a tender stays here (C-19). Its ID tells the scores of two tenders apart.
+            let blind_scores: Vec<_> = metrics
+                .blind_scores
+                .iter()
+                .map(|score| {
+                    serde_json::json!({
+                        "tender_id": score.tender_id,
+                        "round": score.round,
+                        "evaluator": score.evaluator,
+                        "original_bp": score.original_bp,
+                        "polished_bp": score.polished_bp,
+                        "rail_bp": score.rail_bp,
+                        "agreed_gap_bp": score.agreed_gap_bp,
+                        "no_answer_found": score.no_answer_found,
+                    })
+                })
+                .collect();
             let clean_bundle = serde_json::json!({
-                "schema_version": 1,
+                "schema_version": 2,
                 "generated_at": now,
                 "tender_id": tender_id,
                 "dataset_kind": metrics.dataset_kind,
@@ -710,7 +560,7 @@ impl App {
                 "useful_forgotten": metrics.useful_forgotten,
                 "dept_roi_rollups": metrics.dept_roi_rollups,
                 "suppressed_roi_cohorts": metrics.suppressed_roi_cohorts,
-                "evaluator_summary": metrics.evaluator_summary,
+                "blind_scores": blind_scores,
                 "benchmark_runs": metrics.benchmark_runs,
                 "ai_telemetry": metrics.ai_telemetry,
                 "operational_analytics": metrics.operational_analytics,

@@ -122,7 +122,8 @@ marked † are proposed starting values that the pilot confirms or resets.
 | Confident wrong "met" answers | Zero |
 | Decoy requirements reported as "not found" | All of them |
 | Correct department for each requirement | Measured; no target set |
-| Compliance Rail against the blind evaluators' scores | Within a gap the founders agree |
+| Compliance Rail against the scores of two evaluators ([ADR-0094](adr/ADR-0094-two-people-score-a-released-bid-without-knowing-which-version-they-read.md)) | Within a difference that people agree on before the test |
+| Clauses that the Compliance Rail scores in full and an evaluator finds no answer to | Zero |
 | Search latency over 200,000 text chunks | Under 1 second at the 95th percentile † |
 | Background indexing CPU | Under 20%, paused on battery or when the user is active † |
 | Generation speed on each hardware tier | Measured on three reference laptops; no target set |

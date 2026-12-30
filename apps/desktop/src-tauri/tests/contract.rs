@@ -14,11 +14,13 @@ use common::{
     Pc, Team, answer, finance_section, gate, hse_section, index_files, indexed_certificate, library_file,
     library_source, make_ready, offer, open_tender, requirements_of, tender, tender_id,
 };
+use kotev_desktop::app::App;
+use kotev_desktop::blind_test::{BlindScoreView, BlindSheetView, BlindTestState, BlindTestView};
 use kotev_desktop::change_trace::TracedWhat;
 use kotev_desktop::doubts::Finding as Found;
 use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
-use kotev_desktop::views::SyncStatusView;
+use kotev_desktop::views::{PilotMetricsView, SyncStatusView};
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened, TenderCreated};
 use kotev_domain::ids::{DoubtId, ReqId};
@@ -159,9 +161,9 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         ("final_polish", pretty(&authority.final_polish(tender_id()).unwrap())),
         ("draft_outcomes", pretty(&every_draft_outcome())),
         ("alerts_delivery", pretty(&authority.alerts_delivery(tender_id()).unwrap())),
-        ("pilot_metrics", pretty(&authority.pilot_metrics(tender_id()).unwrap())),
         ("heritage_search", pretty(&lead.heritage_search(tender_id(), "ISO 45001").unwrap())),
     ]);
+    views.extend(pilot_views(authority));
     // The certificate names nobody, so nobody could accept it once the organisation has names.
     authority.decide_suggestion(tender_id(), id(910), true, "The draft leaves the date of expiry open").unwrap();
     let names = authority.set_organisation_names_view(vec!["Kestrel Marine".to_owned()], Vec::new()).unwrap();
@@ -309,6 +311,46 @@ fn every_draft_outcome() -> Vec<DraftOutcome> {
     outcomes.extend(gaps.map(DraftOutcome::from));
     outcomes.push(DraftOutcome::Gap { reason: "only_files_of_others", findings: Vec::new() });
     outcomes
+}
+
+/// The screen after both evaluators sent their sheets back.
+fn with_scores(metrics: PilotMetricsView) -> PilotMetricsView {
+    let score = |evaluator, polished_bp, is_within_gap| BlindScoreView {
+        tender_id: tender_id(),
+        title: "Gas Pipeline EPC, Lot 2".to_owned(),
+        round: 1,
+        evaluator,
+        original_bp: 7_150,
+        polished_bp,
+        rail_bp: 9_210,
+        agreed_gap_bp: 1_000,
+        is_within_gap,
+        no_answer_found: u32::from(!is_within_gap),
+    };
+    PilotMetricsView {
+        blind_test: BlindTestView {
+            state: BlindTestState::Ready,
+            agreed_gap_bp: Some(1_000),
+            scored: vec![1, 2],
+            has_packs: true,
+        },
+        blind_scores: vec![score(1, 8_800, true), score(2, 8_050, false)],
+        ..metrics
+    }
+}
+
+fn pilot_views(authority: &App) -> [(&'static str, String); 3] {
+    let metrics = authority.pilot_metrics(tender_id()).unwrap();
+    let sheets = [
+        BlindSheetView::Recorded { evaluator: 1 },
+        BlindSheetView::NotOurs,
+        BlindSheetView::Unfinished { rows: vec![3, 7] },
+    ];
+    [
+        ("pilot_metrics", pretty(&metrics)),
+        ("blind_sheets", pretty(&sheets)),
+        ("pilot_metrics_scored", pretty(&with_scores(metrics))),
+    ]
 }
 
 #[test]

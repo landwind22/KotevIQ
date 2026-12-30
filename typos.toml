@@ -10,6 +10,8 @@ extend-exclude = [
   "apps/desktop/src/shared/i18n/fr.json",
   # French city names generated from CLDR (scripts/zone-cities.mjs).
   "apps/desktop/src/shared/i18n/zone-cities.fr.json",
+  # What a French evaluator of a blind test reads.
+  "apps/desktop/src-tauri/src/blind_test/read-me.fr.txt",
   # Opengrep fixtures are deliberately wrong code.
   ".opengrep/fixtures/",
   # Synthetic tender text: invented place names, and words a PDF hyphenated across lines.

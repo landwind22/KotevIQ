@@ -9,7 +9,7 @@ use std::path::Path;
 
 use kotev_app::ports::AuditLog as _;
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::WorkpackId;
+use kotev_domain::ids::{SectionId, WorkpackId};
 use kotev_domain::org::Department;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Approval, NonEmptyText, OutputFile, OutputKind, Sha256Hex, TenderStatus};
@@ -34,7 +34,7 @@ const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
 
 /// A longer text travels as a file of its own. The worker takes requests of at most 4 MiB, and one
 /// long draft must not stop a release.
-const MAX_INLINE_TEXT: usize = 128 * 1024;
+pub(crate) const MAX_INLINE_TEXT: usize = 128 * 1024;
 const MAX_TITLE_CHARS: usize = 80;
 
 /// What a published draft holds.
@@ -70,11 +70,12 @@ impl DraftContent {
 }
 
 /// The latest published draft of one section.
-struct LatestDraft {
-    department: Department,
+pub(crate) struct LatestDraft {
+    pub(crate) section_id: SectionId,
+    pub(crate) department: Department,
     seq: u32,
     /// None when the draft has not reached this PC.
-    bytes: Option<Vec<u8>>,
+    pub(crate) bytes: Option<Vec<u8>>,
 }
 
 /// The published drafts of a tender, read as text where they are text.
@@ -171,13 +172,18 @@ pub(crate) struct BidPack {
 }
 
 /// The approval whose bid pack still stands. A release that a section owner sent back does not count.
-fn standing_approval(state: &TenderState) -> Option<&Approval> {
+pub(crate) fn standing_approval(state: &TenderState) -> Option<&Approval> {
     let status = state.tender.as_ref()?.status;
     let stands = matches!(status, TenderStatus::Approved | TenderStatus::Submitted | TenderStatus::Closed);
     state.approvals.last().filter(|_| stands)
 }
 
 pub(crate) fn pack_file_name(title: &str, round: u32) -> String {
+    file_name_from(title, &format!("round {round}"))
+}
+
+/// The name of a zip file about a tender. Windows refuses some characters that a title can hold.
+pub(crate) fn file_name_from(title: &str, what: &str) -> String {
     let clean: String = title
         .chars()
         .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
@@ -185,19 +191,19 @@ pub(crate) fn pack_file_name(title: &str, round: u32) -> String {
         .collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let clean = clean.trim_matches('.').trim();
-    format!("{} - round {round}.zip", if clean.is_empty() { "Bid" } else { clean })
+    format!("{} - {what}.zip", if clean.is_empty() { "Bid" } else { clean })
 }
 
 fn sha256_of(bytes: &[u8]) -> Result<Sha256Hex, CommandError> {
     Sha256Hex::parse(&hex::encode(Sha256::digest(bytes))).map_err(|_| INVALID)
 }
 
-fn plain(text: String) -> DocxParagraph {
+pub(crate) fn plain(text: String) -> DocxParagraph {
     DocxParagraph { runs: vec![DocxRun { text, inserted: None }] }
 }
 
 /// Every part is stored as it is: Word and PDF files are compressed already.
-fn zip_of(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn zip_of(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, CommandError> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (name, bytes) in parts {
@@ -225,12 +231,17 @@ fn matches_approval(file: &StoredReleaseFile, approval: &Approval) -> Result<boo
 
 impl App {
     /// The latest published draft of each section, in the order of the departments.
-    fn latest_drafts(&self, tender_id: WorkpackId, state: &TenderState) -> Result<Vec<LatestDraft>, CommandError> {
+    pub(crate) fn latest_drafts(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+    ) -> Result<Vec<LatestDraft>, CommandError> {
         let mut drafts = Vec::new();
         for section in state.sections.values() {
             let Some(version) = section.versions.last() else { continue };
             let bytes = self.section_draft(tender_id, version.version_id)?;
-            drafts.push(LatestDraft { department: section.department, seq: version.seq, bytes });
+            let (section_id, department) = (section.section_id, section.department);
+            drafts.push(LatestDraft { section_id, department, seq: version.seq, bytes });
         }
         drafts.sort_by_key(|draft| draft.department);
         Ok(drafts)
@@ -272,7 +283,7 @@ impl App {
             });
         }
         let mut files = Vec::new();
-        for LatestDraft { department, seq, bytes } in self.latest_drafts(tender_id, state)? {
+        for LatestDraft { department, seq, bytes, .. } in self.latest_drafts(tender_id, state)? {
             let name = department_words(department).replace('/', "-");
             let bytes = bytes.ok_or(UNAVAILABLE)?;
             match DraftContent::of(&bytes) {
@@ -376,7 +387,7 @@ impl App {
 }
 
 /// The bid document when this PC has no worker to build a Word file.
-fn text_of(paragraphs: &[DocxParagraph]) -> String {
+pub(crate) fn text_of(paragraphs: &[DocxParagraph]) -> String {
     let lines = paragraphs.iter().map(|p| p.runs.iter().map(|run| run.text.as_str()).collect::<String>());
     lines.collect::<Vec<_>>().join("\n\n")
 }

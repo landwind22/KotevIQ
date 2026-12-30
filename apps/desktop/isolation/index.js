@@ -93,6 +93,9 @@ const isOwners = (value) => Array.isArray(value) && value.length <= DEPARTMENT.s
 const isOutcome = (value) => typeof value === "string" && OUTCOME.has(value);
 const isOptLossReason = (value) => value === null || (typeof value === "string" && LOSS_REASON.has(value));
 const isLockAction = (value) => typeof value === "string" && LOCK_ACTION.has(value);
+const isEvaluator = (value) => value === 1 || value === 2;
+const isGap = (value) => Number.isInteger(value) && value >= 1 && value <= 10_000;
+const isPackLanguage = (value) => value === "en" || value === "fr";
 const isExportFormat = (value) => typeof value === "string" && EXPORT_FORMAT.has(value);
 const isDatasetKind = (value) => typeof value === "string" && DATASET_KIND.has(value);
 const isReleaseRule = (value) => value === "overall" || value === "others";
@@ -242,7 +245,13 @@ const ARGUMENTS = {
     useful: isBool,
     forgotten: isBool,
   },
-  import_evaluator_scorecards: { format: isExportFormat, payload: isLongText },
+  save_blind_pack: {
+    tenderId: isSha256Hex,
+    evaluator: isEvaluator,
+    agreedGapBp: isGap,
+    language: isPackLanguage,
+  },
+  read_blind_sheet: { tenderId: isSha256Hex },
   import_eval_report: {
     tenderId: isSha256Hex,
     payload: isLongText,
