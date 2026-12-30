@@ -3,9 +3,9 @@
 KotevIQ is not ready for production, and not yet ready for a pilot on a real tender. This page lists
 what is missing, how each gap was found, who can close it, and what closes it.
 
-It describes 27 December 2026: `main` with the pull requests
-[#17](https://github.com/mpairwe7/kotevIQ/pull/17) to
-[#30](https://github.com/mpairwe7/kotevIQ/pull/30). The end of this page names the closed gaps.
+It describes 30 December 2026: `main` with the
+[pull requests](https://github.com/landwind22/KotevIQ/pulls?q=is%3Apr+is%3Amerged) up to #20. The end of this page
+names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
 
@@ -69,21 +69,19 @@ It describes 27 December 2026: `main` with the pull requests
 
 ## What passed
 
-On 27 December 2026, #17 to #25 were merged together on one Linux PC, with these results. CI ran on each pull
-request on Linux and Windows before its merge.
+On 30 December 2026 the branch of #20 ran on one Linux PC, with these results. Every merge also needs the nine CI jobs to
+pass, on Linux and on Windows. They hold the parsing worker, real PDFs, the build of the window, and the test build with no
+network.
 
 | Check | Result |
 |---|---|
-| Rust workspace | 1,449 passed, 0 failed, 10 ignored |
-| Desktop core with no network | 296 passed, 0 failed |
-| Interface | 275 passed, 0 failed |
-| Parsing worker, without Docling and text recognition | 121 passed, 0 failed |
-| PDFs that the tests make, typed and scanned | 13 passed, 0 failed, on Linux and Windows |
-| Hosted Work Pack API and client | 116 passed, 0 failed |
-| Accuracy evaluation | **Fails**: G-05 |
+| Rust workspace, with the hosted Work Pack API and its client | 1,892 passed, 0 failed, 11 ignored |
+| Interface | 573 passed, 0 failed |
+| Accuracy evaluation, last run on 27 December 2026 | **Fails**: G-05 |
 
-These tests did not show that Final Polish was always empty (G-02, closed since). The requirements report
-counts a requirement as covered when a test names it, and those tests call the core directly.
+Tests that pass do not show that a person can do the work: Final Polish was always empty (G-02, closed since) while its
+tests passed. The requirements report counts a requirement as covered when a test names it, and many of those tests call the
+core directly.
 
 ## The order that saves the most time
 
