@@ -67,7 +67,7 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
   further sync changes that. It reports that it lacks a key. The Authority's PC and the PC that created the tender also
   put sealed keys of the tender back
   ([ADR-0086](../adr/ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md)). Set that PC up again, as
-  below, and then sync the Authority's PC.
+  below.
 - A PC that was away all the time keeps the tender in these cases
   ([ADR-0091](../adr/ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md)). Set it up again too:
   - With the hosted service, a new Authority PC does not know of a tender that the lost one deleted before, and the kit
@@ -83,11 +83,22 @@ This deletes what the PC holds of every tender, and not only of the deleted one.
 Work Packs of the tenders. What KotevIQ keeps on one PC alone is lost, for example the audit log and the decisions
 on suggestions ([the data model](../architecture/data-model.md) lists it under "Local only").
 
+The PC comes back as a new PC. So KotevIQ no longer deletes the tenders that it created by itself after their retention
+period: each of them then needs this guide and two share holders
+([ADR-0044](../adr/ADR-0044-only-the-creators-pc-confirms-a-retention-shred-a-take-over-names-further-pcs-and-no-key-epoch-is-used-twice.md)).
+Agree on that with the share holders before you go on.
+
+Do not use these steps for the Authority's PC. A PC without its local data cannot hand its role over. Follow
+[the guide to replace it](replace-the-authority-pc.md), which hands the role over first and wipes the old PC after that.
+
 1. Sync the PC, so that its last changes to the other tenders reach their Work Packs, and save each draft that nobody has
    sent.
 2. Destroy its local data. Step 6 of [this guide](lost-or-departed-laptop.md) shows where.
-3. [Enrol the PC](enrol-a-pc.md) again. For the PC of the Authority, use
-   [the guide to replace it](replace-the-authority-pc.md).
+3. On the Organisation screen, check that the old entry of the PC is marked as no longer used. With the hosted service,
+   also ask the operator to take the old entry off every tender in the registry. The service keeps the sealed key of each
+   PC that the registry lists.
+4. [Enrol the PC](enrol-a-pc.md) again.
+5. Sync the Authority's PC. It takes the sealed keys of the old entry out of the Work Pack.
 
 ## Delete the copies that KotevIQ cannot reach
 
@@ -96,8 +107,10 @@ Ask your IT team to delete these copies, or to say when each runs out by itself:
 - the tender's folder in the recycle bin and in the version history of the shared folder, for example in SharePoint or
   OneDrive;
 - the tender's folder in backups of the shared folder, or of the hosted service's store. A hosted service that stores on Sia
-  has no such folder: there it is each backup of `sia-index.sqlite` and of the bucket that was made before the last sealed
-  key of the tender was gone, and the whole copy;
+  has no such folder: there it is each backup of `sia-index.sqlite` and of the bucket that was made before Sia let go of the
+  last sealed key of the tender, and the whole copy. When Sia does not answer, the service tries again later, and
+  `kotev_workpack_sia_pending_unpins` in its metrics counts what still waits. Every backup counts that was made before
+  this number was 0 after the deletion;
 - each backup of a PC's `kotev.db`, the encrypted store of the app, and of the `kotev.db-wal` beside it, that was made
   before that PC deleted the tender. A PC that was away deletes it only at its next sync. One tender cannot be taken out of
   the store, so delete the whole copy.
