@@ -331,6 +331,9 @@ fn fr_16_an_offer_that_is_taken_back_is_looked_at_once_more() {
     allow(&team.bid_manager, &hit(&team.bid_manager, wp, "ISO 45001 certificate", "scan.txt"));
     assert_eq!(told(), (0, [].into()));
     assert_eq!(bid_manager.offers(wp).unwrap().offers, []);
+    let content = hit(&team.bid_manager, wp, "ISO 45001 certificate", "scan.txt").content_hash;
+    bid_manager.allow_reuse(content, None).unwrap();
+    assert_eq!(told(), (0, [offer_id].into()), "a person holds the file back after the offer was taken back");
 }
 
 /// The same words stand in a second file that nobody holds back. The list has its hundred offers, and the Authority's PC
@@ -391,8 +394,8 @@ fn fr_16_no_passage_is_offered_from_a_file_that_is_held_back_meanwhile() {
     assert_eq!(app.offers(wp).unwrap().offers, []);
 }
 
-/// The list has room for so many offers that were taken back while their files were held back. None of them is dropped
-/// for another: a bid could be released with words that nobody allowed.
+/// The list has room for so many offers that were taken back. None is dropped while its file is held back: a bid could be
+/// released with words that nobody allowed.
 #[test]
 fn fr_16_a_list_that_is_full_of_held_offers_refuses_to_take_one_more_back() {
     let (team, wp) = with_an_offer();
@@ -410,7 +413,10 @@ fn fr_16_a_list_that_is_full_of_held_offers_refuses_to_take_one_more_back() {
     let kept = store.offers_for_tender(wp).unwrap().remove(0);
     assert_eq!((kept.offers.len(), kept.offers[0].is_withdrawn), (901, false));
     allow(&team.bid_manager, &hit(&team.bid_manager, wp, "ISO 45001 certificate", "plan.txt"));
-    assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap().offers, [], "an allowed one leaves nothing behind");
+    assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap().offers, []);
+    let kept = store.offers_for_tender(wp).unwrap().remove(0).offers;
+    let ends = (kept.first().unwrap().offer_id, kept.last().unwrap().offer_id);
+    assert_eq!((kept.len(), ends), (900, (id(7_001), offer_id)), "the first one that was taken back goes");
 }
 
 #[test]

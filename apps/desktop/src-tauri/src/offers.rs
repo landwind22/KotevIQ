@@ -129,8 +129,8 @@ pub enum Withheld {
 #[serde(deny_unknown_fields)]
 struct Listed<O> {
     offers: Vec<O>,
-    /// The offers that stay behind, by ID, so that no text is released that was accepted from one of them. An offer that
-    /// was taken back while its file was held back stays here until a person allows its words.
+    /// The offers whose words are held back, by ID, so that no text is released that was accepted from one of them. Also
+    /// those that were taken back.
     held: BTreeSet<Uuid7>,
 }
 
@@ -334,15 +334,16 @@ impl App {
         self.change_offers(tender_id, "OfferWithdrawn", |offers| {
             let is_it = |offer: &Offer| offer.offer_id == offer_id && !offer.is_withdrawn;
             let Some(at) = offers.iter().position(is_it) else { return Ok(None) };
-            let req_id = offers[at].req_id;
-            if !offers[at].is_held {
-                offers.remove(at);
-            } else if offers.iter().filter(|offer| offer.is_withdrawn).count() < MAX_HELD - MAX_OFFERS {
-                offers[at].is_withdrawn = true;
-            } else {
-                return Err(REFUSED);
+            // The Authority can have accepted a text from it, and a person can hold its file back later. So it stays, behind
+            // the ones that were taken back before it.
+            let offer = Offer { is_withdrawn: true, ..offers.remove(at) };
+            let changed = (offer_id, offer.req_id);
+            offers.push(offer);
+            if offers.iter().filter(|offer| offer.is_withdrawn).count() > MAX_HELD - MAX_OFFERS {
+                let is_free = |offer: &Offer| offer.is_withdrawn && !offer.is_held;
+                offers.remove(offers.iter().position(is_free).ok_or(REFUSED)?);
             }
-            Ok(Some((offer_id, req_id)))
+            Ok(Some(changed))
         })?;
         self.offers(tender_id)
     }
@@ -358,7 +359,7 @@ impl App {
         let kept = self.own_offers(tender_id)?;
         let last = self.last_number(tender_id, kept.as_ref());
         let mut offers = kept.map_or_default(|list| list.offers);
-        // A file can have got a warning since the last pass, and an offer that is taken back then stays behind.
+        // A file can have got a warning since the last pass.
         self.look_again(tender_id, &mut offers)?;
         let Some((offer_id, req_id)) = change(&mut offers)? else { return Ok(()) };
         let next = self.next_list(tender_id, last, offers)?;
@@ -554,8 +555,8 @@ impl App {
         let recipient = active_entry(&directory, sealed_for).ok_or(NOT_LISTED)?.device;
         let (_, state) = self.tender(list.tender_id)?;
         let key = self.current_content_key(list.tender_id, &state)?;
-        let (here, offers): (Vec<_>, Vec<_>) = list.offers.iter().partition(|offer| offer.is_held);
-        let held = here.into_iter().map(|offer| offer.offer_id).collect();
+        let held = list.offers.iter().filter(|offer| offer.is_held).map(|offer| offer.offer_id).collect();
+        let offers: Vec<_> = list.offers.iter().filter(|offer| !offer.is_held && !offer.is_withdrawn).collect();
         let plain = serde_json::to_vec(&Listed { offers, held }).map_err(|_| INVALID)?;
         let for_the_tender = seal_object_chunked(&plain, &key, self.entropy.as_ref())?.bytes;
         let OfferList { tender_id, device_id: signer_device_id, written_at, .. } = *list;
@@ -616,10 +617,8 @@ impl App {
     }
 
     /// Whether what this PC knows about the files of these offers has changed.
-    fn look_again(&self, tender_id: WorkpackId, offers: &mut Vec<Offer>) -> Result<bool, CommandError> {
-        let is_changed = self.name_offers(offers)? | self.hold_offers(tender_id, offers)?;
-        offers.retain(|offer| offer.is_held || !offer.is_withdrawn);
-        Ok(is_changed)
+    fn look_again(&self, tender_id: WorkpackId, offers: &mut [Offer]) -> Result<bool, CommandError> {
+        Ok(self.name_offers(offers)? | self.hold_offers(tender_id, offers)?)
     }
 
     /// The Authority can enter the names of the organisation, or correct them, after a passage was offered. Searches the

@@ -661,9 +661,10 @@ fn fr_16_a_bid_is_not_released_with_the_words_of_an_offer_that_was_held_back_sin
     allow(bid_manager, &found.hits[0]);
     assert_eq!(shown(), ("accepted", None));
 
-    bid_manager.allow_reuse(content(), None).unwrap();
     let offer_id = bid_manager.offers(wp).unwrap().offers[0].offer_id;
     assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap().offers, []);
+    assert_eq!(shown(), ("accepted", Some("source_gone")), "a note, which holds no release");
+    bid_manager.allow_reuse(content(), None).unwrap();
     assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack, "nobody allowed these words");
     assert_eq!(shown(), ("accepted", Some("offer_held_back")));
     authority.take_back_suggestion(wp, id).unwrap();

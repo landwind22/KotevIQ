@@ -33,8 +33,8 @@ pub struct Offer {
     /// Its file is held back since it was offered, so it stays on the PC that offers it (ADR-0092).
     #[serde(default)]
     pub is_held: bool,
-    /// Taken back while its file was held back. It stays on the PC that offered it until a person allows the file, because
-    /// the Authority can have accepted a text from it before.
+    /// Taken back. It stays on the PC that offered it, because the Authority can have accepted a text from it before, and
+    /// has to know when its file is held back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_withdrawn: bool,
     /// The other clients that the passage names, as the Bid Manager was told when they allowed it. The Authority's PC
