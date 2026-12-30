@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { HeritageHit, TenderId } from "../bindings/schema";
+import type { HeritageHit } from "../bindings/schema";
 import { asLanguage, formatCount, formatPlainDate } from "./i18n/format";
 import { OwnershipChip } from "./ownership-chip";
 import { ReuseHold } from "./reuse-hold";
@@ -8,12 +8,10 @@ import { AlertIcon } from "./ui/icons";
 
 /** One passage from the documents that this PC has indexed, with whose it is and where it stands. */
 export function HeritageHitRow({
-  tenderId,
   hit,
   action,
   children,
 }: {
-  tenderId: TenderId;
   hit: HeritageHit;
   /** Stands beside the labels, for a screen where the user can act on the passage. */
   action?: ReactNode;
@@ -60,7 +58,7 @@ export function HeritageHitRow({
           .filter(Boolean)
           .join(" · ")}
       </p>
-      {hit.flags.length + hit.other_clients.length > 0 && <ReuseHold tenderId={tenderId} hit={hit} />}
+      {hit.flags.length + hit.other_clients.length > 0 && <ReuseHold hit={hit} />}
       {children}
     </li>
   );

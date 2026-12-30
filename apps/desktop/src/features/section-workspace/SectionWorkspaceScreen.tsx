@@ -698,7 +698,6 @@ function HeritageSearchPanel({
           {hits.map((hit) => (
             <HeritageHitRow
               key={hit.hit_id}
-              tenderId={tenderId}
               hit={hit}
               action={
                 effectiveTarget !== null &&

@@ -36,10 +36,13 @@ const MOST_RULES_IN_A_SENTENCE: usize = 12;
 /// The format instructions in one page or passage, in the order of the text.
 pub fn layout_rules(text: &str) -> Vec<LayoutRule> {
     let mut rules = Vec::new();
-    for block in blocks(text) {
-        // "The bid shall not exceed 40 pages. The annexes are not counted."
-        let counts_all = !has_any(&words(&block), NOT_COUNTED);
-        for sentence in sentences(&block) {
+    let blocks = blocks(text);
+    for (at, block) in blocks.iter().enumerate() {
+        // "The bid shall not exceed 40 pages. The annexes are not counted." The second can stand on a line of its own.
+        let mut beside = [at.checked_sub(1), Some(at + 1)].into_iter().flatten().filter_map(|at| blocks.get(at));
+        let counts_all =
+            !has_any(&words(block), NOT_COUNTED) && !beside.any(|block| has_any(&words(block), CHANGES_A_LIMIT));
+        for sentence in sentences(block) {
             for asks in asks(sentence) {
                 let asks = match asks {
                     Asks::Pages { at_most } => Asks::Pages { at_most: at_most.filter(|_| counts_all) },
@@ -136,6 +139,32 @@ const NOT_COUNTED: &[&str] = &[
     "attachments",
     "cv",
     "cvs",
+];
+/// A line with one of these can say what the limit on the line before or after it leaves out.
+const CHANGES_A_LIMIT: &[&str] = &[
+    "exclude",
+    "excludes",
+    "excluded",
+    "excluding",
+    "exclusive",
+    "exclusion",
+    "exclusions",
+    "count",
+    "counts",
+    "counted",
+    "counting",
+    "except",
+    "exception",
+    "exceptions",
+    "apart",
+    "besides",
+    "extra",
+    "not include",
+    "not included",
+    "not including",
+    "not part",
+    "limit",
+    "limits",
 ];
 /// The most words between a limit and its number, as in "maximum length of the whole bid is 40 pages".
 const MOST_WORDS_BETWEEN: usize = 8;
@@ -321,8 +350,45 @@ const NOT_FOR_THIS_BID: &[&str] = &[
     "following award",
 ];
 /// The form can be one for this bid, or not.
-const DEPENDS: &[&str] =
-    &["if", "unless", "when", "where", "only", "except", "not", "or", "should", "may", "can", "applicable", "optional"];
+const DEPENDS: &[&str] = &[
+    "if",
+    "unless",
+    "when",
+    "where",
+    "whether",
+    "only",
+    "except",
+    "not",
+    "or",
+    "either",
+    "should",
+    "may",
+    "can",
+    "applicable",
+    "appropriate",
+    "relevant",
+    "optional",
+    "provided that",
+    "providing that",
+    "on condition that",
+    "as long as",
+    "subject to",
+    "depending on",
+    "to the extent",
+    "in case",
+    "in the case",
+    "in the event",
+    // An addendum quotes the clause that it changes: "Clause 7.1 (The bidder shall submit Form 4) is deleted."
+    "deleted",
+    "withdrawn",
+    "omitted",
+    "removed",
+    "cancelled",
+    "superseded",
+    "replaced",
+    "substituted",
+    "amended",
+];
 
 fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
     if let Some(name) = required_form(sentence) {
@@ -339,9 +405,6 @@ fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
     for (at, token) in tokens.iter().enumerate() {
-        if found.len() == MOST_RULES_IN_A_SENTENCE {
-            break;
-        }
         let form = match token.trim_start_matches(['(', '"', '\u{201C}']) {
             "Form" | "FORM" => form_name(&tokens[at..]).map(Some),
             "Forms" | "FORMS" if tokens.get(at + 1).is_some_and(|next| is_form_number(bare(next))) => Some(None),
@@ -352,6 +415,11 @@ fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
         {
             let form = form.filter(|_| is_clear);
             if seen.insert(form.as_deref().map(str::to_lowercase)) {
+                if found.len() == MOST_RULES_IN_A_SENTENCE {
+                    // A person reads which other forms the sentence names.
+                    found.push(None);
+                    break;
+                }
                 found.push(form);
             }
         }
@@ -419,7 +487,9 @@ pub struct DraftWords {
 
 impl DraftWords {
     pub fn of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        let words: Vec<String> = texts.into_iter().flat_map(words).collect();
+        // No word is empty, so no name goes on from one draft into the next.
+        let words: Vec<String> =
+            texts.into_iter().flat_map(|text| words(text).into_iter().chain([String::new()])).collect();
         let mut places: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, word) in words.iter().enumerate() {
             places.entry(word.clone()).or_default().push(at);
@@ -461,6 +531,9 @@ mod tests {
         ] {
             assert_eq!(limits(text), [Some(at_most)], "{text}");
         }
+        let beside =
+            "9.1 The bid shall include Annex A.\n9.2 The bid shall not exceed 40 pages.\n9.3 Each page has a number.";
+        assert_eq!(limits(beside), [Some(40)], "the lines beside it say nothing of the limit");
     }
 
     #[test]
@@ -468,6 +541,9 @@ mod tests {
         for text in [
             "The bid shall not exceed 40 pages excluding annexes and CVs.",
             "The bid shall not exceed 40 pages. The annexes are not counted.",
+            "The bid shall not exceed 40 pages.\nThe annexes are not counted.",
+            "9.1 The bid shall not exceed 40 pages.\n\n9.2 This limit does not apply to CVs.",
+            "Certificates do not count.\nThe bid shall not exceed 40 pages.",
             "The bid shall not exceed 40 pages if the lot has one site.",
             "The bid shall not exceed 40 double-sided pages.",
             "The bid shall not exceed forty (50) pages.",
@@ -552,6 +628,19 @@ mod tests {
     }
 
     #[test]
+    fn fr_93_a_sentence_with_more_forms_than_fit_says_so() {
+        let ask = |last: usize| {
+            let forms = (1..=last).map(|n| format!("Form {n}")).collect::<Vec<_>>().join(", ");
+            asked(&format!("The bidder shall submit {forms}."))
+        };
+        let twelve = ask(MOST_RULES_IN_A_SENTENCE);
+        assert!(twelve.len() == MOST_RULES_IN_A_SENTENCE && !twelve.contains(&Asks::Form(None)));
+        for more in [1, 5] {
+            assert_eq!(ask(MOST_RULES_IN_A_SENTENCE + more), [twelve.clone(), vec![Asks::Form(None)]].concat());
+        }
+    }
+
+    #[test]
     fn fr_93_a_form_is_named_as_the_tender_names_it() {
         let form = |name: &str| Asks::Form(Some(name.to_owned()));
         for (text, forms) in [
@@ -577,6 +666,12 @@ mod tests {
             ("The bidder must submit Form A or Form B.", vec![Asks::Form(None)]),
             ("Bidders should submit Form 7.", vec![Asks::Form(None)]),
             ("Required form: Form of Bond, if applicable", vec![Asks::Form(None)]),
+            ("The bidder shall submit Form 4 provided that it is a joint venture.", vec![Asks::Form(None)]),
+            ("In the event of a joint venture, the bidder shall submit Form 4.", vec![Asks::Form(None)]),
+            ("The bidder shall complete Form 4 provided in Annex B.", vec![form("Form 4")]),
+            // An addendum that takes a form out, or changes it.
+            ("Clause 7.1 (The bidder shall submit Form 4) is deleted.", vec![Asks::Form(None)]),
+            ("Clause 7.1 is replaced with: The bidder shall submit Form 5.", vec![Asks::Form(None)]),
             // Not with this bid.
             ("Bidders shall not submit Form 4 with the bid.", vec![]),
             ("The successful bidder shall sign the Form of Performance Bond.", vec![]),
@@ -591,6 +686,7 @@ mod tests {
         assert!(drafts.name_form("Form of Tender"));
         assert!(!drafts.name_form("Form 4"));
         assert!(!DraftWords::of([]).name_form("Form 4"));
+        assert!(!DraftWords::of(["Fill this Form", "4 completed projects"]).name_form("Form 4"), "two drafts");
     }
 
     #[test]

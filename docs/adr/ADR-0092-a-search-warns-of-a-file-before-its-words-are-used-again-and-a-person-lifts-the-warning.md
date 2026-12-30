@@ -41,9 +41,10 @@ Chosen option: flag, hold back, and let a person decide.
    from it, and has to know when somebody holds its file back later. The list has room for 900 of them. Beyond that the
    oldest one goes that nobody holds back. When all 900 are held back, the app refuses to take back another, because a bid
    could go out with the words of the one that had to go.
-   To hold a file back waits for a release that has begun, so no bid goes out after the answer. The names of clients can
-   change at any time, also from another PC. So the release looks once more at what its texts rest on, right before it is
-   written.
+   To hold a file back waits for a release that has begun on the same PC, so no bid goes out from it after the answer. On
+   the PC of a Bid Manager the answer comes at once, also without the shared folder. The Authority's PC knows of it once
+   both have synced, and until then it can release the text. The names of clients can change at any time, also from another
+   PC. So the release looks once more at what its texts rest on, right before it is written.
    The Authority's PC also checks each offered passage against the names that it knows, because the PC of the Bid
    Manager may know fewer, and against its own files, because it can hold the same document under a name that says more.
    It drafts nothing from such a passage and says who can allow it.

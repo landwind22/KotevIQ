@@ -629,6 +629,13 @@ impl Passage<'_, '_> {
         cue.is_some_and(|word| PASSED_WORDS.contains(&word.as_str()))
     }
 
+    /// Whether a validity ends before the month or year at `at` begins: "expires before 2027", and not "on or before 2027".
+    fn is_over_before(&self, at: usize, previous: Option<usize>) -> bool {
+        let before = self.words_before(at, previous);
+        let word = |at: usize| before.get(at).map(String::as_str);
+        (word(0) == Some("before") && word(1) != Some("or")) || (word(0), word(1)) == (Some("to"), Some("prior"))
+    }
+
     /// The role of the date that starts at `at`. `previous` is the end of the date before it.
     fn role(&self, at: usize, previous: Option<usize>) -> Role {
         let sentence = self.sentence_of(at);
@@ -697,8 +704,19 @@ fn last_day(year: i16, month: i8) -> Option<PlainDate> {
     (28..=31).rev().find_map(|day| PlainDate::new(year, month, day).ok())
 }
 
+/// The last day of a validity that ends in this month or year, or before it.
+fn end_of(year: i16, month: Option<i8>, is_over_before: bool) -> Option<PlainDate> {
+    match (month, is_over_before) {
+        (Some(month), false) => last_day(year, month),
+        (None, false) => last_day(year, 12),
+        (Some(month @ 2..), true) => last_day(year, month - 1),
+        (_, true) => last_day(year - 1, 12),
+    }
+}
+
 /// Reads the dates of a passage. A month without a day counts from its first day, and a year from its first
-/// month: the older reading. A validity ends with the last day of either, unless the passage says that it has ended.
+/// month: the older reading. A validity ends with the last day of either, unless the passage says that it has ended, or
+/// that it ends before.
 pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
     let tokens = tokenize(text);
     let passage = Passage { text, tokens: &tokens };
@@ -733,8 +751,8 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         let readable = match fact.key {
             _ if role != Role::Ends || readable.is_none() || passage.has_passed(first, previous) => readable,
             FactKey::Date { day: Some(_), .. } => readable,
-            FactKey::Date { year, month, .. } => last_day(year, month),
-            _ => year_of(&tokens[first]).and_then(|year| last_day(year, 12)),
+            FactKey::Date { year, month, .. } => end_of(year, Some(month), passage.is_over_before(first, previous)),
+            _ => year_of(&tokens[first]).and_then(|year| end_of(year, None, passage.is_over_before(first, previous))),
         };
         if role == Role::Ends {
             stated.ends.extend(readable);

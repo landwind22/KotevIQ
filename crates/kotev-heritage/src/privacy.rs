@@ -6,8 +6,9 @@
 //!   passport machine-readable line (`P<` with `<<`). They miss a scan with no OCR text, an ID
 //!   number with no label, a misspelt label ("licsence"), and labels in other languages.
 //! - Directors' personal details: a director or shareholder word together with a personal-detail
-//!   phrase from [`PERSONAL_DETAILS`] (including "DOB" and "D.O.B."), anywhere in the same passage
-//!   and its headings.
+//!   phrase from [`PERSONAL_DETAILS`] (including "DOB" and "D.O.B."), anywhere in the same passage,
+//!   its headings, and the last line of the passage before, unless that ends a sentence and a
+//!   paragraph.
 //!   They miss details given without those labels, and they also flag a director's CV, which is
 //!   intended.
 //! - Confidential or NDA material: the phrases in [`CONFIDENTIAL`], such as "nondisclosure" in
@@ -23,7 +24,8 @@
 use std::collections::BTreeSet;
 
 use kotev_domain::names::OrganisationNames;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ranking::{DocType, Ownership};
 use crate::text::{has_any, has_phrase, words};
@@ -115,14 +117,29 @@ const COPYRIGHT: &[&str] = &[
 ];
 
 const OF_NOBODY: &[&str] = &["third party", "third parties", "others"];
+/// "Property of third-party licensors" says that somebody has the rights.
+const RIGHTS_HOLDERS: &[&str] = &[
+    "licensor",
+    "licensors",
+    "supplier",
+    "suppliers",
+    "vendor",
+    "vendors",
+    "publisher",
+    "publishers",
+    "author",
+    "authors",
+    "rights",
+];
 
 /// Whether the words say that somebody has the rights to the document, or whose property it is. Without a verb, "damage
 /// to the property of" somebody and the "property of third parties" are what an insurer pays for.
 fn has_notice(words: &[String]) -> bool {
     let is_owned = |at: usize| {
         let said_of = words[..at].iter().rev().find(|word| !["the", "any", "other"].contains(&word.as_str()));
-        let owner = &words[at + 2..words.len().min(at + 4)];
-        said_of.is_none_or(|word| word != "to") && !has_any(owner, OF_NOBODY)
+        let owner = |most: usize| &words[at + 2..words.len().min(at + 2 + most)];
+        let is_nobody = has_any(owner(2), OF_NOBODY) && !has_any(owner(3), RIGHTS_HOLDERS);
+        said_of.is_none_or(|word| word != "to") && !is_nobody
     };
     has_any(words, COPYRIGHT)
         || words.windows(2).enumerate().any(|(at, two)| two[0] == "property" && two[1] == "of" && is_owned(at))
@@ -210,10 +227,32 @@ fn first_words(text: &str) -> String {
     sentence.take(24).collect::<Vec<_>>().join(" ")
 }
 
+/// The number of the rules in this module. Raise it whenever one of them finds more or less than before.
+const RULES: u16 = 2;
+
+/// Stands in the notes as the number of the rules that made them. Notes of any other rules do not load, so the store
+/// reads the file again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TheseRules;
+
+impl Serialize for TheseRules {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(RULES)
+    }
+}
+
+impl<'de> Deserialize<'de> for TheseRules {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let made_by = u16::deserialize(deserializer)?;
+        if made_by == RULES { Ok(Self) } else { Err(D::Error::custom("notes of other rules")) }
+    }
+}
+
 /// What the rules found in the text of a file, before anybody says which names are the organisation's own. The
 /// store keeps it beside the file, so that a search does not read whole files again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileNotes {
+    rules: TheseRules,
     flags: BTreeSet<PrivacyFlag>,
     /// The paragraphs with a copyright or reproduction notice.
     notices: BTreeSet<String>,
@@ -225,23 +264,26 @@ impl FileNotes {
     /// Room for a notice on each of a thousand pages, where the page number makes each another one.
     const MOST_BYTES: usize = 128 * 1024;
 
-    /// Takes in one passage, header, footer or heading. `before` holds the headings of a passage, which can say whose
-    /// details it gives, and the words before it, where a phrase can begin. Its last line is empty unless the passage goes
-    /// on with a paragraph that was cut there. `after` is empty unless the paragraph goes on there, where the owner of a
-    /// notice can stand.
-    pub fn add(&mut self, before: &str, text: &str, after: &str) {
-        let mut w = words(before);
-        w.extend(words(text));
+    /// Takes in one passage, header, footer or heading. `headings` can say whose details the passage gives. `before` holds
+    /// the words before it, where a phrase can begin. Its last line is empty unless the passage goes on with a paragraph
+    /// that was cut there. `after` is empty unless the paragraph goes on there, where the owner of a notice can stand.
+    pub fn add(&mut self, headings: &str, before: &str, text: &str, after: &str) {
+        let read = |parts: &[&str]| parts.iter().flat_map(|part| words(part)).collect::<Vec<_>>();
+        let cut_off = before.rsplit('\n').next().unwrap_or_default();
+        let all = read(&[headings, before, text]);
+        // A whole sentence in the paragraph before tells of somebody else. A line such as "Our directors" can be a heading
+        // that nothing marked as one.
+        let line_before = before.trim_end().rsplit('\n').next().unwrap_or_default();
+        let is_apart = cut_off.is_empty() && ends_a_sentence(line_before);
+        let person = read(&[headings, if is_apart { "" } else { line_before }, text]);
         let rules: [(PrivacyFlag, bool); 3] = [
-            (PrivacyFlag::IdentityDocument, has_any(&w, IDENTITY) || has_passport_line(&format!("{before} {text}"))),
-            (PrivacyFlag::DirectorPersonalDetails, has_any(&w, DIRECTORS) && has_any(&w, PERSONAL_DETAILS)),
-            (PrivacyFlag::Confidential, has_any(&w, CONFIDENTIAL)),
+            (PrivacyFlag::IdentityDocument, has_any(&all, IDENTITY) || has_passport_line(&format!("{before} {text}"))),
+            (PrivacyFlag::DirectorPersonalDetails, has_any(&person, DIRECTORS) && has_any(&person, PERSONAL_DETAILS)),
+            (PrivacyFlag::Confidential, has_any(&all, CONFIDENTIAL)),
         ];
         self.flags.extend(rules.into_iter().filter(|(_, hit)| *hit).map(|(flag, _)| flag));
         // A heading or another paragraph says nothing about whose a notice is.
-        let cut_off = before.rsplit('\n').next().unwrap_or_default();
-        let mut paragraph = words(cut_off);
-        paragraph.extend(words(text));
+        let paragraph = read(&[cut_off, text]);
         if text.contains('©') || has_notice(&paragraph) {
             let mut is_whole = false;
             for line in text.lines().filter(|line| line.contains('©') || has_notice(&words(line))) {
@@ -283,7 +325,7 @@ impl FileNotes {
 /// The privacy flags for a document's text and type.
 pub fn privacy_flags(text: &str, doc_type: DocType, org_names: &OrganisationNames) -> BTreeSet<PrivacyFlag> {
     let mut notes = FileNotes::default();
-    notes.add("", text, "");
+    notes.add("", "", text, "");
     notes.flags(doc_type, org_names)
 }
 

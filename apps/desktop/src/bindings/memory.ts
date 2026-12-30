@@ -2040,8 +2040,12 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
     unsent: world.offersUnsent ?? false,
     // Each goes on to the new words of its clause.
     offers: (world.offers ?? []).flatMap((offer) => {
-      const withheld = isPassageHeld(world, offer.offer_id, offer.passage) ? ("held_here" as const) : null;
-      if (withheld && world.session.role === "authority") return [];
+      const content = world.contentOf?.[offer.offer_id];
+      const isTheirFileHeld = isFileHeld(world, content);
+      const isAuthority = world.session.role === "authority";
+      if (isTheirFileHeld && isAuthority) return [];
+      const why = isAuthority ? ("names_client" as const) : ("held_here" as const);
+      const withheld = isTheirFileHeld || namesOtherClient(world, content, offer.passage) ? why : null;
       const clause = wordingsFrom(world, offer.req_id).at(-1);
       if (!clause) return { ...offer, withheld, stands: false };
       const { req_id, clause_ref, page, quote } = clause;

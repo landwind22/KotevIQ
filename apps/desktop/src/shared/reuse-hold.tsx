@@ -1,8 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { HeritageHit, HeritageSearch, Reuse, TenderId } from "../bindings/schema";
+import type { HeritageHit, HeritageSearch, Reuse } from "../bindings/schema";
 import { useApi } from "./core";
-import { offersKey } from "./offers";
 import { Button } from "./ui/button";
 import { Chip, type ChipLook } from "./ui/chip";
 import { GoIcon, LockIcon } from "./ui/icons";
@@ -19,7 +18,7 @@ function heldAfter(hit: HeritageHit, { allowed }: Reuse) {
 }
 
 /** What speaks against using a passage again, and the decision to use its file all the same. */
-export function ReuseHold({ tenderId, hit }: { tenderId: TenderId; hit: HeritageHit }) {
+export function ReuseHold({ hit }: { hit: HeritageHit }) {
   const { t } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
@@ -50,9 +49,9 @@ export function ReuseHold({ tenderId, hit }: { tenderId: TenderId; hit: Heritage
           },
       );
       for (const { queryKey } of running) void queryClient.refetchQueries({ queryKey, exact: true });
-      // A passage that was offered from the file goes or comes back with it.
-      void queryClient.invalidateQueries({ queryKey: offersKey(tenderId) });
-      void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });
+      // A passage that was offered from the file goes or comes back with it, in every tender.
+      void queryClient.invalidateQueries({ queryKey: ["offered-passages"] });
+      void queryClient.invalidateQueries({ queryKey: ["final-polish"] });
     },
   });
   const why = hit.is_file_held ? "held" : hit.is_held ? "clientHeld" : "allowed";

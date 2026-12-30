@@ -534,7 +534,7 @@ describe("Passages that the Bid Manager offers", () => {
     await enter("MOH");
     expect(await offered(), "a short form of the buyer").toBe(1);
     await enter("Straße GmbH");
-    expect(await offered()).toBe(0);
+    expect((await api.offeredPassages({ tenderId })).offers.map((one) => one.withheld)).toEqual(["names_client"]);
     expect((await api.draftSuggestion({ tenderId, reqId })).held_offers).toEqual([LEDGER]);
   });
 

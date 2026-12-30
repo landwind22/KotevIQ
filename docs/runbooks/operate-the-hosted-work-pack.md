@@ -156,11 +156,12 @@ own in the registry for the first try, create a tender on one of them, and sync 
 
    When a thief deleted a Work Pack and the disk is well, put back that one and no other. The command above would take
    every newer event of the other Work Packs away, and one that only a lost PC still held is then gone for good. `$ID` is
-   the ID that the next step lists:
+   the ID of that Work Pack. The first command of step 3 lists it, so run that one now:
 
    ```bash
    docker run --rm -i -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine sh -c \
-     'tar -C /data -xf - "workpacks/$0" && chown -R 65532:65532 "/data/workpacks/$0"' "$ID" < workpacks-20270105T010000Z.tar
+     'tar -C /data -xf - "workpacks/$0" && chown -R 65532:65532 "/data/workpacks/$0"' \
+     "${ID:?Set ID to the ID of the Work Pack first}" < workpacks-20270105T010000Z.tar
    ```
 
 3. A deletion leaves a marker, and at its start the service takes out each Work Pack that has one. List the deletions that
@@ -178,7 +179,7 @@ own in the registry for the first try, create a tender on one of them, and sync 
 
    ```bash
    docker run --rm -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine \
-     rm "/data/deleted/$ID"   # one ID of the list
+     rm "/data/deleted/${ID:?Set ID to one ID of the list}"
    ```
 
 4. Put `registry.json` back if it is lost too. The copy is as old as the backup, so make each change of
