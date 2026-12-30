@@ -545,6 +545,7 @@ function DestroyLocalData() {
   const api = useApi();
   const queryClient = useQueryClient();
   const { data: sync, isError } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus() });
+  // Null until the count is there. The warning below says what goes to the core, so nobody agrees to a loss unseen.
   const unsent = isError ? null : (sync?.unsent ?? null);
   const [confirm, setConfirm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -564,7 +565,7 @@ function DestroyLocalData() {
   });
   return (
     <Maintenance title={t("header.destroyTitle")}>
-      {(isError || (unsent ?? 0) > 0) && (
+      {unsent !== 0 && (
         <p className="flex max-w-[var(--prose-measure)] items-start gap-1.5 font-medium text-nogo text-sm">
           <AlertIcon />
           <span>

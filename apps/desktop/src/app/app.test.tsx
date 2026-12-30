@@ -285,12 +285,15 @@ describe("App shell", () => {
     expect(missingKeys).toEqual([]);
   });
 
-  it("uc_13_a_person_who_destroys_the_local_data_is_told_when_nobody_can_count_what_is_lost", async () => {
+  it.each([
+    ["failed", () => Promise.reject({ code: "corrupt", message: "" })],
+    ["did_not_answer_yet", () => new Promise<never>(() => {})],
+  ])("uc_13_a_person_who_destroys_the_local_data_is_told_when_the_count_%s", async (_, count) => {
     const user = userEvent.setup();
     const { core, missingKeys } = await renderApp({
       path: at("desk"),
       around: (transport) => async (command, args) => {
-        if (command === "sync_status") throw { code: "corrupt", message: "" };
+        if (command === "sync_status") return count();
         return transport(command, args);
       },
     });

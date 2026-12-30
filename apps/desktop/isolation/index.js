@@ -55,6 +55,8 @@ const isOptPasscode = (value) =>
   value === null || (typeof value === "string" && value.length <= 128 && !/[\p{Cc}]/u.test(value));
 const isOptUint = (value) => value === null || (Number.isInteger(value) && value >= 0 && value <= 100_000);
 const isUint = (value) => Number.isInteger(value) && value >= 0 && value <= 100_000;
+/** A count that the core gave this window, and that it sends back. The core holds it in 32 bits. */
+const isOptCount = (value) => value === null || (Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff);
 const isFileNo = (value) => Number.isInteger(value) && value >= 1 && value <= 0xffff_ffff;
 const isMillis = (value) => Number.isSafeInteger(value);
 const isOptMillis = (value) => value === null || isMillis(value);
@@ -366,7 +368,7 @@ const ARGUMENTS = {
   revoke_key: { keyId: isId },
   reassign_key: { keyId: isId, successor: isNonEmptyShortText },
   rename_key: { keyId: isId, person: isNonEmptyShortText },
-  destroy_local_data: { confirm: isShortText, told: isOptUint },
+  destroy_local_data: { confirm: isShortText, told: isOptCount },
   install_licence_file: {},
   licence: {},
   diagnostic_log: {},
