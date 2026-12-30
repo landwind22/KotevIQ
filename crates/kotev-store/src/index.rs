@@ -282,12 +282,12 @@ pub struct NotedFile<T> {
 
 impl Store {
     /// What `add` gathers from the text of each of `files`: its page headers and footers, its headings and its
-    /// passages, each after its headings and the last words of the passage before it. It is kept until the file is read again, because a
-    /// search asks for whole files. A file that is not in the index is left out.
+    /// passages, each between its headings with the last words of the passage before it and the passage after it. It is kept
+    /// until the file is read again, because a search asks for whole files. A file that is not in the index is left out.
     pub fn file_notes<T: Default + Serialize + DeserializeOwned>(
         &self,
         files: &BTreeSet<Uuid7>,
-        add: impl Fn(&mut T, &str, &str),
+        add: impl Fn(&mut T, &str, &str, &str),
     ) -> PortResult<BTreeMap<Uuid7, NotedFile<T>>> {
         let read = || db("read the notes on a file");
         let (mut notes, mut made) = (BTreeMap::new(), Vec::new());
@@ -323,17 +323,20 @@ impl Store {
                     continue;
                 }
                 let mut note = T::default();
-                margins.split("\n\n").for_each(|margin| add(&mut note, "", margin));
+                margins.split("\n\n").for_each(|margin| add(&mut note, "", margin, ""));
                 let mut rows = passages.query([&id]).map_err(read())?;
-                let mut before = String::new();
-                while let Some(row) = rows.next().map_err(read())? {
-                    let text: String = row.get(0).map_err(read())?;
-                    let mut context = headings(row, 1)?;
+                let mut read_next = || {
+                    let row = rows.next().map_err(read())?;
+                    row.map(|row| Ok((row.get::<_, String>(0).map_err(read())?, headings(row, 1)?))).transpose()
+                };
+                let (mut before, mut next) = (String::new(), read_next()?);
+                while let Some((text, mut context)) = next {
+                    next = read_next()?;
                     for heading in &context {
-                        add(&mut note, "", heading);
+                        add(&mut note, "", heading, "");
                     }
                     context.push(last_words(&before).to_owned());
-                    add(&mut note, &context.join("\n"), &text);
+                    add(&mut note, &context.join("\n"), &text, next.as_ref().map_or("", |(text, _)| text));
                     before = text;
                 }
                 made.push((id, text_no, serde_json::to_string(&note).map_err(|_| encoding_error())?));

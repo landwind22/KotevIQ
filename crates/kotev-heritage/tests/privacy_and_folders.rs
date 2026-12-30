@@ -4,11 +4,14 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use kotev_app::ports::{ParsedDocument, ParsedPage};
 use kotev_domain::names::OrganisationNames;
+use kotev_domain::tender::PageNo;
 use kotev_heritage::{
-    DocType, FileNotes, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason, decide,
-    ownership, privacy_flags,
+    DocType, FileNotes, FolderChoices, FolderDecision, Ownership, PrivacyFlag, PrivateFolder, SkipReason,
+    chunk_document, decide, ownership, privacy_flags,
 };
+use kotev_testkit::fixtures::sha;
 
 fn org() -> OrganisationNames {
     OrganisationNames::new(["Delta Pipeline Services", "DPS Ltd"]).unwrap()
@@ -38,7 +41,7 @@ fn fr_16_directors_personal_details_need_both_a_director_and_a_personal_detail()
     assert_eq!(flags("The Managing Director approved the HSE plan.", DocType::Other), []);
     assert_eq!(flags("Engineer CV. Nationality: Nigerian.", DocType::Cv), []);
     let mut under_a_heading = FileNotes::default();
-    under_a_heading.add("Annex C\nOur shareholders\n", "Mr A. Bello, date of birth 1970-02-01");
+    under_a_heading.add("Annex C\nOur shareholders\n", "Mr A. Bello, date of birth 1970-02-01", "");
     assert_eq!(under_a_heading.flags(DocType::Other, &org()), [PrivacyFlag::DirectorPersonalDetails].into());
 }
 
@@ -80,7 +83,7 @@ fn fr_16_past_client_material_is_flagged_by_type_and_by_a_notice_that_is_not_our
 fn fr_16_the_notes_on_a_file_gather_every_passage_and_wait_for_the_names() {
     let mut notes = FileNotes::default();
     for text in ["Scope of work", "Passport No.: A01234567", "STRICTLY CONFIDENTIAL", "© 2021 Shell Petroleum"] {
-        notes.add("", text);
+        notes.add("", text, "");
     }
     let kept: FileNotes = serde_json::from_str(&serde_json::to_string(&notes).unwrap()).unwrap();
     let found = |names: &OrganisationNames| kept.flags(DocType::Other, names).into_iter().collect::<Vec<_>>();
@@ -95,13 +98,69 @@ fn fr_16_the_notes_on_a_file_gather_every_passage_and_wait_for_the_names() {
 fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cut() {
     let found = |before: &str, text: &str| {
         let mut notes = FileNotes::default();
-        notes.add(before, text);
+        notes.add(before, text, "");
         notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
     };
     let joined = "Page 3 of the team list P<NGAOKAFOR<<CHIDI<<<<<<<< A012345678NGA";
     assert_eq!(found("", joined), [PrivacyFlag::IdentityDocument]);
     assert_eq!(found("this paper is strictly", "confidential and stays here"), [PrivacyFlag::Confidential]);
     assert_eq!(found("Delta Pipeline Services", "© 2021 Shell Petroleum"), [PrivacyFlag::PastClientMaterial]);
+    assert_eq!(found("The team. P<NGAOKAFOR", "<<CHIDI<<<<<<<< A012345678NGA"), [PrivacyFlag::IdentityDocument]);
+    let far = format!("in the trial of {} and 3 << 5", "the new valve ".repeat(3));
+    assert_eq!(found("The trial had P<0.05", &far), []);
+}
+
+/// A long paragraph is cut wherever a passage is full, also between a notice and the name of its owner.
+#[test]
+fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
+    let found = |text: &str| {
+        let page = ParsedPage { number: PageNo::MIN, text: text.to_owned(), heading_path: Vec::new(), ocr_used: false };
+        let doc = ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new() };
+        let passages: Vec<String> = chunk_document(&doc).into_iter().map(|chunk| chunk.text).collect();
+        let mut notes = FileNotes::default();
+        for (at, passage) in passages.iter().enumerate() {
+            let before = at.checked_sub(1).map_or("", |at| passages[at].as_str());
+            notes.add(before, passage, passages.get(at + 1).map_or("", String::as_str));
+        }
+        (passages.len(), notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>())
+    };
+    let theirs = vec![PrivacyFlag::PastClientMaterial];
+    // Wherever the cut falls: in the notice, or before the name.
+    for length in 1_176..1_199 {
+        let filler = "a".repeat(length);
+        assert_eq!(
+            found(&format!("{filler}\nAll rights reserved by Delta Pipeline Services")),
+            (2, vec![]),
+            "{length}"
+        );
+        assert_eq!(
+            found(&format!("{filler}\nAll rights reserved by Shell Petroleum")),
+            (2, theirs.clone()),
+            "{length}"
+        );
+        assert_eq!(found(&format!("{filler}\nAll rights reserved")).1, theirs, "{length}: nobody says whose");
+    }
+    let filled = |notice: &str| format!("{} {notice}", "a".repeat(1_198 - notice.chars().count()));
+    for (begun, rest) in [
+        ("© 2024", "Delta Pipeline Services"),
+        ("Copyright © 2024", "by Delta Pipeline Services"),
+        ("This paper is the property of", "the Delta Pipeline Services group"),
+        ("It may not be reproduced", "without the consent of Delta Pipeline Services"),
+    ] {
+        assert_eq!(found(&format!("{} {rest}", filled(begun))), (2, vec![]), "{begun}");
+    }
+    // Somebody else is the owner, whatever comes next.
+    for (begun, rest) in [
+        ("© 2024 Shell Petroleum. All rights reserved.", "Delta Pipeline Services has done this work since 1998"),
+        ("© 2024 Shell Petroleum. All rights reserved", "by law. Delta Pipeline Services keeps the records"),
+        ("© 2024 Shell Petroleum", "Delta Pipeline Services keeps the records"),
+        ("Shell Petroleum. All rights reserved", "Delta Pipeline Services keeps the records"),
+        ("All rights reserved by", "Shell Petroleum. Delta Pipeline Services keeps the records"),
+        ("© 2024 Shell Petroleum, for the work that was done at the yard in Warri with the", "Delta Pipeline Services"),
+        ("All rights", "reserved by Shell Petroleum. Delta Pipeline Services keeps the records"),
+    ] {
+        assert_eq!(found(&format!("{} {rest}", filled(begun))), (2, theirs.clone()), "{begun}");
+    }
 }
 
 /// The page number makes each notice another one, and a number can be part of the name.
@@ -109,7 +168,7 @@ fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cu
 fn fr_16_a_notice_of_our_own_on_each_page_is_ours_whatever_numbers_it_holds() {
     let found = |own: &str, notice: &dyn Fn(u32) -> String| {
         let mut notes = FileNotes::default();
-        (1..=200).for_each(|page| notes.add("", &notice(page)));
+        (1..=200).for_each(|page| notes.add("", &notice(page), ""));
         notes.flags(DocType::Other, &OrganisationNames::new([own]).unwrap()).into_iter().collect::<Vec<_>>()
     };
     assert_eq!(found("DPS Ltd", &|page| format!("© 2024 DPS Ltd, page {page}")), []);
@@ -122,7 +181,7 @@ fn fr_16_a_notice_of_our_own_on_each_page_is_ours_whatever_numbers_it_holds() {
 #[test]
 fn fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others() {
     let mut notes = FileNotes::default();
-    (0..5_000).for_each(|n| notes.add("", &format!("© DPS Ltd, notice number {n}")));
+    (0..5_000).for_each(|n| notes.add("", &format!("© DPS Ltd, notice number {n}"), ""));
     let flags = notes.flags(DocType::Other, &OrganisationNames::new(["DPS Ltd"]).unwrap());
     assert!(flags.contains(&PrivacyFlag::PastClientMaterial));
 }
@@ -132,8 +191,8 @@ fn fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others
 fn fr_16_a_notice_that_was_cut_in_two_is_found_once() {
     let found = |before: &str, text: &str| {
         let mut notes = FileNotes::default();
-        notes.add("", before);
-        notes.add(before, text);
+        notes.add("", before, "");
+        notes.add(before, text, "");
         notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
     };
     let theirs = [PrivacyFlag::PastClientMaterial];

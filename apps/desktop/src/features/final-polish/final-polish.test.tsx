@@ -513,6 +513,7 @@ describe("Final Polish screen", () => {
     const [hit] = world.heritageCorpus.hse;
     if (!hit) throw new Error("fixture changed");
     source.passage = hit.excerpt;
+    world.contentOf = { [accepted.suggestion_id]: hit.content_hash };
     const { core } = await renderApp({ world, now, path: POLISH });
     const release = within(await screen.findByRole("region", { name: "Release the bid" }));
     const button = () => release.getByRole("button", { name: "Approve & Release bid" });

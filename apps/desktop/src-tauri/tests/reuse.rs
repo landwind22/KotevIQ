@@ -120,13 +120,19 @@ fn fr_16_a_file_with_a_privacy_flag_is_used_again_only_after_a_person_allowed_it
     assert_eq!(unknown.code, ErrorCode::NotFound);
 }
 
-/// The Authority gets no passage of a file that was held back after it was offered, and gets it again with the file.
-#[test]
-fn fr_16_a_passage_that_was_offered_goes_and_comes_back_with_its_file() {
+/// The Bid Manager offers a passage that names Okpai Power, which nobody entered as a client yet.
+fn with_an_offer() -> (Team, WorkpackId) {
     let team = Team::enrolled();
     let wp = open_tender(&team);
     past_bids(&team, &team.bid_manager, &[("plan.txt", "ISO 45001 certificate, used for Okpai Power.")]);
     offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    (team, wp)
+}
+
+/// The Authority gets no passage of a file that was held back after it was offered, and gets it again with the file.
+#[test]
+fn fr_16_a_passage_that_was_offered_goes_and_comes_back_with_its_file() {
+    let (team, wp) = with_an_offer();
     let offered = || {
         pass(&team.bid_manager);
         let own = team.bid_manager.app().offers(wp).unwrap().offers;
@@ -148,11 +154,7 @@ fn fr_16_a_passage_that_was_offered_goes_and_comes_back_with_its_file() {
 /// The Bid Manager's PC is off, so only the Authority's knows the new client. The Bid Manager holds the file and decides.
 #[test]
 fn fr_16_the_authoritys_pc_also_holds_back_an_offered_passage_that_names_a_client() {
-    let team = Team::enrolled();
-    let wp = open_tender(&team);
-    let words = "ISO 45001 certificate, used for Okpai Power.";
-    past_bids(&team, &team.bid_manager, &[("plan.txt", words)]);
-    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let (team, wp) = with_an_offer();
     let withheld = || {
         let offers = team.authority.app().offers(wp).unwrap().offers;
         offers.into_iter().map(|offer| offer.withheld).collect::<Vec<_>>()
@@ -169,10 +171,7 @@ fn fr_16_the_authoritys_pc_also_holds_back_an_offered_passage_that_names_a_clien
 /// The Bid Manager's PC has the passage and no longer its document, so nobody can look at the file again.
 #[test]
 fn fr_16_an_offered_passage_whose_file_left_the_index_goes_back_when_it_names_a_client_entered_since() {
-    let team = Team::enrolled();
-    let wp = open_tender(&team);
-    past_bids(&team, &team.bid_manager, &[("plan.txt", "ISO 45001 certificate, used for Okpai Power.")]);
-    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let (team, wp) = with_an_offer();
     let bid_manager = team.bid_manager.app();
     bid_manager.wipe_heritage_index().unwrap();
     let shown = || (bid_manager.offers(wp).unwrap().offers, team.authority.app().offers(wp).unwrap().offers.len());
@@ -281,6 +280,62 @@ fn fr_16_a_client_is_one_client_in_every_spelling_and_no_word_with_an_elision() 
     allow(&team.hse_lead, &found());
     enter(&team, &["Kestrel Marine"], &["Okpai Power"]);
     assert_eq!(warned(&found()), told(&["Okpai Power Ltd"], false), "in the words that the person was told");
+}
+
+/// Both spellings can be on the list. A person who allows one passage of the file has answered for the other one too.
+#[test]
+fn fr_16_two_spellings_of_a_client_on_the_list_are_one_question() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let filler = "The crew keeps the records of the yard. ".repeat(29);
+    let words = format!("Hot work permits for Loreal.\n\n{filler}\n\nCrane permits for l'oreal.");
+    past_bids(&team, &team.hse_lead, &[("permits.txt", &words)]);
+    enter(&team, &["Kestrel Marine"], &["Loreal", "L'Oreal"]);
+    pass(&team.hse_lead);
+    let both = || {
+        let hits = team.hse_lead.app().heritage_search(wp, "permits").unwrap().hits;
+        hits.iter().map(warned).collect::<Vec<_>>()
+    };
+    assert_eq!(both(), [told(&["Loreal"], true), told(&["Loreal"], true)]);
+    allow(&team.hse_lead, &hit(&team.hse_lead, wp, "permits", "permits.txt"));
+    assert_eq!(both(), [told(&["Loreal"], false), told(&["Loreal"], false)]);
+}
+
+/// A copy that was indexed since the offer says in its name that the text is a contract. The Bid Manager takes the offer
+/// back before the next pass has looked at it again.
+#[test]
+fn fr_16_an_offer_that_is_taken_back_is_looked_at_once_more() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let words = "ISO 45001 certificate of the yard.";
+    past_bids(&team, &team.bid_manager, &[("scan.txt", words)]);
+    offer(&team, wp, gate(&team.hse_lead, hse_section()), "ISO 45001 certificate").unwrap();
+    let bid_manager = team.bid_manager.app();
+    let offer_id = bid_manager.offers(wp).unwrap().offers[0].offer_id;
+    past_bids(&team, &team.bid_manager, &[("scan.txt", words), ("Contract with the yard.txt", words)]);
+    bid_manager.withdraw_offer(wp, offer_id).unwrap();
+    let kept = team.bid_manager.store().offers_for_tender(wp).unwrap().remove(0);
+    assert_eq!((kept.offers.len(), kept.held), (0, [offer_id].into()), "nobody allowed these words");
+}
+
+/// The list has room for so many offers that were taken back while their files were held back. None of them is dropped
+/// for another: a bid could be released with words that nobody allowed.
+#[test]
+fn fr_16_a_list_that_is_full_of_held_offers_refuses_to_take_one_more_back() {
+    let (team, wp) = with_an_offer();
+    let (bid_manager, store) = (team.bid_manager.app(), team.bid_manager.store());
+    enter(&team, &[], &["Okpai Power"]);
+    pass(&team.bid_manager);
+    let mut list = store.offers_for_tender(wp).unwrap().remove(0);
+    list.held = (0..900).map(|n| id(7_000 + n)).collect();
+    list.written_at = ts("2027-06-01T00:00:00Z");
+    store.keep_offers(&list).unwrap();
+    let offer_id = list.offers[0].offer_id;
+    assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap_err().code, ErrorCode::Refused);
+    let kept = store.offers_for_tender(wp).unwrap().remove(0);
+    assert_eq!((kept.offers.len(), &kept.held), (1, &list.held));
+    allow(&team.bid_manager, &hit(&team.bid_manager, wp, "ISO 45001 certificate", "plan.txt"));
+    assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap().offers, [], "an allowed one leaves nothing behind");
 }
 
 #[test]

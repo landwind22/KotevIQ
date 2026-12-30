@@ -239,6 +239,16 @@ mod tests {
     }
 
     #[test]
+    fn migration_0031_sends_each_list_of_offers_again_in_its_new_form() {
+        let mut conn = connection();
+        to_version(&mut conn, 30).unwrap();
+        conn.execute("INSERT INTO offered_passages VALUES ('t1', 'd1', 'k1', 7, '[]', 'd2')", []).unwrap();
+        to_latest(&mut conn).unwrap();
+        let count = "SELECT count(*) FROM offered_passages WHERE sent_to IS NULL AND held = '[]'";
+        assert_eq!(conn.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
     fn migration_0028_keeps_the_saved_scores_as_those_of_the_first_formula() {
         let mut conn = connection();
         to_version(&mut conn, 27).unwrap();

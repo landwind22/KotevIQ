@@ -31,9 +31,13 @@ export function ReuseHold({ tenderId, hit }: { tenderId: TenderId; hit: Heritage
         clients: hit.other_clients,
         isAllowed: hit.is_held,
       }),
-    onSuccess: (reuse) => {
+    onSuccess: async (reuse) => {
+      // A search that began before the decision would show the file as it was. It starts again once the decision shows.
+      const searches = { queryKey: ["heritage-search"] };
+      const running = queryClient.getQueryCache().findAll({ ...searches, fetchStatus: "fetching" });
+      await queryClient.cancelQueries(searches);
       queryClient.setQueriesData<HeritageSearch>(
-        { queryKey: ["heritage-search"] },
+        searches,
         (found) =>
           found && {
             ...found,
@@ -42,6 +46,7 @@ export function ReuseHold({ tenderId, hit }: { tenderId: TenderId; hit: Heritage
             ),
           },
       );
+      for (const { queryKey } of running) void queryClient.refetchQueries({ queryKey, exact: true });
       // A passage that was offered from the file goes or comes back with it.
       void queryClient.invalidateQueries({ queryKey: offersKey(tenderId) });
       void queryClient.invalidateQueries({ queryKey: ["final-polish", tenderId] });

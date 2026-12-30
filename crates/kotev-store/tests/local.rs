@@ -862,17 +862,18 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
     };
     let walked = std::cell::Cell::new(0);
     let notes = || {
-        let add = |all: &mut Vec<String>, before: &str, text: &str| {
+        let add = |all: &mut Vec<String>, before: &str, text: &str, after: &str| {
             walked.set(walked.get() + 1);
-            all.push(format!("{before}|{text}"));
+            all.push(format!("{before}|{text}|{after}"));
         };
         let files = t.store.file_notes(&[uuid7(1), uuid7(2)].into(), add).unwrap();
         files.into_values().map(|file| (file.names, file.notes)).collect::<Vec<_>>()
     };
     let expected = |text: &str| {
-        let heading = "|Annex: passports";
-        let [first, second] = [format!("Annex: passports\n|{text}"), format!("Annex: passports\n{text}|of the crew")];
-        let walk = ["|Strictly confidential", "|Page 1", heading, &first, heading, &second];
+        let heading = "|Annex: passports|";
+        let first = format!("Annex: passports\n|{text}|of the crew");
+        let second = format!("Annex: passports\n{text}|of the crew|");
+        let walk = ["|Strictly confidential|", "|Page 1|", heading, &first, heading, &second];
         vec![(["team.pdf".to_owned()].into(), walk.map(str::to_owned).to_vec())]
     };
     index(1, "The names");
@@ -885,7 +886,7 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
 
     index(3, "A scan without text");
     let read_again = std::cell::Cell::new(false);
-    let add = |_: &mut Vec<String>, _: &str, _: &str| {
+    let add = |_: &mut Vec<String>, _: &str, _: &str, _: &str| {
         if !read_again.replace(true) {
             index(3, "The passports");
         }

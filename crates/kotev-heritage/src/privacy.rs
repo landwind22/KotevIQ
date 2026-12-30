@@ -17,15 +17,17 @@
 //!   confidentiality term without those words.
 //! - Past-client material: every contract and winning bid, since both name a client, and any line
 //!   with a copyright or reproduction notice that does not name the organisation, once it has a
-//!   name. They miss a client document with no notice that is filed under another type.
+//!   name. They miss a client document with no notice that is filed under another type, and they flag
+//!   a notice of the organisation's own when the end of a passage cuts its name in two.
 
 use std::collections::BTreeSet;
 
 use kotev_domain::names::OrganisationNames;
 use serde::{Deserialize, Serialize};
 
+use crate::chunking::goes_on;
 use crate::ranking::{DocType, Ownership};
-use crate::text::{has_any, words};
+use crate::text::{has_any, has_phrase, words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,6 +140,42 @@ fn has_passport_line(text: &str) -> bool {
     false
 }
 
+/// The words of a notice after which its owner is named.
+const BEFORE_THE_OWNER: &[&str] = &["rights reserved by", "copyright", "property of", "not be reproduced"];
+
+/// Small words between such a phrase and the owner: "by the", "(c) 2024".
+fn is_between(word: &str) -> bool {
+    ["by", "the", "c", "copyright"].contains(&word) || word.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether `line` ends in a notice whose owner can only stand in `after`, where the paragraph goes on. A line that names
+/// an owner already is a whole notice: whatever name comes after it is not taken for the owner.
+fn waits_for_its_owner(line: &str, after: &str) -> bool {
+    let mut said = words(&line.replace('©', " copyright "));
+    said.extend(words(after).into_iter().take_while(|word| is_between(word)));
+    loop {
+        let is_last = |phrase: &&&str| {
+            let length = phrase.split(' ').count();
+            said.len() >= length && has_phrase(&said[said.len() - length..], phrase)
+        };
+        if let Some(phrase) = BEFORE_THE_OWNER.iter().find(is_last) {
+            said.truncate(said.len() - phrase.split(' ').count());
+            while said.pop_if(|word| is_between(word)).is_some() {}
+            return !has_notice(&said);
+        }
+        if said.pop_if(|word| is_between(word)).is_none() {
+            return false;
+        }
+    }
+}
+
+/// The rest of a notice, at the beginning of `text`: no more than its sentence.
+fn first_words(text: &str) -> String {
+    let mut is_over = false;
+    let sentence = text.split_whitespace().take_while(|word| !std::mem::replace(&mut is_over, word.ends_with('.')));
+    sentence.take(24).collect::<Vec<_>>().join(" ")
+}
+
 /// What the rules found in the text of a file, before anybody says which names are the organisation's own. The
 /// store keeps it beside the file, so that a search does not read whole files again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,12 +192,13 @@ impl FileNotes {
     const MOST_BYTES: usize = 128 * 1024;
 
     /// Takes in one passage, header, footer or heading. `before` holds the headings of a passage, which can say whose
-    /// details it gives, and then the last words of the passage that comes first, where a phrase can begin.
-    pub fn add(&mut self, before: &str, text: &str) {
+    /// details it gives, and then the last words of the passage that comes first, where a phrase can begin. `after` is the
+    /// passage that comes next, where the owner of a notice can stand.
+    pub fn add(&mut self, before: &str, text: &str, after: &str) {
         let mut w = words(before);
         w.extend(words(text));
         let rules: [(PrivacyFlag, bool); 3] = [
-            (PrivacyFlag::IdentityDocument, has_any(&w, IDENTITY) || has_passport_line(text)),
+            (PrivacyFlag::IdentityDocument, has_any(&w, IDENTITY) || has_passport_line(&format!("{before} {text}"))),
             (PrivacyFlag::DirectorPersonalDetails, has_any(&w, DIRECTORS) && has_any(&w, PERSONAL_DETAILS)),
             (PrivacyFlag::Confidential, has_any(&w, CONFIDENTIAL)),
         ];
@@ -168,13 +207,18 @@ impl FileNotes {
             let mut is_whole = false;
             for line in text.lines().filter(|line| line.contains('©') || has_notice(&words(line))) {
                 is_whole = true;
-                self.keep_notice(line);
+                // A long paragraph is cut wherever the passage is full: "All rights reserved by", and then the name.
+                if goes_on(text, after) && waits_for_its_owner(line, after) {
+                    self.keep_notice(&format!("{line} {}", first_words(after)));
+                } else {
+                    self.keep_notice(line);
+                }
             }
             // Begun at the end of the passage before. The name stands close to the phrase, on either side of it.
             if !is_whole && !has_notice(&words(before)) {
                 let near: Vec<&str> = before.split_whitespace().rev().take(12).collect();
-                let begun = near.into_iter().rev().chain(text.split_whitespace().take(24)).collect::<Vec<_>>();
-                self.keep_notice(&begun.join(" "));
+                let begun = near.into_iter().rev().collect::<Vec<_>>().join(" ");
+                self.keep_notice(&format!("{begun} {}", first_words(text)));
             }
         }
     }
@@ -200,7 +244,7 @@ impl FileNotes {
 /// The privacy flags for a document's text and type.
 pub fn privacy_flags(text: &str, doc_type: DocType, org_names: &OrganisationNames) -> BTreeSet<PrivacyFlag> {
     let mut notes = FileNotes::default();
-    notes.add("", text);
+    notes.add("", text, "");
     notes.flags(doc_type, org_names)
 }
 

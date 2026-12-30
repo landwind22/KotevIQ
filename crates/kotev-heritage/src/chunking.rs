@@ -49,6 +49,14 @@ fn paragraphs(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether `next` can go on with the paragraph that `passage` ends in. Only a paragraph that is longer than a passage is
+/// cut, and each of its parts is a passage of its own.
+pub(crate) fn goes_on(passage: &str, next: &str) -> bool {
+    let word = next.split(' ').next().unwrap_or(next);
+    let is_cut = passage.chars().count() + 1 + word.chars().count() > MAX_CHUNK_CHARS;
+    is_cut && !word.is_empty() && !passage.contains('\n')
+}
+
 struct Packer {
     done: Vec<String>,
     open: String,

@@ -37,6 +37,9 @@ Chosen option: flag, hold back, and let a person decide.
    the file. A source that was moved, renamed or saved again is found by its content, so it stays the source.
    The PC of the Bid Manager sends the IDs of the offers that it holds back, and no word of them. So the Authority cannot
    release a text that was accepted from one, also when the Bid Manager then takes the offer back, or gets another PC.
+   An offer is looked at once more when it is taken back. The list has room for 900 of these IDs. The app then refuses to
+   take back another offer that is held back, because the oldest ID would have to go, and a bid could go out with its words.
+   To hold a file back waits for a release that has begun, so no bid goes out after the answer.
    The Authority's PC also checks each offered passage against the names that it knows, because the PC of the Bid
    Manager may know fewer, and against its own files, because it can hold the same document under a name that says more.
    It drafts nothing from such a passage and says who can allow it.
@@ -49,7 +52,8 @@ Chosen option: flag, hold back, and let a person decide.
    stays on that PC, like the file, and a wipe of the index deletes it.
 4. **The flags are those of the whole file**, because an agreement says on its first page that it is confidential. A name of
    another client counts for its passage alone: a list of references names every client, and its other pages are free. A
-   name is one client in every spelling. French writes "d'avis" where nobody means "Davis", so letters behind an apostrophe
+   name is one client in every spelling. When two spellings are on the list, every passage shows the first of them. French
+   writes "d'avis" where nobody means "Davis", so letters behind an apostrophe
    count as a name only when they begin with a capital or the name itself has an apostrophe.
    Evidence is checked by its flags only, because whoever attaches a list of references means to show those names.
 5. **The Authority lists the names of other clients.** They stand in the signed file that already carries the names of the
@@ -72,7 +76,8 @@ because a person who looks for the old agreement has to find it, and because a r
 - Bad, because a file that left the index altogether, or an offer that the Bid Manager took back while its file was not
   held back, leaves nothing to check. An accepted text then says that its source is gone, and the bid is released.
 - Bad, because a name of a client that is cut between two passages is found in neither. The check of the drafted text
-  still finds it there.
+  still finds it there. A copyright notice that is cut right before its owner is read on in the next passage. One that is
+  cut inside the name of the organisation is not, so a person has to allow that file.
 - Bad, because another client whose name can stand for the buyer, such as one with the same initials, is not looked for
   in that tender.
 - Bad, because the notes on a file keep at most 128 KiB of different copyright notices. A file with more of them counts as
@@ -109,6 +114,11 @@ because a person who looks for the old agreement has to find it, and because a r
   `fr_34_a_part_of_a_name_and_its_first_letters_can_mean_the_whole`.
 - `fr_16_a_client_is_one_client_in_every_spelling_and_no_word_with_an_elision` and
   `fr_34_a_client_is_found_behind_an_elision_when_the_text_writes_a_name`.
-- `fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others`.
+- `fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others` and
+  `fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end`.
+- `fr_16_an_offer_that_is_taken_back_is_looked_at_once_more`,
+  `fr_16_a_list_that_is_full_of_held_offers_refuses_to_take_one_more_back`,
+  `fr_16_no_bid_goes_out_after_its_source_was_held_back` and
+  `fr_16_two_spellings_of_a_client_on_the_list_are_one_question`.
 - `fr_34_a_draft_that_names_an_entered_client_fails_the_confidentiality_check` and
   `fr_34_the_names_of_other_clients_reach_every_pc_and_none_of_them_is_an_own_one`.

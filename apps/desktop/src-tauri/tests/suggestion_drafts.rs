@@ -27,7 +27,7 @@ use kotev_desktop::{App, ErrorCode};
 use kotev_domain::event::{DocumentAdded, EventBody, TenderCreated};
 use kotev_domain::ids::{DocId, ReqId, WorkpackId};
 use kotev_domain::org::{Department, Role};
-use kotev_domain::tender::{Counting, DocKind, Importance, ReadabilityReport, Sha256Hex};
+use kotev_domain::tender::{Counting, DocKind, Importance, ReadabilityReport, Sha256Hex, TenderStatus};
 use kotev_testkit::fixtures::{id, text};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -991,6 +991,41 @@ fn uc_08_what_is_decided_while_the_bid_is_released_agrees_with_the_bid() {
             for accepted_before in [false, true] {
                 scope.spawn(move || release_after(millis, accepted_before));
             }
+        }
+    });
+}
+
+/// The Authority holds a file back in one window while the bid goes out in the other. The answer comes after the release,
+/// or it stops the release. A bid that still went out after it would hold words that somebody had just held back.
+#[test]
+fn fr_16_no_bid_goes_out_after_its_source_was_held_back() {
+    if !loopback_is_up() {
+        return;
+    }
+    let hold_after = |millis: u64| {
+        let team = Team::enrolled();
+        let wp = open_tender(&team);
+        own_files(&team, &[("iso.txt", &format!("STRICTLY CONFIDENTIAL. {CERTIFICATE}"))]);
+        let req_id = gate(&team.hse_lead, hse_section());
+        let authority = team.authority.app();
+        let hit = authority.heritage_search(wp, "ISO 45001 certificate").unwrap().hits.remove(0);
+        allow(authority, &hit);
+        let _model = ScriptedModel::says(ANSWER, &["S1"]).runs_on(&team.authority);
+        make_ready(&team, wp);
+        let outcome = authority.draft_suggestion(wp, req_id).unwrap().outcome;
+        let DraftOutcome::Suggested { suggestion_id } = outcome else { panic!("expected a suggestion") };
+        authority.decide_suggestion(wp, suggestion_id, true, "The draft names no certificate").unwrap();
+
+        let app = team.authority.app_arc();
+        let release = thread::spawn(move || app.release_bid(wp).map(|_| ()));
+        thread::sleep(Duration::from_millis(millis));
+        authority.allow_reuse(hit.content_hash, None).unwrap();
+        let was_released = authority.final_polish(wp).unwrap().tender_status == TenderStatus::Approved;
+        assert_eq!(release.join().unwrap().is_ok(), was_released, "{millis} ms");
+    };
+    thread::scope(|scope| {
+        for millis in [40, 120, 160, 200, 300] {
+            scope.spawn(move || hold_after(millis));
         }
     });
 }

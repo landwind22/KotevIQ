@@ -53,11 +53,13 @@ impl<'a> OtherClients<'a> {
     }
 
     /// Those that `text` names. One that a person was told of keeps the spelling of that day: "Okpai Power Ltd" and
-    /// "Okpai Power" are one client, and one question.
+    /// "Okpai Power" are one client, and one question. So are "Loreal" and "L'Oréal" when both are on the list, and
+    /// every passage has the first of them.
     pub(crate) fn named_in(&self, text: &str, told: &BTreeSet<String>) -> BTreeSet<String> {
         let mut named = BTreeSet::new();
         for name in names_in(text, &self.0) {
-            let name = told.iter().find(|had| same_name(had, name)).unwrap_or(name);
+            let entered = self.0.iter().map(|(name, _)| *name);
+            let name = told.iter().chain(entered).find(|had| same_name(had, name)).unwrap_or(name);
             if !named.iter().any(|had: &String| same_name(had, name)) {
                 named.insert(name.clone());
             }
@@ -199,6 +201,8 @@ impl App {
         if self.store.files_with(&content)?.is_empty() {
             return Err(CommandError::new(ErrorCode::NotFound));
         }
+        // A release that has read the accepted texts goes out first. A file that is held back then changes the next one.
+        let _release = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         // Two decisions on one file can come at the same time, and each adds to what stands.
         let turn = self.offer_list.lock().unwrap_or_else(PoisonError::into_inner);
         let had = self.store.reuse_allowed(&[content.clone()].into())?.remove(&content);

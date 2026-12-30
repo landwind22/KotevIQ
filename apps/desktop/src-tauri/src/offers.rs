@@ -315,12 +315,14 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         self.change_offers(tender_id, "OfferWithdrawn", |Listed { offers, held }| {
-            let withdrawn = offers.iter().position(|offer| offer.offer_id == offer_id).map(|at| offers.remove(at));
-            held.extend(withdrawn.iter().filter(|offer| offer.is_held).map(|offer| offer.offer_id));
-            while held.len() > MAX_HELD - MAX_OFFERS {
-                held.pop_first();
+            let Some(at) = offers.iter().position(|offer| offer.offer_id == offer_id) else { return Ok(None) };
+            // Its ID stays, because a text that was accepted from it still waits for a person to allow the file.
+            if offers[at].is_held && held.len() >= MAX_HELD - MAX_OFFERS {
+                return Err(REFUSED);
             }
-            Ok(withdrawn.map(|offer| (offer.offer_id, offer.req_id)))
+            let withdrawn = offers.remove(at);
+            held.extend(withdrawn.is_held.then_some(offer_id));
+            Ok(Some((offer_id, withdrawn.req_id)))
         })?;
         self.offers(tender_id)
     }
@@ -336,6 +338,8 @@ impl App {
         let kept = self.own_offers(tender_id)?;
         let last = self.last_number(tender_id, kept.as_ref());
         let mut listed = Listed::of(kept);
+        // A file can have got a warning since the last pass, and an offer that is taken back is not looked at again.
+        self.look_again(tender_id, &mut listed.offers)?;
         let Some((offer_id, req_id)) = change(&mut listed)? else { return Ok(()) };
         let next = self.next_list(tender_id, last, listed)?;
         if !self.store.change_offers(&next, self.change_entry(event_type, &format!("{req_id}/{offer_id}"))?)? {
@@ -577,7 +581,7 @@ impl App {
         });
         let last = self.last_number(tender_id, kept.as_ref());
         let mut listed = Listed::of(kept);
-        let is_changed = self.name_offers(&mut listed.offers)? | self.hold_offers(tender_id, &mut listed.offers)?;
+        let is_changed = self.look_again(tender_id, &mut listed.offers)?;
         if is_current && !is_changed {
             return Ok(());
         }
@@ -587,6 +591,11 @@ impl App {
             self.store.keep_offers(&next)?;
         }
         self.publish_offers(&next)
+    }
+
+    /// Whether what this PC knows about the files of these offers has changed.
+    fn look_again(&self, tender_id: WorkpackId, offers: &mut [Offer]) -> Result<bool, CommandError> {
+        Ok(self.name_offers(offers)? | self.hold_offers(tender_id, offers)?)
     }
 
     /// The Authority can enter the names of the organisation, or correct them, after a passage was offered. Searches the

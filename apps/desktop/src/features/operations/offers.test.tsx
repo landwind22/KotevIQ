@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { createApi, type Transport } from "../../bindings/api";
 import { ids, type MemoryWorld, memoryCore, releaseSampleBid, SAMPLE_NOW, sampleWorld } from "../../bindings/memory";
-import { OfferedPassages, ReqId, TenderId } from "../../bindings/schema";
+import { OfferedPassages, ReqId, Sha256Hex, TenderId } from "../../bindings/schema";
 import { COLD, expectNoAxeViolations, renderApp } from "../../test/render";
 
 const OPS = `/tenders/${ids.tender}/operations`;
@@ -89,6 +89,60 @@ describe("A file that a search holds back", () => {
     await user.click(past.getByRole("button", { name: `Allow this file: ${PASSPORTS}` }));
     expect(await past.findByText("The decision was not saved. Try again.")).toBeTruthy();
     expect(past.getByRole("button", { name: `Allow this file: ${PASSPORTS}` })).toBeTruthy();
+  });
+
+  it("fr_16_a_search_that_began_before_the_decision_does_not_hide_it", async () => {
+    const user = userEvent.setup();
+    let isLate = false;
+    let arrive = () => {};
+    const late = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const { core } = await renderApp({
+      path: OPS,
+      world: asBidManager(),
+      around: (transport) => async (command, args) => {
+        const reply = structuredClone(await transport(command, args));
+        if (command === "heritage_search" && isLate) {
+          isLate = false;
+          await late;
+        }
+        return reply;
+      },
+    });
+    const past = await search(user, "passport");
+    isLate = true;
+    await user.type(past.getByLabelText("Search past bids and Reference Library"), "{Enter}");
+    await waitFor(() => expect(isLate).toBe(false));
+    await user.click(past.getByRole("button", { name: `Allow this file: ${PASSPORTS}` }));
+    expect(await past.findByRole("button", { name: `Hold it back again: ${PASSPORTS}` })).toBeTruthy();
+    arrive();
+    await waitFor(() => expect(core.calls.filter((call) => call.command === "heritage_search")).toHaveLength(3));
+    await waitFor(() => expect(past.getByRole("button", { name: "Search" })).toHaveProperty("disabled", false));
+    expect(past.getByRole("button", { name: `Hold it back again: ${PASSPORTS}` })).toBeTruthy();
+  });
+
+  it("fr_16_the_sample_core_tells_a_client_from_french_words_and_from_its_other_spellings", async () => {
+    const world = asAuthority(sampleWorld());
+    const api = createApi(memoryCore(world).transport);
+    const [hit] = world.heritageCorpus.hse;
+    if (!hit) throw new Error("fixture changed");
+    const named = async (excerpt: string, ...clients: string[]) => {
+      hit.excerpt = excerpt;
+      await api.setOrganisationNames({ names: ["Kestrel Marine Ltd"], clients });
+      return [hit.other_clients, hit.is_held];
+    };
+    for (const words of ["Nous sommes d'avis de confirmer.", "Nous sommes d\u2019avis de confirmer."]) {
+      expect(await named(words, "Davis")).toEqual([[], false]);
+      expect(await named(words, "D'Avis")).toEqual([["D'Avis"], true]);
+    }
+    expect(await named("Le certificat d'Avis est bon.", "Avis")).toEqual([["Avis"], true]);
+    expect(await named("Hot work for L'Oréal.", "Loreal", "L'Oreal")).toEqual([["Loreal"], true]);
+    expect(await named("Hot work for Okpai Power Ltd.", "Okpai Power Ltd")).toEqual([["Okpai Power Ltd"], true]);
+    const { content_hash, flags, other_clients } = hit;
+    const contentHash = Sha256Hex.parse(content_hash);
+    await api.allowReuse({ contentHash, flags, clients: other_clients, isAllowed: true });
+    expect(await named("Hot work for Okpai Power Ltd.", "Okpai Power")).toEqual([["Okpai Power Ltd"], false]);
   });
 
   it("fr_13_a_passage_whose_validity_has_ended_says_so", async () => {
@@ -290,6 +344,64 @@ describe("Passages that the Bid Manager offers", () => {
     await renderApp({ path: POLISH, world: asAuthority(world), around: because("held_here") });
     const here = await region("Offered by the Bid Manager");
     expect(here.getByText(/because this PC holds the same document back/)).toBeTruthy();
+  });
+
+  it("fr_16_the_sample_core_holds_back_the_offer_of_a_held_file_and_no_other_with_the_same_words", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    world.finalPolish.suggestions = world.finalPolish.suggestions.filter((item) => item.req_id !== ids.req.ltiStats);
+    for (const section of Object.values(world.sections)) section.material = [];
+    const first = await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    first.unmount();
+    const hits = Object.values(world.heritageCorpus).flat();
+    const ledger = hits.find((hit) => hit.title === LEDGER);
+    if (!ledger) throw new Error("fixture changed");
+    const copy = { ...ledger, hit_id: ids.org, content_hash: "ab".repeat(32), flags: ["confidential" as const] };
+    world.heritageCorpus.hse.push(copy);
+    const api = createApi(memoryCore(asAuthority(world)).transport);
+    const tenderId = TenderId.parse(ids.tender);
+    const enter = (...clients: string[]) => api.setOrganisationNames({ names: ["Kestrel Marine Ltd"], clients });
+    await enter();
+    expect(copy.is_held).toBe(true);
+    expect((await api.offeredPassages({ tenderId })).offers).toHaveLength(1);
+
+    ledger.flags = ["confidential"];
+    await enter();
+    expect((await api.offeredPassages({ tenderId })).offers).toHaveLength(0);
+    const reqId = ReqId.parse(ids.req.ltiStats);
+    const draft = await api.draftSuggestion({ tenderId, reqId });
+    expect(draft.outcome).toMatchObject({ result: "gap", reason: "only_held_offers" });
+    expect(draft.held_offers).toEqual([LEDGER]);
+
+    ledger.flags = [];
+    await enter();
+    expect((await api.draftSuggestion({ tenderId, reqId })).outcome.result).toBe("suggested");
+    const state = () => world.finalPolish.suggestions.find((item) => item.req_id === ids.req.ltiStats)?.state;
+    expect(state()).toBe("passed_checks");
+    ledger.flags = ["confidential"];
+    await enter();
+    expect(state()).toBe("offer_held_back");
+  });
+
+  it("fr_16_the_offers_are_read_again_once_the_authority_entered_a_client", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    const first = await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    first.unmount();
+    const { core } = await renderApp({ path: POLISH, world: asAuthority(world) });
+    expect((await region("Offered by the Bid Manager")).getByText(WORDS)).toBeTruthy();
+    const reads = () => core.calls.filter((call) => call.command === "offered_passages").length;
+    const before = reads();
+    await user.click(screen.getByRole("link", { name: "Organisation" }));
+    const clients = await region("Names of other clients");
+    await user.type(clients.getByRole("textbox"), "Okpai Power");
+    await user.click(clients.getByRole("button", { name: "Save the clients" }));
+    expect(await clients.findByText(/^The clients are saved/)).toBeTruthy();
+    await user.click(screen.getByRole("link", { name: "Final Polish" }));
+    await region("Offered by the Bid Manager");
+    await waitFor(() => expect(reads()).toBe(before + 1));
   });
 
   it("fr_110_a_passage_for_a_clause_that_does_not_apply_says_that_it_is_not_in_the_bid", async () => {

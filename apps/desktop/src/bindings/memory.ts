@@ -135,6 +135,8 @@ export interface MemoryWorld {
   heritageCorpus: Record<Department, WireHeritageHit[]>;
   /** What the Bid Manager offers to the Authority, the latest first. */
   offers?: z.input<typeof OfferedPassages>["offers"];
+  /** The content of the file that an offer or a suggestion comes from, by the ID of either. */
+  contentOf?: Record<string, string>;
   /** The shared folder is out of reach, so the Authority does not know of the last change. */
   offersUnsent?: boolean;
   /** With the hosted service the Bid Manager can offer nothing. */
@@ -1253,20 +1255,28 @@ const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
       ].includes(item.state),
   );
 
-/** The sample model repeats the title of a record that a department holds for the requirement. */
+/** The files of the offers for a requirement that are held back. The sample model repeats the title of a free one. */
+const heldOffersFor = (world: MemoryWorld, reqId: string) =>
+  (world.offers ?? [])
+    .filter((one) => one.req_id === reqId && one.may_prove && isPassageHeld(world, one.offer_id, one.passage))
+    .map((one) => one.title);
+
 /** What a draft rests on: a passage that a person chose for the requirement, before a record that the search finds. */
 function proofFor(world: MemoryWorld, reqId: string) {
-  const isFree = (text: string) => !isHeld(world, (hit) => hit.excerpt === text);
-  const offer = world.offers?.find((one) => one.req_id === reqId && one.may_prove && isFree(one.passage));
+  const offer = world.offers?.find(
+    (one) => one.req_id === reqId && one.may_prove && !isPassageHeld(world, one.offer_id, one.passage),
+  );
   if (offer) {
     const { title, page, doc_date, passage, by_person } = offer;
-    return { name: title, stale: false, source: { title, page, doc_date, passage, offered_by: by_person } };
+    const source = { title, page, doc_date, passage, offered_by: by_person };
+    return { name: title, stale: false, content: world.contentOf?.[offer.offer_id], source };
   }
   for (const m of Object.values(world.sections).flatMap((ws) => ws.material)) {
     if (m.req_id !== reqId || m.origin !== "own_record") continue;
     const { title: name, page, doc_date, stale } = m;
     const passage = `${name}. Approved for use in bids.`;
-    return { name, stale, source: { title: `${name}.pdf`, page, doc_date, passage, offered_by: null } };
+    const source = { title: `${name}.pdf`, page, doc_date, passage, offered_by: null };
+    return { name, stale, content: undefined, source };
   }
   return null;
 }
@@ -1278,15 +1288,16 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
   const target = world.desk.requirements.find((q) => q.req_id === args?.reqId && isAsked(q));
   if (!target) throw refusal("not_found");
   if (hasUsableSuggestion(world, target.req_id)) throw refusal("refused");
+  const held_offers = heldOffersFor(world, target.req_id);
   const gap = (reason: WireDraftGap["reason"], findings: WireDraftGap["findings"] = []) => ({
     polish: polishReply(world),
     outcome: { result: "gap" as const, reason, findings },
     left_out: [],
     held_back: [],
-    held_offers: [],
+    held_offers,
   });
   const proof = proofFor(world, target.req_id);
-  if (proof === null) return gap("no_matching_files");
+  if (proof === null) return gap(held_offers.length > 0 ? "only_held_offers" : "no_matching_files");
   if (proof.stale) return gap("failed_checks", [{ kind: "old_certificate", words: proof.name }]);
   const suggestionId = id(200 + nextSeq());
   polish.suggestions.push({
@@ -1317,12 +1328,13 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     lost_proof: null,
     refusal_reason: null,
   });
+  if (proof.content) world.contentOf = { ...world.contentOf, [suggestionId]: proof.content };
   return {
     polish: polishReply(world),
     outcome: { result: "suggested" as const, suggestion_id: suggestionId },
     left_out: [],
     held_back: [],
-    held_offers: [],
+    held_offers,
   };
 }
 
@@ -1336,7 +1348,7 @@ function undecidedState(world: MemoryWorld, item: WireSuggestion): WireSuggestio
 /** Why the text cannot go into the bid now, whatever was decided on it. */
 function whyHeld(world: MemoryWorld, item: WireSuggestion): WireSuggestion["lost_proof"] {
   if (clientsIn(world, item.text).length > 0) return "names_other_client";
-  const held = item.sources.filter(({ passage }) => passage && isHeld(world, (hit) => hit.excerpt === passage));
+  const held = item.sources.filter(({ passage }) => isPassageHeld(world, item.suggestion_id, passage));
   if (held.length === 0) return null;
   return held.some((source) => source.offered_by === null) ? "source_held_back" : "offer_held_back";
 }
@@ -1406,9 +1418,17 @@ const sampleApproval = (round: number) => id(900 + round);
 
 const plainText = (text: string) => text.replace(/[™℠]/g, " ").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 
-/** The words of a plain text that names are compared on. */
-const nameWords = (plain: string) =>
-  (plain.match(/[\p{L}\d]+/gu) ?? []).filter((word) => !["and", "et", "of", "the"].includes(word));
+/** The words of a plain text that names are compared on. What a French word leaves before an apostrophe keeps it: "d'". */
+const wordsAsWritten = (plain: string) =>
+  (
+    plain.replace(/[\u2018\u2019\u02bc]/g, "'").match(/(?<![\p{L}\d])(?:[cdjlmnst]|qu)'(?=[\p{L}\d])|[\p{L}\d]+/gu) ??
+    []
+  ).filter((word) => !["and", "et", "of", "the"].includes(word));
+
+const nameWords = (plain: string) => wordsAsWritten(plain).map((word) => word.replace("'", ""));
+
+/** The words of a text that is searched for names. Before a capital an elision is part of a name: "L'Oréal". */
+const textWords = (text: string) => wordsAsWritten(plainText(text.replace(/['\u2018\u2019\u02bc](?=\p{Lu})/gu, " ")));
 
 /** The endings that `kotev_domain::names` leaves out of a name. */
 const LEGAL_ENDINGS = new Set(
@@ -1430,16 +1450,22 @@ function nameKey(name: string): string | null {
   return /['\u2018\u2019\u02bc]/.test(plain) ? `${joined}'` : joined;
 }
 
-/** Whether a text of these words says the name, in whole words that can be joined or apart. */
+/** Whether two names stand for one organisation: "Okpai Power Ltd" and "Okpai Power". */
+const sameName = (a: string, b: string) => nameKey(a)?.replace("'", "") === nameKey(b)?.replace("'", "");
+
+/** Whether a text of these words says the name, in whole words that can be joined or apart. "d'avis" is not "Davis". */
 function saysName(words: readonly string[], name: string): boolean {
-  const key = nameKey(name)?.replace("'", "");
-  return words.some((_, start) => {
-    let left = key ?? "";
-    for (const word of words.slice(start)) {
-      if (left === "" || !left.startsWith(word)) break;
+  const key = nameKey(name);
+  if (key === null) return false;
+  return words.some((first, start) => {
+    let left = key.replace("'", "");
+    let end = start;
+    for (; end < words.length && left !== ""; end += 1) {
+      const word = (words[end] ?? "").replace("'", "");
+      if (!left.startsWith(word)) return false;
       left = left.slice(word.length);
     }
-    return key !== undefined && left === "";
+    return left === "" && (key.endsWith("'") || end - start !== 2 || !first.endsWith("'"));
   });
 }
 
@@ -1451,8 +1477,11 @@ function clientsIn(world: MemoryWorld, text: string): string[] {
     saysName(buyer, name) ||
     nameKey(name) === initials(buyer) ||
     initials(nameWords(plainText(name))) === buyer.join("");
-  const words = nameWords(plainText(text));
-  return (world.clientNames ?? []).filter((name) => !isBuyer(name) && saysName(words, name));
+  const words = textWords(text);
+  const entered = world.clientNames ?? [];
+  // "Loreal" and "L'Oréal" can both be on the list, and every text has the first of them.
+  const named = entered.filter((name) => !isBuyer(name) && saysName(words, name));
+  return [...new Set(named.map((name) => entered.find((one) => sameName(one, name)) ?? name))];
 }
 
 const bothLists = (world: MemoryWorld) => ({ names: world.organisationNames, clients: world.clientNames ?? [] });
@@ -1510,7 +1539,12 @@ function handleAllowReuse(world: MemoryWorld, args: Record<string, unknown> | un
 function warnAgain(world: MemoryWorld) {
   for (const hit of Object.values(world.heritageCorpus).flat()) {
     const allowed = world.reuseAllowed?.[hit.content_hash] ?? { flags: [], clients: [] };
-    if (world.clientNames) hit.other_clients = clientsIn(world, hit.excerpt);
+    if (world.clientNames) {
+      // One that a person was told of keeps the spelling of that day.
+      hit.other_clients = clientsIn(world, hit.excerpt).map(
+        (name) => allowed.clients.find((had) => sameName(had, name)) ?? name,
+      );
+    }
     hit.is_file_held = hit.flags.some((flag) => !allowed.flags.includes(flag));
     hit.is_held = hit.is_file_held || hit.other_clients.some((client) => !allowed.clients.includes(client));
   }
@@ -1521,6 +1555,12 @@ const isHeld = (world: MemoryWorld, isIt: (hit: WireHeritageHit) => boolean) =>
   Object.values(world.heritageCorpus)
     .flat()
     .some((hit) => isIt(hit) && hit.is_held);
+
+/** Whether the passage behind an offer or a suggestion is held back. Another file can hold the same words. */
+function isPassageHeld(world: MemoryWorld, itemId: string, passage: string | null): boolean {
+  const content = world.contentOf?.[itemId];
+  return isHeld(world, (hit) => hit.content_hash === content && hit.excerpt === passage);
+}
 
 /** Puts out the next round on every PC of the sample world. */
 export function releaseSampleBid(world: MemoryWorld, releasedAt = SAMPLE_NOW) {
@@ -1929,7 +1969,7 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
     unsent: world.offersUnsent ?? false,
     // Each goes on to the new words of its clause.
     offers: (world.offers ?? []).flatMap((offer) => {
-      const withheld = isHeld(world, (hit) => hit.excerpt === offer.passage) ? ("held_here" as const) : null;
+      const withheld = isPassageHeld(world, offer.offer_id, offer.passage) ? ("held_here" as const) : null;
       if (withheld && world.session.role === "authority") return [];
       const clause = wordingsFrom(world, offer.req_id).at(-1);
       if (!clause) return { ...offer, withheld, stands: false };
@@ -1953,13 +1993,16 @@ function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | 
   if (hit.is_held) throw refusal("held_back");
   const note = (args?.note ?? null) as string | null;
   const isSame = (had: (typeof offers)[number]) => had.req_id === clause.req_id && had.passage === hit.excerpt;
-  if (offers.some(isSame)) {
+  const had = offers.find(isSame);
+  const offerId = had?.offer_id ?? id(1200 + nextSeq());
+  world.contentOf = { ...world.contentOf, [offerId]: hit.content_hash };
+  if (had) {
     const { title, page, doc_date } = hit;
     const better = { title, page, doc_date, ownership, may_prove: true };
-    world.offers = offers.map((had) => (isSame(had) ? { ...had, ...better, note: note ?? had.note } : had));
+    world.offers = offers.map((one) => (one === had ? { ...one, ...better, note: note ?? one.note } : one));
   } else {
     const offer = {
-      offer_id: id(1200 + nextSeq()),
+      offer_id: offerId,
       req_id: clause.req_id,
       clause_ref: clause.clause_ref,
       clause_page: clause.page,

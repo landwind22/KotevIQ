@@ -43,6 +43,8 @@ function NamesForm({ list, lists }: { list: List; lists: OrganisationNames }) {
       // Whose document each file is follows from the names.
       void queryClient.invalidateQueries({ queryKey: ["final-polish"] });
       void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
+      // An offered passage that names a new client is held back at once.
+      void queryClient.invalidateQueries({ queryKey: ["offered-passages"] });
     },
   });
   const invalid = save.error instanceof CoreRefusal && save.error.code === "invalid";

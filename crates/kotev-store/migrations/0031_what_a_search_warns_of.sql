@@ -9,6 +9,8 @@ ALTER TABLE source_file ADD COLUMN text_no INTEGER NOT NULL DEFAULT 0;
 
 -- The offers whose file the Bid Manager's PC holds back. The Authority gets their IDs and no words of them.
 ALTER TABLE offered_passages ADD COLUMN held TEXT NOT NULL DEFAULT '[]';                      -- JSON array
+-- The file in the shared folder has another form now, so each list goes out again.
+UPDATE offered_passages SET sent_to = NULL;
 
 -- What was in the file when the suggestion was drafted from it, so a file that was moved is still known as its source.
 ALTER TABLE suggestion_source ADD COLUMN content TEXT;
