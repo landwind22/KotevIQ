@@ -209,6 +209,9 @@ fn fr_84_a_lead_search_finds_only_files_indexed_on_their_own_pc() {
     team.hse_lead.app().save_heritage_folder_view(lead_dir.to_str().unwrap(), true).unwrap();
     team.authority.app().index_heritage_folders().unwrap();
     team.hse_lead.app().index_heritage_folders().unwrap();
+    let folders = team.hse_lead.app().heritage_folders_view().unwrap().scopes;
+    let names: Vec<&str> = folders.iter().map(|folder| folder.display_name.as_str()).collect();
+    assert_eq!(names, ["hse-heritage"], "a lead sees the folders of their own PC, by name and without the path");
 
     let lead_hits = team.hse_lead.app().heritage_search(wp, "zephyr-hse-only").unwrap();
     assert!(lead_hits.hits.iter().any(|hit| hit.excerpt.as_str().contains("zephyr-hse-only")));

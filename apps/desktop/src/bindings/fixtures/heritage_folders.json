@@ -1,0 +1,17 @@
+{
+  "scopes": [
+    {
+      "scope_id": "01a0c47e-32c2-76c2-8000-0000002dc6c2",
+      "display_name": "Drafts",
+      "rule": "exclude",
+      "updated_at": 1801476000000
+    },
+    {
+      "scope_id": "01a0c47e-32c1-76c1-8000-0000002dc6c1",
+      "display_name": "Past bids",
+      "rule": "allow",
+      "updated_at": 1801476000000
+    }
+  ],
+  "locked_files": []
+}

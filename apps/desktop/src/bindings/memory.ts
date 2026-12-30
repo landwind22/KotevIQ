@@ -53,6 +53,7 @@ import type {
   Department,
   ErrorCode,
   EvidenceForm,
+  HeritageFolders,
   HeritageSearch,
   ItemCounts,
   Licence,
@@ -90,6 +91,7 @@ type WireDraftGap = Extract<z.input<typeof SuggestionDraft>["outcome"], { result
 type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireBlindSheet = z.input<typeof BlindSheet>;
+type WireFolders = z.input<typeof HeritageFolders>;
 type WireOperations = z.input<typeof OperationsOverview>;
 type WireModeBStatus = z.input<typeof ModeBStatus>;
 type WireWorkpackSummary = z.input<typeof WorkpackSummary>;
@@ -126,6 +128,7 @@ export interface MemoryWorld {
   blindGaps?: Record<number, number>;
   /** The score sheet that the next file dialog gives, or null when the person closes it. */
   pickedSheet?: WireBlindSheet | null;
+  heritageFolders: WireFolders;
   operations: WireOperations;
   sectionAlerts?: { code: string; summary: string; created_at: number }[];
   modeB: WireModeBStatus;
@@ -750,6 +753,13 @@ export function sampleWorld(): MemoryWorld {
       bid_manager: null,
     },
     pilotMetrics: samplePilotMetrics(),
+    heritageFolders: {
+      scopes: [
+        { scope_id: "scope-epc", display_name: "2024-2026-EPC", rule: "allow", updated_at: created },
+        { scope_id: "scope-personal", display_name: "Personal", rule: "exclude", updated_at: created },
+      ],
+      locked_files: [],
+    },
     operations: {
       tender_id: ids.tender,
       tender_title: theTender.title,
@@ -760,11 +770,6 @@ export function sampleWorld(): MemoryWorld {
       audit_chain_valid: true,
       audit_records_verified: 42,
       external_send_count: 0,
-      heritage_scopes: [
-        { scope_id: "scope-epc", display_name: "2024-2026-EPC", rule: "allow", updated_at: created },
-        { scope_id: "scope-personal", display_name: "Personal", rule: "exclude", updated_at: created },
-      ],
-      locked_files: [],
       in_app_alerts: [
         {
           code: "N-02",
@@ -891,6 +896,7 @@ const NEEDS_ENROLMENT = new Set([
   "notification_settings",
   "save_notification_settings",
   "pilot_metrics",
+  "heritage_folders",
   "heritage_search",
   "offered_passages",
   "offer_passage",
@@ -2018,7 +2024,7 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
     world.session.role === "department_lead"
       ? ownSections(world).map((sec) => world.heritageCorpus[sec.department] ?? [])
       : Object.values(world.heritageCorpus);
-  const searched = world.operations.heritage_scopes.some((scope) => scope.rule === "allow");
+  const searched = world.heritageFolders.scopes.some((scope) => scope.rule === "allow");
   const corpus = world.heritageWiped || !searched ? [] : indexed.flat();
   const terms = rawQuery
     .toLowerCase()
@@ -3502,31 +3508,32 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         null,
         2,
       ),
+    heritage_folders: () => world.heritageFolders,
     save_heritage_folder: (args) => {
       const allow = Boolean(args?.allow);
       const displayName = "Chosen folder";
-      const existing = world.operations.heritage_scopes.find((f) => f.display_name === displayName);
+      const existing = world.heritageFolders.scopes.find((f) => f.display_name === displayName);
       if (existing) {
         existing.rule = allow ? "allow" : "exclude";
         existing.updated_at = SAMPLE_NOW;
       } else {
-        world.operations.heritage_scopes.push({
+        world.heritageFolders.scopes.push({
           scope_id: `scope-${nextSeq()}`,
           display_name: displayName,
           rule: allow ? "allow" : "exclude",
           updated_at: SAMPLE_NOW,
         });
       }
-      return world.operations.heritage_scopes;
+      return world.heritageFolders.scopes;
     },
     remove_heritage_folder: (args) => {
-      const kept = world.operations.heritage_scopes.filter((scope) => scope.scope_id !== args?.scopeId);
-      if (kept.length === world.operations.heritage_scopes.length) throw refusal("not_found");
-      world.operations.heritage_scopes = kept;
+      const kept = world.heritageFolders.scopes.filter((scope) => scope.scope_id !== args?.scopeId);
+      if (kept.length === world.heritageFolders.scopes.length) throw refusal("not_found");
+      world.heritageFolders.scopes = kept;
       return kept;
     },
     run_heritage_index: () => {
-      const allowedCount = world.operations.heritage_scopes.filter((f) => f.rule === "allow").length;
+      const allowedCount = world.heritageFolders.scopes.filter((f) => f.rule === "allow").length;
       const summary = {
         files_scanned: allowedCount * 6,
         files_indexed: allowedCount * 2,

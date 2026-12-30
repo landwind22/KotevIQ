@@ -30,6 +30,7 @@ const COMMANDS: &[&str] = &[
     "notification_settings",
     "save_notification_settings",
     "pilot_metrics",
+    "heritage_folders",
     "heritage_search",
     "offered_passages",
     "offer_passage",

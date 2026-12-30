@@ -325,7 +325,7 @@ describe("Operations and governance screen", () => {
       path: OPS,
       world,
       around: (transport) => async (command, args) =>
-        command === "remove_heritage_folder" ? world.operations.heritage_scopes : transport(command, args),
+        command === "remove_heritage_folder" ? world.heritageFolders.scopes : transport(command, args),
     });
     const row = (await screen.findByText("Personal", {}, COLD)).closest("li") as HTMLElement;
     await user.click(within(row).getByRole("button", { name: "Take off the list" }));
@@ -470,7 +470,7 @@ describe("Operations and governance screen", () => {
     world.operations.disk_encryption = { encrypted: false, method: "unencrypted-ext4", enforced: false };
     world.operations.audit_chain_valid = false;
     world.operations.in_app_alerts = [];
-    world.operations.locked_files = ["Confidential_Pricing.pdf"];
+    world.heritageFolders.locked_files = ["Confidential_Pricing.pdf"];
 
     const { core } = await renderApp({ path: OPS, world });
     expect(await screen.findByText("Not encrypted")).toBeTruthy();

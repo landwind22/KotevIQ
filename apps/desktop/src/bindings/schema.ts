@@ -1569,6 +1569,12 @@ export const HeritageScope = z.strictObject({
   updated_at: UtcMillis,
 });
 
+/** The folders of past bids on this PC, and the files in them that have a password. */
+export const HeritageFolders = z.strictObject({
+  scopes: z.array(HeritageScope),
+  locked_files: z.array(NonEmptyText),
+});
+
 export const InAppAlert = z.strictObject({
   code: NonEmptyText,
   summary: NonEmptyText,
@@ -1621,8 +1627,6 @@ export const OperationsOverview = z.strictObject({
   audit_chain_valid: z.boolean(),
   audit_records_verified: z.int().min(0),
   external_send_count: z.int().min(0),
-  heritage_scopes: z.array(HeritageScope),
-  locked_files: z.array(NonEmptyText),
   in_app_alerts: z.array(InAppAlert),
   success_log: z.array(SuccessLog),
   retention: Retention,
@@ -1938,6 +1942,7 @@ export type OfferedPassage = OfferedPassages["offers"][number];
 export type TenderOutcome = z.infer<typeof TenderOutcome>;
 export type LockAction = z.infer<typeof LockAction>;
 export type AppLockStatus = z.infer<typeof AppLockStatus>;
+export type HeritageFolders = z.infer<typeof HeritageFolders>;
 export type HeritageScope = z.infer<typeof HeritageScope>;
 export type Recovered = z.infer<typeof Recovered>;
 export type RecoveryKit = z.infer<typeof RecoveryKit>;

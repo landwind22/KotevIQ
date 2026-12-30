@@ -34,6 +34,7 @@ import {
   FinalPolish,
   FingerprintCode,
   HandedOver,
+  HeritageFolders,
   HeritageScope,
   HeritageSearch,
   type InAppAlert,
@@ -236,6 +237,7 @@ export interface Api {
   interrogateTender(args: { tenderId: TenderId; question: string }): Promise<InterrogationAnswer>;
   exportCalendarIcs(args: { tenderId: TenderId }): Promise<string>;
   exportAuditLog(): Promise<string>;
+  heritageFolders(): Promise<HeritageFolders>;
   saveHeritageFolder(args: { allow: boolean }): Promise<HeritageScope[] | null>;
   removeHeritageFolder(args: { scopeId: string }): Promise<HeritageScope[]>;
   runHeritageIndex(): Promise<IndexSummary>;
@@ -562,6 +564,7 @@ export function createApi(raw: Transport): Api {
     interrogateTender: (args) => call(transport, InterrogationAnswer, "interrogate_tender", args),
     exportCalendarIcs: (args) => call(transport, CalendarIcs, "export_calendar_ics", args),
     exportAuditLog: () => call(transport, AuditLogJson, "export_audit_log"),
+    heritageFolders: () => call(transport, HeritageFolders, "heritage_folders"),
     saveHeritageFolder: (args) => call(transport, z.array(HeritageScope).nullable(), "save_heritage_folder", args),
     removeHeritageFolder: (args) => call(transport, z.array(HeritageScope), "remove_heritage_folder", args),
     runHeritageIndex: () => call(transport, IndexSummary, "run_heritage_index"),

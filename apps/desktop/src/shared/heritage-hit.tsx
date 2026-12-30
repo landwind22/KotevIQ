@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { HeritageHit } from "../bindings/schema";
+import { useHeritageFolders } from "./heritage-folders";
 import { asLanguage, formatCount, formatPlainDate } from "./i18n/format";
 import { OwnershipChip } from "./ownership-chip";
 import { ReuseHold } from "./reuse-hold";
@@ -78,11 +79,13 @@ export function HeritageCount({
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const n = formatCount(hits?.length ?? 0, lng);
+  const folders = useHeritageFolders().data?.scopes;
+  const nothing = folders?.every((folder) => folder.rule === "exclude") ? t("workspace.heritageNoFolder") : empty;
   return (
     <>
       <div role="status">
         {hits && (
-          <p className="text-ink-2 text-sm">{hits.length === 0 ? empty : t("workspace.heritageFound", { n })}</p>
+          <p className="text-ink-2 text-sm">{hits.length === 0 ? nothing : t("workspace.heritageFound", { n })}</p>
         )}
         {library > 0 && <p className="text-ink-2 text-sm">{t("library.count", { n: formatCount(library, lng) })}</p>}
       </div>

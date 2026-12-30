@@ -1,0 +1,59 @@
+{
+  "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+  "tender_title": "Gas Pipeline EPC, Lot 2",
+  "critical": false,
+  "deadline_confirmed": true,
+  "disk_encryption": {
+    "encrypted": true,
+    "method": "BitLocker",
+    "enforced": false
+  },
+  "app_lock": {
+    "configured": false,
+    "locked": false,
+    "timeout_minutes": 15
+  },
+  "audit_chain_valid": true,
+  "audit_records_verified": 2,
+  "external_send_count": 0,
+  "in_app_alerts": [
+    {
+      "code": "N-07",
+      "summary": "The bid does not comply until every mandatory gate is met",
+      "created_at": 1801476000000
+    }
+  ],
+  "success_log": [
+    {
+      "tender_id": "59ff4ddfbedc312821f86819885417bc67251462c2fde60ebb783cf6c288a2e1",
+      "title": "Gas Pipeline EPC, Lot 2",
+      "outcome": "no_bid",
+      "score_bps": 0,
+      "debrief": "Too dear",
+      "pack_loaded_at": 1801472400000,
+      "first_draft_at": null,
+      "go_reached_at": null,
+      "approved_at": null,
+      "submitted_at": null,
+      "baseline_hours": 80,
+      "actual_hours": 60,
+      "hours_saved": 20,
+      "hours_delta": 20,
+      "recorded_at": 1801476000000,
+      "buyer": "National Energy Authority",
+      "jurisdiction": "NG",
+      "contract_value_band": null,
+      "currency": null,
+      "loss_reason_code": "price",
+      "addendum_count": 0,
+      "deadline_revision_count": 0,
+      "override_count": 0,
+      "gate_blocks_at_submit": 2
+    }
+  ],
+  "retention": {
+    "days": 90,
+    "ends_at": 1809252000000,
+    "by_itself": true
+  }
+}

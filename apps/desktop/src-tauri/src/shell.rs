@@ -658,6 +658,11 @@ async fn export_audit_log(core: State<'_, Core>) -> Result<WireReply, CommandErr
 }
 
 #[tauri::command]
+async fn heritage_folders(core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    on_core(core, App::heritage_folders_view).await
+}
+
+#[tauri::command]
 async fn save_heritage_folder(
     window: tauri::WebviewWindow,
     core: State<'_, Core>,
@@ -1788,6 +1793,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         notification_settings,
         save_notification_settings,
         pilot_metrics,
+        heritage_folders,
         heritage_search,
         offered_passages,
         offer_passage,

@@ -59,6 +59,39 @@ describe("Section workspace", () => {
     await waitFor(() => expect(screen.queryByText(`Still missing: ${mine.brief}`)).toBeNull());
   });
 
+  it("uc_03_a_lead_chooses_the_folders_of_past_bids_and_then_finds_passages", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    world.heritageFolders.scopes = [];
+    await renderApp({ world });
+    const search = within(await screen.findByRole("region", { name: "Search past bids" }));
+    expect(await search.findByText(/^This PC searches no folder yet\./)).toBeTruthy();
+
+    const folders = within(screen.getByRole("region", { name: "Folders of past bids" }));
+    await user.click(folders.getByRole("button", { name: "Choose folder and save" }));
+    expect(await folders.findByText("Chosen folder")).toBeTruthy();
+    await user.click(folders.getByRole("button", { name: "Read new and changed files" }));
+    expect(await folders.findByText(/^Files read: 2\./)).toBeTruthy();
+    expect(await search.findByText(/^Passages found: [1-9]/)).toBeTruthy();
+    expect(search.queryByText(/searches no folder/)).toBeNull();
+    await expectNoAxeViolations();
+  });
+
+  it("uc_03_folders_that_could_not_be_read_are_not_shown_as_no_folders", async () => {
+    await renderApp({
+      world: leadWorld(),
+      around: (transport) => async (command, args) => {
+        if (command === "heritage_folders") throw { code: "internal", message: "" };
+        return transport(command, args);
+      },
+    });
+    const folders = within(await screen.findByRole("region", { name: "Folders of past bids" }));
+    expect((await folders.findByRole("alert")).textContent).toBe(
+      "The list of folders could not be read. Open this screen again.",
+    );
+    expect(screen.queryByText(/searches no folder/)).toBeNull();
+  });
+
   it("fr_86_a_private_section_says_so_when_the_lead_marks_an_item_as_asked_for", async () => {
     const user = userEvent.setup();
     const { core } = await renderApp({ world: leadWorld() });

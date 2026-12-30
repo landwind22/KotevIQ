@@ -20,6 +20,7 @@ import {
 } from "../../bindings/schema";
 import { useApi, useNow, useSession } from "../../shared/core";
 import { useCountingText } from "../../shared/counting";
+import { HeritageFoldersPanel } from "../../shared/heritage-folders";
 import { HeritageCount, HeritageHitRow } from "../../shared/heritage-hit";
 import { useHeritageSearch } from "../../shared/heritage-search";
 import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
@@ -1088,6 +1089,8 @@ function OwnSection({ tenderId }: { tenderId: TenderId }) {
         />
         <OnlineDraftPanel tenderId={tenderId} requirements={ownedLive} saveAsSuggestion={false} />
       </Fragment>
+      {/* The others have Operations for it. */}
+      {session.role === "department_lead" && <HeritageFoldersPanel />}
       <ProvenSetPanel />
     </div>
   );

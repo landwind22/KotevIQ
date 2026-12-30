@@ -30,6 +30,7 @@ permissions = [
   "allow-notification-settings",
   "allow-save-notification-settings",
   "allow-pilot-metrics",
+  "allow-heritage-folders",
   "allow-heritage-search",
   "allow-offered-passages",
   "allow-offer-passage",

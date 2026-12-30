@@ -107,6 +107,7 @@ it.
 | [ADR-0094](ADR-0094-two-people-score-a-released-bid-without-knowing-which-version-they-read.md) | Two people score a released bid without knowing which version they read | accepted | AI agent; owner review pending |
 | [ADR-0095](ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md) | A one-bit code chooses the 500 passages whose whole vectors a search by meaning compares | accepted | AI agent; owner review pending |
 | [ADR-0096](ADR-0096-an-event-of-a-newer-version-asks-for-an-update-and-raises-no-alarm.md) | An event that a newer version of the app wrote asks for an update, and N-17 stays for what is wrong | accepted | AI agent; owner review pending |
+| [ADR-0097](ADR-0097-each-key-holder-chooses-the-folders-of-past-bids-where-they-work.md) | Each key holder chooses the folders of past bids where they work | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

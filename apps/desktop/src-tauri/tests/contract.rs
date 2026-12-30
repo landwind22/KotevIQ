@@ -17,6 +17,7 @@ use common::{
 use kotev_desktop::app::App;
 use kotev_desktop::blind_test::{BlindScoreView, BlindSheetView, BlindTestState, BlindTestView};
 use kotev_desktop::change_trace::TracedWhat;
+use kotev_desktop::disk_encryption::DiskEncryptionStatus;
 use kotev_desktop::doubts::Finding as Found;
 use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
@@ -24,6 +25,7 @@ use kotev_desktop::views::{PilotMetricsView, SyncStatusView};
 use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened, TenderCreated};
 use kotev_domain::ids::{DoubtId, ReqId};
+use kotev_domain::learning::LossReason;
 use kotev_domain::policy::DatedFact;
 use kotev_domain::readiness::ScoreReason;
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
@@ -192,6 +194,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     views.extend(views_of_doubts(&team));
     views.push(("offered_passages", offered_passages()));
     views.extend(views_of_the_library());
+    views.extend(views_of_operations());
     views
 }
 
@@ -219,6 +222,34 @@ fn views_of_the_library() -> [(&'static str, String); 3] {
         ("heritage_search_in_the_library", pretty(&app.heritage_search(workpack_id, "declaration").unwrap())),
         ("layout_check", pretty(&app.layout_check_view(workpack_id).unwrap())),
     ]
+}
+
+/// A lead chooses the folders of their own PC, and the Authority closes the tender.
+fn views_of_operations() -> [(&'static str, String); 2] {
+    let team = Team::enrolled();
+    let workpack_id = open_tender(&team);
+    let lead = team.hse_lead.app();
+    for (name, allow) in [("Past bids", true), ("Drafts", false)] {
+        let folder = team.root.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        lead.save_heritage_folder_view(folder.to_str().unwrap(), allow).unwrap();
+    }
+    let closed = team.authority.app();
+    let closed = closed.record_outcome_detailed_view(
+        workpack_id,
+        "no_bid",
+        "Too dear",
+        80,
+        60,
+        None,
+        None,
+        Some(LossReason::Price),
+    );
+    let mut overview = closed.unwrap();
+    // It says how the disk of this PC is encrypted.
+    overview.disk_encryption =
+        DiskEncryptionStatus { encrypted: true, method: "BitLocker".to_owned(), enforced: false };
+    [("heritage_folders", pretty(&lead.heritage_folders_view().unwrap())), ("operations_overview", pretty(&overview))]
 }
 
 /// The Bid Manager offers a certificate that names the organisation.

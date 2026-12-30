@@ -10,6 +10,7 @@ import changeTraceBidManager from "./fixtures/change_trace_bid_manager.json";
 import draftOutcomes from "./fixtures/draft_outcomes.json";
 import errors from "./fixtures/errors.json";
 import finalPolish from "./fixtures/final_polish.json";
+import heritageFolders from "./fixtures/heritage_folders.json";
 import heritageSearch from "./fixtures/heritage_search.json";
 import heritageSearchInTheLibrary from "./fixtures/heritage_search_in_the_library.json";
 import installedLibrary from "./fixtures/installed_library.json";
@@ -19,6 +20,7 @@ import mySectionDoubted from "./fixtures/my_section_doubted.json";
 import mySectionReleased from "./fixtures/my_section_released.json";
 import mySectionWithoutAText from "./fixtures/my_section_without_a_text.json";
 import offeredPassages from "./fixtures/offered_passages.json";
+import operationsOverview from "./fixtures/operations_overview.json";
 import organisationNames from "./fixtures/organisation_names.json";
 import pilotMetrics from "./fixtures/pilot_metrics.json";
 import pilotMetricsScored from "./fixtures/pilot_metrics_scored.json";
@@ -37,10 +39,12 @@ import {
   DraftOutcome,
   FinalPolish,
   HandedOver,
+  HeritageFolders,
   HeritageSearch,
   InstalledLibrary,
   LayoutCheck,
   OfferedPassages,
+  OperationsOverview,
   OrganisationNames,
   PilotMetrics,
   ReadinessDetail,
@@ -75,11 +79,13 @@ const replies: [string, z.ZodType, unknown][] = [
   ["pilot_metrics", PilotMetrics, pilotMetrics],
   ["pilot_metrics_scored", PilotMetrics, pilotMetricsScored],
   ["blind_sheets", z.array(BlindSheet), blindSheets],
+  ["heritage_folders", HeritageFolders, heritageFolders],
   ["heritage_search", HeritageSearch, heritageSearch],
   ["heritage_search_in_the_library", HeritageSearch, heritageSearchInTheLibrary],
   ["installed_library", InstalledLibrary, installedLibrary],
   ["layout_check", LayoutCheck, layoutCheck],
   ["offered_passages", OfferedPassages, offeredPassages],
+  ["operations_overview", OperationsOverview, operationsOverview],
   ["organisation_names", OrganisationNames, organisationNames],
   ["proven_set_archive", z.array(HandedOver), provenSetArchive],
 ];

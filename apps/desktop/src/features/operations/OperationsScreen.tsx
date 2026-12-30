@@ -6,8 +6,6 @@ import { isDenied } from "../../bindings/api";
 import {
   type AuthorityDesk,
   type DocId,
-  type HeritageScope,
-  type IndexSummary,
   type InterrogationAnswer,
   LossReason,
   type ModeBStatus,
@@ -19,6 +17,7 @@ import {
 } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
 import { download } from "../../shared/download";
+import { HeritageFoldersPanel } from "../../shared/heritage-folders";
 import {
   asLanguage,
   formatCount,
@@ -34,7 +33,7 @@ import { InAppAlerts } from "../../shared/in-app-alerts";
 import { ProvenSetPanel } from "../../shared/proven-set";
 import { Button } from "../../shared/ui/button";
 import { Chip } from "../../shared/ui/chip";
-import { ConfirmButton, ConfirmSubmit } from "../../shared/ui/confirm";
+import { ConfirmSubmit } from "../../shared/ui/confirm";
 import { CheckboxField, Field, SelectInput, TextInput } from "../../shared/ui/field";
 import { AlertIcon, GoIcon, NoGoIcon, SearchIcon } from "../../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
@@ -616,157 +615,6 @@ function IntakeAndDeadlineSection({
   );
 }
 
-function HeritageFoldersSection({
-  overview,
-  lng,
-  onUpdated,
-}: {
-  overview: OperationsOverview;
-  lng: Language;
-  onUpdated: () => void;
-}) {
-  const { t } = useTranslation();
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const rowId = useId();
-  const list = useRef<HTMLUListElement>(null);
-  const [allow, setAllow] = useState(true);
-  const [lastIndex, setLastIndex] = useState<IndexSummary | null>(null);
-  const [folderNotice, setFolderNotice] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const fail = () => {
-    setLastIndex(null);
-    setFolderNotice(null);
-    setErrorMsg(t("operations.heritage.failed"));
-  };
-
-  const saveFolder = useMutation({
-    mutationFn: () => api.saveHeritageFolder({ allow }),
-    onSuccess: (scopes) => {
-      if (scopes === null) return;
-      setErrorMsg(null);
-      setLastIndex(null);
-      onUpdated();
-      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
-      setFolderNotice(t("operations.heritage.savedNotice"));
-    },
-    onError: fail,
-  });
-
-  const removeFolder = useMutation({
-    mutationFn: (scope: HeritageScope) => api.removeHeritageFolder({ scopeId: scope.scope_id }),
-    onSuccess: (scopes, scope) => {
-      setErrorMsg(null);
-      // The person said no in the dialog of the desktop app, so the folder is still left out.
-      if (scopes.some((kept) => kept.scope_id === scope.scope_id)) return;
-      setLastIndex(null);
-      onUpdated();
-      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
-      setFolderNotice(t("operations.heritage.removedNotice", { folder: scope.display_name }));
-    },
-    onError: fail,
-  });
-
-  const runIndex = useMutation({
-    mutationFn: () => api.runHeritageIndex(),
-    onSuccess: (summary) => {
-      setErrorMsg(null);
-      setLastIndex(summary);
-      onUpdated();
-      void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
-    },
-    onError: fail,
-  });
-
-  return (
-    <Panel
-      title={t("operations.heritage.title")}
-      headerAction={
-        <Button type="button" onClick={() => runIndex.mutate()} disabled={runIndex.isPending}>
-          {t("operations.heritage.runButton")}
-        </Button>
-      }
-    >
-      <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{t("operations.heritage.body")}</p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          saveFolder.mutate();
-        }}
-        className="flex flex-wrap items-end gap-3"
-      >
-        <Field label={t("operations.heritage.ruleLabel")}>
-          <SelectInput value={allow ? "allow" : "exclude"} onChange={(e) => setAllow(e.target.value === "allow")}>
-            <option value="allow">{t("operations.heritage.ruleAllow")}</option>
-            <option value="exclude">{t("operations.heritage.ruleExclude")}</option>
-          </SelectInput>
-        </Field>
-        <Button type="submit" disabled={saveFolder.isPending}>
-          {t("operations.heritage.addButton")}
-        </Button>
-      </form>
-      <StatusRegion
-        tone={lastIndex && lastIndex.files_failed > 0 ? "neutral" : "go"}
-        message={
-          lastIndex
-            ? lastIndex.files_failed > 0
-              ? t("operations.heritage.indexedWithFailures", {
-                  indexed: formatCount(lastIndex.files_indexed, lng),
-                  chunks: formatCount(lastIndex.chunks_written, lng),
-                  failed: formatCount(lastIndex.files_failed, lng),
-                })
-              : t("operations.heritage.indexedNotice", {
-                  indexed: formatCount(lastIndex.files_indexed, lng),
-                  chunks: formatCount(lastIndex.chunks_written, lng),
-                })
-            : folderNotice
-        }
-      />
-      <InlineAlert message={errorMsg} />
-      <ul ref={list} aria-label={t("operations.heritage.title")} className="text-sm">
-        {overview.heritage_scopes.map((scope) => (
-          <li
-            key={scope.scope_id}
-            className="flex flex-wrap items-center justify-between gap-2 border-rule border-b py-2.5 last:border-b-0"
-          >
-            <span id={`${rowId}-${scope.scope_id}`} className="mr-auto font-mono text-xs">
-              {scope.display_name}
-            </span>
-            <Chip
-              look={
-                scope.rule === "allow"
-                  ? { icon: GoIcon, className: "text-go bg-go-wash border-go" }
-                  : { icon: NoGoIcon, className: "text-ink-2 bg-paper border-rule-strong" }
-              }
-            >
-              {scope.rule === "allow" ? t("operations.heritage.searched") : t("operations.heritage.leftOut")}
-            </Chip>
-            <ConfirmButton
-              describedBy={`${rowId}-${scope.scope_id}`}
-              disabled={removeFolder.isPending}
-              title={t("operations.heritage.removeTitle", { folder: scope.display_name })}
-              body={t(
-                scope.rule === "allow" ? "operations.heritage.removeSearched" : "operations.heritage.removeLeftOut",
-              )}
-              confirmLabel={t("operations.heritage.removeButton")}
-              landing={list}
-              onConfirm={() => removeFolder.mutate(scope)}
-            >
-              {t("operations.heritage.removeButton")}
-            </ConfirmButton>
-          </li>
-        ))}
-      </ul>
-      {overview.locked_files.length > 0 && (
-        <p className="inline-flex items-center gap-1.5 font-medium text-mid text-xs">
-          <AlertIcon />
-          <span>{t("operations.heritage.lockedFiles", { count: formatCount(overview.locked_files.length, lng) })}</span>
-        </p>
-      )}
-    </Panel>
-  );
-}
-
 /** One tender's day-to-day settings first, the rare and irreversible acts on its keys last. */
 export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
   const { t, i18n } = useTranslation();
@@ -938,7 +786,7 @@ export function OperationsScreen({ tenderId }: { tenderId: TenderId }) {
 
       {session.role === "bid_manager" && <OwnOffers tenderId={tenderId} />}
 
-      <HeritageFoldersSection overview={overview} lng={lng} onUpdated={invalidateAll} />
+      <HeritageFoldersPanel />
 
       <BidTools tenderId={tenderId} />
 

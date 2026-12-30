@@ -38,6 +38,13 @@ pub struct HeritageScopeView {
     pub updated_at: UtcMillis,
 }
 
+/// The folders that this PC searches or leaves out, and the files in them that have a password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeritageFoldersView {
+    pub scopes: Vec<HeritageScopeView>,
+    pub locked_files: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InAppAlertView {
     pub code: String,
@@ -84,8 +91,6 @@ pub struct OperationsOverviewView {
     pub audit_chain_valid: bool,
     pub audit_records_verified: u64,
     pub external_send_count: u64,
-    pub heritage_scopes: Vec<HeritageScopeView>,
-    pub locked_files: Vec<String>,
     pub in_app_alerts: Vec<InAppAlertView>,
     pub success_log: Vec<SuccessLogView>,
     pub retention: RetentionView,
@@ -144,7 +149,6 @@ impl App {
         }
         let state = self.service.view(tender_id)?.state;
         let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
-        let heritage_scopes = self.store.heritage_folders()?.iter().map(heritage_scope_view).collect();
         let in_app_alerts = self
             .alerts_that_hold(tender_id, &state)?
             .into_iter()
@@ -200,8 +204,6 @@ impl App {
             audit_chain_valid,
             audit_records_verified,
             external_send_count: self.store.external_send_count()?,
-            heritage_scopes,
-            locked_files: self.store.locked_file_names()?,
             in_app_alerts,
             success_log,
             retention: self.retention_view(tender_id, &state)?,
@@ -291,6 +293,15 @@ impl App {
     pub fn export_audit_log_json(&self) -> Result<String, CommandError> {
         let bytes = self.export_audit_log().map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
         String::from_utf8(bytes).map_err(|_| CommandError::new(ErrorCode::Unavailable))
+    }
+
+    /// The folders of past bids on this PC. Every key holder chooses their own, so a lead reads them too (FR-10, UC-03).
+    pub fn heritage_folders_view(&self) -> Result<HeritageFoldersView, CommandError> {
+        self.actor()?;
+        Ok(HeritageFoldersView {
+            scopes: self.store.heritage_folders()?.iter().map(heritage_scope_view).collect(),
+            locked_files: self.store.locked_file_names()?,
+        })
     }
 
     /// Adds or updates a local Heritage folder rule and returns safe display scopes (FR-10, C-19, UC-03).

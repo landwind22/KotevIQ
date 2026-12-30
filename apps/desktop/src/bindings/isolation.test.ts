@@ -237,6 +237,7 @@ describe("the isolation hook", () => {
       { cmd: "save_heritage_folder", payload: { allow: true } },
       { cmd: "remove_heritage_folder", payload: { scopeId: sectionId } },
       { cmd: "remove_heritage_folder", payload: { scopeId: "scope-0123456789abcdef" } },
+      { cmd: "heritage_folders", payload: {} },
       { cmd: "run_heritage_index", payload: {} },
       {
         cmd: "record_outcome",
@@ -722,6 +723,7 @@ describe("the isolation hook", () => {
       { cmd: "work_pack_place", payload: { path: "/srv/bids" } },
       { cmd: "choose_work_pack_folder", payload: { path: "/srv/bids" } },
       { cmd: "confirm_repin", payload: { directory, fingerprintCode, path: "/home/lead/directory.json" } },
+      { cmd: "heritage_folders", payload: { path: "/home/lead" } },
       { cmd: "wipe_heritage_index", payload: { path: "/home/lead/index" } },
       { cmd: "revoke_key", payload: { keyId: docId, path: "/home/lead/key" } },
       { cmd: "destroy_local_data", payload: { confirm: "DESTROY", told: 0, path: "/home/lead/kotev.db" } },

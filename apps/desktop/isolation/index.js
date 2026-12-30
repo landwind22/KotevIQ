@@ -142,6 +142,7 @@ const ARGUMENTS = {
     bidManager: isBool,
   },
   pilot_metrics: { tenderId: isSha256Hex },
+  heritage_folders: {},
   heritage_search: { tenderId: isSha256Hex, query: isShortText },
   offered_passages: { tenderId: isSha256Hex },
   offer_passage: {
