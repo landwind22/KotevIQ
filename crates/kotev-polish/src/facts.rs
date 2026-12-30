@@ -636,13 +636,17 @@ impl Passage<'_, '_> {
         (word(0) == Some("before") && word(1) != Some("or")) || (word(0), word(1)) == (Some("to"), Some("prior"))
     }
 
-    /// Whether a validity goes on at least until the date at `at`: "will not expire before January 2027".
+    /// Whether a validity goes on at least until the date at `at`: "will not expire before January 2027". The "not" has to
+    /// belong to the expiry: "not renewed, expired before March 2026" is over.
     fn goes_on_until(&self, at: usize, previous: Option<usize>) -> bool {
         let before = self.words_before(at, previous);
         let is = |word: Option<&String>, list: &[&str]| word.is_some_and(|word| list.contains(&word.as_str()));
         let cue = before.iter().position(|word| EXPIRY_WORDS.contains(&word.as_str()));
         (is(before.first(), &["before"]) || (is(before.first(), &["to"]) && is(before.get(1), &["prior"])))
-            && cue.is_some_and(|cue| (1..=2).any(|back| is(before.get(cue + back), &["not", "never", "cannot"])))
+            && cue.is_some_and(|cue| {
+                let back = if is(before.get(cue + 1), &["be", "yet"]) { 2 } else { 1 };
+                is(before.get(cue + back), &["not", "never", "cannot"])
+            })
     }
 
     /// The role of the date that starts at `at`. `previous` is the end of the date before it.
