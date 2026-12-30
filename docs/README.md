@@ -51,6 +51,7 @@ product cannot be installed and run end to end.
 - [How to replace the Authority's PC](runbooks/replace-the-authority-pc.md).
 - [How to recover with the recovery kit](runbooks/recover-with-the-recovery-kit.md).
 - [How to issue a licence](runbooks/issue-a-licence.md), for the vendor.
+- [How to make a Reference Library](runbooks/make-a-reference-library.md), for the vendor.
 - [How to publish a release](runbooks/publish-a-release.md), for the vendor.
 - [How to read the nightly report](runbooks/read-the-nightly-report.md), for the vendor.
 - [How to pin a model](runbooks/pin-a-model.md) so the app will load it.

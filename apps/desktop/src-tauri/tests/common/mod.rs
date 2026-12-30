@@ -13,6 +13,7 @@ use kotev_crypto::directory::{DeviceStatus, Directory, DirectoryEntry};
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{RecoveryKey, RecoveryShare};
+use kotev_crypto::{SigningKey, VerifyingKey};
 use kotev_desktop::offers::OffersView;
 use kotev_desktop::secrets::{MemorySecretStore, SecretName, SecretStore as _};
 use kotev_desktop::{App, CommandError, Config, Platform};
@@ -27,6 +28,7 @@ use kotev_domain::tender::{
     DocKind, NonEmptyText, PageNo, ReadabilityReport, Requirement, RequirementStatus, Score, Sha256Hex,
 };
 use kotev_domain::time::{Deadline, UtcMillis};
+use kotev_licensing::{Library, LibrarySource, sign_library};
 use kotev_store::{NewChunk, SourceFile};
 use kotev_testkit::fakes::{ManualClock, SeqIds};
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts, tz};
@@ -557,4 +559,23 @@ pub fn indexed_certificate(pc: &Pc) -> NonEmptyText {
         NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "ISO 45001", goes_on: false, embedding: None };
     pc.app().index_local_file(&file, &[passage]).unwrap();
     NonEmptyText::new(&id::<Uuid7>(990).to_string()).unwrap()
+}
+
+pub fn library_source(name: &str, jurisdiction: Option<&str>, text: &str) -> LibrarySource {
+    LibrarySource {
+        name: name.to_owned(),
+        licence: "CC-BY-4.0".to_owned(),
+        redistribution: "allowed with attribution".to_owned(),
+        jurisdiction: jurisdiction.map(str::to_owned),
+        effective_date: jurisdiction.map(|_| "2025-07-01".parse().unwrap()),
+        text: text.to_owned(),
+    }
+}
+
+/// A library file from the vendor on the disk of a PC, and the key that the app checks it with.
+pub fn library_file(folder: &Path, version: u32, sources: Vec<LibrarySource>) -> (PathBuf, VerifyingKey) {
+    let vendor = SigningKey::generate(&SeededEntropy::new(94)).unwrap();
+    let path = folder.join(format!("library-{version}.json"));
+    std::fs::write(&path, sign_library(&Library { version, sources }, &vendor).unwrap()).unwrap();
+    (path, vendor.verifying_key())
 }

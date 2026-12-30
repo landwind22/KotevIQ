@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { LayoutCheck, MailHit, TenderId, WinDraft } from "../../bindings/schema";
+import type { MailHit, TenderId, WinDraft } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
-import { asLanguage, formatCount, formatNames } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { CheckboxField, Field, TextInput } from "../../shared/ui/field";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
+import { LayoutRules } from "./LayoutRules";
 
 function Body({ children }: { children: string }) {
   return <p className="max-w-[var(--prose-measure)] text-ink-2 text-sm">{children}</p>;
@@ -86,96 +86,6 @@ function WinThemesDraft({ draft }: { draft: WinDraft }) {
   );
 }
 
-const LAYOUT_RULES = ["page_limit", "file_naming", "required_form", "library"] as const;
-
-function LayoutRules({ tenderId }: { tenderId: TenderId }) {
-  const { t } = useTranslation();
-  const api = useApi();
-  const check = useMutation({ mutationFn: () => api.layoutCheck({ tenderId }) });
-  return (
-    <Disclosure title={t("operations.tools.layout.title")}>
-      <Body>{t("operations.tools.layout.body")}</Body>
-      <Button onClick={() => check.mutate()} disabled={check.isPending}>
-        {t("operations.tools.layout.button")}
-      </Button>
-      <div role="status">{check.data && <LayoutFindings {...check.data} />}</div>
-      <InlineAlert message={check.isError ? t("operations.tools.failed") : null} />
-    </Disclosure>
-  );
-}
-
-function LayoutFindings({ findings, unread, has_every_file }: LayoutCheck) {
-  const { t, i18n } = useTranslation();
-  const isAuthority = useSession().role === "authority";
-  const sections = formatNames(
-    unread.map((department) => t(`department.${department}`)),
-    asLanguage(i18n.language),
-  );
-  const isWhole = unread.length === 0 && has_every_file;
-  return (
-    <div className="flex max-w-[var(--prose-measure)] flex-col gap-2">
-      {unread.length > 0 && <p className="text-sm">{t("operations.tools.layout.unread", { sections })}</p>}
-      {!has_every_file && <p className="text-sm">{t("operations.tools.layout.filesElsewhere")}</p>}
-      {findings.length > 0 && <FindingList findings={findings} />}
-      {findings.length === 0 && isWhole && <p className="text-sm">{t("operations.tools.layout.clean")}</p>}
-      {!isAuthority && <p className="text-sm">{t("operations.tools.layout.libraryElsewhere")}</p>}
-    </div>
-  );
-}
-
-function FindingList({ findings }: Pick<LayoutCheck, "findings">) {
-  const { t } = useTranslation();
-  return (
-    <dl className="flex flex-col gap-2 text-sm">
-      {findings.map(({ rule, detail }) => {
-        const known = LAYOUT_RULES.find((name) => name === rule);
-        return (
-          <div key={`${rule}-${detail}`}>
-            <dt className="font-semibold">{known ? t(`operations.tools.layout.rule.${known}`) : rule}</dt>
-            <dd lang="en">{detail}</dd>
-          </div>
-        );
-      })}
-    </dl>
-  );
-}
-
-/** The signed Reference Library on this PC (FR-94). */
-function ReferenceLibrary() {
-  const { t, i18n } = useTranslation();
-  const lng = asLanguage(i18n.language);
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const queryKey = ["installed-library"];
-  const { data } = useQuery({ queryKey, queryFn: () => api.installedLibrary() });
-  const install = useMutation({
-    mutationFn: () => api.installLibraryFile(),
-    // Null when the person closed the file dialog.
-    onSuccess: (installed) => installed && queryClient.setQueryData(queryKey, installed),
-  });
-  return (
-    <Disclosure title={t("operations.tools.library.title")}>
-      <Body>{t("operations.tools.library.body")}</Body>
-      <div role="status" className="flex flex-col gap-2">
-        {data && (
-          <>
-            <p className="text-sm">
-              {data.version === 0
-                ? t("operations.tools.library.none")
-                : t("operations.tools.library.installed", { version: formatCount(data.version, lng) })}
-            </p>
-            <Lines items={data.sources.map((source) => t("operations.tools.library.source", source))} />
-          </>
-        )}
-      </div>
-      <Button onClick={() => install.mutate()} disabled={install.isPending}>
-        {t("operations.tools.library.button")}
-      </Button>
-      <InlineAlert message={install.isError ? t("operations.tools.library.refused") : null} />
-    </Disclosure>
-  );
-}
-
 function MailboxSearch() {
   const { t } = useTranslation();
   const api = useApi();
@@ -239,7 +149,6 @@ export function BidTools({ tenderId }: { tenderId: TenderId }) {
         <LayoutRules tenderId={tenderId} />
         {isAuthority && <StatusSwitch />}
         <MailboxSearch />
-        {isAuthority && <ReferenceLibrary />}
       </div>
     </Panel>
   );

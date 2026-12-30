@@ -1144,27 +1144,32 @@
       },
       "layout": {
         "title": "Layout rules of the tender",
-        "body": "Compares your latest draft with the page limit, the file names and the forms that the tender asks for.",
+        "body": "Finds the page limits, file names, forms and order that the tender and the Reference Library ask for. KotevIQ compares your drafts with those that it can check, and lists the others for you.",
         "button": "Check the layout",
-        "clean": "The draft breaks no layout rule that KotevIQ found in the tender.",
+        "noRule": "KotevIQ found no layout rule. Read the instructions of the tender before you rely on this.",
+        "broken_one": "The drafts break {{count}} rule.",
+        "broken_other": "The drafts break {{count}} rules.",
+        "noDraft": "There is no draft yet, so there is nothing to compare with the rules.",
+        "noneBroken": "The drafts break no rule that KotevIQ can check.",
+        "others_one": "{{count}} rule is for you to check.",
+        "others_other": "{{count}} rules are for you to check.",
+        "leftOut": "The list does not hold every rule. Rules that are missing: {{n}}. Read the instructions of the tender too.",
+        "brokenTitle": "Rules that the drafts break",
+        "othersTitle": "Rules for you to check",
         "rule": {
           "page_limit": "Page limit",
           "file_naming": "File names",
-          "required_form": "Form that is missing",
-          "library": "Rule from the Reference Library"
+          "required_form": "Form to hand in",
+          "order": "Order of the parts"
         },
-        "unread": "KotevIQ cannot read the draft of {{sections}}, because it is a Word, PDF or other file. Check it yourself.",
+        "tooLong": "The drafts that KotevIQ can read make about {{pages}} pages. The limit is {{limit}}.",
+        "noForm": "No draft names the {{form}}.",
+        "inTender": "{{document}}, page {{page}}",
+        "inLibrary": "{{source}}, in the Reference Library",
+        "unread": "KotevIQ cannot read the draft of {{sections}}. It is a Word, PDF or other file, or it has not reached this PC yet. Check it yourself.",
         "filesElsewhere": "This PC does not hold the text of every page of the tender, so some layout rules may be missing here. If another PC loaded files, run this check there too. Read the pages that KotevIQ could not read yourself.",
-        "libraryElsewhere": "The rules of the Reference Library are checked on the Authority’s PC only."
-      },
-      "library": {
-        "title": "Reference Library",
-        "body": "Standards and laws that the search covers beside your past bids. The vendor signs each library file.",
-        "none": "No library is installed.",
-        "installed": "Version {{version}} is installed.",
-        "source": "{{name}} (licence {{licence}})",
-        "button": "Choose a library file",
-        "refused": "The library was not installed. Choose the file that the vendor sent, unchanged."
+        "otherPlaces": "The library also has rules of {{places}}. They are not in the list, because this tender names {{place}}.",
+        "noPlace": "The library also has rules of {{places}}. They are not in the list, because this tender names no country."
       },
       "mail": {
         "title": "Search a mailbox",
@@ -1720,6 +1725,26 @@
       "add": "The PC was not added. Check that you pasted the whole text of the keys, then try again."
     },
     "unnamed": "Unnamed {{role}} (…{{id}})"
+  },
+  "library": {
+    "title": "Reference Library",
+    "body": "Public standards and laws that a search on this PC shows beside your past bids. The vendor signs each library file. Every PC has its own copy, so install the file on each PC that searches.",
+    "none": "No library is installed on this PC.",
+    "version": "Version {{version}} is installed on this PC.",
+    "sources": "Sources of the library",
+    "anyCountry": "International",
+    "licence": "licence {{licence}}, {{redistribution}}",
+    "choose": "Choose a library file",
+    "installed": "The library was installed.",
+    "refused": {
+      "invalid": "The library was not installed. Choose the file that the vendor sent, unchanged.",
+      "conflict": "The library was not installed. This PC already has a newer version.",
+      "no_vendor_key": "This build of KotevIQ cannot check a library file. Install a release version.",
+      "failed": "The library was not installed. Try again."
+    },
+    "found": "From the Reference Library",
+    "foundHint": "This is public text and not your own record. It proves nothing about your company, so KotevIQ does not attach it or draft from it.",
+    "count": "Passages in the Reference Library: {{n}}"
   },
   "licence": {
     "title": "Licence of this PC",

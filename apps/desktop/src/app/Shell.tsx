@@ -23,6 +23,7 @@ import { Button } from "../shared/ui/button";
 import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../shared/ui/notice";
+import { ReferenceLibrary } from "./ReferenceLibrary";
 import { RUNS_THE_BID, SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 import { DiagnosticLog, UpdateNotice, Updates } from "./ThisPcTools";
 
@@ -459,6 +460,9 @@ function ThisPc() {
       </Maintenance>
       <Maintenance title={t("diagnostics.title")}>
         <DiagnosticLog />
+      </Maintenance>
+      <Maintenance title={t("library.title")}>
+        <ReferenceLibrary />
       </Maintenance>
       <RepinForm />
       <WipeHeritageIndex />

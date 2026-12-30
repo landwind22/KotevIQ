@@ -2,13 +2,14 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, leadWorld, type MemoryWorld, sampleWorld } from "../../bindings/memory";
+import { SAMPLE_LIBRARY } from "../../bindings/sample-library";
+import type { LayoutCheck } from "../../bindings/schema";
 import { expectNoAxeViolations, openTask, renderApp } from "../../test/render";
 
 const OPS = `/tenders/${ids.tender}/operations`;
 
 const NOTHING_YET: NonNullable<MemoryWorld["gaps"]> = {
   withAuthorityVisible: true,
-  library: { version: 0, sources: [] },
   proven: [],
   archive: [],
 };
@@ -68,10 +69,8 @@ describe("Tools for this bid", () => {
     await user.click(layout.getByRole("button", { name: "Check the layout" }));
     expect(await layout.findByText("Page limit")).toBeTruthy();
     expect(layout.getByText(/does not hold the text of every page of the tender/)).toBeTruthy();
-    expect(layout.getByText(/Reference Library are checked on the Authority’s PC only/)).toBeTruthy();
-    // C-10: what leads see of the Authority, and the library everyone relies on, stay with the Authority.
+    // C-10: what leads see of the Authority stays with the Authority.
     expect(screen.queryByText("What department leads see")).toBeNull();
-    expect(screen.queryByText("Reference Library")).toBeNull();
 
     const past = within(screen.getByRole("region", { name: "Search past bids" }));
     expect(core.calls.some((call) => call.command === "heritage_search")).toBe(false);
@@ -109,15 +108,65 @@ describe("Tools for this bid", () => {
     expect(tries).toBe(2);
   });
 
-  it("fr_94_c_19_installs_a_library_without_a_path_in_the_window", async () => {
+  it("fr_93_the_layout_check_says_what_the_drafts_break_and_what_a_person_has_to_check", async () => {
     const user = userEvent.setup();
-    const { core } = await renderApp({ path: OPS });
-    const library = await openTask(user, "Reference Library");
-    expect(await library.findByText("No library is installed.")).toBeTruthy();
-    await user.click(library.getByRole("button", { name: "Choose a library file" }));
-    expect(await library.findByText("Version 3 is installed.")).toBeTruthy();
-    expect(library.getByText("Local Content Act (licence CC-BY-4.0)")).toBeTruthy();
-    expect(core.calls.every((call) => call.args === undefined || !("path" in (call.args ?? {})))).toBe(true);
+    const world = { ...sampleWorld(), library: SAMPLE_LIBRARY };
+    const reply = { instead: {} as Partial<LayoutCheck> };
+    await renderApp({
+      path: OPS,
+      world,
+      around: (transport) => async (command, args) => {
+        const check = await transport(command, args);
+        if (command !== "layout_check") return check;
+        return { ...(check as object), ...reply.instead };
+      },
+    });
+    const layout = await openTask(user, "Layout rules of the tender");
+    await user.click(layout.getByRole("button", { name: "Check the layout" }));
+    const broken = within(await layout.findByRole("region", { name: "Rules that the drafts break" }));
+    expect(broken.getByText("The bid shall not exceed 1 page.")).toBeTruthy();
+    expect(broken.getByText(/make about 2 pages\. The limit is 1\./)).toBeTruthy();
+    expect(broken.getByText("ITT.pdf, page 6")).toBeTruthy();
+    const others = within(layout.getByRole("region", { name: "Rules for you to check" }));
+    expect(others.getAllByRole("listitem").length).toBe(2);
+    expect(others.getByText("Local Content Act (sample), in the Reference Library")).toBeTruthy();
+    // The numbers are heard, and not every rule.
+    const heard = within(layout.getByRole("status"));
+    expect(heard.getByText("The drafts break 1 rule.")).toBeTruthy();
+    expect(heard.getByText("2 rules are for you to check.")).toBeTruthy();
+    expect(heard.getByText(/rules of Ghana\. .* this tender names Nigeria\./)).toBeTruthy();
+    expect(heard.queryByText(/The bid shall not exceed/)).toBeNull();
+    await expectNoAxeViolations();
+
+    // One sentence can ask for several forms, and a long list is cut. The core counts what the list leaves out.
+    const quote = "The bidder shall submit Form 4 and Form 5.";
+    const found_in = { place: "tender", document: "ITT.pdf", page: 6 } as const;
+    const rules = ["Form 4", "Form 5"].map((name) => ({
+      asks: { rule: "required_form" as const, name },
+      found_in,
+      quote,
+      is_broken: true,
+    }));
+    reply.instead = { rules, broken: 9, left_out: 10 };
+    await user.click(layout.getByRole("button", { name: "Check the layout" }));
+    expect(await layout.findByText("The drafts break 9 rules.")).toBeTruthy();
+    expect(layout.getByText("3 rules are for you to check.")).toBeTruthy();
+    expect(layout.getByText(/The list does not hold every rule\. Rules that are missing: 10\./)).toBeTruthy();
+    expect(layout.getByText("No draft names the Form 5.")).toBeTruthy();
+
+    // The one draft is a file, so nothing was compared.
+    reply.instead = { rules: rules.map((rule) => ({ ...rule, is_broken: false })), broken: 0, pages: 0 };
+    await user.click(layout.getByRole("button", { name: "Check the layout" }));
+    expect(await layout.findByText("2 rules are for you to check.")).toBeTruthy();
+    expect(layout.queryByText(/break no rule/)).toBeNull();
+    expect(layout.queryByText(/There is no draft yet/)).toBeNull();
+
+    reply.instead = { rules: [], broken: 0, unread: [], pages: 0, jurisdiction: null };
+    await user.click(layout.getByRole("button", { name: "Check the layout" }));
+    expect(await layout.findByText(/KotevIQ found no layout rule/)).toBeTruthy();
+    expect(layout.getByText(/There is no draft yet/)).toBeTruthy();
+    expect(layout.getByText(/because this tender names no country/)).toBeTruthy();
+    expect(layout.queryByRole("region")).toBeNull();
   });
 
   it("fr_96_a_lead_lists_files_for_their_successor_and_hands_the_list_over", async () => {

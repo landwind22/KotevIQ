@@ -1,5 +1,7 @@
-//! Local archive rows: tender page text, the Reference Library, and Proven Set handover.
+//! Local archive rows: tender page text and Proven Set handover.
 //! None of these tables sync.
+
+use std::collections::BTreeMap;
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult, TenderPages};
 use kotev_domain::ids::{DocId, KeyId, WorkpackId};
@@ -8,17 +10,6 @@ use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{Store, db};
-
-/// One installed Reference Library source.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibrarySourceRow {
-    pub name: String,
-    pub licence: String,
-    pub redistribution: String,
-    pub sha256: String,
-    pub text: String,
-    pub version: u32,
-}
 
 /// One Proven Set entry a key holder keeps on this PC.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,23 +40,26 @@ pub(crate) fn keep_pages(conn: &Connection, tender_id: WorkpackId, document: &Te
 }
 
 impl Store {
-    /// Page text kept on this PC for layout checks, with the file of each page. Never synced, so a file that another PC
-    /// read is not in it.
-    pub fn tender_pages(&self, tender_id: WorkpackId) -> PortResult<Vec<(DocId, String)>> {
+    /// Page text kept on this PC for layout checks, by file and page. Never synced, so a file that another PC read is not in
+    /// it.
+    pub fn tender_pages(&self, tender_id: WorkpackId) -> PortResult<BTreeMap<DocId, Vec<(PageNo, String)>>> {
+        const CORRUPT: PortError =
+            PortError::new(PortErrorKind::Corrupt, "a stored tender page names no page of a document");
         self.with_read_conn(|conn| {
+            let read = || db("read tender pages");
             let mut stmt = conn
-                .prepare_cached("SELECT doc_id, text FROM tender_page WHERE tender_id = ?1 ORDER BY doc_id, page")
-                .map_err(db("read tender pages"))?;
+                .prepare_cached("SELECT doc_id, page, text FROM tender_page WHERE tender_id = ?1 ORDER BY doc_id, page")
+                .map_err(read())?;
             let rows = stmt
-                .query_map([tender_id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
-                .map_err(db("read tender pages"))?;
-            let mut out = Vec::new();
+                .query_map([tender_id.to_string()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?, row.get::<_, String>(2)?))
+                })
+                .map_err(read())?;
+            let mut out: BTreeMap<DocId, Vec<(PageNo, String)>> = BTreeMap::new();
             for row in rows {
-                let (doc_id, text) = row.map_err(db("read a tender page"))?;
-                let doc_id = doc_id
-                    .parse()
-                    .map_err(|_| PortError::new(PortErrorKind::Corrupt, "a stored tender page names no document"))?;
-                out.push((doc_id, text));
+                let (doc_id, page, text) = row.map_err(read())?;
+                let (doc_id, page) = (doc_id.parse().map_err(|_| CORRUPT)?, PageNo::new(page).ok_or(CORRUPT)?);
+                out.entry(doc_id).or_default().push((page, text));
             }
             Ok(out)
         })
@@ -81,59 +75,6 @@ impl Store {
             )
             .optional()
             .map_err(db("read a tender page"))
-        })
-    }
-
-    /// Replaces the installed Reference Library with `sources`.
-    pub fn save_library_sources(&self, sources: &[LibrarySourceRow]) -> PortResult<()> {
-        self.with_conn(|conn| {
-            conn.execute("DELETE FROM reference_library_source", []).map_err(db("clear the library"))?;
-            for source in sources {
-                conn.execute(
-                    "INSERT INTO reference_library_source
-                     (name, licence, redistribution, sha256, text, version)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        source.name,
-                        source.licence,
-                        source.redistribution,
-                        source.sha256,
-                        source.text,
-                        source.version
-                    ],
-                )
-                .map_err(db("save a library source"))?;
-            }
-            Ok(())
-        })
-    }
-
-    /// The Reference Library installed on this PC.
-    pub fn library_sources(&self) -> PortResult<Vec<LibrarySourceRow>> {
-        self.with_read_conn(|conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT name, licence, redistribution, sha256, text, version
-                     FROM reference_library_source ORDER BY name",
-                )
-                .map_err(db("read the library"))?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok(LibrarySourceRow {
-                        name: row.get(0)?,
-                        licence: row.get(1)?,
-                        redistribution: row.get(2)?,
-                        sha256: row.get(3)?,
-                        text: row.get(4)?,
-                        version: row.get(5)?,
-                    })
-                })
-                .map_err(db("read the library"))?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(db("read a library source"))?);
-            }
-            Ok(out)
         })
     }
 

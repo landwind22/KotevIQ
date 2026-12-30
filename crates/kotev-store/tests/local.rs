@@ -18,7 +18,8 @@ use kotev_domain::policy::OrgPolicy;
 use kotev_domain::tender::PageNo;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{
-    EMBEDDING_DIM, NewChunk, OfferList, ProvenSetHandover, ProvenSetItem, SignedNames, SourceFile, StatusSwitch, Store,
+    EMBEDDING_DIM, InstalledLibrary, LibrarySource, NewChunk, NewLibrarySource, OLDER_LIBRARY, OfferList,
+    ProvenSetHandover, ProvenSetItem, SignedNames, SourceFile, StatusSwitch, Store,
 };
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{id, sha, text, ts, uuid7};
@@ -974,6 +975,73 @@ fn fr_16_what_may_be_used_again_and_its_audit_entry_are_saved_together_or_not_at
         .unwrap();
     t.store.allow_reuse(&sha(1), Some("told"), entry(5)).unwrap_err();
     assert_eq!(allowed(), BTreeMap::new());
+}
+
+fn library_source(name: &str, passages: &[&str]) -> NewLibrarySource {
+    let source = LibrarySource {
+        name: name.to_owned(),
+        licence: "CC-BY-4.0".to_owned(),
+        redistribution: "allowed with attribution".to_owned(),
+        jurisdiction: (name == "Procurement Act").then(|| "Exampleland".to_owned()),
+        effective_date: (name == "Procurement Act").then(|| "2025-07-01".parse().unwrap()),
+    };
+    NewLibrarySource {
+        source,
+        text: passages.join("\n"),
+        passages: passages.iter().map(|&text| text.to_owned()).collect(),
+    }
+}
+
+#[test]
+fn fr_94_a_library_is_replaced_as_a_whole_and_never_by_an_older_one() {
+    let t = temp_store();
+    assert_eq!(t.store.library().unwrap(), InstalledLibrary::default());
+    let act = library_source("Procurement Act", &["Bids stay sealed.", "Bids open in public."]);
+    let standard = library_source("Open standard", &["Keep a record of each weld."]);
+    t.store.install_library(2, &[act.clone(), standard.clone()], entry(1)).unwrap();
+    let library = InstalledLibrary { version: 2, sources: vec![standard.source.clone(), act.source.clone()] };
+    assert_eq!(t.store.library().unwrap(), library);
+    let passages = || t.store.search_library("bids", 5).unwrap().len();
+    assert_eq!(t.store.library_text("Procurement Act").unwrap(), "Bids stay sealed.\nBids open in public.");
+    assert_eq!((passages(), t.store.library_text("Another").unwrap()), (2, String::new()));
+
+    assert_eq!(t.store.install_library(1, std::slice::from_ref(&act), entry(2)).unwrap_err(), OLDER_LIBRARY);
+    assert_eq!(t.store.library().unwrap(), library);
+    t.store.install_library(2, &[act.clone(), standard], entry(3)).unwrap();
+    assert_eq!(passages(), 2, "the same library again changes nothing");
+
+    t.store.install_library(3, std::slice::from_ref(&act), entry(4)).unwrap();
+    assert_eq!(t.store.library().unwrap(), InstalledLibrary { version: 3, sources: vec![act.source] });
+    assert_eq!(t.store.search_library("weld", 5).unwrap(), [], "a source that is gone is not found");
+    assert_eq!(t.store.records().unwrap().len(), 3);
+
+    raw(&t.path)
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    t.store.install_library(4, &[library_source("Another", &["Text."])], entry(5)).unwrap_err();
+    assert_eq!(t.store.library().unwrap().version, 3, "nothing changes without its audit entry");
+    assert_eq!(t.store.search_library("sealed", 5).unwrap().len(), 1);
+}
+
+#[test]
+fn fr_94_the_library_is_searched_by_its_words_and_apart_from_our_own_documents() {
+    let t = temp_store();
+    let act = library_source("Procurement Act", &["Bids stay sealed until the opening.", "A bond backs each bid."]);
+    t.store
+        .install_library(1, &[act.clone(), library_source("Open standard", &["Record each weld."])], entry(1))
+        .unwrap();
+    let found = |query: &str| -> Vec<String> {
+        t.store.search_library(query, 5).unwrap().into_iter().map(|hit| hit.excerpt).collect()
+    };
+    assert_eq!(found("when are SEALED bids opened?"), ["Bids stay sealed until the opening."]);
+    assert_eq!(found("procurement").len(), 2, "the name of a source counts for each of its passages");
+    assert_eq!(found("text: weld* NEAR(\"record\")"), ["Record each weld."], "a query holds words and no operator");
+    assert_eq!((found(""), found("?!"), found("concrete")), (vec![], vec![], vec![]));
+    assert_eq!(t.store.search_library("sealed", 5).unwrap()[0].source, act.source);
+    assert_eq!(t.store.search_library("bids", 1).unwrap().len(), 1);
+    assert_eq!(t.store.keyword_search("sealed", 5).unwrap(), []);
+    t.store.wipe_heritage_index().unwrap();
+    assert_eq!(found("sealed").len(), 1, "public rules are no past bids");
 }
 
 #[test]

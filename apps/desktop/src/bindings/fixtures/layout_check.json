@@ -1,0 +1,62 @@
+{
+  "rules": [
+    {
+      "asks": {
+        "rule": "page_limit",
+        "at_most": 40
+      },
+      "found_in": {
+        "place": "tender",
+        "document": "format.md",
+        "page": 1
+      },
+      "quote": "9.1 The bid shall not exceed 40 pages.",
+      "is_broken": false
+    },
+    {
+      "asks": {
+        "rule": "file_naming"
+      },
+      "found_in": {
+        "place": "tender",
+        "document": "format.md",
+        "page": 1
+      },
+      "quote": "9.2 The file name shall be LOT2-BID.docx.",
+      "is_broken": false
+    },
+    {
+      "asks": {
+        "rule": "page_limit",
+        "at_most": null
+      },
+      "found_in": {
+        "place": "library",
+        "source": "Open standard"
+      },
+      "quote": "Each CV shall not exceed 2 pages.",
+      "is_broken": false
+    },
+    {
+      "asks": {
+        "rule": "required_form",
+        "name": "Form of Declaration"
+      },
+      "found_in": {
+        "place": "library",
+        "source": "Procurement Act"
+      },
+      "quote": "The bidder shall submit the Form of Declaration.",
+      "is_broken": false
+    }
+  ],
+  "broken": 0,
+  "left_out": 0,
+  "pages": 0,
+  "unread": [],
+  "has_every_file": true,
+  "jurisdiction": "Exampleland",
+  "other_jurisdictions": [
+    "Otherland"
+  ]
+}

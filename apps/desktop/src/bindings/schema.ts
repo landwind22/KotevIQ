@@ -1340,48 +1340,53 @@ export const SignedAnalyticsBundle = z.strictObject({
   payload: z.string(),
 });
 
-const HeritageHit = z
-  .strictObject({
-    hit_id: HitId,
-    title: DisplayName,
-    excerpt: NonEmptyText,
-    origin: SuggestionOrigin,
-    ownership: Ownership,
-    source: NonEmptyText.nullable(),
-    jurisdiction: z.string().nullable(),
-    effective_date: PlainDate.nullable(),
-    doc_date: PlainDate.nullable(),
-    expires_on: PlainDate.nullable(),
-    /** Why what it states may hold no more. */
-    age: z.array(z.enum(["expired", "partly_expired", "old_certificate", "old_price"])),
-    /** What its file holds that not everybody may read. */
-    flags: z.array(PrivacyFlag),
-    /** The other clients that the passage names. */
-    other_clients: z.array(z.string()),
-    /** Whether a flag of the file was not allowed, so that it cannot be evidence. */
-    is_file_held: z.boolean(),
-    /** Nothing of it is used again until a person on this PC allows what it warns of. */
-    is_held: z.boolean(),
-    page: PageNo.nullable(),
-    rrf_score_bp: BasisPoints,
-    lexical_rank: z.int().min(1).nullable(),
-    semantic_rank: z.int().min(1).nullable(),
-    content_hash: Sha256Hex,
-    /** Names the passage when the Bid Manager offers it to the Authority. */
-    passage_hash: Sha256Hex,
-    rated_useful: z.boolean().nullable(),
-    rated_forgotten: z.boolean().nullable(),
-  })
-  .superRefine((hit, ctx) => {
-    if (hit.origin === "external" && hit.source === null) {
-      ctx.addIssue({ code: "custom", message: "external heritage hit must name its source" });
-    }
-  });
+/** One passage of the organisation's own documents. The Reference Library comes in a list of its own. */
+const HeritageHit = z.strictObject({
+  hit_id: HitId,
+  title: DisplayName,
+  excerpt: NonEmptyText,
+  ownership: Ownership,
+  doc_date: PlainDate.nullable(),
+  expires_on: PlainDate.nullable(),
+  /** Why what it states may hold no more. */
+  age: z.array(z.enum(["expired", "partly_expired", "old_certificate", "old_price"])),
+  /** What its file holds that not everybody may read. */
+  flags: z.array(PrivacyFlag),
+  /** The other clients that the passage names. */
+  other_clients: z.array(z.string()),
+  /** Whether a flag of the file was not allowed, so that it cannot be evidence. */
+  is_file_held: z.boolean(),
+  /** Nothing of it is used again until a person on this PC allows what it warns of. */
+  is_held: z.boolean(),
+  page: PageNo.nullable(),
+  rrf_score_bp: BasisPoints,
+  lexical_rank: z.int().min(1).nullable(),
+  semantic_rank: z.int().min(1).nullable(),
+  content_hash: Sha256Hex,
+  /** Names the passage when the Bid Manager offers it to the Authority. */
+  passage_hash: Sha256Hex,
+  rated_useful: z.boolean().nullable(),
+  rated_forgotten: z.boolean().nullable(),
+});
+
+/** One public source of the Reference Library, as the vendor recorded it. */
+const LibrarySource = z.strictObject({
+  name: NonEmptyText,
+  licence: NonEmptyText,
+  /** What may be passed on, and on which terms. */
+  redistribution: NonEmptyText,
+  /** Null for an international standard. */
+  jurisdiction: NonEmptyText.nullable(),
+  effective_date: PlainDate.nullable(),
+});
+const LibraryPassage = z.strictObject({ source: LibrarySource, excerpt: NonEmptyText });
 
 export const HeritageSearch = z.strictObject({
   engine: NonEmptyText,
   query: z.string(),
   hits: z.array(HeritageHit),
+  /** Public text that holds the same words. Nothing is attached, offered or drafted from it. */
+  library: z.array(LibraryPassage),
 });
 
 const OfferedPassage = z.strictObject({
@@ -1770,16 +1775,38 @@ export const WinDraft = z.strictObject({
   themes: z.array(z.string()),
   sources: z.array(z.string()),
 });
-const LayoutFinding = z.strictObject({ rule: NonEmptyText, detail: z.string() });
+const LayoutAsk = z.discriminatedUnion("rule", [
+  /** Null when the rule gives no number that the app can read. */
+  z.strictObject({ rule: z.literal("page_limit"), at_most: z.int().min(1).nullable() }),
+  z.strictObject({ rule: z.literal("file_naming") }),
+  /** Null when the rule asks for several forms by number. */
+  z.strictObject({ rule: z.literal("required_form"), name: NonEmptyText.nullable() }),
+  z.strictObject({ rule: z.literal("order") }),
+]);
+const LayoutRule = z.strictObject({
+  asks: LayoutAsk,
+  found_in: z.discriminatedUnion("place", [
+    z.strictObject({ place: z.literal("tender"), document: NonEmptyText, page: PageNo }),
+    z.strictObject({ place: z.literal("library"), source: NonEmptyText }),
+  ]),
+  quote: NonEmptyText,
+  /** The drafts break it. Otherwise a person checks it, because the app cannot tell. */
+  is_broken: z.boolean(),
+});
 export const LayoutCheck = z.strictObject({
-  findings: z.array(LayoutFinding),
+  rules: z.array(LayoutRule),
+  /** How many rules the drafts break. The list can hold fewer. */
+  broken: z.int().min(0),
+  /** How many more rules there are than the list holds. */
+  left_out: z.int().min(0),
+  /** About how many pages the drafts make that the app can read. */
+  pages: z.int().min(0),
   unread: z.array(Department),
   has_every_file: z.boolean(),
-});
-const LibrarySource = z.strictObject({
-  name: NonEmptyText,
-  licence: NonEmptyText,
-  redistribution: NonEmptyText,
+  /** The country that the tender names. */
+  jurisdiction: z.string().nullable(),
+  /** The library also has rules of these countries, and they are not in the list. */
+  other_jurisdictions: z.array(NonEmptyText),
 });
 export const Licence = z.strictObject({
   state: z.enum(["no_vendor_key", "not_installed", "current", "expires_soon", "expired", "refused"]),
@@ -1802,7 +1829,8 @@ export const DiagnosticLog = z.strictObject({
   lines: z.array(z.string()),
 });
 
-export const LibraryInstall = z.strictObject({
+/** Version 0 means that no library is installed on this PC. */
+export const InstalledLibrary = z.strictObject({
   version: z.int().min(0),
   sources: z.array(LibrarySource),
 });
@@ -1856,7 +1884,8 @@ export type AuthorityStatus = z.infer<typeof AuthorityStatus>;
 export type OrganisationNames = z.infer<typeof OrganisationNames>;
 export type WinDraft = z.infer<typeof WinDraft>;
 export type LayoutCheck = z.infer<typeof LayoutCheck>;
-export type LibraryInstall = z.infer<typeof LibraryInstall>;
+export type LayoutRule = LayoutCheck["rules"][number];
+export type InstalledLibrary = z.infer<typeof InstalledLibrary>;
 export type MailHit = z.infer<typeof MailHit>;
 export type LossReason = z.infer<typeof LossReason>;
 export type Recurring = z.infer<typeof Recurring>;
@@ -1892,6 +1921,7 @@ export type ScheduledAlert = AlertsDelivery["schedule"][number];
 export type PilotMetrics = z.infer<typeof PilotMetrics>;
 export type HeritageSearch = z.infer<typeof HeritageSearch>;
 export type HeritageHit = HeritageSearch["hits"][number];
+export type LibraryPassage = HeritageSearch["library"][number];
 export type OfferedPassages = z.infer<typeof OfferedPassages>;
 export type OfferedPassage = OfferedPassages["offers"][number];
 export type TenderOutcome = z.infer<typeof TenderOutcome>;

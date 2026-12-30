@@ -6,11 +6,7 @@
       "hit_id": "01a0c47e-32c5-76c5-8000-0000002dc6c5",
       "title": "ISO-45001-2027-Certificate.pdf",
       "excerpt": "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
-      "origin": "own_record",
       "ownership": "unknown",
-      "source": null,
-      "jurisdiction": null,
-      "effective_date": null,
       "doc_date": null,
       "expires_on": null,
       "age": [
@@ -29,5 +25,6 @@
       "rated_useful": null,
       "rated_forgotten": null
     }
-  ]
+  ],
+  "library": []
 }

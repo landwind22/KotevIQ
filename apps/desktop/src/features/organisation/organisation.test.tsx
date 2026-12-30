@@ -492,18 +492,16 @@ describe("the licence of this PC", () => {
     await waitFor(() => expect(within(panel).queryByText(/KotevIQ could not install the licence/)).toBeNull());
   });
 
-  it("every_state_of_the_licence_passes_axe_and_is_translated", async () => {
-    for (const state of Licence.shape.state.options) {
-      for (const language of ["en", "fr"] as const) {
-        const world = sampleWorld();
-        world.licence = sampleLicence(state);
-        const { missingKeys, unmount } = await renderApp({ world, path: ORG, language });
-        const panel = await licencePanel(language === "en" ? undefined : "Licence de ce PC");
-        expect(within(panel).queryAllByRole("button")).toHaveLength(state === "no_vendor_key" ? 0 : 2);
-        await expectNoAxeViolations();
-        expect(missingKeys).toEqual([]);
-        unmount();
-      }
+  it.each(Licence.shape.state.options)("the_state_%s_of_the_licence_passes_axe_and_is_translated", async (state) => {
+    for (const language of ["en", "fr"] as const) {
+      const world = sampleWorld();
+      world.licence = sampleLicence(state);
+      const { missingKeys, unmount } = await renderApp({ world, path: ORG, language });
+      const panel = await licencePanel(language === "en" ? undefined : "Licence de ce PC");
+      expect(within(panel).queryAllByRole("button")).toHaveLength(state === "no_vendor_key" ? 0 : 2);
+      await expectNoAxeViolations();
+      expect(missingKeys).toEqual([]);
+      unmount();
     }
   });
 });

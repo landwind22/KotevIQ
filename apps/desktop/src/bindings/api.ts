@@ -39,13 +39,13 @@ import {
   InAppAlertList,
   IndexSummary,
   IngestResult,
+  InstalledLibrary,
   InterrogationAnswer,
   KeyChange,
   type KeyId,
   KeyRing,
   KitInForce,
   LayoutCheck,
-  LibraryInstall,
   Licence,
   type LockAction,
   type LossReason,
@@ -451,8 +451,8 @@ export interface Api {
   setOrganisationNames(args: { names: string[]; clients: string[] }): Promise<OrganisationNames>;
   draftWinThemes(args: { tenderId: TenderId }): Promise<WinDraft>;
   layoutCheck(args: { tenderId: TenderId }): Promise<LayoutCheck>;
-  installedLibrary(): Promise<LibraryInstall>;
-  installLibraryFile(): Promise<LibraryInstall | null>;
+  installedLibrary(): Promise<InstalledLibrary>;
+  installLibraryFile(): Promise<InstalledLibrary | null>;
   searchMailArchive(args: { query: string }): Promise<MailHit[] | null>;
   submissionQuality(args: { tenderId: TenderId }): Promise<QualityLearning>;
   winningHistory(args: { tenderId: TenderId }): Promise<WinningHistory>;
@@ -654,8 +654,8 @@ export function createApi(raw: Transport): Api {
     setOrganisationNames: (args) => call(transport, OrganisationNames, "set_organisation_names", args),
     draftWinThemes: (args) => call(transport, WinDraft, "draft_win_themes", args),
     layoutCheck: (args) => call(transport, LayoutCheck, "layout_check", args),
-    installedLibrary: () => call(transport, LibraryInstall, "installed_library"),
-    installLibraryFile: () => call(transport, LibraryInstall.nullable(), "install_library_file"),
+    installedLibrary: () => call(transport, InstalledLibrary, "installed_library"),
+    installLibraryFile: () => call(transport, InstalledLibrary.nullable(), "install_library_file"),
     searchMailArchive: (args) => call(transport, z.array(MailHit).nullable(), "search_mail_archive", args),
     submissionQuality: (args) => call(transport, QualityLearning, "submission_quality", args),
     winningHistory: (args) => call(transport, WinningHistory, "winning_history", args),

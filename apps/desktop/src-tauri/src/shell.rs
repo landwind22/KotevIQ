@@ -835,7 +835,8 @@ async fn installed_library(core: State<'_, Core>) -> Result<WireReply, CommandEr
 
 #[tauri::command]
 async fn install_library_file(window: tauri::WebviewWindow, core: State<'_, Core>) -> Result<WireReply, CommandError> {
-    let picked = pick_named_file(&window, "Choose a signed library bundle", "Library bundle", &["json"])?;
+    let picked =
+        pick_named_file(&window, "Choose a Reference Library file", "Reference Library", &["library", "json"])?;
     let Some(path) = picked else {
         return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
     };

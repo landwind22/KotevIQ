@@ -4,6 +4,7 @@ import type { TenderId } from "../../bindings/schema";
 import { useSession } from "../../shared/core";
 import { HeritageCount, HeritageHitRow } from "../../shared/heritage-hit";
 import { useHeritageSearch } from "../../shared/heritage-search";
+import { LibraryPassages } from "../../shared/library-passages";
 import { Button } from "../../shared/ui/button";
 import { Field, TextInput } from "../../shared/ui/field";
 import { SearchIcon } from "../../shared/ui/icons";
@@ -18,7 +19,7 @@ import { OfferPassage } from "./OfferPassage";
 export function PastBidSearch({ tenderId }: { tenderId: TenderId }) {
   const { t } = useTranslation();
   const [input, setInput] = useState("");
-  const { search, hits, isSearching, hasFailed } = useHeritageSearch(tenderId, null);
+  const { search, hits, library, isSearching, hasFailed } = useHeritageSearch(tenderId, null);
   const isBidManager = useSession().role === "bid_manager";
   return (
     <Panel title={t("operations.pastBids.title")}>
@@ -49,7 +50,7 @@ export function PastBidSearch({ tenderId }: { tenderId: TenderId }) {
         </Button>
       </form>
       <InlineAlert message={hasFailed ? t("workspace.heritageError") : null} />
-      <HeritageCount hits={hits} empty={t("operations.pastBids.empty")} />
+      <HeritageCount hits={hits} library={library.length} empty={t("operations.pastBids.empty")} />
       {hits && hits.length > 0 && (
         <ul aria-label={t("operations.pastBids.found")} className="flex flex-col gap-2">
           {hits.map((hit) => (
@@ -59,6 +60,7 @@ export function PastBidSearch({ tenderId }: { tenderId: TenderId }) {
           ))}
         </ul>
       )}
+      <LibraryPassages passages={library} />
     </Panel>
   );
 }

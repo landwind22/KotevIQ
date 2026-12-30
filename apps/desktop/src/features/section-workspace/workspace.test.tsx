@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, leadWorld, recomputeWorldReadiness, releaseSampleBid, SAMPLE_NOW } from "../../bindings/memory";
+import { SAMPLE_LIBRARY } from "../../bindings/sample-library";
 import { addRequirements, answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
 describe("Section workspace", () => {
@@ -310,6 +311,24 @@ describe("Section workspace", () => {
       expect(missingKeys).toEqual([]);
       unmount();
     }
+  });
+
+  it("fr_60_fr_94_public_rules_stand_apart_from_our_own_documents_and_nobody_can_attach_them", async () => {
+    const user = userEvent.setup();
+    await renderApp({ world: { ...leadWorld(), library: SAMPLE_LIBRARY } });
+    const search = within(await screen.findByRole("region", { name: "Search past bids" }));
+    expect(search.queryByRole("region", { name: "From the Reference Library" })).toBeNull();
+    await user.type(search.getByLabelText(/Search past bids/), "ISO 45001");
+    await user.click(search.getByRole("button", { name: "Search" }));
+    const library = within(await search.findByRole("region", { name: "From the Reference Library" }));
+    const [passage, ...others] = library.getAllByRole("listitem");
+    expect(others).toEqual([]);
+    expect(passage?.textContent).toMatch(
+      /^External.*Guide to safety plans \(sample\).*an audit to ISO 45001.*International/,
+    );
+    expect(library.queryByRole("button")).toBeNull();
+    expect(search.getByText("Passages in the Reference Library: 1").closest("[role=status]")).toBeTruthy();
+    await expectNoAxeViolations();
   });
 
   it("c_04_and_fr_86_enforce_private_section_then_publish_c_04_heritage_attach_and_missing_item_rules", async () => {

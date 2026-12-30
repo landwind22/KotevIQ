@@ -1,24 +1,19 @@
-//! Closable requirement gaps: FR-17, FR-51, FR-87, FR-91, FR-93, FR-94 and FR-96.
+//! Closable requirement gaps: FR-17, FR-51, FR-87, FR-91 and FR-96.
 //!
 //! Each reply carries display strings only. Paths stay in Rust (C-19). Drafts quote the
 //! organisation's own record and invent no sentence that record does not hold.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use kotev_app::ports::LocalPolicy as _;
-use kotev_crypto::VerifyingKey;
 use kotev_domain::ids::WorkpackId;
-use kotev_domain::org::Department;
 use kotev_domain::time::UtcMillis;
-use kotev_store::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem, TenderOutcome};
+use kotev_store::{ProvenSetHandover, ProvenSetItem, TenderOutcome};
 use serde::Serialize;
 
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
-use crate::library::{LibraryError, install_signed_bundle};
-use crate::licence::{NO_VENDOR_KEY, vendor_key};
 
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -36,39 +31,6 @@ pub struct WinDraftView {
     pub summary: String,
     pub themes: Vec<String>,
     pub sources: Vec<String>,
-}
-
-/// One layout finding against the tender or the installed library.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LayoutFinding {
-    pub rule: String,
-    pub detail: String,
-}
-
-/// The layout check of the latest published drafts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LayoutCheckView {
-    pub findings: Vec<LayoutFinding>,
-    /// Sections whose draft is a Word, PDF or other file. The check cannot read them.
-    pub unread: Vec<Department>,
-    /// This PC holds the text of every page of the tender. A file that another PC read, or a page that nobody could
-    /// read, may hold rules that are not checked.
-    pub has_every_file: bool,
-}
-
-/// What an installed library bundle recorded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LibraryInstallView {
-    pub version: u32,
-    pub sources: Vec<LibrarySourceView>,
-}
-
-/// One installed source, with the licence the bundle recorded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LibrarySourceView {
-    pub name: String,
-    pub licence: String,
-    pub redistribution: String,
 }
 
 /// Hits from a local mailbox. No path is returned.
@@ -139,98 +101,6 @@ impl App {
             sources.push(entry.title);
         }
         Ok(win_draft(&sources))
-    }
-
-    /// FR-93: check the release against the tender's format instructions, then the library.
-    pub fn layout_check_view(&self, tender_id: WorkpackId) -> Result<LayoutCheckView, CommandError> {
-        if !self.actor()?.runs_the_bid() {
-            return Err(NOT_ALLOWED);
-        }
-        let (_, state) = self.tender(tender_id)?;
-        let (held, pages): (BTreeSet<_>, Vec<_>) = self.store.tender_pages(tender_id)?.into_iter().unzip();
-        let has_every_file = state
-            .documents
-            .values()
-            .all(|document| held.contains(&document.doc_id) && document.readability.pages_unreadable == 0);
-        let mut instructions = pages.join("\n");
-        if instructions.trim().is_empty() {
-            let live = state.requirements.values().filter(|r| r.is_live());
-            instructions = live.map(|r| r.quote.as_str()).collect::<Vec<_>>().join("\n");
-        }
-        let drafts = self.draft_texts(tender_id, &state)?;
-        let release = drafts.texts.join("\n");
-        let names: Vec<String> = state.documents.values().map(|d| d.file_name.as_str().to_owned()).collect();
-        let mut findings = tender_layout_findings(&instructions, &release, &names);
-        findings.extend(library_layout_findings(&self.store.library_sources()?, &release));
-        Ok(LayoutCheckView { findings, unread: drafts.unread, has_every_file })
-    }
-
-    /// FR-94: install a whole signed library bundle. The bytes never leave this PC.
-    pub fn install_library_bundle_view(
-        &self,
-        bytes: &[u8],
-        trusted: &VerifyingKey,
-    ) -> Result<LibraryInstallView, CommandError> {
-        if !self.actor()?.is_authority() {
-            return Err(NOT_ALLOWED);
-        }
-        let installed = install_signed_bundle(bytes, trusted).map_err(library_error)?;
-        let rows: Vec<LibrarySourceRow> = installed
-            .sources
-            .iter()
-            .map(|source| LibrarySourceRow {
-                name: source.name.clone(),
-                licence: source.licence.clone(),
-                redistribution: source.redistribution.clone(),
-                sha256: source.sha256.clone(),
-                text: source.text.clone(),
-                version: installed.version,
-            })
-            .collect();
-        self.store.save_library_sources(&rows)?;
-        Ok(LibraryInstallView {
-            version: installed.version,
-            sources: rows
-                .into_iter()
-                .map(|row| LibrarySourceView {
-                    name: row.name,
-                    licence: row.licence,
-                    redistribution: row.redistribution,
-                })
-                .collect(),
-        })
-    }
-
-    /// FR-94: the library installed on this PC.
-    pub fn installed_library_view(&self) -> Result<LibraryInstallView, CommandError> {
-        let sources = self.store.library_sources()?;
-        let version = sources.first().map_or(0, |row| row.version);
-        Ok(LibraryInstallView {
-            version,
-            sources: sources
-                .into_iter()
-                .map(|row| LibrarySourceView {
-                    name: row.name,
-                    licence: row.licence,
-                    redistribution: row.redistribution,
-                })
-                .collect(),
-        })
-    }
-
-    /// FR-94: install a bundle from a file this PC already holds. The path stays in Rust.
-    pub fn install_library_file_view(
-        &self,
-        path: &Path,
-        trusted: &VerifyingKey,
-    ) -> Result<LibraryInstallView, CommandError> {
-        let bytes = fs::read(path).map_err(|_| CommandError::new(ErrorCode::Unavailable))?;
-        self.install_library_bundle_view(&bytes, trusted)
-    }
-
-    /// FR-94: install a picked bundle, which this build's vendor must have signed.
-    pub fn install_library_picked_view(&self, path: &Path) -> Result<LibraryInstallView, CommandError> {
-        self.install_library_file_view(path, &vendor_key().ok_or(NO_VENDOR_KEY)?)
     }
 
     /// FR-17: search a local mailbox file. The path stays in Rust.
@@ -305,13 +175,6 @@ impl App {
     }
 }
 
-fn library_error(error: LibraryError) -> CommandError {
-    match error {
-        LibraryError::Malformed | LibraryError::Unlicensed => INVALID,
-        LibraryError::Unsigned | LibraryError::Tampered => CommandError::new(ErrorCode::Denied),
-    }
-}
-
 fn win_draft(sources: &[String]) -> WinDraftView {
     let mut sentences = Vec::new();
     for source in sources {
@@ -326,88 +189,6 @@ fn win_draft(sources: &[String]) -> WinDraftView {
     let summary = sentences.iter().take(3).cloned().collect::<Vec<_>>().join(". ");
     let themes = sentences.iter().take(5).cloned().collect();
     WinDraftView { summary, themes, sources: sources.to_vec() }
-}
-
-fn tender_layout_findings(instructions: &str, release: &str, names: &[String]) -> Vec<LayoutFinding> {
-    let mut findings = Vec::new();
-    if let Some(limit) = page_limit(instructions) {
-        let pages = release.len().div_ceil(3000).max(1);
-        if pages > limit {
-            findings.push(LayoutFinding {
-                rule: "page_limit".to_owned(),
-                detail: format!("the release is about {pages} pages and the tender allows {limit}"),
-            });
-        }
-    }
-    if let Some(required) = required_file_name(instructions)
-        && !names.iter().any(|name| name == &required)
-        && !release.contains(&required)
-    {
-        findings.push(LayoutFinding {
-            rule: "file_naming".to_owned(),
-            detail: format!("the tender asks for the file name {required}"),
-        });
-    }
-    for form in required_forms(instructions) {
-        if !release.to_ascii_lowercase().contains(&form.to_ascii_lowercase()) {
-            findings.push(LayoutFinding { rule: "required_form".to_owned(), detail: form });
-        }
-    }
-    findings
-}
-
-fn library_layout_findings(sources: &[LibrarySourceRow], release: &str) -> Vec<LayoutFinding> {
-    let mut findings = Vec::new();
-    for source in sources {
-        if source.text.to_ascii_lowercase().contains("must include") {
-            let needle = source.name.to_ascii_lowercase();
-            if !release.to_ascii_lowercase().contains(&needle) {
-                findings.push(LayoutFinding {
-                    rule: "library".to_owned(),
-                    detail: format!("{} requires {}", source.name, source.licence),
-                });
-            }
-        }
-    }
-    findings
-}
-
-fn page_limit(text: &str) -> Option<usize> {
-    let lower = text.to_ascii_lowercase();
-    let marker = ["not exceed ", "maximum of ", "no more than ", "page limit of "];
-    for phrase in marker {
-        if let Some(at) = lower.find(phrase) {
-            let rest = &lower[at + phrase.len()..];
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            if let Ok(n) = digits.parse::<usize>()
-                && n > 0
-            {
-                return Some(n);
-            }
-        }
-    }
-    None
-}
-
-fn required_file_name(text: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    let at = lower.find("file name shall be ").or_else(|| lower.find("filename shall be "))?;
-    let rest = text[at..].split_whitespace().nth(4)?;
-    Some(rest.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-' && c != '_').to_owned())
-}
-
-fn required_forms(text: &str) -> Vec<String> {
-    let mut forms = Vec::new();
-    for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
-        if let Some(at) = lower.find("required form:") {
-            let form = line[at + "required form:".len()..].trim();
-            if !form.is_empty() {
-                forms.push(form.to_owned());
-            }
-        }
-    }
-    forms
 }
 
 fn search_mbox(bytes: &[u8], query: &str) -> Vec<MailHit> {

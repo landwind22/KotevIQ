@@ -10,6 +10,9 @@ import draftOutcomes from "./fixtures/draft_outcomes.json";
 import errors from "./fixtures/errors.json";
 import finalPolish from "./fixtures/final_polish.json";
 import heritageSearch from "./fixtures/heritage_search.json";
+import heritageSearchInTheLibrary from "./fixtures/heritage_search_in_the_library.json";
+import installedLibrary from "./fixtures/installed_library.json";
+import layoutCheck from "./fixtures/layout_check.json";
 import mySection from "./fixtures/my_section.json";
 import mySectionDoubted from "./fixtures/my_section_doubted.json";
 import mySectionReleased from "./fixtures/my_section_released.json";
@@ -32,6 +35,8 @@ import {
   FinalPolish,
   HandedOver,
   HeritageSearch,
+  InstalledLibrary,
+  LayoutCheck,
   OfferedPassages,
   OrganisationNames,
   PilotMetrics,
@@ -66,6 +71,9 @@ const replies: [string, z.ZodType, unknown][] = [
   ["alerts_delivery", AlertsDelivery, alertsDelivery],
   ["pilot_metrics", PilotMetrics, pilotMetrics],
   ["heritage_search", HeritageSearch, heritageSearch],
+  ["heritage_search_in_the_library", HeritageSearch, heritageSearchInTheLibrary],
+  ["installed_library", InstalledLibrary, installedLibrary],
+  ["layout_check", LayoutCheck, layoutCheck],
   ["offered_passages", OfferedPassages, offeredPassages],
   ["organisation_names", OrganisationNames, organisationNames],
   ["proven_set_archive", z.array(HandedOver), provenSetArchive],

@@ -29,6 +29,7 @@ pub mod error;
 pub mod files;
 pub mod gaps;
 pub mod indexer;
+pub mod layout;
 mod lead_passage;
 pub mod learning;
 pub mod library;

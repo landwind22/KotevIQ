@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; what it says of the Reference Library is replaced by ADR-0093
 date: 2026-12-28
 decision-makers: the client, in "Proposed Refinements and Clarifications", items 1, 2 and 5. The details are by the engineering lead (an AI agent), and the client has not reviewed them.
 ---

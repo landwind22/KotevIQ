@@ -83,7 +83,7 @@ it.
 | [ADR-0070](ADR-0070-final-polish-drafts-one-suggestion-at-a-time-from-the-authoritys-own-files.md) | Final Polish drafts one suggestion at a time, from the Authority's own files | accepted | lead, not reviewed |
 | [ADR-0071](ADR-0071-the-authority-enters-the-names-of-the-organisation-and-a-file-that-holds-none-of-them-is-no-proof.md) | The Authority enters the names of the organisation, and a file that holds none of them is no proof | accepted | lead, not reviewed |
 | [ADR-0072](ADR-0072-the-window-reads-chosen-tender-files-one-by-one-and-knows-each-only-by-a-number-and-a-name.md) | Read chosen tender files one by one, and give the window only a number and a name for each | accepted | delegated |
-| [ADR-0073](ADR-0073-every-open-item-is-due-on-the-submission-deadline.md) | Every open item is due on the submission deadline, and both who run the bid see the same tools | accepted | the client; details not reviewed |
+| [ADR-0073](ADR-0073-every-open-item-is-due-on-the-submission-deadline.md) | Every open item is due on the submission deadline, and both who run the bid see the same tools | accepted; the Reference Library part replaced by ADR-0093 | the client; details not reviewed |
 | [ADR-0074](ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md) | A bid is ready at 90% with every mandatory gate closed, and the Authority can set the dual rule and the list of gates | accepted; the default in item 2 replaced by ADR-0080 and ADR-0083 | the client; details not reviewed |
 | [ADR-0075](ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md) | Every change after the leads keeps its source, its reason and what the lead had written | accepted | the client; details not reviewed |
 | [ADR-0076](ADR-0076-only-the-two-who-run-the-bid-call-the-ais-work-wrong-and-an-open-flag-holds-the-release.md) | Only the two who run the bid call the AI's work wrong, and an open flag holds the release | accepted | the client; details not reviewed |
@@ -103,6 +103,7 @@ it.
 | [ADR-0090](ADR-0090-the-hosted-work-pack-comes-back-whole-from-a-backup-and-refuses-work-it-cannot-finish.md) | The hosted Work Pack comes back whole from a backup, and refuses work it cannot finish | accepted | AI agent; owner review pending |
 | [ADR-0091](ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md) | A new recovery kit vouches for what the earlier ones attested | accepted | AI agent; owner review pending |
 | [ADR-0092](ADR-0092-a-search-warns-of-a-file-before-its-words-are-used-again-and-a-person-lifts-the-warning.md) | A search warns of a file before its words are used again, and a person lifts the warning | accepted | AI agent; owner review pending |
+| [ADR-0093](ADR-0093-the-reference-library-is-one-signed-file-that-is-searched-apart-and-never-counts-as-proof.md) | The Reference Library is one signed file that is searched apart and never counts as proof | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

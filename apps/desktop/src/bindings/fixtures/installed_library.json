@@ -1,0 +1,26 @@
+{
+  "version": 3,
+  "sources": [
+    {
+      "name": "Open standard",
+      "licence": "CC-BY-4.0",
+      "redistribution": "allowed with attribution",
+      "jurisdiction": null,
+      "effective_date": null
+    },
+    {
+      "name": "Other Act",
+      "licence": "CC-BY-4.0",
+      "redistribution": "allowed with attribution",
+      "jurisdiction": "Otherland",
+      "effective_date": "2025-07-01"
+    },
+    {
+      "name": "Procurement Act",
+      "licence": "CC-BY-4.0",
+      "redistribution": "allowed with attribution",
+      "jurisdiction": "Exampleland",
+      "effective_date": "2025-07-01"
+    }
+  ]
+}

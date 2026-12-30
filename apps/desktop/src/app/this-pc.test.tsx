@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { sampleWorld } from "../bindings/memory";
+import { leadWorld, sampleWorld } from "../bindings/memory";
+import type { ErrorCode } from "../bindings/schema";
 import { expectNoAxeViolations, renderApp } from "../test/render";
 
 const ORG = "/organisation";
@@ -54,6 +55,68 @@ describe("updates", () => {
     world.update = { ...waiting, state: "up_to_date", version: null };
     await user.click(screen.getByRole("button", { name: "Check for a new version" }));
     expect(await screen.findByText("This is version 0.1.0, the newest one.")).toBeTruthy();
+  });
+});
+
+describe("the Reference Library of this PC", () => {
+  async function library(user: UserEvent) {
+    const title = await screen.findByText("Reference Library", { selector: "summary" });
+    await user.click(title);
+    const task = title.closest("details");
+    if (!task) throw new Error("the library is not a task that opens");
+    return within(task);
+  }
+
+  it("fr_94_a_lead_installs_a_library_and_reads_whose_rules_it_holds", async () => {
+    const user = userEvent.setup();
+    const { core } = await renderApp({ world: leadWorld() });
+    const search = within(await screen.findByRole("region", { name: "Search past bids" }));
+    await user.type(search.getByLabelText(/Search past bids/), "ISO 45001{Enter}");
+    expect(await search.findByText(/Passages found/)).toBeTruthy();
+    const panel = await library(user);
+    expect(panel.getByText("No library is installed on this PC.")).toBeTruthy();
+    await user.click(panel.getByRole("button", { name: "Choose a library file" }));
+    expect(await panel.findByText("The library was installed.")).toBeTruthy();
+    expect(panel.getByText("Version 3 is installed on this PC.")).toBeTruthy();
+    const sources = within(panel.getByRole("list", { name: "Sources of the library" })).getAllByRole("listitem");
+    expect(sources.map((source) => source.textContent)).toEqual([
+      "Local Content Act (sample)Nigeria · effective 22 Apr 2010 · licence CC-BY-4.0, allowed with attribution",
+      "Guide to safety plans (sample)International · licence CC-BY-4.0, allowed with attribution",
+      "Public Tenders Regulation (sample)Ghana · effective 1 Jan 2024 · licence CC-BY-4.0, allowed with attribution",
+    ]);
+    expect(core.calls).toContainEqual({ command: "install_library_file", args: undefined });
+    // The search on the screen looks again, now with the library.
+    expect(await search.findByRole("region", { name: "From the Reference Library" })).toBeTruthy();
+    await expectNoAxeViolations();
+  });
+
+  it("fr_94_a_refused_library_file_says_why_and_a_closed_dialog_says_nothing", async () => {
+    const user = userEvent.setup();
+    let answers: (ErrorCode | null)[] = ["invalid", "conflict", "no_vendor_key", "unavailable", null];
+    await renderApp({
+      path: ORG,
+      around: (transport) => async (command, args) => {
+        if (command !== "install_library_file") return transport(command, args);
+        const [code, ...rest] = answers;
+        answers = rest;
+        if (code) throw { code, message: "" };
+        return null;
+      },
+    });
+    const panel = await library(user);
+    for (const text of [
+      "The library was not installed. Choose the file that the vendor sent, unchanged.",
+      "The library was not installed. This PC already has a newer version.",
+      "This build of KotevIQ cannot check a library file. Install a release version.",
+      "The library was not installed. Try again.",
+    ]) {
+      await user.click(panel.getByRole("button", { name: "Choose a library file" }));
+      expect(await panel.findByText(text)).toBeTruthy();
+    }
+    await user.click(panel.getByRole("button", { name: "Choose a library file" }));
+    await waitFor(() => expect(panel.getByRole("alert").textContent).toBe(""));
+    expect(panel.queryByText("The library was installed.")).toBeNull();
+    expect(panel.getByText("No library is installed on this PC.")).toBeTruthy();
   });
 });
 

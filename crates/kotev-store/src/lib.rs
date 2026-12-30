@@ -20,6 +20,7 @@ mod index;
 mod jobs;
 mod keys;
 mod learning;
+mod library;
 mod migrate;
 mod offers;
 mod pilot;
@@ -45,11 +46,12 @@ pub use analytics::{
     JobQueueSummary, MIN_ROI_COHORT_TENDERS, OperationalAnalytics, PolishRoiSummary, RAPID_ACCEPT_THRESHOLD_MS,
     ReminderSlaSummary, StoredEvalRun, StoredEvaluatorScorecard, TenderReadinessPoint,
 };
-pub use archive::{LibrarySourceRow, ProvenSetHandover, ProvenSetItem};
+pub use archive::{ProvenSetHandover, ProvenSetItem};
 pub use audit::AuditVerification;
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, NotedFile, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
+pub use library::{InstalledLibrary, LibraryHit, LibrarySource, NewLibrarySource, OLDER_LIBRARY};
 pub use offers::{NameSearch, Offer, OfferList};
 pub use pilot::{
     FolderRuleKind, HeritageFolderRule, InAppAlert, NewMatchRating, StoredMatchRating, StoredNotificationAddress,

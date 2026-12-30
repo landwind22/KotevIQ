@@ -639,7 +639,7 @@ impl Store {
 }
 
 /// `"word1" OR "word2"`, built from the alphanumeric runs of `query` only.
-fn fts_expression(query: &str) -> Option<String> {
+pub(crate) fn fts_expression(query: &str) -> Option<String> {
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|term| !term.is_empty())

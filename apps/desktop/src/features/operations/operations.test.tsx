@@ -705,7 +705,8 @@ describe("Operations and governance screen", () => {
     await expect(leadApi.layoutCheck({ tenderId })).rejects.toThrow(/not_allowed/);
     await expect(leadApi.winningHistory({ tenderId })).rejects.toThrow(/not_allowed/);
     await expect(leadApi.submissionQuality({ tenderId })).rejects.toThrow(/not_allowed/);
-    await expect(leadApi.installLibraryFile()).rejects.toThrow(/not_allowed/);
+    // Everybody installs the library on their own PC.
+    await expect(leadApi.installLibraryFile()).resolves.toMatchObject({ version: 3 });
     await expect(api.saveProvenSetItem({ fileName: "", note: "no" })).rejects.toThrow(/invalid/);
     await expect(api.saveProvenSetItem({ fileName: "folder\\secret.pdf", note: "no" })).rejects.toThrow(/invalid/);
     await expect(leadApi.handOver({ tenderId, newDirectory, newCode })).rejects.toThrow(/not_allowed/);

@@ -3,22 +3,22 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use common::{Pc, Team, answer, finance_section, hse_section, open_tender, tender};
+use common::{Pc, Team, answer, finance_section, hse_section, library_file, library_source, open_tender, tender};
 use kotev_app::ports::LocalPolicy as _;
-use kotev_crypto::SigningKey;
 use kotev_crypto::entropy::SeededEntropy;
-use kotev_desktop::library::{LibraryPayload, LibrarySource, sign_bundle};
+use kotev_crypto::{SigningKey, VerifyingKey};
+use kotev_desktop::layout::{FoundIn, LayoutAsk, LayoutCheckView};
 use kotev_desktop::reminders::Addresses;
 use kotev_desktop::{App, ErrorCode};
-use kotev_domain::event::{EventBody, ImportedForPolish};
-use kotev_domain::org::Role;
+use kotev_domain::event::{EventBody, ImportedForPolish, TenderCreated};
+use kotev_domain::org::{Department, Role};
 use kotev_domain::policy::OrgPolicy;
-use kotev_domain::tender::SectionStatus;
+use kotev_domain::tender::{PageNo, SectionStatus};
 use kotev_testkit::fixtures::{id, ts};
-use sha2::{Digest as _, Sha256};
 
 #[test]
 fn fr_87_the_authority_can_switch_off_the_with_authority_status_line() {
@@ -149,26 +149,122 @@ fn fr_84_the_bid_manager_drafts_win_themes_checks_the_layout_and_reads_the_alert
     assert_eq!(lead.alerts_delivery(wp).unwrap_err().code, ErrorCode::NotAllowed);
 }
 
+/// The words of each rule, whether the drafts break it, and what it asks for.
+fn rules(check: &LayoutCheckView) -> Vec<(&str, bool, &LayoutAsk)> {
+    check.rules.iter().map(|rule| (rule.quote.as_str(), rule.is_broken, &rule.asks)).collect()
+}
+
 #[test]
-fn fr_93_the_layout_check_reads_the_tenders_own_page_limit() {
+fn fr_93_the_layout_check_calls_broken_what_the_drafts_settle_and_lists_the_rest() {
     let team = Team::enrolled();
+    let app = team.bid_manager.app();
     let wp = open_tender(&team);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("format.md");
-    fs::write(
-        &path,
-        "9.1 The bid shall not exceed 1 pages.\n9.2 The file name shall be LOT2-BID.docx.\nrequired form: Form of Tender\n",
-    )
-    .unwrap();
-    team.bid_manager.app().ingest_tender_file_view(wp, &path, None).unwrap();
-    let long = "word ".repeat(800);
-    answer(&team.hse_lead, wp, hse_section(), &long, &[]);
-    answer(&team.finance_lead, wp, finance_section(), "short finance draft", &[]);
+    let format = "9.1 The bid shall not exceed 1 pages.\n9.2 Each CV shall not exceed 1 page.\n9.3 The file name shall be \
+                  LOT2-BID.docx.\nrequired form: Form of Tender\n9.4 The bidder shall sign the Form of Tender.\n9.5 The bidder shall \
+                  submit the Form of Bid Security.\n9.6 The bid shall be arranged in the following order:\n";
+    fs::write(&path, format).unwrap();
+    app.ingest_tender_file_view(wp, &path, None).unwrap();
     team.sync_all();
-    let check = team.bid_manager.app().layout_check_view(wp).unwrap();
-    assert!(check.findings.iter().any(|f| f.rule == "page_limit"), "{check:?}");
-    assert!(check.findings.iter().any(|f| f.rule == "file_naming"), "{check:?}");
-    assert!(check.findings.iter().any(|f| f.rule == "required_form"), "{check:?}");
+    let check = || app.layout_check_view(wp).unwrap();
+    let before = check();
+    assert_eq!(before.pages, 0);
+    assert!(before.rules.iter().all(|rule| !rule.is_broken), "nobody has written a draft yet: {before:?}");
+
+    answer(&team.hse_lead, wp, hse_section(), &"word ".repeat(800), &[]);
+    answer(&team.finance_lead, wp, finance_section(), "We enclose the Form of\nbid security.", &[]);
+    team.sync_all();
+    let long = check();
+    let form = |name: &str| LayoutAsk::RequiredForm { name: Some(name.to_owned()) };
+    let found = [
+        ("9.1 The bid shall not exceed 1 pages.", true, &LayoutAsk::PageLimit { at_most: Some(1) }),
+        ("required form: Form of Tender", true, &form("Form of Tender")),
+        ("9.2 Each CV shall not exceed 1 page.", false, &LayoutAsk::PageLimit { at_most: None }),
+        ("9.3 The file name shall be LOT2-BID.docx.", false, &LayoutAsk::FileNaming),
+        ("9.5 The bidder shall submit the Form of Bid Security.", false, &form("Form of Bid Security")),
+        ("9.6 The bid shall be arranged in the following order:", false, &LayoutAsk::Order),
+    ];
+    assert_eq!(rules(&long), found, "a form is asked for once, and only the text in the drafts settles a rule");
+    assert_eq!((long.pages, long.broken, long.left_out), (2, 2, 0));
+    let page = PageNo::new(1).unwrap();
+    assert_eq!(long.rules[0].found_in, FoundIn::Tender { document: "format.md".to_owned(), page });
+
+    // The form may stand in a file that the app cannot read. The text that it did read is still too long.
+    answer(&team.finance_lead, wp, finance_section(), "%PDF-1.7 not a text", &[]);
+    team.sync_all();
+    let unread = check();
+    assert_eq!(unread.unread, [Department::Finance]);
+    assert_eq!(
+        unread.rules.iter().filter(|rule| rule.is_broken).map(|rule| &rule.asks).collect::<Vec<_>>(),
+        [found[0].2]
+    );
+
+    // The Authority's PC did not read the file. It knows the rules that became requirements.
+    let other = team.authority.app().layout_check_view(wp).unwrap();
+    assert!(!other.has_every_file);
+    assert!(other.rules.iter().any(|rule| rule.quote.contains("Form of Bid Security")), "{other:?}");
+}
+
+/// A tender can come from anybody, and a list of a million rules would stop the window.
+#[test]
+fn fr_93_the_list_of_rules_has_an_end_and_says_what_it_left_out() {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let wp = open_tender(&team);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("format.md");
+    let mut lines: Vec<String> =
+        (1..=250).map(|n| format!("9.{n} Each CV of post {n} shall not exceed 3 pages.")).collect();
+    lines.push(format!("The bid, {}, shall not exceed 40 pages.", "as a whole and in one volume ".repeat(60)));
+    fs::write(&path, lines.join("\n")).unwrap();
+    app.ingest_tender_file_view(wp, &path, None).unwrap();
+    let check = app.layout_check_view(wp).unwrap();
+    assert_eq!((check.rules.len(), check.broken, check.left_out), (200, 0, 51));
+
+    let forms: Vec<String> = (1..=300).map(|n| format!("Required form: Form of Bond {n}")).collect();
+    let path = dir.path().join("forms.md");
+    fs::write(&path, forms.join("\n")).unwrap();
+    app.ingest_tender_file_view(wp, &path, None).unwrap();
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan with the Form of Bond 7", &[]);
+    team.sync_all();
+    let check = app.layout_check_view(wp).unwrap();
+    assert_eq!((check.rules.len(), check.broken, check.left_out), (200, 299, 351), "the core counts, and not the list");
+}
+
+/// The page of the tender still has the old words. A colleague's PC, which has only the requirements, does not know them.
+#[test]
+fn fr_93_a_rule_that_an_addendum_replaced_is_not_checked_any_more() {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let wp = open_tender(&team);
+    let dir = tempfile::tempdir().unwrap();
+    let read = |name: &str, text: &str, amends| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        app.ingest_tender_file_view(wp, &path, amends).unwrap()
+    };
+    let forms = "7.1 The bidder shall submit the Form of Bid Bond.\n7.2 The bidder shall submit the Form of Oath.\n";
+    let main = read("ITT.md", forms, None).doc_id;
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    team.sync_all();
+    let asked = |pc: &Pc| -> BTreeSet<String> {
+        pc.app().layout_check_view(wp).unwrap().rules.into_iter().map(|rule| rule.quote).collect()
+    };
+    let rules = |numbered: [&str; 2]| BTreeSet::from(numbered.map(|form| format!("{form}.")));
+    let [bond, oath] =
+        ["7.1 The bidder shall submit the Form of Bid Bond", "7.2 The bidder shall submit the Form of Oath"];
+    assert_eq!(asked(&team.bid_manager), rules([bond, oath]));
+
+    let new = "7.1 The bidder shall submit the Form of Bank Guarantee";
+    let changed = read("Addendum 1.md", &format!("Clause 7.1 is amended to read as follows:\n{new}.\n"), Some(main));
+    assert_eq!(changed.superseded_count, 1);
+    team.sync_all();
+    assert_eq!(asked(&team.bid_manager), rules([new, oath]));
+    // A requirement keeps its clause number apart from its words.
+    let words = |form: &str| form.split_once(' ').unwrap().1.to_owned();
+    let [new, oath] = [words(new), words(oath)];
+    assert_eq!(asked(&team.authority), rules([&new, &oath]));
 }
 
 /// The text of a tender file stays on the PC that read it, so no other PC may call the draft clean.
@@ -206,33 +302,85 @@ fn fr_93_a_page_that_could_not_be_read_may_hold_a_layout_rule() {
 }
 
 #[test]
-fn fr_94_installing_a_signed_bundle_records_each_licence_and_sends_nothing() {
+fn fr_94_everybody_installs_a_library_on_their_own_pc_and_only_from_the_vendor() {
     let team = Team::enrolled();
-    let key = SigningKey::generate(&SeededEntropy::new(94)).unwrap();
-    let text = "Local content rules apply in this jurisdiction.";
-    let payload = LibraryPayload {
-        version: 3,
-        sources: vec![LibrarySource {
-            name: "Local Content Act".to_owned(),
-            licence: "CC-BY-4.0".to_owned(),
-            redistribution: "allowed with attribution".to_owned(),
-            sha256: hex::encode(Sha256::digest(text.as_bytes())),
-            text: text.to_owned(),
-        }],
-    };
-    let bytes = sign_bundle(&payload, &key).unwrap();
-    let installed = team.authority.app().install_library_bundle_view(&bytes, &key.verifying_key()).unwrap();
-    assert_eq!(installed.version, 3);
-    assert_eq!(installed.sources[0].licence, "CC-BY-4.0");
-    let stored = team.authority.app().installed_library_view().unwrap();
-    assert_eq!(stored.sources[0].redistribution, "allowed with attribution");
+    let lead = team.hse_lead.app();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("library.json");
-    fs::write(&path, &bytes).unwrap();
-    let vendor = std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").unwrap_or_default();
-    if vendor.trim().is_empty() {
-        assert!(team.authority.app().install_library_picked_view(&path).is_err());
+    let act = library_source("Local Content Act", Some("Exampleland"), "Local content rules apply.");
+    let (path, vendor) = library_file(dir.path(), 3, vec![act.clone()]);
+    assert_eq!(lead.installed_library_view().unwrap().version, 0);
+
+    let installed = lead.install_library_file_view(&path, &vendor).unwrap();
+    assert_eq!(installed, lead.installed_library_view().unwrap());
+    let [source] = installed.sources.as_slice() else { panic!("{installed:?}") };
+    assert_eq!((source.licence.as_str(), source.redistribution.as_str()), ("CC-BY-4.0", "allowed with attribution"));
+    assert_eq!((source.jurisdiction.as_deref(), source.effective_date), (Some("Exampleland"), act.effective_date));
+    assert_eq!(team.authority.app().installed_library_view().unwrap().version, 0, "nothing of it is synced");
+
+    let refused = |path: &Path, vendor: &VerifyingKey| lead.install_library_file_view(path, vendor).unwrap_err().code;
+    let other_vendor = SigningKey::generate(&SeededEntropy::new(95)).unwrap().verifying_key();
+    assert_eq!(refused(&path, &other_vendor), ErrorCode::Invalid);
+    assert_eq!(refused(&dir.path().join("missing.json"), &vendor), ErrorCode::Invalid);
+    let (older, _) = library_file(dir.path(), 2, vec![act]);
+    assert_eq!(refused(&older, &vendor), ErrorCode::Conflict);
+    assert_eq!(lead.installed_library_view().unwrap(), installed);
+    if std::env::var("KOTEV_LICENCE_VENDOR_PUBKEY").unwrap_or_default().trim().is_empty() {
+        assert_eq!(lead.install_library_picked_view(&path).unwrap_err().code, ErrorCode::NoVendorKey);
     }
+}
+
+#[test]
+fn fr_94_a_search_shows_public_rules_beside_our_own_documents_and_never_among_them() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    let search = |query: &str| lead.heritage_search(wp, query).unwrap();
+    assert_eq!(search("sealed tenders").library, []);
+
+    let dir = tempfile::tempdir().unwrap();
+    let act = "Sealed tenders stay closed until the day of the opening.\n\nA bond backs each tender.";
+    let (path, vendor) = library_file(dir.path(), 1, vec![library_source("Procurement Act", Some("Exampleland"), act)]);
+    lead.install_library_file_view(&path, &vendor).unwrap();
+    let found = search("sealed tenders");
+    let [passage] = found.library.as_slice() else { panic!("{found:?}") };
+    assert!(passage.excerpt.starts_with("Sealed tenders stay closed"), "{passage:?}");
+    assert_eq!(
+        (passage.source.name.as_str(), passage.source.jurisdiction.as_deref()),
+        ("Procurement Act", Some("Exampleland"))
+    );
+    assert_eq!(found.hits, [], "it is no document of ours, so nobody can attach or offer it");
+    assert_eq!(search("").library, []);
+}
+
+#[test]
+fn fr_93_fr_94_the_layout_check_reads_the_public_rules_of_the_place_that_the_tender_names() {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let wp = open_tender(&team);
+    let unnamed = TenderCreated { jurisdiction: None, ..tender(team.authority.app().device_id()) };
+    let elsewhere = app.open_work_pack(unnamed).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sources = vec![
+        // On its line the name of the form has an end.
+        library_source("Procurement Act", Some("ng"), "Required form: Form of Declaration\nBids stay sealed."),
+        library_source("Other Act", Some("Otherland"), "The bidder shall submit the Form of Oath."),
+        library_source("Open standard", None, "Each CV shall not exceed 2 pages."),
+    ];
+    let (path, vendor) = library_file(dir.path(), 1, sources);
+    app.install_library_file_view(&path, &vendor).unwrap();
+    answer(&team.hse_lead, wp, hse_section(), "HSE plan", &[]);
+    team.sync_all();
+
+    let check = app.layout_check_view(wp).unwrap();
+    let place = |source: &str| FoundIn::Library { source: source.to_owned() };
+    let found: Vec<_> = check.rules.iter().map(|rule| (&rule.found_in, rule.is_broken)).collect();
+    assert_eq!(found, [(&place("Procurement Act"), true), (&place("Open standard"), false)]);
+    assert_eq!(check.rules[0].quote, "Required form: Form of Declaration");
+    assert_eq!(check.other_jurisdictions, ["Otherland".to_owned()].into());
+
+    let check = app.layout_check_view(elsewhere).unwrap();
+    assert_eq!(check.rules.len(), 1);
+    assert_eq!((check.jurisdiction, check.other_jurisdictions.len()), (None, 2));
 }
 
 #[test]

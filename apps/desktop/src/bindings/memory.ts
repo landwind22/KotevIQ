@@ -27,6 +27,7 @@ import {
   sampleReadinessDetail,
 } from "./sample-data";
 import { pastRow, SAMPLE_PAST, sampleQuality, sampleWinningHistory } from "./sample-learning";
+import { layoutReply, libraryPassages, libraryReply, SAMPLE_LIBRARY, type WireLibrary } from "./sample-library";
 import {
   clauseStands,
   decidedText,
@@ -152,10 +153,11 @@ export interface MemoryWorld {
   enrolment?: { refusal: ErrorCode | null };
   gaps?: {
     withAuthorityVisible: boolean;
-    library: { version: number; sources: { name: string; licence: string; redistribution: string }[] };
     proven: { file_name: string; note: string }[];
     archive: { person: string | null; handed_at: number; items: { file_name: string; note: string }[] }[];
   };
+  /** The Reference Library on this PC, each source with its text. */
+  library?: WireLibrary;
   /** Published section draft payloads held in the encrypted store, keyed by version_id. */
   drafts?: Record<string, { content_base64: string; sha256: string; size_bytes: number }>;
   /** Additional Work Packs created or joined during this session. */
@@ -2017,12 +2019,13 @@ function handleHeritageSearch(world: MemoryWorld, args: Record<string, unknown> 
     terms.length === 0
       ? corpus
       : corpus.filter((hit) => {
-          const hay = `${hit.title} ${hit.excerpt} ${hit.source ?? ""} ${hit.jurisdiction ?? ""}`.toLowerCase();
+          const hay = `${hit.title} ${hit.excerpt}`.toLowerCase();
           return terms.some((term) => hay.includes(term));
         });
   const named = world.organisationNames.length > 0;
   const hits = named ? found : found.map((hit) => ({ ...hit, ownership: "unknown" as const }));
-  return { engine: "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF", query: rawQuery, hits };
+  const library = libraryPassages(world.library, terms);
+  return { engine: "bge-m3 (1,024-dim cosine) + SQLite FTS5 RRF", query: rawQuery, hits, library };
 }
 
 function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
@@ -3967,7 +3970,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       if (world.session.role !== "authority") throw refusal("not_allowed");
       world.gaps = {
         withAuthorityVisible: Boolean(args?.visible),
-        library: world.gaps?.library ?? { version: 0, sources: [] },
         proven: world.gaps?.proven ?? [],
         archive: world.gaps?.archive ?? [],
       };
@@ -3984,32 +3986,12 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     layout_check: (args) => {
       checkTenderId(world, args);
       if (world.session.role === "department_lead") throw refusal("not_allowed");
-      return {
-        findings: [{ rule: "page_limit", detail: "the release is about 2 pages and the tender allows 1" }],
-        unread: ["finance"],
-        has_every_file: world.session.role === "authority",
-      };
+      return layoutReply(world.library, world.desk.tender.jurisdiction, world.session.role === "authority");
     },
-    installed_library: () => world.gaps?.library ?? { version: 0, sources: [] },
+    installed_library: () => libraryReply(world.library),
     install_library_file: () => {
-      if (world.session.role !== "authority") throw refusal("not_allowed");
-      const library = {
-        version: 3,
-        sources: [
-          {
-            name: "Local Content Act",
-            licence: "CC-BY-4.0",
-            redistribution: "allowed with attribution",
-          },
-        ],
-      };
-      world.gaps = {
-        withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
-        library,
-        proven: world.gaps?.proven ?? [],
-        archive: world.gaps?.archive ?? [],
-      };
-      return library;
+      world.library = SAMPLE_LIBRARY;
+      return libraryReply(world.library);
     },
     search_mail_archive: (args) => {
       const query = String(args?.query ?? "").trim();
@@ -4038,7 +4020,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       ];
       world.gaps = {
         withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
-        library: world.gaps?.library ?? { version: 0, sources: [] },
         proven,
         archive: world.gaps?.archive ?? [],
       };
@@ -4049,7 +4030,6 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       if (items.length === 0) throw refusal("not_found");
       world.gaps = {
         withAuthorityVisible: world.gaps?.withAuthorityVisible ?? true,
-        library: world.gaps?.library ?? { version: 0, sources: [] },
         proven: items,
         archive: [{ person: world.session.person, handed_at: SAMPLE_NOW, items }, ...(world.gaps?.archive ?? [])],
       };

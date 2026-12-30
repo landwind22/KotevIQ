@@ -101,7 +101,7 @@ export function OfferPassage({ tenderId, hit }: Props) {
     sent.current?.focus({ preventScroll: true });
     setHasSent(false);
   }, [isOffered, hasSent]);
-  if (data?.closed !== null || hit.ownership === "not_ours" || hit.origin === "external") return null;
+  if (data?.closed !== null || hit.ownership === "not_ours") return null;
   const page = hit.page !== null && t("material.page", { page: formatCount(hit.page, asLanguage(i18n.language)) });
   const what = [hit.title, page].filter(Boolean).join(", ");
   return (

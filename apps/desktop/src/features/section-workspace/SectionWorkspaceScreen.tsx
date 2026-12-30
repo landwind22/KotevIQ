@@ -24,6 +24,7 @@ import { HeritageCount, HeritageHitRow } from "../../shared/heritage-hit";
 import { useHeritageSearch } from "../../shared/heritage-search";
 import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
 import { InAppAlerts } from "../../shared/in-app-alerts";
+import { LibraryPassages } from "../../shared/library-passages";
 import { AskedForButton, isBeforeSubmission, isOpenItem, openItems, SharedDueDate } from "../../shared/missing-items";
 import { ProvenSetPanel } from "../../shared/proven-set";
 import { RecurringWeaknesses } from "../../shared/recurring-weaknesses";
@@ -612,7 +613,7 @@ function HeritageSearchPanel({
     ownedRequirements.find((r) => r.req_id === targetReqId)?.req_id ?? ownedRequirements[0]?.req_id ?? null;
 
   // The first look needs no words: it shows what fits the section.
-  const { queryKey: searchKey, search, hits, hasFailed: searchFailed } = useHeritageSearch(tenderId, "");
+  const { queryKey: searchKey, search, hits, library, hasFailed: searchFailed } = useHeritageSearch(tenderId, "");
 
   const attachMutation = useMutation({
     mutationFn: (hit: HeritageHit) => {
@@ -691,7 +692,7 @@ function HeritageSearchPanel({
       </form>
       <StatusRegion tone="go" message={notice} />
       <InlineAlert message={attachError ?? (searchFailed ? t("workspace.heritageError") : null)} />
-      <HeritageCount hits={hits} empty={t("workspace.heritageEmpty")} />
+      <HeritageCount hits={hits} library={library.length} empty={t("workspace.heritageEmpty")} />
       {hits && hits.length > 0 && (
         <ul className="flex flex-col gap-2">
           {hits.map((hit) => (
@@ -717,6 +718,7 @@ function HeritageSearchPanel({
           ))}
         </ul>
       )}
+      <LibraryPassages passages={library} />
       <LocalEvidenceForm
         tenderId={tenderId}
         sectionKey={sectionKey}

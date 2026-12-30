@@ -12,10 +12,12 @@
 //! the tests make their own throwaway key.
 
 pub mod challenge;
+pub mod library;
 pub mod licence;
 pub mod roster;
 
 pub use challenge::{ActivationChallenge, ChallengeError};
+pub use library::{Library, LibraryError, LibrarySource, MAX_LIBRARY_BYTES, read_library, sign_library};
 pub use licence::{
     DeviceHash, Licence, LicenceError, LicenceId, LicenceStanding, MAX_LICENCE_BYTES, VerifiedLicence, issue,
     read_accepted, verify,

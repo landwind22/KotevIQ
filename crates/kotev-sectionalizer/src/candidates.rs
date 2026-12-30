@@ -318,7 +318,7 @@ const FORMAT_WORDS: &[&str] = &[
     "english language",
 ];
 
-const SUBMIT_VERBS: &[&str] = &[
+pub(crate) const SUBMIT_VERBS: &[&str] = &[
     "submit",
     "submits",
     "submitted",
@@ -458,7 +458,7 @@ fn within(own: &str, clause: &str) -> bool {
 }
 
 /// Whether a line holds table cells: text set apart by a run of spaces.
-fn has_cells(line: &str) -> bool {
+pub(crate) fn has_cells(line: &str) -> bool {
     line.trim().contains("  ")
 }
 
@@ -618,7 +618,7 @@ fn is_clause_number(text: &str, bare_ok: bool) -> bool {
 
 /// The clause number that leads a line, and the text to read. After a word such as "Clause" the
 /// whole line is kept, so "Clauses 7.1 and 7.2 are withdrawn" still names both clauses.
-fn clause_prefix(line: &str) -> Option<(String, &str)> {
+pub(crate) fn clause_prefix(line: &str) -> Option<(String, &str)> {
     let (first, rest) = split_token(line);
     if CLAUSE_WORDS.contains(&first.to_lowercase().as_str()) {
         let (number, _) = split_token(rest);
@@ -632,7 +632,7 @@ fn clause_prefix(line: &str) -> Option<(String, &str)> {
 }
 
 /// A bullet or an item label such as `(a)`, `b)`, `(iv)` or `(2)`, and the text after it.
-fn list_marker(line: &str) -> Option<(String, &str)> {
+pub(crate) fn list_marker(line: &str) -> Option<(String, &str)> {
     if let Some(rest) = line.strip_prefix(BULLETS)
         && rest.starts_with(char::is_whitespace)
     {

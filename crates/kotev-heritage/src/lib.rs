@@ -25,7 +25,7 @@ pub mod validity;
 mod text;
 
 pub use brief::{MissingBrief, missing_brief};
-pub use chunking::{Chunk, chunk_document};
+pub use chunking::{Chunk, chunk_document, passages};
 pub use folders::{FolderChoices, FolderDecision, PrivateFolder, SkipReason, decide, lies_in};
 pub use fusion::{Fused, RRF_K, fuse, hybrid_search};
 pub use privacy::{FileNotes, PrivacyFlag, ownership, privacy_flags};

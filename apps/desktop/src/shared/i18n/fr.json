@@ -1144,27 +1144,32 @@
       },
       "layout": {
         "title": "Règles de mise en page de l’appel d’offres",
-        "body": "Compare votre dernier brouillon à la limite de pages, aux noms de fichiers et aux formulaires que l’appel d’offres demande.",
+        "body": "Trouve les limites de pages, les noms de fichiers, les formulaires et l’ordre que demandent l’appel d’offres et la bibliothèque de référence. KotevIQ compare vos brouillons avec les règles qu’il peut contrôler et vous donne la liste des autres.",
         "button": "Vérifier la mise en page",
-        "clean": "Le brouillon n’enfreint aucune règle de mise en page trouvée dans l’appel d’offres.",
+        "noRule": "KotevIQ n’a trouvé aucune règle de mise en page. Lisez les instructions de l’appel d’offres avant de vous y fier.",
+        "broken_one": "Les brouillons enfreignent {{count}} règle.",
+        "broken_other": "Les brouillons enfreignent {{count}} règles.",
+        "noDraft": "Il n’y a pas encore de brouillon. Il n’y a donc rien à comparer avec les règles.",
+        "noneBroken": "Les brouillons n’enfreignent aucune règle que KotevIQ peut contrôler.",
+        "others_one": "{{count}} règle est à contrôler par vous.",
+        "others_other": "{{count}} règles sont à contrôler par vous.",
+        "leftOut": "La liste ne contient pas toutes les règles. Règles en plus : {{n}}. Lisez aussi les instructions de l’appel d’offres.",
+        "brokenTitle": "Règles que les brouillons enfreignent",
+        "othersTitle": "Règles à contrôler par vous",
         "rule": {
           "page_limit": "Limite de pages",
-          "file_naming": "Noms de fichiers",
-          "required_form": "Formulaire manquant",
-          "library": "Règle de la bibliothèque de référence"
+          "file_naming": "Noms des fichiers",
+          "required_form": "Formulaire à remettre",
+          "order": "Ordre des parties"
         },
-        "unread": "KotevIQ ne peut pas lire le brouillon de {{sections}}, car c’est un fichier Word, PDF ou autre. Vérifiez-le vous-même.",
+        "tooLong": "Les brouillons que KotevIQ peut lire font environ {{pages}} pages. La limite est de {{limit}}.",
+        "noForm": "Aucun brouillon ne nomme ce formulaire : {{form}}.",
+        "inTender": "{{document}}, page {{page}}",
+        "inLibrary": "{{source}}, dans la bibliothèque de référence",
+        "unread": "KotevIQ ne peut pas lire le brouillon de {{sections}}. C’est un fichier Word, PDF ou autre, ou il n’est pas encore arrivé sur ce PC. Vérifiez-le vous-même.",
         "filesElsewhere": "Ce PC ne contient pas le texte de toutes les pages de l’appel d’offres. Il peut donc manquer ici des règles de présentation. Si un autre PC a chargé des fichiers, lancez-y aussi ce contrôle. Lisez vous-même les pages que KotevIQ n’a pas pu lire.",
-        "libraryElsewhere": "Les règles de la bibliothèque de référence ne sont contrôlées que sur le PC de l’Autorité."
-      },
-      "library": {
-        "title": "Bibliothèque de référence",
-        "body": "Normes et lois que la recherche couvre en plus de vos offres passées. L’éditeur signe chaque fichier de bibliothèque.",
-        "none": "Aucune bibliothèque n’est installée.",
-        "installed": "La version {{version}} est installée.",
-        "source": "{{name}} (licence {{licence}})",
-        "button": "Choisir un fichier de bibliothèque",
-        "refused": "La bibliothèque n’a pas été installée. Choisissez le fichier envoyé par l’éditeur, sans le modifier."
+        "otherPlaces": "La bibliothèque contient aussi des règles pour : {{places}}. Elles ne sont pas dans la liste, car cet appel d’offres indique : {{place}}.",
+        "noPlace": "La bibliothèque contient aussi des règles pour : {{places}}. Elles ne sont pas dans la liste, car cet appel d’offres n’indique aucun pays."
       },
       "mail": {
         "title": "Rechercher dans une boîte aux lettres",
@@ -1720,6 +1725,26 @@
       "add": "Le PC n’a pas été ajouté. Vérifiez que vous avez collé tout le texte des clés, puis réessayez."
     },
     "unnamed": "{{role}} sans nom (…{{id}})"
+  },
+  "library": {
+    "title": "Bibliothèque de référence",
+    "body": "Normes et lois publiques qu’une recherche sur ce PC montre à côté de vos offres passées. L’éditeur signe chaque fichier de bibliothèque. Chaque PC a sa propre copie : installez le fichier sur chaque PC qui sert aux recherches.",
+    "none": "Aucune bibliothèque n’est installée sur ce PC.",
+    "version": "La version {{version}} est installée sur ce PC.",
+    "sources": "Sources de la bibliothèque",
+    "anyCountry": "International",
+    "licence": "licence {{licence}}, {{redistribution}}",
+    "choose": "Choisir un fichier de bibliothèque",
+    "installed": "La bibliothèque a été installée.",
+    "refused": {
+      "invalid": "La bibliothèque n’a pas été installée. Choisissez le fichier envoyé par l’éditeur, sans le modifier.",
+      "conflict": "La bibliothèque n’a pas été installée. Ce PC a déjà une version plus récente.",
+      "no_vendor_key": "Cette version de KotevIQ ne peut pas vérifier de fichier de bibliothèque. Installez une version publiée.",
+      "failed": "La bibliothèque n’a pas été installée. Réessayez."
+    },
+    "found": "Dans la bibliothèque de référence",
+    "foundHint": "Ce texte est public et ne vient pas de votre historique. Il ne prouve rien sur votre entreprise. KotevIQ ne le joint donc pas et n’en tire aucun brouillon.",
+    "count": "Passages dans la bibliothèque de référence : {{n}}"
   },
   "licence": {
     "title": "Licence de ce PC",

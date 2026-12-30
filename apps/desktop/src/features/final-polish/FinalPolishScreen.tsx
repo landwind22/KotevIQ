@@ -27,6 +27,7 @@ import { VerdictChip } from "../../shared/ui/band";
 import { Button } from "../../shared/ui/button";
 import { Chip, type ChipLook } from "../../shared/ui/chip";
 import { ConfirmButton } from "../../shared/ui/confirm";
+import { ExternalLabel } from "../../shared/ui/external-label";
 import { SelectInput } from "../../shared/ui/field";
 import {
   AiDraftIcon,
@@ -858,12 +859,7 @@ export function FinalPolishScreen({ tenderId }: { tenderId: TenderId }) {
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <StateChips item={item} />
-                        {item.origin === "external" && (
-                          <span className="inline-flex items-center gap-1 rounded-sm border border-ext bg-ext-wash px-1.5 py-0.5 font-semibold text-ext text-xs">
-                            <ExternalIcon />
-                            {t("material.external")}
-                          </span>
-                        )}
+                        {item.origin === "external" && <ExternalLabel />}
                       </div>
                       <p className="font-semibold">{item.anchor}</p>
                       <p className="text-ink-2 text-xs">

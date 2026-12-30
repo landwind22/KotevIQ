@@ -22,5 +22,6 @@ export function useHeritageSearch(tenderId: TenderId, firstWords: string | null)
     if (next === words) void result.refetch();
     else setWords(next);
   };
-  return { queryKey, search, hits: result.data?.hits, isSearching: result.isFetching, hasFailed: result.isError };
+  const { hits, library = [] } = result.data ?? {};
+  return { queryKey, search, hits, library, isSearching: result.isFetching, hasFailed: result.isError };
 }

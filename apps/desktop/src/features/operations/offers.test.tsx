@@ -246,16 +246,26 @@ describe("Passages that the Bid Manager offers", () => {
 
   it("fr_110_a_document_of_others_has_no_button_and_the_authority_has_none_at_all", async () => {
     const user = userEvent.setup();
-    const first = await renderApp({ path: OPS, world: asBidManager() });
+    const world = asBidManager();
+    const [ours] = world.heritageCorpus.qa_qc;
+    if (!ours) throw new Error("fixture changed");
+    const theirs = {
+      ...ours,
+      hit_id: ids.org,
+      title: "Welding certificate of a partner",
+      ownership: "not_ours" as const,
+    };
+    world.heritageCorpus.qa_qc.push(theirs);
+    const first = await renderApp({ path: OPS, world });
     const past = await search(user, "welding");
     expect(await past.findByRole("button", { name: /^Offer to the Authority: Mainline welding ITP/ })).toBeTruthy();
-    expect(past.getByText(/^API 1104/)).toBeTruthy();
-    expect(past.queryByRole("button", { name: /^Offer to the Authority: API 1104/ })).toBeNull();
+    expect(past.getByText("Welding certificate of a partner")).toBeTruthy();
+    expect(past.queryByRole("button", { name: /^Offer to the Authority: Welding certificate/ })).toBeNull();
     first.unmount();
 
     await renderApp({ path: OPS });
-    const theirs = await search(user, "welding");
-    expect(theirs.queryByRole("button", { name: /^Offer / })).toBeNull();
+    const authority = await search(user, "welding");
+    expect(authority.queryByRole("button", { name: /^Offer / })).toBeNull();
     expect(screen.queryByRole("region", { name: "Offered to the Authority" })).toBeNull();
   });
 

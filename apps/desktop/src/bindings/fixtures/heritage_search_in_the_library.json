@@ -1,0 +1,17 @@
+{
+  "engine": "SQLite FTS5 RRF (local keyword index; bge-m3 loopback optional)",
+  "query": "declaration",
+  "hits": [],
+  "library": [
+    {
+      "source": {
+        "name": "Procurement Act",
+        "licence": "CC-BY-4.0",
+        "redistribution": "allowed with attribution",
+        "jurisdiction": "Exampleland",
+        "effective_date": "2025-07-01"
+      },
+      "excerpt": "The bidder shall submit the Form of Declaration."
+    }
+  ]
+}

@@ -39,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0029_the_index_forgets.sql"),
     include_str!("../migrations/0030_what_the_recovery_kit_attested.sql"),
     include_str!("../migrations/0031_what_a_search_warns_of.sql"),
+    include_str!("../migrations/0032_the_library_is_searched.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {

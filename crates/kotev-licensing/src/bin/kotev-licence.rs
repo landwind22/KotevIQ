@@ -1,9 +1,11 @@
-//! The vendor's tool: makes the vendor key and issues licences (FR-70, FR-104). It runs on the
-//! vendor's own machine and is in no installer. `docs/runbooks/issue-a-licence.md` says how.
+//! The vendor's tool: makes the vendor key, issues licences (FR-70, FR-104) and signs Reference Libraries (FR-94). It runs
+//! on the vendor's own machine and is in no installer. `docs/runbooks/issue-a-licence.md` and
+//! `docs/runbooks/make-a-reference-library.md` say how.
 //!
 //! The private key is a file on that machine. The tool never prints it.
 #![allow(clippy::print_stdout, clippy::print_stderr, reason = "a command-line tool reports to its terminal")]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -15,14 +17,20 @@ use kotev_crypto::{Entropy, OsEntropy, SigningKey};
 use kotev_domain::ids::{OrgId, Uuid7};
 use kotev_domain::org::Package;
 use kotev_domain::time::UtcMillis;
-use kotev_licensing::{ActivationChallenge, Licence, issue};
+use kotev_licensing::{ActivationChallenge, Library, LibrarySource, Licence, issue, sign_library};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 const USAGE: &str = "usage:
   kotev-licence new-key <private key file>
   kotev-licence public-key <private key file>
   kotev-licence issue --key <private key file> --code <activation code> --package core|extended
-                      --until <YYYY-MM-DD> --out <licence file> [--organisation <ID>]";
+                      --until <YYYY-MM-DD> --out <licence file> [--organisation <ID>]
+  kotev-licence library --key <private key file> --from <folder> --number <number of this library>
+                      --out <library file>";
+
+/// Lists the sources of a library, in the folder that holds their texts.
+const MANIFEST: &str = "sources.json";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +52,7 @@ fn run(args: &[String], now: jiff::Timestamp, entropy: &dyn Entropy) -> Result<S
         ["new-key", file] => new_key(Path::new(file), entropy),
         ["public-key", file] => Ok(public_key(&read_key(Path::new(file))?)),
         ["issue", options @ ..] => issue_licence(options, now, entropy),
+        ["library", options @ ..] => make_library(options),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -85,57 +94,46 @@ fn write_new(file: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     options.open(file).map_err(problem)?.write_all(bytes).map_err(problem)
 }
 
-#[derive(Default)]
-struct Options<'a> {
-    key: Option<&'a str>,
-    code: Option<&'a str>,
-    package: Option<&'a str>,
-    until: Option<&'a str>,
-    out: Option<&'a str>,
-    organisation: Option<&'a str>,
-}
+/// The options of one command, each once and by its name.
+struct Options<'a>(BTreeMap<&'a str, &'a str>);
 
 impl<'a> Options<'a> {
-    fn read(words: &[&'a str]) -> Result<Self, String> {
-        let mut options = Self::default();
+    fn read(words: &[&'a str], known: &[&str]) -> Result<Self, String> {
+        let mut options = BTreeMap::new();
         for pair in words.chunks(2) {
             let [name, value] = pair else { return Err(format!("{} needs a value\n{USAGE}", pair[0])) };
-            let field = match *name {
-                "--key" => &mut options.key,
-                "--code" => &mut options.code,
-                "--package" => &mut options.package,
-                "--until" => &mut options.until,
-                "--out" => &mut options.out,
-                "--organisation" => &mut options.organisation,
-                _ => return Err(format!("unknown option {name}\n{USAGE}")),
-            };
-            if field.replace(value).is_some() {
+            if !known.contains(name) {
+                return Err(format!("unknown option {name}\n{USAGE}"));
+            }
+            if options.insert(*name, *value).is_some() {
                 return Err(format!("{name} was given twice"));
             }
         }
-        Ok(options)
+        Ok(Self(options))
+    }
+
+    fn needed(&self, name: &str) -> Result<&'a str, String> {
+        self.0.get(name).copied().ok_or_else(|| format!("{name} is missing\n{USAGE}"))
     }
 }
 
 fn issue_licence(words: &[&str], now: jiff::Timestamp, entropy: &dyn Entropy) -> Result<String, String> {
-    let options = Options::read(words)?;
-    let needed =
-        |value: Option<&str>, name: &str| value.map(str::to_owned).ok_or(format!("{name} is missing\n{USAGE}"));
-    let key = read_key(Path::new(&needed(options.key, "--key")?))?;
-    let challenge = ActivationChallenge::parse(&needed(options.code, "--code")?).map_err(|e| e.to_string())?;
-    let package = match needed(options.package, "--package")?.as_str() {
+    let options = Options::read(words, &["--key", "--code", "--package", "--until", "--out", "--organisation"])?;
+    let key = read_key(Path::new(options.needed("--key")?))?;
+    let challenge = ActivationChallenge::parse(options.needed("--code")?).map_err(|e| e.to_string())?;
+    let package = match options.needed("--package")? {
         "core" => Package::Core,
         "extended" => Package::Extended,
         _ => return Err("--package is core or extended".to_owned()),
     };
     let last_day: Date =
-        needed(options.until, "--until")?.parse().map_err(|_| "--until is a date such as 2027-12-31".to_owned())?;
+        options.needed("--until")?.parse().map_err(|_| "--until is a date such as 2027-12-31".to_owned())?;
     let expires_at = end_of(last_day)?;
     if expires_at <= now.as_millisecond() {
         return Err("--until is in the past".to_owned());
     }
     let new_id = || new_id(now, entropy);
-    let org_id: OrgId = match options.organisation {
+    let org_id: OrgId = match options.0.get("--organisation") {
         Some(id) => id.parse().map_err(|_| "--organisation is not an ID this tool made".to_owned())?,
         None => new_id()?.into(),
     };
@@ -148,14 +146,60 @@ fn issue_licence(words: &[&str], now: jiff::Timestamp, entropy: &dyn Entropy) ->
         expires_at: UtcMillis::new(expires_at).map_err(|e| e.to_string())?,
     };
     let file = issue(&licence, &key).map_err(|e| e.to_string())?;
-    let out = needed(options.out, "--out")?;
-    write_new(Path::new(&out), &file, false)?;
+    let out = options.needed("--out")?;
+    write_new(Path::new(out), &file, false)?;
     Ok(format!(
         "Wrote {out}: {} keys, valid to the end of {last_day} (UTC).\nLicence {}, organisation {org_id}. Give the same \
          --organisation for this customer's other PCs.",
         package.key_limit(),
         licence.licence_id
     ))
+}
+
+/// One entry of the manifest: a text file in UTF-8 and what the vendor recorded about it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listed {
+    file: String,
+    name: String,
+    licence: String,
+    redistribution: String,
+    jurisdiction: Option<String>,
+    effective_date: Option<Date>,
+}
+
+/// Signs the texts in a folder as one library. Each file in it must be in the manifest, so no text goes out without its
+/// licence and its rights on record.
+fn make_library(words: &[&str]) -> Result<String, String> {
+    let options = Options::read(words, &["--key", "--from", "--number", "--out"])?;
+    let key = read_key(Path::new(options.needed("--key")?))?;
+    let folder = Path::new(options.needed("--from")?);
+    let version = options.needed("--number")?.parse().map_err(|_| "--number is a whole number such as 3".to_owned())?;
+    let manifest = folder.join(MANIFEST);
+    let text = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let listed: Vec<Listed> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
+
+    let mut unlisted = BTreeSet::new();
+    for entry in fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+        unlisted.insert(entry.map_err(|e| format!("{}: {e}", folder.display()))?.file_name());
+    }
+    unlisted.remove(std::ffi::OsStr::new(MANIFEST));
+    let mut sources = Vec::new();
+    for Listed { file, name, licence, redistribution, jurisdiction, effective_date } in listed {
+        if !unlisted.remove(std::ffi::OsStr::new(&file)) {
+            return Err(format!("{MANIFEST} names {file}, which is not in the folder or is named twice"));
+        }
+        let text = fs::read_to_string(folder.join(&file)).map_err(|e| format!("{file}: {e}"))?;
+        sources.push(LibrarySource { name, licence, redistribution, jurisdiction, effective_date, text });
+    }
+    if let Some(file) = unlisted.first() {
+        return Err(format!("{MANIFEST} does not name {}", file.display()));
+    }
+    let library = Library { version, sources };
+    let file = sign_library(&library, &key).map_err(|e| e.to_string())?;
+    let out = options.needed("--out")?;
+    write_new(Path::new(out), &file, false)?;
+    Ok(format!("Wrote {out}: library {version} with {} sources.", library.sources.len()))
 }
 
 /// The first instant after `day`, in UTC milliseconds.
@@ -175,7 +219,7 @@ mod tests {
     use kotev_crypto::VerifyingKey;
     use kotev_crypto::entropy::SeededEntropy;
     use kotev_domain::ids::DeviceId;
-    use kotev_licensing::{LicenceError, verify};
+    use kotev_licensing::{LicenceError, read_library, verify};
     use kotev_testkit::fixtures::{id, ts};
 
     use super::*;
@@ -218,10 +262,52 @@ mod tests {
     }
 
     #[test]
+    fn fr_94_a_library_from_the_tool_passes_on_a_pc_and_holds_only_what_the_manifest_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let (key, folder, out) = (at("vendor.key"), at("texts"), at("reference.library"));
+        tool(&["new-key", &key]).unwrap();
+        let public = tool(&["public-key", &key]).unwrap();
+        let vendor = VerifyingKey::from_bytes(&hex::decode(public).unwrap().try_into().unwrap()).unwrap();
+        fs::create_dir(&folder).unwrap();
+        let write = |name: &str, text: &str| fs::write(Path::new(&folder).join(name), text).unwrap();
+        let make = |number: &str| {
+            let made = tool(&["library", "--key", &key, "--from", &folder, "--number", number, "--out", &out]);
+            let library = fs::read(&out).ok().map(|bytes| read_library(&bytes, &vendor).unwrap());
+            let _ = fs::remove_file(&out);
+            made.map(|_| library.unwrap())
+        };
+        let listed = |file: &str, licence: &str| {
+            format!(
+                r#"[{{"file":"{file}","name":"Procurement Act","licence":"{licence}","redistribution":"allowed",
+                     "jurisdiction":"Exampleland","effective_date":"2025-07-01"}}]"#
+            )
+        };
+
+        assert!(make("1").unwrap_err().contains("sources.json"));
+        write("sources.json", &listed("act.txt", "CC-BY-4.0"));
+        assert!(make("1").unwrap_err().contains("names act.txt, which is not in the folder"));
+        write("act.txt", "Bids stay sealed.");
+        let library = make("1").unwrap();
+        assert_eq!((library.version, library.sources[0].text.as_str()), (1, "Bids stay sealed."));
+        assert_eq!(library.sources[0].effective_date, Some("2025-07-01".parse().unwrap()));
+
+        write("notes.txt", "Not cleared yet.");
+        assert_eq!(make("1").unwrap_err(), "sources.json does not name notes.txt");
+        fs::remove_file(Path::new(&folder).join("notes.txt")).unwrap();
+        write("sources.json", &listed("act.txt", ""));
+        assert!(make("1").unwrap_err().starts_with("Procurement Act: licence is empty"));
+        write("sources.json", &listed("act.txt", "CC-BY-4.0"));
+        assert!(make("0").unwrap_err().contains("version is 0"));
+        assert_eq!(make("three").unwrap_err(), "--number is a whole number such as 3");
+    }
+
+    #[test]
     fn a_wrong_command_line_is_refused_with_a_reason() {
         assert_eq!(tool(&[]).unwrap_err(), USAGE);
         assert!(tool(&["issue", "--key"]).unwrap_err().starts_with("--key needs a value"));
         assert!(tool(&["issue", "--colour", "red"]).unwrap_err().starts_with("unknown option --colour"));
+        assert!(tool(&["issue", "--from", "folder"]).unwrap_err().starts_with("unknown option --from"));
         assert!(tool(&["issue", "--out", "a", "--out", "b"]).unwrap_err().starts_with("--out was given twice"));
         assert!(tool(&["issue", "--out", "a"]).unwrap_err().starts_with("--key is missing"));
     }

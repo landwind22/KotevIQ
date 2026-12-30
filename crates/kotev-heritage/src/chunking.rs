@@ -21,12 +21,7 @@ pub struct Chunk {
 pub fn chunk_document(doc: &ParsedDocument) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     for page in &doc.pages {
-        let mut packer = Packer { done: Vec::new(), open: String::new() };
-        for paragraph in paragraphs(&page.text) {
-            packer.add(&paragraph);
-        }
-        packer.flush(false);
-        chunks.extend(packer.done.into_iter().map(|(text, goes_on)| Chunk {
+        chunks.extend(packed(&page.text).into_iter().map(|(text, goes_on)| Chunk {
             page: page.number,
             heading_path: page.heading_path.clone(),
             text,
@@ -34,6 +29,21 @@ pub fn chunk_document(doc: &ParsedDocument) -> Vec<Chunk> {
         }));
     }
     chunks
+}
+
+/// The passages of one text, in its order.
+pub fn passages(text: &str) -> Vec<String> {
+    packed(text).into_iter().map(|(passage, _)| passage).collect()
+}
+
+/// Each passage with whether its paragraph goes on in the next one.
+fn packed(text: &str) -> Vec<(String, bool)> {
+    let mut packer = Packer { done: Vec::new(), open: String::new() };
+    for paragraph in paragraphs(text) {
+        packer.add(&paragraph);
+    }
+    packer.flush(false);
+    packer.done
 }
 
 fn paragraphs(text: &str) -> Vec<String> {

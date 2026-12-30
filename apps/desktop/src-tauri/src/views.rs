@@ -48,6 +48,7 @@ use crate::bid_pack::BidPackView;
 use crate::bid_rules::{BidRulesView, not_in_tender};
 use crate::change_trace::{LeadInputView, can_carry};
 use crate::error::{CommandError, ErrorCode};
+use crate::library::LibraryPassageView;
 use crate::offers::passage_hash;
 use crate::operations::InAppAlertView;
 use crate::organisation_names::{FileOwnership, ownership_code};
@@ -552,11 +553,7 @@ pub struct HeritageHitView {
     pub hit_id: kotev_domain::ids::Uuid7,
     pub title: NonEmptyText,
     pub excerpt: NonEmptyText,
-    pub origin: Origin,
     pub ownership: &'static str,
-    pub source: Option<NonEmptyText>,
-    pub jurisdiction: Option<String>,
-    pub effective_date: Option<PlainDate>,
     pub doc_date: Option<PlainDate>,
     pub expires_on: Option<PlainDate>,
     /// Why what it states may hold no more: `expired`, `partly_expired`, `old_certificate` or `old_price`.
@@ -585,6 +582,8 @@ pub struct HeritageSearchView {
     pub engine: NonEmptyText,
     pub query: String,
     pub hits: Vec<HeritageHitView>,
+    /// Passages of public standards and rules that hold the same words. Nothing is attached, offered or drafted from them.
+    pub library: Vec<LibraryPassageView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1428,11 +1427,7 @@ impl App {
                 hit_id: self.ids.next(),
                 title,
                 excerpt: non_empty(excerpt_raw.trim()).unwrap_or(non_empty("Indexed passage")?),
-                origin: Origin::OwnRecord,
                 ownership: ownership_code(place.ownership),
-                source: None,
-                jurisdiction: None,
-                effective_date: None,
                 doc_date: chunk.doc_date,
                 expires_on,
                 age,
@@ -1456,7 +1451,8 @@ impl App {
             "SQLite FTS5 RRF (local keyword index; bge-m3 loopback optional)"
         };
         self.record_search_audit(key_id, tender_id, trimmed, "HeritageSearch")?;
-        Ok(HeritageSearchView { engine: non_empty(engine)?, query: trimmed.to_owned(), hits })
+        let library = self.library_passages_for(trimmed)?;
+        Ok(HeritageSearchView { engine: non_empty(engine)?, query: trimmed.to_owned(), hits, library })
     }
 
     fn ratings_for_search(

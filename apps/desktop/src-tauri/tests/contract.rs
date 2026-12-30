@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Pc, Team, answer, finance_section, gate, hse_section, index_files, indexed_certificate, make_ready, offer,
-    open_tender, requirements_of, tender_id,
+    Pc, Team, answer, finance_section, gate, hse_section, index_files, indexed_certificate, library_file,
+    library_source, make_ready, offer, open_tender, requirements_of, tender, tender_id,
 };
 use kotev_desktop::change_trace::TracedWhat;
 use kotev_desktop::doubts::Finding as Found;
@@ -20,7 +20,7 @@ use kotev_desktop::polish_drafts::DraftOutcome;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::views::SyncStatusView;
 use kotev_desktop::{CommandError, ErrorCode};
-use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened};
+use kotev_domain::event::{EventBody, ManifestEntry, ManifestPublished, MissingItemOpened, TenderCreated};
 use kotev_domain::ids::{DoubtId, ReqId};
 use kotev_domain::policy::DatedFact;
 use kotev_domain::readiness::ScoreReason;
@@ -189,7 +189,34 @@ fn scripted_views() -> Vec<(&'static str, String)> {
     views.push(("my_section_without_a_text", pretty(&lead.my_section(tender_id(), None).unwrap())));
     views.extend(views_of_doubts(&team));
     views.push(("offered_passages", offered_passages()));
+    views.extend(views_of_the_library());
     views
+}
+
+/// The Bid Manager searches and checks the layout with a library that has a rule for the place of the tender.
+fn views_of_the_library() -> [(&'static str, String); 3] {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let here =
+        TenderCreated { jurisdiction: Some("Exampleland".to_owned()), ..tender(team.authority.app().device_id()) };
+    let workpack_id = app.open_work_pack(here).unwrap();
+    let sources = vec![
+        library_source("Procurement Act", Some("Exampleland"), "The bidder shall submit the Form of Declaration."),
+        library_source("Other Act", Some("Otherland"), "The bidder shall submit the Form of Oath."),
+        library_source("Open standard", None, "Each CV shall not exceed 2 pages."),
+    ];
+    let folder = team.root.path().join("library");
+    std::fs::create_dir(&folder).unwrap();
+    let (path, vendor) = library_file(&folder, 3, sources);
+    let format = folder.join("format.md");
+    std::fs::write(&format, "9.1 The bid shall not exceed 40 pages.\n9.2 The file name shall be LOT2-BID.docx.\n")
+        .unwrap();
+    app.ingest_tender_file_view(workpack_id, &format, None).unwrap();
+    [
+        ("installed_library", pretty(&app.install_library_file_view(&path, &vendor).unwrap())),
+        ("heritage_search_in_the_library", pretty(&app.heritage_search(workpack_id, "declaration").unwrap())),
+        ("layout_check", pretty(&app.layout_check_view(workpack_id).unwrap())),
+    ]
 }
 
 /// The Bid Manager offers a certificate that names the organisation.
