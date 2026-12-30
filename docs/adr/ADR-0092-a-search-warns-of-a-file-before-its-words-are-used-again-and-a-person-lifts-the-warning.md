@@ -37,8 +37,10 @@ Chosen option: flag, hold back, and let a person decide.
    the file. A source that was moved, renamed or saved again is found by its content, so it stays the source.
    The PC of the Bid Manager sends the IDs of the offers that it holds back, and no word of them. So the Authority cannot
    release a text that was accepted from one, also when the Bid Manager then takes the offer back, or gets another PC.
-   An offer is looked at once more when it is taken back. The list has room for 900 of these IDs. The app then refuses to
-   take back another offer that is held back, because the oldest ID would have to go, and a bid could go out with its words.
+   An offer is looked at once more when it is taken back. One that is held back then stays on the PC of the Bid Manager,
+   out of sight, until a person allows its file. Only then is a text free that was accepted from it. The list has room for
+   900 of them. The app then refuses to take back another one that is held back, because the oldest would have to go, and a
+   bid could go out with its words.
    To hold a file back waits for a release that has begun, so no bid goes out after the answer.
    The Authority's PC also checks each offered passage against the names that it knows, because the PC of the Bid
    Manager may know fewer, and against its own files, because it can hold the same document under a name that says more.

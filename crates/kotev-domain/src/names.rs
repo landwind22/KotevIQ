@@ -244,22 +244,30 @@ impl Key {
         Self { joined: name_key(name).concat(), has_apostrophe: fold(name).contains('\'') }
     }
 
-    /// Whether these words, which make up the name, stand for it. "d'avis" makes up "Davis" and is not that name,
-    /// so an elision before one word counts only for a name that is written with an apostrophe itself.
+    /// Whether these words, which make up the name, stand for it. "d'avis" makes up "Davis" and is not that name, and
+    /// "d'une construction" is not "Dune Construction". So an elision at the beginning counts only for a name that is
+    /// written with an apostrophe itself.
     const fn is_meant_by(&self, words: &[Word<'_>]) -> bool {
-        self.has_apostrophe || !matches!(words, [Word { is_elided: true, .. }, _])
+        self.has_apostrophe || !matches!(words, [Word { is_elided: true, .. }, ..])
     }
+}
+
+/// The text with a space for each apostrophe before a name, which begins with a capital: "N'Djamena". In a line of
+/// capitals nothing tells a name from any other word. `also_in_capitals` says whether each of them counts as one there.
+fn names_set_apart(text: &str, also_in_capitals: bool) -> String {
+    let set_apart = |(at, c): (usize, char)| {
+        let mut behind = text[at + c.len_utf8()..].chars();
+        let is_name = behind.next().is_some_and(char::is_uppercase)
+            && (also_in_capitals || behind.next().is_some_and(char::is_lowercase));
+        if is_name && matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{2bc}') { ' ' } else { c }
+    };
+    text.char_indices().map(set_apart).collect()
 }
 
 /// Those of `names` that `text` holds. A missed name shows one client's business to another, so an elision before a
 /// capital counts as part of a name: "L'Oréal" is the client "Loreal", and "d'avis" is nobody.
 pub fn names_in<'a, T>(text: &str, names: &'a [(T, Key)]) -> Vec<&'a T> {
-    let mut next = text.chars().skip(1);
-    let apart = |c| {
-        let is_before_a_capital = next.next().is_some_and(char::is_uppercase);
-        if is_before_a_capital && matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{2bc}') { ' ' } else { c }
-    };
-    let folded = fold(&text.chars().map(apart).collect::<String>());
+    let folded = fold(&names_set_apart(text, true));
     let words: Vec<Word<'_>> = split_folded(&folded).collect();
     let is_named = |key: &Key| found_in(&words, &key.joined).any(|run| key.is_meant_by(run));
     names.iter().filter(|(_, key)| is_named(key)).map(|(name, _)| name).collect()
@@ -312,9 +320,9 @@ impl<const MOST: usize> NameList<MOST> {
         &self.names
     }
 
-    /// Whether `text` holds one of the names.
+    /// Whether `text` holds one of the names. "EN CAS D'AVIS CONTRAIRE" does not make a document one of "Davis".
     pub fn named_in(&self, text: &str) -> bool {
-        let folded = fold(text);
+        let folded = fold(&names_set_apart(text, false));
         let words: Vec<Word<'_>> = split_folded(&folded).collect();
         self.keys.iter().any(|key| found_in(&words, &key.joined).any(|run| key.is_meant_by(run)))
     }
@@ -414,6 +422,8 @@ mod tests {
         }
         for (name, text) in [
             ("Davis SARL", "en cas d'avis contraire"),
+            ("Davis SARL", "EN CAS D'AVIS CONTRAIRE"),
+            ("Dune Construction", "le justificatif d'une construction"),
             ("Dune SARL", "le soumissionnaire dispose d\u{2019}une certification"),
             ("Groupe AB", "le groupe Saipem"),
             ("Cabinet A&B", "le cabinet Saipem"),
@@ -427,11 +437,14 @@ mod tests {
 
     #[test]
     fn fr_34_a_client_is_found_behind_an_elision_when_the_text_writes_a_name() {
-        let clients = ["Loreal", "Davis SARL", "Okpai Power"].map(|name| (name, Key::of(name)));
+        let clients = ["Loreal", "Davis SARL", "Okpai Power", "Dune Construction"].map(|name| (name, Key::of(name)));
         for (text, named) in [
             ("Permis de travail de L\u{2019}Oréal", vec![&"Loreal"]),
             ("Références de D'Avis et d'Okpai Power", vec![&"Davis SARL", &"Okpai Power"]),
             ("Sauf erreur d\u{2019}avis, tout est en ordre.", vec![]),
+            ("Le justificatif d'une construction", vec![]),
+            ("Le chantier d'Une Construction", vec![&"Dune Construction"]),
+            ("Le chantier de Dune Construction", vec![&"Dune Construction"]),
         ] {
             assert_eq!(names_in(text, &clients), named, "{text}");
         }

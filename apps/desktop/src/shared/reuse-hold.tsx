@@ -24,12 +24,15 @@ export function ReuseHold({ tenderId, hit }: { tenderId: TenderId; hit: Heritage
   const api = useApi();
   const queryClient = useQueryClient();
   const decide = useMutation({
-    mutationFn: () =>
+    // Another passage of the file can be decided at the same time. The later answer has to be the one that shows.
+    scope: { id: `reuse/${hit.content_hash}` },
+    // What the person saw when they pressed. It can have changed when an earlier decision is through.
+    mutationFn: (shown: HeritageHit) =>
       api.allowReuse({
-        contentHash: hit.content_hash,
-        flags: hit.flags,
-        clients: hit.other_clients,
-        isAllowed: hit.is_held,
+        contentHash: shown.content_hash,
+        flags: shown.flags,
+        clients: shown.other_clients,
+        isAllowed: shown.is_held,
       }),
     onSuccess: async (reuse) => {
       // A search that began before the decision would show the file as it was. It starts again once the decision shows.
@@ -76,7 +79,7 @@ export function ReuseHold({ tenderId, hit }: { tenderId: TenderId; hit: Heritage
           name: hit.title,
         })}
         disabled={decide.isPending}
-        onClick={() => decide.mutate()}
+        onClick={() => decide.mutate(hit)}
       >
         {t(hit.is_held ? "workspace.reuse.allow" : "workspace.reuse.holdBack")}
       </Button>

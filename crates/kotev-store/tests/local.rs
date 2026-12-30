@@ -52,6 +52,7 @@ fn index(store: &Store, file_id: Uuid7, path: &str, texts: &[&str]) -> Vec<i64> 
             page: Some(PageNo::MIN),
             heading_path: &headings,
             text,
+            goes_on: false,
             embedding: Some(embedding),
         })
         .collect();
@@ -287,12 +288,12 @@ fn an_embedding_of_the_wrong_width_or_not_finite_is_refused() {
         modified_at: ts("2026-11-01T09:00:00Z"),
         margins: "",
     };
-    let chunk = NewChunk { page: None, heading_path: &[], text: "a", embedding: Some(&short) };
+    let chunk = NewChunk { page: None, heading_path: &[], text: "a", goes_on: false, embedding: Some(&short) };
     assert_eq!(
         t.store.index_file(&file, &[chunk]).unwrap_err(),
         PortError::new(PortErrorKind::Invalid, "an embedding has the wrong width")
     );
-    let zero_chunk = NewChunk { page: None, heading_path: &[], text: "a", embedding: Some(&zero) };
+    let zero_chunk = NewChunk { page: None, heading_path: &[], text: "a", goes_on: false, embedding: Some(&zero) };
     assert_eq!(
         t.store.index_file(&file, &[zero_chunk]).unwrap_err(),
         PortError::new(PortErrorKind::Invalid, "an embedding cannot be the zero vector")
@@ -316,12 +317,14 @@ fn vector_search_uses_cosine_distance_invariant_to_vector_magnitude() {
             page: Some(PageNo::MIN),
             heading_path: &headings,
             text: "chunk zero",
+            goes_on: false,
             embedding: Some(&long_axis_0),
         },
         NewChunk {
             page: Some(PageNo::MIN),
             heading_path: &headings,
             text: "chunk one",
+            goes_on: false,
             embedding: Some(&short_axis_1),
         },
     ];
@@ -430,7 +433,13 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
         let chunks: Vec<Vec<NewChunk<'_>>> = owned
             .iter()
             .map(|(_, _, text)| {
-                vec![NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: None }]
+                vec![NewChunk {
+                    page: Some(PageNo::MIN),
+                    heading_path: &headings,
+                    text,
+                    goes_on: false,
+                    embedding: None,
+                }]
             })
             .collect();
         let files: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = owned
@@ -477,7 +486,13 @@ fn index_200_000_vector_chunks(store: &Store) {
         let chunks: Vec<Vec<NewChunk<'_>>> = owned
             .iter()
             .map(|(_, _, text, embedding)| {
-                vec![NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: Some(embedding) }]
+                vec![NewChunk {
+                    page: Some(PageNo::MIN),
+                    heading_path: &headings,
+                    text,
+                    goes_on: false,
+                    embedding: Some(embedding),
+                }]
             })
             .collect();
         let files: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = owned
@@ -704,7 +719,13 @@ fn fr_106_a_file_is_found_by_its_page_headers_passages_and_headings_and_by_no_ot
         let chunks: Vec<NewChunk<'_>> = passages
             .iter()
             .zip(&headings)
-            .map(|((_, text), heading_path)| NewChunk { page: Some(PageNo::MIN), heading_path, text, embedding: None })
+            .map(|((_, text), heading_path)| NewChunk {
+                page: Some(PageNo::MIN),
+                heading_path,
+                text,
+                goes_on: false,
+                embedding: None,
+            })
             .collect();
         t.store.index_file(&file, &chunks).unwrap();
     };
@@ -744,7 +765,13 @@ fn fr_106_a_zip_file_is_found_only_when_each_document_in_it_is() {
         let chunks: Vec<NewChunk<'_>> = passages
             .iter()
             .zip(&headings)
-            .map(|((_, text), heading_path)| NewChunk { page: Some(PageNo::MIN), heading_path, text, embedding: None })
+            .map(|((_, text), heading_path)| NewChunk {
+                page: Some(PageNo::MIN),
+                heading_path,
+                text,
+                goes_on: false,
+                embedding: None,
+            })
             .collect();
         t.store.index_file(&file, &chunks).unwrap();
     };
@@ -785,6 +812,7 @@ fn fr_106_a_name_is_found_across_two_passages_of_a_page_and_nowhere_else() {
                 page: PageNo::new(*page),
                 heading_path,
                 text,
+                goes_on: false,
                 embedding: None,
             })
             .collect();
@@ -822,7 +850,13 @@ fn fr_106_a_file_that_is_read_again_unchanged_keeps_its_id_and_a_changed_one_doe
             modified_at: ts("2027-02-01T10:00:00Z"),
             margins: "",
         };
-        let chunk = NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "Kestrel Marine", embedding: None };
+        let chunk = NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &[],
+            text: "Kestrel Marine",
+            goes_on: false,
+            embedding: None,
+        };
         t.store.index_file(&file, &[chunk]).unwrap();
     };
     let ids = || {
@@ -855,9 +889,14 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
             modified_at: ts("2027-02-01T10:00:00Z"),
             margins: "Strictly confidential\n\nPage 1",
         };
-        let texts = [text, "of the crew"];
-        let chunks =
-            texts.map(|text| NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: None });
+        let texts = [(text, true), ("of the crew", false), ("Another paragraph", false)];
+        let chunks = texts.map(|(text, goes_on)| NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &headings,
+            text,
+            goes_on,
+            embedding: None,
+        });
         t.store.index_file(&file, &chunks).unwrap();
     };
     let walked = std::cell::Cell::new(0);
@@ -873,12 +912,13 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
         let heading = "|Annex: passports|";
         let first = format!("Annex: passports\n|{text}|of the crew");
         let second = format!("Annex: passports\n{text}|of the crew|");
-        let walk = ["|Strictly confidential|", "|Page 1|", heading, &first, heading, &second];
+        let third = "Annex: passports\nof the crew\n|Another paragraph|";
+        let walk = ["|Strictly confidential|", "|Page 1|", heading, &first, heading, &second, heading, third];
         vec![(["team.pdf".to_owned()].into(), walk.map(str::to_owned).to_vec())]
     };
     index(1, "The names");
     assert_eq!(notes(), expected("The names"), "a file that is not in the index is left out");
-    assert_eq!((notes(), walked.get()), (expected("The names"), 6));
+    assert_eq!((notes(), walked.get()), (expected("The names"), 8));
     index(1, "The names and the birthdays");
     assert_eq!(notes(), expected("The names and the birthdays"), "a better reader finds more in the same file");
     index(2, "The birthdays");
@@ -893,6 +933,19 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
     };
     t.store.file_notes(&[uuid7(1)].into(), add).unwrap();
     assert_eq!(notes(), expected("The passports"), "notes on the text before are not those of the text now");
+
+    index(4, "The rates");
+    let read_again = std::cell::Cell::new(false);
+    let add = |all: &mut Vec<String>, _: &str, text: &str, _: &str| {
+        all.push(text.to_owned());
+        if !read_again.replace(true) {
+            index(5, "The names");
+        }
+    };
+    let kotev_store::NotedFile { sha256, notes, .. } =
+        t.store.file_notes(&[uuid7(1)].into(), add).unwrap().remove(&uuid7(1)).unwrap();
+    assert_eq!(sha256, sha(4));
+    assert!(notes.contains(&"The rates".to_owned()), "the file changed during the walk: {notes:?}");
 }
 
 #[test]

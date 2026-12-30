@@ -103,7 +103,9 @@ fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cu
     };
     let joined = "Page 3 of the team list P<NGAOKAFOR<<CHIDI<<<<<<<< A012345678NGA";
     assert_eq!(found("", joined), [PrivacyFlag::IdentityDocument]);
-    assert_eq!(found("this paper is strictly", "confidential and stays here"), [PrivacyFlag::Confidential]);
+    for before in ["this paper is strictly", "this paper is strictly\n"] {
+        assert_eq!(found(before, "confidential and stays here"), [PrivacyFlag::Confidential], "{before:?}");
+    }
     assert_eq!(found("Delta Pipeline Services", "© 2021 Shell Petroleum"), [PrivacyFlag::PastClientMaterial]);
     assert_eq!(found("The team. P<NGAOKAFOR", "<<CHIDI<<<<<<<< A012345678NGA"), [PrivacyFlag::IdentityDocument]);
     let far = format!("in the trial of {} and 3 << 5", "the new valve ".repeat(3));
@@ -113,17 +115,20 @@ fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cu
 /// A long paragraph is cut wherever a passage is full, also between a notice and the name of its owner.
 #[test]
 fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
-    let found = |text: &str| {
+    let found_under = |heading: &str, text: &str| {
         let page = ParsedPage { number: PageNo::MIN, text: text.to_owned(), heading_path: Vec::new(), ocr_used: false };
         let doc = ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new() };
-        let passages: Vec<String> = chunk_document(&doc).into_iter().map(|chunk| chunk.text).collect();
+        let passages = chunk_document(&doc);
         let mut notes = FileNotes::default();
         for (at, passage) in passages.iter().enumerate() {
-            let before = at.checked_sub(1).map_or("", |at| passages[at].as_str());
-            notes.add(before, passage, passages.get(at + 1).map_or("", String::as_str));
+            let cut_off = at.checked_sub(1).map(|at| &passages[at]).filter(|before| before.goes_on);
+            let after = passages.get(at + 1).filter(|_| passage.goes_on);
+            let before = format!("{heading}\n{}", cut_off.map_or("", |before| &before.text));
+            notes.add(&before, &passage.text, after.map_or("", |after| &after.text));
         }
         (passages.len(), notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>())
     };
+    let found = |text: &str| found_under("", text);
     let theirs = vec![PrivacyFlag::PastClientMaterial];
     // Wherever the cut falls: in the notice, or before the name.
     for length in 1_176..1_199 {
@@ -160,6 +165,14 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
         ("All rights", "reserved by Shell Petroleum. Delta Pipeline Services keeps the records"),
     ] {
         assert_eq!(found(&format!("{} {rest}", filled(begun))), (2, theirs.clone()), "{begun}");
+    }
+    // The next passage is a paragraph of its own, and a heading is no part of the notice below it.
+    let next_paragraph = format!("{}\n\nDelta Pipeline Services prepared this method.", filled("© 2024"));
+    assert_eq!(found(&next_paragraph), (2, theirs.clone()));
+    for (begun, rest) in [("All rights", "reserved by Shell Petroleum"), ("All rights reserved by", "Shell Petroleum")]
+    {
+        let text = format!("{} {rest}", filled(begun));
+        assert_eq!(found_under("Delta Pipeline Services", &text), (2, theirs.clone()), "{begun}");
     }
 }
 

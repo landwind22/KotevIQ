@@ -142,6 +142,7 @@ fn scripted_views() -> Vec<(&'static str, String)> {
             page: Some(PageNo::MIN),
             heading_path: &["Safety Certification".to_owned()],
             text: "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
+            goes_on: false,
             embedding: None,
         }],
     )
@@ -452,6 +453,7 @@ fn c_19_heritage_search_strips_paths_and_returns_fts_hits() {
             page: Some(PageNo::MIN),
             heading_path: &[],
             text: "Renewed ISO 45001 certificate valid for onshore gas pipeline works.",
+            goes_on: false,
             embedding: None,
         }],
     )

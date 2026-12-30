@@ -162,6 +162,7 @@ struct OwnedChunk {
     page: Option<PageNo>,
     heading_path: Vec<String>,
     text: String,
+    goes_on: bool,
     embedding: Option<Vec<f32>>,
 }
 
@@ -315,6 +316,7 @@ impl FolderIndexer<'_> {
                         page: c.page,
                         heading_path: &c.heading_path,
                         text: &c.text,
+                        goes_on: c.goes_on,
                         embedding: c.embedding.as_deref(),
                     })
                     .collect()
@@ -435,6 +437,7 @@ impl FolderIndexer<'_> {
                 page: Some(chunk.page),
                 heading_path: chunk.heading_path,
                 text: chunk.text,
+                goes_on: chunk.goes_on,
                 embedding,
             })
             .collect();

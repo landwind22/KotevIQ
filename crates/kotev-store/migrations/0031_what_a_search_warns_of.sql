@@ -6,6 +6,9 @@ ALTER TABLE organisation_names ADD COLUMN clients TEXT NOT NULL DEFAULT '[]';   
 UPDATE source_file SET privacy_flags = NULL;
 -- Another number each time that the file is read, because a better reader finds other text in the same bytes.
 ALTER TABLE source_file ADD COLUMN text_no INTEGER NOT NULL DEFAULT 0;
+-- Whether the passage was cut inside a paragraph that the next one goes on with. An older passage says no: a notice without
+-- its owner then counts as one of somebody else.
+ALTER TABLE chunk ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0 CHECK (goes_on IN (0,1));
 
 -- The offers whose file the Bid Manager's PC holds back. The Authority gets their IDs and no words of them.
 ALTER TABLE offered_passages ADD COLUMN held TEXT NOT NULL DEFAULT '[]';                      -- JSON array

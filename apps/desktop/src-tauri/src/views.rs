@@ -1484,6 +1484,8 @@ impl App {
         let (_, state) = self.tender(input.tender_id)?;
         let (section, req) = self.answerable(&state, key_id, input.req_id)?;
         let version = section.versions.last().ok_or(NOT_ALLOWED)?;
+        // Until the evidence is written, nobody can hold the file back.
+        let turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_file_held(&input.content_hash)? {
             return Err(CommandError::new(ErrorCode::HeldBack));
         }
@@ -1508,6 +1510,7 @@ impl App {
         let entry = kotev_domain::event::ManifestEntry { req_id: input.req_id, status: next_status, evidence };
         let manifest = kotev_domain::event::ManifestPublished { version_id: version.version_id, entries: vec![entry] };
         self.execute(input.tender_id, EventBody::ManifestPublished(manifest))?;
+        drop(turn);
         if valid_new {
             for item in state.missing_items.values() {
                 if item.req_id == input.req_id && item.status.is_open() {

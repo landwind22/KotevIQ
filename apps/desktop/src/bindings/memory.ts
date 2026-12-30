@@ -1465,18 +1465,32 @@ function saysName(words: readonly string[], name: string): boolean {
       if (!left.startsWith(word)) return false;
       left = left.slice(word.length);
     }
-    return left === "" && (key.endsWith("'") || end - start !== 2 || !first.endsWith("'"));
+    return left === "" && (key.endsWith("'") || !first.endsWith("'"));
   });
+}
+
+/** Small words that an abbreviation can leave out, as `kotev_domain::names` has them. */
+const PARTICLES = new Set("a au aux de des du en for in la le les on pour".split(" "));
+
+/** Whether these letters are the first ones of the words, with or without the small words and the legal ending. */
+function areInitials(letters: string, words: readonly string[]): boolean {
+  const [word, ...rest] = words;
+  if (word === undefined) return letters === "";
+  if (letters.startsWith(word.charAt(0)) && areInitials(letters.slice(1), rest)) return true;
+  return (PARTICLES.has(word) || LEGAL_ENDINGS.has(word)) && areInitials(letters, rest);
+}
+
+function isShortFor(short: string, name: string): boolean {
+  const letters = nameKey(short)?.replace("'", "") ?? "";
+  const words = nameWords(plainText(name));
+  return letters.length > 1 && words.length <= 16 && areInitials(letters, words);
 }
 
 /** The other clients that a text names. The buyer of the tender and its short forms are not looked for. */
 function clientsIn(world: MemoryWorld, text: string): string[] {
-  const buyer = nameWords(plainText(world.desk.tender.buyer ?? ""));
-  const initials = (words: readonly string[]) => words.map((word) => word[0]).join("");
-  const isBuyer = (name: string) =>
-    saysName(buyer, name) ||
-    nameKey(name) === initials(buyer) ||
-    initials(nameWords(plainText(name))) === buyer.join("");
+  const buyer = world.desk.tender.buyer ?? "";
+  const buyerWords = nameWords(plainText(buyer));
+  const isBuyer = (name: string) => saysName(buyerWords, name) || isShortFor(name, buyer) || isShortFor(buyer, name);
   const words = textWords(text);
   const entered = world.clientNames ?? [];
   // "Loreal" and "L'Oréal" can both be on the list, and every text has the first of them.

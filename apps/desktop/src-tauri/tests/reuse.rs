@@ -5,8 +5,10 @@
 mod common;
 
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use common::{Pc, Team, gate, hse_section, index_files, offer, open_tender};
+use common::{NextTime, Pc, Team, gate, hse_section, index_files, offer, open_tender, started_with};
 use kotev_desktop::ErrorCode;
 use kotev_desktop::offers::Withheld;
 use kotev_desktop::reminders::Addresses;
@@ -14,8 +16,8 @@ use kotev_desktop::reuse::Warnings;
 use kotev_desktop::views::{AttachEvidenceInput, HeritageHitView};
 use kotev_domain::ids::WorkpackId;
 use kotev_domain::tender::EvidenceForm;
-use kotev_store::{NewChunk, SourceFile};
-use kotev_testkit::fixtures::{id, sha, ts};
+use kotev_store::{NewChunk, Offer, OfferList, SourceFile};
+use kotev_testkit::fixtures::{id, sha, text, ts};
 
 fn past_bids(team: &Team, pc: &Pc, files: &[(&str, &str)]) {
     index_files(pc, &team.root.path().join("past-bids"), files);
@@ -253,7 +255,7 @@ fn fr_16_a_contract_in_a_zip_file_is_material_of_a_client() {
             margins: "",
         };
         let [plan, inside] = ["Plan.docx", inside].map(|name| [name.to_owned()]);
-        let passage = |heading_path, text| NewChunk { page: None, heading_path, text, embedding: None };
+        let passage = |heading_path, text| NewChunk { page: None, heading_path, text, goes_on: false, embedding: None };
         let passages = [passage(&plan, "Hot work permits."), passage(&inside, "The rates of the yard.")];
         team.hse_lead.app().index_local_file(&file, &passages).unwrap();
         warned(&hit(&team.hse_lead, wp, "hot work permits", "2024.zip"))
@@ -314,8 +316,75 @@ fn fr_16_an_offer_that_is_taken_back_is_looked_at_once_more() {
     let offer_id = bid_manager.offers(wp).unwrap().offers[0].offer_id;
     past_bids(&team, &team.bid_manager, &[("scan.txt", words), ("Contract with the yard.txt", words)]);
     bid_manager.withdraw_offer(wp, offer_id).unwrap();
-    let kept = team.bid_manager.store().offers_for_tender(wp).unwrap().remove(0);
-    assert_eq!((kept.offers.len(), kept.held), (0, [offer_id].into()), "nobody allowed these words");
+    assert_eq!(bid_manager.offers(wp).unwrap().offers, []);
+    let told = || {
+        pass(&team.authority);
+        let list = team.authority.store().offers_for_tender(wp).unwrap().remove(0);
+        (list.offers.len(), list.held)
+    };
+    assert_eq!(told(), (0, [offer_id].into()), "nobody allowed these words");
+    // The Authority can have accepted a text from it. That one is free again with the file.
+    allow(&team.bid_manager, &hit(&team.bid_manager, wp, "ISO 45001 certificate", "scan.txt"));
+    assert_eq!(told(), (0, [].into()));
+    assert_eq!(bid_manager.offers(wp).unwrap().offers, []);
+}
+
+/// The same words stand in a second file that nobody holds back. The list has its hundred offers, and the Authority's PC
+/// takes no longer one.
+#[test]
+fn fr_16_an_offer_that_was_taken_back_is_offered_again_from_another_file_when_the_list_has_room() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let words = "ISO 45001 certificate of the yard.";
+    let (scan, copy) = (format!("{words}\u{c}The first scan."), format!("{words}\u{c}The second scan."));
+    past_bids(&team, &team.bid_manager, &[("scan.txt", &scan)]);
+    let req_id = gate(&team.hse_lead, hse_section());
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    let (bid_manager, store) = (team.bid_manager.app(), team.bid_manager.store());
+    let offer_id = bid_manager.offers(wp).unwrap().offers[0].offer_id;
+    let files = [("scan.txt", scan.as_str()), ("Contract with the yard.txt", &scan), ("copy.txt", &copy)];
+    past_bids(&team, &team.bid_manager, &files);
+    bid_manager.withdraw_offer(wp, offer_id).unwrap();
+    let mut list = store.offers_for_tender(wp).unwrap().remove(0);
+    let with_room = list.clone();
+    assert_eq!((list.offers.len(), list.offers[0].is_withdrawn), (1, true));
+    let other = |n: u64| Offer {
+        offer_id: id(8_000 + n),
+        is_withdrawn: false,
+        passage: text(&format!("Page {n}")),
+        ..with_room.offers[0].clone()
+    };
+    list.offers.extend((0..100).map(other));
+    list.written_at = ts("2027-06-01T00:00:00Z");
+    store.keep_offers(&list).unwrap();
+    let found = hit(&team.bid_manager, wp, "ISO 45001 certificate", "copy.txt");
+    let again = || bid_manager.offer_passage(wp, req_id, &found.content_hash, &found.passage_hash, None);
+    assert_eq!(again().unwrap_err().code, ErrorCode::Refused);
+
+    store.keep_offers(&OfferList { written_at: ts("2027-06-02T00:00:00Z"), ..with_room }).unwrap();
+    let offers = again().unwrap().offers;
+    let [offer] = offers.as_slice() else { panic!("{offers:?}") };
+    assert_eq!((offer.offer_id, &offer.note), (offer_id, &None), "the text that was accepted from it is free again");
+}
+
+/// A person holds the file back in the middle of an offer, after the file was looked at.
+#[test]
+fn fr_16_no_passage_is_offered_from_a_file_that_is_held_back_meanwhile() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.bid_manager, &[("Contract with the yard.txt", "ISO 45001 certificate of the yard.")]);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let found = hit(&team.bid_manager, wp, "ISO 45001 certificate", "Contract with the yard.txt");
+    allow(&team.bid_manager, &found);
+    team.bid_manager.app = None;
+    let clock = NextTime::at("2027-02-01T12:00:00Z");
+    let app = started_with(&team.bid_manager, &clock);
+    let (window, content) = (app.clone(), found.content_hash.clone());
+    clock.then(move || _ = window.allow_reuse(content, None).unwrap());
+    let refused = app.offer_passage(wp, req_id, &found.content_hash, &found.passage_hash, None);
+    assert!(clock.is_done());
+    assert_eq!(refused.unwrap_err().code, ErrorCode::HeldBack);
+    assert_eq!(app.offers(wp).unwrap().offers, []);
 }
 
 /// The list has room for so many offers that were taken back while their files were held back. None of them is dropped
@@ -327,13 +396,15 @@ fn fr_16_a_list_that_is_full_of_held_offers_refuses_to_take_one_more_back() {
     enter(&team, &[], &["Okpai Power"]);
     pass(&team.bid_manager);
     let mut list = store.offers_for_tender(wp).unwrap().remove(0);
-    list.held = (0..900).map(|n| id(7_000 + n)).collect();
+    let offered = list.offers[0].clone();
+    let withdrawn = (0..900).map(|n| Offer { offer_id: id(7_000 + n), is_withdrawn: true, ..offered.clone() });
+    list.offers.extend(withdrawn);
     list.written_at = ts("2027-06-01T00:00:00Z");
     store.keep_offers(&list).unwrap();
-    let offer_id = list.offers[0].offer_id;
+    let offer_id = offered.offer_id;
     assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap_err().code, ErrorCode::Refused);
     let kept = store.offers_for_tender(wp).unwrap().remove(0);
-    assert_eq!((kept.offers.len(), &kept.held), (1, &list.held));
+    assert_eq!((kept.offers.len(), kept.offers[0].is_withdrawn), (901, false));
     allow(&team.bid_manager, &hit(&team.bid_manager, wp, "ISO 45001 certificate", "plan.txt"));
     assert_eq!(bid_manager.withdraw_offer(wp, offer_id).unwrap().offers, [], "an allowed one leaves nothing behind");
 }
@@ -360,6 +431,41 @@ fn fr_16_a_file_that_is_held_back_is_no_evidence() {
     assert_eq!(attach().unwrap_err().code, ErrorCode::HeldBack);
     allow(&team.hse_lead, &found);
     attach().unwrap();
+}
+
+/// A person holds the file back in the middle of the attachment. The answer comes once the evidence is in the tender, and
+/// not between the look at the file and the attachment.
+#[test]
+fn fr_16_a_file_is_held_back_before_or_after_it_becomes_evidence_and_not_meanwhile() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    past_bids(&team, &team.hse_lead, &[("team.txt", "ISO 45001 lead auditor. Passport No.: A01234567")]);
+    team.hse_lead.app().set_section_publishable_view(wp, hse_section(), true).unwrap();
+    let found = hit(&team.hse_lead, wp, "ISO 45001", "team.txt");
+    allow(&team.hse_lead, &found);
+    let input = AttachEvidenceInput {
+        tender_id: wp,
+        req_id: gate(&team.hse_lead, hse_section()),
+        content_hash: found.content_hash.clone(),
+        form: EvidenceForm::WholeFile,
+        doc_date: None,
+        expires_on: None,
+    };
+    team.hse_lead.app = None;
+    let clock = NextTime::at("2027-02-01T12:00:00Z");
+    let lead = started_with(&team.hse_lead, &clock);
+    let (tell, held) = mpsc::channel();
+    let (hand_out, later) = mpsc::channel();
+    let window = lead.clone();
+    clock.then(move || {
+        std::thread::spawn(move || tell.send(window.allow_reuse(found.content_hash, None).map(drop)));
+        let at_once = held.recv_timeout(Duration::from_secs(1)).ok();
+        hand_out.send((at_once, held)).unwrap();
+    });
+    lead.attach_evidence(input).unwrap();
+    let (at_once, held) = later.recv().unwrap();
+    assert_eq!(at_once, None);
+    held.recv().unwrap().unwrap();
 }
 
 /// Whoever attaches a list of references means to show the clients on it. No suggestion is drafted from it before.

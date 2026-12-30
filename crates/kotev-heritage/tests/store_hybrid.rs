@@ -48,18 +48,21 @@ fn uc_04_hybrid_search_runs_over_the_real_1024_dim_cosine_store_and_fuses_keywor
             page: Some(PageNo::MIN),
             heading_path: &headings,
             text: "ISO 14001 environmental certificate for waste management",
+            goes_on: false,
             embedding: Some(&v0),
         },
         NewChunk {
             page: Some(PageNo::MIN),
             heading_path: &headings,
             text: "ISO 45001 occupational health and safety accreditation",
+            goes_on: false,
             embedding: Some(&v1),
         },
         NewChunk {
             page: Some(PageNo::MIN),
             heading_path: &headings,
             text: "Audited financial statements for three consecutive fiscal years",
+            goes_on: false,
             embedding: Some(&v2),
         },
     ];
@@ -167,7 +170,13 @@ fn live_bge_m3_end_to_end_semantic_and_multilingual_hybrid_search() {
     let chunks: Vec<NewChunk<'_>> = texts
         .iter()
         .zip(&embeddings)
-        .map(|(text, emb)| NewChunk { page: Some(PageNo::MIN), heading_path: &headings, text, embedding: Some(emb) })
+        .map(|(text, emb)| NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &headings,
+            text,
+            goes_on: false,
+            embedding: Some(emb),
+        })
         .collect();
     let file = SourceFile {
         file_id: uuid7(811),

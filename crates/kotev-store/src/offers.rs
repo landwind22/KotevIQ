@@ -33,6 +33,10 @@ pub struct Offer {
     /// Its file is held back since it was offered, so it stays on the PC that offers it (ADR-0092).
     #[serde(default)]
     pub is_held: bool,
+    /// Taken back while its file was held back. It stays on the PC that offered it until a person allows the file, because
+    /// the Authority can have accepted a text from it before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_withdrawn: bool,
     /// The other clients that the passage names, as the Bid Manager was told when they allowed it. The Authority's PC
     /// can know of another one.
     #[serde(default)]
@@ -50,7 +54,7 @@ pub struct NameSearch {
     pub is_named: bool,
 }
 
-/// Everything that one PC offers for one tender. A withdrawn passage is no longer in it.
+/// Everything that one PC offers for one tender.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferList {
     pub tender_id: WorkpackId,
@@ -62,8 +66,8 @@ pub struct OfferList {
     pub sent_to: Option<DeviceId>,
     pub offers: Vec<Offer>,
     /// The offers that the Authority gets no word of, because their file is held back since, or was when they were taken
-    /// back. A text that was accepted from one of them is held back too. On the PC that offers them, only those that
-    /// were taken back: `offers` has the others.
+    /// back. A text that was accepted from one of them is held back too. Empty on the PC that offers them, where `offers`
+    /// has them all.
     pub held: BTreeSet<Uuid7>,
 }
 

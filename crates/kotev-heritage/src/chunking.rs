@@ -13,6 +13,8 @@ pub struct Chunk {
     pub heading_path: Vec<String>,
     /// Paragraphs with their whitespace collapsed, separated by line breaks.
     pub text: String,
+    /// The text is a part of a paragraph that is longer than a chunk, and the next chunk has the next part.
+    pub goes_on: bool,
 }
 
 /// Chunks every page. Empty pages give no chunk.
@@ -23,11 +25,12 @@ pub fn chunk_document(doc: &ParsedDocument) -> Vec<Chunk> {
         for paragraph in paragraphs(&page.text) {
             packer.add(&paragraph);
         }
-        packer.flush();
-        chunks.extend(packer.done.into_iter().map(|text| Chunk {
+        packer.flush(false);
+        chunks.extend(packer.done.into_iter().map(|(text, goes_on)| Chunk {
             page: page.number,
             heading_path: page.heading_path.clone(),
             text,
+            goes_on,
         }));
     }
     chunks
@@ -49,16 +52,9 @@ fn paragraphs(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether `next` can go on with the paragraph that `passage` ends in. Only a paragraph that is longer than a passage is
-/// cut, and each of its parts is a passage of its own.
-pub(crate) fn goes_on(passage: &str, next: &str) -> bool {
-    let word = next.split(' ').next().unwrap_or(next);
-    let is_cut = passage.chars().count() + 1 + word.chars().count() > MAX_CHUNK_CHARS;
-    is_cut && !word.is_empty() && !passage.contains('\n')
-}
-
 struct Packer {
-    done: Vec<String>,
+    /// Each with whether its paragraph goes on in the next one.
+    done: Vec<(String, bool)>,
     open: String,
 }
 
@@ -66,13 +62,13 @@ impl Packer {
     fn add(&mut self, paragraph: &str) {
         let len = paragraph.chars().count();
         if len > MAX_CHUNK_CHARS {
-            self.flush();
+            self.flush(false);
             for word in paragraph.split(' ') {
                 self.add_word(word);
             }
-            self.flush();
+            self.flush(false);
         } else if self.open.chars().count() + 1 + len > MAX_CHUNK_CHARS {
-            self.flush();
+            self.flush(false);
             self.open.push_str(paragraph);
         } else {
             if !self.open.is_empty() {
@@ -86,7 +82,7 @@ impl Packer {
         let chars: Vec<char> = word.chars().collect();
         for piece in chars.chunks(MAX_CHUNK_CHARS) {
             if self.open.chars().count() + 1 + piece.len() > MAX_CHUNK_CHARS {
-                self.flush();
+                self.flush(true);
             }
             if !self.open.is_empty() {
                 self.open.push(' ');
@@ -95,9 +91,9 @@ impl Packer {
         }
     }
 
-    fn flush(&mut self) {
+    fn flush(&mut self, goes_on: bool) {
         if !self.open.is_empty() {
-            self.done.push(std::mem::take(&mut self.open));
+            self.done.push((std::mem::take(&mut self.open), goes_on));
         }
     }
 }

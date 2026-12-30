@@ -25,7 +25,6 @@ use std::collections::BTreeSet;
 use kotev_domain::names::OrganisationNames;
 use serde::{Deserialize, Serialize};
 
-use crate::chunking::goes_on;
 use crate::ranking::{DocType, Ownership};
 use crate::text::{has_any, has_phrase, words};
 
@@ -192,8 +191,9 @@ impl FileNotes {
     const MOST_BYTES: usize = 128 * 1024;
 
     /// Takes in one passage, header, footer or heading. `before` holds the headings of a passage, which can say whose
-    /// details it gives, and then the last words of the passage that comes first, where a phrase can begin. `after` is the
-    /// passage that comes next, where the owner of a notice can stand.
+    /// details it gives, and the words before it, where a phrase can begin. Its last line is empty unless the passage goes
+    /// on with a paragraph that was cut there. `after` is empty unless the paragraph goes on there, where the owner of a
+    /// notice can stand.
     pub fn add(&mut self, before: &str, text: &str, after: &str) {
         let mut w = words(before);
         w.extend(words(text));
@@ -203,20 +203,24 @@ impl FileNotes {
             (PrivacyFlag::Confidential, has_any(&w, CONFIDENTIAL)),
         ];
         self.flags.extend(rules.into_iter().filter(|(_, hit)| *hit).map(|(flag, _)| flag));
-        if text.contains('©') || has_notice(&w) {
+        // A heading or another paragraph says nothing about whose a notice is.
+        let cut_off = before.rsplit('\n').next().unwrap_or_default();
+        let mut paragraph = words(cut_off);
+        paragraph.extend(words(text));
+        if text.contains('©') || has_notice(&paragraph) {
             let mut is_whole = false;
             for line in text.lines().filter(|line| line.contains('©') || has_notice(&words(line))) {
                 is_whole = true;
                 // A long paragraph is cut wherever the passage is full: "All rights reserved by", and then the name.
-                if goes_on(text, after) && waits_for_its_owner(line, after) {
+                if !after.is_empty() && waits_for_its_owner(line, after) {
                     self.keep_notice(&format!("{line} {}", first_words(after)));
                 } else {
                     self.keep_notice(line);
                 }
             }
             // Begun at the end of the passage before. The name stands close to the phrase, on either side of it.
-            if !is_whole && !has_notice(&words(before)) {
-                let near: Vec<&str> = before.split_whitespace().rev().take(12).collect();
+            if !is_whole && !has_notice(&words(cut_off)) {
+                let near: Vec<&str> = cut_off.split_whitespace().rev().take(12).collect();
                 let begun = near.into_iter().rev().collect::<Vec<_>>().join(" ");
                 self.keep_notice(&format!("{begun} {}", first_words(text)));
             }

@@ -38,6 +38,7 @@ fn an_01_to_an_20_full_analytics_and_decision_support_pipeline() {
             page: Some(PageNo::MIN),
             heading_path: &["HSE".to_owned()],
             text: "ISO 45001 certificate valid for onshore pipeline EPC operations.",
+            goes_on: false,
             embedding: None,
         }],
     )

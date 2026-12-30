@@ -59,6 +59,8 @@ pub struct NewChunk<'a> {
     /// The headings above the chunk, outermost first.
     pub heading_path: &'a [String],
     pub text: &'a str,
+    /// The text is a part of a paragraph, and the next chunk has the next part.
+    pub goes_on: bool,
     /// `EMBEDDING_DIM` finite values, or `None` to index the chunk for keywords only.
     pub embedding: Option<&'a [f32]>,
 }
@@ -281,9 +283,10 @@ pub struct NotedFile<T> {
 }
 
 impl Store {
-    /// What `add` gathers from the text of each of `files`: its page headers and footers, its headings and its
-    /// passages, each between its headings with the last words of the passage before it and the passage after it. It is kept
-    /// until the file is read again, because a search asks for whole files. A file that is not in the index is left out.
+    /// What `add` gathers from the text of each of `files`: its page headers and footers, its headings and its passages.
+    /// Before a passage stand its headings and the last words of the passage before it, with a line break behind them when
+    /// a new paragraph begins. After it stands the next passage when its paragraph goes on there. The result is kept until
+    /// the file is read again, because a search asks for whole files. A file that is not in the index is left out.
     pub fn file_notes<T: Default + Serialize + DeserializeOwned>(
         &self,
         files: &BTreeSet<Uuid7>,
@@ -292,13 +295,15 @@ impl Store {
         let read = || db("read the notes on a file");
         let (mut notes, mut made) = (BTreeMap::new(), Vec::new());
         self.with_read_conn(|conn| {
+            // One state of the index for all reads. A file can be read anew between two of them.
+            let conn = conn.unchecked_transaction().map_err(read())?;
             let mut about = conn
                 .prepare_cached(
                     "SELECT privacy_flags, margins, sha256, path, text_no FROM source_file WHERE file_id = ?1",
                 )
                 .map_err(read())?;
             let mut passages = conn
-                .prepare_cached("SELECT text, heading_path FROM chunk WHERE file_id = ?1 ORDER BY chunk_rowid")
+                .prepare_cached("SELECT text, heading_path, goes_on FROM chunk WHERE file_id = ?1 ORDER BY chunk_rowid")
                 .map_err(read())?;
             let mut documents = conn
                 .prepare_cached("SELECT DISTINCT json_extract(heading_path, '$[0]') FROM chunk WHERE file_id = ?1")
@@ -327,17 +332,24 @@ impl Store {
                 let mut rows = passages.query([&id]).map_err(read())?;
                 let mut read_next = || {
                     let row = rows.next().map_err(read())?;
-                    row.map(|row| Ok((row.get::<_, String>(0).map_err(read())?, headings(row, 1)?))).transpose()
+                    let passage = |row: &Row<'_>| {
+                        let (text, goes_on): (String, bool) =
+                            row.get(0).and_then(|text| Ok((text, row.get(2)?))).map_err(read())?;
+                        Ok((text, headings(row, 1)?, goes_on))
+                    };
+                    row.map(passage).transpose()
                 };
-                let (mut before, mut next) = (String::new(), read_next()?);
-                while let Some((text, mut context)) = next {
+                let (mut before, mut was_cut, mut next) = (String::new(), false, read_next()?);
+                while let Some((text, mut context, goes_on)) = next {
                     next = read_next()?;
                     for heading in &context {
                         add(&mut note, "", heading, "");
                     }
-                    context.push(last_words(&before).to_owned());
-                    add(&mut note, &context.join("\n"), &text, next.as_ref().map_or("", |(text, _)| text));
-                    before = text;
+                    let end = if was_cut || before.is_empty() { "" } else { "\n" };
+                    context.push(format!("{}{end}", last_words(&before)));
+                    let after = next.as_ref().filter(|_| goes_on).map_or("", |(text, ..)| text);
+                    add(&mut note, &context.join("\n"), &text, after);
+                    (before, was_cut) = (text, goes_on);
                 }
                 made.push((id, text_no, serde_json::to_string(&note).map_err(|_| encoding_error())?));
                 notes.insert(*file_id, NotedFile { names, sha256, notes: note });
@@ -473,8 +485,8 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
     for chunk in chunks {
         let headings = serde_json::to_string(chunk.heading_path).map_err(|_| encoding_error())?;
         tx.execute(
-            "INSERT INTO chunk (file_id, page, heading_path, text) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![file_id, chunk.page.map(PageNo::get), headings, chunk.text],
+            "INSERT INTO chunk (file_id, page, heading_path, text, goes_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![file_id, chunk.page.map(PageNo::get), headings, chunk.text, chunk.goes_on],
         )
         .map_err(db("index a chunk"))?;
         let rowid = tx.last_insert_rowid();

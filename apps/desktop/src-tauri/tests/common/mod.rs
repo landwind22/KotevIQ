@@ -553,7 +553,8 @@ pub fn indexed_certificate(pc: &Pc) -> NonEmptyText {
         modified_at: ts("2027-02-01T08:00:00Z"),
         margins: "",
     };
-    let passage = NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "ISO 45001", embedding: None };
+    let passage =
+        NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "ISO 45001", goes_on: false, embedding: None };
     pc.app().index_local_file(&file, &[passage]).unwrap();
     NonEmptyText::new(&id::<Uuid7>(990).to_string()).unwrap()
 }

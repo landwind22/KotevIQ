@@ -122,6 +122,43 @@ describe("A file that a search holds back", () => {
     expect(past.getByRole("button", { name: `Hold it back again: ${PASSPORTS}` })).toBeTruthy();
   });
 
+  it("fr_16_two_decisions_on_one_file_are_taken_one_after_the_other_as_the_person_saw_them", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    const first = Object.values(world.heritageCorpus)
+      .flat()
+      .find((hit) => hit.title === PASSPORTS);
+    if (!first) throw new Error("fixture changed");
+    const SECOND = `${PASSPORTS}, page 2`;
+    world.heritageCorpus.legal_hr_national_content.push({ ...first, hit_id: ids.req.ltiStats, title: SECOND });
+    const sent: unknown[] = [];
+    let arrive = () => {};
+    const late = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    await renderApp({
+      path: OPS,
+      world,
+      around: (transport) => async (command, args) => {
+        if (command === "allow_reuse") {
+          sent.push(args?.isAllowed);
+          if (sent.length === 1) await late;
+        }
+        return transport(command, args);
+      },
+    });
+    const past = await search(user, "passport");
+    for (const title of [PASSPORTS, SECOND]) {
+      await user.click(past.getByRole("button", { name: `Allow this file: ${title}` }));
+    }
+    expect(sent).toEqual([true]);
+    arrive();
+    await waitFor(() => expect(sent).toEqual([true, true]));
+    for (const title of [PASSPORTS, SECOND]) {
+      expect(await past.findByRole("button", { name: `Hold it back again: ${title}` })).toBeTruthy();
+    }
+  });
+
   it("fr_16_the_sample_core_tells_a_client_from_french_words_and_from_its_other_spellings", async () => {
     const world = asAuthority(sampleWorld());
     const api = createApi(memoryCore(world).transport);
@@ -137,12 +174,23 @@ describe("A file that a search holds back", () => {
       expect(await named(words, "D'Avis")).toEqual([["D'Avis"], true]);
     }
     expect(await named("Le certificat d'Avis est bon.", "Avis")).toEqual([["Avis"], true]);
+    expect(await named("Le justificatif d'une construction.", "Dune Construction")).toEqual([[], false]);
     expect(await named("Hot work for L'Oréal.", "Loreal", "L'Oreal")).toEqual([["Loreal"], true]);
     expect(await named("Hot work for Okpai Power Ltd.", "Okpai Power Ltd")).toEqual([["Okpai Power Ltd"], true]);
     const { content_hash, flags, other_clients } = hit;
     const contentHash = Sha256Hex.parse(content_hash);
     await api.allowReuse({ contentHash, flags, clients: other_clients, isAllowed: true });
     expect(await named("Hot work for Okpai Power Ltd.", "Okpai Power")).toEqual([["Okpai Power Ltd"], false]);
+
+    for (const [buyer, short] of [
+      ["National Energy Authority Ltd", "NEA"],
+      ["Direction générale des impôts", "DGI"],
+      ["NEA", "National Energy Authority Ltd"],
+    ] as const) {
+      world.desk.tender.buyer = buyer;
+      expect(await named(`Our work for ${short}.`, short)).toEqual([[], false]);
+      expect(await named("Our work for NEB.", "NEB")).toEqual([["NEB"], true]);
+    }
   });
 
   it("fr_13_a_passage_whose_validity_has_ended_says_so", async () => {

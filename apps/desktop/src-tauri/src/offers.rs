@@ -39,6 +39,7 @@ const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
+const HELD_BACK: CommandError = CommandError::new(ErrorCode::HeldBack);
 const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
 
 const OFFERS_PREFIX: &str = "offers-";
@@ -129,15 +130,43 @@ pub enum Withheld {
 struct Listed<O> {
     offers: Vec<O>,
     /// The offers that stay behind, by ID, so that no text is released that was accepted from one of them. An offer that
-    /// was taken back while its file was held back stays here: nobody allowed its words.
+    /// was taken back while its file was held back stays here until a person allows its words.
     held: BTreeSet<Uuid7>,
 }
 
-impl Listed<Offer> {
-    fn of(kept: Option<OfferList>) -> Self {
-        let (offers, held) = kept.map_or_default(|list| (list.offers, list.held));
-        Self { offers, held }
+/// Adds `offer`, or puts it in the place of the one with the same words. Gives the one that changed.
+fn put_offer(
+    offers: &mut Vec<Offer>,
+    offer: Offer,
+    state: &TenderState,
+) -> Result<Option<(Uuid7, ReqId)>, CommandError> {
+    let is_same = |had: &&mut Offer| state.successor_of(had.req_id) == Ok(offer.req_id) && had.passage == offer.passage;
+    let is_full = offers.iter().filter(|offer| !offer.is_withdrawn).count() >= MAX_OFFERS;
+    let Some(had) = offers.iter_mut().find(is_same) else {
+        if is_full {
+            return Err(REFUSED);
+        }
+        let changed = (offer.offer_id, offer.req_id);
+        offers.push(offer);
+        return Ok(Some(changed));
+    };
+    let (offer_id, req_id) = (had.offer_id, had.req_id);
+    let now = if had.is_withdrawn {
+        if is_full {
+            return Err(REFUSED);
+        }
+        // The words come from a file that nobody holds back, so a text that was accepted from them is free.
+        Offer { offer_id, req_id, ..offer }
+    } else {
+        // The same press may come twice. Later the same words may come from a better document, or with a note.
+        let note = offer.note.or_else(|| had.note.clone());
+        Offer { offer_id, req_id, note, offered_at: had.offered_at, ..offer }
+    };
+    if *had == now {
+        return Ok(None);
     }
+    *had = now;
+    Ok(Some((offer_id, req_id)))
 }
 
 const fn searched(names: &SignedNames, is_named: bool) -> NameSearch {
@@ -269,9 +298,9 @@ impl App {
             return Err(if same.is_empty() { NOT_FOUND } else { REFUSED });
         }
         let Some(chunk) = own.find(|chunk| !is_held(chunk)) else {
-            return Err(CommandError::new(ErrorCode::HeldBack));
+            return Err(HELD_BACK);
         };
-        let offer = Offer {
+        let mut offer = Offer {
             offer_id: self.ids.next(),
             req_id,
             content: content.clone(),
@@ -283,28 +312,16 @@ impl App {
             note,
             offered_at: self.clock.now(),
             is_held: false,
+            is_withdrawn: false,
             told_clients: checks.get(&chunk.chunk_rowid).map_or_default(|check| check.warnings.clients.clone()),
         };
-        self.change_offers(tender_id, "PassageOffered", |Listed { offers, .. }| {
-            let is_same =
-                |had: &&mut Offer| state.successor_of(had.req_id) == Ok(offer.req_id) && had.passage == offer.passage;
-            if let Some(had) = offers.iter_mut().find(is_same) {
-                // The same press may come twice. Later the same words may come from a better document, or with a note.
-                let note = offer.note.or_else(|| had.note.clone());
-                let now =
-                    Offer { offer_id: had.offer_id, req_id: had.req_id, note, offered_at: had.offered_at, ..offer };
-                if *had == now {
-                    return Ok(None);
-                }
-                *had = now;
-                return Ok(Some((had.offer_id, had.req_id)));
+        self.change_offers(tender_id, "PassageOffered", |offers| {
+            // A person can have held the file back since it was checked above.
+            self.hold_offers(tender_id, std::slice::from_mut(&mut offer))?;
+            if offer.is_held {
+                return Err(HELD_BACK);
             }
-            if offers.len() >= MAX_OFFERS {
-                return Err(REFUSED);
-            }
-            let changed = (offer.offer_id, offer.req_id);
-            offers.push(offer);
-            Ok(Some(changed))
+            put_offer(offers, offer, &state)
         })?;
         self.offers(tender_id)
     }
@@ -314,15 +331,18 @@ impl App {
         if self.actor()?.role != Role::BidManager {
             return Err(NOT_ALLOWED);
         }
-        self.change_offers(tender_id, "OfferWithdrawn", |Listed { offers, held }| {
-            let Some(at) = offers.iter().position(|offer| offer.offer_id == offer_id) else { return Ok(None) };
-            // Its ID stays, because a text that was accepted from it still waits for a person to allow the file.
-            if offers[at].is_held && held.len() >= MAX_HELD - MAX_OFFERS {
+        self.change_offers(tender_id, "OfferWithdrawn", |offers| {
+            let is_it = |offer: &Offer| offer.offer_id == offer_id && !offer.is_withdrawn;
+            let Some(at) = offers.iter().position(is_it) else { return Ok(None) };
+            let req_id = offers[at].req_id;
+            if !offers[at].is_held {
+                offers.remove(at);
+            } else if offers.iter().filter(|offer| offer.is_withdrawn).count() < MAX_HELD - MAX_OFFERS {
+                offers[at].is_withdrawn = true;
+            } else {
                 return Err(REFUSED);
             }
-            let withdrawn = offers.remove(at);
-            held.extend(withdrawn.is_held.then_some(offer_id));
-            Ok(Some((offer_id, withdrawn.req_id)))
+            Ok(Some((offer_id, req_id)))
         })?;
         self.offers(tender_id)
     }
@@ -332,16 +352,16 @@ impl App {
         &self,
         tender_id: WorkpackId,
         event_type: &str,
-        change: impl FnOnce(&mut Listed<Offer>) -> Result<Option<(Uuid7, ReqId)>, CommandError>,
+        change: impl FnOnce(&mut Vec<Offer>) -> Result<Option<(Uuid7, ReqId)>, CommandError>,
     ) -> Result<(), CommandError> {
         let _turn = self.offer_list.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = self.own_offers(tender_id)?;
         let last = self.last_number(tender_id, kept.as_ref());
-        let mut listed = Listed::of(kept);
-        // A file can have got a warning since the last pass, and an offer that is taken back is not looked at again.
-        self.look_again(tender_id, &mut listed.offers)?;
-        let Some((offer_id, req_id)) = change(&mut listed)? else { return Ok(()) };
-        let next = self.next_list(tender_id, last, listed)?;
+        let mut offers = kept.map_or_default(|list| list.offers);
+        // A file can have got a warning since the last pass, and an offer that is taken back then stays behind.
+        self.look_again(tender_id, &mut offers)?;
+        let Some((offer_id, req_id)) = change(&mut offers)? else { return Ok(()) };
+        let next = self.next_list(tender_id, last, offers)?;
         if !self.store.change_offers(&next, self.change_entry(event_type, &format!("{req_id}/{offer_id}"))?)? {
             return Err(NOT_FOUND);
         }
@@ -361,13 +381,14 @@ impl App {
         &self,
         tender_id: WorkpackId,
         last: Option<UtcMillis>,
-        Listed { offers, held }: Listed<Offer>,
+        offers: Vec<Offer>,
     ) -> Result<OfferList, CommandError> {
         let actor = self.actor()?;
         let now = self.clock.now();
         let after = last.and_then(|at| UtcMillis::new(at.get().saturating_add(1)).ok());
         let written_at = after.map_or(now, |after| after.max(now));
         let (device_id, offered_by) = (actor.device_id, actor.key_id);
+        let held = BTreeSet::new();
         Ok(OfferList { tender_id, device_id, offered_by, written_at, sent_to: None, offers, held })
     }
 
@@ -390,7 +411,8 @@ impl App {
         lists.retain(|list| {
             bid_managers_pc(&directory, &withdrawn, list.device_id).is_some_and(|pc| pc.key_id == list.offered_by)
         });
-        Ok(lists.into_iter().flat_map(|list| list.offers.into_iter().map(move |o| (list.offered_by, o))).collect())
+        let offers = lists.into_iter().flat_map(|list| list.offers.into_iter().map(move |o| (list.offered_by, o)));
+        Ok(offers.filter(|(_, offer)| !offer.is_withdrawn).collect())
     }
 
     /// The offers that no draft may rest on.
@@ -533,7 +555,7 @@ impl App {
         let (_, state) = self.tender(list.tender_id)?;
         let key = self.current_content_key(list.tender_id, &state)?;
         let (here, offers): (Vec<_>, Vec<_>) = list.offers.iter().partition(|offer| offer.is_held);
-        let held = here.into_iter().map(|offer| offer.offer_id).chain(list.held.iter().copied()).collect();
+        let held = here.into_iter().map(|offer| offer.offer_id).collect();
         let plain = serde_json::to_vec(&Listed { offers, held }).map_err(|_| INVALID)?;
         let for_the_tender = seal_object_chunked(&plain, &key, self.entropy.as_ref())?.bytes;
         let OfferList { tender_id, device_id: signer_device_id, written_at, .. } = *list;
@@ -580,12 +602,12 @@ impl App {
             route.written_at == list.written_at && list.sent_to == authority && Some(route.sealed_for) == authority
         });
         let last = self.last_number(tender_id, kept.as_ref());
-        let mut listed = Listed::of(kept);
-        let is_changed = self.look_again(tender_id, &mut listed.offers)?;
+        let mut offers = kept.map_or_default(|list| list.offers);
+        let is_changed = self.look_again(tender_id, &mut offers)?;
         if is_current && !is_changed {
             return Ok(());
         }
-        let next = self.next_list(tender_id, last, listed)?;
+        let next = self.next_list(tender_id, last, offers)?;
         if is_changed {
             // Before the folder, which can be out of reach: the view says then that the Authority does not know yet.
             self.store.keep_offers(&next)?;
@@ -594,8 +616,10 @@ impl App {
     }
 
     /// Whether what this PC knows about the files of these offers has changed.
-    fn look_again(&self, tender_id: WorkpackId, offers: &mut [Offer]) -> Result<bool, CommandError> {
-        Ok(self.name_offers(offers)? | self.hold_offers(tender_id, offers)?)
+    fn look_again(&self, tender_id: WorkpackId, offers: &mut Vec<Offer>) -> Result<bool, CommandError> {
+        let is_changed = self.name_offers(offers)? | self.hold_offers(tender_id, offers)?;
+        offers.retain(|offer| offer.is_held || !offer.is_withdrawn);
+        Ok(is_changed)
     }
 
     /// The Authority can enter the names of the organisation, or correct them, after a passage was offered. Searches the
