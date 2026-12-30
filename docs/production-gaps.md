@@ -46,7 +46,6 @@ names the closed gaps.
 | G-19 | **One laptop of three is measured.** The 16 GB laptop wrote 5.43 tokens a second, below the estimate of 8 to 15. The 8 GB and 32 GB laptops are not measured | [AI risk manifest](../governance/ai_risk_manifest.yaml) | Engineering, with the laptops | All three are measured, and each supported size has a pinned model or a statement that it has none |
 | G-22 | **Accessibility is checked by tools only.** No test with a screen reader, in the Windows web view, or with text at 200% in the current layout is on record | [ADR-0059](adr/ADR-0059-the-window-reads-a-time-in-its-own-zone-asks-before-an-act-it-cannot-take-back-and-asks-the-core-before-every-screen.md) | Engineering | A person has finished the main tasks with NVDA on Windows, in English and in French |
 | G-23 | **A French window still shows some English**: details of alerts and win themes | [ADR-0064](adr/ADR-0064-rare-acts-name-people-and-files-shared-by-the-team-carry-a-signature.md) | Engineering | The core sends codes, and the window words them |
-| G-24 | **No user guide.** The runbooks cover setup, recovery and incidents, not a key holder's daily work | [Documentation index](README.md) | Engineering | A guide takes a new key holder through their first tender |
 | G-25 | **Nobody is named to read the nightly report.** The mutation tests and the fuzzing run each night, and open an issue when they find something ([ADR-0088](adr/ADR-0088-the-slow-tests-run-every-night-and-their-findings-open-an-issue.md)). The survivors that were known on the first day still need tests | `scripts/mutants-accepted.txt` | Owner names the person, engineering writes the tests | A named person gets the issue, and the list is empty |
 | G-26 | **One accepted vulnerability lacks approval.** The founders have not approved the statement on `pillow` | [VEX statements](security/vex/README.md) | Owner | Both founders have approved it |
 | G-35 | **The app does not quote a draft that is a Word or PDF file.** Beside a suggestion, the Authority reads the closest paragraph of a typed draft. For a file, the screen says that it cannot quote it, and the Authority has to open it | `passage` in `apps/desktop/src-tauri/src/lead_passage.rs` reads typed text and nothing else | Engineering | The worker reads such a draft, and the paragraph closest to the clause stands beside the suggestion |
@@ -79,9 +78,9 @@ network.
 | Interface | 573 passed, 0 failed |
 | Accuracy evaluation, last run on 27 December 2026 | **Fails**: G-05 |
 
-Tests that pass do not show that a person can do the work: Final Polish was always empty (G-02, closed since) while its
-tests passed. The requirements report counts a requirement as covered when a test names it, and many of those tests call the
-core directly.
+Tests that pass do not show that a person can do the work. Two features had passing tests and no way to reach them in the
+window (G-02 and ADR-0097, both closed). The requirements report counts a requirement as covered when a test names it, and
+many of those tests call the core directly.
 
 ## The order that saves the most time
 
@@ -101,6 +100,9 @@ cargo run -p kotev-eval -- --set full
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
+G-24 (there was no user guide) is closed by the [user guide](user-guide.md). Writing it showed that a Department Lead could
+not choose the folders of past bids, which
+[ADR-0097](adr/ADR-0097-each-key-holder-chooses-the-folders-of-past-bids-where-they-work.md) closes too.
 G-29 (a search by meaning was slow in a very large archive) is closed by
 [ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md),
 G-21 (a folder of past bids could not leave the list) and G-33 (the index kept the old text of a file that can no longer be

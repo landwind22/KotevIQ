@@ -1,7 +1,7 @@
 # KotevIQ documentation
 
-The documents are grouped by what you need from them. There is no tutorial yet, because the
-product cannot be installed and run end to end.
+The documents are grouped by what you need from them. If you work on bids with KotevIQ, begin with the
+[user guide](user-guide.md). There is no tutorial yet, because nobody can install a release.
 
 ## Explanation: how the system works and why
 
@@ -44,6 +44,7 @@ product cannot be installed and run end to end.
 
 ## How-to guides: runbooks
 
+- [How to take a tender from its documents to a finished bid](user-guide.md), the daily work of each role.
 - [How to verify a release](runbooks/verify-a-release.md) before you approve it.
 - [How to start an organisation](runbooks/start-an-organisation.md), on the first PC that runs KotevIQ.
 - [How to enrol a PC](runbooks/enrol-a-pc.md), so that it trusts the Authority's key.

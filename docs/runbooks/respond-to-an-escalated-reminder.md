@@ -7,12 +7,12 @@ anyway, and that the cause is fixed before the next reminder is due.
 The Authority performs these steps. Anyone with the Authority Desk open can read the escalation.
 
 **Status.** The reminder rows, the claim and the attempt log are built and tested end to end
-(ADR-0029). Each key holder saves their own alert addresses on **Alerts**. The Authority PC
+(ADR-0029). Each key holder saves their own alert addresses on **Alerts and reminders**. The Authority PC
 opens those addresses from the shared Work Pack folder and sends the external reminders
 (`n_01_the_authority_pc_sends_the_bid_manager_reminder_after_both_pcs_save_addresses`).
 A Bid Manager PC does not send a due email at its scheduled time
 (`standby_a_bid_manager_pc_does_not_send_a_due_email_at_its_scheduled_time`). The
-Authority names a second PC as the standby sender on **Alerts**
+Authority names a second PC as the standby sender on **Alerts and reminders**
 (`standby_the_authority_names_a_second_pc`). The named PC sends a due external
 reminder 15 minutes after its time when the Authority PC made no attempt
 (`standby_the_named_pc_sends_a_due_email_after_15_minutes_with_no_authority_attempt`).
@@ -22,8 +22,8 @@ The named PC stays silent when the Authority already tried
 On the production pass the named PC sends with the routes and addresses the
 Authority sealed to it
 (`standby_the_named_pc_sends_a_due_push_on_the_production_pass_after_15_minutes`).
-The delivery table on **Alerts** lists each attempt. The Authority saves reminder routes on
-**Alerts**. Saved routes take effect on the next window pass. Environment variables still
+The delivery table on **Alerts and reminders** lists each attempt. The Authority saves reminder routes on
+**Alerts and reminders**. Saved routes take effect on the next window pass. Environment variables still
 supply a route when nothing is saved. A due email, push or SMS reminder still escalates when
 the Authority PC has no route or no address for that recipient.
 
@@ -74,12 +74,12 @@ or Authority email address is saved, the escalation stays on the Authority Desk.
 
 ## Find the cause
 
-1. Open **Alerts** for the tender and read the delivery table. It shows each attempt's time,
+1. Open **Alerts and reminders** for the tender and read the delivery table. It shows each attempt's time,
    channel, recipient, outcome and error code. It never shows the message or the address. An
    attempt marked late was sent more than two minutes after its time, for example because the
    app was closed or the PC was asleep when the reminder came due.
 2. If no route was tried, a route or an address is missing. Ask the recipient to save their
-   address on **Alerts**. On the Authority PC, open **Alerts** and save the reminder routes.
+   address on **Alerts and reminders**. On the Authority PC, open **Alerts and reminders** and save the reminder routes.
    Use **Send a test email**, **Send a test push**, or **Send a test SMS** after the
    Authority has saved its own address
    (`n_01_the_authority_test_send_reaches_the_saved_push_route`). If no route is saved, the
