@@ -98,7 +98,8 @@ Do not use these steps for the Authority's PC. A PC without its local data canno
 3. On the Organisation screen, check that the old entry of the PC is marked as no longer used. With the hosted service,
    also ask the operator to take the old entry off every tender in the registry. The service keeps the sealed key of each
    PC that the registry lists.
-4. [Enrol the PC](enrol-a-pc.md) again.
+4. [Enrol the PC](enrol-a-pc.md) again. With the hosted service, ask the operator to add the new PC to the registry, and
+   to each tender that it needs, before its first sync. The service refuses every PC that the registry does not list.
 5. Sync the Authority's PC. It takes the sealed keys of the old entry out of the Work Pack.
 
 ## Delete the copies that KotevIQ cannot reach
@@ -109,12 +110,17 @@ Ask your IT team to delete these copies, or to say when each runs out by itself:
   OneDrive;
 - the tender's folder in backups of the shared folder, or of the hosted service's store. A hosted service that stores on Sia
   has no such folder: there it is each backup of `sia-index.sqlite` and of the bucket that was made before Sia let go of the
-  last sealed key of the tender, and the whole copy. When Sia does not answer, the service tries again later, and
-  `kotev_workpack_sia_pending_unpins` in its metrics counts what still waits. Every backup counts that was made before
-  this number was 0 after the deletion;
+  last sealed key of the tender, and the whole copy. First check that the service has no file of the tender under `keys`
+  any more, as above. Only then look at `kotev_workpack_sia_pending_unpins` in its metrics. It counts what still waits
+  because Sia did not answer. Every backup counts that was made before you saw a 0 there after that check. A 0 from before
+  the check says nothing, because a PC that was away can still have had its key there. When the number is missing, the
+  service could not count, so ask again;
 - each backup of a PC's `kotev.db`, the encrypted store of the app, and of the `kotev.db-wal` beside it, that was made
   before that PC deleted the tender. A PC that was away deletes it only at its next sync. One tender cannot be taken out of
-  the store, so delete the whole copy.
+  the store, so delete the whole copy;
+- each bid pack that somebody saved from the app, wherever they put it, and the backups of those places. It is an ordinary
+  file and nothing seals it. KotevIQ does not know where it is, and it never runs out by itself. If your organisation has
+  to keep the bid that it handed in, write down where the one copy is and until when it stays.
 
 Such a copy can hold a sealed key next to the encrypted files. Whoever also has a PC of the team from that time, or two
 sheets of the recovery kit, can open it

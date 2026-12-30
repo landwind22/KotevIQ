@@ -140,7 +140,8 @@ impl From<std::io::Error> for StoreError {
 /// Optional backend storage telemetry exposed on `/metrics`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StoreMetricsSnapshot {
-    pub pending_unpins: u64,
+    /// None when the index did not answer. Whoever reads 0 takes the last sealed key of a deleted tender for gone.
+    pub pending_unpins: Option<u64>,
     pub gc_drained_total: u64,
     pub tamper_detected_total: u64,
 }

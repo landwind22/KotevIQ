@@ -484,18 +484,22 @@ async fn healthz() -> StatusCode {
 }
 
 fn write_sia_metrics(out: &mut String, sia: crate::store::StoreMetricsSnapshot) {
+    out.push_str(
+        "# HELP kotev_workpack_sia_pending_unpins Queued Sia blob unpins awaiting retry.\n\
+         # TYPE kotev_workpack_sia_pending_unpins gauge\n",
+    );
+    if let Some(pending) = sia.pending_unpins {
+        let _ = writeln!(out, "kotev_workpack_sia_pending_unpins {pending}");
+    }
     let _ = write!(
         out,
-        "# HELP kotev_workpack_sia_pending_unpins Queued Sia blob unpins awaiting retry.\n\
-         # TYPE kotev_workpack_sia_pending_unpins gauge\n\
-         kotev_workpack_sia_pending_unpins {}\n\
-         # HELP kotev_workpack_sia_gc_drained Total queued Sia blob unpins drained by GC.\n\
+        "# HELP kotev_workpack_sia_gc_drained Total queued Sia blob unpins drained by GC.\n\
          # TYPE kotev_workpack_sia_gc_drained counter\n\
          kotev_workpack_sia_gc_drained_total {}\n\
          # HELP kotev_workpack_sia_tamper_detected Total ciphertext integrity mismatches detected on Sia download.\n\
          # TYPE kotev_workpack_sia_tamper_detected counter\n\
          kotev_workpack_sia_tamper_detected_total {}\n",
-        sia.pending_unpins, sia.gc_drained_total, sia.tamper_detected_total
+        sia.gc_drained_total, sia.tamper_detected_total
     );
 }
 

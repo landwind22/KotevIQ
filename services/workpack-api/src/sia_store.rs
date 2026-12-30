@@ -830,9 +830,8 @@ impl<C: SiaBlobClient> Store for SiaStore<C> {
     }
 
     fn metrics_snapshot(&self) -> Option<StoreMetricsSnapshot> {
-        let pending_unpins = u64::try_from(self.pending_unpins_count().unwrap_or(0)).unwrap_or(u64::MAX);
         Some(StoreMetricsSnapshot {
-            pending_unpins,
+            pending_unpins: self.pending_unpins_count().ok().and_then(|count| u64::try_from(count).ok()),
             gc_drained_total: self.gc_drained.load(Ordering::Relaxed),
             tamper_detected_total: self.tamper_detected.load(Ordering::Relaxed),
         })

@@ -322,6 +322,18 @@ fn adr_0056_missing_live_blob_in_sia_still_returns_not_found_error() {
     );
 }
 
+/// The operator takes a 0 for the end of the last sealed key of a deleted tender.
+#[test]
+fn adr_0086_a_queue_that_cannot_be_counted_is_not_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SiaStore::open(dir.path(), Arc::new(InMemorySiaClient::new(SiaConfig::default()))).unwrap();
+    let pending = || store.metrics_snapshot().unwrap().pending_unpins;
+    assert_eq!(pending(), Some(0));
+    let index = rusqlite::Connection::open(dir.path().join("sia-index.sqlite")).unwrap();
+    index.execute_batch("ALTER TABLE pending_unpins RENAME TO elsewhere").unwrap();
+    assert_eq!(pending(), None);
+}
+
 #[test]
 fn adr_0056_failed_set_aside_unpin_is_queued_in_sqlite_wal_and_reclaimed_after_restart() {
     let dir = tempfile::tempdir().unwrap();
