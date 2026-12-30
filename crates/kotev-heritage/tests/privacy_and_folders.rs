@@ -41,22 +41,20 @@ fn fr_16_directors_personal_details_need_both_a_director_and_a_personal_detail()
     assert_eq!(flags("The Managing Director approved the HSE plan.", DocType::Other), []);
     assert_eq!(flags("Engineer CV. Nationality: Nigerian.", DocType::Cv), []);
     let mut under_a_heading = FileNotes::default();
-    under_a_heading.add("Annex C\nOur shareholders", "", "Mr A. Bello, date of birth 1970-02-01", "");
+    under_a_heading.add("Annex C\nOur shareholders\n", "Mr A. Bello, date of birth 1970-02-01", "");
     assert_eq!(under_a_heading.flags(DocType::Other, &org()), [PrivacyFlag::DirectorPersonalDetails].into());
-    let after = |before: &str| {
-        let mut notes = FileNotes::default();
-        notes.add("HSE team", before, "Date of birth: 1970-02-01", "");
-        notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
-    };
-    assert_eq!(
-        after("The Managing Director approved the HSE plan.\n"),
-        [],
-        "another paragraph tells of another person"
-    );
-    for before in
-        ["Mr A. Bello, director since 2019.", "The team.\nOur directors\n", "Mr A. Bello, Managing Director\n"]
-    {
-        assert_eq!(after(before), [PrivacyFlag::DirectorPersonalDetails], "{before:?}");
+    for before in [
+        "Mr A. Bello, director since 2019.",
+        "Mr A. Bello is a director of the company.\n",
+        "Our directors\nName: A. Bello\n",
+    ] {
+        let mut in_two_passages = FileNotes::default();
+        in_two_passages.add(before, "Date of birth: 1970-02-01", "");
+        assert_eq!(
+            in_two_passages.flags(DocType::Other, &org()),
+            [PrivacyFlag::DirectorPersonalDetails].into(),
+            "{before:?}"
+        );
     }
 }
 
@@ -100,7 +98,7 @@ fn fr_16_past_client_material_is_flagged_by_type_and_by_a_notice_that_is_not_our
 fn fr_16_the_notes_on_a_file_gather_every_passage_and_wait_for_the_names() {
     let mut notes = FileNotes::default();
     for text in ["Scope of work", "Passport No.: A01234567", "STRICTLY CONFIDENTIAL", "© 2021 Shell Petroleum"] {
-        notes.add("", "", text, "");
+        notes.add("", text, "");
     }
     let json = serde_json::to_string(&notes).unwrap();
     let kept: FileNotes = serde_json::from_str(&json).unwrap();
@@ -119,7 +117,7 @@ fn fr_16_the_notes_on_a_file_gather_every_passage_and_wait_for_the_names() {
 fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cut() {
     let found = |before: &str, text: &str| {
         let mut notes = FileNotes::default();
-        notes.add("", before, text, "");
+        notes.add(before, text, "");
         notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
     };
     let joined = "Page 3 of the team list P<NGAOKAFOR<<CHIDI<<<<<<<< A012345678NGA";
@@ -144,8 +142,8 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
         for (at, passage) in passages.iter().enumerate() {
             let cut_off = at.checked_sub(1).map(|at| &passages[at]).filter(|before| before.goes_on);
             let after = passages.get(at + 1).filter(|_| passage.goes_on);
-            let before = cut_off.map_or("", |before| &before.text);
-            notes.add(heading, before, &passage.text, after.map_or("", |after| &after.text));
+            let before = format!("{heading}\n{}", cut_off.map_or("", |before| &before.text));
+            notes.add(&before, &passage.text, after.map_or("", |after| &after.text));
         }
         (passages.len(), notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>())
     };
@@ -225,7 +223,7 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
 fn fr_16_a_notice_of_our_own_on_each_page_is_ours_whatever_numbers_it_holds() {
     let found = |own: &str, notice: &dyn Fn(u32) -> String| {
         let mut notes = FileNotes::default();
-        (1..=200).for_each(|page| notes.add("", "", &notice(page), ""));
+        (1..=200).for_each(|page| notes.add("", &notice(page), ""));
         notes.flags(DocType::Other, &OrganisationNames::new([own]).unwrap()).into_iter().collect::<Vec<_>>()
     };
     assert_eq!(found("DPS Ltd", &|page| format!("© 2024 DPS Ltd, page {page}")), []);
@@ -238,7 +236,7 @@ fn fr_16_a_notice_of_our_own_on_each_page_is_ours_whatever_numbers_it_holds() {
 #[test]
 fn fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others() {
     let mut notes = FileNotes::default();
-    (0..5_000).for_each(|n| notes.add("", "", &format!("© DPS Ltd, notice number {n}"), ""));
+    (0..5_000).for_each(|n| notes.add("", &format!("© DPS Ltd, notice number {n}"), ""));
     let flags = notes.flags(DocType::Other, &OrganisationNames::new(["DPS Ltd"]).unwrap());
     assert!(flags.contains(&PrivacyFlag::PastClientMaterial));
 }
@@ -248,8 +246,8 @@ fn fr_16_a_file_with_more_notices_than_anybody_looked_at_counts_as_one_of_others
 fn fr_16_a_notice_that_was_cut_in_two_is_found_once() {
     let found = |before: &str, text: &str| {
         let mut notes = FileNotes::default();
-        notes.add("", "", before, "");
-        notes.add("", before, text, "");
+        notes.add("", before, "");
+        notes.add(before, text, "");
         notes.flags(DocType::Other, &org()).into_iter().collect::<Vec<_>>()
     };
     let theirs = [PrivacyFlag::PastClientMaterial];

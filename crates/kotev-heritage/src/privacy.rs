@@ -7,10 +7,10 @@
 //!   number with no label, a misspelt label ("licsence"), and labels in other languages.
 //! - Directors' personal details: a director or shareholder word together with a personal-detail
 //!   phrase from [`PERSONAL_DETAILS`] (including "DOB" and "D.O.B."), anywhere in the same passage,
-//!   its headings, and the last line of the passage before, unless that ends a sentence and a
-//!   paragraph.
-//!   They miss details given without those labels, and they also flag a director's CV, which is
-//!   intended.
+//!   its headings, and the last words of the passage before. "Mr A. Bello is a director." and
+//!   "Date of birth: 1970-02-01" can stand in two passages, and one warning too many costs less
+//!   than one too few. They miss details given without those labels, and they also flag a
+//!   director's CV, which is intended.
 //! - Confidential or NDA material: the phrases in [`CONFIDENTIAL`], such as "nondisclosure" in
 //!   one word or two and "private and confidential" or "private & confidential". Words match
 //!   without regard to case or punctuation. A bare "confidential" footer is not enough, because
@@ -264,26 +264,23 @@ impl FileNotes {
     /// Room for a notice on each of a thousand pages, where the page number makes each another one.
     const MOST_BYTES: usize = 128 * 1024;
 
-    /// Takes in one passage, header, footer or heading. `headings` can say whose details the passage gives. `before` holds
-    /// the words before it, where a phrase can begin. Its last line is empty unless the passage goes on with a paragraph
-    /// that was cut there. `after` is empty unless the paragraph goes on there, where the owner of a notice can stand.
-    pub fn add(&mut self, headings: &str, before: &str, text: &str, after: &str) {
-        let read = |parts: &[&str]| parts.iter().flat_map(|part| words(part)).collect::<Vec<_>>();
-        let cut_off = before.rsplit('\n').next().unwrap_or_default();
-        let all = read(&[headings, before, text]);
-        // A whole sentence in the paragraph before tells of somebody else. A line such as "Our directors" can be a heading
-        // that nothing marked as one.
-        let line_before = before.trim_end().rsplit('\n').next().unwrap_or_default();
-        let is_apart = cut_off.is_empty() && ends_a_sentence(line_before);
-        let person = read(&[headings, if is_apart { "" } else { line_before }, text]);
+    /// Takes in one passage, header, footer or heading. `before` holds the headings of a passage, which can say whose
+    /// details it gives, and the words before it, where a phrase can begin. Its last line is empty unless the passage goes
+    /// on with a paragraph that was cut there. `after` is empty unless the paragraph goes on there, where the owner of a
+    /// notice can stand.
+    pub fn add(&mut self, before: &str, text: &str, after: &str) {
+        let mut w = words(before);
+        w.extend(words(text));
         let rules: [(PrivacyFlag, bool); 3] = [
-            (PrivacyFlag::IdentityDocument, has_any(&all, IDENTITY) || has_passport_line(&format!("{before} {text}"))),
-            (PrivacyFlag::DirectorPersonalDetails, has_any(&person, DIRECTORS) && has_any(&person, PERSONAL_DETAILS)),
-            (PrivacyFlag::Confidential, has_any(&all, CONFIDENTIAL)),
+            (PrivacyFlag::IdentityDocument, has_any(&w, IDENTITY) || has_passport_line(&format!("{before} {text}"))),
+            (PrivacyFlag::DirectorPersonalDetails, has_any(&w, DIRECTORS) && has_any(&w, PERSONAL_DETAILS)),
+            (PrivacyFlag::Confidential, has_any(&w, CONFIDENTIAL)),
         ];
         self.flags.extend(rules.into_iter().filter(|(_, hit)| *hit).map(|(flag, _)| flag));
         // A heading or another paragraph says nothing about whose a notice is.
-        let paragraph = read(&[cut_off, text]);
+        let cut_off = before.rsplit('\n').next().unwrap_or_default();
+        let mut paragraph = words(cut_off);
+        paragraph.extend(words(text));
         if text.contains('©') || has_notice(&paragraph) {
             let mut is_whole = false;
             for line in text.lines().filter(|line| line.contains('©') || has_notice(&words(line))) {
@@ -325,7 +322,7 @@ impl FileNotes {
 /// The privacy flags for a document's text and type.
 pub fn privacy_flags(text: &str, doc_type: DocType, org_names: &OrganisationNames) -> BTreeSet<PrivacyFlag> {
     let mut notes = FileNotes::default();
-    notes.add("", "", text, "");
+    notes.add("", text, "");
     notes.flags(doc_type, org_names)
 }
 
