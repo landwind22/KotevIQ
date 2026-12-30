@@ -366,7 +366,7 @@ const ARGUMENTS = {
   revoke_key: { keyId: isId },
   reassign_key: { keyId: isId, successor: isNonEmptyShortText },
   rename_key: { keyId: isId, person: isNonEmptyShortText },
-  destroy_local_data: { confirm: isShortText },
+  destroy_local_data: { confirm: isShortText, told: isUint },
   install_licence_file: {},
   licence: {},
   diagnostic_log: {},

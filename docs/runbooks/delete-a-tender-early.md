@@ -92,9 +92,11 @@ Agree on that with the share holders before you go on.
 Do not use these steps for the Authority's PC. A PC without its local data cannot hand its role over. Follow
 [the guide to replace it](replace-the-authority-pc.md), which hands the role over first and wipes the old PC after that.
 
-1. Sync the PC, so that its last changes to the other tenders reach their Work Packs, and save each draft that nobody has
-   sent.
-2. Destroy its local data. Step 6 of [this guide](lost-or-departed-laptop.md) shows where.
+1. Save each draft that nobody has sent, and sync the PC. Go on when the top of the screen no longer shows **Changes that
+   wait on this PC**. Nobody else has those changes, and the next step loses them
+   (`uc_13_changes_that_never_reached_the_work_pack_are_told_before_the_local_data_is_destroyed`).
+2. Destroy its local data. [The guide for a departed laptop](lost-or-departed-laptop.md#if-a-key-holder-leaves) shows
+   where, in step 6.
 3. On the Organisation screen, check that the old entry of the PC is marked as no longer used. With the hosted service,
    also ask the operator to take the old entry off every tender in the registry. The service keeps the sealed key of each
    PC that the registry lists.

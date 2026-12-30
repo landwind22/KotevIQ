@@ -239,6 +239,21 @@ mod tests {
     }
 
     #[test]
+    fn migration_0031_has_every_file_read_again_and_counts_an_older_passage_as_cut() {
+        let mut conn = connection();
+        to_version(&mut conn, 30).unwrap();
+        conn.execute_batch(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+             VALUES ('f1', 'd1', '/docs/f1', '00', 10, 1700000000000);
+             INSERT INTO chunk (file_id, page, text) VALUES ('f1', 1, 'All rights');",
+        )
+        .unwrap();
+        to_latest(&mut conn).unwrap();
+        let count = "SELECT count(*) FROM source_file JOIN chunk USING (file_id) WHERE modified_at < 0 AND goes_on = 1";
+        assert_eq!(conn.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
     fn migration_0031_sends_each_list_of_offers_again_in_its_new_form() {
         let mut conn = connection();
         to_version(&mut conn, 30).unwrap();

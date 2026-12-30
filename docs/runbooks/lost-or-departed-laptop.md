@@ -100,7 +100,8 @@ does the work.
    team** (`fr_96_a_successor_who_joins_later_reads_what_the_holder_before_them_handed_over`).
 6. On the old PC, go to **This PC** at the foot of any screen. Open **Wipe this PC's index
    of past bids**, type `WIPE`, and select **Wipe this PC's index of past bids**. Then open
-   **Destroy local data on this PC**, type `DESTROY`, and select **Destroy local data**.
+   **Destroy local data on this PC**. If it names changes that only this PC has, sync first. Then type
+   `DESTROY`, and select **Destroy local data**.
    Then uninstall KotevIQ. If the old PC is not available, the organisation's offboarding
    policy must wipe it.
 

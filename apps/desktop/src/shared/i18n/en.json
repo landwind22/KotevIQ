@@ -28,6 +28,7 @@
     "syncing": "Syncing…",
     "syncDone": "Synced: {{pushed}} sent, {{events}} changes and {{sections}} drafts received.",
     "syncOffline": "The place where Work Packs are kept cannot be reached. Your changes stay on this PC until it can.",
+    "unsent": "Changes that wait on this PC: {{n}}",
     "syncFailed": "The sync did not finish. Try again. If it happens again, tell your IT administrator.",
     "workpackLabel": "Open tender",
     "syncAlert": {
@@ -50,6 +51,8 @@
     "destroyButton": "Destroy local data",
     "destroyNotice": "Local data on this PC was destroyed. Close KotevIQ.",
     "destroyFailed": "Local data was not destroyed.",
+    "destroyLoses": "Changes that only this PC has: {{n}}. They have not reached the Work Pack, and they are lost for good with the local data. Sync first.",
+    "destroyMore": "Local data was not destroyed. More changes wait on this PC than this screen showed. Read the number again.",
     "thisPc": "This PC"
   },
   "sample": {

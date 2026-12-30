@@ -763,10 +763,15 @@ impl App {
         self.read_shared_key_ring(self.bootstrap_allowed()).ok().flatten()
     }
 
-    /// Destroys this PC's local data by deleting the store key and the store file.
-    pub fn destroy_local_data_view(&self, confirm: &str) -> Result<bool, CommandError> {
+    /// Destroys this PC's local data by deleting the store key and the store file. `told` is the number of changes that the
+    /// person knows to be lost with it, because they never reached the Work Pack.
+    pub fn destroy_local_data_view(&self, confirm: &str, told: u32) -> Result<bool, CommandError> {
         if confirm != "DESTROY" {
             return Err(INVALID);
+        }
+        // An earlier try can have closed the store and stopped after that. So one that does not answer holds nothing up.
+        if self.store.unsent_events().is_ok_and(|unsent| unsent > told) {
+            return Err(CommandError::new(ErrorCode::Conflict));
         }
         let _ = self.wipe_heritage_index();
         self.store.seal_connection().map_err(CommandError::from)?;

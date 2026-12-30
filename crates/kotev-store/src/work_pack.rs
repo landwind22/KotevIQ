@@ -198,6 +198,13 @@ impl Indexed {
 }
 
 impl Store {
+    /// How many events of this PC have not reached the Work Pack. Nobody else has them.
+    pub fn unsent_events(&self) -> PortResult<u32> {
+        self.with_read_conn(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM outbox", [], |row| row.get(0)).map_err(db("count the outbox"))
+        })
+    }
+
     fn events_where(&self, by: Indexed, workpack_id: WorkpackId, value: &str) -> PortResult<Vec<RecordedEvent>> {
         self.with_conn(|conn| {
             let sql = format!(

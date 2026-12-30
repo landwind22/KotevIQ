@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ContractError, isDenied } from "../bindings/api";
+import { ContractError, CoreRefusal, isDenied } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
 import { CodeSymbols, type TenderId } from "../bindings/schema";
 import { ScreenLoading, useArrival } from "../shared/arrival";
@@ -40,18 +40,22 @@ function SyncIndicator() {
   const syncMutation = useMutation({
     mutationFn: () => api.syncWorkpack(),
     onSuccess: async (result) => {
-      setSyncError(null);
+      // The upload of this PC, or the changes of one tender, can stop although the place can be reached.
+      const isCutShort = !result.offline && Boolean(result.sync.last_pass?.failure);
+      setSyncError(isCutShort ? t("header.syncFailed") : null);
       await showReply(queryClient, ["sync"], result.sync);
       // A pull can change any screen, so every reply but this one is read again.
       void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "sync" });
       setSyncNotice(
-        result.offline
-          ? t("header.syncOffline")
-          : t("header.syncDone", {
-              pushed: formatCount(result.pushed_objects, asLanguage(i18n.language)),
-              events: formatCount(result.pulled_events, asLanguage(i18n.language)),
-              sections: formatCount(result.pulled_sections, asLanguage(i18n.language)),
-            }),
+        isCutShort
+          ? null
+          : result.offline
+            ? t("header.syncOffline")
+            : t("header.syncDone", {
+                pushed: formatCount(result.pushed_objects, asLanguage(i18n.language)),
+                events: formatCount(result.pulled_events, asLanguage(i18n.language)),
+                sections: formatCount(result.pulled_sections, asLanguage(i18n.language)),
+              }),
       );
     },
     onError: () => {
@@ -88,6 +92,9 @@ function SyncIndicator() {
                   age: formatDaysAgo(at, now, lng),
                 })}
           </span>
+        )}
+        {data !== undefined && data.unsent > 0 && (
+          <span>{t("header.unsent", { n: formatCount(data.unsent, lng) })}</span>
         )}
         {syncNotice && <span className="font-medium text-ink text-xs">{syncNotice}</span>}
         {syncError && <span className="font-medium text-nogo text-xs">{syncError}</span>}
@@ -534,24 +541,35 @@ function WipeHeritageIndex() {
 }
 
 function DestroyLocalData() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
+  const queryClient = useQueryClient();
+  const { data: sync } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus() });
+  const unsent = sync?.unsent ?? 0;
   const [confirm, setConfirm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const destroy = useMutation({
-    mutationFn: () => api.destroyLocalData({ confirm: confirm.trim() }),
+    mutationFn: () => api.destroyLocalData({ confirm: confirm.trim(), told: unsent }),
     onSuccess: () => {
       setErrorMsg(null);
       setNotice(t("header.destroyNotice"));
     },
-    onError: () => {
+    onError: (error) => {
       setNotice(null);
-      setErrorMsg(t("header.destroyFailed"));
+      const isMore = error instanceof CoreRefusal && error.code === "conflict";
+      setErrorMsg(t(isMore ? "header.destroyMore" : "header.destroyFailed"));
+      void queryClient.invalidateQueries({ queryKey: ["sync"] });
     },
   });
   return (
     <Maintenance title={t("header.destroyTitle")}>
+      {unsent > 0 && (
+        <p className="flex max-w-[var(--prose-measure)] items-start gap-1.5 font-medium text-nogo text-sm">
+          <AlertIcon />
+          <span>{t("header.destroyLoses", { n: formatCount(unsent, asLanguage(i18n.language)) })}</span>
+        </p>
+      )}
       <form
         className="flex flex-wrap items-end gap-3"
         aria-label={t("header.destroyTitle")}

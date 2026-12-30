@@ -1461,8 +1461,8 @@ async fn rename_key(core: State<'_, Core>, key_id: String, person: String) -> Re
 }
 
 #[tauri::command]
-async fn destroy_local_data(core: State<'_, Core>, confirm: String) -> Result<WireReply, CommandError> {
-    on_core(core, move |app| app.destroy_local_data_view(&confirm)).await
+async fn destroy_local_data(core: State<'_, Core>, confirm: String, told: u32) -> Result<WireReply, CommandError> {
+    on_core(core, move |app| app.destroy_local_data_view(&confirm, told)).await
 }
 
 #[tauri::command]

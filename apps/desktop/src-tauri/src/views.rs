@@ -78,6 +78,8 @@ pub struct SyncStatusView {
     /// What the window's last pass of sync and reminders found, until its next pass; `None`
     /// before the first (ADR-0049).
     pub last_pass: Option<PassView>,
+    /// The changes of this PC that have not reached the Work Pack.
+    pub unsent: u32,
 }
 
 /// What one pass of the window found.
@@ -97,7 +99,8 @@ pub struct PassView {
 
 impl PassView {
     /// What a pass that started `at` found in its sync and its due check. The sync's failure is
-    /// named first, then the first Work Pack whose pull failed.
+    /// named first, then the first Work Pack whose pull failed, then why the upload stopped. A place that
+    /// is out of reach is told apart from a failure.
     pub(crate) fn of<T>(
         at: UtcMillis,
         synced: &Result<SyncReport, CommandError>,
@@ -105,12 +108,20 @@ impl PassView {
     ) -> Self {
         let found = synced.as_ref().ok();
         let pull_failed = found.and_then(|report| report.failed.values().next()).cloned().map(CommandError::from);
+        let push_stopped = found.and_then(|report| report.pushed.stopped).map(CommandError::from);
+        let push_failed = push_stopped.filter(|stopped| stopped.code != ErrorCode::Unavailable);
         Self {
             at,
             n_17: found.is_some_and(SyncReport::raises_n_17),
             n_19: found.is_some_and(SyncReport::raises_n_19),
             succession_unchecked: found.map_or(0, |report| report.succession_unchecked().len()),
-            failure: synced.as_ref().err().copied().or(pull_failed).or(delivered.as_ref().err().copied()),
+            failure: synced
+                .as_ref()
+                .err()
+                .copied()
+                .or(pull_failed)
+                .or(push_failed)
+                .or(delivered.as_ref().err().copied()),
             n_17_objects: found.map_or_else(Vec::new, n_17_objects),
         }
     }
@@ -637,6 +648,7 @@ impl App {
             last_synced_at: self.last_synced_at()?,
             online: self.workpack_folder_reachable(),
             last_pass: self.lock_last_pass().clone(),
+            unsent: self.store.unsent_events()?,
         })
     }
 

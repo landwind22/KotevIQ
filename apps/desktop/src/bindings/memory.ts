@@ -724,7 +724,7 @@ export function sampleWorld(): MemoryWorld {
       time_zone: "Europe/London",
       current_tender_id: ids.tender,
     },
-    sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true, last_pass: null },
+    sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true, last_pass: null, unsent: 0 },
     desk,
     sections,
     readinessDetail: sampleReadinessDetail(ids, created),
@@ -3003,6 +3003,7 @@ function handleSyncWorkpack(world: MemoryWorld) {
   const offline = !world.sync.online;
   if (!offline) {
     world.sync.last_synced_at = SAMPLE_NOW;
+    world.sync.unsent = 0;
   }
   const publishedVersions = world.desk.sections.reduce((acc, sec) => acc + sec.versions.length, 0);
   return {
@@ -3817,6 +3818,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     },
     destroy_local_data: (args) => {
       if (String(args?.confirm ?? "") !== "DESTROY") throw refusal("invalid");
+      if (world.sync.unsent > Number(args?.told)) throw refusal("conflict");
       world.heritageWiped = true;
       world.destroyed = true;
       return true;

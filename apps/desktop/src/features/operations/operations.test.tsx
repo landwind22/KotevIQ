@@ -206,7 +206,7 @@ describe("Operations and governance screen", () => {
     await expect(api.reassignKey({ keyId: ids.key.hse, successor: "" })).rejects.toThrow(/invalid/);
     await expect(leadApi.renameKey({ keyId: ids.key.hse, person: "Someone" })).rejects.toThrow(/not_allowed/);
     await expect(api.renameKey({ keyId: ids.key.hse, person: "" })).rejects.toThrow(/invalid/);
-    await expect(api.destroyLocalData({ confirm: "no" })).rejects.toThrow(/invalid/);
+    await expect(api.destroyLocalData({ confirm: "no", told: 0 })).rejects.toThrow(/invalid/);
   });
 
   it("refuses a directory add and a lead directory read", async () => {

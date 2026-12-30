@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{Pc, Team, copy_dir, open_tender, sign_next, tender};
+use common::{Pc, Team, copy_dir, hse_section, open_tender, sign_next, tender};
 use kotev_app::ports::ObjectName;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry};
@@ -1126,14 +1126,36 @@ fn destroy_local_data_deletes_the_store_file_only_after_the_typed_confirm() {
     team.authority.app().key_ring_view().unwrap();
     let store = team.authority.data_dir.join("kotev.db");
     assert!(store.is_file());
-    let error = team.authority.app().destroy_local_data_view("no").unwrap_err();
+    let error = team.authority.app().destroy_local_data_view("no", 0).unwrap_err();
     assert_eq!(error.code, ErrorCode::Invalid);
     assert!(store.is_file());
-    assert!(team.authority.app().destroy_local_data_view("DESTROY").unwrap());
+    assert!(team.authority.app().destroy_local_data_view("DESTROY", 0).unwrap());
     assert!(!store.is_file());
     for file in ["local.json", "key-ring.json", "key-ring.accepted", "revoked-keys.json", "notification-routes.json"] {
         assert!(!team.authority.data_dir.join(file).is_file(), "{file} must be gone after destroy");
     }
+}
+
+/// A sync that stops for another reason than a folder out of reach leaves changes behind that nobody else has.
+#[test]
+fn uc_13_changes_that_never_reached_the_work_pack_are_told_before_the_local_data_is_destroyed() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    team.sync_all();
+    let lead = team.hse_lead.app();
+    assert_eq!(lead.sync_status().unwrap().unsent, 0);
+    lead.set_section_publishable(hse_section(), true).unwrap();
+    let version = lead.publish_version(wp, hse_section(), b"6.1 Our certificate").unwrap();
+    team.hse_lead.store().forget_section(wp, version).unwrap();
+
+    let synced = lead.sync_workpack_view().unwrap();
+    assert!(!synced.offline);
+    assert_eq!(synced.sync.unsent, 1);
+    assert_eq!(synced.sync.last_pass.unwrap().failure.unwrap().code, ErrorCode::NotFound);
+    assert_eq!(lead.destroy_local_data_view("DESTROY", 0).unwrap_err().code, ErrorCode::Conflict);
+    assert!(team.hse_lead.data_dir.join("kotev.db").is_file());
+    assert!(lead.destroy_local_data_view("DESTROY", 1).unwrap());
+    assert!(lead.destroy_local_data_view("DESTROY", 0).unwrap(), "a second try goes on where the first one stopped");
 }
 
 #[test]

@@ -411,7 +411,8 @@ export interface Api {
   revokeKey(args: { keyId: string }): Promise<KeyChange>;
   reassignKey(args: { keyId: string; successor: string }): Promise<KeyChange>;
   renameKey(args: { keyId: string; person: string }): Promise<KeyRing>;
-  destroyLocalData(args: { confirm: string }): Promise<boolean>;
+  /** `told` is the number of unsent changes that the person was shown. */
+  destroyLocalData(args: { confirm: string; told: number }): Promise<boolean>;
   installLicenceFile(): Promise<Licence | null>;
   licence(): Promise<Licence>;
   checkForUpdate(): Promise<UpdateOffer>;

@@ -216,6 +216,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
       failure: { code: "unavailable", message: "Work Pack store unreachable while offline" },
       n_17_objects: [],
     },
+    unsent: 2,
   };
   const iso45001 = world.desk.requirements.find((q) => q.req_id === ids.req.iso45001);
   if (iso45001) {

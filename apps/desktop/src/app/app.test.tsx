@@ -263,6 +263,45 @@ describe("App shell", () => {
     expect(await screen.findByText("Local data on this PC was destroyed. Close KotevIQ.")).toBeTruthy();
   });
 
+  it("uc_13_the_changes_that_would_be_lost_are_shown_before_the_local_data_is_destroyed", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.sync.unsent = 3;
+    const { core, missingKeys } = await renderApp({ world, path: at("desk") });
+    expect(await screen.findByText("Changes that wait on this PC: 3")).toBeTruthy();
+    await user.click(screen.getByText("Destroy local data on this PC"));
+    expect(screen.getByText(/^Changes that only this PC has: 3\./)).toBeTruthy();
+    await expectNoAxeViolations();
+
+    world.sync.unsent = 4;
+    await user.type(screen.getByLabelText("Type DESTROY to confirm"), "DESTROY");
+    await user.click(screen.getByRole("button", { name: "Destroy local data" }));
+    expect(await screen.findByText(/More changes wait on this PC than this screen showed/)).toBeTruthy();
+    expect(await screen.findByText(/^Changes that only this PC has: 4\./)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Destroy local data" }));
+    expect(await screen.findByText("Local data on this PC was destroyed. Close KotevIQ.")).toBeTruthy();
+    const told = core.calls.filter((call) => call.command === "destroy_local_data").map((call) => call.args?.told);
+    expect(told).toEqual([3, 4]);
+    expect(missingKeys).toEqual([]);
+  });
+
+  it("n_17_an_upload_that_stopped_is_not_shown_as_a_finished_sync", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    const pass = {
+      at: Date.parse("2027-02-26T08:54:00Z"),
+      n_17: false,
+      n_19: false,
+      succession_unchecked: 0,
+      n_17_objects: [],
+    };
+    world.sync.last_pass = { ...pass, failure: { code: "not_found", message: "" } };
+    await renderApp({ world, path: at("desk") });
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    expect(await screen.findByText(/^The sync did not finish\. Try again/)).toBeTruthy();
+    expect(screen.queryByText(/^Synced:/)).toBeNull();
+  });
+
   it("refuses a re-pin when the directory file is missing", async () => {
     const user = userEvent.setup();
     await renderApp({ path: at("desk") });

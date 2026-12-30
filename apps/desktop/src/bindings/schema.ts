@@ -671,6 +671,8 @@ export const SyncStatus = z.strictObject({
   last_synced_at: UtcMillis.nullable(),
   online: z.boolean(),
   last_pass: Pass.nullable(),
+  /** The changes of this PC that have not reached the Work Pack. */
+  unsent: z.int().min(0),
 });
 
 const Base64Of32Bytes = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);

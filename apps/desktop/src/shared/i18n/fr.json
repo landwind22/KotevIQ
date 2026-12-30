@@ -28,6 +28,7 @@
     "syncing": "Synchronisation…",
     "syncDone": "Synchronisé : {{pushed}} envoyés, {{events}} changements et {{sections}} brouillons reçus.",
     "syncOffline": "L’endroit où sont gardés les Work Packs est inaccessible. Vos changements restent sur ce PC en attendant.",
+    "unsent": "Changements en attente sur ce PC : {{n}}",
     "syncFailed": "La synchronisation n’a pas abouti. Réessayez. Si cela se reproduit, prévenez votre service informatique.",
     "workpackLabel": "Appel d’offres ouvert",
     "syncAlert": {
@@ -50,6 +51,8 @@
     "destroyButton": "Détruire les données locales",
     "destroyNotice": "Les données locales de ce PC ont été détruites. Fermez KotevIQ.",
     "destroyFailed": "Les données locales n’ont pas été détruites.",
+    "destroyLoses": "Changements que ce PC est seul à avoir : {{n}}. Ils ne sont pas arrivés dans le Work Pack et seront perdus pour de bon avec les données locales. Synchronisez d’abord.",
+    "destroyMore": "Les données locales n’ont pas été détruites. Plus de changements attendent sur ce PC que cet écran n’en montrait. Relisez le nombre.",
     "thisPc": "Ce PC"
   },
   "sample": {
