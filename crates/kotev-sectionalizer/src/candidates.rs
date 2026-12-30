@@ -556,7 +556,7 @@ fn classify_line(raw: &str) -> Line<'_> {
     }
 }
 
-fn furniture(line: &str) -> Option<StripReason> {
+pub(crate) fn furniture(line: &str) -> Option<StripReason> {
     let w = words(line);
     if has_any(&w, &["intentionally left blank", "intentionally blank"]) {
         return Some(StripReason::BlankPageNotice);

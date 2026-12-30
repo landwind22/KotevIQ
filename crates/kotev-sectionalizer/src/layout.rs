@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::candidates::{OBLIGATIONS, SUBMIT_VERBS, Strength, clause_prefix, has_cells, list_marker, strength_of};
-use crate::text::{canonical, has_any, has_phrase, sentences, words};
+use crate::candidates::{SUBMIT_VERBS, Strength, clause_prefix, furniture, has_cells, list_marker, strength_of};
+use crate::text::{LINE_END_HYPHENS, canonical, has_any, has_phrase, sentences, words};
 
 /// One format instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,28 +33,86 @@ pub enum Asks {
 /// A page can be one sentence of 100,000 words. Each rule copies its sentence, so the number of copies has an end.
 const MOST_RULES_IN_A_SENTENCE: usize = 12;
 
-/// The format instructions in one page or passage, in the order of the text.
+/// The format instructions in one passage, in the order of the text.
 pub fn layout_rules(text: &str) -> Vec<LayoutRule> {
+    layout_rules_on_pages([text]).into_iter().map(|(_, rule)| rule).collect()
+}
+
+/// The format instructions of a document, each with the place of its page in `pages`. What a rule leaves out, and what it
+/// depends on, can stand on the page before or after it.
+pub fn layout_rules_on_pages<'a>(pages: impl IntoIterator<Item = &'a str>) -> Vec<(usize, LayoutRule)> {
+    let on_page = |(page, text)| blocks(text).into_iter().map(move |text| Block { page, text });
+    let blocks: Vec<Block> = pages.into_iter().enumerate().flat_map(on_page).collect();
     let mut rules = Vec::new();
-    let blocks = blocks(text);
+    let mut condition = None;
     for (at, block) in blocks.iter().enumerate() {
-        // "The bid shall not exceed 40 pages. The annexes are not counted." The second can stand on a line of its own.
-        let mut beside = [at.checked_sub(1), Some(at + 1)].into_iter().flatten().filter_map(|at| blocks.get(at));
-        let w = words(block);
-        let counts_all = !has_any(&w, NOT_COUNTED)
+        condition = Condition::over(block, at.checked_sub(1).map(|before| &blocks[before]), condition);
+        let is_for_all = condition.is_none();
+        let w = words(&block.text);
+        let counts_all = is_for_all
+            && !has_any(&w, NOT_COUNTED)
             && !has_any(&w, CHANGES_A_LIMIT)
-            && !beside.any(|block| has_any(&words(block), CHANGES_A_LIMIT));
-        for sentence in sentences(block) {
+            && !beside(&blocks, at).any(|block| has_any(&words(&block.text), CHANGES_A_LIMIT));
+        for sentence in sentences(&block.text) {
             for asks in asks(sentence) {
                 let asks = match asks {
                     Asks::Pages { at_most } => Asks::Pages { at_most: at_most.filter(|_| counts_all) },
+                    Asks::Form(name) => Asks::Form(name.filter(|_| is_for_all)),
                     asks => asks,
                 };
-                rules.push(LayoutRule { asks, quote: sentence.to_owned() });
+                rules.push((block.page, LayoutRule { asks, quote: sentence.to_owned() }));
             }
         }
     }
     rules
+}
+
+/// Lines that belong together, in canonical form.
+struct Block {
+    page: usize,
+    text: String,
+}
+
+/// "The bid shall not exceed 40 pages. The annexes are not counted." The second can stand on a line of its own, and at the
+/// top of the next page. A footer can stand between the two then.
+fn beside(blocks: &[Block], at: usize) -> impl Iterator<Item = &Block> {
+    let page = blocks[at].page;
+    let next = [at.checked_sub(1), Some(at + 1)].into_iter().flatten().filter_map(|at| blocks.get(at));
+    let over = [at.checked_sub(2), Some(at + 2)].into_iter().flatten().filter_map(|at| blocks.get(at));
+    next.chain(over.filter(move |block| block.page != page))
+}
+
+/// A line such as "If the bidder is a joint venture:" stands above what may not be for this bid.
+struct Condition {
+    page: usize,
+    clause: Option<String>,
+}
+
+impl Condition {
+    /// The condition that `block` stands under, or that it sets. `before` is the block above it, and `held` its condition.
+    fn over(block: &Block, before: Option<&Block>, held: Option<Self>) -> Option<Self> {
+        let clause = clause_prefix(&block.text).map(|(number, _)| number);
+        let is_header = |block: &Block| block.text.ends_with(':');
+        let goes_on = |held: &Self| {
+            before.is_some_and(is_header)
+                || match (&clause, &held.clause) {
+                    (Some(clause), Some(above)) => {
+                        clause.strip_prefix(above.as_str()).is_some_and(|c| c.starts_with('.'))
+                    }
+                    (Some(_), None) => false,
+                    (None, _) => list_marker(&block.text).is_some() || (held.page == block.page && !is_header(block)),
+                }
+        };
+        if let Some(held) = held.filter(goes_on) {
+            return Some(held);
+        }
+        if !is_header(block) {
+            return None;
+        }
+        let w = sentences(&block.text).last().map(|last| words(last))?;
+        let is_open = !is_for_every_bidder(&w, []) && !has_any(&w, COUNTS_FROM_NOW);
+        is_open.then_some(Self { page: block.page, clause })
+    }
 }
 
 /// Lines that belong together. A line that starts a clause, an item or a table row starts a block, and so does the line
@@ -64,6 +122,10 @@ fn blocks(text: &str) -> Vec<String> {
     let mut open = false;
     for line in text.lines().map(str::trim_end) {
         let start = line.trim_start();
+        // The number of a page is no text of the tender. In an open sentence it can be the number of something.
+        if !open && furniture(start).is_some() {
+            continue;
+        }
         let clause = clause_prefix(start);
         // A clause number is often set apart from its text by more than one space, and that is no table.
         let is_one_line = has_cells(clause.as_ref().map_or(start, |(_, text)| text)) || required_form(start).is_some();
@@ -333,55 +395,153 @@ const NOT_FOR_THIS_BID: &[&str] = &[
     "upon award",
     "following award",
 ];
-/// The form can be one for this bid, or not.
-const DEPENDS: &[&str] = &[
-    "if",
-    "unless",
-    "when",
-    "where",
-    "whether",
-    "only",
-    "except",
-    "not",
-    "or",
-    "either",
-    "should",
-    "may",
-    "can",
-    "applicable",
-    "appropriate",
-    "relevant",
-    "optional",
-    "recommended",
-    "advised",
-    "welcome",
-    "provided that",
-    "providing that",
-    "on condition that",
-    "as long as",
-    "subject to",
-    "depending on",
-    "to the extent",
-    "in case",
-    "in the case",
-    "in the event",
-    // An addendum quotes the clause that it changes: "Clause 7.1 (The bidder shall submit Form 4) is deleted."
-    "deleted",
-    "withdrawn",
-    "omitted",
-    "removed",
-    "cancelled",
-    "superseded",
-    "replaced",
-    "substituted",
-    "amended",
+/// Besides the verbs above and the names of the forms, the words of a sentence that asks every bidder for a form. Any other
+/// word can mean that this bid does not need it: "joint venture bidders", "if", "or", "preferably", "is deleted", and "the
+/// contractor", who is the winner.
+const KNOWN_WITH_A_FORM: &[&str] = &[
+    // Who.
+    "the",
+    "a",
+    "an",
+    "each",
+    "every",
+    "all",
+    "you",
+    "your",
+    "their",
+    "its",
+    "his",
+    "her",
+    "this",
+    "s",
+    "bidder",
+    "bidders",
+    "tenderer",
+    "tenderers",
+    "offeror",
+    "offerors",
+    "proposer",
+    "proposers",
+    "proponent",
+    "proponents",
+    "respondent",
+    "respondents",
+    // Must.
+    "shall",
+    "must",
+    "is",
+    "are",
+    "be",
+    "to",
+    "has",
+    "have",
+    "required",
+    "mandatory",
+    "please",
+    "need",
+    "needs",
+    // Hand in, besides the verbs above.
+    "return",
+    "returned",
+    "stamped",
+    "sealed",
+    "dated",
+    "seal",
+    "signature",
+    "duly",
+    "fully",
+    "properly",
+    "also",
+    // With what, and where the form is.
+    "and",
+    "with",
+    "together",
+    "in",
+    "of",
+    "for",
+    "on",
+    "at",
+    "by",
+    "from",
+    "as",
+    "it",
+    "them",
+    "following",
+    "below",
+    "above",
+    "given",
+    "set",
+    "out",
+    "form",
+    "forms",
+    "document",
+    "documents",
+    "original",
+    "copy",
+    "copies",
+    "page",
+    "pages",
+    "bid",
+    "bids",
+    "tender",
+    "tenders",
+    "proposal",
+    "proposals",
+    "offer",
+    "offers",
+    "submission",
+    "security",
+    "bond",
+    "guarantee",
+    "declaration",
+    "annex",
+    "appendix",
+    "schedule",
+    "section",
+    "part",
+    "volume",
+    "attachment",
+    "envelope",
+    // On a line above other lines.
+    "requirements",
+    "instructions",
+    "returnable",
+    "checklist",
+    "list",
+    "contents",
+    "note",
+    "notes",
+    "general",
+    "format",
+    "arranged",
+    "order",
+    "sequence",
+    "structured",
+    "follows",
+];
+/// An addendum says with one of these that the words below it count from now on.
+const COUNTS_FROM_NOW: &[&str] = &[
+    "read as follows",
+    "reads as follows",
+    "replaced with",
+    "replaced by",
+    "substituted with",
+    "substituted by",
+    "is added",
+    "are added",
+    "add the following",
+    "insert the following",
 ];
 
-/// Whether the bid can perhaps do without a form that the sentence names. "Encouraged to submit Form 4 but must submit
-/// Form 5" is mandatory as a whole, and a person reads which form is which.
-fn leaves_a_choice(w: &[String]) -> bool {
-    let is_optional = |(phrase, strength): &(&str, Strength)| *strength == Strength::Optional && has_phrase(w, phrase);
-    has_any(w, DEPENDS) || OBLIGATIONS.iter().any(is_optional)
+/// Whether each word is known, so that nothing in the sentence can keep it from being for this bid. `names` are the forms.
+fn is_for_every_bidder<'a>(w: &[String], names: impl IntoIterator<Item = &'a str>) -> bool {
+    let of_a_name: BTreeSet<String> = names.into_iter().flat_map(words).collect();
+    let is_number =
+        |word: &str| is_digits(word) || word.len() == 1 || word.chars().all(|c| matches!(c, 'i' | 'v' | 'x'));
+    w.iter().all(|word| {
+        let lists = [KNOWN_WITH_A_FORM, SUBMIT_VERBS, FORM_VERBS];
+        of_a_name.contains(word) || is_number(word) || lists.iter().any(|list| list.contains(&word.as_str()))
+    })
 }
 
 fn forms(sentence: &str, w: &[String], strength: Option<Strength>) -> Vec<Option<String>> {
@@ -389,7 +549,7 @@ fn forms(sentence: &str, w: &[String], strength: Option<Strength>) -> Vec<Option
         // "Form of Tender (Schedule A)": the draft has the name, and perhaps not the rest.
         let ends = [line.find(['(', ',', ';', '&']), line.find(" and "), line.find(" / ")];
         let (name, rest) = line.split_at(ends.into_iter().flatten().min().unwrap_or(line.len()));
-        let is_clear = |name: &&str| !name.is_empty() && !leaves_a_choice(w) && !stands_for_several(name);
+        let is_clear = |name: &&str| !name.is_empty() && !stands_for_several(name) && is_for_every_bidder(w, [*name]);
         let name = Some(name.trim()).filter(is_clear).map(str::to_owned);
         // "Form A, Form B" or "Form A and B": a person reads which other forms the line names.
         let joins = |token: &&str| matches!(*token, "" | "/" | "and");
@@ -406,7 +566,8 @@ fn forms(sentence: &str, w: &[String], strength: Option<Strength>) -> Vec<Option
         return if named.len() > 1 && tells_to_hand_in(w) { vec![None] } else { Vec::new() };
     }
     // In a sentence of capitals nothing shows where the name ends.
-    let is_clear = !leaves_a_choice(w) && sentence.contains(char::is_lowercase);
+    let is_clear =
+        sentence.contains(char::is_lowercase) && is_for_every_bidder(w, named.iter().flatten().map(String::as_str));
     if is_clear || named.is_empty() { named } else { vec![None] }
 }
 
@@ -487,6 +648,9 @@ fn required_form(line: &str) -> Option<&str> {
     (words(label) == ["required", "form"] && !name.is_empty()).then_some(name)
 }
 
+/// "The Form of Tender MUST be submitted."
+const NO_PART_OF_A_NAME: &[&str] =
+    &["and", "or", "with", "must", "shall", "should", "may", "will", "is", "are", "be", "not"];
 /// The longest name of a form is "Form of Bid Security for the Performance of the Works", or near it.
 const MOST_WORDS_IN_A_FORM: usize = 12;
 
@@ -500,7 +664,8 @@ fn form_name(tokens: &[&str]) -> Option<String> {
         return None;
     }
     // "Form of Tender and Bid Security" can be one form or two. A draft that holds it holds "Form of Tender" either way.
-    let is_name = |token: &&str| token.starts_with(char::is_uppercase) && !is_form_word(token) && *token != "AND";
+    let ends = |token: &str| NO_PART_OF_A_NAME.contains(&bare(token).to_lowercase().as_str());
+    let is_name = |token: &&str| token.starts_with(char::is_uppercase) && !is_form_word(token) && !ends(token);
     let mut name = vec!["Form", "of"];
     for (at, token) in tokens.iter().enumerate().take(MOST_WORDS_IN_A_FORM).skip(2) {
         let joins = matches!(*token, "of" | "for" | "the") && at > 2 && tokens.get(at + 1).is_some_and(is_name);
@@ -543,7 +708,12 @@ pub struct DraftWords {
 impl DraftWords {
     pub fn of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
         let (mut words, mut go_on) = (Vec::new(), BTreeSet::new());
-        for text in texts {
+        // A word can be parted at the end of a line, or have a hyphen of its own there.
+        let readings = texts.into_iter().flat_map(|text| {
+            let is_parted = text.lines().any(|line| line.trim_end().ends_with(LINE_END_HYPHENS));
+            [Some(text.to_owned()), is_parted.then(|| canonical(text))].into_iter().flatten()
+        });
+        for text in readings {
             for token in text.split_whitespace() {
                 let mut parts = token.split(['-', '.', '/', '\u{2010}', '\u{2011}']).peekable();
                 while let Some(part) = parts.next() {
@@ -640,6 +810,55 @@ mod tests {
         ] {
             assert_eq!(limits(text), [None], "{text}");
         }
+    }
+
+    #[test]
+    fn fr_93_what_a_limit_leaves_out_can_stand_on_the_next_page() {
+        let limits = |pages: &[&str]| -> Vec<(usize, Asks)> {
+            layout_rules_on_pages(pages.iter().copied()).into_iter().map(|(page, rule)| (page, rule.asks)).collect()
+        };
+        let (limit, leaves_out) = ("The bid shall be limited to 40 pages.", "The annexes are not counted.");
+        let is_open = |page| vec![(page, Asks::Pages { at_most: None })];
+        assert_eq!(limits(&[limit, leaves_out]), is_open(0));
+        assert_eq!(limits(&[leaves_out, limit]), is_open(1));
+        assert_eq!(limits(&[&format!("{limit}\nPage 1 of 2"), leaves_out]), is_open(0), "a page number between them");
+        assert_eq!(limits(&[&format!("{limit}\nTender 27/014."), leaves_out]), is_open(0), "a footer between them");
+        let foot = format!("{limit}\nTender 27/014.\nPage 1 of 2");
+        assert_eq!(limits(&[&foot, leaves_out]), is_open(0), "both between them");
+        assert_eq!(limits(&[limit, "The works start in May."]), [(0, Asks::Pages { at_most: Some(40) })]);
+    }
+
+    #[test]
+    fn fr_93_what_stands_under_a_condition_is_left_to_a_person() {
+        let four = "The bidder shall submit Form 4.";
+        let form = |name: &str| Asks::Form(Some(name.to_owned()));
+        for (text, forms) in [
+            (format!("If the bidder is a joint venture:\n{four}"), vec![Asks::Form(None)]),
+            (format!("After the award:\n{four}"), vec![Asks::Form(None)]),
+            (
+                format!("Where a partner takes part:\n(a) {four}\n(b) Each partner shall sign Form 5."),
+                vec![Asks::Form(None); 2],
+            ),
+            (
+                format!("9.1 If the bidder is a joint venture:\n9.1.1 {four}\n9.2 The bidder shall submit Form 5."),
+                vec![Asks::Form(None), form("Form 5")],
+            ),
+            (format!("If the bidder is a joint venture:\nEach partner:\n(a) {four}"), vec![Asks::Form(None)]),
+            (
+                format!("If the bidder is a joint venture:\n{four}\nAll bidders:\nThe bidder shall submit Form 5."),
+                vec![Asks::Form(None), form("Form 5")],
+            ),
+            (format!("All bidders:\n{four}"), vec![form("Form 4")]),
+            (format!("Joint ventures:\n{four}"), vec![Asks::Form(None)]),
+            (format!("The following clause is deleted:\n{four}"), vec![Asks::Form(None)]),
+            (format!("Clause 7.1 is amended to read as follows:\n7.1 {four}"), vec![form("Form 4")]),
+        ] {
+            assert_eq!(asked(&text), forms, "{text}");
+        }
+        assert_eq!(limits("If the lot has one site:\nThe bid shall not exceed 40 pages."), [None]);
+        let pages = ["If the bidder is a joint venture:", four, four];
+        let found: Vec<_> = layout_rules_on_pages(pages).into_iter().map(|(page, rule)| (page, rule.asks)).collect();
+        assert_eq!(found, [(1, Asks::Form(None)), (2, form("Form 4"))], "the page after that begins something new");
     }
 
     #[test]
@@ -764,6 +983,14 @@ mod tests {
             ("Bidders should submit Form 7.", vec![Asks::Form(None)]),
             ("Bidders are encouraged to submit Form 4.", vec![Asks::Form(None)]),
             ("Required form: Form 4 (preferred)", vec![Asks::Form(None)]),
+            // Not every bidder, or not before the award.
+            ("The contractor shall submit Form 9.", vec![Asks::Form(None)]),
+            ("Joint venture bidders shall submit Form 4.", vec![Asks::Form(None)]),
+            ("Bidders from abroad shall submit Form 4.", vec![Asks::Form(None)]),
+            ("For Lot 2 the bidder shall submit Form 4.", vec![Asks::Form(None)]),
+            ("The Form of Tender MUST be submitted.", vec![form("Form of Tender")]),
+            ("The Form of Tender Shall Be Submitted with the bid.", vec![form("Form of Tender")]),
+            ("Each bidder's bid must include the signed original of Form IV.", vec![form("Form IV")]),
             // The bid needs one form, and can do without the other.
             ("Bidders are encouraged to submit Form 4 but must submit Form 5.", vec![Asks::Form(None)]),
             ("Bidders must submit Form 5 and preferably Form 4.", vec![Asks::Form(None)]),
@@ -813,6 +1040,8 @@ mod tests {
             assert_eq!(numbered.name_form(name), is_there, "{name}");
         }
         assert!(!DraftWords::of(["Fill this Form", "4 completed projects"]).name_form("Form 4"), "two drafts");
+        let parted = DraftWords::of(["We enclose the Form of Bid Secu-\nrity and Form TECH-\r\n3."]);
+        assert!(parted.name_form("Form of Bid Security") && parted.name_form("Form TECH-3"));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-const LINE_END_HYPHENS: [char; 3] = ['-', '\u{00AD}', '\u{2010}'];
+pub(crate) const LINE_END_HYPHENS: [char; 3] = ['-', '\u{00AD}', '\u{2010}'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unit {

@@ -10,7 +10,7 @@ use kotev_domain::ids::WorkpackId;
 use kotev_domain::org::Department;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::PageNo;
-use kotev_sectionalizer::layout::{Asks, DraftWords, LayoutRule, layout_rules};
+use kotev_sectionalizer::layout::{Asks, DraftWords, LayoutRule, layout_rules, layout_rules_on_pages};
 use kotev_sectionalizer::text::canonical;
 use serde::Serialize;
 
@@ -107,7 +107,7 @@ struct Rules<'a> {
 
 impl Rules<'_> {
     /// `replaced` holds the requirements of this document that an addendum changed or took out.
-    fn add(&mut self, found: Vec<LayoutRule>, found_in: &FoundIn, replaced: &Replaced) {
+    fn add(&mut self, found: impl IntoIterator<Item = LayoutRule>, found_in: &FoundIn, replaced: &Replaced) {
         for LayoutRule { asks, quote } in found {
             if replaced.hold(&quote) {
                 continue;
@@ -163,11 +163,14 @@ impl Replaced {
         quotes
     }
 
-    /// Whether the rule went with a requirement. The requirement can hold more than this sentence, or a part of it.
+    /// Whether the rule went with a requirement. The requirement can hold more than this sentence, or a part of it. The one
+    /// that shares most with the rule is its own, because the words of one clause can stand in a longer one.
     fn hold(&self, rule: &str) -> bool {
-        let is_in =
-            |quotes: &[String]| quotes.iter().any(|quote| quote.contains(rule) || rule.contains(quote.as_str()));
-        is_in(&self.gone) && !is_in(&self.live)
+        let shared = |quotes: &[String]| {
+            let of_the_rule = quotes.iter().filter(|quote| quote.contains(rule) || rule.contains(quote.as_str()));
+            of_the_rule.map(|quote| quote.len().min(rule.len())).max()
+        };
+        shared(&self.gone) > shared(&self.live)
     }
 }
 
@@ -199,8 +202,8 @@ impl App {
             let place = |page| FoundIn::Tender { document: document.file_name.to_string(), page };
             if let Some(pages) = held.get(&document.doc_id) {
                 let replaced = Replaced::of(&state, document.doc_id);
-                for (page, text) in pages {
-                    rules.add(layout_rules(text), &place(*page), &replaced);
+                for (at, rule) in layout_rules_on_pages(pages.iter().map(|(_, text)| text.as_str())) {
+                    rules.add([rule], &place(pages[at].0), &replaced);
                 }
             } else {
                 // Another PC read this file. Its requirements came with the Work Pack, word for word.

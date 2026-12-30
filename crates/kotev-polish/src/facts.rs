@@ -643,6 +643,13 @@ impl Passage<'_, '_> {
         }
     }
 
+    /// Whether a bound takes in the whole month or year at `at`: "on or before 2027".
+    fn is_inclusive(&self, at: usize, previous: Option<usize>) -> bool {
+        let before = self.words_before(at, previous);
+        let begins = |words: &[&str]| before.iter().map(String::as_str).take(words.len()).eq(words.iter().copied());
+        begins(&["before", "or"]) || begins(&["to", "prior", "or"])
+    }
+
     /// Whether a validity goes on at least until the date at `at`: "will not expire before January 2027". The "not" has to
     /// belong to the expiry, or to the "before" that follows it: "not renewed, expired before March 2026" is over.
     fn goes_on_until(&self, at: usize, previous: Option<usize>) -> bool {
@@ -654,12 +661,17 @@ impl Passage<'_, '_> {
             ("to", "prior") | ("than", "earlier" | "sooner") => 2,
             _ => return false,
         };
+        // "Not on or before".
+        let bound = bound + if word(bound) == "or" { 2 } else { 0 };
         // "Expiry date is not before", and not "expiry with a renewal not before".
         let links = |word: &String| ["date", "day", "is", "be", "will", "shall"].contains(&word.as_str());
         if bound < cue && ["not", "no"].contains(&word(bound)) && before[bound + 1..cue].iter().all(links) {
             return true;
         }
-        let negation = if ["be", "yet", "now"].contains(&word(cue + 1)) { cue + 2 } else { cue + 1 };
+        // "Is not due to expire", and not "not renewed, expired".
+        let links = ["be", "yet", "now", "to", "due", "set", "expected", "scheduled"];
+        let linked = before[cue + 1..].iter().take_while(|word| links.contains(&word.as_str())).count();
+        let negation = cue + 1 + linked;
         match word(negation) {
             "not" | "never" | "cannot" => true,
             // "doesn't" is three tokens.
@@ -788,7 +800,11 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         let goes_on = passage.goes_on_until(first, previous);
         let is_over_before = passage.is_over_before(first, previous);
         // "Will not expire before May" promises nothing of May, and "expired in May" leaves nothing of it.
-        let is_first_day = goes_on || (!is_over_before && passage.has_passed(first, previous));
+        let is_first_day = if goes_on {
+            !passage.is_inclusive(first, previous)
+        } else {
+            !is_over_before && passage.has_passed(first, previous)
+        };
         let readable = match fact.key {
             _ if role != Role::Ends || readable.is_none() || is_first_day => readable,
             FactKey::Date { day: Some(_), .. } => readable,

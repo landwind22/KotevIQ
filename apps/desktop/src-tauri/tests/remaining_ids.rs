@@ -270,6 +270,48 @@ fn fr_93_a_rule_that_an_addendum_replaced_is_not_checked_any_more() {
     assert_eq!(asked(&team.authority), rules([&new, &oath]));
 }
 
+/// The words of a clause that counts can stand in a longer one that was withdrawn.
+#[test]
+fn fr_93_a_withdrawn_clause_is_gone_though_a_shorter_one_begins_like_it() {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let wp = open_tender(&team);
+    let dir = tempfile::tempdir().unwrap();
+    let read = |name: &str, text: &str, amends| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        app.ingest_tender_file_view(wp, &path, amends).unwrap()
+    };
+    let clauses = "7.1 The bidder shall submit Form A and Form B\n7.2 The bidder shall submit Form A\n";
+    let main = read("ITT.md", clauses, None).doc_id;
+    let forms =
+        || -> Vec<LayoutAsk> { app.layout_check_view(wp).unwrap().rules.into_iter().map(|rule| rule.asks).collect() };
+    let form = |name: &str| LayoutAsk::RequiredForm { name: Some(name.to_owned()) };
+    assert_eq!(forms(), [form("Form A"), form("Form B")]);
+    assert_eq!(read("Addendum 1.md", "Clause 7.1 is deleted.\n", Some(main)).superseded_count, 1);
+    assert_eq!(forms(), [form("Form A")]);
+}
+
+#[test]
+fn fr_93_a_limit_at_the_foot_of_a_page_is_read_with_the_next_page() {
+    let team = Team::enrolled();
+    let app = team.bid_manager.app();
+    let wp = open_tender(&team);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("format.md");
+    fs::write(&path, "The bid shall be limited to 1 page.\n\u{c}The annexes are not counted.\n").unwrap();
+    app.ingest_tender_file_view(wp, &path, None).unwrap();
+    answer(&team.hse_lead, wp, hse_section(), &"word ".repeat(800), &[]);
+    team.sync_all();
+    let check = app.layout_check_view(wp).unwrap();
+    assert_eq!(
+        rules(&check),
+        [("The bid shall be limited to 1 page.", false, &LayoutAsk::PageLimit { at_most: None })]
+    );
+    let page = PageNo::new(1).unwrap();
+    assert_eq!(check.rules[0].found_in, FoundIn::Tender { document: "format.md".to_owned(), page });
+}
+
 /// The text of a tender file stays on the PC that read it, so no other PC may call the draft clean.
 #[test]
 fn fr_93_only_the_pc_that_read_every_file_of_the_tender_checks_the_layout_against_all_of_them() {

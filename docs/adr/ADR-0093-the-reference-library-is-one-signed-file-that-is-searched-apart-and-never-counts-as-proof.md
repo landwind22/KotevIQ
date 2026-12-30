@@ -43,7 +43,8 @@ Chosen option: one signed file, searched apart.
    The app reads such a rule only where it knows every word of the sentence: "The bid shall not exceed 40 pages", and near
    it. With "excluding annexes", "if", or "the successful bidder", the rule is listed for a person to check. So are a limit
    for one part, the names of files, the order, and a form whose name the app cannot tell. Each rule stands with its own
-   words and the page or the source where they are. A rule that an addendum replaced or withdrew is left out, although the
+   words and the page or the source where they are. The app reads it with the lines beside it, also those on the next page,
+   and with a line above it such as "If the bidder is a joint venture:". A rule that an addendum replaced or withdrew is left out, although the
    page still has it.
 6. **The check says what it could not see:** drafts that are Word or PDF files or have not arrived, files of the tender
    that another PC read, pages without text, and rules beyond the 200 that the list holds.

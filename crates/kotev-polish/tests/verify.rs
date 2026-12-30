@@ -400,6 +400,9 @@ fn fr_92_a_validity_that_goes_on_at_least_until_a_day_has_no_end() {
         ("ISO 9001 certificate issued on 12 March 2024. Expiry date is not prior to January 2027.", "2027-01-01"),
         ("ISO 9001 certificate issued on 12 March 2024 and expires no earlier than January 2027.", "2027-01-01"),
         ("ISO 9001 certificate issued on 12 March 2024 and will not expire earlier than 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, is not due to expire before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, isn\u{2019}t set to expire before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024 and not to expire before January 2027.", "2027-01-01"),
     ] {
         let last = on(text, until);
         assert_eq!((last.holds_until, last.ends.len(), &last.ended), (Some(date(until)), 0, &None), "{text}");
@@ -407,10 +410,21 @@ fn fr_92_a_validity_that_goes_on_at_least_until_a_day_has_no_end() {
         let later = on(text, "2027-01-10");
         assert_eq!((later.current.len(), later.ended), (0, None), "nobody knows if it ended: {text}");
     }
+    // "On or before" takes in the whole month or year.
+    for (text, until) in [
+        ("ISO 9001 certificate issued on 12 March 2024, does not expire on or before January 2027.", "2027-01-31"),
+        ("ISO 9001 certificate issued on 12 March 2024, will not expire on or prior to January 2027.", "2027-01-31"),
+        ("ISO 9001 certificate issued on 12 March 2024, expiry not on or before 2027.", "2027-12-31"),
+    ] {
+        let last = on(text, until);
+        assert_eq!((last.holds_until, last.ends.len(), &last.ended), (Some(date(until)), 0, &None), "{text}");
+        assert_eq!(last.current.len(), 1, "it holds on the last day of the promise: {text}");
+    }
     for text in [
         "ISO 9001 certificate No. 7, expiry before January 2027.",
         "ISO 9001 certificate No. 7 expires before January 2027.",
         "ISO 9001 certificate, plan T, expires before January 2027.",
+        "ISO 9001 certificate, not renewed, due to expire before January 2027.",
         // The "not" belongs to the renewal.
         "ISO 9001 certificate, expiry with a renewal not before January 2027.",
     ] {

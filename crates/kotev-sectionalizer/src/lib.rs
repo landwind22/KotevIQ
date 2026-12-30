@@ -37,7 +37,7 @@ pub use candidates::{Candidate, Instruction, Scan, Strength, StripReason, Stripp
 pub use classify::{Basis, Classification, ReviewReason, classify};
 pub use extract::{DropReason, Dropped, ExtractError, Extraction, extract, verify_quote};
 pub use interrogate::{Answer, AnswerStatus, Question, Source, answer};
-pub use layout::{Asks, DraftWords, LayoutRule, layout_rules};
+pub use layout::{Asks, DraftWords, LayoutRule, layout_rules, layout_rules_on_pages};
 pub use record::{
     ClockTime, DeadlineCandidate, MethodCandidate, SubmissionMethod, TenderRecordDraft, draft_tender_record,
 };
